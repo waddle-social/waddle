@@ -2606,7 +2606,9 @@ impl Inner {
         }
         let local = CanonicalDomain::from_domain(outbound.sender().domain())
             .map_err(|_| UnroutableReason::RefusedByPolicy)?;
-        if !self.config.is_local(&local) {
+        // A local sender is one the snapshot holds credentials for and an
+        // active tenant serves now.
+        if !self.config.is_local(&local) || !self.served.serves(local.as_domain_ref()) {
             return Err(UnroutableReason::RefusedByPolicy);
         }
         let purpose = match outbound.stanza() {

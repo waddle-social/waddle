@@ -290,7 +290,7 @@ pub async fn start_routed_serving(
     let served = served(spec.local[0]);
     let router = S2sRouter::new(RouterOptions {
         config: Arc::clone(&config),
-        served: tenants,
+        served: tenants.clone(),
         correlations: Arc::new(SqlIqCorrelations::new(database.clone())),
         rooms: Arc::new(SqlRemoteRoomStore::new(database.clone())),
         limits,
@@ -304,6 +304,7 @@ pub async fn start_routed_serving(
         ServiceOptions {
             sink: Arc::new(router.clone()),
             stop: stop.map(|stop| S2sRouter::service_stop(Some(&router), &stop)),
+            served: Some(tenants.clone()),
             ..Default::default()
         },
     );
@@ -406,6 +407,21 @@ pub async fn send(peer: &Deployment, local: &str, remote: &str, stanza: impl Int
         .transmit(&stream, stanza.into())
         .await
         .expect("the stanza is written");
+}
+
+/// Like [`send`], but whether the peer got a stream to `remote` and wrote
+/// `stanza` to it: a deployment that refuses the destination domain in the
+/// stream header gives none.
+pub async fn try_send(
+    peer: &Deployment,
+    local: &str,
+    remote: &str,
+    stanza: impl Into<Element>,
+) -> bool {
+    let Ok(stream) = peer.handle.connect(&domain(local), &domain(remote)).await else {
+        return false;
+    };
+    peer.handle.transmit(&stream, stanza.into()).await.is_ok()
 }
 
 /// Wait up to `wait` for `found` to return something.

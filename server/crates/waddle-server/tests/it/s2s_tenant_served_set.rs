@@ -20,13 +20,14 @@ use std::sync::Arc;
 use jid::DomainPart;
 use minidom::Element;
 use support::{
-    jid, listener, send, start_routed_serving, wait_for, CapturingSink, Deployment, Pki, Routed,
-    Spec, ARRIVES, HOME_A, HOME_B, QUIET,
+    domain, jid, listener, send, start_routed_serving, try_send, wait_for, CapturingSink,
+    Deployment, Pki, Routed, Spec, ARRIVES, HOME_A, HOME_B, QUIET,
 };
 use waddle_server::destination::{
-    offer_iq, Destination, IqOffer, RemoteDestination, ServedDomains, REMOTE_ROUTE_OFFER_TIMEOUT,
+    offer_iq, Destination, IqOffer, RemoteDestination, ServedDomains, ServedService,
+    REMOTE_ROUTE_OFFER_TIMEOUT,
 };
-use waddle_server::s2s::conn::{ServiceOptions, StartupError};
+use waddle_server::s2s::conn::{ConnectError, ServiceOptions, StartupError};
 use waddle_server::s2s::route::{RouterLimits, ServedTenants};
 use waddle_xmpp::xep::xep0199::NS_PING;
 use xmpp_parsers::iq::Iq;
@@ -120,7 +121,8 @@ async fn a_second_tenants_domain_was_refused_while_only_the_first_was_served() {
         ServedTenants::single(tenant(HOME_A)),
     )
     .await;
-    send(&b, HOME_B, TENANT_B, ping(BOB, TENANT_B, "ping-b")).await;
+    // The transport refuses the domain in the stream header.
+    let _ = try_send(&b, HOME_B, TENANT_B, ping(BOB, TENANT_B, "ping-b")).await;
     assert!(
         wait_for(QUIET, || captured.with_id("ping-b").into_iter().next())
             .await
@@ -134,7 +136,10 @@ async fn a_local_domain_no_tenant_serves_is_not_the_default_tenants() {
     let pki = Pki::new();
     let tenants = ServedTenants::fixed([tenant(HOME_A), tenant(TENANT_B)]);
     let (_a, b, captured) = deployment(&pki, &[HOME_A, TENANT_B, NOBODY], tenants).await;
-    send(&b, HOME_B, NOBODY, ping(BOB, NOBODY, "ping-nobody")).await;
+    assert!(
+        !try_send(&b, HOME_B, NOBODY, ping(BOB, NOBODY, "ping-nobody")).await,
+        "the transport refuses a domain no tenant serves"
+    );
     assert!(
         wait_for(QUIET, || captured.with_id("ping-nobody").into_iter().next())
             .await
@@ -306,4 +311,122 @@ fn a_manifest_whose_trusted_home_is_unusable_disables_its_tenant_only() {
         let rejected = resolver(&[manifest(HOME_A, &[]), manifest(TENANT_B, &[bad])]);
         assert!(rejected.is_err(), "{bad} must be refused");
     }
+}
+
+/// Reload `resolver`'s routing table to serve the tenants `manifests`
+/// declare, as a tenants-directory reload does.
+fn reload(
+    resolver: &waddle_server::server::tenant_routing::TenantHostResolver,
+    manifests: &[waddle_server::server::tenancy_bootstrap::TenantManifestSpec],
+) {
+    let table = resolver.build_table(manifests).expect("a usable table");
+    resolver.replace_table(table);
+}
+
+async fn answered(
+    peer: &Deployment,
+    captured: &CapturingSink,
+    to: &str,
+    id: &str,
+    wait: std::time::Duration,
+) -> bool {
+    if !try_send(peer, HOME_B, to, ping(BOB, to, id)).await {
+        return false;
+    }
+    wait_for(wait, || captured.with_id(id).into_iter().next())
+        .await
+        .is_some()
+}
+
+#[tokio::test]
+async fn a_tenant_removed_at_runtime_stops_being_served_and_serves_again_when_added() {
+    let pki = Pki::new();
+    let resolver = Arc::new(resolver(&[manifest(HOME_A, &[]), manifest(TENANT_B, &[])]).unwrap());
+    let tenants = ServedTenants::of_resolver(Arc::clone(&resolver));
+    let (a, b, captured) = deployment(&pki, &[HOME_A, TENANT_B], tenants.clone()).await;
+
+    assert!(answered(&b, &captured, TENANT_B, "b-1", ARRIVES).await);
+
+    // The tenant is removed with no restart: its domains are no longer
+    // served, in the router and in the transport.
+    reload(&resolver, &[manifest(HOME_A, &[])]);
+    assert!(!tenants.serves(domain(TENANT_B).as_domain_ref()));
+    assert!(!tenants.serves(&"muc.tenant-b.test".parse::<DomainPart>().expect("domain")));
+    assert!(
+        !answered(&b, &captured, TENANT_B, "b-2", QUIET).await,
+        "a removed tenant's domain is not answered"
+    );
+    assert_eq!(
+        a.deployment
+            .handle
+            .connect(&domain(TENANT_B), &domain(HOME_B))
+            .await
+            .err(),
+        Some(ConnectError::NotLocal),
+        "no stream is dialled from a removed tenant's domain"
+    );
+    // The tenant that stays is served throughout.
+    assert!(answered(&b, &captured, HOME_A, "a-1", ARRIVES).await);
+
+    // Added again, the domain is served again.
+    reload(&resolver, &[manifest(HOME_A, &[]), manifest(TENANT_B, &[])]);
+    assert!(answered(&b, &captured, TENANT_B, "b-3", ARRIVES).await);
+}
+
+#[tokio::test]
+async fn a_tenant_added_at_runtime_is_served_when_the_snapshot_holds_its_credentials() {
+    let pki = Pki::new();
+    let resolver = Arc::new(resolver(&[manifest(HOME_A, &[])]).unwrap());
+    let tenants = ServedTenants::of_resolver(Arc::clone(&resolver));
+    let (a, b, captured) = deployment(&pki, &[HOME_A, TENANT_B], tenants.clone()).await;
+
+    // The snapshot lists the domain, but no active tenant serves it.
+    assert_eq!(
+        a.deployment
+            .handle
+            .connect(&domain(TENANT_B), &domain(HOME_B))
+            .await
+            .err(),
+        Some(ConnectError::NotLocal)
+    );
+    assert!(!answered(&b, &captured, TENANT_B, "b-0", QUIET).await);
+
+    reload(&resolver, &[manifest(HOME_A, &[]), manifest(TENANT_B, &[])]);
+    assert!(
+        a.deployment
+            .handle
+            .connect(&domain(TENANT_B), &domain(HOME_B))
+            .await
+            .is_ok(),
+        "an added tenant's domain is dialled from"
+    );
+}
+
+#[tokio::test]
+async fn tenants_of_a_resolver_do_not_see_each_others_domains() {
+    let resolver = Arc::new(resolver(&[manifest(HOME_A, &[]), manifest(TENANT_B, &[])]).unwrap());
+    let tenants = ServedTenants::of_resolver(Arc::clone(&resolver));
+    let part = |text: &str| -> DomainPart { text.parse().expect("a domain") };
+    // A tenant's services are listed beside its own domain only.
+    let beside_a = tenants.services_beside(&part(HOME_A), ServedService::Muc);
+    let beside_b = tenants.services_beside(&part(TENANT_B), ServedService::Muc);
+    assert_eq!(beside_a, [part("muc.home-a.test")]);
+    assert_eq!(beside_b, [part("muc.tenant-b.test")]);
+    // Another tenant's service domain is no account domain of this one.
+    assert!(!tenants.is_account_domain(&part("muc.tenant-b.test")));
+
+    // After a removal the other tenant's list is unchanged and the removed
+    // tenant's is empty.
+    reload(&resolver, &[manifest(HOME_A, &[])]);
+    assert_eq!(
+        tenants.services_beside(&part(HOME_A), ServedService::Muc),
+        beside_a
+    );
+    assert!(tenants
+        .services_beside(&part(TENANT_B), ServedService::Muc)
+        .is_empty());
+    assert!(matches!(
+        tenants.classify(Some(&jid("alice@tenant-b.test"))),
+        Destination::Remote(_)
+    ));
 }
