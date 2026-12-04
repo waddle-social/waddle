@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Thu, 03 Dec 2026 22:38:45 GMT</pubDate>
-      <sparkle:version>29938918</sparkle:version>
+      <pubDate>Fri, 04 Dec 2026 07:39:16 GMT</pubDate>
+      <sparkle:version>29939491</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[perf(apple): add the timeline window model and reader-based retention (#3142)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29938918-b9d02d5/waddle-macos.dmg" length="53768120" type="application/octet-stream" sparkle:edSignature="YkZ+XUtNc7fXOP0g2yqGLhLCs+gV6VNPw83JskUo/zGJSSJfDQ1Q98irqVYMlGAnd+t7PlHvUf1wDbf207JIAA=="/>
+      <description><![CDATA[refactor(server): retire turso tenant store for per-tenant files (#3147)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29939491-befcad4/waddle-macos.dmg" length="53767992" type="application/octet-stream" sparkle:edSignature="kDHdRc37fzeq4RVmgeXO8X4baLM8UovPuIoDVuUMYbGuiSsX8g9vM9TSL+sJ8k4dENXqxbCapzT+CQ501JXTAQ=="/>
     </item>
   </channel>
 </rss>

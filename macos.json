@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29938918,
+    "build": 29939491,
     "version": "0.1.0",
-    "length": 53768120,
-    "edSignature": "YkZ+XUtNc7fXOP0g2yqGLhLCs+gV6VNPw83JskUo/zGJSSJfDQ1Q98irqVYMlGAnd+t7PlHvUf1wDbf207JIAA==",
+    "length": 53767992,
+    "edSignature": "kDHdRc37fzeq4RVmgeXO8X4baLM8UovPuIoDVuUMYbGuiSsX8g9vM9TSL+sJ8k4dENXqxbCapzT+CQ501JXTAQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29938918-b9d02d5/waddle-macos.dmg",
-    "notes": "perf(apple): add the timeline window model and reader-based retention (#3142)",
-    "publishedAt": "2026-12-03T22:38:45.190Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29939491-befcad4/waddle-macos.dmg",
+    "notes": "refactor(server): retire turso tenant store for per-tenant files (#3147)",
+    "publishedAt": "2026-12-04T07:39:16.699Z"
   }
 }
