@@ -903,6 +903,46 @@ mod tests {
     }
 
     #[test]
+    fn extension_module_settings_are_projected_per_tenant() {
+        let module = |tenant: &str| {
+            json!({ "enabledPlugins": ["github-bot"], "modules": { "github-bot": {
+                "config": { "org": tenant },
+                "configSecretFiles": { "api_token": format!("/secrets/{tenant}/token") },
+                "providerWebhooks": { "github": { "secretFile": format!("/secrets/{tenant}/hook") } }
+            } } })
+        };
+        let mut waddle = spec("waddle.social", &[]);
+        waddle["extensions"] = module("waddle.social");
+        let mut rawkode = spec("rawkode.chat", &["waddle.rawkode.chat"]);
+        rawkode["extensions"] = module("rawkode.chat");
+        let a = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
+        let b = tenant("rawkode-chat", "uid-b", "2026-02-01T00:00:00Z", rawkode);
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![a.clone(), b.clone()],
+            projections: vec![projection(&a), projection(&b)],
+            other_servers: Vec::new(),
+            served: BTreeMap::new(),
+        };
+        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
+        for (file, tenant_id) in [
+            ("waddle.social.json", "waddle.social"),
+            ("rawkode.chat.json", "rawkode.chat"),
+        ] {
+            let manifest: serde_json::Value = serde_json::from_str(&data[file]).expect("manifest");
+            let settings = &manifest["extensions"]["modules"]["github-bot"];
+            assert_eq!(settings["config"], json!({ "org": tenant_id }));
+            assert_eq!(
+                settings["configSecretFiles"]["api_token"],
+                json!(format!("/secrets/{tenant_id}/token"))
+            );
+            assert_eq!(
+                settings["providerWebhooks"]["github"]["secretFile"],
+                json!(format!("/secrets/{tenant_id}/hook"))
+            );
+        }
+    }
+
+    #[test]
     fn federation_peers_are_not_claims() {
         let mut waddle = spec("waddle.social", &[]);
         waddle["federation"] = json!({ "peers": ["rawkode.chat"] });
