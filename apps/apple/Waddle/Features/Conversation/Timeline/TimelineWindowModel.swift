@@ -25,6 +25,9 @@ final class TimelineWindowModel {
     @ObservationIgnored private(set) var scroll: Scroll?
     /// A list opens at its newest row; starting away would flash the jump pill on every open.
     @ObservationIgnored private(set) var isAtLiveEdge = true
+    /// What the pill shows. It follows `isAtLiveEdge` once leaving has settled, because the
+    /// marker comes and goes within a few layout passes while a list opens.
+    @ObservationIgnored private var showsAway = false
     // Exact geometry only permits trimming. It does not drive any view.
     @ObservationIgnored private(set) var isMarkerOnScreen = false
     @ObservationIgnored private(set) var completedScrollGeneration = 0
@@ -48,7 +51,7 @@ final class TimelineWindowModel {
     }
 
     var isScrollPending: Bool { scroll != nil || !inFlight.isEmpty }
-    var showsJump: Bool { !window.isEmpty && !isAtLiveEdge }
+    var showsJump: Bool { !window.isEmpty && showsAway }
 
     func synchronize(
         with timeline: ConversationTimeline, protecting focus: String? = nil,
@@ -81,15 +84,27 @@ final class TimelineWindowModel {
         } else {
             isMarkerOnScreen = false
         }
-        guard isAtLiveEdge != atLiveEdge || (atLiveEdge && unseenCount > 0) else { return }
         isAtLiveEdge = atLiveEdge
-        if atLiveEdge { unseenCount = 0 }
+        guard atLiveEdge else { return }
+        unseenCount = 0
+        if showsAway {
+            showsAway = false
+            invalidation += 1
+        }
+    }
+
+    /// The marker has stayed away long enough to show it.
+    func showLeftLiveEdge() {
+        guard !isAtLiveEdge, !showsAway else { return }
+        showsAway = true
         invalidation += 1
     }
 
     func setMarkerOnScreen(_ visible: Bool, generation: Int) {
         guard generation == completedScrollGeneration else { return }
         isMarkerOnScreen = visible
+        // The lazy stack can report the marker gone while a list opens and not report it back.
+        if visible, !isAtLiveEdge { setAtLiveEdge(true) }
     }
 
     func olderButtonLeftViewport() {

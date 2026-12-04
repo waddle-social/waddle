@@ -166,6 +166,7 @@ final class TimelineWindowModelTests: XCTestCase {
         let follow = try XCTUnwrap(model.scroll)
         XCTAssertTrue(model.beginScrolling(follow))
         model.setAtLiveEdge(false)
+        model.showLeftLiveEdge()
 
         timeline.publish(timeline.items + [row(13, live: true)])
         model.synchronize(with: timeline)
@@ -612,6 +613,7 @@ final class TimelineWindowModelTests: XCTestCase {
 
     private func reportLiveEdge(_ visible: Bool, to model: TimelineWindowModel) {
         model.setAtLiveEdge(visible)
+        if !visible { model.showLeftLiveEdge() }
         reportMarker(visible, to: model)
     }
 

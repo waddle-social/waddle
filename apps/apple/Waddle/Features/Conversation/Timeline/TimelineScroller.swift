@@ -12,6 +12,7 @@ struct TimelineScroller: View {
     @State private var feedCache = TimelineFeedCache()
     @State private var gallerySelection: MediaGallery.Image.ID?
     @State private var topRowID: String?
+    @State private var leavingLiveEdge = SettlingReport()
 
     let conversation: ConversationID
     let header: ConversationHeaderText
@@ -51,7 +52,7 @@ struct TimelineScroller: View {
         let renderState = didRender.map { _ in
             TimelineRenderState(
                 range: range, rowIDs: feed.entries.map(\.id), revision: revision,
-                reachesOldest: model.window.reachesOldest, isAtLiveEdge: model.isAtLiveEdge,
+                reachesOldest: model.window.reachesOldest, isAtLiveEdge: !model.showsJump,
                 unseenCount: model.unseenCount, showsJump: model.showsJump, isScrollPending: model.isScrollPending
             )
         }
@@ -103,8 +104,14 @@ struct TimelineScroller: View {
         return Color.clear
             .frame(height: 1)
             .id(Self.liveEdgeID)
-            .onAppear { model.setAtLiveEdge(true) }
-            .onDisappear { model.setAtLiveEdge(false) }
+            .onAppear {
+                leavingLiveEdge.cancel()
+                model.setAtLiveEdge(true)
+            }
+            .onDisappear {
+                model.setAtLiveEdge(false)
+                leavingLiveEdge.settle { model.showLeftLiveEdge() }
+            }
             .onGeometryChange(for: TimelineEdgeVisibility.self) { geometry in
                 let frame = CGRect(origin: .zero, size: geometry.size)
                 let visible = geometry.bounds(of: .scrollView)?.intersects(frame) ?? false
@@ -171,6 +178,25 @@ private struct TopRowTracking: ViewModifier {
             content.scrollPosition(id: $topRowID, anchor: .top)
         } else {
             content
+        }
+    }
+}
+
+/// Runs a report only if nothing cancels it for a moment.
+@MainActor
+private final class SettlingReport {
+    private var task: Task<Void, Never>?
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+
+    func settle(_ report: @escaping @MainActor () -> Void) {
+        cancel()
+        task = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { report() }
         }
     }
 }

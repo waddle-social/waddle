@@ -26,10 +26,7 @@ final class TimelineWindowHostedTests: XCTestCase {
             // Let the lazy stack lay out its older end before placing the button at the boundary.
             room.scroll(to: room.olderEdge, inset: room.scrollView.contentView.bounds.height / 3)
             XCTAssertTrue(room.settle { true })
-            let before = room.rowFrames
-            let offset = room.offset
             room.scroll(to: room.olderEdge)
-            let movedTowardBottom = (room.offset - offset) * (room.scrollView.contentView.isFlipped ? 1 : -1)
             try room.finishGrow(from: initial.range)
             XCTAssertEqual(room.state?.range, 1_700..<2_000)
             XCTAssertTrue(room.sample.port.historyRequests.isEmpty)
@@ -39,10 +36,11 @@ final class TimelineWindowHostedTests: XCTestCase {
                 let frame = try XCTUnwrap(room.frame(of: previousFirst))
                 XCTAssertEqual(frame.top, 0, accuracy: 1)
             } else {
-                let top = try XCTUnwrap(before.first { $0.top + $0.height > movedTowardBottom })
-                let frame = try XCTUnwrap(room.frame(of: top.id))
-                // The top row can be clipped. Its lower edge is visible on both sides of the grow.
-                XCTAssertEqual(frame.top + frame.height, top.top + top.height - movedTowardBottom, accuracy: 1)
+                // Older rows go in below the reader: every row that stays on screen stays put.
+                let before = room.render.framesBeforeRangeChange
+                let kept = room.rowFrames.compactMap { now in before.first { $0.id == now.id }.map { ($0, now) } }
+                XCTAssertFalse(kept.isEmpty)
+                for (was, now) in kept { XCTAssertEqual(now.top, was.top, accuracy: 1) }
             }
 
             try room.growToOldest()
@@ -276,6 +274,8 @@ final class TimelineWindowHostedTests: XCTestCase {
             for: sample, imageStore: RemoteImageStore(session: imageSession), timelineRowProbe: rows,
             timelineDidRender: { id, state, jump in
                 if id == conversation {
+                    // The rows are still where the previous window left them when this is reported.
+                    if render.state?.range != state.range { render.framesBeforeRangeChange = rows.frames }
                     render.states.append(state)
                     render.jump = jump
                 }
@@ -284,8 +284,17 @@ final class TimelineWindowHostedTests: XCTestCase {
         ) { _ in }
         defer { HostedSplitShell.close(window) }
         let content = try XCTUnwrap(window.contentView)
-        XCTAssertTrue(HostedSplitShell.settleLayout(of: content) { render.state?.isAtLiveEdge == true })
+        let atLiveEdge = HostedSplitShell.settleLayout(of: content) { render.state?.isAtLiveEdge == true }
         let scrollView = try XCTUnwrap(HostedSplitShell.timelineScrollView(in: content))
+        let clip = scrollView.contentView
+        // The runner's layout can differ from a developer's Mac; say where the list came to rest.
+        XCTAssertTrue(atLiveEdge, """
+            Not at the live edge after opening: range \(String(describing: render.state?.range)), \
+            offset \(clip.bounds.minY) of document \(clip.documentRect.height), clip \(clip.bounds.height), \
+            insets \(scrollView.contentInsets), rows on screen \(rows.frames.count), \
+            newest on screen \(rows.frames.contains { $0.id == timeline.feedIndex.ids.last }), \
+            scroller style \(NSScroller.preferredScrollerStyle.rawValue)
+            """)
         let room = Room(sample: sample, timeline: timeline, content: content, scrollView: scrollView, order: order, render: render, rows: rows)
         guard room.settle(until: { room.state?.range == 1_850..<2_000 && room.newestIsVisible }) else {
             XCTFail("The room did not open at the live edge with 150 rows")
@@ -300,6 +309,7 @@ private final class RenderProbe {
     var states: [TimelineRenderState] = []
     var scrolls: [TimelineWindowModel.Scroll.Destination] = []
     var jump: (() -> Void)?
+    var framesBeforeRangeChange: [TimelineRowProbe.Frame] = []
     var state: TimelineRenderState? { states.last }
 }
 
