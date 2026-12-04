@@ -40,6 +40,18 @@ final class ConversationPerformanceTests: XCTestCase {
         }
     }
 
+    func testScrollingUpThroughUnbuiltRows() throws {
+        try measureTimelineScrolling(.up)
+    }
+
+    func testScrollingBackDownThroughBuiltRows() throws {
+        try measureTimelineScrolling(.down, after: [.up])
+    }
+
+    func testScrollingUpThroughBuiltRows() throws {
+        try measureTimelineScrolling(.up, after: [.up, .down])
+    }
+
     func testAppendingAMessageInTheVisibleRoom() throws {
         try measureRoomFeedChanges { room, iteration in
             [SampleSession.performanceLiveMessage(in: room, index: iteration, body: "Build \(iteration) is green.")]
@@ -135,6 +147,87 @@ final class ConversationPerformanceTests: XCTestCase {
                 })
             }
         }
+    }
+
+    private func measureTimelineScrolling(
+        _ direction: TimelineScrollSweep.Direction, after preparation: [TimelineScrollSweep.Direction] = []
+    ) throws {
+        // The newest 150 rows are about 8,690 pt even before text wraps: 150 single lines
+        // with padding, 44 three-paragraph bodies, 18 images and 50 author headers.
+        // The sweep needs at most 11 × 720 pt, including the screen visible at the live edge.
+        let stepCount = 30
+        try withLoadedRooms(observeTimeline: true) { rooms in
+            let preferences = rooms.sample.app.preferences
+            let previousOrder = preferences.messageOrder
+            let wasCompact = preferences.compactMessages
+            preferences.messageOrder = .chat
+            preferences.compactMessages = false
+            defer {
+                preferences.messageOrder = previousOrder
+                preferences.compactMessages = wasCompact
+            }
+
+            let conversation = ConversationID.room(SampleSession.performanceRooms[0])
+            let other = ConversationID.room(SampleSession.performanceRooms[1])
+            let timeline = rooms.sample.coordinator.timelines.timeline(for: conversation)
+            let count = timeline.feedIndex.count
+            let range = (count - TimelineWindow.Sizes.standard.size)..<count
+
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
+                // Switching away destroys the list so each iteration starts with fresh lazy rows.
+                guard rooms.selectAndSettle(other), rooms.selectAndSettle(conversation) else {
+                    XCTFail("The performance room did not finish reopening")
+                    return
+                }
+                guard rooms.settleTimeline(timeline, range: range, count: count, requiresLiveEdge: true) else {
+                    XCTFail("The reopened timeline did not settle at its live edge with rows \(range)")
+                    return
+                }
+                guard let scrollView = HostedSplitShell.timelineScrollView(in: rooms.content) else {
+                    XCTFail("The reopened timeline has no scroll view")
+                    return
+                }
+                let sweep = TimelineScrollSweep(scrollView: scrollView, hostView: rooms.content)
+                guard sweep.stepDistance > 1 else {
+                    XCTFail("The reopened timeline's readable viewport is too short to scroll in measurable steps")
+                    return
+                }
+
+                for leg in preparation {
+                    guard sweep.run(leg, steps: stepCount)
+                        .checkNotClamped("Preparation \(leg)", allowingTheEnd: leg == .down) else { return }
+                    guard rooms.renderedTimeline(conversation)?.range == range else {
+                        XCTFail("Preparation \(leg) left the newest \(range.count) rows")
+                        return
+                    }
+                }
+                startMeasuring()
+                let result = sweep.run(direction, steps: stepCount)
+                stopMeasuring()
+
+                _ = result.checkNotClamped("Measured sweep \(direction)", allowingTheEnd: direction == .down)
+                XCTAssertEqual(rooms.renderedTimeline(conversation)?.range, range)
+                recordScrollSweep(result)
+            }
+        }
+    }
+
+    private func recordScrollSweep(_ result: TimelineScrollSweep.Result) {
+        let times = result.steps.map(\.milliseconds)
+        let total = times.reduce(0, +)
+        let shifts = result.layoutShifts
+        let summary = String(
+            format: "%ld steps, %.2f ms total, %.2f ms mean per screen, %.2f ms worst step, %ld over 16 ms; "
+                + "layout moved the list in %ld steps, %.0f pt at worst",
+            times.count, total, total * 3 / Double(times.count), times.max() ?? 0, times.count(where: { $0 > 16 }),
+            shifts.count(where: { $0 > 1 }), shifts.max() ?? 0
+        )
+        let stepTimes = times.map { String(format: "%.2f", $0) }.joined(separator: ", ")
+        let attachment = XCTAttachment(string: "\(summary)\nStep times in order (ms)\n\(stepTimes)")
+        attachment.name = "Timeline scroll sweep"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print(summary)
     }
 
     private func measureRoomFeedChanges(
@@ -322,6 +415,73 @@ final class ConversationPerformanceTests: XCTestCase {
             .begin(.timelinePublish), .end(.timelinePublish),
             .begin(.openConversation), .end(.openConversation),
         ])
+    }
+}
+
+@MainActor
+private struct TimelineScrollSweep {
+    enum Direction { case up, down }
+
+    struct Step {
+        let requestedOffset: CGFloat
+        let scrolledOffset: CGFloat
+        let laidOutOffset: CGFloat
+        let milliseconds: Double
+    }
+
+    struct Result {
+        let steps: [Step]
+
+        /// How far layout moved the list after a step put it where it was asked to be. A lazy
+        /// stack does this when rows it had only estimated turn out a different height.
+        var layoutShifts: [CGFloat] { steps.map { abs($0.laidOutOffset - $0.scrolledOffset) } }
+
+        /// A step that could not go the whole distance did less work, so it must not pass as
+        /// cheap. Toward the newest rows the list may end early if layout shortened it.
+        func checkNotClamped(_ label: String, allowingTheEnd: Bool) -> Bool {
+            for (index, step) in steps.enumerated() where abs(step.scrolledOffset - step.requestedOffset) > 1 {
+                if allowingTheEnd { return true }
+                XCTFail("\(label) was stopped at step \(index + 1): asked for \(step.requestedOffset), got \(step.scrolledOffset)")
+                return false
+            }
+            return true
+        }
+    }
+
+    let scrollView: NSScrollView
+    let hostView: NSView
+    let stepDistance: CGFloat
+
+    init(scrollView: NSScrollView, hostView: NSView) {
+        self.scrollView = scrollView
+        self.hostView = hostView
+        let insets = scrollView.contentInsets
+        stepDistance = (scrollView.contentView.bounds.height - insets.top - insets.bottom) / 3
+    }
+
+    func run(_ direction: Direction, steps count: Int) -> Result {
+        let clip = scrollView.contentView
+        let sign: CGFloat = (direction == .up) == clip.isFlipped ? -1 : 1
+        var steps: [Step] = []
+        steps.reserveCapacity(count)
+        for index in 0..<count {
+            let started = ProcessInfo.processInfo.systemUptime
+            // From wherever the last step's layout left the list: a lazy stack re-estimates the
+            // document as it builds rows, so an offset planned at the start means nothing later.
+            let before = clip.bounds.minY
+            let target = before + sign * stepDistance
+            let limits = HostedSplitShell.timelineScrollLimits(in: scrollView)
+            HostedSplitShell.scrollTimeline(scrollView, toOffset: min(max(target, limits.lowerBound), limits.upperBound))
+            let scrolled = clip.bounds.minY
+            // One pass services the deferred layout work for this step inside the measurement.
+            HostedSplitShell.flushLayout(of: hostView)
+            let laidOut = clip.bounds.minY
+            let milliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1_000
+            steps.append(Step(
+                requestedOffset: target, scrolledOffset: scrolled, laidOutOffset: laidOut, milliseconds: milliseconds
+            ))
+        }
+        return Result(steps: steps)
     }
 }
 
