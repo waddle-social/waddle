@@ -478,7 +478,7 @@ impl Inner {
     /// is a local account's: the senders [`Self::account_may_send`] is
     /// asked about.
     pub(super) fn sent_by_account(&self, sender: &Jid) -> bool {
-        sender.node().is_some() && *sender.domain() == *self.served.local()
+        sender.node().is_some() && self.served.is_account_domain(sender.domain())
     }
 
     /// Whether the local account that `sender` names may send to remote
@@ -510,7 +510,7 @@ impl Inner {
         let Ok(sender) = sender.clone().try_into_full() else {
             return;
         };
-        if let Some(reply) = replies::error_reply(stanza, failure.error(self.home())) {
+        if let Some(reply) = replies::error_reply(stanza, failure.error(sender.domain())) {
             self.deliver_local(&sender, reply, LocalOrigin::Server)
                 .await;
         }

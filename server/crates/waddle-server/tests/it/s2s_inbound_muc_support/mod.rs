@@ -105,7 +105,7 @@ impl Wiring {
             peer,
             listener: local_listener,
             peer_listener,
-            served: routing::served(DOMAIN),
+            served: waddle_server::s2s::route::ServedTenants::single(routing::served(DOMAIN)),
         }
     }
 
@@ -230,7 +230,7 @@ impl Hosted {
         let database = state.deps.app_state.db_pool.global().clone();
         let s2s_router = S2sRouter::new(RouterOptions {
             config: Arc::clone(&config),
-            served,
+            served: waddle_server::s2s::route::ServedTenants::single(served),
             correlations: Arc::new(SqlIqCorrelations::new(database.clone())),
             rooms: Arc::new(SqlRemoteRoomStore::new(database.clone())),
             limits,

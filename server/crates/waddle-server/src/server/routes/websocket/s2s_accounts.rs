@@ -780,7 +780,13 @@ async fn receive_message(
         {
             return Vec::new();
         }
-        sanitize_message(&mut message, served.as_ref(), RemoteSource::Account);
+        sanitize_message(
+            &mut message,
+            served
+                .as_ref()
+                .map(|served| served as &dyn crate::s2s::remote_content::ServedAddresses),
+            RemoteSource::Account,
+        );
         deliver_headline(
             state,
             &account,
@@ -793,7 +799,13 @@ async fn receive_message(
         .await;
         return Vec::new();
     }
-    sanitize_message(&mut message, served.as_ref(), RemoteSource::Account);
+    sanitize_message(
+        &mut message,
+        served
+            .as_ref()
+            .map(|served| served as &dyn crate::s2s::remote_content::ServedAddresses),
+        RemoteSource::Account,
+    );
     match message.type_ {
         MessageType::Error => {
             if let Some(full) = full.as_ref() {

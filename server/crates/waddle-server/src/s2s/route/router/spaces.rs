@@ -140,7 +140,7 @@ impl Inner {
                 telemetry::space_request_limited();
                 if answered {
                     let error = replies::error(
-                        self.home(),
+                        stream.local().as_domain_ref(),
                         ErrorType::Wait,
                         DefinedCondition::ResourceConstraint,
                         "Too many requests; try again later.",

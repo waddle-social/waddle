@@ -28,7 +28,7 @@ use waddle_server::s2s::conn::{
 };
 use waddle_server::s2s::route::{
     LocalDelivery, LocalDeliveryOutcome, LocalOrigin, RouterLimits, RouterOptions, S2sRouter,
-    SqlIqCorrelations, SqlRemoteRoomStore,
+    ServedTenants, SqlIqCorrelations, SqlRemoteRoomStore,
 };
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
@@ -274,11 +274,27 @@ pub async fn start_routed_stopping(
     limits: RouterLimits,
     stop: Option<tokio_util::sync::CancellationToken>,
 ) -> Routed {
+    let tenants = ServedTenants::single(served(spec.local[0]));
+    start_routed_serving(pki, spec, listener, database, limits, stop, tenants).await
+}
+
+/// [`start_routed_stopping`] for a process whose active tenants are
+/// `tenants`, not only the one the first local domain names. The
+/// deployment's `served` is still the first local domain's.
+pub async fn start_routed_serving(
+    pki: &Pki,
+    spec: &Spec,
+    listener: TcpListener,
+    database: Database,
+    limits: RouterLimits,
+    stop: Option<tokio_util::sync::CancellationToken>,
+    tenants: ServedTenants,
+) -> Routed {
     let config = Arc::new(spec.load(pki).await.expect("a valid configuration"));
     let served = served(spec.local[0]);
     let router = S2sRouter::new(RouterOptions {
         config: Arc::clone(&config),
-        served: served.clone(),
+        served: tenants,
         correlations: Arc::new(SqlIqCorrelations::new(database.clone())),
         rooms: Arc::new(SqlRemoteRoomStore::new(database.clone())),
         limits,

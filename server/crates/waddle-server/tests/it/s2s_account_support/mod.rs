@@ -172,7 +172,7 @@ pub async fn federated_with(pki: &Pki, adjust: Adjust) -> Federated {
     let database = routing::correlation_database(&unique("s2s-account")).await;
     let router = S2sRouter::new(RouterOptions {
         config: Arc::clone(&config),
-        served: routing::served(LOCAL),
+        served: waddle_server::s2s::route::ServedTenants::single(routing::served(LOCAL)),
         correlations: Arc::new(SqlIqCorrelations::new(database.clone())),
         rooms: Arc::new(SqlRemoteRoomStore::new(database)),
         limits: adjust.limits,

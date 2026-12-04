@@ -237,7 +237,7 @@ pub fn permission_actor_as_startup_builds(
     xmpp: &crate::server::XmppConfig,
     s2s: Option<&crate::s2s::config::S2sConfig>,
 ) -> crate::permissions::PermissionActor {
-    crate::server::with_replica_privileged_issuance(actor, xmpp, s2s)
+    crate::server::with_replica_privileged_issuance(actor, xmpp, s2s, None)
 }
 
 /// Wait until the Spaces host attached to `router` has decided every

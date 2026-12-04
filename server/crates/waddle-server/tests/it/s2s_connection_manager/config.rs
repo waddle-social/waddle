@@ -7,16 +7,18 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use jid::{BareJid, DomainPart};
+use waddle_server::destination::{ServedDomains, ServedService};
 use waddle_server::s2s::config::{
     AdmissionMode, AdmissionRefusal, ConfigError, ConfigSection, RateLimit, ResourceLimits,
     S2sActivation, CONFIG_FILE_VARIABLE, ENABLED_VARIABLE, MAX_INCOMPLETE_ELEMENT_TIME,
     MAX_MATERIAL_FILE_BYTES, MIN_INPUT_BYTES_PER_SECOND, STREAM_CODEC_LIMITS,
 };
 use waddle_server::s2s::conn::{
-    check_inherited_listener, load_config, load_enabled_config_from, StartupError,
+    check_inherited_listener, check_local_domains, load_config, load_enabled_config_from,
+    StartupError,
 };
+use waddle_server::s2s::route::ServedTenants;
 use waddle_server::s2s::verify::TrustProfileKind;
-use waddle_server::server::XmppConfig;
 
 use crate::s2s_connection_manager::support::{
     domain, load_text, settings, Pki, Spec, HOME_A, HOME_B,
@@ -74,24 +76,25 @@ fn an_enable_flag_that_is_not_unicode_fails_instead_of_reading_as_unset() {
     ));
 }
 
-/// The XMPP configuration of a process serving `domain` with its default
-/// MUC and Spaces services.
-fn served(domain: &str) -> XmppConfig {
-    XmppConfig {
-        domain: domain.to_owned(),
-        muc_domain: DomainPart::new(&["muc.", domain].concat())
-            .expect("a MUC domain")
-            .into_owned(),
-        spaces_jid: BareJid::new(&["spaces.", domain].concat()).expect("a Spaces JID"),
-        ..XmppConfig::default()
-    }
+/// The domains of one tenant serving `domain` with its default MUC and
+/// Spaces services.
+fn tenant(domain: &str) -> ServedDomains {
+    let part = |text: &str| DomainPart::new(text).expect("a domain").into_owned();
+    ServedDomains::new(part(domain))
+        .with_service(ServedService::Muc, part(&["muc.", domain].concat()))
+        .with_service(ServedService::Spaces, part(&["spaces.", domain].concat()))
+}
+
+/// A process serving `domain` as its only tenant.
+fn served(domain: &str) -> ServedTenants {
+    ServedTenants::single(tenant(domain))
 }
 
 #[tokio::test]
 async fn startup_reads_nothing_while_s2s_is_off_and_checks_the_served_domains() {
     let pki = Pki::new();
     // While S2S is off no file is read, so a missing one is no error.
-    let off = load_config(S2sActivation::Disabled, &served(HOME_A), settings())
+    let off = load_config(S2sActivation::Disabled, settings())
         .await
         .expect("S2S off");
     assert!(off.is_none());
@@ -100,21 +103,22 @@ async fn startup_reads_nothing_while_s2s_is_off_and_checks_the_served_domains() 
     let mut spec = Spec::new(HOME_A, HOME_B);
     spec.local = vec![HOME_A, "muc.home-a.test", "spaces.home-a.test"];
     let path = pki.file("served.toml", &spec.toml(&pki));
-    let config = load_config(
-        S2sActivation::Enabled(path.clone()),
-        &served(HOME_A),
-        settings(),
-    )
-    .await
-    .expect("served local domains")
-    .expect("S2S on");
+    let config = load_config(S2sActivation::Enabled(path.clone()), settings())
+        .await
+        .expect("a valid file")
+        .expect("S2S on");
     assert_eq!(config.local_domains().len(), 3);
+    check_local_domains(&config, &served(HOME_A)).expect("served local domains");
 
-    // A local domain this process does not serve fails startup.
+    // A local domain no tenant of this process serves fails startup.
     let mut spec = Spec::new(HOME_A, HOME_B);
     spec.local = vec![HOME_A, "other.home-a.test"];
     let path = pki.file("unserved.toml", &spec.toml(&pki));
-    let unserved = load_config(S2sActivation::Enabled(path), &served(HOME_A), settings()).await;
+    let config = load_config(S2sActivation::Enabled(path), settings())
+        .await
+        .expect("a valid file")
+        .expect("S2S on");
+    let unserved = check_local_domains(&config, &served(HOME_A));
     assert!(
         matches!(
             unserved,
@@ -126,7 +130,6 @@ async fn startup_reads_nothing_while_s2s_is_off_and_checks_the_served_domains() 
     // An enabled S2S without a readable file fails startup.
     let missing = load_config(
         S2sActivation::Enabled(pki.dir.path().join("missing.toml")),
-        &served(HOME_A),
         settings(),
     )
     .await;
@@ -137,6 +140,53 @@ async fn startup_reads_nothing_while_s2s_is_off_and_checks_the_served_domains() 
         ),
         "{missing:?}"
     );
+}
+
+#[tokio::test]
+async fn the_served_set_is_every_active_tenants_and_no_tenant_reads_as_another() {
+    let pki = Pki::new();
+    // Tenant A (`home-a.test`) and tenant B (`tenant-b.test`) each present
+    // their own account domain and their own MUC service.
+    let mut spec = Spec::new(HOME_A, HOME_B);
+    spec.local = vec![
+        HOME_A,
+        "muc.home-a.test",
+        "tenant-b.test",
+        "muc.tenant-b.test",
+    ];
+    let path = pki.file("tenants.toml", &spec.toml(&pki));
+    let config = load_config(S2sActivation::Enabled(path), settings())
+        .await
+        .expect("a valid file")
+        .expect("S2S on");
+
+    // Before S2S served the active tenants, only the first tenant's domains
+    // were served, so every domain of the second was refused at startup.
+    let first_only = check_local_domains(&config, &served(HOME_A));
+    assert!(
+        matches!(
+            first_only,
+            Err(StartupError::UnservedLocalDomain { index: 2 })
+        ),
+        "{first_only:?}"
+    );
+    let both = ServedTenants::fixed([tenant(HOME_A), tenant("tenant-b.test")]);
+    check_local_domains(&config, &both).expect("both tenants' domains are served");
+
+    // A tenant's service domain is its own: a tenant that serves no
+    // `muc.tenant-b.test` does not gain it from the other tenant's.
+    let account_only = ServedTenants::fixed([
+        tenant(HOME_A),
+        ServedDomains::new(
+            DomainPart::new("tenant-b.test")
+                .expect("a domain")
+                .into_owned(),
+        ),
+    ]);
+    assert!(matches!(
+        check_local_domains(&config, &account_only),
+        Err(StartupError::UnservedLocalDomain { index: 3 })
+    ));
 }
 
 /// The activation variables as `pairs` set them and nothing else.
@@ -158,7 +208,6 @@ async fn the_process_entry_point_is_off_without_the_flag() {
     // The variables are given explicitly, so the process environment the
     // test runs in plays no part.
     let pki = Pki::new();
-    let xmpp = served(HOME_A);
     let missing_file = pki.dir.path().join("missing.toml");
     let missing_file = missing_file.to_str().expect("a UTF-8 path");
     for unset in [
@@ -171,14 +220,12 @@ async fn the_process_entry_point_is_off_without_the_flag() {
             (CONFIG_FILE_VARIABLE, missing_file),
         ]),
     ] {
-        let config = load_enabled_config_from(&xmpp, unset)
-            .await
-            .expect("S2S off");
+        let config = load_enabled_config_from(unset).await.expect("S2S off");
         assert!(config.is_none());
     }
 
     // The flag without a file fails startup.
-    let enabled = load_enabled_config_from(&xmpp, variables(&[(ENABLED_VARIABLE, "true")])).await;
+    let enabled = load_enabled_config_from(variables(&[(ENABLED_VARIABLE, "true")])).await;
     assert!(
         matches!(
             enabled,
@@ -198,7 +245,7 @@ async fn the_process_entry_point_is_off_without_the_flag() {
         (CONFIG_FILE_VARIABLE, path),
     ]))
     .expect("S2S on");
-    let config = load_config(activation, &xmpp, settings())
+    let config = load_config(activation, settings())
         .await
         .expect("a valid configuration")
         .expect("S2S on");

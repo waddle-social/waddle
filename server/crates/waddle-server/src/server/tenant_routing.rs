@@ -242,6 +242,12 @@ pub enum TenantRoutingError {
         peer: String,
         reason: String,
     },
+    #[error("invalid trusted home '{home}' for tenant '{tenant_id}': {reason}")]
+    InvalidTrustedHome {
+        tenant_id: String,
+        home: String,
+        reason: String,
+    },
     #[error(
         "duplicate hostname '{hostname}' claimed by both '{existing_tenant}' and '{conflicting_tenant}'"
     )]
@@ -271,6 +277,7 @@ impl TenantRoutingError {
             Self::InvalidRooms { .. } => TenantManifestRejection::InvalidRooms,
             Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
             Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
+            Self::InvalidTrustedHome { .. } => TenantManifestRejection::InvalidTrustedHome,
             Self::DuplicateHostname { .. } => TenantManifestRejection::DuplicateHostname,
             Self::DuplicateTenant { .. } => TenantManifestRejection::DuplicateTenant,
             Self::HostnameOfOtherTenant { .. } => TenantManifestRejection::HostnameOfOtherTenant,
@@ -963,6 +970,7 @@ impl TenantHostResolver {
         };
 
         let federation_peers = federation_peers_of(spec, &tenant_id)?;
+        trusted_homes_of(spec, &xmpp_domain, &muc_domain, &spaces_jid)?;
 
         let declared_rooms = match &spec.rooms {
             Some(rooms) => Some(Arc::new(DeclaredRooms::from_specs(rooms).map_err(
@@ -1062,6 +1070,79 @@ impl TenantHostResolver {
             .filter(|peer| self.co_hosted_federation(tenant, &peer.tenant_id))
             .collect()
     }
+}
+
+/// The trusted homes of one tenant, as its manifest decides them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TenantTrustedHomes {
+    /// The tenant has a manifest: these are its trusted homes, and the S2S
+    /// snapshot's list is not read for it. An empty set trusts no remote
+    /// home.
+    Listed(std::collections::BTreeSet<CanonicalDomain>),
+    /// The tenant is served without a manifest (the default tenant of a
+    /// server started without `WADDLE_TENANTS_DIR`): the S2S snapshot's
+    /// `admission.trusted_homes` is its list.
+    Snapshot,
+    /// No active tenant has the account domain: nothing is trusted for it.
+    NoTenant,
+}
+
+impl TenantHostResolver {
+    /// The trusted homes of the active tenant whose accounts live at
+    /// `account_domain`. A domain no active tenant serves has none, in a
+    /// multi-tenant server too: it never reads another tenant's list.
+    pub fn trusted_homes_of_account_domain(&self, account_domain: &str) -> TenantTrustedHomes {
+        let Some(tenant) = self.tenant_for_account_domain(account_domain) else {
+            return TenantTrustedHomes::NoTenant;
+        };
+        // A single-tenant server answers every domain with its default
+        // tenant; only the domain that tenant serves is its own.
+        if tenant.xmpp_domain.as_str() != account_domain {
+            return TenantTrustedHomes::NoTenant;
+        }
+        match self.manifest_of(&tenant.tenant_id) {
+            Some(spec) => TenantTrustedHomes::Listed(
+                spec.federation
+                    .trusted_homes
+                    .iter()
+                    .filter_map(|raw| CanonicalDomain::parse_canonical(raw).ok())
+                    .collect(),
+            ),
+            None => TenantTrustedHomes::Snapshot,
+        }
+    }
+}
+
+/// The trusted homes `spec` lists: canonical, fully qualified DNS names
+/// that name none of the tenant's own domains. A tenant of the same server
+/// is not a trusted home; it federates through `federation.peers`.
+fn trusted_homes_of(
+    spec: &TenantManifestSpec,
+    xmpp_domain: &DomainPart,
+    muc_domain: &DomainPart,
+    spaces_jid: &BareJid,
+) -> Result<(), TenantRoutingError> {
+    let invalid = |home: &str, reason: &str| TenantRoutingError::InvalidTrustedHome {
+        tenant_id: spec.tenant_id.clone(),
+        home: home.to_owned(),
+        reason: reason.to_owned(),
+    };
+    for raw in &spec.federation.trusted_homes {
+        let home = CanonicalDomain::parse_canonical(raw)
+            .map_err(|_| invalid(raw, "not a domain in canonical form"))?;
+        if !home.kind().names_federation_peer() {
+            return Err(invalid(raw, "not a fully qualified DNS name"));
+        }
+        let own = [
+            xmpp_domain.as_str(),
+            muc_domain.as_str(),
+            spaces_jid.domain().as_str(),
+        ];
+        if own.contains(&home.as_str()) {
+            return Err(invalid(raw, "a tenant does not trust its own domain"));
+        }
+    }
+    Ok(())
 }
 
 /// The federation peers `spec` lists, each a canonical tenant id other than
