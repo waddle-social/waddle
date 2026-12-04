@@ -44,7 +44,7 @@ use waddle_server::config::{
     OpenFgaConsistencySetting, ServerConfig, ServerMode,
 };
 use waddle_server::db::actor::{DbActor, DbExecute};
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::permissions::host_grant::RestoreEpoch;
 use waddle_server::permissions::{
     CheckPermission, LookupResources, LookupSubjects, Object, ObjectType, Permission,
@@ -545,10 +545,6 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     let db = Database::in_memory("openfga-turso-broker-wiring")
         .await
         .expect("sqlite control db");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
     let alice_account = AccountId::new_v4();
     let db_actor = DbActor::spawn(DbActor::new(db));
     db_actor

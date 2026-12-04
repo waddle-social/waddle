@@ -18,7 +18,7 @@ use waddle_server::auth::{
     local_account_exists, username_to_localpart, AuthError, NativeUserStore, RegisterRequest,
 };
 use waddle_server::db::actor::{DbActor, DbExecute};
-use waddle_server::db::{Database, MigrationRunner, Value};
+use waddle_server::db::{Database, Value};
 use waddle_server::pubsub::DatabasePubSubStorage;
 use waddle_server::server::{seed_fixed_test_account, FixedTestAccountConfig};
 use waddle_xmpp::identity::{AccountLocalpart, CanonicalDomain, IdentityError};
@@ -29,10 +29,6 @@ const DOMAIN: &str = "localhost";
 
 async fn accounts_actor(name: &str) -> ActorRef<DbActor> {
     let db = Database::in_memory(name).await.expect("in-memory database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
     DbActor::spawn(DbActor::new(db))
 }
 

@@ -39,6 +39,7 @@ use crate::server::routes::interpret::SmInboundCompletionTracker;
 use std::str::FromStr;
 use std::sync::Arc;
 use waddle_xmpp::stream_management::persistence::{SmPersistenceError, SmReplayPayload};
+use waddle_xmpp::telemetry::attributes::TenantLabel;
 use xmpp_parsers::minidom::Element;
 use xmpp_parsers::stream_error::{DefinedCondition, StreamError};
 
@@ -1354,7 +1355,11 @@ async fn handle_xmpp_frame_impl(
             // longer freeze the connection's frame loop indefinitely; on elapse
             // an IQ get/set gets a conformant resource-constraint/wait error and
             // message/presence are dropped (logged + metered).
-            let backstop = StanzaBackstop::capture(&stanza, phase.bound_jid());
+            let backstop = StanzaBackstop::capture(
+                &stanza,
+                phase.bound_jid(),
+                TenantLabel::of(tenant.tenant_id()),
+            );
             // RFC 6120 §10.4: a message for a domain this deployment does
             // not serve belongs to the remote route, never to the ingress
             // authority's local delivery.

@@ -1,7 +1,5 @@
 use crate::config::LineageConfig;
 use crate::db::{ConnectionGuard, Database, DatabaseError, Row, Rows, Transaction, Value};
-use sqlx::sqlite::SqlitePool;
-use sqlx::Row as SqlxRow;
 
 use super::sql::{lineage_table_sql, read_row_sql, LINEAGE_COLUMNS, LINEAGE_FORMAT};
 use super::{DeploymentUuid, LineageError, LineageRecord, LineageUuid};
@@ -134,67 +132,6 @@ pub async fn verify(
     let result = verify_in_transaction(&mut tx, config).await?;
     tx.commit().await?;
     Ok(result)
-}
-
-/// Verify through a raw sqlx SQLite pool that owns the physical connection.
-pub async fn verify_via_sqlite_pool(
-    pool: &SqlitePool,
-    config: &LineageConfig,
-) -> Result<AttestedLineage, DatabaseError> {
-    ensure_single_row_sqlite(pool).await?;
-    let sql = read_row_sql("_lineage");
-    let row = sqlx::query(&sql)
-        .fetch_optional(pool)
-        .await
-        .map_err(DatabaseError::from)?;
-    let row = row.ok_or(LineageError::MissingRow)?;
-    let format: i64 = row.try_get(0).map_err(DatabaseError::from)?;
-    if format != LINEAGE_FORMAT {
-        return Err(LineageError::UnknownFormat { found: format }.into());
-    }
-    let lineage_uuid = row
-        .try_get::<String, _>(1)
-        .map_err(DatabaseError::from)?
-        .parse::<LineageUuid>()?;
-    let deployment_uuid = row
-        .try_get::<String, _>(2)
-        .map_err(DatabaseError::from)?
-        .parse::<DeploymentUuid>()?;
-    verify_deployment_uuid(
-        &LineageRecord {
-            format,
-            lineage_uuid,
-            deployment_uuid,
-        },
-        config,
-    )?;
-    Ok(AttestedLineage {
-        lineage_uuid,
-        deployment_uuid,
-    })
-}
-
-async fn ensure_single_row_sqlite(pool: &SqlitePool) -> Result<(), DatabaseError> {
-    let row = sqlx::query(
-        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN id = 1 THEN 0 ELSE 1 END), 0) FROM _lineage",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(DatabaseError::from)?;
-    let count: i64 = row.try_get(0).map_err(DatabaseError::from)?;
-    let stray: i64 = row.try_get(1).map_err(DatabaseError::from)?;
-    ensure_singleton_shape(count, stray)
-}
-
-/// Determine whether a raw SQLite pool is backed by SQLite's process-local
-/// in-memory store.
-pub async fn sqlite_pool_is_in_memory(pool: &SqlitePool) -> Result<bool, DatabaseError> {
-    let row = sqlx::query("PRAGMA database_list")
-        .fetch_one(pool)
-        .await
-        .map_err(DatabaseError::from)?;
-    let filename: String = row.try_get(2).map_err(DatabaseError::from)?;
-    Ok(matches!(filename.as_str(), "" | ":memory:"))
 }
 
 pub(super) async fn ensure_table_in_transaction(

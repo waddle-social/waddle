@@ -1,24 +1,17 @@
 use std::time::{Duration, Instant};
 
 use super::{IngressAuthority, IngressUnitOfWork, IngressUowError, SmSessionId, WireHandledCount};
-use crate::db::{Database, DatabaseConfig, DatabaseDriver, MigrationRunner};
+use crate::db::{Database, DatabaseConfig, DatabaseDriver};
 
-async fn fixture(pool_size: u32) -> (tempfile::TempDir, Database, IngressAuthority, SmSessionId) {
+async fn fixture() -> (tempfile::TempDir, Database, IngressAuthority, SmSessionId) {
     let directory = tempfile::tempdir().expect("database directory");
-    let config = DatabaseConfig {
-        pool_size,
-        ..DatabaseConfig::new(
-            DatabaseDriver::Sqlite,
-            directory.path().join("checkpoint.db").to_string_lossy(),
-        )
-    };
+    let config = DatabaseConfig::new(
+        DatabaseDriver::Sqlite,
+        directory.path().join("checkpoint.db").to_string_lossy(),
+    );
     let database = Database::from_config("resume-checkpoint", &config)
         .await
         .expect("file-backed SQLite database");
-    MigrationRunner::global()
-        .run(&database)
-        .await
-        .expect("migrate");
     let connection = database.guard().await.expect("connection");
     let mut rows = connection
         .query("PRAGMA journal_mode", ())
@@ -61,7 +54,7 @@ async fn assert_checkpoint(authority: &IngressAuthority, stream: &SmSessionId, e
 /// behind a steady stream of delivery writers failed with a storage error.
 #[tokio::test]
 async fn resume_checkpoint_reads_the_committed_value_while_a_writer_holds_the_lock() {
-    let (_directory, database, authority, stream) = fixture(3).await;
+    let (_directory, database, authority, stream) = fixture().await;
     let mut writer = database.begin_immediate().await.expect("hold writer");
     writer
         .execute(
@@ -86,48 +79,11 @@ async fn resume_checkpoint_reads_the_committed_value_while_a_writer_holds_the_lo
     assert_checkpoint(&authority, &stream, 7).await;
 }
 
-#[tokio::test]
-async fn resume_checkpoint_saturated_pool_times_out_and_releases_acquisition() {
-    let (_directory, database, authority, stream) = fixture(1).await;
-    let held = database.begin().await.expect("saturate pool");
-    let started = Instant::now();
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        authority.load_resume_checkpoint(&stream),
-    )
-    .await
-    .expect("bounded checkout");
-    assert!(matches!(result, Err(IngressUowError::Timeout)));
-    assert!(started.elapsed() >= Duration::from_millis(100));
-    held.commit().await.expect("release pooled connection");
-    assert_checkpoint(&authority, &stream, 3).await;
-}
-
-#[tokio::test]
-async fn cancelling_resume_checkpoint_releases_pool_waits() {
-    let (_directory, database, authority, stream) = fixture(1).await;
-    let held = database.begin().await.expect("hold the only connection");
-    {
-        let load = authority.load_resume_checkpoint(&stream);
-        tokio::pin!(load);
-        assert!(tokio::time::timeout(Duration::from_millis(50), &mut load)
-            .await
-            .is_err());
-        // Dropping the caller cancels its pool checkout.
-    }
-    held.commit().await.expect("release connection");
-    assert_checkpoint(&authority, &stream, 3).await;
-    assert!(
-        authority.drain_and_join(Duration::from_secs(1)).await,
-        "cancelled loader releases its admission guard"
-    );
-}
-
 /// A retirement of the stream on this node holds the stream exclusively, so
 /// a resume that reads meanwhile observes its outcome.
 #[tokio::test]
 async fn resume_checkpoint_observes_a_retirement_in_progress() {
-    let (_directory, database, authority, stream) = fixture(2).await;
+    let (_directory, database, authority, stream) = fixture().await;
     let retirement = authority.block_test_stream(&stream).await;
     let load = authority.load_resume_checkpoint(&stream);
     tokio::pin!(load);
@@ -156,7 +112,7 @@ async fn resume_checkpoint_observes_a_retirement_in_progress() {
 
 #[tokio::test]
 async fn resume_checkpoint_preserves_missing_malformed_epoch_and_lineage_failures() {
-    let (_directory, database, mut authority, stream) = fixture(2).await;
+    let (_directory, database, mut authority, stream) = fixture().await;
     assert_eq!(
         authority
             .load_resume_checkpoint(&SmSessionId::new("missing"))

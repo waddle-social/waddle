@@ -763,14 +763,6 @@ pub(crate) async fn assert_relayed_alias_in_prepared_transaction(
 }
 
 fn relayed_alias_lock_error(error: DatabaseError) -> IngressSubstrateError {
-    if let DatabaseError::Internal(sqlx::Error::Database(database)) = &error {
-        if database.code().as_deref() == Some("55P03") {
-            return IngressSubstrateError::Database {
-                retry_class: DbRetryClass::CanonicalLockContention,
-                cause: None,
-            };
-        }
-    }
     discard_database_error(error)
 }
 
@@ -1841,12 +1833,10 @@ pub(in crate::ingress_substrate) fn gc_error_from_database(error: DatabaseError)
 pub(in crate::ingress_substrate) fn database_timeout_kind(
     error: &DatabaseError,
 ) -> Option<DatabaseTimeoutKind> {
-    let DatabaseError::Internal(sqlx::Error::Database(database_error)) = error else {
-        return None;
-    };
-    match database_error.code().as_deref() {
-        Some("55P03") => Some(DatabaseTimeoutKind::Lock),
-        Some("57014") => Some(DatabaseTimeoutKind::Statement),
+    match error {
+        DatabaseError::Tenant(waddle_tenancy::TenantDbError::TransactionTimedOut) => {
+            Some(DatabaseTimeoutKind::Statement)
+        }
         _ => None,
     }
 }

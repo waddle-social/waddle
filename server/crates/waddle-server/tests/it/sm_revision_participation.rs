@@ -94,9 +94,6 @@ async fn initialize(db: &Database) {
     waddle_server::sm_persistence::bootstrap_portable_sm_owner_schema(db)
         .await
         .expect("portable schema");
-    bootstrap_revisioned_sm_owner_schema(db)
-        .await
-        .expect("revision schema");
 }
 
 async fn exercise(db: Database, second_db: Database) {

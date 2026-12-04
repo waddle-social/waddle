@@ -12,7 +12,7 @@ pub enum MigrateError {
     #[error("{0}")]
     Refused(String),
     #[error("control database: {0}")]
-    Source(#[from] sqlx::Error),
+    Source(#[from] turso::Error),
     #[error("tenant database: {0}")]
     Destination(#[from] waddle_tenancy::TenantDbError),
     #[error("{path}: {source}")]

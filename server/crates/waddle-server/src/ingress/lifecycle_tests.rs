@@ -308,20 +308,12 @@ async fn retirement_preserves_committed_batches(authority: &IngressAuthority) {
 #[tokio::test]
 async fn sqlite_retirement_preserves_committed_batches_after_cancellation() {
     let authority = authority().await;
-    crate::db::MigrationRunner::global()
-        .run(&authority.database)
-        .await
-        .expect("migrate ingress");
     retirement_preserves_committed_batches(&authority).await;
 }
 
 #[tokio::test]
 async fn retirement_scan_pages_past_live_streams_and_wraps() {
     let authority = authority().await;
-    crate::db::MigrationRunner::global()
-        .run(&authority.database)
-        .await
-        .expect("migrate");
     for index in 0..65 {
         authority
             .enroll_stream(&SmSessionId::new(format!("stream-{index:03}")))
@@ -359,10 +351,6 @@ async fn retirement_scan_pages_past_live_streams_and_wraps() {
 #[tokio::test]
 async fn sqlite_enrollment_checkpoint_and_retirement() {
     let authority = authority().await;
-    crate::db::MigrationRunner::global()
-        .run(&authority.database)
-        .await
-        .expect("migrate ingress");
     enrollment_checkpoint_and_retirement_round_trip(&authority).await;
 }
 
@@ -373,10 +361,6 @@ async fn boot_shares_the_global_sqlite_handle() {
     let database = Database::in_memory("ingress-boot")
         .await
         .expect("open test database");
-    crate::db::MigrationRunner::single()
-        .run(&database)
-        .await
-        .expect("migrate");
     let lineage = test_lineage_config();
     crate::db::lineage::enroll(&database, &lineage)
         .await

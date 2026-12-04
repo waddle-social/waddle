@@ -304,17 +304,13 @@ fn is_cached_preview_filename(filename: &str) -> bool {
 mod tests {
     use super::*;
     use crate::db::actor::{DbExecute, DbQueryOne};
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig, ValueExt};
+    use crate::db::{DatabaseConfig, DatabasePool, ValueExt};
     use crate::server::routes::websocket::link_preview_telemetry::recorded_events;
 
     async fn db_pool() -> DatabasePool {
-        let pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(pool.global())
-            .await
-            .expect("migrations");
         pool
     }
 

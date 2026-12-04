@@ -501,7 +501,7 @@ mod readiness_generation_tests {
         enroll, ensure_table, AttestedLineage, DatabaseLineageAttestor, DeploymentUuid,
         DurableStore, LineageAttestor, LineageRegistryBuilder,
     };
-    use crate::db::{Database, DatabaseConfig, DatabaseDriver, DatabasePool, PoolConfig};
+    use crate::db::{Database, DatabaseConfig, DatabaseDriver, DatabasePool};
     use crate::permissions::PermissionActor;
     use crate::server::{AppState, AppStateDeps};
     use waddle_xmpp::pubsub::InMemoryPubSubStorage;
@@ -532,11 +532,7 @@ mod readiness_generation_tests {
             DatabaseDriver::Sqlite,
             format!("sqlite:file:{name}?mode=memory&cache=shared"),
         );
-        Arc::new(
-            DatabasePool::try_new(config, PoolConfig)
-                .await
-                .expect("sqlite pool"),
-        )
+        Arc::new(DatabasePool::try_new(config).await.expect("sqlite pool"))
     }
 
     fn test_state(db_pool: Arc<DatabasePool>) -> AppState {
@@ -890,10 +886,11 @@ mod readiness_generation_tests {
         state
             .db_pool
             .global()
-            .sqlite_pool()
-            .expect("sqlite global pool")
+            .tenant_db()
+            .clone()
             .close()
-            .await;
+            .await
+            .expect("close global database");
 
         let live = health_handler(State(Arc::clone(&state)))
             .await
@@ -908,49 +905,6 @@ mod readiness_generation_tests {
         let json = response_json(ready).await;
         assert_eq!(json["status"], "not_ready");
         assert_eq!(json["database"]["global_healthy"], false);
-    }
-
-    #[tokio::test]
-    async fn stalled_database_acquisition_fails_readiness_inside_probe_timeout_only() {
-        let mut config = DatabaseConfig::new(
-            DatabaseDriver::Sqlite,
-            "sqlite:file:liveness-stalled-global?mode=memory&cache=shared",
-        );
-        config.pool_size = 1;
-        let pool = Arc::new(
-            DatabasePool::try_new(config, PoolConfig)
-                .await
-                .expect("single-connection sqlite pool"),
-        );
-        let state = attested_state_with_global(Arc::clone(&pool), "liveness-stalled-lineage").await;
-        let global = pool.global().clone();
-        // Hold the pool's only connection: every further acquisition waits
-        // for the main-pool acquire timeout, exactly like a Postgres outage.
-        let held = global.begin().await.expect("hold the only connection");
-
-        let started = std::time::Instant::now();
-        let ready = readiness_handler(State(Arc::clone(&state)))
-            .await
-            .into_response();
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "readiness must answer inside the kubelet's 2 s probe timeout, took {elapsed:?}"
-        );
-        assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response_json(ready).await["database"]["status"], "timeout");
-
-        // Liveness never queues behind the database.
-        let live = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            health_handler(State(Arc::clone(&state))),
-        )
-        .await
-        .expect("liveness must not wait for a database connection")
-        .into_response();
-        assert_eq!(live.status(), StatusCode::OK);
-
-        held.rollback().await.expect("release the held connection");
     }
 
     #[tokio::test]

@@ -775,6 +775,7 @@ impl ConnectionRegistry {
         let connections = self.connections.clone();
         let presence_states = self.presence_states.clone();
         let sm_stream_owners = self.sm_stream_owners.clone();
+        let tenant = self.tenant_label();
         move || {
             let entry = match connections.get(&jid) {
                 Some(entry) if entry.binding_id() == owner => entry.value().clone(),
@@ -798,6 +799,7 @@ impl ConnectionRegistry {
                         &connections,
                         &presence_states,
                         &sm_stream_owners,
+                        tenant,
                         &jid,
                         &entry.endpoint,
                     );
@@ -831,7 +833,7 @@ impl ConnectionRegistry {
         });
         if let Some((_, entry)) = &removed {
             entry.binding_permit.notify_revoked();
-            crate::metrics::adjust_connections_active(-1);
+            crate::metrics::adjust_connections_active(self.tenant_label(), -1);
             debug!(jid = %jid, "Evicted stale closed connection entry");
         }
     }
@@ -851,6 +853,7 @@ impl ConnectionRegistry {
             &self.connections,
             &self.presence_states,
             &self.sm_stream_owners,
+            self.tenant_label(),
             jid,
             endpoint,
         );
@@ -860,6 +863,7 @@ impl ConnectionRegistry {
         connections: &DashMap<FullJid, ConnectionEntry>,
         presence_states: &DashMap<FullJid, PresenceState>,
         sm_stream_owners: &DashMap<SmSessionId, FullJid>,
+        tenant: crate::telemetry::attributes::TenantLabel,
         jid: &FullJid,
         endpoint: &BindingOutboundEndpoint,
     ) {
@@ -874,7 +878,7 @@ impl ConnectionRegistry {
         });
         if let Some((_, entry)) = &removed {
             entry.binding_permit.notify_revoked();
-            crate::metrics::adjust_connections_active(-1);
+            crate::metrics::adjust_connections_active(tenant, -1);
             debug!(jid = %jid, "Evicted stale owned closed connection entry");
         }
     }

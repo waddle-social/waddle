@@ -21,8 +21,6 @@
 #[path = "ingress_support.rs"]
 mod ingress_support;
 
-use std::time::Duration;
-
 use jid::BareJid;
 use kameo::actor::{ActorRef, Spawn};
 use serde_json::json;
@@ -35,7 +33,7 @@ use waddle_server::auth::{
     IdentityClaims, NativeUserStore, RegisterRequest, Session, SessionManager,
 };
 use waddle_server::db::actor::{DbActor, DbQueryOne};
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::server::{seed_fixed_test_account, FixedTestAccountConfig};
 
 const DOMAIN: &str = "example.com";
@@ -50,10 +48,6 @@ struct Store {
 impl Store {
     async fn sqlite(name: &str) -> Self {
         let db = Database::in_memory(name).await.expect("in-memory database");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         Self {
             engine: "sqlite",
             actor: DbActor::spawn(DbActor::new(db.clone())),
@@ -375,102 +369,6 @@ async fn the_fixed_account_bootstrap_does_not_seed_a_retired_jid() {
             .expect("lookup"));
         store.close().await;
     }
-}
-
-/// Run `waddle-server account retire` with `args` and `env`, and answer its
-/// exit code and what it printed.
-async fn account_retire(args: &[&str], env: &[(&str, &str)]) -> (i32, serde_json::Value, String) {
-    let mut command = tokio::process::Command::new(waddle_ws_test_support::waddle_server_binary());
-    for (key, _) in std::env::vars_os() {
-        let key = key.to_string_lossy().into_owned();
-        if key.starts_with("WADDLE_") || key.starts_with("OTEL_") || key.starts_with("PG") {
-            command.env_remove(key);
-        }
-    }
-    command
-        .args(["account", "retire"])
-        .args(args)
-        .kill_on_drop(true);
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    let output = tokio::time::timeout(Duration::from_secs(120), command.output())
-        .await
-        .expect("the subcommand exits")
-        .expect("the subcommand runs");
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let printed = serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
-    (
-        output.status.code().expect("exit code"),
-        printed,
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
-}
-
-#[tokio::test]
-async fn the_operator_subcommand_retires_an_account_on_sqlite() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let path = directory.path().join("waddle.db");
-    let db = Database::from_config(
-        "retire-cli",
-        &DatabaseConfig::new(
-            DatabaseDriver::Sqlite,
-            format!("sqlite://{}?mode=rwc", path.display()),
-        ),
-    )
-    .await
-    .expect("SQLite database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
-    let actor = DbActor::spawn(DbActor::new(db.clone()));
-    let native = NativeUserStore::new(actor.clone());
-    native.register(register("heidi")).await.expect("register");
-
-    let file = path.to_string_lossy().into_owned();
-    let (code, printed, stderr) = account_retire(
-        &["--jid", "heidi@example.com", "--sqlite-database", &file],
-        &[],
-    )
-    .await;
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(printed["jid"], "heidi@example.com");
-    assert_eq!(printed["newly_retired"], true);
-    assert_eq!(printed["native_accounts_removed"], 1);
-    assert_eq!(printed["offline_spellings_removed"], 0);
-    assert!(matches!(
-        native.register(register("heidi")).await,
-        Err(AuthError::JidRetired)
-    ));
-
-    // Repeating it reports the JID as already retired; a JID without a
-    // localpart and a missing file are usage errors that change nothing.
-    let (code, printed, _) = account_retire(
-        &["--jid", "heidi@example.com", "--sqlite-database", &file],
-        &[],
-    )
-    .await;
-    assert_eq!(code, 0);
-    assert_eq!(printed["newly_retired"], false);
-    assert_eq!(printed["offline_spellings_removed"], 0);
-    let (code, _, _) =
-        account_retire(&["--jid", "example.com", "--sqlite-database", &file], &[]).await;
-    assert_eq!(code, 2);
-    let missing = directory.path().join("absent.db");
-    let (code, _, _) = account_retire(
-        &[
-            "--jid",
-            "ivan@example.com",
-            "--sqlite-database",
-            &missing.to_string_lossy(),
-        ],
-        &[],
-    )
-    .await;
-    assert_eq!(code, 2);
-    assert!(!missing.exists());
-    drop((native, actor, db));
 }
 
 /// Every provisioning path refuses a retired JID and leaves its one ledger

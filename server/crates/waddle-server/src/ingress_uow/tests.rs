@@ -9,7 +9,7 @@ use super::{
     IngressUnitOfWork, IngressUowError, SmIngressRepository, SmIngressStreamRepository,
 };
 use crate::config::LineageConfig;
-use crate::db::{lineage, Database, MigrationRunner};
+use crate::db::{lineage, Database};
 use crate::ingress_substrate::MessageEnvelope;
 
 #[tokio::test]
@@ -198,10 +198,6 @@ async fn sqlite_fixture(name: &str) -> (Database, IngressUnitOfWork) {
     let db = Database::in_memory(name)
         .await
         .expect("open SQLite database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrate SQLite database");
     let config = fixture_lineage_config();
     lineage::enroll(&db, &config)
         .await
@@ -218,23 +214,10 @@ async fn effect_intents_reconcile_authorities_and_repair_omissions_sqlite() {
     let mut transaction = EnteredTransaction::from_fixture_transaction(
         db.begin_immediate().await.expect("write transaction"),
     );
-    transaction
-        .execute_batch(
-            "CREATE TABLE ingress_messages (message_key TEXT PRIMARY KEY, retention_eligible_at TEXT NULL,
-                 envelope_version INTEGER NULL, envelope BLOB NULL);
-         CREATE TABLE ingress_effect_intents (
-             message_key TEXT NOT NULL REFERENCES ingress_messages(message_key),
-             effect_ordinal INTEGER NOT NULL, kind INTEGER NOT NULL,
-             semantic_identity_hash BLOB NOT NULL, payload_version INTEGER NOT NULL,
-             payload BLOB NOT NULL, PRIMARY KEY(message_key, kind, semantic_identity_hash),
-             UNIQUE(message_key, effect_ordinal));",
-        )
-        .await
-        .expect("effect tables");
     let key = MessageKey::new();
     transaction
         .execute(
-            "INSERT INTO ingress_messages(message_key) VALUES (?)",
+            "INSERT INTO ingress_messages(message_key, digest_version, digest) VALUES (?, 1, zeroblob(32))",
             crate::db_params![key.to_storage().to_string()],
         )
         .await
@@ -308,10 +291,6 @@ async fn inbox_projection_a_b_retry_a_applies_once_sqlite() {
     let db = Database::in_memory("inbox_projection_once")
         .await
         .expect("open SQLite database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("sqlite migrations");
     crate::inbox::DatabaseInboxStorage::from_database(db.clone())
         .await
         .expect("sqlite inbox");
@@ -334,10 +313,6 @@ async fn mam_repository_sqlite_preserves_recorded_identity_and_repair_timestamp(
     let db = Database::in_memory("mam_repository")
         .await
         .expect("open SQLite database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("sqlite migrations");
     let storage = crate::db::DatabaseMamStorage::new(db.clone());
     let archive: jid::BareJid = "archive@example.com".parse().expect("archive");
     let mut message = ArchivedMessage::for_test(

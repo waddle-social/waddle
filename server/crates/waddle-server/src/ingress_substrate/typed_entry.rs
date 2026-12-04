@@ -306,7 +306,7 @@ async fn enter_ingress_transaction<'a>(
     let acquisition = async {
         match request.acquisition {
             IngressEntryAcquisition::WriterDefault => db.begin_immediate().await,
-            IngressEntryAcquisition::Deferred => db.begin().await,
+            IngressEntryAcquisition::Deferred => db.begin_read().await,
         }
     };
     let mut transaction =

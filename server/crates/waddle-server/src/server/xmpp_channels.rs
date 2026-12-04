@@ -407,7 +407,7 @@ mod tests {
         upsert_xmpp_channel, PinPermission, XmppChannelUpsert,
     };
     use crate::db::actor::{DbExecute, DbQueryOne};
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use crate::server::tenant_scope::TenantKey;
 
     #[test]
@@ -450,13 +450,9 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_write_persists_canonical_group_dm_type() {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let db_actor = db_pool.global_actor().clone();
         upsert_xmpp_channel(
             db_actor.clone(),
@@ -498,13 +494,9 @@ mod tests {
 
     #[tokio::test]
     async fn rows_that_name_no_tenant_are_assigned_to_the_default_tenant_once() {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let actor = db_pool.global_actor().clone();
         // As a binary from before tenant-scoped catalogs writes it.
         actor

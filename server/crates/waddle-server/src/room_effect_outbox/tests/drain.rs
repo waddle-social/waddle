@@ -1521,8 +1521,8 @@ async fn inline_self_removal_still_returns_initiator_frame_when_sibling_send_tim
     )
     .await;
 
-    // Real time on purpose: a paused clock makes sqlx pool acquires race the
-    // auto-advanced deadline (instant PoolTimedOut under parallel load). The
+    // Real time on purpose: a paused clock makes database waits race the
+    // auto-advanced deadline (instant database timeouts under parallel load). The
     // backpressured sibling send times out on its own (~5s).
     let mut frames = drain_reservation_inline(state.as_ref(), &reservation, Some(&initiator))
         .await

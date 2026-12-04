@@ -10,7 +10,7 @@ use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
 use crate::config::ServerConfig;
 use crate::db::DatabaseDriver;
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::destination::FederationDisabled;
 use crate::dnd_projection::DndProjectionStore;
 use crate::dnd_reader::PepDndReader;
@@ -250,7 +250,7 @@ where
     let db_pool = match db_pool_override {
         Some(db_pool) => db_pool,
         None => Arc::new(
-            DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+            DatabasePool::try_new(DatabaseConfig::default())
                 .await
                 .expect("db pool"),
         ),
@@ -258,8 +258,6 @@ where
 
     // The schema baseline builds every table from an empty schema, so it
     // runs before any store constructor creates its own tables.
-    let runner = MigrationRunner::single();
-    runner.run(db_pool.global()).await.expect("migrations");
 
     let global = db_pool.global();
     let mam_storage: Arc<dyn MamStorage> =

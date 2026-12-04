@@ -89,10 +89,6 @@ pub fn build_config_map(
         spec.ws_keepalive.miss_limit.to_string(),
     );
     data.insert(
-        "WADDLE_INGRESS_DB_POOL_SIZE".to_owned(),
-        spec.ingress.pool_size.to_string(),
-    );
-    data.insert(
         "WADDLE_INGRESS_RETRY_ATTEMPTS".to_owned(),
         spec.ingress.retry_attempts.to_string(),
     );
@@ -209,19 +205,6 @@ fn insert_storage_env(
                     ws.spec.persistence.mount_path.trim_end_matches('/')
                 ),
             );
-            if let Some(pg) = &ws.spec.storage.postgres {
-                data.insert("WADDLE_DB_POOL_SIZE".to_owned(), pg.pool_size.to_string());
-                data.insert(
-                    "WADDLE_DB_CONTROL_PLANE_POOL_SIZE".to_owned(),
-                    pg.control_plane_pool_size.to_string(),
-                );
-                if let Some(timeout) = pg.acquire_timeout_secs {
-                    data.insert(
-                        "WADDLE_DB_ACQUIRE_TIMEOUT_SECS".to_owned(),
-                        timeout.to_string(),
-                    );
-                }
-            }
         }
     }
 }

@@ -30,9 +30,7 @@ use crate::auth::session_endings::{
     await_session_endings, prune_session_endings, request_session_ending, ReplicaEnding,
     SessionEndingError, SessionEndingReport, SESSION_ENDING_LAPSE_GRACE, SESSION_ENDING_LEASE_TTL,
 };
-use crate::db::{
-    select_schema_baseline_from_env, Database, DatabaseConfig, DatabaseDriver, DatabaseError,
-};
+use crate::db::{Database, DatabaseConfig, DatabaseDriver, DatabaseError};
 
 /// How a subcommand ended, as its process exit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,12 +206,6 @@ pub fn run_from_args() -> i32 {
             return error.exit_code();
         }
     };
-    // What migrations do with a database the retired migration history
-    // built is chosen once, before any step connects.
-    if let Err(message) = select_schema_baseline_from_env() {
-        eprintln!("error: {message}");
-        return ExitStatus::Usage.code();
-    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)

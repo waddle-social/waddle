@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use kameo::actor::{ActorRef, Spawn};
 use kameo::error::SendError;
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::permissions::host_grant::IssuancePolicy;
 use waddle_server::permissions::{
     ExclusiveRelationSwap, ListSubjects, Object, ObjectType, PermissionActor, PermissionError,
@@ -60,10 +60,6 @@ fn policy() -> IssuancePolicy {
 
 async fn database(name: &str) -> Arc<Database> {
     let db = Database::in_memory(name).await.expect("in-memory database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("deployment migrations");
     Arc::new(db)
 }
 

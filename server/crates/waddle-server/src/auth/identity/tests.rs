@@ -1,6 +1,6 @@
 use super::{AuthProviderConfig, IdentityClaims, IdentityService, Utc};
 use crate::auth::{AuthProviderKind, AuthProviderTokenEndpointAuthMethod};
-use crate::db::{Database, MigrationRunner};
+use crate::db::Database;
 use kameo::actor::Spawn;
 use serde_json::json;
 use std::sync::Arc;
@@ -48,10 +48,7 @@ async fn create_test_db() -> Arc<Database> {
     let db = Database::in_memory("test-identity-service")
         .await
         .expect("failed to create test database");
-    let db = Arc::new(db);
-    let runner = MigrationRunner::global();
-    runner.run(&db).await.expect("failed to run migrations");
-    db
+    Arc::new(db)
 }
 
 #[test]

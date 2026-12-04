@@ -24,8 +24,7 @@ async fn scalar(db: &Database, sql: &str) -> i64 {
 }
 
 async fn independent_database(fixture: &IngressFixture) -> Database {
-    let mut config = DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url());
-    config.pool_size = 2;
+    let config = DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url());
     Database::from_config("independent-outbox-boot", &config)
         .await
         .expect("independent pool")

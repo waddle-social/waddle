@@ -1096,6 +1096,7 @@ mod ingress_colocation_tests {
             crate::db::Database::open_local("separate-inbox", directory.path().join("inbox.db"))
                 .await
                 .expect("separate");
+        let baseline_objects = separate.schema_object_count().await;
         let error = create_ingress_inbox_storage(
             &ResolvedXmppDatabaseUrl::Explicit(separate.database_url().to_owned()),
             &global,
@@ -1107,12 +1108,9 @@ mod ingress_colocation_tests {
             error.downcast_ref::<IngressColocationError>(),
             Some(IngressColocationError::SqliteDatabase)
         ));
-        let objects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
-            .fetch_one(separate.sqlite_pool().expect("split SQLite pool"))
-            .await
-            .expect("split inbox database remains empty");
+        let objects = separate.schema_object_count().await;
         assert_eq!(
-            objects, 0,
+            objects, baseline_objects,
             "rejected inbox URL must not create schema objects"
         );
     }

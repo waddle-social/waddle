@@ -8,7 +8,7 @@ use waddle_extensions::{
     RoomObservationOutcome, RoomObservationScope, RoomObservationSubscription, Sha256Digest,
 };
 use waddle_server::config::LineageConfig;
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::ingress_uow::{
     initialize_room_observations, CanonicalMessageRepository, CapturedRoomSource,
     EffectIntentRepository, IngressUnitOfWork, RoomObservationRepository,
@@ -30,7 +30,6 @@ async fn attempt_one_unknown_after_send_quarantines_immediately_without_attempt_
     let db = Database::in_memory("quarantine_attempt_one")
         .await
         .expect("db");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     initialize_room_observations(&db)
         .await
         .expect("init room obs");

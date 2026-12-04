@@ -37,6 +37,9 @@ use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
 /// Gauges reuse this value/attribute shape without counter summation semantics.
 pub type CounterSample = (u64, Vec<(String, String)>);
 
+/// One exported `i64` gauge value and its complete attribute set.
+pub type I64GaugeSample = (i64, Vec<(String, String)>);
+
 /// Install a thread-scoped tracing subscriber backed by an in-memory OTel
 /// span exporter.
 ///
@@ -337,6 +340,29 @@ impl MetricsTestGuard {
         let mut samples: Option<Vec<CounterSample>> = None;
         self.each_metric(name, |metric| {
             let AggregatedMetrics::U64(MetricData::Gauge(gauge)) = metric.data() else {
+                return;
+            };
+            let entry = samples.get_or_insert_with(Vec::new);
+            for point in gauge.data_points() {
+                let mut attributes: Vec<(String, String)> = point
+                    .attributes()
+                    .map(|kv| (kv.key.as_str().to_string(), kv.value.to_string()))
+                    .collect();
+                attributes.sort();
+                entry.retain(|(_, existing)| existing != &attributes);
+                entry.push((point.value(), attributes));
+            }
+        });
+        samples
+    }
+
+    /// Latest exported `i64` gauge samples (an observable gauge reports
+    /// every attribute set on each collection), each with its sorted
+    /// attributes.
+    pub fn i64_gauge_samples(&self, name: &str) -> Option<Vec<I64GaugeSample>> {
+        let mut samples: Option<Vec<I64GaugeSample>> = None;
+        self.each_metric(name, |metric| {
+            let AggregatedMetrics::I64(MetricData::Gauge(gauge)) = metric.data() else {
                 return;
             };
             let entry = samples.get_or_insert_with(Vec::new);

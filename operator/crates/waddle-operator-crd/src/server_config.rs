@@ -410,9 +410,6 @@ pub struct GatewayRefSpec {
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct IngressSpec {
-    /// Ingress DB pool size (`1..=32`, default `4`).
-    #[serde(default = "default_ingress_pool_size")]
-    pub pool_size: u32,
     /// Ingress DB retry attempts (`1..=32`, default `5`).
     #[serde(default = "default_ingress_retry_attempts")]
     pub retry_attempts: u32,
@@ -451,7 +448,6 @@ pub struct IngressSpec {
 impl Default for IngressSpec {
     fn default() -> Self {
         Self {
-            pool_size: default_ingress_pool_size(),
             retry_attempts: default_ingress_retry_attempts(),
             enabled: false,
             gateway_ref: None,
@@ -706,10 +702,6 @@ const fn default_ws_interval_secs() -> u64 {
 
 const fn default_ws_miss_limit() -> u64 {
     2
-}
-
-const fn default_ingress_pool_size() -> u32 {
-    4
 }
 
 const fn default_ingress_retry_attempts() -> u32 {

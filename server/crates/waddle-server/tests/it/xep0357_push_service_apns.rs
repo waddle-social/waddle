@@ -1800,14 +1800,14 @@ async fn notification_wake_state(
     fixture: &ingress_support::IngressFixture,
     sender: Arc<dyn ApnsSender>,
 ) -> Arc<waddle_server::test_support::WebSocketState> {
-    use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
+    use waddle_server::db::{DatabaseConfig, DatabasePool};
     use waddle_server::test_support::{seed_local_account, websocket_state_with_ingress};
 
     let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared database pool"),
     );

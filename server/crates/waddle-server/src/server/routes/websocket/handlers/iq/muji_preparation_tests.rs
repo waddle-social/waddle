@@ -582,15 +582,9 @@ impl PublicationFixture {
         let mut state = create_test_websocket_state_with_sfu(sfu.clone() as Arc<_>).await;
         // A separate one-slot pool gives the test an actual blocked SQL
         // boundary without blocking room actor reads or authorization writes.
-        let database = Database::from_config(
-            "muji-retirement-reply",
-            &DatabaseConfig {
-                pool_size: 1,
-                ..DatabaseConfig::default()
-            },
-        )
-        .await
-        .expect("dedicated outbox database");
+        let database = Database::from_config("muji-retirement-reply", &DatabaseConfig::default())
+            .await
+            .expect("dedicated outbox database");
         let outbox = Arc::new(
             CallTeardownOutboxStore::try_new(database.clone())
                 .await
@@ -667,10 +661,11 @@ async fn assert_retirement_is_durable_before_reply(adapter: Adapter, outcome: Pu
     let transaction = if matches!(outcome, PublicationOutcome::ClosedDatabase) {
         fixture
             .database
-            .sqlite_pool()
-            .expect("SQLite pool")
+            .tenant_db()
+            .clone()
             .close()
-            .await;
+            .await
+            .expect("close database");
         None
     } else {
         Some(

@@ -536,17 +536,17 @@ dialect_tests!(
 #[cfg(feature = "test-support")]
 async fn reconcile_completed_groupchat_candidate(fixture: IngressFixture, retracts: Option<&str>) {
     use std::sync::Arc;
-    use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
+    use waddle_server::db::{DatabaseConfig, DatabasePool};
     use waddle_server::ingress::{RecoveryPreparation, RecoverySweepOutcome};
     use waddle_server::test_support::{
         reconcile_groupchat_notification_recovery_for_test, websocket_state_with_ingress,
     };
 
     let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared database pool"),
     );

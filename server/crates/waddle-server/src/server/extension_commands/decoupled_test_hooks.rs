@@ -31,7 +31,7 @@ use crate::config::{
     AuthConfig, AuthzBackendSelection, BrokerRuntimeConfig, IngressConfig, LineageConfig,
     LinkPreviewConfig, MaxWebSocketConnections, MultiTenantConfig, ServerConfig, ServerMode,
 };
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::destination::FederationDisabled;
 use crate::dnd_projection::DndProjectionStore;
 use crate::dnd_reader::PepDndReader;
@@ -121,14 +121,10 @@ pub async fn build_websocket_state_for_test(
 ) -> (Arc<WebSocketState>, GracefulShutdown) {
     let domain = domain.to_owned();
     let db_pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool"),
     );
-    MigrationRunner::single()
-        .run(db_pool.global())
-        .await
-        .expect("migrations");
 
     let global = db_pool.global();
     let mam_storage: Arc<dyn MamStorage> =

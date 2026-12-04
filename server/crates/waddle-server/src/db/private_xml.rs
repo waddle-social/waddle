@@ -29,17 +29,13 @@ pub(crate) fn upsert(jid: &BareJid, namespace: &str, xml_content: &str) -> DbExe
 #[cfg(test)]
 mod tests {
     use super::upsert;
-    use crate::db::{Database, MigrationRunner};
+    use crate::db::Database;
 
     #[tokio::test]
     async fn upsert_replaces_the_stored_element_on_sqlite() {
         let database = Database::in_memory("private-xml-upsert")
             .await
             .expect("in-memory SQLite database");
-        MigrationRunner::single()
-            .run(&database)
-            .await
-            .expect("apply migrations");
         let jid: jid::BareJid = "alice@example.test".parse().expect("bare JID");
         let connection = database.guard().await.expect("SQLite connection");
         for content in ["<first/>", "<second/>"] {

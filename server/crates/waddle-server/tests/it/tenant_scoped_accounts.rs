@@ -12,17 +12,13 @@ use waddle_server::auth::{
     AuthProviderTokenEndpointAuthMethod, NativeUserStore, RegisterRequest, Session, SessionManager,
 };
 use waddle_server::db::actor::{DbActor, DbQuery};
-use waddle_server::db::{Database, MigrationRunner, Value};
+use waddle_server::db::{Database, Value};
 
 const A: &str = "a.test";
 const B: &str = "b.test";
 
 async fn actor(name: &str) -> ActorRef<DbActor> {
     let db = Database::in_memory(name).await.expect("in-memory sqlite");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("run migrations");
     DbActor::spawn(DbActor::new(db))
 }
 

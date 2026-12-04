@@ -29,7 +29,9 @@ use url::{Origin, Url};
 use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::PermissionBackend;
 use waddle_xmpp::identity::CanonicalDomain;
-use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
+use waddle_xmpp::telemetry::attributes::{
+    set_served_tenants, MetricAttribute, TenantLabel, TenantManifestRejection,
+};
 use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
 
 use crate::auth::ProviderRegistry;
@@ -453,7 +455,7 @@ impl TenantHostResolver {
         let mut tenants = HashSet::new();
         tenants.insert(fallback.tenant_id.clone());
         by_host.insert(fallback.canonical_host.clone(), fallback.clone());
-        Self {
+        let resolver = Self {
             multi_tenant: false,
             fallback,
             table: RwLock::new(Arc::new(TenantRoutingTable {
@@ -466,7 +468,18 @@ impl TenantHostResolver {
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
-        }
+        };
+        resolver.publish_served_tenants();
+        resolver
+    }
+
+    /// Publish the ids of the tenants this resolver serves as the bounded
+    /// `tenant` telemetry label set. A tenant outside it, or none, is
+    /// exported as `unknown`; see
+    /// [`waddle_xmpp::telemetry::attributes::TenantLabel`].
+    fn publish_served_tenants(&self) {
+        let tenants = self.active_tenants();
+        set_served_tenants(tenants.iter().map(|tenant| &tenant.tenant_id));
     }
 
     /// A single-tenant resolver whose only tenant trusts the origins
@@ -553,6 +566,7 @@ impl TenantHostResolver {
             error!("TenantHostResolver lock poisoned; refusing to recover poisoned state");
             return;
         }
+        self.publish_served_tenants();
         self.table_generation
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
@@ -1263,6 +1277,9 @@ pub fn extract_normalized_host(
     Ok(lowered)
 }
 
+/// The `http_request` span field the resolved tenant label is recorded on.
+const TENANT_SPAN_FIELD: &str = waddle_xmpp::telemetry::attributes::TENANT_KEY;
+
 /// Axum middleware that strictly resolves [`ResolvedTenant`] from the HTTP
 /// `Host` header and attaches it to request extensions.
 pub async fn resolve_tenant_host(
@@ -1272,12 +1289,22 @@ pub async fn resolve_tenant_host(
 ) -> Response {
     match resolver.resolve_request(request.headers(), request.uri()) {
         Ok(resolved) => {
+            // The `http_request` span and the request-duration metric carry
+            // the bounded tenant label; the account domain and the `Host`
+            // string never do.
+            let tenant = TenantLabel::of(&resolved.tenant_id);
+            tracing::Span::current().record(TENANT_SPAN_FIELD, tenant.value());
             request.extensions_mut().insert(resolved);
-            next.run(request).await
+            let mut response = next.run(request).await;
+            response.extensions_mut().insert(tenant);
+            response
         }
         Err(err) => {
             warn!(error = %err, path = %request.uri().path(), "rejected request with invalid or unknown Host");
-            err.into_response()
+            tracing::Span::current().record(TENANT_SPAN_FIELD, TenantLabel::UNKNOWN.value());
+            let mut response = err.into_response();
+            response.extensions_mut().insert(TenantLabel::UNKNOWN);
+            response
         }
     }
 }

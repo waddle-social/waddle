@@ -151,7 +151,6 @@ mod tests {
         let db = Database::in_memory("occupancy-authority-ensure")
             .await
             .unwrap();
-        crate::db::MigrationRunner::global().run(&db).await.unwrap();
         let bot: FullJid = "stargate@extensions.example.com/bot".parse().unwrap();
         let first = OccupancySessionGeneration::mint();
         assert_eq!(ensure(&db, &bot, first).await.unwrap(), first);
@@ -164,7 +163,6 @@ mod tests {
     #[tokio::test]
     async fn replacement_rejects_departed_generation_and_missing_authority() {
         let db = Database::in_memory("occupancy-authority").await.unwrap();
-        crate::db::MigrationRunner::global().run(&db).await.unwrap();
         let jid: FullJid = "alice@example.com/desktop".parse().unwrap();
         let departed = OccupancySessionGeneration::mint();
         let replacement = OccupancySessionGeneration::mint();

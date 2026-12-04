@@ -468,11 +468,6 @@ impl From<IngressUowError> for NotificationAncestryLockError {
 
 impl From<DatabaseError> for NotificationAncestryLockError {
     fn from(error: DatabaseError) -> Self {
-        if let crate::db::DatabaseError::Internal(sqlx::Error::Database(database)) = &error {
-            if database.code().as_deref() == Some("55P03") {
-                return Self::Contended;
-            }
-        }
         Self::Failed(XmppError::internal(error.to_string()))
     }
 }

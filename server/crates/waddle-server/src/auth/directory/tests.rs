@@ -4,7 +4,7 @@ use super::{
 };
 use crate::auth::{NativeUserStore, RegisterRequest};
 use crate::db::actor::{DbActor, DbExecute, DbQuery};
-use crate::db::{Database, MigrationRunner, Value};
+use crate::db::{Database, Value};
 use kameo::actor::{ActorRef, Spawn};
 use std::sync::Arc;
 
@@ -13,10 +13,6 @@ async fn test_actor() -> ActorRef<DbActor> {
         .await
         .expect("create test database");
     let db = Arc::new(db);
-    MigrationRunner::global()
-        .run(&db)
-        .await
-        .expect("run migrations");
     DbActor::spawn(DbActor::new((*db).clone()))
 }
 
@@ -189,10 +185,6 @@ async fn existence_lookup_searches_the_key_indexes() {
     let db = Database::in_memory("test-local-directory-plan")
         .await
         .expect("create test database");
-    MigrationRunner::global()
-        .run(&db)
-        .await
-        .expect("run migrations");
     let actor = DbActor::spawn(DbActor::new(db.clone()));
     reconcile_local_accounts(&actor, &[])
         .await

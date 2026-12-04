@@ -1,7 +1,6 @@
 use super::XmppAppState;
 use crate::db::actor::DbActor;
 use crate::db::Database;
-use crate::db::MigrationRunner;
 use crate::permissions::{ObjectType, PermissionActor};
 use kameo::actor::{ActorRef, Spawn};
 use std::sync::Arc;
@@ -12,9 +11,6 @@ async fn create_test_db() -> (Arc<Database>, ActorRef<DbActor>) {
         .await
         .expect("Failed to create test database");
     let db = Arc::new(db);
-
-    let runner = MigrationRunner::global();
-    runner.run(&db).await.expect("Failed to run migrations");
 
     let actor = DbActor::spawn(DbActor::new((*db).clone()));
     (db, actor)

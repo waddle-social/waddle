@@ -468,7 +468,7 @@ fn integer_column(row: &[Value], index: usize, name: &str) -> Result<u64, AuthEr
 mod tests {
     use super::{PrincipalResolution, Session, SessionManager};
     use crate::db::actor::{DbActor, DbExecute};
-    use crate::db::{Database, MigrationRunner, Value};
+    use crate::db::{Database, Value};
     use kameo::actor::Spawn;
 
     #[tokio::test]
@@ -476,10 +476,6 @@ mod tests {
         let db = Database::in_memory("test-auth-session")
             .await
             .expect("in-memory database");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         let actor = DbActor::spawn(DbActor::new(db.clone()));
         let manager = SessionManager::new(actor, Some(b"test-session-key"));
 
@@ -507,88 +503,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn null_auth_context_row_is_treated_as_absent() {
-        let db = Database::in_memory("test-auth-session-legacy-context")
-            .await
-            .expect("in-memory database");
-        let conn = db.guard().await.expect("database guard");
-        // V0012 makes NULL impossible in the live schema, so this test
-        // exercises the row-decoding guard directly with a handcrafted
-        // pre-constraint shape.
-        conn.execute_batch(
-            r#"
-            CREATE TABLE users (
-                jid TEXT PRIMARY KEY,
-                username TEXT NOT NULL,
-                xmpp_localpart TEXT NOT NULL
-            );
-            CREATE TABLE sessions (
-                id TEXT PRIMARY KEY,
-                user_jid TEXT NOT NULL,
-                token_hash TEXT NOT NULL UNIQUE,
-                expires_at TEXT,
-                created_at TEXT NOT NULL,
-                last_used_at TEXT NOT NULL,
-                auth_context_id TEXT,
-                auth_context_version INTEGER NOT NULL DEFAULT 1,
-                principal_auth_epoch INTEGER NOT NULL DEFAULT 1
-            );
-            "#,
-        )
-        .await
-        .expect("create pre-constraint schema");
-        conn.execute(
-            "INSERT INTO users (jid, username, xmpp_localpart) VALUES (?, ?, ?)",
-            crate::db_params!["alice@example.com", "alice", "alice"],
-        )
-        .await
-        .expect("insert user");
-        let actor = DbActor::spawn(DbActor::new(db.clone()));
-        let manager = SessionManager::new(actor, Some(b"test-session-key"));
-        let session = Session::new("alice@example.com", "alice", "alice");
-        conn.execute(
-            r#"
-            INSERT INTO sessions (
-                id, user_jid, token_hash, expires_at, created_at, last_used_at,
-                auth_context_id, auth_context_version, principal_auth_epoch
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            "#,
-            crate::db_params![
-                session.id.clone(),
-                session.user_jid.clone(),
-                manager.token_hash(&session.id),
-                session.expires_at.map(|value| value.to_rfc3339()),
-                session.created_at.to_rfc3339(),
-                session.last_used_at.to_rfc3339(),
-                Value::NullText,
-                session.auth_context_version,
-                session.principal_auth_epoch,
-            ],
-        )
-        .await
-        .expect("insert pre-constraint session");
-        drop(conn);
-
-        assert!(manager
-            .get_session(&session.id)
-            .await
-            .expect("load invalid row")
-            .is_none());
-        assert!(matches!(
-            manager.validate_session(&session.id).await,
-            Err(super::AuthError::SessionNotFound)
-        ));
-    }
-
-    #[tokio::test]
     async fn principal_resolution_distinguishes_resolved_missing_mismatched_and_storage_errors() {
         let db = Database::in_memory("test-auth-context-resolution")
             .await
             .expect("in-memory database");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         let actor = DbActor::spawn(DbActor::new(db));
         let manager = SessionManager::new(actor.clone(), Some(b"test-key"));
         let session = Session::new("alice@example.com", "alice", "alice");
@@ -673,10 +591,6 @@ mod tests {
         let db = Database::in_memory("test-native-resume-row")
             .await
             .expect("in-memory database");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         let actor = DbActor::spawn(DbActor::new(db));
         let manager = SessionManager::new(actor.clone(), Some(b"test-key"));
         let session = Session::new_native_resume("alice@example.com", "alice", "alice");

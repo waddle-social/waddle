@@ -19,8 +19,9 @@ contracts list.
 Macro attributes come from the allowlist in
 `server/crates/waddle-xmpp/src/telemetry/attributes.rs`; instruments
 created directly set their attributes at each call site. No metric carries
-a JID, a stream id, a node id or any other identifier. Source paths below
-are relative to `server/crates/`.
+a JID, a stream id, a node id or any other identifier; the one operator
+identifier some of them carry is the bounded `tenant` attribute described
+below. Source paths below are relative to `server/crates/`.
 
 ## What the umbrella's list maps to
 
@@ -36,6 +37,60 @@ are relative to `server/crates/`.
 | Replay | `xmpp.sm.resume.results`, `xmpp.sm.resume.replayed`, `xmpp.sm.unacked.depth`, `xmpp.sm.unacked_evicted`, `xmpp.sm.handled_progress` |
 | Recovery | `ingress.maintenance.*`, `ingress.gc.*`, `ingress.recovery.reachability_blocked`, `xmpp.remote_owner_mirror.attempts`, `waddle.muc.destroy_completion.outcomes` |
 | Restricted database runtime | `waddle.restricted_runtime.startup.refusals`, `waddle.restricted_runtime.attach.failures` |
+
+## The `tenant` attribute
+
+Operators break the signals below down by tenant with a `tenant` attribute
+(Prometheus label `tenant`) on the metrics, and a `tenant` field on the
+spans, listed here. Its value is exactly one of:
+
+- the tenant id of a served tenant manifest, the canonical lowercase DNS
+  domain operators name the tenant by (`WADDLE_TENANTS_DIR/<tenant id>.json`),
+  or the process's default tenant on a single-tenant server; or
+- `unknown`, for a tenant this process does not serve, a request whose
+  `Host` no tenant serves, a path with no tenant (operational routes outside
+  the tenant middleware, a registry that is not tenant-scoped), and any
+  tenant past a cap.
+
+It is never an account, a JID, a room, a `Host` header, a stream id or free
+text. The type that produces it (`TenantLabel` in
+`waddle-xmpp/src/telemetry/attributes/tenant.rs`) is built only from a
+validated `TenantId`, which no JID is, and yields only a tenant the routing
+table published with `set_served_tenants` (on every manifest reload);
+every other id maps to `unknown`.
+
+**Cardinality bound.** The label space is at most 33 values: at most 32
+served tenants (`MAX_TENANT_LABELS`, taken in id order) plus `unknown`.
+Over the life of a process at most 256 distinct tenant ids are ever
+exported (`MAX_INTERNED_TENANTS`, counting ids a reload retired), after
+which a new id is `unknown`. A tenant added or removed by a manifest reload
+appears or disappears from the next sample. Because `tenant` multiplies the
+instrument's other dimensions it is a third dimension only where the
+others are small; `http.server.request.duration` (`route` x
+`status_class` x `tenant`) is the largest: with the 32 route templates
+and 5 status classes it stays under 5.4k series per pod only at the cap,
+and a deployment with a handful of tenants sees a small fraction of that.
+
+| Signal | Kind | Attributes besides `tenant` | Source of the tenant |
+|---|---|---|---|
+| `xmpp.connections.active` | gauge | `transport` | the connection registry's tenant (`ConnectionRegistry::for_tenant`), fixed at the registry's first connection change so a connection's increment and decrement share a series |
+| `xmpp.stanzas.processed`, `xmpp.stanza.latency`, `xmpp.stanza.handler.timeout` | counter, histogram, counter | `type`, `direction` / `type` / `kind`, `payload_ns` | the tenant of the connection that received the stanza |
+| `waddle.session.init.failed` | counter | `reason` | the tenant at whose domain the account that failed to bind is |
+| `http.server.request.duration` | histogram | `route`, `status_class` | the tenant the request's `Host` resolved to; `unknown` for an unserved `Host` and for routes outside the tenant middleware (`/health`, `/metrics`, ...) |
+| `http_request` span | span | `http.route`, `http.status_code` | as above, recorded on the span as `tenant` |
+| `xmpp.stanza.dispatch` span | span | `stanza_kind`, `payload_ns` | as the stanza metrics |
+| `xmpp.session.init` span | span | `reason` | as `waddle.session.init.failed` |
+
+Uploads and downloads (`/api/upload/{slot_id}`, `/api/files/...`) and the
+WebSocket upgrade (`/ws`) are covered by `http.server.request.duration` and
+the `http_request` span of their route. `xmpp.tenancy.push.unresolved` has no
+`tenant`: its notifications are unresolved by definition.
+
+Not yet tenant-labelled (follow-ups): the push pipeline and provider
+counters, `waddle.auth.failures` / `waddle.auth.success` /
+`xmpp.auth.attempts`, `waddle.messages.delivered`, the S2S metrics and the
+remaining authority metrics. Brokered inference has no instrument yet to
+label; its attribute enums in `attributes.rs` are not recorded.
 
 ## Authority, custody and progress metrics
 
@@ -177,7 +232,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 
 | Metric | Type | Unit | Attributes | Derived Prometheus name | Meaning |
 |---|---|---|---|---|---|
-| `http.server.request.duration` | histogram | `s` | `route`, `status_class` | `http_server_request_duration_seconds_bucket / _sum / _count` | HTTP server request duration. |
+| `http.server.request.duration` | histogram | `s` | `route`, `status_class`, `tenant` | `http_server_request_duration_seconds_bucket / _sum / _count` | HTTP server request duration. |
 | `ingress.alias.outcomes` | counter | `{event}` | `outcome` | `ingress_alias_outcomes_total` | Ingress authority alias.outcomes. |
 | `ingress.decisions` | counter | `{event}` | `class` | `ingress_decisions_total` | Ingress authority decisions. |
 | `ingress.effects.unresolved` | counter | `{event}` | `kind`, `phase` | `ingress_effects_unresolved_total` | Ingress authority effects.unresolved. |
@@ -264,7 +319,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.room_effect_outbox.drained` | counter | `1` | `janitor` | `waddle_room_effect_outbox_drained_total` | Completed room-effect outbox deliveries. |
 | `waddle.room_effect_outbox.requeued` | counter | `1` | `janitor` | `waddle_room_effect_outbox_requeued_total` | Room-effect outbox rows released for retry during a sweep. |
 | `waddle.room_effect_outbox.stale` | counter | `1` | `janitor` | `waddle_room_effect_outbox_stale_total` | Room-effect outbox rows discarded as stale during a sweep. |
-| `waddle.session.init.failed` | counter | `1` | `reason` | `waddle_session_init_failed_total` | Post-auth session initialization failures by reason; each one sent a client a stream-level internal-server-error. |
+| `waddle.session.init.failed` | counter | `1` | `reason`, `tenant` | `waddle_session_init_failed_total` | Post-auth session initialization failures by reason; each one sent a client a stream-level internal-server-error. |
 | `xmpp.muc.broadcast_build.duration` | histogram | `ms` | — | `xmpp_muc_broadcast_build_duration_milliseconds_bucket / _sum / _count` | MUC broadcast-build duration: groupchat broadcast accepted until the per-recipient outbound set is built. The full delivery fan-out interval is `xmpp.muc.fanout.latency`. |
 | `xmpp.muc.fanout.latency` | histogram | `ms` | — | `xmpp_muc_fanout_latency_milliseconds_bucket / _sum / _count` | MUC fanout latency: accepted groupchat broadcast until all per-recipient sends are enqueued. |
 | `xmpp.push.candidate_coalesced` | counter | `{notification}` | — | `xmpp_push_candidate_coalesced_total` | Duplicate XEP-0357 notification candidates coalesced at insertion. |
@@ -473,13 +528,13 @@ removals without respawning; it is not a restart count.
 | `xmpp.actor.requests.timeout` | u64_counter | `{request}` | Actor requests timed out waiting on mailbox or reply | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.actor.dead_detected` | u64_counter | `{actor}` | Actors a registry found dead and removed without respawning | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.auth.attempts` | u64_counter | `{attempt}` | Total authentication attempts | `waddle-xmpp/src/metrics.rs` |
-| `xmpp.connections.active` | i64_observable_gauge | `{connection}` | Current number of active XMPP connections | `waddle-xmpp/src/metrics.rs` |
+| `xmpp.connections.active` | i64_observable_gauge | `{connection}` | Current number of active XMPP connections, per `tenant` (attributes `transport`, `tenant`) | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.extensions.embeds.added` | u64_counter | `{embed}` | Extension embed elements added to messages | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.extensions.enrichment.latency` | f64_histogram | `ms` | Runtime extension link enrichment latency | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.muc.messages` | u64_counter | `{message}` | Total MUC messages sent | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.muc.occupants` | i64_observable_gauge | `{user}` | Current number of MUC occupants | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.muc.presence` | u64_counter | `{event}` | Total MUC presence events (joins and leaves) | `waddle-xmpp/src/metrics.rs` |
 | `xmpp.muc.rooms.active` | i64_observable_gauge | `{room}` | Current number of active MUC rooms | `waddle-xmpp/src/metrics.rs` |
-| `xmpp.stanza.handler.timeout` | u64_counter | `{stanza}` | Inbound stanza handlers that exceeded the per-connection wedge backstop | `waddle-xmpp/src/metrics.rs` |
-| `xmpp.stanza.latency` | f64_histogram | `ms` | XMPP stanza processing latency | `waddle-xmpp/src/metrics.rs` |
-| `xmpp.stanzas.processed` | u64_counter | `{stanza}` | Total XMPP stanzas processed | `waddle-xmpp/src/metrics.rs` |
+| `xmpp.stanza.handler.timeout` | u64_counter | `{stanza}` | Inbound stanza handlers that exceeded the per-connection wedge backstop (attributes `kind`, `payload_ns`, `tenant`) | `waddle-xmpp/src/metrics.rs` |
+| `xmpp.stanza.latency` | f64_histogram | `ms` | XMPP stanza processing latency (attributes `type`, `tenant`) | `waddle-xmpp/src/metrics.rs` |
+| `xmpp.stanzas.processed` | u64_counter | `{stanza}` | Total XMPP stanzas processed (attributes `type`, `direction`, `tenant`) | `waddle-xmpp/src/metrics.rs` |

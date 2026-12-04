@@ -651,17 +651,13 @@ pub fn resolve_server_owner_jids(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
 
     #[tokio::test]
     async fn cancelling_a_legacy_admission_owner_releases_its_capacity_hold() {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let state = Arc::new(AppState::new(Arc::new(db_pool)));
         let task_state = Arc::clone(&state);
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -684,13 +680,9 @@ mod tests {
 
     #[tokio::test]
     async fn new_with_deps_populates_admin_v2_dependencies() {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let state = AppState::new(Arc::new(db_pool));
 
         // pubsub_storage and room_registry are concrete handles — their

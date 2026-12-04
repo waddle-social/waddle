@@ -4,7 +4,7 @@ use super::{
 };
 use crate::config::ServerConfig;
 use crate::db::actor::{DbActor, DbExecute};
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::server::AppState;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -25,12 +25,7 @@ async fn create_test_auth_state_with_websocket_url(
     public_websocket_url: &url::Url,
 ) -> (Arc<AuthState>, kameo::actor::ActorRef<DbActor>) {
     let config = DatabaseConfig::default();
-    let pool_config = PoolConfig;
-    let db_pool = DatabasePool::try_new(config, pool_config).await.unwrap();
-    MigrationRunner::global()
-        .run(db_pool.global())
-        .await
-        .unwrap();
+    let db_pool = DatabasePool::try_new(config).await.unwrap();
     let actor = db_pool.global_actor().clone();
 
     let app_state = Arc::new(AppState::new(Arc::new(db_pool)));

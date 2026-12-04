@@ -159,7 +159,7 @@ async fn groupchat_notification_recovery_in_transaction_rolls_back_or_commits() 
 }
 
 #[tokio::test]
-async fn sqlx_inbox_storage_round_trips_entries() {
+async fn inbox_storage_round_trips_entries() {
     let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
         .await
         .expect("storage");
@@ -498,7 +498,7 @@ async fn upsert_reply_preserves_anchor_call_thread_metadata() {
 }
 
 #[tokio::test]
-async fn sqlx_inbox_storage_mark_read_returns_none_for_missing_row() {
+async fn inbox_storage_mark_read_returns_none_for_missing_row() {
     let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
         .await
         .expect("storage");
@@ -514,7 +514,7 @@ async fn sqlx_inbox_storage_mark_read_returns_none_for_missing_row() {
 }
 
 #[tokio::test]
-async fn sqlx_inbox_storage_thread_entries() {
+async fn inbox_storage_thread_entries() {
     let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
         .await
         .expect("storage");
@@ -707,7 +707,7 @@ async fn tracks_groupchat_notification_recovery(
 }
 
 #[tokio::test]
-async fn sqlx_inbox_storage_tracks_groupchat_notification_recovery() {
+async fn inbox_storage_tracks_groupchat_notification_recovery() {
     tracks_groupchat_notification_recovery(
         crate::ingress::test_support::IngressFixture::sqlite().await,
     )
@@ -715,7 +715,7 @@ async fn sqlx_inbox_storage_tracks_groupchat_notification_recovery() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlx_inbox_storage_persists_file_backing() {
+async fn inbox_storage_persists_file_backing() {
     let artifacts = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),
     )

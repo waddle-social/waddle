@@ -4,7 +4,7 @@ use super::Database;
 use std::time::Duration;
 
 /// Sweeps the caller's timeout across the whole acquisition so one of them
-/// lands between sqlx's `BEGIN IMMEDIATE` and the `Transaction` it guards. A
+/// lands between the owner thread's `BEGIN IMMEDIATE` and the `Transaction` it guards. A
 /// stranded lock makes the observer wait out `busy_timeout` and fail.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timed_out_begin_immediate_releases_the_write_lock() {

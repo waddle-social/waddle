@@ -20,10 +20,7 @@ async fn ingress_transaction_acquisition_expiry_maps_to_timeout_without_database
 async fn sqlite_ingress_begin_with_timeouts_bounds_held_writer() {
     let directory = tempfile::tempdir().expect("temporary SQLite directory");
     let path = directory.path().join("ingress-lock.db");
-    let config = DatabaseConfig {
-        pool_size: 2,
-        ..DatabaseConfig::new(DatabaseDriver::Sqlite, path.to_string_lossy().into_owned())
-    };
+    let config = DatabaseConfig::new(DatabaseDriver::Sqlite, path.to_string_lossy().into_owned());
     let db = Database::from_config("ingress-lock-timeout", &config)
         .await
         .expect("open file-backed SQLite database");
@@ -80,17 +77,14 @@ async fn assert_ingress_checkout_timeout(db: Database) {
 #[tokio::test]
 async fn sqlite_ingress_begin_with_timeouts_maps_pool_checkout_expiry_to_timeout() {
     let directory = tempfile::tempdir().expect("temporary SQLite directory");
-    let config = DatabaseConfig {
-        pool_size: 1,
-        ..DatabaseConfig::new(
-            DatabaseDriver::Sqlite,
-            directory
-                .path()
-                .join("checkout.db")
-                .to_string_lossy()
-                .into_owned(),
-        )
-    };
+    let config = DatabaseConfig::new(
+        DatabaseDriver::Sqlite,
+        directory
+            .path()
+            .join("checkout.db")
+            .to_string_lossy()
+            .into_owned(),
+    );
     let db = Database::from_config("ingress-checkout-timeout", &config)
         .await
         .expect("open SQLite database");

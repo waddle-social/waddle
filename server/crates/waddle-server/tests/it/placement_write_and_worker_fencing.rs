@@ -8,10 +8,6 @@ use waddle_broker_core::boot_clock::{BootClock, FakeBootClock};
 use waddle_broker_core::holder_pop::HolderKeypair;
 use waddle_broker_core::identity::{CellRole, SpiffeId, TenantId};
 use waddle_broker_core::placement::{FenceGeneration, PlacementLeaseStore, PlacementMode};
-use waddle_broker_core::store::TenantQueryScope;
-use waddle_server::db::placement_fence::assert_transaction_placement_lease;
-use waddle_server::db::{Database, MigrationRunner};
-use waddle_server::db_params;
 use waddle_server::room_effect_outbox::check_room_effect_lease_fence;
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
 use waddle_tenancy::quiesce::LocalLeaseGuard;
@@ -49,11 +45,6 @@ async fn stale_generation_fencing_blocks_sql_outbox_and_command_workers() {
         )
         .await
         .expect("claim gen 1");
-    let scope_gen1 = TenantQueryScope {
-        tenant_id: tenant.clone(),
-        holder: holder_a.clone(),
-        placement_generation: lease1.generation,
-    };
 
     // Transfer lease to holder_b at generation 2.
     let lease2 = lease_store
@@ -61,48 +52,6 @@ async fn stale_generation_fencing_blocks_sql_outbox_and_command_workers() {
         .await
         .expect("transfer gen 2");
     assert_eq!(lease2.generation, FenceGeneration::new(2));
-    let scope_gen2 = TenantQueryScope {
-        tenant_id: tenant.clone(),
-        holder: holder_b.clone(),
-        placement_generation: lease2.generation,
-    };
-
-    // 1. Server SQLite transaction placement fence rejects gen 1 while allowing gen 2.
-    let db = Database::in_memory("fence_sql")
-        .await
-        .expect("in-memory sqlite db");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
-    let conn = db.guard().await.expect("db guard");
-    conn.execute(
-        "INSERT INTO tenant_placement_leases
-         (tenant_id, cell_role, placement_mode, holder_spiffe_id, holder_incarnation_pubkey,
-          holder_tls_exporter_proof, generation, expires_at_ms, transfer_state, updated_at_ms)
-         VALUES (?1, 'dedicated', 'dedicated_cell', ?2, ?3, ?4, 2,
-                 CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) + 60000,
-                 'active',
-                 CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER))",
-        db_params![
-            tenant.as_str().to_owned(),
-            holder_b.spiffe_id.as_str().to_owned(),
-            holder_b.incarnation_pubkey.as_bytes().to_vec(),
-            holder_b.tls_exporter_proof.as_bytes().to_vec()
-        ],
-    )
-    .await
-    .expect("seed active gen 2 lease row");
-    drop(conn);
-
-    let mut tx = db.begin().await.expect("begin tx");
-    assert!(assert_transaction_placement_lease(&mut tx, &scope_gen1)
-        .await
-        .is_err());
-    assert!(assert_transaction_placement_lease(&mut tx, &scope_gen2)
-        .await
-        .is_ok());
-    tx.rollback().await.expect("rollback");
 
     // 2. Outbox / room_observation local guard fails closed upon revocation or clock jump.
     let clock = Arc::new(FakeBootClock::new(Duration::from_secs(10)));

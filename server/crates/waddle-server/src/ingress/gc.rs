@@ -291,7 +291,6 @@ pub(crate) async fn run_retention_gc_with_budget(
 mod tests {
     use super::super::maintenance::run_maintenance_pass;
     use super::*;
-    use crate::db::MigrationRunner;
     use crate::ingress_substrate::{record_message, terminalize_message};
     use waddle_xmpp::ingress::{MessageKey, SemanticDigest};
     use waddle_xmpp::telemetry::attributes::IngressGcOutcome;
@@ -366,10 +365,6 @@ mod tests {
         let database = Database::in_memory("ingress-gc")
             .await
             .expect("open SQLite");
-        MigrationRunner::single()
-            .run(&database)
-            .await
-            .expect("migrate SQLite");
         let key = MessageKey::new();
         let digest = SemanticDigest::from_storage(1, [7; 32]).expect("digest");
         let mut transaction = EnteredTransaction::from_fixture_transaction(
@@ -502,10 +497,6 @@ mod tests {
         let database = Database::from_config("unattested-gc", &config)
             .await
             .expect("database");
-        MigrationRunner::single()
-            .run(&database)
-            .await
-            .expect("migrate");
         unattested_boot_preserves_retention_rows(database).await;
     }
 

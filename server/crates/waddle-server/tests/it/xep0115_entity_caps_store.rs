@@ -11,7 +11,7 @@
 use waddle_server::db::entity_caps::{
     EntityCapsStore, PutOutcome, MAX_FEATURES, MAX_IDENTITIES, MAX_INFO_BYTES, MAX_ROWS,
 };
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_xmpp::disco::info::{Feature, Identity};
 use waddle_xmpp::xep::xep0115::{CachedDiscoInfo, CapsCacheKey};
 
@@ -19,10 +19,6 @@ async fn store() -> (Database, EntityCapsStore) {
     let db = Database::in_memory(&format!("entity-caps-{}", uuid::Uuid::new_v4()))
         .await
         .expect("in-memory database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
     let store = EntityCapsStore::new(db.clone());
     (db, store)
 }

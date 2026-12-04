@@ -12,8 +12,11 @@
 
 use opentelemetry::metrics::{Counter, Gauge, Histogram, Meter};
 use opentelemetry::KeyValue;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+use crate::telemetry::attributes::{MetricAttribute, TenantLabel};
 
 static METER: OnceLock<Meter> = OnceLock::new();
 
@@ -34,7 +37,13 @@ static MUC_ROOMS_ACTIVE: AtomicI64 = AtomicI64::new(0);
 /// exactly the seams that bump the legacy connected-users counter
 /// (register, unregister, and stale-channel eviction). Read by the
 /// observable connections gauge.
-static CONNECTIONS_ACTIVE: AtomicI64 = AtomicI64::new(0);
+///
+/// Kept per `tenant` label (a served tenant id or `unknown`, see
+/// [`TenantLabel`]); the label space is bounded by
+/// [`crate::telemetry::attributes::MAX_TENANT_LABELS`]. An entry stays at
+/// zero once its tenant has had a connection, so the series reports 0
+/// rather than disappearing.
+static CONNECTIONS_ACTIVE: Mutex<BTreeMap<&'static str, i64>> = Mutex::new(BTreeMap::new());
 
 fn meter() -> &'static Meter {
     METER.get_or_init(|| opentelemetry::global::meter("waddle-xmpp"))
@@ -109,10 +118,18 @@ fn ensure_pod_gauges() {
                 // from (#1330). A bare unit would suffix the name.
                 .with_unit("{connection}")
                 .with_callback(|observer| {
-                    observer.observe(
-                        CONNECTIONS_ACTIVE.load(Ordering::Relaxed),
-                        &[KeyValue::new("transport", "websocket")],
-                    );
+                    let Ok(connections) = CONNECTIONS_ACTIVE.lock() else {
+                        return;
+                    };
+                    for (tenant, count) in connections.iter() {
+                        observer.observe(
+                            *count,
+                            &[
+                                KeyValue::new("transport", "websocket"),
+                                KeyValue::new(crate::telemetry::attributes::TENANT_KEY, *tenant),
+                            ],
+                        );
+                    }
                 })
                 .build(),
             meter()
@@ -223,12 +240,13 @@ pub fn actor_dead_detected() -> Counter<u64> {
 // ============================================================================
 
 /// Record a stanza being processed.
-pub fn record_stanza(stanza_type: &str, direction: &str) {
+pub fn record_stanza(stanza_type: &str, direction: &str, tenant: TenantLabel) {
     stanzas_processed().add(
         1,
         &[
             KeyValue::new("type", stanza_type.to_string()),
             KeyValue::new("direction", direction.to_string()),
+            tenant.key_value(),
         ],
     );
 }
@@ -244,11 +262,13 @@ pub fn record_auth_attempt(mechanism: &str, success: bool) {
     );
 }
 
-/// Apply a ±1 delta to the per-pod connection count. Call `+1` exactly
-/// where a genuinely new registration lands and `-1` on unregister or
-/// stale-channel eviction.
-pub fn adjust_connections_active(delta: i64) {
-    CONNECTIONS_ACTIVE.fetch_add(delta, Ordering::Relaxed);
+/// Apply a ±1 delta to the per-pod connection count of `tenant`. Call `+1`
+/// exactly where a genuinely new registration lands and `-1` on unregister
+/// or stale-channel eviction, with the same `tenant` for both.
+pub fn adjust_connections_active(tenant: TenantLabel, delta: i64) {
+    if let Ok(mut connections) = CONNECTIONS_ACTIVE.lock() {
+        *connections.entry(tenant.as_str()).or_insert(0) += delta;
+    }
     ensure_pod_gauges();
 }
 
@@ -261,6 +281,11 @@ pub fn adjust_connections_active(delta: i64) {
 /// on the mutation paths stay as the safety net for hosts that never
 /// call this.
 pub fn init_pod_gauges() {
+    if let Ok(mut connections) = CONNECTIONS_ACTIVE.lock() {
+        connections
+            .entry(TenantLabel::UNKNOWN.as_str())
+            .or_insert(0);
+    }
     ensure_pod_gauges();
 }
 
@@ -274,10 +299,13 @@ pub fn publish_muc_rooms_active(count: i64) {
 }
 
 /// Record stanza processing latency in milliseconds.
-pub fn record_stanza_latency(latency_ms: f64, stanza_type: &str) {
+pub fn record_stanza_latency(latency_ms: f64, stanza_type: &str, tenant: TenantLabel) {
     stanza_latency().record(
         latency_ms,
-        &[KeyValue::new("type", stanza_type.to_string())],
+        &[
+            KeyValue::new("type", stanza_type.to_string()),
+            tenant.key_value(),
+        ],
     );
 }
 
@@ -342,12 +370,13 @@ pub fn record_actor_request_timeout(actor: &str, operation: &str, message_class:
 
 /// Record a per-stanza dispatch wedge-backstop timeout (#808), keyed by stanza
 /// kind (`iq`/`message`/`presence`) and the payload namespace.
-pub fn record_stanza_handler_timeout(stanza_kind: &str, payload_ns: &str) {
+pub fn record_stanza_handler_timeout(stanza_kind: &str, payload_ns: &str, tenant: TenantLabel) {
     stanza_handler_timeouts().add(
         1,
         &[
             KeyValue::new("kind", stanza_kind.to_string()),
             KeyValue::new("payload_ns", payload_ns.to_string()),
+            tenant.key_value(),
         ],
     );
 }
@@ -551,7 +580,7 @@ mod tests {
     #[tokio::test]
     async fn record_connection_count_emits_transport_gauge() {
         let guard = test_support::acquire().await;
-        adjust_connections_active(7);
+        adjust_connections_active(TenantLabel::UNKNOWN, 7);
 
         assert!(
             guard
@@ -559,6 +588,59 @@ mod tests {
                 .contains(&"xmpp.connections.active".to_string()),
             "connections gauge must export after an adjustment",
         );
+    }
+
+    #[tokio::test]
+    async fn connections_gauge_is_per_served_tenant_and_unknown_otherwise() {
+        use waddle_broker_core::identity::TenantId;
+
+        let guard = test_support::acquire().await;
+        let acme = TenantId::parse("gauge-acme.example").expect("tenant id");
+        let globex = TenantId::parse("gauge-globex.example").expect("tenant id");
+        let stranger = TenantId::parse("gauge-stranger.example").expect("tenant id");
+        crate::telemetry::attributes::set_served_tenants([&acme, &globex]);
+        // Other tests of this binary share the process-global `unknown`
+        // series, so assert its change rather than its absolute value.
+        let unknown_before = CONNECTIONS_ACTIVE
+            .lock()
+            .expect("connections lock")
+            .get("unknown")
+            .copied()
+            .unwrap_or(0);
+
+        adjust_connections_active(TenantLabel::of(&acme), 2);
+        adjust_connections_active(TenantLabel::of(&globex), 1);
+        // A tenant this process does not serve, and a path with no tenant
+        // at all, land on the single `unknown` series.
+        adjust_connections_active(TenantLabel::of(&stranger), 1);
+        adjust_connections_active(TenantLabel::of_optional(None), 1);
+        adjust_connections_active(TenantLabel::of(&acme), -1);
+
+        let samples = guard
+            .i64_gauge_samples("xmpp.connections.active")
+            .expect("connections gauge exported");
+        let value_of = |tenant: &str| {
+            samples
+                .iter()
+                .find(|(_, attributes)| {
+                    attributes.contains(&("tenant".to_string(), tenant.to_string()))
+                })
+                .map(|(value, _)| *value)
+        };
+        assert_eq!(value_of("gauge-acme.example"), Some(1));
+        assert_eq!(value_of("gauge-globex.example"), Some(1));
+        assert_eq!(value_of("unknown"), Some(unknown_before + 2));
+        assert_eq!(value_of("gauge-stranger.example"), None);
+        // Every series carries the transport and the tenant, nothing else.
+        for (_, attributes) in &samples {
+            let keys: Vec<&str> = attributes.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(keys, ["tenant", "transport"], "{attributes:?}");
+        }
+
+        adjust_connections_active(TenantLabel::of(&acme), -1);
+        adjust_connections_active(TenantLabel::of(&globex), -1);
+        adjust_connections_active(TenantLabel::UNKNOWN, -2);
+        crate::telemetry::attributes::set_served_tenants([]);
     }
 
     #[tokio::test]
@@ -624,9 +706,9 @@ mod tests {
     #[tokio::test]
     async fn stanza_handler_timeout_exports_canonical_counter_contract() {
         let guard = test_support::acquire().await;
-        record_stanza_handler_timeout("iq", "urn:test:wedged");
-        record_stanza_handler_timeout("iq", "urn:test:wedged");
-        record_stanza_handler_timeout("message", "");
+        record_stanza_handler_timeout("iq", "urn:test:wedged", TenantLabel::UNKNOWN);
+        record_stanza_handler_timeout("iq", "urn:test:wedged", TenantLabel::UNKNOWN);
+        record_stanza_handler_timeout("message", "", TenantLabel::UNKNOWN);
 
         // #1136: pin the canonical exported series — the name, the UCUM
         // annotation unit, and the two documented attribute axes — so the
@@ -653,15 +735,16 @@ mod tests {
             Some("{stanza}"),
         );
 
-        // A monotonic u64 sum with exactly the two documented attributes
-        // per point — no extra axes may creep in.
+        // A monotonic u64 sum with exactly the three documented attributes
+        // per point (the bounded `tenant` included) — no extra axes may
+        // creep in.
         let (monotonic, attribute_counts) = guard
             .counter_shape("xmpp.stanza.handler.timeout")
             .expect("timeout counter must export as a u64 sum");
         assert!(monotonic, "timeout counter must be monotonic");
         assert!(
-            attribute_counts.iter().all(|&count| count == 2),
-            "timeout attribute schema is exactly kind + payload_ns: {attribute_counts:?}",
+            attribute_counts.iter().all(|&count| count == 3),
+            "timeout attribute schema is exactly kind + payload_ns + tenant: {attribute_counts:?}",
         );
     }
 
@@ -669,19 +752,19 @@ mod tests {
     async fn all_pre_macro_instruments_export_ucum_unit_annotations() {
         let guard = test_support::acquire().await;
 
-        record_stanza("message", "inbound");
+        record_stanza("message", "inbound", TenantLabel::UNKNOWN);
         record_auth_attempt("SCRAM-SHA-256", true);
         record_muc_message();
         record_muc_presence("join");
-        adjust_connections_active(1);
+        adjust_connections_active(TenantLabel::UNKNOWN, 1);
         publish_muc_rooms_active(1);
         adjust_muc_occupant_total(1);
-        record_stanza_latency(1.0, "message");
+        record_stanza_latency(1.0, "message", TenantLabel::UNKNOWN);
         record_actor_mailbox_depth("user", "request", 1, 32);
         record_actor_mailbox_latency("user", "send", "request", 1.0);
         record_actor_request_dropped("user", "send", "request", "mailbox_full");
         record_actor_request_timeout("user", "send", "request");
-        record_stanza_handler_timeout("message", "jabber:client");
+        record_stanza_handler_timeout("message", "jabber:client", TenantLabel::UNKNOWN);
         record_actor_dead_detected("user", "panic");
         record_extension_enrichment(1.0, 1);
 

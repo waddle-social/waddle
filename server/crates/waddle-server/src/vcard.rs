@@ -156,7 +156,6 @@ fn db_err<E: std::fmt::Display>(e: E) -> VCardError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::MigrationRunner;
 
     async fn create_test_db() -> Arc<Database> {
         let db = Database::in_memory("test-vcard")
@@ -165,8 +164,6 @@ mod tests {
         let db = Arc::new(db);
 
         // Run migrations
-        let runner = MigrationRunner::global();
-        runner.run(&db).await.expect("Failed to run migrations");
 
         db
     }
