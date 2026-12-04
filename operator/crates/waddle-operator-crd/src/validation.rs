@@ -4,7 +4,8 @@ use std::fmt;
 use url::Url;
 
 use crate::dependencies::{
-    AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerSpec, OpenFgaDependencySpec,
+    AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerSpec, ExtensionCapabilityGrant,
+    ExtensionModuleSpec, ExtensionObservationScopeKind, ExtensionsSpec, OpenFgaDependencySpec,
     PostgresDependencySpec, PostgresSourceMode, RestrictedRuntimeSpec, SpiceDbDependencySpec,
     SpiceDbSourceMode, StorageBackendKind, StorageSpec,
 };
@@ -30,6 +31,7 @@ const RESERVED_OPERATOR_ENV_KEYS: &[&str] = &[
     "WADDLE_OPENFGA_API_TOKEN",
     "WADDLE_SCW_KMS_AUTH_TOKEN",
     "WADDLE_VAULT_TOKEN",
+    "WADDLE_EXTENSIONS_JSON",
     "WADDLE_CLUSTERING_KEYPAIR_POOL",
     "WADDLE_DB_RUNTIME_ATTESTATION",
     "WADDLE_RUNTIME_DB_PASSWORD",
@@ -134,6 +136,11 @@ pub enum ValidationViolation {
         max: u64,
         /// Supplied value.
         actual: u64,
+    },
+    /// Invalid `spec.extensions` setting.
+    InvalidExtensions {
+        /// Description of the invalid field.
+        detail: String,
     },
     /// `extraEnv` attempted to overwrite an operator-managed key.
     ReservedExtraEnvKey {
@@ -244,6 +251,7 @@ impl fmt::Display for ValidationViolation {
                 max,
                 actual,
             } => write!(f, "{field} ({actual}) must be between {min} and {max}"),
+            Self::InvalidExtensions { detail } => write!(f, "spec.extensions: {detail}"),
             Self::ReservedExtraEnvKey { key } => write!(
                 f,
                 "spec.extraEnv cannot override operator-managed variable {key}"
@@ -309,6 +317,9 @@ pub fn validate_spec(spec: &WaddleServerSpec) -> Result<ValidatedSpec, Validatio
     validate_authz(&spec.authz, &mut violations);
     if let Some(broker) = &spec.broker {
         validate_broker(broker, &mut violations);
+    }
+    if let Some(extensions) = &spec.extensions {
+        validate_extensions(extensions, &spec.persistence.mount_path, &mut violations);
     }
     validate_secrets(&spec.secrets, &mut violations);
     validate_numeric_knobs(spec, &mut violations);
@@ -1059,6 +1070,243 @@ fn validate_s3_and_s2s_and_env(spec: &WaddleServerSpec, violations: &mut Vec<Val
     }
 }
 
+/// Server defaults for the limits the operator cross-checks when only one side is set.
+const EXTENSION_DEFAULT_INVOCATION_TIMEOUT_MS: u32 = 45_000;
+const EXTENSION_DEFAULT_HTTP_TIMEOUT_MS: u32 = 30_000;
+/// Modules whose inference goes through the credential broker, never directly to a provider.
+const BROKERED_INFERENCE_MODULES: &[&str] = &["ai-chatbot", "jev-judgments"];
+
+fn validate_extensions(
+    extensions: &ExtensionsSpec,
+    persistence_mount_path: &str,
+    violations: &mut Vec<ValidationViolation>,
+) {
+    let mut invalid = |detail: String| {
+        violations.push(ValidationViolation::InvalidExtensions { detail });
+    };
+
+    if let Some(cache_dir) = extensions.cache_dir.as_deref() {
+        let mount = persistence_mount_path.trim_end_matches('/');
+        let under_mount = cache_dir
+            .strip_prefix(mount)
+            .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1);
+        if !under_mount || cache_dir.split('/').any(|part| part == "..") {
+            invalid(format!(
+                "cacheDir {cache_dir:?} must be an absolute path under persistence.mountPath ({persistence_mount_path})"
+            ));
+        }
+    }
+
+    let mut names = BTreeSet::new();
+    let mut namespaces = BTreeSet::new();
+    for (index, module) in extensions.modules.iter().enumerate() {
+        let at = format!("modules[{index}]");
+        if !names.insert(module.name.as_str()) {
+            invalid(format!("{at}.name {:?} is duplicated", module.name));
+        }
+        if !namespaces.insert(module.namespace.as_str()) {
+            invalid(format!(
+                "{at}.namespace {:?} is used by more than one module",
+                module.namespace
+            ));
+        }
+        validate_extension_module(module, &at, &mut invalid);
+    }
+}
+
+fn validate_extension_module(
+    module: &ExtensionModuleSpec,
+    at: &str,
+    invalid: &mut impl FnMut(String),
+) {
+    let bytes = module.name.as_bytes();
+    let edge_ok = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if !(bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && edge_ok(bytes.first())
+        && edge_ok(bytes.last()))
+    {
+        invalid(format!(
+            "{at}.name {:?} must be lowercase ASCII letters, digits and interior hyphens",
+            module.name
+        ));
+    }
+
+    let registry = module.registry.as_str();
+    let last_segment = registry.rsplit('/').next().unwrap_or(registry);
+    if registry.is_empty()
+        || registry.chars().any(char::is_whitespace)
+        || registry.contains('@')
+        || last_segment.contains(':')
+    {
+        invalid(format!(
+            "{at}.registry must be a repository without whitespace, tag or digest; set digest separately"
+        ));
+    }
+
+    let digest_ok = module.digest.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    if !digest_ok {
+        invalid(format!("{at}.digest must use sha256:<64 lowercase hex>"));
+    } else if module
+        .digest
+        .bytes()
+        .skip("sha256:".len())
+        .all(|b| b == b'0')
+    {
+        invalid(format!(
+            "{at}.digest must not be the all-zero placeholder digest"
+        ));
+    }
+
+    let namespace = module.namespace.as_str();
+    if namespace.is_empty() {
+        invalid(format!("{at}.namespace must not be empty"));
+    } else if namespace.starts_with("urn:xmpp:")
+        || namespace.starts_with("jabber:")
+        || namespace.starts_with("http://jabber.org/")
+    {
+        invalid(format!(
+            "{at}.namespace {namespace:?} is an official XMPP namespace; Waddle-specific extensions must not use it"
+        ));
+    }
+
+    let grants: BTreeSet<_> = module.capability_grants.iter().copied().collect();
+    if grants.len() != module.capability_grants.len() {
+        invalid(format!("{at}.capabilityGrants contains duplicates"));
+    }
+    let grants_http = grants.contains(&ExtensionCapabilityGrant::OutboundHttpRequest);
+    if grants_http != !module.allowed_http_origins.is_empty() {
+        invalid(format!(
+            "{at}: outbound.http.request and allowedHttpOrigins must be set together"
+        ));
+    }
+    for origin in &module.allowed_http_origins {
+        let valid = Url::parse(origin).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && !origin.ends_with('/')
+        });
+        if !valid {
+            invalid(format!(
+                "{at}.allowedHttpOrigins entry {origin:?} must be https://host[:port]"
+            ));
+        }
+    }
+    for room in &module.provider_room_grants {
+        if room.parse::<jid::BareJid>().is_err() {
+            invalid(format!(
+                "{at}.providerRoomGrants entry {room:?} must be a bare JID"
+            ));
+        }
+    }
+    if let Some(config) = &module.config {
+        if !config.is_object() {
+            invalid(format!("{at}.config must be an object"));
+        }
+    }
+
+    if let Some(observation) = &module.room_observation {
+        if !grants.contains(&ExtensionCapabilityGrant::MessageObserve) {
+            invalid(format!(
+                "{at}.roomObservation requires the message.observe grant"
+            ));
+        }
+        let scope = &observation.scope;
+        match (scope.kind, &scope.rooms) {
+            (ExtensionObservationScopeKind::Rooms, Some(rooms)) => {
+                let distinct: BTreeSet<_> = rooms.iter().collect();
+                if distinct.len() != rooms.len() {
+                    invalid(format!(
+                        "{at}.roomObservation.scope.rooms contains duplicates"
+                    ));
+                }
+                for room in rooms {
+                    if room.parse::<jid::BareJid>().is_err() {
+                        invalid(format!(
+                            "{at}.roomObservation.scope.rooms entry {room:?} must be a bare JID"
+                        ));
+                    }
+                }
+            }
+            (ExtensionObservationScopeKind::AllHostedRooms, None) => {}
+            _ => invalid(format!(
+                "{at}.roomObservation.scope.rooms is required for kind rooms and forbidden for all-hosted-rooms"
+            )),
+        }
+        if observation.generation == 0 {
+            invalid(format!("{at}.roomObservation.generation must be positive"));
+        }
+        if observation
+            .max_concurrent
+            .is_some_and(|n| !(1..=64).contains(&n))
+        {
+            invalid(format!(
+                "{at}.roomObservation.maxConcurrent must be between 1 and 64"
+            ));
+        }
+    }
+
+    if let Some(limits) = &module.runtime_limits {
+        let invocation = limits
+            .invocation_timeout_ms
+            .unwrap_or(EXTENSION_DEFAULT_INVOCATION_TIMEOUT_MS);
+        let http = limits
+            .http_timeout_ms
+            .unwrap_or(EXTENSION_DEFAULT_HTTP_TIMEOUT_MS);
+        if http > invocation {
+            invalid(format!(
+                "{at}.runtimeLimits.httpTimeoutMs ({http}) must not exceed invocationTimeoutMs ({invocation}); the server defaults are {EXTENSION_DEFAULT_HTTP_TIMEOUT_MS} and {EXTENSION_DEFAULT_INVOCATION_TIMEOUT_MS}"
+            ));
+        }
+    }
+
+    if BROKERED_INFERENCE_MODULES.contains(&module.name.as_str()) {
+        let name = &module.name;
+        if module
+            .config
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|config| config.contains_key("api_key"))
+        {
+            invalid(format!(
+                "{at} {name} uses brokered inference and must not configure plaintext api_key"
+            ));
+        }
+        if grants_http || !module.allowed_http_origins.is_empty() {
+            invalid(format!(
+                "{at} {name} uses brokered inference and must not grant outbound.http.request or declare allowedHttpOrigins"
+            ));
+        }
+        if name == "ai-chatbot"
+            && module
+                .config
+                .as_ref()
+                .and_then(|config| config.get("model"))
+                .is_none()
+        {
+            invalid(format!("{at}.config.model is required for ai-chatbot"));
+        }
+        if name == "jev-judgments"
+            && module
+                .room_observation
+                .as_ref()
+                .is_some_and(|o| o.scope.kind == ExtensionObservationScopeKind::AllHostedRooms)
+        {
+            invalid(format!(
+                "{at} jev-judgments must use explicit rooms scope and reject all-hosted-rooms"
+            ));
+        }
+    }
+}
+
 fn validate_resource_name(
     raw: &str,
     field: &'static str,
@@ -1230,7 +1478,8 @@ mod tests {
         });
         spec.extensions = Some(ExtensionsSpec {
             enabled: true,
-            plugins_dir: None,
+            cache_dir: None,
+            modules: Vec::new(),
         });
         spec
     }

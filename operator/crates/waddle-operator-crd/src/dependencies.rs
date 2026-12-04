@@ -254,16 +254,258 @@ pub struct BrokerSpec {
     pub cell_spiffe_id: Option<String>,
 }
 
-/// Waddle server extension runtime configuration (`WADDLE_EXTENSIONS_*`).
+/// Waddle server extension runtime configuration, rendered into `WADDLE_EXTENSIONS_JSON`.
+///
+/// Mirrors the Helm chart's `extensions` values. Modules are immutable OCI artifacts pinned
+/// by digest; the server pulls and verifies each one into `cacheDir` at startup, so the
+/// operator adds no volumes, init containers or image layers. The cache directory lives on
+/// the server's persistence mount (a PVC or an `emptyDir`), which is always writable.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[x_kube(
+    validation = "!has(self.modules) || self.modules.all(m, self.modules.exists_one(o, o.name == m.name))"
+)]
 pub struct ExtensionsSpec {
-    /// Enable server extensions (`WADDLE_EXTENSIONS_ENABLED`).
+    /// Enable the server extensions runtime (`enabled` in `WADDLE_EXTENSIONS_JSON`).
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Optional path to extension plugin modules (`WADDLE_EXTENSIONS_PLUGINS_DIR`).
+    /// Absolute directory in which pulled Wasm components are cached (`cacheDir`). Defaults to
+    /// `<persistence.mountPath>/extensions`; it must lie under `persistence.mountPath`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugins_dir: Option<String>,
+    #[schemars(length(max = 253))]
+    #[x_kube(validation = "self.startsWith('/') && !self.contains('..') && size(self) > 1")]
+    pub cache_dir: Option<String>,
+    /// Extension modules loaded at server startup, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
+    pub modules: Vec<ExtensionModuleSpec>,
+}
+
+/// Host capability an extension module may be granted. The runtime grants the intersection of
+/// these and the capabilities the module's own manifest requests.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+)]
+pub enum ExtensionCapabilityGrant {
+    /// Emit a durable room-observation result for host-owned publication.
+    #[serde(rename = "room.result.publish")]
+    RoomResultPublish,
+    /// Attach validated metadata and payloads to a message.
+    #[serde(rename = "message.enrich")]
+    MessageEnrich,
+    /// Receive room-message observation hooks.
+    #[serde(rename = "message.observe")]
+    MessageObserve,
+    /// Discover channels through the authorized host service.
+    #[serde(rename = "host.channels.read")]
+    HostChannelsRead,
+    /// Discover community spaces through the authorized host service.
+    #[serde(rename = "host.spaces.read")]
+    HostSpacesRead,
+    /// Read permitted room membership or occupancy information.
+    #[serde(rename = "host.members.read")]
+    HostMembersRead,
+    /// Read visible account resource presence.
+    #[serde(rename = "host.presence.read")]
+    HostPresenceRead,
+    /// Query authorized message archives.
+    #[serde(rename = "host.mam.read")]
+    HostMamRead,
+    /// Read an authorized account roster.
+    #[serde(rename = "host.roster.read")]
+    HostRosterRead,
+    /// Send messages through host-mediated XMPP services.
+    #[serde(rename = "host.message.send")]
+    HostMessageSend,
+    /// Make bounded HTTP requests to `allowedHttpOrigins`.
+    #[serde(rename = "outbound.http.request")]
+    OutboundHttpRequest,
+    /// Expose and handle XMPP ad-hoc commands.
+    #[serde(rename = "commands")]
+    Commands,
+    /// Offer and invoke signed extension launch actions.
+    #[serde(rename = "launch")]
+    Launch,
+    /// Publish payloads to declared PubSub nodes.
+    #[serde(rename = "pubsub.publish")]
+    PubSubPublish,
+    /// Return immutable artifact references.
+    #[serde(rename = "artifact.reference")]
+    ArtifactReference,
+    /// Expose declarative views and discoverable routes rendered by the host.
+    #[serde(rename = "ui.declarative")]
+    UiDeclarative,
+}
+
+impl ExtensionCapabilityGrant {
+    /// Canonical wire token used in `WADDLE_EXTENSIONS_JSON`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RoomResultPublish => "room.result.publish",
+            Self::MessageEnrich => "message.enrich",
+            Self::MessageObserve => "message.observe",
+            Self::HostChannelsRead => "host.channels.read",
+            Self::HostSpacesRead => "host.spaces.read",
+            Self::HostMembersRead => "host.members.read",
+            Self::HostPresenceRead => "host.presence.read",
+            Self::HostMamRead => "host.mam.read",
+            Self::HostRosterRead => "host.roster.read",
+            Self::HostMessageSend => "host.message.send",
+            Self::OutboundHttpRequest => "outbound.http.request",
+            Self::Commands => "commands",
+            Self::Launch => "launch",
+            Self::PubSubPublish => "pubsub.publish",
+            Self::ArtifactReference => "artifact.reference",
+            Self::UiDeclarative => "ui.declarative",
+        }
+    }
+}
+
+/// One digest-pinned extension module in `spec.extensions.modules`.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[x_kube(
+    validation = "!has(self.roomObservation) || (has(self.capabilityGrants) && self.capabilityGrants.exists(g, g == 'message.observe'))",
+    validation = "!has(self.allowedHttpOrigins) || size(self.allowedHttpOrigins) == 0 || (has(self.capabilityGrants) && self.capabilityGrants.exists(g, g == 'outbound.http.request'))",
+    validation = "!has(self.capabilityGrants) || !self.capabilityGrants.exists(g, g == 'outbound.http.request') || (has(self.allowedHttpOrigins) && size(self.allowedHttpOrigins) > 0)"
+)]
+pub struct ExtensionModuleSpec {
+    /// Plugin identifier: lowercase ASCII letters, digits and interior hyphens. Tenants enable
+    /// the module by this name in `WaddleTenant.spec.extensions.enabledPlugins`.
+    #[schemars(length(min = 1, max = 63))]
+    #[x_kube(validation = r#"self.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')"#)]
+    pub name: String,
+    /// OCI repository of the module artifact, without a tag or digest.
+    #[schemars(length(min = 1, max = 253))]
+    #[x_kube(
+        validation = r#"!self.contains('@') && !self.matches(':[^/]+$') && !self.matches('\\s')"#
+    )]
+    pub registry: String,
+    /// Immutable artifact digest, `sha256:` followed by 64 lowercase hex characters.
+    #[x_kube(
+        validation = r#"self.matches('^sha256:[a-f0-9]{64}$') && self != 'sha256:0000000000000000000000000000000000000000000000000000000000000000'"#
+    )]
+    pub digest: String,
+    /// Payload namespace the module serves. Official XMPP namespaces are reserved. The operator
+    /// also rejects two modules sharing one namespace (not CEL: `namespace` is a CEL keyword).
+    #[schemars(length(min = 1, max = 253))]
+    #[x_kube(
+        validation = r#"!self.startsWith('urn:xmpp:') && !self.startsWith('jabber:') && !self.startsWith('http://jabber.org/')"#
+    )]
+    pub namespace: String,
+    /// Guest configuration passed to module initialization. Secrets do not belong here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_form_object_schema")]
+    pub config: Option<serde_json::Value>,
+    /// Host capabilities granted to the module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    #[x_kube(validation = "self.all(g, self.exists_one(o, o == g))")]
+    pub capability_grants: Vec<ExtensionCapabilityGrant>,
+    /// HTTPS origins (`https://host[:port]`) the module may reach with `outbound.http.request`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), inner(length(max = 262)))]
+    #[x_kube(validation = r#"self.all(o, o.matches('^https://[^/?#@]+$'))"#)]
+    pub allowed_http_origins: Vec<String>,
+    /// Bare room JIDs the module may target from provider webhook invocations without a user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), inner(length(max = 1023)))]
+    #[x_kube(validation = r#"self.all(j, j.matches('^[^@/\\s]+@[^@/\\s]+$'))"#)]
+    pub provider_room_grants: Vec<String>,
+    /// Opt-in durable room observation. Omit to subscribe to no rooms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_observation: Option<ExtensionRoomObservationSpec>,
+    /// Per-invocation limits; omitted fields keep the server defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_limits: Option<ExtensionRuntimeLimitsSpec>,
+}
+
+/// Rooms an extension observes.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionObservationScopeKind {
+    /// Only `scope.rooms`; an empty list revokes every room selection.
+    #[serde(rename = "rooms")]
+    Rooms,
+    /// Every room the owning tenant hosts.
+    #[serde(rename = "all-hosted-rooms")]
+    AllHostedRooms,
+}
+
+/// Rooms selected for observation.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[x_kube(
+    validation = "(self.kind == 'rooms') == has(self.rooms)",
+    validation = "!has(self.rooms) || self.rooms.all(r, self.rooms.exists_one(o, o == r))"
+)]
+pub struct ExtensionObservationScopeSpec {
+    /// Scope selector.
+    pub kind: ExtensionObservationScopeKind,
+    /// Bare room JIDs; required for `rooms`, forbidden for `all-hosted-rooms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 256), inner(length(max = 1023)))]
+    pub rooms: Option<Vec<String>>,
+}
+
+/// Explicit opt-in to durable room observation for one extension module.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRoomObservationSpec {
+    /// Positive generation fencing stale observation configuration. Increase it whenever the
+    /// artifact, configuration, grants, origins, scope or limits change.
+    #[schemars(range(min = 1))]
+    pub generation: u64,
+    /// Rooms to observe.
+    pub scope: ExtensionObservationScopeSpec,
+    /// Per-replica concurrent invocation limit (server default `4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 64))]
+    pub max_concurrent: Option<u32>,
+}
+
+/// Execution and network bounds applied to each invocation of an extension module.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+#[x_kube(
+    validation = "!has(self.httpTimeoutMs) || !has(self.invocationTimeoutMs) || self.httpTimeoutMs <= self.invocationTimeoutMs"
+)]
+pub struct ExtensionRuntimeLimitsSpec {
+    /// Maximum time for one guest call, in milliseconds (server default `45000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 120_000))]
+    pub invocation_timeout_ms: Option<u32>,
+    /// Wasm instruction-fuel budget per invocation (server default `50000000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1_000_000_000))]
+    pub wasm_fuel: Option<u64>,
+    /// Linear memory budget in bytes (server default 64 MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1_048_576, max = 268_435_456))]
+    pub memory_bytes: Option<u64>,
+    /// Maximum time for each outbound HTTP request, in milliseconds (server default `30000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 120_000))]
+    pub http_timeout_ms: Option<u32>,
+    /// Maximum outbound request body bytes (server default 256 KiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1_048_576))]
+    pub http_max_request_bytes: Option<u32>,
+    /// Maximum accepted response body bytes (server default 1 MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 4_194_304))]
+    pub http_max_response_bytes: Option<u32>,
+    /// Maximum outbound HTTP requests per invocation (server default `32`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 64))]
+    pub http_max_requests: Option<u32>,
+}
+
+fn free_form_object_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "x-kubernetes-preserve-unknown-fields": true
+    })
 }
 
 /// Source mode for PostgreSQL connectivity.

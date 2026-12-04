@@ -411,15 +411,220 @@ spec:
                 description: Optional server extensions runtime configuration.
                 nullable: true
                 properties:
-                  enabled:
-                    default: true
-                    description: Enable server extensions (`WADDLE_EXTENSIONS_ENABLED`).
-                    type: boolean
-                  pluginsDir:
-                    description: Optional path to extension plugin modules (`WADDLE_EXTENSIONS_PLUGINS_DIR`).
+                  cacheDir:
+                    description: |-
+                      Absolute directory in which pulled Wasm components are cached (`cacheDir`). Defaults to
+                      `<persistence.mountPath>/extensions`; it must lie under `persistence.mountPath`.
+                    maxLength: 253
                     nullable: true
                     type: string
+                    x-kubernetes-validations:
+                    - rule: self.startsWith('/') && !self.contains('..') && size(self) > 1
+                  enabled:
+                    default: true
+                    description: Enable the server extensions runtime (`enabled` in `WADDLE_EXTENSIONS_JSON`).
+                    type: boolean
+                  modules:
+                    description: Extension modules loaded at server startup, in order.
+                    items:
+                      description: One digest-pinned extension module in `spec.extensions.modules`.
+                      properties:
+                        allowedHttpOrigins:
+                          description: HTTPS origins (`https://host[:port]`) the module may reach with `outbound.http.request`.
+                          items:
+                            maxLength: 262
+                            type: string
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-validations:
+                          - rule: self.all(o, o.matches('^https://[^/?#@]+$'))
+                        capabilityGrants:
+                          description: Host capabilities granted to the module.
+                          items:
+                            description: |-
+                              Host capability an extension module may be granted. The runtime grants the intersection of
+                              these and the capabilities the module's own manifest requests.
+                            enum:
+                            - room.result.publish
+                            - message.enrich
+                            - message.observe
+                            - host.channels.read
+                            - host.spaces.read
+                            - host.members.read
+                            - host.presence.read
+                            - host.mam.read
+                            - host.roster.read
+                            - host.message.send
+                            - outbound.http.request
+                            - commands
+                            - launch
+                            - pubsub.publish
+                            - artifact.reference
+                            - ui.declarative
+                            type: string
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-validations:
+                          - rule: self.all(g, self.exists_one(o, o == g))
+                        config:
+                          description: Guest configuration passed to module initialization. Secrets do not belong here.
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        digest:
+                          description: Immutable artifact digest, `sha256:` followed by 64 lowercase hex characters.
+                          type: string
+                          x-kubernetes-validations:
+                          - rule: self.matches('^sha256:[a-f0-9]{64}$') && self != 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
+                        name:
+                          description: |-
+                            Plugin identifier: lowercase ASCII letters, digits and interior hyphens. Tenants enable
+                            the module by this name in `WaddleTenant.spec.extensions.enabledPlugins`.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - rule: self.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+                        namespace:
+                          description: |-
+                            Payload namespace the module serves. Official XMPP namespaces are reserved. The operator
+                            also rejects two modules sharing one namespace (not CEL: `namespace` is a CEL keyword).
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - rule: '!self.startsWith(''urn:xmpp:'') && !self.startsWith(''jabber:'') && !self.startsWith(''http://jabber.org/'')'
+                        providerRoomGrants:
+                          description: Bare room JIDs the module may target from provider webhook invocations without a user.
+                          items:
+                            maxLength: 1023
+                            type: string
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-validations:
+                          - rule: self.all(j, j.matches('^[^@/\\s]+@[^@/\\s]+$'))
+                        registry:
+                          description: OCI repository of the module artifact, without a tag or digest.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - rule: '!self.contains(''@'') && !self.matches('':[^/]+$'') && !self.matches(''\\s'')'
+                        roomObservation:
+                          description: Opt-in durable room observation. Omit to subscribe to no rooms.
+                          nullable: true
+                          properties:
+                            generation:
+                              description: |-
+                                Positive generation fencing stale observation configuration. Increase it whenever the
+                                artifact, configuration, grants, origins, scope or limits change.
+                              format: uint64
+                              minimum: 1.0
+                              type: integer
+                            maxConcurrent:
+                              description: Per-replica concurrent invocation limit (server default `4`).
+                              format: uint32
+                              maximum: 64.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            scope:
+                              description: Rooms to observe.
+                              properties:
+                                kind:
+                                  description: Scope selector.
+                                  enum:
+                                  - rooms
+                                  - all-hosted-rooms
+                                  type: string
+                                rooms:
+                                  description: Bare room JIDs; required for `rooms`, forbidden for `all-hosted-rooms`.
+                                  items:
+                                    maxLength: 1023
+                                    type: string
+                                  maxItems: 256
+                                  nullable: true
+                                  type: array
+                              required:
+                              - kind
+                              type: object
+                              x-kubernetes-validations:
+                              - rule: (self.kind == 'rooms') == has(self.rooms)
+                              - rule: '!has(self.rooms) || self.rooms.all(r, self.rooms.exists_one(o, o == r))'
+                          required:
+                          - generation
+                          - scope
+                          type: object
+                        runtimeLimits:
+                          description: Per-invocation limits; omitted fields keep the server defaults.
+                          nullable: true
+                          properties:
+                            httpMaxRequestBytes:
+                              description: Maximum outbound request body bytes (server default 256 KiB).
+                              format: uint32
+                              maximum: 1048576.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            httpMaxRequests:
+                              description: Maximum outbound HTTP requests per invocation (server default `32`).
+                              format: uint32
+                              maximum: 64.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            httpMaxResponseBytes:
+                              description: Maximum accepted response body bytes (server default 1 MiB).
+                              format: uint32
+                              maximum: 4194304.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            httpTimeoutMs:
+                              description: Maximum time for each outbound HTTP request, in milliseconds (server default `30000`).
+                              format: uint32
+                              maximum: 120000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            invocationTimeoutMs:
+                              description: Maximum time for one guest call, in milliseconds (server default `45000`).
+                              format: uint32
+                              maximum: 120000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            memoryBytes:
+                              description: Linear memory budget in bytes (server default 64 MiB).
+                              format: uint64
+                              maximum: 268435456.0
+                              minimum: 1048576.0
+                              nullable: true
+                              type: integer
+                            wasmFuel:
+                              description: Wasm instruction-fuel budget per invocation (server default `50000000`).
+                              format: uint64
+                              maximum: 1000000000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                          type: object
+                          x-kubernetes-validations:
+                          - rule: '!has(self.httpTimeoutMs) || !has(self.invocationTimeoutMs) || self.httpTimeoutMs <= self.invocationTimeoutMs'
+                      required:
+                      - digest
+                      - name
+                      - namespace
+                      - registry
+                      type: object
+                      x-kubernetes-validations:
+                      - rule: '!has(self.roomObservation) || (has(self.capabilityGrants) && self.capabilityGrants.exists(g, g == ''message.observe''))'
+                      - rule: '!has(self.allowedHttpOrigins) || size(self.allowedHttpOrigins) == 0 || (has(self.capabilityGrants) && self.capabilityGrants.exists(g, g == ''outbound.http.request''))'
+                      - rule: '!has(self.capabilityGrants) || !self.capabilityGrants.exists(g, g == ''outbound.http.request'') || (has(self.allowedHttpOrigins) && size(self.allowedHttpOrigins) > 0)'
+                    maxItems: 32
+                    type: array
                 type: object
+                x-kubernetes-validations:
+                - rule: '!has(self.modules) || self.modules.all(m, self.modules.exists_one(o, o.name == m.name))'
               extraEnv:
                 additionalProperties:
                   type: string

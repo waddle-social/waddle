@@ -22,6 +22,9 @@ use waddle_operator::yolo::{
 };
 use waddle_operator_crd::{validate_spec, ContentDigest, WaddleServer};
 
+const EXTENSION_DIGEST: &str =
+    "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
 fn sample_eso_clustered_server() -> WaddleServer {
     serde_json::from_value(json!({
         "apiVersion": "waddle.social/v1alpha1",
@@ -530,7 +533,14 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
             },
             "extensions": {
                 "enabled": true,
-                "pluginsDir": "/var/lib/waddle/plugins"
+                "cacheDir": "/var/lib/waddle/plugins",
+                "modules": [{
+                    "name": "link-board",
+                    "registry": "ghcr.io/waddle-social/waddle/extensions/link-board",
+                    "digest": EXTENSION_DIGEST,
+                    "namespace": "urn:waddle:link-board:1",
+                    "capabilityGrants": ["message.enrich", "launch"]
+                }]
             },
             "secrets": {
                 "mode": "ExternalSecrets",
@@ -633,14 +643,29 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         data.get("WADDLE_CELL_SPIFFE_ID").map(String::as_str),
         Some("spiffe://waddle.social/cell/waddle-next")
     );
+    assert!(!data.contains_key("WADDLE_EXTENSIONS_ENABLED"));
+    assert!(!data.contains_key("WADDLE_EXTENSIONS_PLUGINS_DIR"));
+    let catalog: serde_json::Value = serde_json::from_str(
+        data.get("WADDLE_EXTENSIONS_JSON")
+            .expect("WADDLE_EXTENSIONS_JSON"),
+    )
+    .expect("catalog is JSON");
     assert_eq!(
-        data.get("WADDLE_EXTENSIONS_ENABLED").map(String::as_str),
-        Some("true")
-    );
-    assert_eq!(
-        data.get("WADDLE_EXTENSIONS_PLUGINS_DIR")
-            .map(String::as_str),
-        Some("/var/lib/waddle/plugins")
+        catalog,
+        json!({
+            "enabled": true,
+            "cacheDir": "/var/lib/waddle/plugins",
+            "modules": [{
+                "name": "link-board",
+                "registry": "ghcr.io/waddle-social/waddle/extensions/link-board",
+                "digest": EXTENSION_DIGEST,
+                "namespace": "urn:waddle:link-board:1",
+                "config": {},
+                "capabilityGrants": ["message.enrich", "launch"],
+                "allowedHttpOrigins": [],
+                "providerRoomGrants": []
+            }]
+        })
     );
     assert_eq!(
         data.get("WADDLE_DEFAULT_TENANT_ID").map(String::as_str),
@@ -714,4 +739,344 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         tenants_vol.config_map.as_ref().map(|cm| cm.name.as_str()),
         Some("waddle-tenants")
     );
+}
+
+fn extensions_server(extensions: serde_json::Value) -> WaddleServer {
+    serde_json::from_value(extensions_server_json(extensions)).expect("valid extensions server")
+}
+
+fn extensions_server_json(extensions: serde_json::Value) -> serde_json::Value {
+    json!({
+        "apiVersion": "waddle.social/v1alpha1",
+        "kind": "WaddleServer",
+        "metadata": {
+            "name": "waddle",
+            "namespace": "waddle-next",
+            "uid": "33333333-4444-4555-8666-777777777777"
+        },
+        "spec": {
+            "replicas": 1,
+            "updateStrategy": "Recreate",
+            "baseUrl": "https://next.apps.waddle.chat",
+            "xmpp": { "domain": "waddle.social" },
+            "storage": { "backend": "Turso", "turso": { "dataDir": "/var/lib/waddle/tenants" } },
+            "authz": {
+                "backend": "OpenFga",
+                "openfga": {
+                    "serviceName": "openfga",
+                    "port": 8080,
+                    "scheme": "http",
+                    "authSecretRef": { "name": "openfga-auth", "key": "api-token" }
+                }
+            },
+            "extensions": extensions,
+            "secrets": {
+                "mode": "ExternalSecrets",
+                "externalSecrets": { "externalSecretName": "waddle-runtime-secrets" }
+            }
+        }
+    })
+}
+
+fn extensions_bindings() -> ResolvedRuntimeBindings {
+    ResolvedRuntimeBindings {
+        storage: StorageBinding::Turso {
+            data_dir: "/var/lib/waddle/tenants".to_owned(),
+        },
+        authz: AuthzBinding::OpenFga(OpenFgaBinding {
+            endpoint: "http://openfga:8080".to_owned(),
+            consistency: "higher_consistency".to_owned(),
+            auth_secret_ref: None,
+        }),
+        runtime_secret_name: "waddle-runtime-secrets".to_owned(),
+        extra_secret_refs: Vec::new(),
+        clustering_keypool_secret_name: None,
+        deployment_uuid: None,
+        lineage_action: None,
+        secrets_checksum: None,
+        session_key_fingerprint: None,
+        occupant_id_fingerprint: None,
+        eso_api_version: Some(DiscoveredEsoVersion::V1),
+    }
+}
+
+fn extension_catalog(ws: &WaddleServer) -> Option<serde_json::Value> {
+    let cm = build_config_map(ws, &extensions_bindings()).expect("configmap");
+    cm.data
+        .as_ref()
+        .and_then(|data| data.get("WADDLE_EXTENSIONS_JSON"))
+        .map(|raw| serde_json::from_str(raw).expect("catalog is JSON"))
+}
+
+#[test]
+fn extension_catalog_uses_server_wire_names_and_default_cache_dir() {
+    let ws = extensions_server(json!({
+        "modules": [{
+            "name": "jev-judgments",
+            "registry": "ghcr.io/waddle-social/waddle/extensions/jev-judgments",
+            "digest": EXTENSION_DIGEST,
+            "namespace": "urn:waddle:safety-scores:1",
+            "config": { "provider": "openrouter", "model": "typesafe/jev-1.13" },
+            "capabilityGrants": ["message.observe", "room.result.publish"],
+            "roomObservation": {
+                "generation": 3,
+                "scope": { "kind": "rooms", "rooms": [] },
+                "maxConcurrent": 8
+            },
+            "runtimeLimits": {
+                "invocationTimeoutMs": 10000,
+                "httpTimeoutMs": 4000,
+                "httpMaxResponseBytes": 65536,
+                "httpMaxRequests": 1
+            }
+        }, {
+            "name": "github",
+            "registry": "ghcr.io/waddle-social/waddle/extensions/github",
+            "digest": EXTENSION_DIGEST,
+            "namespace": "urn:waddle:web-integration:1",
+            "providerRoomGrants": ["github-actions@muc.waddle.social"],
+            "roomObservation": {
+                "generation": 1,
+                "scope": { "kind": "all-hosted-rooms" }
+            },
+            "capabilityGrants": ["message.observe"]
+        }]
+    }));
+    let _validated = validate_spec(&ws.spec).expect("spec validates");
+    ws.validate_cel().expect("CEL validates");
+    let catalog = extension_catalog(&ws).expect("catalog rendered");
+    assert_eq!(catalog["enabled"], json!(true));
+    assert_eq!(catalog["cacheDir"], json!("/var/lib/waddle/extensions"));
+    let jev = &catalog["modules"][0];
+    // The server accepts camelCase aliases for the module's own keys only; observation and
+    // limit members are snake_case and the scope tag is kebab-case on the wire.
+    assert_eq!(
+        jev["roomObservation"],
+        json!({
+            "generation": 3,
+            "scope": { "kind": "rooms", "rooms": [] },
+            "max_concurrent": 8
+        })
+    );
+    assert_eq!(
+        jev["runtimeLimits"],
+        json!({
+            "invocation_timeout_ms": 10000,
+            "http_timeout_ms": 4000,
+            "http_max_response_bytes": 65536,
+            "http_max_requests": 1
+        })
+    );
+    let github = &catalog["modules"][1];
+    assert_eq!(
+        github["roomObservation"]["scope"],
+        json!({ "kind": "all-hosted-rooms" })
+    );
+    assert_eq!(
+        github["providerRoomGrants"],
+        json!(["github-actions@muc.waddle.social"])
+    );
+}
+
+#[test]
+fn extension_catalog_is_absent_without_spec_and_changes_the_config_digest() {
+    let mut ws = extensions_server(json!({ "enabled": false }));
+    let disabled = build_config_map(&ws, &extensions_bindings()).expect("configmap");
+    assert_eq!(
+        extension_catalog(&ws),
+        Some(json!({
+            "enabled": false,
+            "cacheDir": "/var/lib/waddle/extensions",
+            "modules": []
+        }))
+    );
+    ws.spec.extensions = None;
+    assert_eq!(extension_catalog(&ws), None);
+    let none = build_config_map(&ws, &extensions_bindings()).expect("configmap");
+    assert_ne!(
+        config_map_digest(&disabled).expect("digest"),
+        config_map_digest(&none).expect("digest"),
+        "a catalog change must roll the pods"
+    );
+}
+
+#[test]
+fn extension_catalog_cannot_be_overridden_through_extra_env() {
+    let mut ws = extensions_server(json!({}));
+    ws.spec
+        .extra_env
+        .insert("WADDLE_EXTENSIONS_JSON".to_owned(), "{}".to_owned());
+    let report = validate_spec(&ws.spec).expect_err("reserved key rejected");
+    assert!(report.summary().contains("WADDLE_EXTENSIONS_JSON"));
+}
+
+#[test]
+fn invalid_extension_modules_are_rejected_by_cel_and_operator_validation() {
+    let module = |patch: serde_json::Value| {
+        let mut base = json!({
+            "name": "link-board",
+            "registry": "ghcr.io/waddle-social/waddle/extensions/link-board",
+            "digest": EXTENSION_DIGEST,
+            "namespace": "urn:waddle:link-board:1"
+        });
+        base.as_object_mut()
+            .expect("object")
+            .extend(patch.as_object().expect("patch object").clone());
+        base
+    };
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "mutable tag",
+            json!({ "modules": [module(json!({ "registry": "ghcr.io/x/y:latest" }))] }),
+        ),
+        (
+            "digest in registry",
+            json!({ "modules": [module(json!({ "registry": format!("ghcr.io/x/y@{EXTENSION_DIGEST}") }))] }),
+        ),
+        (
+            "short digest",
+            json!({ "modules": [module(json!({ "digest": "sha256:abc" }))] }),
+        ),
+        (
+            "uppercase digest",
+            json!({ "modules": [module(json!({ "digest": format!("sha256:{}", "A".repeat(64)) }))] }),
+        ),
+        (
+            "placeholder digest",
+            json!({ "modules": [module(json!({ "digest": zero }))] }),
+        ),
+        (
+            "official namespace",
+            json!({ "modules": [module(json!({ "namespace": "urn:xmpp:mam:2" }))] }),
+        ),
+        (
+            "bad plugin id",
+            json!({ "modules": [module(json!({ "name": "Link_Board" }))] }),
+        ),
+        (
+            "duplicate name",
+            json!({ "modules": [module(json!({})), module(json!({ "namespace": "urn:waddle:other:1" }))] }),
+        ),
+        (
+            "duplicate namespace",
+            json!({ "modules": [module(json!({})), module(json!({ "name": "other" }))] }),
+        ),
+        (
+            "unknown capability",
+            json!({ "modules": [module(json!({ "capabilityGrants": ["admin.everything"] }))] }),
+        ),
+        (
+            "http grant without origins",
+            json!({ "modules": [module(json!({ "capabilityGrants": ["outbound.http.request"] }))] }),
+        ),
+        (
+            "origins without http grant",
+            json!({ "modules": [module(json!({ "allowedHttpOrigins": ["https://api.example.test"] }))] }),
+        ),
+        (
+            "plain http origin",
+            json!({ "modules": [module(json!({
+                "capabilityGrants": ["outbound.http.request"],
+                "allowedHttpOrigins": ["http://api.example.test"]
+            }))] }),
+        ),
+        (
+            "observation without grant",
+            json!({ "modules": [module(json!({
+                "roomObservation": { "generation": 1, "scope": { "kind": "all-hosted-rooms" } }
+            }))] }),
+        ),
+        (
+            "zero generation",
+            json!({ "modules": [module(json!({
+                "capabilityGrants": ["message.observe"],
+                "roomObservation": { "generation": 0, "scope": { "kind": "all-hosted-rooms" } }
+            }))] }),
+        ),
+        (
+            "rooms scope without rooms",
+            json!({ "modules": [module(json!({
+                "capabilityGrants": ["message.observe"],
+                "roomObservation": { "generation": 1, "scope": { "kind": "rooms" } }
+            }))] }),
+        ),
+        (
+            "all-hosted-rooms with rooms",
+            json!({ "modules": [module(json!({
+                "capabilityGrants": ["message.observe"],
+                "roomObservation": { "generation": 1, "scope": {
+                    "kind": "all-hosted-rooms", "rooms": ["a@muc.example.test"]
+                } }
+            }))] }),
+        ),
+        (
+            "http timeout above invocation timeout",
+            json!({ "modules": [module(json!({
+                "runtimeLimits": { "invocationTimeoutMs": 1000, "httpTimeoutMs": 2000 }
+            }))] }),
+        ),
+        (
+            "default http timeout above invocation timeout",
+            json!({ "modules": [module(json!({
+                "runtimeLimits": { "invocationTimeoutMs": 1000 }
+            }))] }),
+        ),
+        (
+            "cache dir outside persistence",
+            json!({ "cacheDir": "/tmp/extensions" }),
+        ),
+        ("relative cache dir", json!({ "cacheDir": "extensions" })),
+        (
+            "brokered module with api key",
+            json!({ "modules": [module(json!({
+                "name": "ai-chatbot",
+                "config": { "model": "m", "api_key": "secret" }
+            }))] }),
+        ),
+        (
+            "ai-chatbot without model",
+            json!({ "modules": [module(json!({ "name": "ai-chatbot" }))] }),
+        ),
+        (
+            "jev with all hosted rooms",
+            json!({ "modules": [module(json!({
+                "name": "jev-judgments",
+                "capabilityGrants": ["message.observe"],
+                "roomObservation": { "generation": 1, "scope": { "kind": "all-hosted-rooms" } }
+            }))] }),
+        ),
+    ];
+    // Rules not covered by CEL: the CRD enforces ranges and enums through its OpenAPI schema,
+    // and the operator adds cross-field defaults, the persistence
+    // mount, and the brokered-inference policy of the bundled modules).
+    let operator_only = [
+        "zero generation",
+        "duplicate namespace",
+        "default http timeout above invocation timeout",
+        "cache dir outside persistence",
+        "brokered module with api key",
+        "ai-chatbot without model",
+        "jev with all hosted rooms",
+    ];
+    for (label, extensions) in cases {
+        let Ok(ws) = serde_json::from_value::<WaddleServer>(extensions_server_json(extensions))
+        else {
+            assert_eq!(
+                label, "unknown capability",
+                "{label}: failed to deserialize"
+            );
+            continue;
+        };
+        assert!(
+            validate_spec(&ws.spec).is_err(),
+            "{label}: operator validation accepted the spec"
+        );
+        if !operator_only.contains(&label) {
+            assert!(
+                ws.validate_cel().is_err(),
+                "{label}: CRD CEL accepted the spec"
+            );
+        }
+    }
 }
