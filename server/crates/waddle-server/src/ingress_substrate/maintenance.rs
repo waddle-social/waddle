@@ -225,5 +225,6 @@ fn decode_count(row: &Row, column: usize) -> Result<u32, IngressSubstrateError> 
     let count: i64 = row.get(column).map_err(discard_database_error)?;
     u32::try_from(count).map_err(|_| IngressSubstrateError::Database {
         retry_class: DbRetryClass::NotRetryable,
+        cause: None,
     })
 }

@@ -68,6 +68,29 @@ pub use crate::server::routes::websocket::muc_invites::{
     claim_invite, list_invites, record_invite_at, InviteStorageError, OutstandingInvite,
     RecordOutcome,
 };
+/// Run the statements the ingress projection writes for one link-preview
+/// media reference, in order, against `database` as the effect settlement
+/// does at acceptance time `at`.
+///
+/// # Errors
+/// Returns the first statement the database refuses.
+#[cfg(feature = "test-support")]
+pub async fn apply_link_preview_media_ref(
+    database: &Database,
+    mutation: &waddle_xmpp::ingress::LinkPreviewMediaRefMutation,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), crate::db::DatabaseError> {
+    let connection = database.guard().await?;
+    for query in crate::server::routes::interpret::preview_plan::mutation_write(
+        mutation,
+        at,
+        database.driver(),
+    ) {
+        connection.execute(&query.sql, query.params).await?;
+    }
+    Ok(())
+}
+
 /// Activate the operation `marker` names as a verified projection would,
 /// without a projection behind it. Activation otherwise accepts only the
 /// witness that verification of a SpiceDB projection produces; suites that

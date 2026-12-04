@@ -642,6 +642,7 @@ pub(crate) fn canonical_nowait_error(error: DatabaseError) -> IngressUowError {
         if database.code().as_deref() == Some("55P03") {
             return IngressUowError::Database {
                 retry_class: super::DbRetryClass::CanonicalLockContention,
+                cause: None,
             };
         }
     }

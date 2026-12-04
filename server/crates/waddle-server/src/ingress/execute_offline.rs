@@ -54,7 +54,13 @@ pub(crate) fn retry_before_offline_settlement(
     FAIL_BEFORE_SETTLEMENT
         .lock()
         .expect("offline fault hooks")
-        .insert(key, IngressUowError::Database { retry_class });
+        .insert(
+            key,
+            IngressUowError::Database {
+                retry_class,
+                cause: None,
+            },
+        );
 }
 
 pub(super) async fn execute(

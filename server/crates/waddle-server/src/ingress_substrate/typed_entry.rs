@@ -98,6 +98,7 @@ impl IngressEntryError {
             Self::Database(error) => discard_database_error(error),
             Self::BoundsUnproven => IngressSubstrateError::Database {
                 retry_class: DbRetryClass::NotRetryable,
+                cause: None,
             },
             Self::Preparation(error) => error,
             Self::EpochUnsupported { .. } => IngressSubstrateError::UnsupportedLiveEpoch,
