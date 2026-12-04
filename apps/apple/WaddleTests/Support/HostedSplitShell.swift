@@ -9,11 +9,16 @@ import WaddleKit
 enum HostedSplitShell {
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
+        timelineRowProbe: TimelineRowProbe? = nil, timelineDidRender: TimelineRenderObserver? = nil,
+        timelineScrollDidRender: TimelineScrollObserver? = nil,
         didRender: @escaping (ConversationID?) -> Void
     ) -> NSWindow {
         let size = CGSize.desktop
         let view = sample.host(ObservedSplitShell(didRender: didRender))
             .environment(\.remoteImageStore, imageStore)
+            .environment(\.timelineDidRender, timelineDidRender)
+            .environment(\.timelineRowProbe, timelineRowProbe)
+            .environment(\.timelineScrollDidRender, timelineScrollDidRender)
             .frame(width: size.width, height: size.height)
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
@@ -51,11 +56,26 @@ enum HostedSplitShell {
     }
 
     /// A loaded timeline extends farther than the sidebar or composer.
-    static func timelineDocument(in view: NSView) -> NSView? {
-        if let document = (view as? NSScrollView)?.documentView {
-            return document
+    static func timelineScrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView, scrollView.documentView != nil {
+            return scrollView
         }
-        return view.subviews.compactMap { timelineDocument(in: $0) }.max { $0.bounds.height < $1.bounds.height }
+        return view.subviews.compactMap { timelineScrollView(in: $0) }.max {
+            ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+        }
+    }
+
+    static func scrollTimeline(_ scrollView: NSScrollView, to edge: VerticalEdge, inset: CGFloat = 0) {
+        let clip = scrollView.contentView
+        let document = clip.documentRect
+        // The ends lie beyond the document by the insets: the toolbar and the composer cover them.
+        let insets = scrollView.contentInsets
+        let minimum = document.minY - (clip.isFlipped ? insets.top : insets.bottom)
+        let maximum = max(minimum, document.maxY + (clip.isFlipped ? insets.bottom : insets.top) - clip.bounds.height)
+        let towardMinimum = (edge == .top) == clip.isFlipped
+        let target = towardMinimum ? min(minimum + inset, maximum) : max(maximum - inset, minimum)
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     static func hasPendingLayout(_ view: NSView) -> Bool {

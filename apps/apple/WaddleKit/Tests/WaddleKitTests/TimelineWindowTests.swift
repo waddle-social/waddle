@@ -4,8 +4,6 @@ import Testing
 
 @Suite("Timeline window")
 struct TimelineWindowTests {
-    private let sizes = TimelineWindow.Sizes(size: 6, step: 2, threshold: 1)
-
     private func index(_ numbers: some Sequence<Int>) -> TimelineFeedIndex {
         index(ids: numbers.map { "row-\($0)" })
     }
@@ -18,278 +16,127 @@ struct TimelineWindowTests {
         return TimelineFeedIndex(items: ids.map { row.presented(as: $0) })
     }
 
-    @Test func followsByDefaultAndGrowsBeforeDroppingAStep() {
-        var window = TimelineWindow(sizes: sizes)
-        #expect(window.resolve(in: index(0..<10)) == 4..<10)
-        #expect(window.range == 4..<10)
-        #expect(window.isFollowingLatest)
-        #expect(!window.isHeld)
-        #expect(!window.isEmpty)
-        #expect(window.reachesLatest)
+    @Test(arguments: [false, true])
+    func firstNonemptyPublicationStartsAtTheNewest150(trimming: Bool) {
+        var window = TimelineWindow()
+        #expect(window.isEmpty)
+        #expect(window.resolve(in: index(0..<0), trimming: trimming) == 0..<0)
+        #expect(window.resolve(in: index(0..<1_000), trimming: trimming) == 850..<1_000)
         #expect(!window.reachesOldest)
-
-        #expect(window.resolve(in: index(0..<11)) == 4..<11)
-        #expect(window.resolve(in: index(0..<12)) == 4..<12)
-        #expect(window.resolve(in: index(0..<13)) == 6..<13)
-        #expect(window.resolve(in: index(0..<14)) == 6..<14)
-        #expect(window.resolve(in: index(0..<25)) == 18..<25)
     }
 
-    @Test func protectedEvictionHoldsABoundedWindowUntilProtectionEnds() {
-        var window = TimelineWindow(sizes: sizes)
-        _ = window.resolve(in: index(0..<10))
-        #expect(window.resolve(in: index(0..<12), protecting: ["row-4"]) == 4..<12)
-        #expect(!window.isHeld)
-        for count in 13...43 {
-            #expect(window.resolve(in: index(0..<count), protecting: ["row-4"]) == 4..<12)
-            #expect(window.range.count <= 8)
-            #expect(window.isHeld)
-            #expect(!window.isFollowingLatest)
-            #expect(!window.reachesLatest)
-        }
+    @Test func resolvesFromTheMinimumPositionOfEverySurvivingRow() {
+        var window = TimelineWindow(sizes: .init(size: 4))
+        _ = window.resolve(in: index(0..<8))
+        let reordered = index([0, 1, 2, 5, 3, 6, 4, 7, 8])
 
-        #expect(window.resolve(in: index(0..<43)) == 36..<43)
-        #expect(window.isFollowingLatest)
-        #expect(!window.isHeld)
-        #expect(window.reachesLatest)
-    }
-
-    @Test func protectionOutsideTheDroppedRowsDoesNotHold() {
-        var window = TimelineWindow(sizes: sizes)
-        _ = window.resolve(in: index(0..<10))
-        #expect(window.resolve(in: index(0..<13), protecting: ["row-0", "row-9"]) == 6..<13)
-        #expect(window.isFollowingLatest)
-        #expect(!window.isHeld)
-    }
-
-    @Test func aReaderCanMoveWhileHeldWithoutAutomaticallyResuming() {
-        var window = TimelineWindow(sizes: sizes)
-        _ = window.resolve(in: index(0..<10))
-        let feed = index(0..<13)
-        _ = window.resolve(in: feed, protecting: ["row-4"])
-        #expect(window.isHeld)
-        #expect(window.slide(.older, in: feed) == true)
-        #expect(window.range == 2..<8)
-        #expect(window.resolve(in: index(0..<14)) == 2..<8)
-        #expect(!window.isHeld)
-        #expect(!window.isFollowingLatest)
-    }
-
-    @Test func detachedRowsIncludeInteriorInsertsAndCapAtTheNewerEnd() {
-        var window = TimelineWindow(sizes: sizes)
-        let feed = index(0..<16)
-        #expect(window.center(on: "row-6", in: feed) == true)
-        #expect(window.range == 3..<9)
-        let interior = [0, 1, 2, 3, 4, 100, 101, 5, 6, 7, 8] + Array(9..<17)
-        let expanded = index(interior)
-        #expect(window.resolve(in: expanded) == 3..<11)
-        #expect(Array(expanded.ids[window.range]) == index([3, 4, 100, 101, 5, 6, 7, 8]).ids)
-        let overflowing = index([0, 1, 2, 3, 4, 100, 101, 102, 5, 6, 7, 8] + Array(9..<18))
-        #expect(window.resolve(in: overflowing) == 3..<11)
-        #expect(overflowing.id(at: window.range.upperBound - 1) == "row-7")
-        #expect(!window.isFollowingLatest)
-    }
-
-    @Test func detachedWindowReanchorsOnItsNearestSurvivingRows() {
-        var window = TimelineWindow(sizes: sizes)
-        #expect(window.center(on: "row-6", in: index(0..<14)) == true)
-        let missingEnds = index([0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 13])
-        #expect(window.resolve(in: missingEnds) == 3..<7)
-        #expect(Array(missingEnds.ids[window.range]) == index(4..<8).ids)
-        #expect(!window.isFollowingLatest)
-
-        #expect(window.resolve(in: index([0, 1, 2] + Array(9..<16))) == 4..<10)
-        #expect(window.isFollowingLatest)
-    }
-
-    @Test func detachedWindowKeepsHeldRowsWhenAReorderedAnchorMovesInside() {
-        var window = TimelineWindow(sizes: sizes)
-        #expect(window.center(on: "row-6", in: index(0..<14)) == true)
-        let reordered = index([0, 1, 2, 4, 5, 3, 6, 7, 8, 9, 10, 11, 12, 13])
         #expect(window.resolve(in: reordered) == 3..<9)
-        #expect(Array(reordered.ids[window.range]) == index([4, 5, 3, 6, 7, 8]).ids)
+        #expect(window.resolve(in: index([0, 1, 2, 3, 6, 7, 8])) == 3..<7)
     }
 
-    @Test func prependingAnOlderPagePreservesFollowingAndDetachedRows() {
-        let initial = index(0..<12)
-        let prepended = index(-5..<12)
-        var following = TimelineWindow(sizes: sizes)
-        var detached = TimelineWindow(sizes: sizes)
-        _ = following.resolve(in: initial)
-        #expect(detached.center(on: "row-5", in: initial) == true)
+    @Test func prependedHistoryJoinsAWindowThatReachedTheOldestRow() {
+        var window = TimelineWindow()
+        _ = window.resolve(in: index(0..<150))
 
-        #expect(following.resolve(in: prepended) == 11..<17)
-        #expect(following.isFollowingLatest)
-        #expect(detached.resolve(in: prepended) == 7..<13)
-        #expect(!detached.isFollowingLatest)
-    }
-
-    @Test func slidesByStepsAndFollowsWhenItReachesTheLatest() {
-        var window = TimelineWindow(sizes: sizes)
-        let feed = index(0..<11)
-        _ = window.resolve(in: feed)
-        #expect(window.slide(.newer, in: feed) == false)
-        #expect(window.slide(.older, in: feed) == true)
-        #expect(window.range == 3..<9)
-        #expect(!window.isFollowingLatest)
-        #expect(window.slide(.newer, in: feed) == true)
-        #expect(window.range == 5..<11)
-        #expect(window.isFollowingLatest)
-
-        #expect(window.center(on: "row-4", in: feed) == true)
-        #expect(window.slide(.older, in: feed) == true)
-        #expect(window.range == 0..<6)
+        #expect(window.resolve(in: index(-100..<150)) == 0..<250)
         #expect(window.reachesOldest)
-        #expect(!window.reachesLatest)
-        #expect(window.slide(.older, in: feed) == false)
-        #expect(window.range == 0..<6)
     }
 
-    @Test func slidingAShortDetachedRangeAddsRowsOnTheRequestedSideOnly() {
-        var window = TimelineWindow(sizes: sizes)
-        #expect(window.center(on: "row-6", in: index(0..<14)) == true)
-        let missing = index([0, 1, 2, 4, 5, 9, 10, 11, 12, 13])
-        #expect(window.resolve(in: missing) == 3..<5)
-        #expect(window.slide(.older, in: missing) == true)
-        #expect(window.range == 1..<5)
-        #expect(window.slide(.newer, in: missing) == true)
-        #expect(window.range == 1..<7)
+    @Test func trimmingNeedsTheFlagAndMoreThan200Rows() {
+        var window = TimelineWindow()
+        _ = window.resolve(in: index(0..<1_000))
+
+        #expect(window.resolve(in: index(0..<1_049), trimming: true) == 850..<1_049)
+        #expect(window.resolve(in: index(0..<1_050), trimming: true) == 850..<1_050)
+        #expect(window.resolve(in: index(0..<1_051), trimming: false) == 850..<1_051)
+        #expect(window.resolve(in: index(0..<1_052), trimming: true) == 901..<1_052)
     }
 
-    @Test func slidingOlderStaysDetachedEvenIfTheRangeStillReachesTheLatest() {
-        var window = TimelineWindow(sizes: sizes)
-        #expect(window.center(on: "row-8", in: index(0..<14)) == true)
-        let missing = index(0..<8)
-        #expect(window.resolve(in: missing) == 5..<8)
-        #expect(window.reachesLatest)
-        #expect(window.slide(.older, in: missing) == true)
-        #expect(window.range == 3..<8)
-        #expect(!window.isFollowingLatest)
-        #expect(window.resolve(in: index(0..<9)) == 3..<8)
-    }
-
-    @Test func centersAndClampsAtBothEndsAndIgnoresMissingIDs() {
-        var window = TimelineWindow(sizes: sizes)
-        let feed = index(0..<14)
-        #expect(window.center(on: "row-7", in: feed) == true)
-        #expect(window.range == 4..<10)
-        #expect(window.center(on: "row-1", in: feed) == true)
-        #expect(window.range == 0..<6)
-        #expect(window.reachesOldest)
-        #expect(!window.isFollowingLatest)
-        #expect(window.center(on: "row-12", in: feed) == true)
-        #expect(window.range == 8..<14)
-        #expect(window.isFollowingLatest)
-
-        let before = window
-        #expect(window.center(on: "missing", in: feed) == false)
-        #expect(window == before)
-    }
-
-    @Test func jumpingClearsAHoldAndReturnsToTheNewestSize() {
-        var window = TimelineWindow(sizes: sizes)
-        _ = window.resolve(in: index(0..<10))
-        let feed = index(0..<13)
-        _ = window.resolve(in: feed, protecting: ["row-4"])
-        #expect(window.isHeld)
-
-        window.jumpToLatest(in: feed)
-        #expect(window.range == 7..<13)
-        #expect(window.isFollowingLatest)
-        #expect(window.reachesLatest)
-        #expect(!window.isHeld)
-    }
-
-    @Test func keepingRowsSlidesOnlyNearAnEndWithMoreRows() {
-        var window = TimelineWindow(sizes: sizes)
-        let feed = index(0..<14)
+    @Test func trimmingKeeps150ThroughThePreviousNewestPlusTheIncomingBatch() {
+        var window = TimelineWindow()
+        let feed = index(0..<1_000)
         _ = window.resolve(in: feed)
-        #expect(window.slideDirection(toKeep: "row-8", in: feed) == .older)
-        #expect(window.slideDirection(toKeep: "row-9", in: feed) == nil)
-        #expect(window.slideDirection(toKeep: "row-13", in: feed) == nil)
-        #expect(window.slideDirection(toKeep: "row-7", in: feed) == nil)
-        #expect(window.slideDirection(toKeep: "missing", in: feed) == nil)
-        #expect(window.keep("row-8", in: feed) == true)
-        #expect(window.range == 6..<12)
-        #expect(window.slideDirection(toKeep: "row-11", in: feed) == .newer)
-        #expect(window.keep("row-11", in: feed) == true)
-        #expect(window.range == 8..<14)
-        #expect(window.isFollowingLatest)
-        #expect(window.keep("row-13", in: feed) == false)
+        #expect(window.grow(in: feed) == true)
+
+        #expect(window.resolve(in: index(0..<1_001), trimming: true) == 850..<1_001)
+        #expect(window.resolve(in: index(0..<1_002), trimming: true) == 850..<1_002)
+        #expect(window.resolve(in: index(0..<1_153), trimming: true) == 852..<1_153)
+        #expect(window.resolve(in: index(0..<1_154), trimming: true) == 1_003..<1_154)
     }
 
-    @Test func emptyAndSmallFeedsAreFullyReached() {
-        var window = TimelineWindow(sizes: sizes)
-        #expect(window.resolve(in: index(0..<0)) == 0..<0)
+    @Test func trimmingKeepsOlderContextIfDeletionsShortenedTheSuffix() {
+        var window = TimelineWindow()
+        _ = window.resolve(in: index(0..<1_000))
+        let afterDeletion = Array(0..<850) + [999]
+        #expect(window.resolve(in: index(afterDeletion)) == 850..<851)
+        let afterArrival = index(afterDeletion + Array(1_000..<1_201))
+        #expect(window.resolve(in: afterArrival, trimming: true) == 701..<1_052)
+    }
+
+    @Test func growingAdds150AndClampsAtZero() {
+        var window = TimelineWindow()
+        let feed = index(0..<425)
+        _ = window.resolve(in: feed)
+
+        #expect(window.grow(in: feed) == true)
+        #expect(window.range == 125..<425)
+        #expect(window.grow(in: feed) == true)
+        #expect(window.range == 0..<425)
+        #expect(window.grow(in: feed) == false)
+        #expect(window.reachesOldest)
+    }
+
+    @Test func includingProvidesOlderContextWhetherOrNotTheRowIsAlreadyInTheWindow() {
+        var window = TimelineWindow()
+        let feed = index(0..<400)
+        _ = window.resolve(in: feed)
+
+        #expect(window.include("row-275", in: feed) == true)
+        #expect(window.range == 200..<400)
+        #expect(window.include("row-380", in: feed) == true)
+        #expect(window.range == 200..<400)
+        #expect(window.include("row-185", in: feed) == true)
+        #expect(window.range == 110..<400)
+        #expect(window.include("row-20", in: feed) == true)
+        #expect(window.range == 0..<400)
+        #expect(window.include("missing", in: feed) == false)
+        #expect(window.range == 0..<400)
+    }
+
+    @Test func trimToLatestKeepsExactly150WhenAvailable() {
+        var window = TimelineWindow()
+        let feed = index(0..<400)
+        _ = window.resolve(in: feed)
+        #expect(window.grow(in: feed) == true)
+
+        window.trimToLatest(in: feed)
+
+        #expect(window.range == 250..<400)
+    }
+
+    @Test func emptyAndSmallFeedsAreFullyReachedAndAnEmptyPublicationResetsTheWindow() {
+        var window = TimelineWindow()
+        let small = index(0..<40)
+        #expect(window.resolve(in: small) == 0..<40)
+        #expect(!window.isEmpty)
+        #expect(window.reachesOldest)
+        window.trimToLatest(in: small)
+        #expect(window.range == 0..<40)
+
+        let empty = index(0..<0)
+        #expect(window.resolve(in: empty) == 0..<0)
         #expect(window.isEmpty)
         #expect(window.reachesOldest)
-        #expect(window.reachesLatest)
-
-        #expect(window.center(on: "row-4", in: index(0..<10)) == true)
-        #expect(!window.isFollowingLatest)
-        let small = index(0..<6)
-        #expect(window.resolve(in: small) == 0..<6)
-        #expect(!window.isEmpty)
-        #expect(window.reachesOldest)
-        #expect(window.reachesLatest)
-        #expect(window.slide(.older, in: small) == false)
-        #expect(window.slide(.newer, in: small) == false)
+        #expect(window.grow(in: empty) == false)
+        #expect(window.resolve(in: index(0..<250)) == 100..<250)
     }
 
-    @Test func followingRefillsTowardOlderRowsWhenRowsVanish() {
-        var window = TimelineWindow(sizes: sizes)
-        _ = window.resolve(in: index(0..<12))
-        let feed = index([0, 1, 2, 3, 4, 7, 8, 11])
-        #expect(window.resolve(in: feed) == 2..<8)
-        #expect(window.isFollowingLatest)
-        #expect(feed.id(at: window.range.lowerBound) == "row-2")
-    }
+    @Test(arguments: [false, true])
+    func allIdsGoneStartsOverAtTheNewest150(reachedOldest: Bool) {
+        var window = TimelineWindow()
+        _ = window.resolve(in: index(0..<(reachedOldest ? 100 : 300)))
+        #expect(window.reachesOldest == reachedOldest)
 
-    @Test(arguments: ["row", "💬"])
-    func standardSizesTreatPresentationIDsAsOpaque(prefix: String) {
-        func feed(_ count: Int) -> TimelineFeedIndex {
-            index(ids: (0..<count).map { "\(prefix):\(1_000 - $0)" })
-        }
-        var window = TimelineWindow(sizes: .standard)
-        #expect(window.resolve(in: feed(1_000)) == 850..<1_000)
-        #expect(window.resolve(in: feed(1_050)) == 850..<1_050)
-        let expanded = feed(1_051)
-        #expect(window.resolve(in: expanded) == 900..<1_051)
-        #expect(window.slideDirection(toKeep: expanded.id(at: 919), in: expanded) == .older)
-        #expect(window.slideDirection(toKeep: expanded.id(at: 920), in: expanded) == nil)
-        #expect(window.slide(.older, in: expanded) == true)
-        #expect(window.range == 850..<1_000)
-        #expect(window.slide(.newer, in: expanded) == true)
-        #expect(window.slide(.newer, in: expanded) == true)
-        #expect(window.range == 901..<1_051)
-        #expect(window.isFollowingLatest)
-    }
-
-    @Test func standardSizesHoldCentreAndJump() {
-        func feed(_ count: Int) -> TimelineFeedIndex { index(0..<count) }
-        var window = TimelineWindow(sizes: .standard)
-        _ = window.resolve(in: feed(1_000))
-        #expect(window.resolve(in: feed(1_050), protecting: ["row-850"]) == 850..<1_050)
-        for count in [1_051, 1_200, 2_000] {
-            #expect(window.resolve(in: feed(count), protecting: ["row-850"]) == 850..<1_050)
-            #expect(window.isHeld)
-        }
-        #expect(window.resolve(in: feed(2_000)) == 1_800..<2_000)
-        #expect(window.isFollowingLatest)
-
-        #expect(window.center(on: "row-500", in: feed(2_000)) == true)
-        #expect(window.range == 425..<575)
-        #expect(!window.isFollowingLatest)
-        #expect(window.resolve(in: feed(2_100)) == 425..<575)
-        #expect(window.center(on: "row-10", in: feed(2_100)) == true)
-        #expect(window.range == 0..<150)
-        #expect(window.center(on: "row-2090", in: feed(2_100)) == true)
-        #expect(window.range == 1_950..<2_100)
-        #expect(window.isFollowingLatest)
-
-        _ = window.center(on: "row-500", in: feed(2_100))
-        window.jumpToLatest(in: feed(2_100))
-        #expect(window.range == 1_950..<2_100)
-        #expect(window.isFollowingLatest)
+        #expect(window.resolve(in: index(1_000..<1_300)) == 150..<300)
     }
 }

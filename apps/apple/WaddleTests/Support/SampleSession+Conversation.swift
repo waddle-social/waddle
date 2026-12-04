@@ -104,6 +104,18 @@ extension SampleSession {
         }
     }
 
+    static func performanceLiveMessage(
+        in room: BareJID, index: Int, body: String, markupSpans: [MarkupSpan] = []
+    ) -> WireMessage {
+        let stanza = StanzaID(id: "performance-live-\(index)", by: room)
+        return WireMessage(
+            source: .live, type: .groupchat, from: room.with(resource: "mika"),
+            to: ana.jid.with(resource: "mac"),
+            identity: MessageIdentity(messageID: nil, originID: nil, stanzaID: stanza, stanzaIDs: [stanza]),
+            body: body, markupSpans: markupSpans
+        )
+    }
+
     /// Negative indices are older than the room's retained history.
     static func performanceMessages(in room: BareJID, indices: Range<Int>, image: SharedFile) -> [WireMessage] {
         let authors = ["mika", "jo", "priya"]

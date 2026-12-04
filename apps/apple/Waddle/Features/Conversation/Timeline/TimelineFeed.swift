@@ -13,55 +13,62 @@ struct TimelineFeed: Equatable {
     private let token: UUID
     let items: [TimelineItem]
     let entries: [TimelineFeedEntry]
-    let galleryItems: [TimelineItem]
     let newestFirst: Bool
     #if os(macOS)
     let keyboardRowIDs: [String]
     #endif
 
+    var galleryItems: [TimelineItem] { newestFirst ? items.reversed() : items }
+
     init(
-        items: [TimelineItem], layout: Layout,
+        items: [TimelineItem], layout: Layout, visibleRange: Range<Int>? = nil,
         thread: (TimelineItem) -> ThreadSummary? = { _ in nil },
         replyParent: (String) -> TimelineItem? = { _ in nil }
     ) {
         token = UUID()
-        self.items = items
+        let visibleRange = visibleRange ?? items.indices
+        self.items = visibleRange == items.indices ? items : Array(items[visibleRange])
         newestFirst = layout.newestFirst
         let entries = TimelineFeedLayout.entries(
-            for: items, unreadAnchorID: layout.unreadAnchorID, groupingWindow: layout.groupingWindow,
-            newestFirst: layout.newestFirst, calendar: layout.calendar, thread: thread, replyParent: replyParent
+            for: items, visibleRange: visibleRange, unreadAnchorID: layout.unreadAnchorID,
+            groupingWindow: layout.groupingWindow, newestFirst: layout.newestFirst, calendar: layout.calendar,
+            thread: thread, replyParent: replyParent
         )
         self.entries = entries
-        galleryItems = layout.newestFirst ? items.reversed() : items
         #if os(macOS)
-        keyboardRowIDs = entries.compactMap { entry in
-            entry.item.callAnchor == nil || entry.item.tombstone != nil ? entry.id : nil
-        }
+        keyboardRowIDs = entries.compactMap { MessageFocus.rowID(for: $0.item) }
         #endif
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.token == rhs.token }
 }
 
-/// One screen's memoized feed. A hit only reads the timeline's revision counters.
+/// One screen's memoized feed, keyed by timeline identity, revisions, range and layout.
 @MainActor
 final class TimelineFeedCache {
     private struct Key: Equatable {
         let revision: UInt64
         let archivedRepliesRevision: UInt64
+        let range: Range<Int>
         let layout: TimelineFeed.Layout
     }
 
     private var cached: (timeline: ConversationTimeline, key: Key, feed: TimelineFeed)?
 
-    func feed(for timeline: ConversationTimeline, layout: TimelineFeed.Layout, items: () -> [TimelineItem]) -> TimelineFeed {
+    func feed(for timeline: ConversationTimeline, range: Range<Int>, layout: TimelineFeed.Layout) -> TimelineFeed {
         let key = Key(
             revision: timeline.revision,
-            archivedRepliesRevision: timeline.archivedRepliesRevision, layout: layout
+            archivedRepliesRevision: timeline.archivedRepliesRevision,
+            range: range, layout: layout
         )
         if let cached, cached.timeline === timeline, cached.key == key { return cached.feed }
+        // The rows just outside the range can set grouping or place the unread divider.
+        let contextRange = range.isEmpty
+            ? range
+            : max(0, range.lowerBound - 1)..<min(timeline.feedIndex.count, range.upperBound + 1)
+        let visibleRange = (range.lowerBound - contextRange.lowerBound)..<(range.upperBound - contextRange.lowerBound)
         let feed = TimelineFeed(
-            items: items(), layout: layout,
+            items: timeline.feedItems(in: contextRange), layout: layout, visibleRange: visibleRange,
             thread: { timeline.threadSummary(for: $0) }, replyParent: { timeline.item(withID: $0) }
         )
         cached = (timeline, key, feed)

@@ -29,6 +29,7 @@ final class ConversationPerformanceTests: XCTestCase {
     }
 
     func testSwitchingBetweenLoadedRooms() throws {
+        // Measured exactly as on `main`, so the two can be compared.
         try withLoadedRooms { rooms in
             let first = ConversationID.room(SampleSession.performanceRooms[0])
             let second = ConversationID.room(SampleSession.performanceRooms[1])
@@ -40,16 +41,66 @@ final class ConversationPerformanceTests: XCTestCase {
     }
 
     func testAppendingAMessageInTheVisibleRoom() throws {
-        try measureRoomFeedChanges { iteration in
-            let index = 2_001 + iteration
-            return index..<(index + 1)
+        try measureRoomFeedChanges { room, iteration in
+            [SampleSession.performanceLiveMessage(in: room, index: iteration, body: "Build \(iteration) is green.")]
+        }
+    }
+
+    func testAppendingAMarkdownMessageInTheVisibleRoom() throws {
+        let draft = Draft(text: """
+            **Release update**
+
+            The server tests are green. Please check chat history on each device.
+
+            Once the remaining changes land on `main`, we can tag the build and post the notes.
+            """)
+        let composed = try XCTUnwrap(MessageComposer.compose(draft))
+        XCTAssertFalse(composed.options.markupSpans.isEmpty)
+        try measureRoomFeedChanges { room, iteration in
+            [SampleSession.performanceLiveMessage(
+                in: room, index: iteration, body: composed.body, markupSpans: composed.options.markupSpans
+            )]
         }
     }
 
     func testPrependingAnOlderPageInTheVisibleRoom() throws {
-        try measureRoomFeedChanges { iteration in
+        try measureRoomFeedChanges(prepending: true) { room, iteration in
             let end = -50 * iteration
-            return (end - 50)..<end
+            return SampleSession.performanceMessages(
+                in: room, indices: (end - 50)..<end, image: PerformanceImageProtocol.file
+            )
+        }
+    }
+
+    func testGrowingTheVisibleRoomWindow() throws {
+        try withLoadedRooms(observeTimeline: true) { rooms in
+            let timeline = rooms.sample.coordinator.timelines.timeline(for: .room(SampleSession.performanceRooms[0]))
+            let scroll = try XCTUnwrap(HostedSplitShell.timelineScrollView(in: rooms.content))
+            let olderEdge: VerticalEdge = rooms.sample.app.preferences.messageOrder.isNewestFirst ? .bottom : .top
+            let sizes = TimelineWindow.Sizes.standard
+            let count = timeline.feedIndex.count
+            var expectedRange = (count - sizes.size)..<count
+            guard rooms.settleTimeline(timeline, range: expectedRange, count: count, requiresLiveEdge: true) else {
+                XCTFail("The timeline did not settle at its initial live edge")
+                return
+            }
+
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
+                let before = expectedRange
+                expectedRange = max(0, before.lowerBound - sizes.growStep)..<count
+
+                startMeasuring()
+                // The lazy stack can revise its estimate of the end as it lays out the button.
+                for _ in 0..<3 where rooms.renderedTimeline(timeline.conversation)?.range == before {
+                    HostedSplitShell.scrollTimeline(scroll, to: olderEdge)
+                    _ = HostedSplitShell.settleLayout(of: rooms.content) { true }
+                }
+                let settled = rooms.settleTimeline(timeline, range: expectedRange, count: count)
+                stopMeasuring()
+
+                let actual = rooms.renderedTimeline(timeline.conversation)?.range.description ?? "no range"
+                XCTAssertTrue(settled, "Expected one grow to \(expectedRange), got \(actual)")
+            }
         }
     }
 
@@ -86,30 +137,49 @@ final class ConversationPerformanceTests: XCTestCase {
         }
     }
 
-    private func measureRoomFeedChanges(indices: (Int) -> Range<Int>) throws {
-        try withLoadedRooms { rooms in
+    private func measureRoomFeedChanges(
+        prepending: Bool = false, messages: (BareJID, Int) -> [WireMessage]
+    ) throws {
+        try withLoadedRooms(observeTimeline: true) { rooms in
             let room = SampleSession.performanceRooms[0]
             let timelines = rooms.sample.coordinator.timelines
             let timeline = timelines.timeline(for: .room(room))
-            XCTAssertEqual(timeline.feedItems.count, 2_000)
-            let document = try XCTUnwrap(HostedSplitShell.timelineDocument(in: rooms.content))
+            let initialCount = timeline.feedIndex.count
+            XCTAssertEqual(initialCount, 2_000)
+            let initialStart = initialCount - TimelineWindow.Sizes.standard.size
+            guard rooms.settleTimeline(
+                timeline, range: initialStart..<initialCount, count: initialCount, requiresLiveEdge: true
+            ) else {
+                XCTFail("The timeline did not settle at its initial live edge")
+                return
+            }
+
+            var expectedStart = initialStart
             var iteration = 0
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
-                let range = indices(iteration)
+                let batch = messages(room, iteration)
                 iteration += 1
-                let messages = SampleSession.performanceMessages(in: room, indices: range, image: PerformanceImageProtocol.file)
-                let expectedCount = timeline.feedItems.count + range.count
-                let originalHeight = document.bounds.height
+                let expectedCount = timeline.feedIndex.count + batch.count
+                if prepending { expectedStart += batch.count }
+                let expectedRange = expectedStart..<expectedCount
 
                 startMeasuring()
-                timelines.ingest(contentsOf: messages)
-                let settled = HostedSplitShell.settleLayout(of: rooms.content) {
-                    timeline.items.count == expectedCount && document.bounds.height != originalHeight
+                if let message = batch.first, message.isLive, batch.count == 1 {
+                    timelines.ingest(message)
+                } else {
+                    timelines.ingest(contentsOf: batch)
                 }
+                let settled = rooms.settleTimeline(
+                    timeline, range: expectedRange, count: expectedCount, requiresLiveEdge: true
+                )
                 stopMeasuring()
 
-                XCTAssertTrue(settled, "The visible timeline did not settle at \(expectedCount) rows")
-                XCTAssertEqual(timeline.feedItems.count, expectedCount)
+                let rendered = rooms.renderedTimeline(timeline.conversation)
+                let actual = "\(rendered?.range.description ?? "no range"), at live edge \(String(describing: rendered?.isAtLiveEdge)), scroll pending \(String(describing: rendered?.isScrollPending)), revision \(String(describing: rendered?.revision)) of \(timeline.revision)"
+                XCTAssertTrue(
+                    settled,
+                    "Expected \(expectedRange) of \(expectedCount) rows, got \(actual) of \(timeline.feedIndex.count)"
+                )
             }
         }
     }
@@ -127,7 +197,7 @@ final class ConversationPerformanceTests: XCTestCase {
         return sample
     }
 
-    private func withLoadedRooms(_ body: (LoadedRooms) throws -> Void) throws {
+    private func withLoadedRooms(observeTimeline: Bool = false, _ body: (LoadedRooms) throws -> Void) throws {
         let opens = OpenCounter()
         let sample = loadedSample(performanceSignposts: PerformanceSignposts { event in
             if event == .end(.openConversation) { opens.count += 1 }
@@ -144,12 +214,24 @@ final class ConversationPerformanceTests: XCTestCase {
         let imageSession = URLSession(configuration: configuration)
         defer { imageSession.invalidateAndCancel() }
         var renderedSelection: ConversationID?
-        let window = HostedSplitShell.makeWindow(for: sample, imageStore: RemoteImageStore(session: imageSession)) {
+        var renderedTimeline: (conversation: ConversationID, state: TimelineRenderState)?
+        let window = HostedSplitShell.makeWindow(
+            for: sample, imageStore: RemoteImageStore(session: imageSession),
+            timelineDidRender: observeTimeline ? { conversation, state, _ in
+                renderedTimeline = (conversation, state)
+            } : nil
+        ) {
             renderedSelection = $0
         }
         defer { HostedSplitShell.close(window) }
         let content = try XCTUnwrap(window.contentView)
-        let rooms = LoadedRooms(sample: sample, content: content, opens: opens, renderedSelection: { renderedSelection })
+        let rooms = LoadedRooms(
+            sample: sample, content: content, opens: opens, renderedSelection: { renderedSelection },
+            observesTimeline: observeTimeline, renderedTimeline: { conversation in
+                guard let renderedTimeline, renderedTimeline.conversation == conversation else { return nil }
+                return renderedTimeline.state
+            }
+        )
         // A finished open confirms the screen mounted beyond the shell seeing the selection.
         guard HostedSplitShell.settleLayout(of: content, until: { renderedSelection == first && opens.count > 0 }) else {
             XCTFail("The initial conversation did not finish mounting: opens \(opens.count), rendered \(renderedSelection == first), pending layout \(HostedSplitShell.hasPendingLayout(content))")
@@ -171,11 +253,29 @@ final class ConversationPerformanceTests: XCTestCase {
         let content: NSView
         let opens: OpenCounter
         let renderedSelection: () -> ConversationID?
+        let observesTimeline: Bool
+        let renderedTimeline: (ConversationID) -> TimelineRenderState?
 
         func selectAndSettle(_ conversation: ConversationID) -> Bool {
             let opened = opens.count
             sample.navigation.selection = conversation
-            return HostedSplitShell.settleLayout(of: content) { renderedSelection() == conversation && opens.count > opened }
+            return HostedSplitShell.settleLayout(of: content) {
+                guard renderedSelection() == conversation, opens.count > opened else { return false }
+                guard observesTimeline else { return true }
+                guard let state = renderedTimeline(conversation), !state.isScrollPending else { return false }
+                return state.revision == sample.coordinator.timelines.timeline(for: conversation).revision
+            }
+        }
+
+        func settleTimeline(
+            _ timeline: ConversationTimeline, range: Range<Int>, count: Int, requiresLiveEdge: Bool = false
+        ) -> Bool {
+            HostedSplitShell.settleLayout(of: content) {
+                guard let state = renderedTimeline(timeline.conversation) else { return false }
+                return state.range == range && state.entryCount == range.count
+                    && state.revision == timeline.revision && timeline.feedIndex.count == count
+                    && !state.isScrollPending && (!requiresLiveEdge || state.isAtLiveEdge)
+            }
         }
     }
 
@@ -231,7 +331,7 @@ private final class OpenCounter: @unchecked Sendable {
 }
 
 /// Lets rows decode a small still image through the normal preview loader without network traffic.
-private final class PerformanceImageProtocol: URLProtocol {
+final class PerformanceImageProtocol: URLProtocol {
     static let file = SharedFile(
         url: URL(string: "https://media.waddle.test/performance.png")!,
         mediaType: "image/png", width: 96, height: 64, disposition: .inline
