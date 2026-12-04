@@ -120,7 +120,8 @@ persistence:
   uploadSubPath: uploads
 
 database:
-  # Non-sensitive DSN overrides (prefer secret.databaseUrl for credentials).
+  # Turso database file URLs, e.g. sqlite:///var/lib/waddle/waddle.db.
+  # Unset means a throwaway database that does not survive a restart.
   url: ""
   xmppMamUrl: ""
   xmppInboxUrl: ""
@@ -224,7 +225,8 @@ secret:
   # Example:
   # [{"id":"github","display_name":"GitHub","kind":"oauth2","issuer":"https://github.com","client_id":"...","client_secret":"...","scopes":["read:user","user:email"],"authorization_endpoint":"https://github.com/login/oauth/authorize","token_endpoint":"https://github.com/login/oauth/access_token","userinfo_endpoint":"https://api.github.com/user","subject_claim":"id","username_claim":"login","email_claim":"email"}]
   authProvidersJson: ""
-  # sqlx DSNs (recommended location for sensitive URLs).
+  # Turso database file URLs, as database.*, for deployments that keep
+  # paths out of ConfigMaps.
   databaseUrl: ""
   xmppMamDatabaseUrl: ""
   xmppInboxDatabaseUrl: ""
