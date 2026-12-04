@@ -49,6 +49,7 @@ mod tenant_backend_tests;
 mod tests;
 
 mod database;
+mod scratch;
 pub use database::Database;
 pub use database::DatabaseConfig;
 pub use database::DatabaseError;
