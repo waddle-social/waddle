@@ -186,6 +186,57 @@ spec:
                     items:
                       type: string
                     type: array
+                  modules:
+                    additionalProperties:
+                      description: One plugin's settings in `spec.extensions.modules.<plugin>`.
+                      properties:
+                        config:
+                          description: Guest configuration of this tenant's instance of the plugin.
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        configSecretFiles:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            Config key -> secret file path, injected into `config` as a string. Each path must lie
+                            under this tenant's directory of the server's `WADDLE_TENANT_SECRETS_DIR`.
+                          type: object
+                        providerWebhooks:
+                          additionalProperties:
+                            description: One provider's webhook ingress of a tenant's plugin instance.
+                            properties:
+                              deliveryHeader:
+                                description: Header carrying the delivery id (server default `x-provider-delivery`).
+                                nullable: true
+                                type: string
+                              eventHeader:
+                                description: Header naming the provider event type (server default `x-provider-event`).
+                                nullable: true
+                                type: string
+                              secretFile:
+                                description: |-
+                                  File holding the HMAC-SHA256 secret, under this tenant's directory of
+                                  `WADDLE_TENANT_SECRETS_DIR`.
+                                type: string
+                              signatureHeader:
+                                description: Header carrying the signature (server default `x-provider-signature-256`).
+                                nullable: true
+                                type: string
+                              signaturePrefix:
+                                description: Prefix of the signature value (server default `sha256=`).
+                                nullable: true
+                                type: string
+                            required:
+                            - secretFile
+                            type: object
+                          description: Provider webhooks delivered to this tenant's plugin instance, keyed by provider id.
+                          type: object
+                      type: object
+                    description: |-
+                      Per-plugin settings of this tenant's own plugin instances, keyed by plugin id. A
+                      tenant's module configuration, secret files and provider webhook secrets come from
+                      here only; the server's catalog values are never given to a tenant.
+                    type: object
                   zdrRequired:
                     default: false
                     description: Require Zero Data Retention (ZDR) endpoints for inference requests.

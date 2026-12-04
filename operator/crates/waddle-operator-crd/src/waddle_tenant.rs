@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 
@@ -222,6 +222,56 @@ pub struct TenantExtensionsSpec {
     /// Require Zero Data Retention (ZDR) endpoints for inference requests.
     #[serde(default)]
     pub zdr_required: bool,
+    /// Per-plugin settings of this tenant's own plugin instances, keyed by plugin id. A
+    /// tenant's module configuration, secret files and provider webhook secrets come from
+    /// here only; the server's catalog values are never given to a tenant.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modules: BTreeMap<String, TenantExtensionModuleSpec>,
+}
+
+/// One plugin's settings in `spec.extensions.modules.<plugin>`.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantExtensionModuleSpec {
+    /// Guest configuration of this tenant's instance of the plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "free_form_object_schema")]
+    pub config: Option<serde_json::Value>,
+    /// Config key -> secret file path, injected into `config` as a string. Each path must lie
+    /// under this tenant's directory of the server's `WADDLE_TENANT_SECRETS_DIR`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config_secret_files: BTreeMap<String, String>,
+    /// Provider webhooks delivered to this tenant's plugin instance, keyed by provider id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_webhooks: BTreeMap<String, TenantProviderWebhookSpec>,
+}
+
+/// One provider's webhook ingress of a tenant's plugin instance.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantProviderWebhookSpec {
+    /// File holding the HMAC-SHA256 secret, under this tenant's directory of
+    /// `WADDLE_TENANT_SECRETS_DIR`.
+    pub secret_file: String,
+    /// Header naming the provider event type (server default `x-provider-event`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_header: Option<String>,
+    /// Header carrying the delivery id (server default `x-provider-delivery`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_header: Option<String>,
+    /// Header carrying the signature (server default `x-provider-signature-256`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_header: Option<String>,
+    /// Prefix of the signature value (server default `sha256=`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_prefix: Option<String>,
+}
+
+fn free_form_object_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "x-kubernetes-preserve-unknown-fields": true
+    })
 }
 
 /// Declarative specification for a `WaddleTenant` resource.
@@ -1160,6 +1210,7 @@ mod tests {
                 approved_providers: vec!["openrouter".to_owned()],
                 approved_models: vec!["anthropic/claude-sonnet-4".to_owned()],
                 zdr_required: true,
+                modules: BTreeMap::new(),
             }),
             ingress: None,
         }
