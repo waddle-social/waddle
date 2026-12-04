@@ -39,6 +39,16 @@ spec:
           key: auth-token
   extensions:
     enabled: true
+    modules:
+      - name: link-board
+        registry: ghcr.io/waddle-social/waddle/extensions/link-board
+        digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+        namespace: urn:waddle:link-board:1
+        capabilityGrants:
+          - message.enrich
+          - launch
+          - pubsub.publish
+          - ui.declarative
   secrets:
     mode: ExternalSecrets
     externalSecrets:
