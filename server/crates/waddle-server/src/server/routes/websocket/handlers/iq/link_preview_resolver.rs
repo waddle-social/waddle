@@ -1932,6 +1932,14 @@ mod tests {
             let key = key.to_string();
             Box::pin(async { Err(crate::storage::StorageError::NotFound(key)) })
         }
+
+        fn delete_prefix(
+            &self,
+            _prefix: &str,
+        ) -> Pin<Box<dyn Future<Output = Result<u64, crate::storage::StorageError>> + Send + '_>>
+        {
+            Box::pin(async { Ok(0) })
+        }
     }
 
     async fn test_media_cache(
