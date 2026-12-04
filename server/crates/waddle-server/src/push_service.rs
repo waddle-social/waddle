@@ -26,13 +26,14 @@ mod secrets;
 mod settlement;
 mod store;
 mod tenancy;
+mod tenant_providers;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod types;
 pub mod vapid_storage;
 mod worker;
 
-pub use apns_config::{ApnsConfig, ApnsConfigError, ApnsConfigVar};
+pub use apns_config::{ApnsConfig, ApnsConfigError, ApnsConfigVar, ApnsSignerLoadError};
 pub use fcm_config::{FcmConfig, FcmConfigError, FcmConfigVar, FcmTokenSourceLoadError};
 pub use observability::{PushLocalRegistrationObservation, PushProviderQueueObservation};
 pub use operator_inventory::{PushOperatorInventory, PushOperatorNode, PushOperatorNodeStatus};
@@ -41,8 +42,11 @@ pub use pubsub_backing::ensure_xep0060_push_node;
 pub(crate) use secrets::PushSecretCipher;
 pub use store::DatabasePushServiceStore;
 pub use tenancy::{
-    FirstPartyPushServices, PushServiceDirectory, PushServices, PushTenantIdentities,
-    PushTenantIdentity,
+    FirstPartyPushServices, PushCredentials, PushServiceDirectory, PushServices,
+    PushTenantIdentities, PushTenantIdentity,
+};
+pub use tenant_providers::{
+    FilePushCredentialLoader, PushCredentialLoader, TenantPushConfigError, TenantPushDelivery,
 };
 pub(crate) use types::{CanonicalNotificationTerminalProof, PushQueueAcceptanceError};
 pub use types::{

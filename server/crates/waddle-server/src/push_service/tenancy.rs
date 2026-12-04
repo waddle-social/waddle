@@ -12,9 +12,24 @@
 use std::sync::Arc;
 
 use jid::{BareJid, DomainPart};
+use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::push::types::{VapidSub, VapidSubParseError};
 
+use crate::server::tenancy_bootstrap::TenantPushSpec;
 use crate::server::tenant_routing::TenantHostResolver;
+
+/// Where a tenant's APNs and FCM credentials come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushCredentials {
+    /// The deployment's `WADDLE_APNS_*` / `WADDLE_FCM_*` environment.
+    Deployment,
+    /// The tenant's own manifest `push` block; `None` is a tenant with no
+    /// credentials, which has no APNs or FCM delivery.
+    Tenant {
+        tenant_id: TenantId,
+        spec: Option<TenantPushSpec>,
+    },
+}
 
 /// One tenant's first-party Push Service: the account domain it serves and
 /// the service's JID.
@@ -22,6 +37,7 @@ use crate::server::tenant_routing::TenantHostResolver;
 pub struct PushTenantIdentity {
     account_domain: DomainPart,
     service: BareJid,
+    credentials: PushCredentials,
 }
 
 impl PushTenantIdentity {
@@ -32,7 +48,21 @@ impl PushTenantIdentity {
         Self {
             account_domain,
             service,
+            credentials: PushCredentials::Deployment,
         }
+    }
+
+    /// This tenant's APNs and FCM credentials come from `credentials`.
+    #[must_use]
+    pub fn with_credentials(mut self, credentials: PushCredentials) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
+    /// Where this tenant's APNs and FCM credentials come from.
+    #[must_use]
+    pub fn credentials(&self) -> &PushCredentials {
+        &self.credentials
     }
 
     /// The tenant's XMPP account domain.
@@ -203,6 +233,21 @@ impl PushServiceDirectory for TenantDirectory {
         let mut tenants = vec![self.default.clone()];
         if self.resolver.is_multi_tenant() {
             let default_tenant = self.resolver.fallback_tenant().tenant_id;
+            // The default tenant keeps the deployment's credentials unless
+            // its own manifest brings a `push` block.
+            if let Some(spec) = self
+                .resolver
+                .manifest_of(&default_tenant)
+                .and_then(|manifest| manifest.push)
+            {
+                tenants[0] = self
+                    .default
+                    .clone()
+                    .with_credentials(PushCredentials::Tenant {
+                        tenant_id: default_tenant.clone(),
+                        spec: Some(spec),
+                    });
+            }
             for tenant in self.resolver.active_tenants() {
                 if tenant.tenant_id == default_tenant
                     || tenant.xmpp_domain == self.default.account_domain
@@ -212,7 +257,18 @@ impl PushServiceDirectory for TenantDirectory {
                 let Ok(service) = tenant.service_domains().push.parse::<BareJid>() else {
                     continue;
                 };
-                tenants.push(PushTenantIdentity::new(tenant.xmpp_domain, service));
+                let spec = self
+                    .resolver
+                    .manifest_of(&tenant.tenant_id)
+                    .and_then(|manifest| manifest.push);
+                tenants.push(
+                    PushTenantIdentity::new(tenant.xmpp_domain, service).with_credentials(
+                        PushCredentials::Tenant {
+                            tenant_id: tenant.tenant_id,
+                            spec,
+                        },
+                    ),
+                );
             }
         }
         PushTenantIdentities::new(tenants)
