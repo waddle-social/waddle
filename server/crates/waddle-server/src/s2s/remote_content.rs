@@ -46,7 +46,26 @@ use waddle_xmpp::xep::{
 use waddle_xmpp_core::mam::MAM_NS;
 use xmpp_parsers::message::{Message, MessageType};
 
-use crate::destination::{ServedDomains, UnservedDestination};
+use crate::destination::{Destination, ServedDomains, UnservedDestination};
+use crate::s2s::route::ServedTenants;
+
+/// The domains a deployment serves, as far as telling an address of its own
+/// from a remote one.
+pub(crate) trait ServedAddresses {
+    fn classify(&self, to: Option<&Jid>) -> Destination;
+}
+
+impl ServedAddresses for ServedDomains {
+    fn classify(&self, to: Option<&Jid>) -> Destination {
+        ServedDomains::classify(self, to)
+    }
+}
+
+impl ServedAddresses for ServedTenants {
+    fn classify(&self, to: Option<&Jid>) -> Destination {
+        ServedTenants::classify(self, to)
+    }
+}
 
 /// The namespace prefix of every payload this deployment defines. None is
 /// relayed between servers, so a remote message carries one only to pass
@@ -70,7 +89,7 @@ pub(crate) enum RemoteSource<'a> {
 /// without it every `<stanza-id/>` is removed.
 pub(crate) fn sanitize_message(
     message: &mut Message,
-    served: Option<&ServedDomains>,
+    served: Option<&dyn ServedAddresses>,
     source: RemoteSource<'_>,
 ) {
     let archive_results = match source {
@@ -105,7 +124,7 @@ fn nested_message(element: &Element) -> bool {
 
 /// Whether `element`, wherever it is in a remote message, is a payload a
 /// client reads as this server's.
-fn private(element: &Element, served: Option<&ServedDomains>) -> bool {
+fn private(element: &Element, served: Option<&dyn ServedAddresses>) -> bool {
     let namespace = element.ns();
     is_link_metadata_element(element)
         || is_link_preview_request_element(element)
@@ -122,7 +141,7 @@ fn private(element: &Element, served: Option<&ServedDomains>) -> bool {
 /// Remove from the children of `element`, at every depth, what [`private`]
 /// names, and from a nested message's own payloads every `urn:waddle:*`
 /// one as well. The S2S codec bounds the depth of a stanza.
-fn sanitize_children(element: &mut Element, served: Option<&ServedDomains>) {
+fn sanitize_children(element: &mut Element, served: Option<&dyn ServedAddresses>) {
     let message = nested_message(element);
     for node in element.take_nodes() {
         match node {
@@ -146,7 +165,7 @@ fn sanitize_children(element: &mut Element, served: Option<&ServedDomains>) {
 /// one whose `by` it would set (XEP-0359 §3), and the recipient pass
 /// replaces only an id in the name it stamps itself. An id a remote entity
 /// assigned in its own name is left, as a routing entity leaves it (§3).
-fn assigned_here(element: &Element, served: Option<&ServedDomains>) -> bool {
+fn assigned_here(element: &Element, served: Option<&dyn ServedAddresses>) -> bool {
     if !element.is("stanza-id", waddle_xmpp_core::xep0359::NS_SID) {
         return false;
     }
@@ -157,7 +176,7 @@ fn assigned_here(element: &Element, served: Option<&ServedDomains>) -> bool {
         return true;
     };
     !matches!(
-        served.classify(Some(&by)).unserved(),
+        ServedAddresses::classify(served, Some(&by)).unserved(),
         Some(UnservedDestination::Remote(_))
     )
 }

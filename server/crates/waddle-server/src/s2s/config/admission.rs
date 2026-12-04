@@ -210,8 +210,15 @@ impl AdmissionPolicy {
     /// with that profile's residual risk: public chains are not checked for
     /// revocation.
     pub fn is_trusted_home(&self, domain: &CanonicalDomain, profile: TrustProfileKind) -> bool {
+        self.trusted_homes.contains(domain) && self.admits_trusted_home(domain, profile)
+    }
+
+    /// Whether `domain`, which some list names a trusted home, is one for a
+    /// stream whose certificate verified under `profile`: it is admitted
+    /// and, when the operator requires it, authenticated under a
+    /// private-CA profile. Which tenant lists it is the caller's decision.
+    pub fn admits_trusted_home(&self, domain: &CanonicalDomain, profile: TrustProfileKind) -> bool {
         self.decide(domain).is_ok()
-            && self.trusted_homes.contains(domain)
             && (profile == TrustProfileKind::PrivateCa
                 || !self.private_ca_required.contains(domain))
     }

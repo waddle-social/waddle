@@ -59,6 +59,7 @@ use crate::s2s::config::{AdmissionPolicy, AdmissionRefusal, S2sConfig};
 use crate::s2s::conn::AuthenticationStrength;
 use crate::s2s::route::RemotePrincipal;
 use crate::s2s::verify::TrustProfileKind;
+use crate::server::tenant_routing::TenantTrustedHomes;
 
 /// The S2S configuration a replica runs, as decisions about remote
 /// principals read it: the snapshot's identifier, its admission policy with
@@ -120,6 +121,10 @@ pub struct PrincipalPolicy {
     /// The account domains of the tenants this server hosts beside the
     /// served one that it federates with.
     co_hosted: BTreeSet<CanonicalDomain>,
+    /// The served tenant's own trusted homes, from its manifest. `None`
+    /// reads the S2S snapshot's `admission.trusted_homes`, as a tenant
+    /// served without a manifest does.
+    own_trusted_homes: Option<BTreeSet<CanonicalDomain>>,
 }
 
 impl PrincipalPolicy {
@@ -130,7 +135,30 @@ impl PrincipalPolicy {
             served,
             federation,
             co_hosted: BTreeSet::new(),
+            own_trusted_homes: None,
         }
+    }
+
+    /// This policy trusting the homes `homes` names for its served tenant:
+    /// its manifest's list, the snapshot's when it has no manifest, and none
+    /// for a domain no active tenant serves.
+    #[must_use]
+    pub fn with_tenant_trusted_homes(self, homes: TenantTrustedHomes) -> Self {
+        self.with_own_trusted_homes(match homes {
+            TenantTrustedHomes::Listed(homes) => Some(homes),
+            TenantTrustedHomes::Snapshot => None,
+            TenantTrustedHomes::NoTenant => Some(BTreeSet::new()),
+        })
+    }
+
+    /// This policy trusting exactly `homes` as the served tenant's trusted
+    /// homes, whatever the S2S snapshot lists: another tenant's list is
+    /// never consulted. `None` keeps the snapshot's own list, which a
+    /// tenant served without a manifest reads.
+    #[must_use]
+    pub fn with_own_trusted_homes(mut self, homes: Option<BTreeSet<CanonicalDomain>>) -> Self {
+        self.own_trusted_homes = homes;
+        self
     }
 
     /// This policy, admitting the accounts of `homes`: the account domains
@@ -163,20 +191,29 @@ impl PrincipalPolicy {
         self.federation.as_ref()
     }
 
-    /// The operator's trusted-home list of the snapshot; empty while S2S is
-    /// off.
+    /// The served tenant's trusted-home list: its manifest's when it has
+    /// one, otherwise the S2S snapshot's `admission.trusted_homes`. Empty
+    /// while S2S is off.
     pub fn trusted_homes(&self) -> Vec<CanonicalDomain> {
-        self.federation
-            .as_ref()
-            .map(|federation| {
-                federation
-                    .admission
-                    .trusted_homes()
-                    .iter()
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        if self.federation.is_none() {
+            return Vec::new();
+        }
+        match &self.own_trusted_homes {
+            Some(homes) => homes.iter().cloned().collect(),
+            None => self
+                .federation
+                .iter()
+                .flat_map(|federation| federation.admission.trusted_homes().iter().cloned())
+                .collect(),
+        }
+    }
+
+    /// Whether `home` is on the served tenant's trusted-home list.
+    fn lists_trusted_home(&self, federation: &FederationSnapshot, home: &CanonicalDomain) -> bool {
+        match &self.own_trusted_homes {
+            Some(homes) => homes.contains(home),
+            None => federation.admission.trusted_homes().contains(home),
+        }
     }
 
     /// What `subject` is to a decision it reaches with `evidence`,
@@ -232,10 +269,11 @@ impl PrincipalPolicy {
         };
         let admission = federation.admission();
         witness.admission = admission.decide(&home).map_err(RemoteRefusal::Admission);
-        witness.trusted_home_listed = admission.trusted_homes().contains(&home);
-        witness.trusted_home = witness
-            .trust_profile
-            .is_some_and(|profile| admission.is_trusted_home(&home, profile));
+        witness.trusted_home_listed = self.lists_trusted_home(federation, &home);
+        witness.trusted_home = witness.trusted_home_listed
+            && witness
+                .trust_profile
+                .is_some_and(|profile| admission.admits_trusted_home(&home, profile));
         PrincipalWitness::Remote(witness)
     }
 

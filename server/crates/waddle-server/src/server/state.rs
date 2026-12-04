@@ -426,7 +426,8 @@ impl WebSocketAdmissionGate<'_> {
 
 impl AppState {
     /// Whose host grants this replica honours when it serves accounts of
-    /// `account_domain`: that domain and the S2S snapshot it runs. Every
+    /// `account_domain`: that domain, the S2S snapshot it runs and the
+    /// trusted homes of that domain's own tenant. Every
     /// issuance, bootstrap, repair and admission path builds its policy from
     /// this one value (ADR-0020 D8).
     pub fn grant_principals(
@@ -434,11 +435,15 @@ impl AppState {
         account_domain: CanonicalDomain,
     ) -> crate::permissions::host_grant::PrincipalPolicy {
         let co_hosted = self.co_hosted_federation_homes(&account_domain);
+        let trusted_homes = self
+            .tenant_resolver
+            .trusted_homes_of_account_domain(account_domain.as_str());
         crate::permissions::host_grant::PrincipalPolicy::new(
             crate::permissions::host_grant::ServedAccountDomains::new([account_domain]),
             self.s2s_federation.clone(),
         )
         .with_co_hosted(co_hosted)
+        .with_tenant_trusted_homes(trusted_homes)
     }
 
     /// The account domains of the tenants this process hosts that federate

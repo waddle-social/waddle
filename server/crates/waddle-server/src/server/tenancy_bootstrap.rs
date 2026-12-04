@@ -142,6 +142,16 @@ pub struct TenantFederationSpec {
     /// federates with.
     #[serde(default)]
     pub peers: Vec<String>,
+    /// Remote domains this tenant trusts to home its owners, admins and
+    /// moderators (ADR-0020 D8): fully qualified, canonical DNS names this
+    /// server does not serve. They are this tenant's own list: another
+    /// tenant of the same server honours none of them. A manifest that
+    /// omits it trusts no remote home; the S2S snapshot's
+    /// `admission.trusted_homes` is read only for a tenant that has no
+    /// manifest (the default tenant of a server started without
+    /// `WADDLE_TENANTS_DIR`).
+    #[serde(default)]
+    pub trusted_homes: Vec<String>,
 }
 
 /// Sorted `*.json` file paths in `dir`, or `None` when `dir` does not exist

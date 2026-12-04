@@ -47,10 +47,11 @@ use super::replies;
 use super::room_delivery::{AccountTraffic, InboundTraffic, Placed, RoomQueues, RoomWork};
 use super::rooms::{self, Asked, Change, RoomEgress, VerificationAnswer};
 use super::seats::{SeatIndex, SeatStore};
+use super::served::ServedTenants;
 use super::telemetry;
 use crate::destination::{
     without_server_minted_credentials, InvalidDestination, RemoteOutbound, RemoteRoute,
-    RemoteRouteOutcome, SeatAdoption, ServedDomains, ServedService, UnroutableReason,
+    RemoteRouteOutcome, SeatAdoption, ServedService, UnroutableReason,
 };
 use crate::permissions::host_grant::RemoteSpaceDeletionGrant;
 use crate::s2s::config::{AdmissionMode, S2sConfig};
@@ -401,8 +402,9 @@ impl Default for RouterLimits {
 pub struct RouterOptions {
     /// The S2S configuration snapshot: local domains and peer admission.
     pub config: Arc<S2sConfig>,
-    /// Every domain this deployment serves, with its services.
-    pub served: ServedDomains,
+    /// Every domain this deployment serves, tenant by tenant, with each
+    /// tenant's services.
+    pub served: ServedTenants,
     /// The correlation table every replica shares.
     pub correlations: Arc<dyn IqCorrelations>,
     /// The remote room occupancies every replica shares.
@@ -731,7 +733,7 @@ fn decrement<K: std::hash::Hash + Eq>(counts: &mut HashMap<K, usize>, key: &K) {
 
 struct Inner {
     config: Arc<S2sConfig>,
-    served: ServedDomains,
+    served: ServedTenants,
     correlations: Arc<dyn IqCorrelations>,
     /// This router's name on the rows it registers.
     owner: CorrelationOwner,
@@ -1163,8 +1165,10 @@ impl RemoteRoute for S2sRouter {
         let inner = &self.inner;
         if inner.transport.get().is_none()
             || inner.shutdown.is_cancelled()
-            || !CanonicalDomain::from_domain(inner.served.local())
-                .is_ok_and(|home| inner.config.is_local(&home))
+            || !inner.served.tenants().iter().any(|tenant| {
+                CanonicalDomain::from_domain(tenant.local())
+                    .is_ok_and(|home| inner.config.is_local(&home))
+            })
         {
             return false;
         }
@@ -1322,10 +1326,6 @@ impl Inner {
             per_account: self.limits.rooms_per_account,
             total: self.limits.rooms,
         }
-    }
-
-    fn home(&self) -> &DomainRef {
-        self.served.local()
     }
 
     // --- remote route ---------------------------------------------------
@@ -1920,7 +1920,7 @@ impl Inner {
     /// Send a held join to its room, or refuse it, as `conclusion` says,
     /// if the occupancy still waits on that join.
     async fn finish(self: &Arc<Self>, held: HeldJoin, conclusion: &Conclusion) {
-        let home = self.home().to_owned();
+        let home = held.occupant.domain().to_owned();
         let room = &held.room;
         for _ in 0..EDIT_ATTEMPTS {
             let current = match self.rooms.get(&held.occupant, room).await {
@@ -2030,7 +2030,8 @@ impl Inner {
                 .is_err()
             {
                 if self.discard(&next).await {
-                    self.answer_join(&next, rooms::busy(self.home())).await;
+                    self.answer_join(&next, rooms::busy(next.occupant.domain()))
+                        .await;
                 }
                 return;
             }
@@ -2133,7 +2134,7 @@ impl Inner {
                             Conclusion::Verdict(verdict)
                         }
                         VerificationAnswer::Unavailable => {
-                            Conclusion::Failed(Box::new(rooms::unanswered(router.home())))
+                            Conclusion::Failed(Box::new(rooms::unanswered(key.local.domain())))
                         }
                     };
                     router.conclude(&target, &key, conclusion).await;
@@ -2245,7 +2246,7 @@ impl Inner {
                         self.conclude(
                             &room,
                             &key,
-                            Conclusion::Failed(Box::new(rooms::unanswered(self.home()))),
+                            Conclusion::Failed(Box::new(rooms::unanswered(key.local.domain()))),
                         )
                         .await;
                         continue;
@@ -2269,7 +2270,9 @@ impl Inner {
                 // The replica that completed it may not have recorded its
                 // verdict yet: wait for it until the verification expires.
                 Ok(None) | Err(_) if expires_at_ms > now => continue,
-                Ok(None) | Err(_) => Conclusion::Failed(Box::new(rooms::unanswered(self.home()))),
+                Ok(None) | Err(_) => {
+                    Conclusion::Failed(Box::new(rooms::unanswered(key.local.domain())))
+                }
             };
             self.conclude(&room, &key, conclusion).await;
         }
@@ -2392,7 +2395,7 @@ impl Inner {
             }
             match occupancy.phase {
                 OccupancyPhase::Verifying | OccupancyPhase::Joining => {
-                    self.answer_join(&occupancy, rooms::unanswered(self.home()))
+                    self.answer_join(&occupancy, rooms::unanswered(occupancy.occupant.domain()))
                         .await;
                 }
                 OccupancyPhase::Joined | OccupancyPhase::Leaving => {}
@@ -2421,7 +2424,7 @@ impl Inner {
                     }
                 }
                 OccupancyPhase::Verifying => {
-                    self.answer_join(&occupancy, rooms::unanswered(self.home()))
+                    self.answer_join(&occupancy, rooms::unanswered(occupancy.occupant.domain()))
                         .await;
                 }
                 OccupancyPhase::Leaving => {}
@@ -2631,7 +2634,7 @@ impl Inner {
                 if self.accounts_attached() && is_account_presence(presence) =>
             {
                 let sender = outbound.sender();
-                if sender.node().is_none() || *sender.domain() != *self.served.local() {
+                if sender.node().is_none() || !self.served.is_account_domain(sender.domain()) {
                     return Err(UnroutableReason::RefusedByPolicy);
                 }
                 self.account_purpose(
@@ -2650,7 +2653,7 @@ impl Inner {
                 let Ok(sender) = outbound.sender().clone().try_into_full() else {
                     return Err(UnroutableReason::RefusedByPolicy);
                 };
-                if *sender.domain() != *self.served.local() {
+                if !self.served.is_account_domain(sender.domain()) {
                     return Err(UnroutableReason::RefusedByPolicy);
                 }
                 Purpose::Room { sender, join: None }
@@ -2666,7 +2669,7 @@ impl Inner {
         let sender = outbound.sender();
         sender.node().is_none()
             && sender.resource().is_none()
-            && *sender.domain() == *self.served.local()
+            && self.served.is_account_domain(sender.domain())
             && payload.is("pubsub", waddle_xmpp::pubsub::NS_PUBSUB)
             && publications::job_of(iq.id()).is_some()
     }
@@ -2711,7 +2714,7 @@ impl Inner {
         let Ok(sender) = outbound.sender().clone().try_into_full() else {
             return Err(UnroutableReason::RefusedByPolicy);
         };
-        if *sender.domain() != *self.served.local() {
+        if !self.served.is_account_domain(sender.domain()) {
             return Err(UnroutableReason::RefusedByPolicy);
         }
         let kind = match iq {
@@ -2914,7 +2917,7 @@ impl Inner {
                     self.forget_join(&sender, join).await;
                 }
                 if let Some(reply) =
-                    replies::error_reply(&queued.stanza, failure.error(self.home()))
+                    replies::error_reply(&queued.stanza, failure.error(sender.domain()))
                 {
                     self.deliver_local(&sender, reply, LocalOrigin::Server)
                         .await;
@@ -2930,7 +2933,7 @@ impl Inner {
                     // it from the cached verdict or at expiry.
                     return;
                 }
-                let error = failure.error(self.home());
+                let error = failure.error(pending.key.local.domain());
                 self.conclude(&target, &pending.key, Conclusion::Failed(Box::new(error)))
                     .await;
                 return;
@@ -2984,7 +2987,7 @@ impl Inner {
             }
         }
         self.release_if(&pending.key, Some(generation));
-        if let Some(reply) = replies::error_reply(&queued.stanza, failure.error(self.home())) {
+        if let Some(reply) = replies::error_reply(&queued.stanza, failure.error(sender.domain())) {
             self.deliver_local(&sender, reply, LocalOrigin::Server)
                 .await;
         }
@@ -3263,9 +3266,12 @@ impl Inner {
         ]
         .into_iter()
         .filter(|(reached, _)| *reached)
-        .flat_map(|(_, service)| self.served.domains_of(service))
+        .flat_map(|(_, service)| {
+            self.served
+                .services_beside(stream.local().as_domain_ref(), service)
+        })
         .map(|domain| xmpp_parsers::disco::Item {
-            jid: Jid::from(BareJid::from_parts(None, domain)),
+            jid: Jid::from(BareJid::from_parts(None, &domain)),
             node: None,
             name: None,
         })
@@ -3427,7 +3433,7 @@ impl Inner {
                         to: Some(Jid::from(sender.clone())),
                         id: key.id.clone(),
                         payload: None,
-                        error: Failure::Expired.error(self.home()),
+                        error: Failure::Expired.error(sender.domain()),
                     };
                     self.deliver_within(&sender, Stanza::Iq(Box::new(reply)), LocalOrigin::Server)
                         .await;

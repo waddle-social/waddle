@@ -412,7 +412,7 @@ async fn a_router_without_a_transport_refuses_every_stanza() {
     let router =
         waddle_server::s2s::route::S2sRouter::new(waddle_server::s2s::route::RouterOptions {
             config,
-            served: served.clone(),
+            served: waddle_server::s2s::route::ServedTenants::single(served.clone()),
             correlations: std::sync::Arc::new(waddle_server::s2s::route::SqlIqCorrelations::new(
                 database.clone(),
             )),

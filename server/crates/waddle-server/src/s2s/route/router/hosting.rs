@@ -609,9 +609,9 @@ impl Inner {
         }
     }
 
-    fn busy(&self, text: &str) -> StanzaError {
+    fn busy(&self, home: &CanonicalDomain, text: &str) -> StanzaError {
         replies::error(
-            self.home(),
+            home.as_domain_ref(),
             ErrorType::Wait,
             DefinedCondition::ResourceConstraint,
             text,
@@ -866,7 +866,8 @@ impl Inner {
         } = waiting;
         if self.placements.silent(room) {
             telemetry::room_request_not_carried();
-            self.unplaced(request, &peer, self.busy(HOLDER_SILENT), kept_until);
+            let busy = self.busy(&request.local, HOLDER_SILENT);
+            self.unplaced(request, &peer, busy, kept_until);
             return;
         }
         let place = tokio::select! {
@@ -883,14 +884,16 @@ impl Inner {
             Ok(None) => return,
             Err(_) => {
                 telemetry::room_placement_crowded();
-                self.unplaced(request, &peer, self.busy(PLACES_TAKEN), kept_until);
+                let busy = self.busy(&request.local, PLACES_TAKEN);
+                self.unplaced(request, &peer, busy, kept_until);
                 return;
             }
         };
         // Another request may have found the holder silent meanwhile.
         if self.placements.silent(room) {
             telemetry::room_request_not_carried();
-            self.unplaced(request, &peer, self.busy(HOLDER_SILENT), kept_until);
+            let busy = self.busy(&request.local, HOLDER_SILENT);
+            self.unplaced(request, &peer, busy, kept_until);
             return;
         }
         // A presence of the sender that is placed ends what any earlier
@@ -1019,7 +1022,7 @@ impl Inner {
                     &pair,
                     &stanza,
                     kind,
-                    self.busy("The room is busy; try again later."),
+                    self.busy(&pair.local, "The room is busy; try again later."),
                 );
                 false
             }
@@ -1040,15 +1043,12 @@ impl Inner {
             room,
             tokio::time::Instant::now() + self.limits.room_placement_backoff,
         );
-        self.unplaced(request, peer, self.busy(HOLDER_SILENT), kept_until);
+        let busy = self.busy(&request.local, HOLDER_SILENT);
+        self.unplaced(request, peer, busy, kept_until);
         for behind in self.placements.drain(room) {
             telemetry::room_request_not_carried();
-            self.unplaced(
-                behind.request,
-                &behind.peer,
-                self.busy(HOLDER_SILENT),
-                behind.kept_until,
-            );
+            let busy = self.busy(&behind.request.local, HOLDER_SILENT);
+            self.unplaced(behind.request, &behind.peer, busy, behind.kept_until);
         }
     }
 
@@ -1144,7 +1144,10 @@ impl Inner {
             }
             return;
         }
-        let error = self.busy("Too many requests from this account; try again later.");
+        let error = self.busy(
+            &pair.local,
+            "Too many requests from this account; try again later.",
+        );
         if let Some(reply) = replies::error_reply(stanza, error) {
             self.offer_room_reply(pair, reply);
         }
@@ -1163,7 +1166,7 @@ impl Inner {
             pair,
             stanza,
             kind,
-            self.busy("The room is busy; try again later."),
+            self.busy(&pair.local, "The room is busy; try again later."),
         );
     }
 
@@ -1456,7 +1459,7 @@ impl Inner {
                         // and is removed when this replica's rows are next
                         // checked.
                         tracing::warn!("opening a remote occupant's seat timed out");
-                        Err(Box::new(self.join_failed()))
+                        Err(Box::new(self.join_failed(&pair.local)))
                     });
                     match opened {
                         Ok(opened) => {
@@ -1498,7 +1501,9 @@ impl Inner {
                     // and its seats end without telling it so again: it was
                     // never told that it entered.
                     Some(opened) if joining => {
-                        if let Some(reply) = replies::error_reply(&stanza, self.join_failed()) {
+                        if let Some(reply) =
+                            replies::error_reply(&stanza, self.join_failed(&pair.local))
+                        {
                             self.offer_room_reply(&pair, reply);
                         }
                         self.end_seat_untold(opened, SeatEnd::Undeliverable);
@@ -1569,7 +1574,10 @@ impl Inner {
                 JoinAnswer::Closed => {
                     if let Some(reply) = replies::error_reply(
                         &stanza,
-                        self.busy("This server is shutting down; try again later."),
+                        self.busy(
+                            &pair.local,
+                            "This server is shutting down; try again later.",
+                        ),
                     ) {
                         self.offer_room_reply(&pair, reply);
                     }
@@ -1694,14 +1702,14 @@ impl Inner {
     fn undecided(&self, operation: RoomOperation, to: &Jid) -> StanzaError {
         if matches!(operation, RoomOperation::Ping) && to.resource().is_some() {
             return replies::error(
-                self.home(),
+                to.domain(),
                 ErrorType::Wait,
                 DefinedCondition::RemoteServerTimeout,
                 "The room could not tell now whether you are joined.",
             );
         }
         replies::error(
-            self.home(),
+            to.domain(),
             ErrorType::Wait,
             DefinedCondition::InternalServerError,
             "The request could not be decided now; try again later.",
@@ -1720,7 +1728,7 @@ impl Inner {
             return;
         }
         let error = replies::error(
-            self.home(),
+            pair.local.as_domain_ref(),
             ErrorType::Wait,
             DefinedCondition::InternalServerError,
             "The request may have been applied; its outcome could not be told in time.",
@@ -1749,7 +1757,7 @@ impl Inner {
                 &pair,
                 &request.stanza,
                 Kind::Request,
-                self.busy("The room list is busy; try again later."),
+                self.busy(&pair.local, "The room list is busy; try again later."),
             );
             return;
         };
@@ -1810,7 +1818,7 @@ impl Inner {
         let Ok(answer) = answered else {
             telemetry::room_request_timed_out();
             let error = replies::error(
-                self.home(),
+                pair.local.as_domain_ref(),
                 ErrorType::Wait,
                 DefinedCondition::InternalServerError,
                 "The room list could not be built now; try again later.",
@@ -1832,9 +1840,9 @@ impl Inner {
     }
 
     /// The answer to a join whose seat could not be opened now.
-    fn join_failed(&self) -> StanzaError {
+    fn join_failed(&self, home: &CanonicalDomain) -> StanzaError {
         replies::error(
-            self.home(),
+            home.as_domain_ref(),
             ErrorType::Wait,
             DefinedCondition::InternalServerError,
             "The room could not be joined now; try again later.",
@@ -1853,9 +1861,10 @@ impl Inner {
         nick: String,
     ) -> Result<Seat, Box<StanzaError>> {
         if self.stopping.load(Ordering::Acquire) {
-            return Err(Box::new(
-                self.busy("This server is shutting down; try again later."),
-            ));
+            return Err(Box::new(self.busy(
+                &pair.local,
+                "This server is shutting down; try again later.",
+            )));
         }
         // A seat is opened only where the room's stanzas for it can leave:
         // a place on a queue for the occupant's domain, which a join opens
@@ -1868,6 +1877,7 @@ impl Inner {
         let Some(_reachable) = reachable else {
             telemetry::seat_refused_unreachable();
             return Err(Box::new(self.busy(
+                &pair.local,
                 "This server holds no place for more traffic to your server now; try again later.",
             )));
         };
@@ -1893,16 +1903,18 @@ impl Inner {
                     // row is its own and goes with it.
                     if !self.seats.hold_pending(seat.clone()) {
                         self.remove_row(&seat);
-                        return Err(Box::new(
-                            self.busy("This server is shutting down; try again later."),
-                        ));
+                        return Err(Box::new(self.busy(
+                            &pair.local,
+                            "This server is shutting down; try again later.",
+                        )));
                     }
                     return Ok(seat);
                 }
                 Ok(SeatInsert::Bounds) => {
-                    return Err(Box::new(
-                        self.busy("Too many occupants from other servers; try again later."),
-                    ));
+                    return Err(Box::new(self.busy(
+                        &pair.local,
+                        "Too many occupants from other servers; try again later.",
+                    )));
                 }
                 Ok(SeatInsert::Exists) => {
                     let existing = hosting.store.get(room, occupant).await;
@@ -1924,6 +1936,7 @@ impl Inner {
                     };
                     let Some(stale) = stale else {
                         return Err(Box::new(self.busy(
+                            &pair.local,
                             "This occupant is seated through another server node; try again later.",
                         )));
                     };
@@ -1933,7 +1946,7 @@ impl Inner {
                 }
                 Err(SeatStoreError::TooLong) => {
                     return Err(Box::new(replies::error(
-                        self.home(),
+                        pair.local.as_domain_ref(),
                         ErrorType::Modify,
                         DefinedCondition::NotAcceptable,
                         "The address or nickname is too long.",
@@ -1943,7 +1956,7 @@ impl Inner {
             }
         }
         tracing::warn!("opening a remote occupant's seat failed");
-        Err(Box::new(self.join_failed()))
+        Err(Box::new(self.join_failed(&pair.local)))
     }
 
     /// Stop holding `seat` and remove its row off the shard: the room does

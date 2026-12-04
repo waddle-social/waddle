@@ -120,6 +120,7 @@ pub mod s2s_iq_correlation;
 pub mod s2s_reachability;
 pub mod s2s_routing;
 pub mod s2s_stream_end;
+pub mod s2s_tenant_served_set;
 pub mod s2s_verifier;
 pub mod sasl1_identity_ws;
 pub mod sasl2_dark_ws;
