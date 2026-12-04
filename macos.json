@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29939820,
+    "build": 29940429,
     "version": "0.1.0",
-    "length": 53768089,
-    "edSignature": "kXE+kiyvYqMhabQmkSDPwjxxQqtv/W7zazlQuPnwMSd2za9Bibhy2gh6jydcuxxk2G3tW4EJAsc+otT7SvNZDg==",
+    "length": 53871624,
+    "edSignature": "wjkzlPPZ+A42IhuRacEC/xjQ5Xz8+SLdYY5CBfDzoblLNtt+4s9Etj4Y9KEUipCRUTzXYMAQw+hfzHR0oaMeCA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29939820-88cc052/waddle-macos.dmg",
-    "notes": "refactor(server): remove sqlx from the workspace (#3158)",
-    "publishedAt": "2026-12-04T13:08:31.922Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29940429-c3d5f63/waddle-macos.dmg",
+    "notes": "perf(apple): render a window of the conversation's newest rows (#3144)",
+    "publishedAt": "2026-12-04T23:19:02.444Z"
   }
 }
