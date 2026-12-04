@@ -8,11 +8,13 @@ struct TimelineEdgeVisibility: Equatable, Sendable {
 
 struct TimelineWindowEdge: View {
     let generation: Int
-    /// The scroll generation the button was rendered with, and whether the reader pressed it.
-    let grow: (Int, Bool) -> Void
+    /// Reports visibility changes and button presses.
+    let report: (TimelineEdgeVisibility, Bool) -> Void
 
     var body: some View {
-        Button("Show earlier messages") { grow(generation, true) }
+        Button("Show earlier messages") {
+            report(TimelineEdgeVisibility(generation: generation, visible: true), true)
+        }
             .buttonStyle(.borderless)
             .huddleText(Theme.Typography.caption.weight(600))
             .foregroundStyle(Theme.Colors.actionText)
@@ -24,7 +26,10 @@ struct TimelineWindowEdge: View {
                 } ?? false
                 return TimelineEdgeVisibility(generation: generation, visible: visible)
             } action: { sample in
-                if sample.visible { grow(sample.generation, false) }
+                report(sample, false)
+            }
+            .onDisappear {
+                report(TimelineEdgeVisibility(generation: generation, visible: false), false)
             }
     }
 }

@@ -10,6 +10,7 @@ enum HostedSplitShell {
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
         timelineRowProbe: TimelineRowProbe? = nil, timelineDidRender: TimelineRenderObserver? = nil,
+        timelineScrollDidRender: TimelineScrollObserver? = nil,
         didRender: @escaping (ConversationID?) -> Void
     ) -> NSWindow {
         let size = CGSize.desktop
@@ -17,6 +18,7 @@ enum HostedSplitShell {
             .environment(\.remoteImageStore, imageStore)
             .environment(\.timelineDidRender, timelineDidRender)
             .environment(\.timelineRowProbe, timelineRowProbe)
+            .environment(\.timelineScrollDidRender, timelineScrollDidRender)
             .frame(width: size.width, height: size.height)
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],

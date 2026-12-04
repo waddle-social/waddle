@@ -12,7 +12,6 @@ struct TimelineScroller: View {
     @State private var feedCache = TimelineFeedCache()
     @State private var gallerySelection: MediaGallery.Image.ID?
     @State private var topRowID: String?
-    @State private var liveEdgeReports = LiveEdgeReports()
 
     let conversation: ConversationID
     let header: ConversationHeaderText
@@ -20,7 +19,6 @@ struct TimelineScroller: View {
     let newestFirst: Bool
 
     private static let liveEdgeID = "timeline-live-edge"
-    private static let liveEdgeReach: CGFloat = 24
 
     init(conversation: ConversationID, header: ConversationHeaderText, unreadAnchorID: String?, newestFirst: Bool) {
         self.conversation = conversation
@@ -42,7 +40,14 @@ struct TimelineScroller: View {
         let missingReveal = actions.scrollRequest.flatMap {
             timeline.feedIndex.position(of: $0) == nil ? $0 : nil
         }
-        let jump = { model.jumpToLatest(in: timeline.feedIndex) }
+        let jump = {
+            #if os(macOS)
+            actions.keyboard.clear()
+            #endif
+            // A replaced reveal never gets to clear its request.
+            actions.scrollRequest = nil
+            model.jumpToLatest(in: timeline.feedIndex)
+        }
         let renderState = didRender.map { _ in
             TimelineRenderState(
                 range: range, rowIDs: feed.entries.map(\.id), revision: revision,
@@ -98,18 +103,14 @@ struct TimelineScroller: View {
         return Color.clear
             .frame(height: 1)
             .id(Self.liveEdgeID)
+            .onAppear { model.setAtLiveEdge(true) }
+            .onDisappear { model.setAtLiveEdge(false) }
             .onGeometryChange(for: TimelineEdgeVisibility.self) { geometry in
                 let frame = CGRect(origin: .zero, size: geometry.size)
-                // A jump can rest at the newest row, a few points short of the marker.
-                let visible = geometry.bounds(of: .scrollView).map {
-                    $0.insetBy(dx: 0, dy: -Self.liveEdgeReach).intersects(frame)
-                } ?? false
+                let visible = geometry.bounds(of: .scrollView)?.intersects(frame) ?? false
                 return TimelineEdgeVisibility(generation: generation, visible: visible)
             } action: { sample in
-                liveEdgeReports.report(sample, to: model)
-            }
-            .onDisappear {
-                liveEdgeReports.report(TimelineEdgeVisibility(generation: generation, visible: false), to: model)
+                model.setMarkerOnScreen(sample.visible, generation: sample.generation)
             }
             .accessibilityHidden(true)
     }
@@ -117,20 +118,27 @@ struct TimelineScroller: View {
     @ViewBuilder
     private func olderEnd(_ timeline: ConversationTimeline) -> some View {
         if model.window.reachesOldest {
+            // The last grow shows the header for a moment before the list is put back in place.
+            // It asks again once that scroll is over, if it is still laid out then.
             TimelineHistoryHeader(state: session.history.state(of: conversation), header: header, onLoadOlder: loadOlder)
+                .id(model.isScrollPending)
         } else {
             let range = model.window.range
             let revision = timeline.revision
-            TimelineWindowEdge(generation: model.completedScrollGeneration) { generation, explicit in
+            TimelineWindowEdge(generation: model.completedScrollGeneration) { sample, explicit in
                 guard model.window.range == range, timeline.revision == revision,
-                      model.completedScrollGeneration == generation else { return }
-                model.grow(in: timeline.feedIndex, explicit: explicit)
+                      model.completedScrollGeneration == sample.generation else { return }
+                if sample.visible {
+                    model.grow(in: timeline.feedIndex, explicit: explicit)
+                } else {
+                    model.olderButtonLeftViewport()
+                }
             }
         }
     }
 
     private func loadOlder() {
-        guard model.window.reachesOldest else { return }
+        guard model.window.reachesOldest, !model.isScrollPending else { return }
         let state = session.history.state(of: conversation)
         // A failed load retries through here too ("Try again").
         guard !state.isLoading, state.failed || (state.hasLoadedLatest && state.hasMoreOlder) else { return }
@@ -161,27 +169,6 @@ private struct TopRowTracking: ViewModifier {
             content.scrollPosition(id: $topRowID, anchor: .top)
         } else {
             content
-        }
-    }
-}
-
-/// The marker leaves and returns within a few layout passes while a list opens or its rows
-/// settle. Reporting each of those would flash the jump pill, so leaving waits a moment.
-@MainActor
-private final class LiveEdgeReports {
-    private var leaving: Task<Void, Never>?
-
-    func report(_ sample: TimelineEdgeVisibility, to model: TimelineWindowModel) {
-        leaving?.cancel()
-        leaving = nil
-        guard !sample.visible else {
-            model.setLiveEdgeVisible(true, generation: sample.generation)
-            return
-        }
-        leaving = Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            model.setLiveEdgeVisible(false, generation: sample.generation)
         }
     }
 }

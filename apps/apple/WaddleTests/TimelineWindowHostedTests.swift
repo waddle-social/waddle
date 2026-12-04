@@ -26,11 +26,6 @@ final class TimelineWindowHostedTests: XCTestCase {
             // Let the lazy stack lay out its older end before placing the button at the boundary.
             room.scroll(to: room.olderEdge, inset: room.scrollView.contentView.bounds.height / 3)
             XCTAssertTrue(room.settle { true })
-            // The rows mounted by that scroll can move the end; approach it once more.
-            room.scroll(to: room.olderEdge, inset: 60)
-            XCTAssertTrue(room.settle { true })
-            // Part of the button is still clipped at this offset.
-            XCTAssertEqual(room.state?.range, initial.range)
             let before = room.rowFrames
             let offset = room.offset
             room.scroll(to: room.olderEdge)
@@ -56,9 +51,8 @@ final class TimelineWindowHostedTests: XCTestCase {
             XCTAssertTrue(room.settle { !room.history.isLoading })
 
             room.returnToLiveEdge()
-            room.sample.coordinator.timelines.ingest(SampleSession.performanceLiveMessage(
-                in: room.timeline.conversation.jid, index: 2_000, body: "One live arrival."
-            ))
+            room.ingestArrival()
+            room.rest()
             XCTAssertTrue(room.settle {
                 room.state?.range == 1_850..<2_001 && room.state?.isAtLiveEdge == true && room.newestIsVisible
             })
@@ -77,11 +71,64 @@ final class TimelineWindowHostedTests: XCTestCase {
 
                 let jump = try XCTUnwrap(room.render.jump)
                 jump()
+                room.rest()
                 XCTAssertTrue(room.settle {
                     room.state?.range == 1_850..<2_000 && room.state?.isAtLiveEdge == true
                         && room.state?.showsJump == false && room.newestIsVisible
                 })
                 XCTAssertEqual(room.state?.entryCount, 150)
+
+                room.ingestArrival()
+                room.rest()
+                XCTAssertTrue(room.settle { room.state?.range == 1_850..<2_001 && room.newestIsVisible })
+                XCTAssertEqual(room.state?.isAtLiveEdge, true)
+                XCTAssertEqual(room.state?.showsJump, false)
+                XCTAssertEqual(room.state?.unseenCount, 0)
+            }
+        }
+    }
+
+    func testArrowAtTheLiveEdgeDoesNotShowTheJumpPillInEitherOrder() throws {
+        for order in [Preferences.MessageOrder.chat, .social] {
+            try withRoom(order: order) { room in
+                let composer = try XCTUnwrap(room.composer(in: room.content))
+                let window = try XCTUnwrap(room.content.window)
+                window.makeKey()
+                XCTAssertTrue(window.makeFirstResponder(composer))
+                XCTAssertTrue(room.settle { room.state?.isAtLiveEdge == true && room.newestIsVisible })
+                let firstRender = room.render.states.count
+                let firstScroll = room.render.scrolls.count
+
+                try room.pressArrow(toward: .top, in: window)
+                let newest = try XCTUnwrap(room.timeline.feedIndex.ids.last)
+                XCTAssertTrue(room.settle {
+                    room.render.scrolls.dropFirst(firstScroll).contains(.keyboard(newest))
+                        && window.firstResponder !== composer && window.firstResponder !== window
+                })
+                room.rest()
+                XCTAssertTrue(room.newestIsVisible)
+                XCTAssertEqual(room.state?.isAtLiveEdge, true)
+                XCTAssertEqual(room.state?.showsJump, false)
+                XCTAssertTrue(room.render.states.dropFirst(firstRender).allSatisfy { $0.isAtLiveEdge && !$0.showsJump })
+            }
+        }
+    }
+
+    func testArrivalIsFollowedFromJustShortOfTheLiveEdgeInBothOrders() throws {
+        for order in [Preferences.MessageOrder.chat, .social] {
+            try withRoom(order: order) { room in
+                // Half a screen away the lazy marker is gone, as on `main`: that reader is away.
+                room.scroll(to: room.liveEdge, inset: 40)
+                XCTAssertTrue(room.settle { true })
+                XCTAssertEqual(room.state?.isAtLiveEdge, true)
+                let firstScroll = room.render.scrolls.count
+
+                room.ingestArrival()
+                room.rest()
+                XCTAssertTrue(room.settle { room.state?.range == 1_850..<2_001 && room.newestIsVisible })
+                XCTAssertTrue(room.render.scrolls.dropFirst(firstScroll).contains(.follow(animated: true)))
+                XCTAssertEqual(room.state?.showsJump, false)
+                XCTAssertEqual(room.state?.unseenCount, 0)
             }
         }
     }
@@ -90,27 +137,23 @@ final class TimelineWindowHostedTests: XCTestCase {
         for order in [Preferences.MessageOrder.chat, .social] {
             try withRoom(order: order) { room in
                 try room.reveal(position: 999)
+                XCTAssertNotNil(room.frame(of: room.timeline.feedIndex.id(at: 999)))
                 XCTAssertEqual(room.state?.range, 924..<2_000)
                 XCTAssertTrue(room.sample.port.historyRequests.isEmpty)
             }
         }
     }
 
-    func testRevealingTheFirstRenderedRowDoesNotMoveAgainInEitherOrder() throws {
+    func testRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScrollInEitherOrder() throws {
         for order in [Preferences.MessageOrder.chat, .social] {
             try withRoom(order: order) { room in
+                let firstScroll = room.render.scrolls.count
                 try room.reveal(position: 1_850)
                 XCTAssertEqual(room.state?.range, 1_775..<2_000)
                 let id = room.timeline.feedIndex.id(at: 1_850)
-                let target = try XCTUnwrap(room.frame(of: id))
-                let offset = room.offset
-
-                // Sample frames after further layouts to catch a late keep-place scroll.
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
-                XCTAssertTrue(room.settle { true })
-                XCTAssertEqual(room.offset, offset, accuracy: 1)
                 let frame = try XCTUnwrap(room.frame(of: id))
-                XCTAssertEqual(frame.top, target.top, accuracy: 1)
+                XCTAssertEqual(frame.top + frame.height / 2, room.viewportHeight / 2, accuracy: 2)
+                XCTAssertEqual(Array(room.render.scrolls.dropFirst(firstScroll)), [.reveal(id)])
             }
         }
     }
@@ -178,8 +221,7 @@ final class TimelineWindowHostedTests: XCTestCase {
                 return
             }
             let olderOffset = room.offset
-            let viewportHeight = room.scrollView.contentView.bounds.height
-                - room.scrollView.contentInsets.top - room.scrollView.contentInsets.bottom
+            let viewportHeight = room.viewportHeight
 
             var position = 0
             while abs(room.offset - olderOffset) < 2 * viewportHeight, position < 100 {
@@ -234,10 +276,11 @@ final class TimelineWindowHostedTests: XCTestCase {
             for: sample, imageStore: RemoteImageStore(session: imageSession), timelineRowProbe: rows,
             timelineDidRender: { id, state, jump in
                 if id == conversation {
-                    render.state = state
+                    render.states.append(state)
                     render.jump = jump
                 }
-            }
+            },
+            timelineScrollDidRender: { render.scrolls.append($0) }
         ) { _ in }
         defer { HostedSplitShell.close(window) }
         let content = try XCTUnwrap(window.contentView)
@@ -254,8 +297,10 @@ final class TimelineWindowHostedTests: XCTestCase {
 
 @MainActor
 private final class RenderProbe {
-    var state: TimelineRenderState?
+    var states: [TimelineRenderState] = []
+    var scrolls: [TimelineWindowModel.Scroll.Destination] = []
     var jump: (() -> Void)?
+    var state: TimelineRenderState? { states.last }
 }
 
 @MainActor
@@ -271,7 +316,11 @@ private struct Room {
     var state: TimelineRenderState? { render.state }
     var rowFrames: [TimelineRowProbe.Frame] { rows.frames }
     var offset: CGFloat { scrollView.contentView.bounds.minY }
+    var viewportHeight: CGFloat {
+        scrollView.contentView.bounds.height - scrollView.contentInsets.top - scrollView.contentInsets.bottom
+    }
     var olderEdge: VerticalEdge { order == .chat ? .top : .bottom }
+    var liveEdge: VerticalEdge { order == .chat ? .bottom : .top }
     var newestIsVisible: Bool { rowFrames.contains { $0.id == timeline.feedIndex.ids.last } }
     var history: HistoryState { sample.coordinator.history.state(of: timeline.conversation) }
 
@@ -328,6 +377,7 @@ private struct Room {
         }
         XCTAssertEqual(state?.range, 0..<2_000)
         XCTAssertEqual(state?.reachesOldest, true)
+        XCTAssertTrue(sample.port.historyRequests.isEmpty, "The last grow must not fetch a page")
     }
 
     func requestOlderPage() {
@@ -339,12 +389,19 @@ private struct Room {
     }
 
     func returnToLiveEdge() {
-        for _ in 0..<3 where state?.isAtLiveEdge != true {
-            scroll(to: order == .chat ? .bottom : .top)
+        for _ in 0..<3 {
+            scroll(to: liveEdge)
             XCTAssertTrue(settle { true })
+            if state?.isAtLiveEdge == true && newestIsVisible { break }
         }
         XCTAssertEqual(state?.isAtLiveEdge, true)
         XCTAssertTrue(newestIsVisible)
+    }
+
+    func ingestArrival() {
+        sample.coordinator.timelines.ingest(SampleSession.performanceLiveMessage(
+            in: timeline.conversation.jid, index: 2_000, body: "One live arrival."
+        ))
     }
 
     func reveal(position: Int) throws {

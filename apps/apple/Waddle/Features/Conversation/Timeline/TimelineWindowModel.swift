@@ -8,6 +8,7 @@ final class TimelineWindowModel {
     struct Scroll: Equatable, Sendable {
         enum Destination: Equatable, Sendable {
             case latest
+            case follow(animated: Bool)
             case keepPlace(String, atTop: Bool)
             case reveal(String)
             case unread(String)
@@ -24,6 +25,8 @@ final class TimelineWindowModel {
     @ObservationIgnored private(set) var scroll: Scroll?
     /// A list opens at its newest row; starting away would flash the jump pill on every open.
     @ObservationIgnored private(set) var isAtLiveEdge = true
+    // Exact geometry only permits trimming. It does not drive any view.
+    @ObservationIgnored private(set) var isMarkerOnScreen = false
     @ObservationIgnored private(set) var completedScrollGeneration = 0
     @ObservationIgnored private var inFlight: [Scroll] = []
     @ObservationIgnored private var isArrivingAtLatest = false
@@ -32,6 +35,7 @@ final class TimelineWindowModel {
     @ObservationIgnored private var previousIndex: TimelineFeedIndex?
     @ObservationIgnored private var revealRequest: String?
     @ObservationIgnored private var unreadAnchor: String?
+    @ObservationIgnored private var deferredKeyboardTarget: String?
 
     private let newestFirst: Bool
     private var invalidation = 0
@@ -51,7 +55,7 @@ final class TimelineWindowModel {
         _ = invalidation
         let index = timeline.feedIndex
         let reveal = request != revealRequest ? request.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
-        let unread = request == nil && !newestFirst && anchor != unreadAnchor
+        let unread = request == nil && !isRevealing && !newestFirst && anchor != unreadAnchor
             ? anchor.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
         revealRequest = request
         unreadAnchor = anchor
@@ -66,15 +70,25 @@ final class TimelineWindowModel {
         }
     }
 
-    func setLiveEdgeVisible(_ visible: Bool, generation: Int) {
-        guard generation == completedScrollGeneration, !isScrollPending,
-              isAtLiveEdge != visible || (visible && unseenCount > 0) else { return }
-        isAtLiveEdge = visible
-        if visible {
-            unseenCount = 0
+    func setAtLiveEdge(_ atLiveEdge: Bool) {
+        if atLiveEdge {
             isArrivingAtLatest = false
+        } else {
+            isMarkerOnScreen = false
         }
+        guard isAtLiveEdge != atLiveEdge || (atLiveEdge && unseenCount > 0) else { return }
+        isAtLiveEdge = atLiveEdge
+        if atLiveEdge { unseenCount = 0 }
         invalidation += 1
+    }
+
+    func setMarkerOnScreen(_ visible: Bool, generation: Int) {
+        guard generation == completedScrollGeneration else { return }
+        isMarkerOnScreen = visible
+    }
+
+    func olderButtonLeftViewport() {
+        isArrivingAtLatest = false
     }
 
     /// `explicit`: the reader activated the button, rather than scrolling it into view.
@@ -89,22 +103,27 @@ final class TimelineWindowModel {
     }
 
     func jumpToLatest(in index: TimelineFeedIndex) {
-        guard !index.isEmpty, !isRevealing else { return }
+        guard !index.isEmpty else { return }
         queueJump(in: index)
         invalidation += 1
     }
 
     func focus(_ id: String, in index: TimelineFeedIndex) {
-        let latest = scroll?.destination ?? inFlight.last?.destination
-        guard !isRevealing, latest != .keyboard(id),
+        guard !isJumping,
               let position = index.position(of: id), window.range.contains(position) else { return }
+        if isRevealing {
+            deferredKeyboardTarget = id
+            return
+        }
+        let latest = scroll?.destination ?? inFlight.last?.destination
+        guard latest != .keyboard(id) else { return }
         schedule(.keyboard(id))
         invalidation += 1
     }
 
     #if os(macOS)
     func moveFocus(in timeline: ConversationTimeline) -> (id: String, rows: [String])? {
-        guard !isRevealing, !window.reachesOldest,
+        guard !isJumping, !window.reachesOldest,
               let id = MessageFocus.rowID(beyond: window.range, in: timeline) else { return nil }
         window.include(id, in: timeline.feedIndex)
         focus(id, in: timeline.feedIndex)
@@ -120,18 +139,42 @@ final class TimelineWindowModel {
         return true
     }
 
-    func endScrolling(_ finished: Scroll) {
+    func endScrolling(_ finished: Scroll, focused: String? = nil) {
         guard let position = inFlight.firstIndex(of: finished) else { return }
         inFlight.remove(at: position)
+        // Geometry reported during a scroll may describe a stop along the way.
+        isMarkerOnScreen = false
         completedScrollGeneration += 1
+        if !isRevealing, let target = deferredKeyboardTarget {
+            deferredKeyboardTarget = nil
+            if target == focused, !isJumping,
+               let position = previousIndex?.position(of: target), window.range.contains(position) {
+                schedule(.keyboard(target))
+            }
+        }
         invalidation += 1
     }
 
+    private func hasScroll(where matches: (Scroll.Destination) -> Bool) -> Bool {
+        if let scroll, matches(scroll.destination) { return true }
+        return inFlight.contains { matches($0.destination) }
+    }
+
+    private var isJumping: Bool {
+        hasScroll { $0 == .latest }
+    }
+
     private var isRevealing: Bool {
-        if case .reveal = scroll?.destination { return true }
-        return inFlight.contains { scroll in
-            if case .reveal = scroll.destination { return true }
+        hasScroll { destination in
+            if case .reveal = destination { return true }
             return false
+        }
+    }
+
+    private var canFollow: Bool {
+        !hasScroll { destination in
+            if case .follow = destination { return false }
+            return true
         }
     }
 
@@ -151,13 +194,21 @@ final class TimelineWindowModel {
             }
         } ?? []
         let hasLiveArrival = arrivals.contains { $0.message.isLive && $0.tombstone == nil }
-        window.resolve(in: index, trimming: hasLiveArrival && isAtLiveEdge && focus == nil && canScroll)
+        let wasPinned = isMarkerOnScreen
+        window.resolve(in: index, trimming: hasLiveArrival && isMarkerOnScreen && focus == nil && canScroll)
 
-        if index.isEmpty {
-            isAtLiveEdge = false
+        if index.isEmpty { unseenCount = 0 }
+        let followsOnly = canFollow
+        // While following, an insertion can move the marker out before the scroll catches up.
+        let wasAway = !isAtLiveEdge && !(isScrollPending && followsOnly)
+        let firstPublication = previous?.isEmpty ?? true
+        let hasNewNewest = firstPublication ? !index.isEmpty : !arrivals.isEmpty
+        if hasNewNewest, !wasAway, focus == nil, !hasIncomingScroll, followsOnly {
             unseenCount = 0
+            // Exactly at its end the scroll view keeps the end by itself, and a new list opens there.
+            if !wasPinned, !firstPublication { schedule(.follow(animated: true)) }
+            return
         }
-        let wasAway = !isAtLiveEdge
         if wasAway || focus != nil {
             if wasAway, focus == nil, !hasIncomingScroll, !isRevealing,
                arrivals.contains(where: { $0.isMine && $0.tombstone == nil && ($0.message.isLive || $0.isLocalEcho) }) {
@@ -182,12 +233,17 @@ final class TimelineWindowModel {
     private func queueJump(in index: TimelineFeedIndex) {
         window.trimToLatest(in: index)
         isArrivingAtLatest = true
+        deferredKeyboardTarget = nil
         unseenCount = 0
         schedule(.latest)
     }
 
     private func schedule(_ destination: Scroll.Destination) {
-        isAtLiveEdge = false
+        isMarkerOnScreen = false
+        switch destination {
+        case .latest, .follow: break
+        default: isArrivingAtLatest = false
+        }
         generation += 1
         scroll = Scroll(generation: generation, destination: destination)
     }
