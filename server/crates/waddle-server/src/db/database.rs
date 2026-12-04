@@ -112,7 +112,7 @@ pub struct DatabaseConfig {
     /// [`DEFAULT_POOL_SIZE`], preserving today's hardcoded behavior.
     pub pool_size: u32,
     /// Main-pool acquire timeout. Default [`MAIN_POOL_ACQUIRE_TIMEOUT`]
-    /// (sqlx's 30 s); production sets it from `WADDLE_DB_ACQUIRE_TIMEOUT_SECS`.
+    /// (sqlx's 30 s).
     pub acquire_timeout: Duration,
 }
 

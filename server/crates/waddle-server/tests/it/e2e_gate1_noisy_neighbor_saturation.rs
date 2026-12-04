@@ -1,14 +1,11 @@
-//! T4-S03 (Release Evidence Gate 1): Noisy-neighbor saturation under RLIMIT_NOFILE & Wasm memory caps.
+//! T4-S03 (Release Evidence Gate 1): Noisy-neighbor saturation under per-tenant quotas & Wasm memory caps.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use tempfile::tempdir;
-use waddle_broker_core::holder_pop::HolderKeypair;
-use waddle_broker_core::identity::{CellRole, SpiffeId, TenantId};
-use waddle_broker_core::placement::{PlacementLeaseStore, PlacementMode};
+use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::quotas::{TenantResourceController, TenantResourceQuotas};
-use waddle_broker_core::store::TenantQueryScope;
 use waddle_extensions::config::RuntimeLimits;
 use waddle_extensions::host_tools::{DenyingExtensionHostTools, InvocationContext, InvocationKind};
 use waddle_extensions::runtime::{LoadedExtension, WasmRuntime};
@@ -16,10 +13,6 @@ use waddle_extensions::types::{
     CommandAction, CommandInvocation, CommandNode, ExtensionEvent, FullJidValue,
 };
 use waddle_extensions::{PluginId, WaddleId};
-use waddle_server::db::tenant_registry::ServerTenantRegistry;
-use waddle_server::db::turso_tenant_store::ServerTursoTenantStore;
-use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
-use waddle_tenancy::turso_store::TursoPoolConfig;
 
 const BASE_COMPONENT_WAT: &str =
     include_str!("../../../waddle-extensions/tests/it/fixtures/message_hook.wat");
@@ -59,24 +52,8 @@ fn event_ctx(tenant: &TenantId) -> (ExtensionEvent, InvocationContext) {
 }
 
 #[tokio::test]
-async fn gate1_noisy_neighbor_saturation_under_rlimit_and_wasm_memory_caps() {
+async fn gate1_noisy_neighbor_saturation_under_quotas_and_wasm_memory_caps() {
     let dir = tempdir().expect("tempdir");
-    let lease_store = Arc::new(
-        TursoPlacementLeaseStore::open(&dir.path().join("placement.db"))
-            .await
-            .expect("placement db"),
-    );
-
-    // Capacity = (15 - 9) / 3 = 2 WAL DBs max open concurrently.
-    let tenant_store = ServerTursoTenantStore::new(
-        dir.path().join("tenants"),
-        TursoPoolConfig {
-            rlimit_nofile_override: Some(15),
-            reserved_fds: 9,
-        },
-        Some(Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>),
-    )
-    .expect("store");
     let controller = TenantResourceController::new(TenantResourceQuotas {
         max_mailbox_permits: 2,
         max_concurrent_tasks: 2,
@@ -88,61 +65,8 @@ async fn gate1_noisy_neighbor_saturation_under_rlimit_and_wasm_memory_caps() {
         ..TenantResourceQuotas::default()
     })
     .expect("quotas");
-    let registry = ServerTenantRegistry::new(
-        tenant_store.clone().into_store_arc(),
-        None,
-        TenantResourceQuotas {
-            max_mailbox_permits: 2,
-            max_concurrent_tasks: 2,
-            max_outstanding_streams: 2,
-            max_wasm_instances: 2,
-            max_wasm_memory_bytes: 1_048_576,
-            max_db_concurrency: 2,
-            reserved_control_plane_permits: 2,
-            ..TenantResourceQuotas::default()
-        },
-    )
-    .expect("registry");
-
     let noisy = TenantId::parse("noisy.example").expect("noisy");
     let victim = TenantId::parse("victim.example").expect("victim");
-    let churn1 = TenantId::parse("churn-a.example").expect("churn1");
-    let churn2 = TenantId::parse("churn-b.example").expect("churn2");
-    let spiffe =
-        SpiffeId::parse("spiffe://waddle.internal/ns/cells/sa/shared-pool").expect("spiffe");
-    let role = CellRole::parse("shared-pool").expect("role");
-    let holder = HolderKeypair::generate()
-        .expect("kp")
-        .sign_channel_binding(&spiffe, &[0x66; 32]);
-
-    let mut victim_scope = None;
-    for tid in [&noisy, &churn1, &churn2, &victim] {
-        registry.provision_tenant(tid).await.expect("provision");
-        let lease = lease_store
-            .claim(tid, &role, PlacementMode::SharedPool, &holder, 10_000)
-            .await
-            .expect("claim");
-        let scope = TenantQueryScope {
-            tenant_id: tid.clone(),
-            holder: holder.clone(),
-            placement_generation: lease.generation,
-        };
-        let guard = registry.acquire_tenant(&scope).await.expect("acquire");
-        assert_eq!(guard.tenant_id(), tid);
-        if tid == &victim {
-            victim_scope = Some(scope);
-        }
-    }
-
-    let (open_count, _, evictions) = tenant_store.pool_stats().await;
-    assert!(
-        open_count <= 2,
-        "open_count {open_count} exceeds RLIMIT cap 2"
-    );
-    assert!(
-        evictions >= 2,
-        "expected LRU evictions >= 2, got {evictions}"
-    );
 
     // Noisy saturates its quotas & hits Wasm 1 MiB memory cap.
     let _np1 = controller.try_acquire_mailbox(&noisy).expect("np1");
@@ -180,17 +104,13 @@ async fn gate1_noisy_neighbor_saturation_under_rlimit_and_wasm_memory_caps() {
         .is_err());
     assert_eq!(noisy_tracker.allocated_bytes(), 0);
 
-    // Victim continues functioning cleanly: registry handle + semaphore + healthy Wasm execution.
+    // Victim continues functioning cleanly: semaphore + healthy Wasm execution.
     let _vm = controller
         .try_acquire_mailbox(&victim)
         .expect("victim mailbox");
     let _vs = controller
         .try_acquire_stream(&victim)
         .expect("victim stream");
-    let _vh = registry
-        .acquire_tenant(victim_scope.as_ref().expect("victim scope"))
-        .await
-        .expect("victim handle after noisy LRU churn");
 
     let victim_ext = LoadedExtension::load(&runtime, &healthy_wat_path)
         .expect("load victim")

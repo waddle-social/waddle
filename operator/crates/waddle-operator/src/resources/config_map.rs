@@ -195,19 +195,8 @@ fn insert_storage_env(
 ) {
     data.insert("WADDLE_STORAGE".to_owned(), "tenant-turso".to_owned());
     match storage {
-        StorageBinding::Turso {
-            data_dir,
-            reserved_fds,
-            rlimit_nofile,
-        } => {
+        StorageBinding::Turso { data_dir } => {
             data.insert("WADDLE_TURSO_DATA_DIR".to_owned(), data_dir.clone());
-            data.insert(
-                "WADDLE_TURSO_RESERVED_FDS".to_owned(),
-                reserved_fds.to_string(),
-            );
-            if let Some(nofile) = rlimit_nofile {
-                data.insert("WADDLE_TURSO_RLIMIT_NOFILE".to_owned(), nofile.to_string());
-            }
         }
         StorageBinding::Postgres(_) => {
             // The server only supports per-tenant Turso storage; the data

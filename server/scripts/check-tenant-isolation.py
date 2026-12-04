@@ -8,8 +8,8 @@ code:
 1. `hardcoded-local-waddle`: `WaddleId::try_new("local")` or
    `WaddleId::try_new("room-observation")` outside tests.
 2. `unscoped-store-ctor`: direct calls to unscoped registry/store constructors
-   (`RoomRegistryActor::new(`, `CommandRegistry::new(`, `ConnectionRegistry::new(`,
-   `TursoTenantStore::open_raw(`) in `crates/waddle-server/src/db` or
+   (`RoomRegistryActor::new(`, `CommandRegistry::new(`, `ConnectionRegistry::new(`)
+   in `crates/waddle-server/src/db` or
    `crates/waddle-server/src/server/routes`, unless listed with an exact count
    in `scripts/tenant-isolation-allowlist.txt`.
 3. `global-barejid-static`: process-global `static` `HashMap<BareJid` or
@@ -57,7 +57,6 @@ HARDCODED_WADDLE_RE = re.compile(
 )
 UNSCOPED_CTOR_RE = re.compile(
     r"\b(?:RoomRegistryActor|CommandRegistry|ConnectionRegistry)\s*::\s*new\s*\("
-    r"|\bTursoTenantStore\s*::\s*open_raw\s*\("
 )
 GLOBAL_BAREJID_STATIC_RE = re.compile(
     r"(?<!')\bstatic\s+[A-Za-z_]\w*\s*:[^=;]*\b(?:HashMap|DashMap)\s*<\s*BareJid\b",
@@ -341,7 +340,7 @@ def run_self_test() -> int:
         )
         # 2. Negative probe: unscoped store/registry constructors
         (db_dir / "probe_ctor.rs").write_text(
-            "fn probe() { let _ = RoomRegistryActor::new(); let _ = TursoTenantStore::open_raw(); }\n",
+            "fn probe() { let _ = RoomRegistryActor::new(); }\n",
             encoding="utf-8",
         )
         (srv / "probe_route.rs").write_text(

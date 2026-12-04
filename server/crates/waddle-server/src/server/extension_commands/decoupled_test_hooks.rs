@@ -100,7 +100,6 @@ fn build_fixture_server_config() -> ServerConfig {
         openfga: None,
         authz_backend: AuthzBackendSelection::Auto,
         broker: BrokerRuntimeConfig::default(),
-        turso: None,
         tenancy: MultiTenantConfig::default(),
         occupant_id_secret,
         ingress: IngressConfig::default(),

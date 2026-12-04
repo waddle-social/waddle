@@ -138,7 +138,7 @@ impl TenantStorage {
     /// Open every manifest tenant in `tenant_ids` other than the default
     /// tenant. A tenant whose database cannot be provisioned or verified is
     /// logged and left out of the result, so it is disabled alone.
-    pub(crate) async fn open_tenants(
+    pub async fn open_tenants(
         &self,
         tenant_ids: impl IntoIterator<Item = TenantId>,
     ) -> Vec<(TenantId, Arc<TenantServices>, Option<LineageUuid>)> {

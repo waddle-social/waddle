@@ -1,6 +1,5 @@
 //! T3-03: Pairwise cross-tenant isolation across identity (`AccountId`),
-//! storage (`TursoTenantStore`), in-memory registries, broker credentials
-//! (`BrokerCustodyService`), and `PermissionBackend` (OpenFGA + SpiceDB).
+//! broker credentials (`BrokerCustodyService`), and `PermissionBackend` (OpenFGA + SpiceDB).
 
 use std::sync::Arc;
 
@@ -15,28 +14,15 @@ use waddle_broker::key_hierarchy::KeyHierarchyService;
 use waddle_broker::kms::local::LocalKmsProvider;
 use waddle_broker::ledger::turso::TursoLedgerStore;
 use waddle_broker::secret::SecretBytes;
-use waddle_broker_core::identity::{
-    AccountId, HolderInstance, IncarnationPubKey, SpiffeId, TenantId, TlsExporterProof,
-};
+use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_broker_core::permission::{
     AuthzConsistency, AuthzModule, AuthzObject, AuthzObjectType, AuthzRelation, AuthzSubject,
     AuthzSubjectType, AuthzTuple, CheckDecision, CheckRequest, PermissionBackend,
 };
-use waddle_broker_core::placement::FenceGeneration;
-use waddle_broker_core::store::{TenantQueryScope, TenantStore};
 use waddle_server::permissions::TenantSpiceDbPermissionBackend;
-use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
-
-fn holder() -> HolderInstance {
-    HolderInstance {
-        spiffe_id: SpiffeId::parse("spiffe://trust.example/ns/waddle/sa/cell-a").expect("spiffe"),
-        incarnation_pubkey: IncarnationPubKey::from_bytes([5u8; 32]),
-        tls_exporter_proof: TlsExporterProof::new(vec![5u8; 32]).expect("proof"),
-    }
-}
 
 #[tokio::test]
-async fn cross_tenant_identity_storage_credentials_and_authz_are_isolated() {
+async fn cross_tenant_identity_credentials_and_authz_are_isolated() {
     let dir = TempDir::new().expect("tempdir");
     let acme = TenantId::parse("acme.example").expect("acme");
     let globex = TenantId::parse("globex.example").expect("globex");
@@ -46,33 +32,7 @@ async fn cross_tenant_identity_storage_credentials_and_authz_are_isolated() {
     let alice_globex = AccountId::new_v4();
     assert_ne!(alice_acme, alice_globex);
 
-    // 1. Turso per-tenant DB isolation.
-    let store = TursoTenantStore::new(dir.path().join("tenants"), TursoPoolConfig::default(), None)
-        .expect("turso store");
-    store.provision_tenant(&acme).await.expect("prov acme");
-    store.provision_tenant(&globex).await.expect("prov globex");
-    let _h_acme = store
-        .open_tenant(&TenantQueryScope {
-            tenant_id: acme.clone(),
-            holder: holder(),
-            placement_generation: FenceGeneration::new(1),
-        })
-        .await
-        .expect("open acme");
-    let _h_globex = store
-        .open_tenant(&TenantQueryScope {
-            tenant_id: globex.clone(),
-            holder: holder(),
-            placement_generation: FenceGeneration::new(1),
-        })
-        .await
-        .expect("open globex");
-    assert_ne!(
-        store.tenant_db_path(&acme).expect("path acme"),
-        store.tenant_db_path(&globex).expect("path globex")
-    );
-
-    // 2. Broker credential custody isolation: acme's credential cannot be unsealed under globex.
+    // 1. Broker credential custody isolation: acme's credential cannot be unsealed under globex.
     let ledger = Arc::new(
         TursoLedgerStore::open_in_dir(dir.path())
             .await
@@ -104,7 +64,7 @@ async fn cross_tenant_identity_storage_credentials_and_authz_are_isolated() {
         "globex MUST NOT unseal acme credential"
     );
 
-    // 3. PermissionBackend isolation across BOTH OpenFGA and SpiceDB.
+    // 2. PermissionBackend isolation across BOTH OpenFGA and SpiceDB.
     let fga_server = InProcessOpenFgaServer::start().await.expect("openfga");
     let openfga = OpenFgaPermissionBackend::new(OpenFgaConfig {
         endpoint: fga_server.endpoint().to_owned(),

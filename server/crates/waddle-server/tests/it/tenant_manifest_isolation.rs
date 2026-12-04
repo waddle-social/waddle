@@ -11,15 +11,17 @@ use serde_json::json;
 use tempfile::TempDir;
 use url::Url;
 use waddle_broker_core::identity::TenantId;
-use waddle_server::config::TursoRuntimeConfig;
+use waddle_server::config::{LineageConfig, StorageConfig};
 use waddle_server::server::tenancy_bootstrap::{
-    bootstrap_turso_tenant_registry, extract_openfga_store_refs, load_tenant_manifest_set,
-    load_tenant_manifests_with_digest, TenantManifestSpec,
+    extract_openfga_store_refs, load_tenant_manifest_set, load_tenant_manifests_with_digest,
+    TenantManifestSpec,
 };
 use waddle_server::server::tenant_routing::{
     reconcile_tenants_dir_once, ResolvedTenant, TenantHostResolver, TenantRoutingError,
-    TenantsReloadOutcome,
+    TenantStorageProvisioner, TenantsReloadOutcome,
 };
+use waddle_server::server::tenant_services::TenantServicesFactory;
+use waddle_server::server::tenant_storage::TenantStorage;
 
 fn default_tenant() -> ResolvedTenant {
     ResolvedTenant::from_static_defaults(
@@ -444,11 +446,22 @@ fn ownership_does_not_depend_on_what_is_serving_now() {
     assert_eq!(cold_routing, warm_routing);
 }
 
-fn turso_config(dir: &std::path::Path) -> TursoRuntimeConfig {
-    TursoRuntimeConfig {
-        data_dir: dir.to_path_buf(),
-        reserved_fds: 64,
-        rlimit_nofile: Some(1024),
+/// Provisions each tenant's database through the production
+/// `TenantServicesFactory` (`<data_dir>/<tenant>.db`); eviction releases
+/// nothing and never purges a file.
+struct FactoryProvisioner {
+    factory: TenantServicesFactory,
+}
+
+#[async_trait::async_trait]
+impl TenantStorageProvisioner for FactoryProvisioner {
+    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+        self.factory.open(tenant_id).await?;
+        Ok(())
+    }
+
+    async fn evict_tenant(&self, _tenant_id: &TenantId) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -464,7 +477,7 @@ fn poison_store(turso_dir: &std::path::Path, tenant: &str) {
 }
 
 #[tokio::test]
-async fn boot_provisions_only_accepted_tenants_and_a_failing_one_disables_only_itself() {
+async fn boot_opens_only_accepted_tenants_and_a_failing_one_disables_only_itself() {
     let temp = TempDir::new().expect("tempdir");
     let turso_dir = temp.path().join("turso");
     std::fs::create_dir_all(&turso_dir).expect("turso dir");
@@ -481,20 +494,36 @@ async fn boot_provisions_only_accepted_tenants_and_a_failing_one_disables_only_i
     let accepted_ids: Vec<&str> = accepted.iter().map(|m| m.tenant_id.as_str()).collect();
     assert_eq!(accepted_ids, vec!["good.example", "poisoned.example"]);
 
-    let bootstrap = bootstrap_turso_tenant_registry(
-        &turso_config(&turso_dir),
+    let lineage = LineageConfig::from_vars([
+        (
+            "WADDLE_DEPLOYMENT_UUID",
+            "9b2f4f6e-6a3c-4c5e-9d0a-2f6c1d7e8a90",
+        ),
+        ("WADDLE_DB_LINEAGE_ACTION", "enroll"),
+    ])
+    .expect("lineage config");
+    let storage = TenantStorage::open(
+        &StorageConfig {
+            data_dir: turso_dir.clone(),
+        },
         &TenantId::parse("waddle.social").expect("default"),
-        &accepted,
-        None,
+        &lineage,
     )
     .await
-    .expect("one failing tenant must not fail the boot");
-    let unprovisioned: Vec<&str> = bootstrap
-        .unprovisioned
-        .iter()
-        .map(|id| id.as_str())
-        .collect();
-    assert_eq!(unprovisioned, vec!["poisoned.example"]);
+    .expect("the default tenant opens");
+    let opened = storage
+        .open_tenants(
+            accepted
+                .iter()
+                .map(|m| TenantId::parse(&m.tenant_id).expect("tenant id")),
+        )
+        .await;
+    let opened_ids: Vec<&str> = opened.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(
+        opened_ids,
+        vec!["good.example"],
+        "one failing tenant must not fail the boot, and disables only itself"
+    );
     assert!(turso_dir.join("good.example.db").exists());
     assert!(
         !turso_dir.join("squatter.example.db").exists(),
@@ -519,15 +548,13 @@ async fn reload_keeps_a_serving_tenant_on_its_previous_state_when_provisioning_f
         .await
         .expect("load")
         .expect("present");
-    let registry = bootstrap_turso_tenant_registry(
-        &turso_config(&turso_dir),
-        &TenantId::parse("waddle.social").expect("default"),
-        &set.manifests,
-        None,
-    )
-    .await
-    .expect("bootstrap")
-    .registry;
+    let registry = FactoryProvisioner {
+        factory: TenantServicesFactory::new(&turso_dir),
+    };
+    registry
+        .ensure_tenant(&TenantId::parse("serving.example").expect("tid"))
+        .await
+        .expect("provision the serving tenant");
     let resolver =
         TenantHostResolver::multi_tenant(default_tenant(), &set.manifests).expect("resolver");
     let mut last_digest = Some(set.digest);

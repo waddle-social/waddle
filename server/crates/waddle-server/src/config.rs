@@ -5,9 +5,6 @@ use crate::auth::redirect::TrustedWebOrigins;
 use crate::auth::ProviderRegistry;
 use crate::db::lineage::DeploymentUuid;
 use crate::db::lineage::LineageAction;
-use crate::db::DatabaseDriver;
-use crate::db::DEFAULT_POOL_SIZE;
-use crate::db::MAIN_POOL_ACQUIRE_TIMEOUT;
 use crate::push_service::ApnsConfig;
 use crate::push_service::FcmConfig;
 use serde::{Deserialize, Serialize};
@@ -22,7 +19,6 @@ use waddle_broker::kms::scaleway::ScalewayKmsConfig;
 use waddle_broker::kms::vault::VaultTransitConfig;
 use waddle_broker_core::identity::TenantId;
 use waddle_extensions::ExtensionConfig;
-use waddle_tenancy::turso_store::DEFAULT_RESERVED_FDS;
 use waddle_xmpp::xep::xep0421::{OccupantIdSecret, OCCUPANT_ID_SECRET_MIN_BYTES};
 use zeroize::Zeroizing;
 
@@ -331,7 +327,7 @@ impl OpenFgaConfig {
     }
 }
 
-/// Default directory for per-tenant Turso WAL databases when `WADDLE_DB_DRIVER=turso`.
+/// Default directory for per-tenant Turso WAL databases (`WADDLE_TURSO_DATA_DIR`).
 pub const DEFAULT_TURSO_DATA_DIR: &str = "/var/lib/waddle/tenants";
 
 /// Default directory for broker durable Turso ledgers (`admission.db`,
@@ -343,66 +339,6 @@ pub const DEFAULT_SCW_KMS_BASE_URL: &str = "https://api.scaleway.com";
 
 /// Default Scaleway Key Manager region.
 pub const DEFAULT_SCW_KMS_REGION: &str = "fr-par";
-
-/// Turso per-tenant storage runtime settings (`WADDLE_TURSO_*`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TursoRuntimeConfig {
-    pub data_dir: PathBuf,
-    pub reserved_fds: usize,
-    pub rlimit_nofile: Option<usize>,
-}
-
-impl TursoRuntimeConfig {
-    pub fn from_env() -> Result<Option<Self>, String> {
-        Self::from_vars(std::env::vars())
-    }
-
-    pub fn from_vars<I, K, V>(vars: I) -> Result<Option<Self>, String>
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<str>,
-        V: AsRef<str>,
-    {
-        let vars = vars
-            .into_iter()
-            .map(|(k, v)| (k.as_ref().to_string(), v.as_ref().to_string()))
-            .collect::<HashMap<_, _>>();
-        let driver_is_turso = vars
-            .get("WADDLE_DB_DRIVER")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("turso"));
-        let explicit_dir = vars
-            .get("WADDLE_TURSO_DATA_DIR")
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty());
-        if !driver_is_turso && explicit_dir.is_none() {
-            return Ok(None);
-        }
-        let data_dir = PathBuf::from(explicit_dir.unwrap_or(DEFAULT_TURSO_DATA_DIR));
-        let reserved_fds =
-            parse_usize_var(&vars, "WADDLE_TURSO_RESERVED_FDS", DEFAULT_RESERVED_FDS)?;
-        let rlimit_nofile = match vars
-            .get("WADDLE_TURSO_RLIMIT_NOFILE")
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty())
-        {
-            None => None,
-            Some(raw) => {
-                let parsed = raw.parse::<usize>().map_err(|err| {
-                    format!("WADDLE_TURSO_RLIMIT_NOFILE='{raw}' must be a positive integer: {err}")
-                })?;
-                if parsed == 0 {
-                    return Err("WADDLE_TURSO_RLIMIT_NOFILE must be at least 1".to_string());
-                }
-                Some(parsed)
-            }
-        };
-        Ok(Some(Self {
-            data_dir,
-            reserved_fds,
-            rlimit_nofile,
-        }))
-    }
-}
 
 /// The one storage mode the server runs (ADR-0022): every durable table
 /// lives in the owning tenant's Turso database under one data directory.
@@ -796,9 +732,6 @@ pub struct ServerConfig {
     /// Broker custody, admission ledger, and KMS configuration (`WADDLE_BROKER_*`,
     /// `WADDLE_SCW_KMS_*`, `WADDLE_CELL_SPIFFE_ID`).
     pub broker: BrokerRuntimeConfig,
-    /// Turso per-tenant WAL storage configuration (`WADDLE_DB_DRIVER=turso` /
-    /// `WADDLE_TURSO_*`).
-    pub turso: Option<TursoRuntimeConfig>,
     /// Multi-tenant bootstrap configuration (`WADDLE_DEFAULT_TENANT_ID`,
     /// `WADDLE_TENANTS_DIR`).
     pub tenancy: MultiTenantConfig,
@@ -1356,7 +1289,6 @@ impl Default for ServerConfig {
             openfga: None,
             authz_backend: AuthzBackendSelection::Auto,
             broker: BrokerRuntimeConfig::default(),
-            turso: None,
             tenancy: MultiTenantConfig::default(),
             occupant_id_secret: test_occupant_id_secret(),
             ingress: IngressConfig::default(),
@@ -1407,7 +1339,6 @@ impl ServerConfig {
             );
         }
         let broker = BrokerRuntimeConfig::from_env()?;
-        let turso = TursoRuntimeConfig::from_env()?;
         let tenancy = MultiTenantConfig::from_env()?;
 
         let occupant_id_secret =
@@ -1445,7 +1376,6 @@ impl ServerConfig {
             openfga,
             authz_backend,
             broker,
-            turso,
             tenancy,
             occupant_id_secret,
             ingress,
@@ -1511,7 +1441,6 @@ impl ServerConfig {
             openfga: None,
             authz_backend: AuthzBackendSelection::Auto,
             broker: BrokerRuntimeConfig::default(),
-            turso: None,
             tenancy: MultiTenantConfig::default(),
             occupant_id_secret: test_occupant_id_secret(),
             ingress: IngressConfig::default(),
@@ -1538,7 +1467,6 @@ impl ServerConfig {
             openfga: None,
             authz_backend: AuthzBackendSelection::Auto,
             broker: BrokerRuntimeConfig::default(),
-            turso: None,
             tenancy: MultiTenantConfig::default(),
             occupant_id_secret: test_occupant_id_secret(),
             ingress: IngressConfig::default(),
@@ -1798,38 +1726,6 @@ mod tests {
     }
 }
 
-/// Typed validation failure for `WADDLE_DB_*` (ADR-0017 element 12: pool
-/// capacity is planned, not discovered — a fat-fingered size fails startup
-/// instead of silently reverting to sqlx's own default).
-///
-/// Per the typed-payloads rule, error results are typed enums; `Display` is
-/// the human-facing startup diagnostic surfaced by
-/// [`DatabaseRuntimeConfig::from_env`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DatabaseRuntimeConfigError {
-    /// `WADDLE_DB_DRIVER` is not `sqlite`.
-    #[error("invalid WADDLE_DB_DRIVER: {0}")]
-    InvalidDriver(String),
-    /// A `WADDLE_DB_*_POOL_SIZE` var is set but is not a base-10 unsigned
-    /// integer.
-    #[error("{key}='{value}' must be a positive integer")]
-    NotAnInteger { key: &'static str, value: String },
-    /// A pool size of 0 can never serve a connection.
-    #[error("{key}={value} must be at least 1")]
-    PoolSizeZero { key: &'static str, value: u32 },
-    /// `WADDLE_DATABASE_URL` or `WADDLE_DB_DRIVER` is set but blank
-    /// (empty or whitespace-only) after trimming. An empty-templated
-    /// secret/value must fail loudly, never
-    /// silently fall back to the sqlite defaults — unset is the only
-    /// condition that takes the default.
-    #[error("{name} is set but empty; unset it to use the default, or provide a value")]
-    EmptyVar { name: &'static str },
-    /// `WADDLE_DB_ACQUIRE_TIMEOUT_SECS` is outside
-    /// `MIN_DB_ACQUIRE_TIMEOUT_SECS..=MAX_DB_ACQUIRE_TIMEOUT_SECS`.
-    #[error("WADDLE_DB_ACQUIRE_TIMEOUT_SECS={value} must be between 1 and 300")]
-    AcquireTimeoutOutOfRange { value: u64 },
-}
-
 /// Errors while parsing the explicit database-lineage operator configuration.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LineageConfigError {
@@ -2019,317 +1915,6 @@ mod lineage_config_tests {
                     .expect("second uuid"),
             ]
         );
-    }
-}
-
-/// Runtime database driver + DSN + pool-sizing contract, parsed from
-/// `WADDLE_DB_*`/`WADDLE_DATABASE_URL` (ADR-0017 element 12).
-#[derive(Debug, Clone)]
-pub struct DatabaseRuntimeConfig {
-    pub driver: DatabaseDriver,
-    pub database_url: String,
-    /// Main/shared pool connection cap (`WADDLE_DB_POOL_SIZE`, default
-    /// [`crate::db::DEFAULT_POOL_SIZE`]).
-    pub pool_size: u32,
-    /// Main-pool connection acquire timeout (`WADDLE_DB_ACQUIRE_TIMEOUT_SECS`,
-    /// default [`MAIN_POOL_ACQUIRE_TIMEOUT`] = sqlx's 30 s). Applies to the
-    /// global database's main pool only; the control-plane pool keeps its
-    /// fixed bound.
-    pub acquire_timeout: Duration,
-    /// Per-tenant Turso WAL storage configuration when `WADDLE_DB_DRIVER=turso`
-    /// or `WADDLE_TURSO_DATA_DIR` is set.
-    pub turso: Option<TursoRuntimeConfig>,
-}
-
-/// Smallest accepted `WADDLE_DB_ACQUIRE_TIMEOUT_SECS`: zero would fail every
-/// acquisition that has to wait at all.
-const MIN_DB_ACQUIRE_TIMEOUT_SECS: u64 = 1;
-/// Largest accepted `WADDLE_DB_ACQUIRE_TIMEOUT_SECS`, a typo guard.
-const MAX_DB_ACQUIRE_TIMEOUT_SECS: u64 = 300;
-
-impl Default for DatabaseRuntimeConfig {
-    fn default() -> Self {
-        Self {
-            driver: DatabaseDriver::Sqlite,
-            database_url: "sqlite::memory:".to_string(),
-            pool_size: DEFAULT_POOL_SIZE,
-            acquire_timeout: MAIN_POOL_ACQUIRE_TIMEOUT,
-            turso: None,
-        }
-    }
-}
-
-impl DatabaseRuntimeConfig {
-    pub fn from_env() -> Result<Self, DatabaseRuntimeConfigError> {
-        Self::from_vars(std::env::vars())
-    }
-
-    pub fn from_vars<I, K, V>(vars: I) -> Result<Self, DatabaseRuntimeConfigError>
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<str>,
-        V: AsRef<str>,
-    {
-        let vars = vars
-            .into_iter()
-            .map(|(key, value)| (key.as_ref().to_string(), value.as_ref().to_string()))
-            .collect::<HashMap<_, _>>();
-
-        // Unset falls back to the sqlite default; set-but-blank (empty or
-        // whitespace-only after trimming) is a typed error, never a silent
-        // fallback — an empty-templated secret must
-        // never silently boot sqlite::memory:.
-        let mut turso_driver_selected = false;
-        let driver = match vars.get("WADDLE_DB_DRIVER") {
-            None => DatabaseDriver::Sqlite,
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Err(DatabaseRuntimeConfigError::EmptyVar {
-                        name: "WADDLE_DB_DRIVER",
-                    });
-                }
-                if trimmed.eq_ignore_ascii_case("turso") {
-                    turso_driver_selected = true;
-                    DatabaseDriver::Sqlite
-                } else {
-                    trimmed
-                        .parse::<DatabaseDriver>()
-                        .map_err(|e| DatabaseRuntimeConfigError::InvalidDriver(e.to_string()))?
-                }
-            }
-        };
-
-        let turso = TursoRuntimeConfig::from_vars(&vars)
-            .map_err(DatabaseRuntimeConfigError::InvalidDriver)?;
-
-        let database_url = match vars.get("WADDLE_DATABASE_URL") {
-            None => {
-                if turso_driver_selected {
-                    let control_path = turso
-                        .as_ref()
-                        .map(|cfg| cfg.data_dir.join("control.db"))
-                        .unwrap_or_else(|| {
-                            PathBuf::from(DEFAULT_TURSO_DATA_DIR).join("control.db")
-                        });
-                    format!("sqlite://{}?mode=rwc", control_path.display())
-                } else {
-                    match driver {
-                        DatabaseDriver::Sqlite => "sqlite::memory:".to_string(),
-                    }
-                }
-            }
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Err(DatabaseRuntimeConfigError::EmptyVar {
-                        name: "WADDLE_DATABASE_URL",
-                    });
-                }
-                trimmed.to_string()
-            }
-        };
-
-        let pool_size = db_pool_size_var(&vars, "WADDLE_DB_POOL_SIZE", DEFAULT_POOL_SIZE)?;
-        let acquire_timeout = db_acquire_timeout_var(&vars)?;
-
-        Ok(Self {
-            driver,
-            database_url,
-            pool_size,
-            acquire_timeout,
-            turso,
-        })
-    }
-}
-
-/// Read `WADDLE_DB_ACQUIRE_TIMEOUT_SECS` (whole seconds), treating unset or
-/// blank as [`MAIN_POOL_ACQUIRE_TIMEOUT`].
-fn db_acquire_timeout_var(
-    vars: &HashMap<String, String>,
-) -> Result<Duration, DatabaseRuntimeConfigError> {
-    const KEY: &str = "WADDLE_DB_ACQUIRE_TIMEOUT_SECS";
-    let Some(raw) = vars
-        .get(KEY)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(MAIN_POOL_ACQUIRE_TIMEOUT);
-    };
-    let value = raw
-        .parse::<u64>()
-        .map_err(|_| DatabaseRuntimeConfigError::NotAnInteger {
-            key: KEY,
-            value: raw.to_string(),
-        })?;
-    if !(MIN_DB_ACQUIRE_TIMEOUT_SECS..=MAX_DB_ACQUIRE_TIMEOUT_SECS).contains(&value) {
-        return Err(DatabaseRuntimeConfigError::AcquireTimeoutOutOfRange { value });
-    }
-    Ok(Duration::from_secs(value))
-}
-
-/// Read a `WADDLE_DB_*_POOL_SIZE` var as `u32`, treating unset/blank as the
-/// default and rejecting zero (a zero-sized pool can never serve a
-/// connection).
-fn db_pool_size_var(
-    vars: &HashMap<String, String>,
-    key: &'static str,
-    default: u32,
-) -> Result<u32, DatabaseRuntimeConfigError> {
-    match vars
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    {
-        None => Ok(default),
-        Some(raw) => {
-            let value =
-                raw.parse::<u32>()
-                    .map_err(|_| DatabaseRuntimeConfigError::NotAnInteger {
-                        key,
-                        value: raw.to_string(),
-                    })?;
-            if value == 0 {
-                return Err(DatabaseRuntimeConfigError::PoolSizeZero { key, value });
-            }
-            Ok(value)
-        }
-    }
-}
-
-#[cfg(test)]
-mod database_runtime_config_tests {
-    use super::*;
-
-    #[test]
-    fn defaults_are_sqlite_in_memory_with_historical_pool_sizes() {
-        let config = DatabaseRuntimeConfig::from_vars(std::iter::empty::<(&str, &str)>()).unwrap();
-        assert_eq!(config.driver, DatabaseDriver::Sqlite);
-        assert_eq!(config.database_url, "sqlite::memory:");
-        assert_eq!(config.pool_size, crate::db::DEFAULT_POOL_SIZE);
-    }
-
-    #[test]
-    fn parses_pool_size_overrides() {
-        let config = DatabaseRuntimeConfig::from_vars([
-            ("WADDLE_DB_DRIVER", "sqlite"),
-            ("WADDLE_DB_POOL_SIZE", "25"),
-        ])
-        .unwrap();
-        assert_eq!(config.driver, DatabaseDriver::Sqlite);
-        assert_eq!(config.pool_size, 25);
-    }
-
-    #[test]
-    fn rejects_zero_pool_size() {
-        let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_POOL_SIZE", "0")]).unwrap_err();
-        assert!(matches!(
-            err,
-            DatabaseRuntimeConfigError::PoolSizeZero {
-                key: "WADDLE_DB_POOL_SIZE",
-                value: 0
-            }
-        ));
-    }
-
-    #[test]
-    fn rejects_non_integer_pool_size() {
-        let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_POOL_SIZE", "ten")]).unwrap_err();
-        assert!(matches!(
-            err,
-            DatabaseRuntimeConfigError::NotAnInteger {
-                key: "WADDLE_DB_POOL_SIZE",
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn acquire_timeout_defaults_to_the_named_main_pool_value() {
-        let config = DatabaseRuntimeConfig::from_vars(std::iter::empty::<(&str, &str)>()).unwrap();
-        assert_eq!(config.acquire_timeout, crate::db::MAIN_POOL_ACQUIRE_TIMEOUT);
-        let config =
-            DatabaseRuntimeConfig::from_vars([("WADDLE_DB_ACQUIRE_TIMEOUT_SECS", " ")]).unwrap();
-        assert_eq!(config.acquire_timeout, crate::db::MAIN_POOL_ACQUIRE_TIMEOUT);
-    }
-
-    #[test]
-    fn parses_acquire_timeout_override() {
-        let config =
-            DatabaseRuntimeConfig::from_vars([("WADDLE_DB_ACQUIRE_TIMEOUT_SECS", "12")]).unwrap();
-        assert_eq!(config.acquire_timeout, Duration::from_secs(12));
-    }
-
-    #[test]
-    fn rejects_out_of_range_or_non_integer_acquire_timeout() {
-        for raw in ["0", "301"] {
-            let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_ACQUIRE_TIMEOUT_SECS", raw)])
-                .unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    DatabaseRuntimeConfigError::AcquireTimeoutOutOfRange { .. }
-                ),
-                "{raw}: {err:?}"
-            );
-        }
-        let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_ACQUIRE_TIMEOUT_SECS", "5s")])
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            DatabaseRuntimeConfigError::NotAnInteger {
-                key: "WADDLE_DB_ACQUIRE_TIMEOUT_SECS",
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn rejects_invalid_driver() {
-        let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_DRIVER", "mysql")]).unwrap_err();
-        assert!(matches!(err, DatabaseRuntimeConfigError::InvalidDriver(_)));
-    }
-
-    #[test]
-    fn rejects_empty_db_driver() {
-        for blank in ["", "  "] {
-            let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_DRIVER", blank)]).unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    DatabaseRuntimeConfigError::EmptyVar {
-                        name: "WADDLE_DB_DRIVER"
-                    }
-                ),
-                "blank {blank:?}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_empty_database_url() {
-        for blank in ["", "  "] {
-            let err =
-                DatabaseRuntimeConfig::from_vars([("WADDLE_DATABASE_URL", blank)]).unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    DatabaseRuntimeConfigError::EmptyVar {
-                        name: "WADDLE_DATABASE_URL"
-                    }
-                ),
-                "blank {blank:?}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn unset_db_driver_and_database_url_still_use_defaults() {
-        // Byte-for-byte-identical guarantee: unset (never set-but-blank)
-        // must still take the sqlite defaults.
-        let config = DatabaseRuntimeConfig::from_vars(std::iter::empty::<(&str, &str)>()).unwrap();
-        assert_eq!(config.driver, DatabaseDriver::Sqlite);
-        assert_eq!(config.database_url, "sqlite::memory:");
     }
 }
 

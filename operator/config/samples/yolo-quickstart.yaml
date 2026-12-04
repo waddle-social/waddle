@@ -17,7 +17,6 @@ spec:
     backend: Turso
     turso:
       dataDir: /var/lib/waddle/tenants
-      reservedFds: 256
   authz:
     backend: OpenFga
     openfga:

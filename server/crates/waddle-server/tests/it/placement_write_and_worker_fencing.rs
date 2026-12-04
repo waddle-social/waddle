@@ -1,4 +1,4 @@
-//! T1-F10-04: Stale-generation fencing on data writes, outbox/room_observation, SQL txs, and CommandRegistry.
+//! T1-F10-04: Stale-generation fencing on SQL txs, outbox/room_observation, and CommandRegistry.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,45 +6,27 @@ use std::time::Duration;
 use tempfile::tempdir;
 use waddle_broker_core::boot_clock::{BootClock, FakeBootClock};
 use waddle_broker_core::holder_pop::HolderKeypair;
-use waddle_broker_core::identity::{AccountId, CellRole, SpiffeId, TenantId};
+use waddle_broker_core::identity::{CellRole, SpiffeId, TenantId};
 use waddle_broker_core::placement::{FenceGeneration, PlacementLeaseStore, PlacementMode};
-use waddle_broker_core::store::{TenantQueryScope, TenantStore, TenantStoreError};
+use waddle_broker_core::store::TenantQueryScope;
 use waddle_server::db::placement_fence::assert_transaction_placement_lease;
-use waddle_server::db::turso_tenant_store::ServerTursoTenantStore;
 use waddle_server::db::{Database, MigrationRunner};
 use waddle_server::db_params;
 use waddle_server::room_effect_outbox::check_room_effect_lease_fence;
-use waddle_tenancy::data_ops::{TenantDataOps, TenantUserRecord};
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
 use waddle_tenancy::quiesce::LocalLeaseGuard;
-use waddle_tenancy::turso_store::TursoPoolConfig;
 use waddle_xmpp::commands::{Action, Command, CommandContext, CommandRegistry, CommandResult};
 use xmpp_parsers::iq::Iq;
 
 #[tokio::test]
-async fn stale_generation_fencing_blocks_turso_sql_outbox_and_command_workers() {
+async fn stale_generation_fencing_blocks_sql_outbox_and_command_workers() {
     let dir = tempdir().expect("tempdir");
     let lease_store = Arc::new(
         TursoPlacementLeaseStore::open(&dir.path().join("placement.db"))
             .await
             .expect("open placement db"),
     );
-    let tenant_store = ServerTursoTenantStore::new(
-        dir.path().join("tenants"),
-        TursoPoolConfig {
-            rlimit_nofile_override: Some(64),
-            reserved_fds: 16,
-        },
-        Some(Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>),
-    )
-    .expect("construct store");
-
     let tenant = TenantId::parse("acme.example").expect("valid tenant");
-    tenant_store
-        .provision_tenant(&tenant)
-        .await
-        .expect("provision tenant");
-
     let spiffe_a =
         SpiffeId::parse("spiffe://waddle.internal/ns/cell-a/sa/dedicated").expect("spiffe a");
     let spiffe_b =
@@ -72,10 +54,6 @@ async fn stale_generation_fencing_blocks_turso_sql_outbox_and_command_workers() 
         holder: holder_a.clone(),
         placement_generation: lease1.generation,
     };
-    tenant_store
-        .open_tenant(&scope_gen1)
-        .await
-        .expect("open gen 1");
 
     // Transfer lease to holder_b at generation 2.
     let lease2 = lease_store
@@ -88,39 +66,8 @@ async fn stale_generation_fencing_blocks_turso_sql_outbox_and_command_workers() 
         holder: holder_b.clone(),
         placement_generation: lease2.generation,
     };
-    tenant_store
-        .open_tenant(&scope_gen2)
-        .await
-        .expect("open gen 2");
 
-    // 1. Turso data write + write fence reject stale generation 1.
-    let stale_write = tenant_store
-        .inner()
-        .upsert_user(
-            &scope_gen1,
-            &TenantUserRecord {
-                account_id: AccountId::new_v4(),
-                jid: "stale@acme.example".to_owned(),
-                username: "stale".to_owned(),
-                xmpp_localpart: "stale".to_owned(),
-                display_name: None,
-            },
-        )
-        .await
-        .expect_err("stale generation write must fail");
-    assert!(
-        matches!(
-            stale_write,
-            TenantStoreError::StalePlacementGeneration { .. }
-        ),
-        "expected StalePlacementGeneration, got {stale_write:?}"
-    );
-    tenant_store
-        .verify_write_fence(&scope_gen2)
-        .await
-        .expect("active generation 2 write fence passes");
-
-    // 2. Server SQLite transaction placement fence rejects gen 1 while allowing gen 2.
+    // 1. Server SQLite transaction placement fence rejects gen 1 while allowing gen 2.
     let db = Database::in_memory("fence_sql")
         .await
         .expect("in-memory sqlite db");
@@ -157,7 +104,7 @@ async fn stale_generation_fencing_blocks_turso_sql_outbox_and_command_workers() 
         .is_ok());
     tx.rollback().await.expect("rollback");
 
-    // 3. Outbox / room_observation local guard fails closed upon revocation or clock jump.
+    // 2. Outbox / room_observation local guard fails closed upon revocation or clock jump.
     let clock = Arc::new(FakeBootClock::new(Duration::from_secs(10)));
     let guard = LocalLeaseGuard::from_sent(
         Arc::clone(&clock) as Arc<dyn BootClock>,
@@ -172,7 +119,7 @@ async fn stale_generation_fencing_blocks_turso_sql_outbox_and_command_workers() 
     guard.revoke_locally();
     assert!(!check_room_effect_lease_fence(Some(&guard)));
 
-    // 4. CommandRegistry rejects gen 1 workers once generation advances to 2.
+    // 3. CommandRegistry rejects gen 1 workers once generation advances to 2.
     let cmd_reg = CommandRegistry::for_tenant_with_clock(
         tenant.clone(),
         Some(1),

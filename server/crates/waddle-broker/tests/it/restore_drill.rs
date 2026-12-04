@@ -17,7 +17,8 @@ use waddle_broker_core::permission::{
     TenantAuthzStoreRef,
 };
 use waddle_broker_core::store::TenantStore;
-use waddle_tenancy::{TursoPoolConfig, TursoTenantStore};
+
+use crate::tenant_file_store::FileTenantStore;
 
 fn tenant(raw: &str) -> TenantId {
     TenantId::parse(raw).expect("valid tenant id")
@@ -309,8 +310,7 @@ async fn tenant_delete_purges_turso_wal_and_openfga_store() {
         .expect("svc");
 
     let tenant_data_dir = dir.path().join("tenants");
-    let tenant_store = TursoTenantStore::new(&tenant_data_dir, TursoPoolConfig::default(), None)
-        .expect("turso tenant store");
+    let tenant_store = FileTenantStore::new(&tenant_data_dir);
     let perm_backend = RecordingPermissionBackend::default();
 
     let t = tenant("doomed.waddle.social");
@@ -755,8 +755,7 @@ async fn delete_tenant_propagates_kms_unavailable_on_user_key_destruction() {
         .expect("svc");
 
     let tenant_data_dir = dir.path().join("tenants");
-    let tenant_store = TursoTenantStore::new(&tenant_data_dir, TursoPoolConfig::default(), None)
-        .expect("turso tenant store");
+    let tenant_store = FileTenantStore::new(&tenant_data_dir);
     let perm_backend = RecordingPermissionBackend::default();
 
     let t = tenant("kms-outage.waddle.social");

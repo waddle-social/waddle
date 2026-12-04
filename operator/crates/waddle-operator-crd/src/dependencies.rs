@@ -53,20 +53,12 @@ pub struct TursoStorageSpec {
     #[serde(default = "default_turso_data_dir")]
     #[x_kube(validation = "size(self) > 0")]
     pub data_dir: String,
-    /// File descriptors reserved for non-tenant I/O (`WADDLE_TURSO_RESERVED_FDS`, default `256`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserved_fds: Option<u32>,
-    /// Optional `RLIMIT_NOFILE` hint (`WADDLE_TURSO_RLIMIT_NOFILE`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rlimit_nofile: Option<u32>,
 }
 
 impl Default for TursoStorageSpec {
     fn default() -> Self {
         Self {
             data_dir: default_turso_data_dir(),
-            reserved_fds: None,
-            rlimit_nofile: None,
         }
     }
 }

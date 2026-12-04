@@ -1405,18 +1405,6 @@ spec:
                         type: string
                         x-kubernetes-validations:
                         - rule: size(self) > 0
-                      reservedFds:
-                        description: File descriptors reserved for non-tenant I/O (`WADDLE_TURSO_RESERVED_FDS`, default `256`).
-                        format: uint32
-                        minimum: 0.0
-                        nullable: true
-                        type: integer
-                      rlimitNofile:
-                        description: Optional `RLIMIT_NOFILE` hint (`WADDLE_TURSO_RLIMIT_NOFILE`).
-                        format: uint32
-                        minimum: 0.0
-                        nullable: true
-                        type: integer
                     type: object
                 type: object
                 x-kubernetes-validations:

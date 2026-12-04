@@ -9,10 +9,6 @@ pub enum StorageBinding {
     Turso {
         /// Value for `WADDLE_TURSO_DATA_DIR`.
         data_dir: String,
-        /// Value for `WADDLE_TURSO_RESERVED_FDS`.
-        reserved_fds: u32,
-        /// Optional value for `WADDLE_TURSO_RLIMIT_NOFILE`.
-        rlimit_nofile: Option<u32>,
     },
     /// External PostgreSQL database binding.
     Postgres(PostgresBinding),

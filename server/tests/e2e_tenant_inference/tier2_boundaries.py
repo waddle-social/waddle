@@ -181,11 +181,6 @@ def _t2_m2_02_turso_rlimit_nofile_boundary(ctx: RunContext) -> None:
         "M2 BVA: FdPoolAccounting enforces RLIMIT_NOFILE cap and rejects ZeroCapacity",
         test_filter="enforces_rlimit_and_never_evicts_pinned",
     )
-    ctx.require_crate_tests_pass(
-        "waddle-tenancy",
-        "M2 BVA: Turso LRU FD pool enforces RLIMIT_NOFILE cap",
-        test_filter="turso_lru_fd_pool_enforces_rlimit_and_checkpoints_on_eviction",
-    )
 
 
 def _t2_m2_03_lease_gen_u64_max_boundary(ctx: RunContext) -> None:

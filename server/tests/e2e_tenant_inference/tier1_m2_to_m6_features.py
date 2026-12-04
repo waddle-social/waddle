@@ -49,27 +49,6 @@ def _find_migration_gte(ctx: RunContext, subdir: str, min_ver: int, needle: str)
 # F6: Canonical TenantId, AccountId & Registry (M2, 5 tests)
 # ---------------------------------------------------------------------------
 
-def _t1_f06_01(ctx: RunContext) -> None:
-    ctx.require_crate_tests_pass(
-        "waddle-tenancy",
-        "M2: TenantRegistry sole handle constructor & scoped cache contract",
-        test_filter="tenant_registry_is_sole_handle_constructor_with_scoped_cache",
-    )
-
-
-def _t1_f06_02(ctx: RunContext) -> None:
-    reg = ctx.server_dir / "crates" / "waddle-server" / "src" / "db" / "tenant_registry.rs"
-    assert_file_exists(reg, "M2: tenant_registry.rs sole handle constructor")
-    code = strip_comments(reg.read_text(encoding="utf-8"), "rust")
-    assert_contains_regex(
-        r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+",
-        code,
-        "M2: tenant_registry.rs must declare a real Rust struct",
-    )
-    assert_in("TenantId", code, "M2: tenant_registry.rs must reference TenantId in code")
-    assert_in("TenantStore", code, "M2: tenant_registry.rs must reference TenantStore in code")
-
-
 def _t1_f06_03(ctx: RunContext) -> None:
     sqlite_v1 = ctx.read_text(
         "server/crates/waddle-server/sql/v1/sqlite.sql"
@@ -95,35 +74,9 @@ def _t1_f06_04(ctx: RunContext) -> None:
     assert_in("tenant_id", pg_v1, "M2: postgres v1 schema must scope tables by tenant_id")
 
 
-def _t1_f06_05(ctx: RunContext) -> None:
-    ctx.require_server_integration_test(
-        "tenant_identity_isolation",
-        "M2: distinct account_id UUIDs for identical localparts across two tenants",
-    )
-
-
 # ---------------------------------------------------------------------------
 # F7: TenantStore (Turso + Postgres) (M2, 5 tests)
 # ---------------------------------------------------------------------------
-
-def _t1_f07_01(ctx: RunContext) -> None:
-    turso_store = ctx.server_dir / "crates" / "waddle-server" / "src" / "db" / "turso_tenant_store.rs"
-    assert_file_exists(turso_store, "M2: Turso per-tenant <tenant>.db TenantStore implementation")
-    code = strip_comments(turso_store.read_text(encoding="utf-8"), "rust")
-    assert_contains_regex(
-        r"\bimpl\b[^{]*\bTenantStore\s+for\b",
-        code,
-        "M2: turso_tenant_store.rs must implement TenantStore",
-    )
-
-
-def _t1_f07_02(ctx: RunContext) -> None:
-    ctx.require_crate_tests_pass(
-        "waddle-tenancy",
-        "M2: Turso TenantStore bounded LRU FD pool checkpoint/eviction contract test",
-        test_filter="turso_lru_fd_pool_enforces_rlimit_and_checkpoints_on_eviction",
-    )
-
 
 def _t1_f07_03(ctx: RunContext) -> None:
     pg_v1 = ctx.read_text(
@@ -157,15 +110,6 @@ def _t1_f07_04(ctx: RunContext) -> None:
         assert_in("tenant_placement_leases", res.stdout, "M2: schema dump must include tenant_placement_leases")
         assert_in("account_id", res.stdout, "M2: schema dump must include account_id")
         assert_in("tenant_id", res.stdout, "M2: schema dump must include tenant_id")
-
-
-def _t1_f07_05(ctx: RunContext) -> None:
-    ctx.require_crate_tests_pass(
-        "waddle-tenancy",
-        "M2: shared TenantStore parity contract suite (Turso + Postgres)",
-        test_filter="satisfies_shared_storage_contract",
-        min_passed=2,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -682,7 +626,6 @@ def _t1_f19_01(ctx: RunContext) -> None:
     _check_native_fixture_feature(
         ctx,
         (
-            r"\bTursoTenantStore\b",
             r"\bTursoPlacementLeaseStore\b",
             r"\bTursoAdmissionLedgerStore\b",
             r"\bInProcessOpenFgaServer\b",
@@ -924,17 +867,11 @@ def _t1_f21_05(ctx: RunContext) -> None:
 def get_tests() -> list[TestCase]:
     return [
         # F6 (M2)
-        TestCase("T1-F06-01", 1, "M2", ("F6",), ("Gate1", "Gate3"), "TenantId canonical domain-routing & registry contract passes", _t1_f06_01),
-        TestCase("T1-F06-02", 1, "M2", ("F6",), ("Gate1",), "tenant_registry.rs exists as sole constructor of tenant handles", _t1_f06_02),
         TestCase("T1-F06-03", 1, "M2", ("F6",), ("Gate1",), "SQLite/Turso v1 schema includes immutable account_id", _t1_f06_03),
         TestCase("T1-F06-04", 1, "M2", ("F6",), ("Gate1",), "Postgres v1 schema includes immutable account_id and tenant_id scope", _t1_f06_04),
-        TestCase("T1-F06-05", 1, "M2", ("F6",), ("Gate1",), "Identical localparts across two tenants hold distinct account_id UUIDs", _t1_f06_05),
         # F7 (M2)
-        TestCase("T1-F07-01", 1, "M2", ("F7",), ("Gate1",), "Turso per-tenant <tenant>.db TenantStore implementation exists", _t1_f07_01),
-        TestCase("T1-F07-02", 1, "M2", ("F7",), ("Gate1",), "Turso LRU FD pool checkpoints and evicts cleanly", _t1_f07_02),
         TestCase("T1-F07-03", 1, "M2", ("F7",), ("Gate1",), "Postgres users/auth_identities/native_users scoped by tenant_id", _t1_f07_03),
         TestCase("T1-F07-04", 1, "M2", ("F7",), ("Gate1",), "schema_catalog.py catalog parity passes with tenant_id & account_id", _t1_f07_04),
-        TestCase("T1-F07-05", 1, "M2", ("F7",), ("Gate1",), "Shared TenantStore parity suite passes on Turso and Postgres", _t1_f07_05),
         # F8 (M2)
         TestCase("T1-F08-01", 1, "M2", ("F8",), ("Gate1",), "RoomRegistryActor isolates identical room localparts across tenants", _t1_f08_01),
         TestCase("T1-F08-02", 1, "M2", ("F8",), ("Gate1",), "ConnectionRegistry isolates identical user localparts across tenants", _t1_f08_02),

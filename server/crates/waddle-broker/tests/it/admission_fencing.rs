@@ -53,9 +53,10 @@ use waddle_broker_core::permission::{
     AuthzSubjectType, AuthzTuple, CheckRequest, PermissionBackend, PermissionBackendError,
 };
 use waddle_broker_core::placement::FenceGeneration;
-use waddle_broker_core::store::{TenantQueryScope, TenantStore};
+use waddle_broker_core::store::TenantStore;
+
+use crate::tenant_file_store::FileTenantStore;
 use waddle_broker_core::trace_verifier::{assert_secret_free, verify_jsonl_trace};
-use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
 
 fn test_tenant(name: &str) -> TenantId {
     TenantId::parse(name).expect("valid tenant id")
@@ -1254,22 +1255,12 @@ async fn pairwise_tenant_deletion_cascade() {
     let tenant = test_tenant("doomed.example");
 
     // 1. Turso per-tenant DB
-    let tenant_store =
-        TursoTenantStore::new(dir.path().join("tenants"), TursoPoolConfig::default(), None)
-            .expect("turso tenant store");
+    let tenant_store = FileTenantStore::new(dir.path().join("tenants"));
     tenant_store
         .provision_tenant(&tenant)
         .await
         .expect("provision tenant db");
-    let _conn = tenant_store
-        .open_tenant(&TenantQueryScope {
-            tenant_id: tenant.clone(),
-            holder: test_holder("spiffe://trust.example/ns/waddle/sa/cell-a"),
-            placement_generation: FenceGeneration::new(1),
-        })
-        .await
-        .expect("open tenant db");
-    let db_path = tenant_store.tenant_db_path(&tenant).expect("db path");
+    let db_path = tenant_store.tenant_db_path(&tenant);
     assert!(db_path.exists());
 
     // 2. OpenFGA per-tenant store over real HTTP
