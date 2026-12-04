@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use jid::{BareJid, DomainPart};
+use jid::DomainPart;
 use waddle_server::destination::{ServedDomains, ServedService};
 use waddle_server::s2s::config::{
     AdmissionMode, AdmissionRefusal, ConfigError, ConfigSection, RateLimit, ResourceLimits,

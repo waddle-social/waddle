@@ -20,8 +20,8 @@ use std::sync::Arc;
 use jid::DomainPart;
 use minidom::Element;
 use support::{
-    error_condition, jid, listener, send, start_routed_serving, wait_for, CapturingSink,
-    Deployment, Pki, Routed, Spec, ARRIVES, HOME_A, HOME_B, QUIET,
+    jid, listener, send, start_routed_serving, wait_for, CapturingSink, Deployment, Pki, Routed,
+    Spec, ARRIVES, HOME_A, HOME_B, QUIET,
 };
 use waddle_server::destination::{
     offer_iq, Destination, IqOffer, RemoteDestination, ServedDomains, REMOTE_ROUTE_OFFER_TIMEOUT,
