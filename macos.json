@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29939554,
+    "build": 29939820,
     "version": "0.1.0",
-    "length": 53767954,
-    "edSignature": "reuTMXmoUsU7l6Q5Nowvdh0iWpdz44wMJPJSWQD8VIXi0shrzl1+N/pGXQN1cO3OHOXQ6xVKqZ/WKIauKg8lCw==",
+    "length": 53768089,
+    "edSignature": "kXE+kiyvYqMhabQmkSDPwjxxQqtv/W7zazlQuPnwMSd2za9Bibhy2gh6jydcuxxk2G3tW4EJAsc+otT7SvNZDg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29939554-af08c0b/waddle-macos.dmg",
-    "notes": "refactor(server): move MAM storage off sqlx onto the tenant database (#3149)",
-    "publishedAt": "2026-12-04T08:42:32.034Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29939820-88cc052/waddle-macos.dmg",
+    "notes": "refactor(server): remove sqlx from the workspace (#3158)",
+    "publishedAt": "2026-12-04T13:08:31.922Z"
   }
 }
