@@ -42,6 +42,10 @@
     "maxInferenceSpendMicrocents": 100000000
   },
   "extensions": {
+    "enabledPlugins": [
+      "ai-chatbot",
+      "jev-judgments"
+    ],
     "approvedProviders": [
       "openrouter"
     ],
