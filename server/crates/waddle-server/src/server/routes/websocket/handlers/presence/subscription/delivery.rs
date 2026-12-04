@@ -324,35 +324,42 @@ pub async fn broadcast_unavailable_for_terminated_session(
 
     let from_bare_ref = &from_bare;
     futures::stream::iter(subscribers)
-        .for_each_concurrent(16, |subscriber| async move {
-            let mut presence =
-                xmpp_parsers::presence::Presence::new(xmpp_parsers::presence::Type::Unavailable);
-            presence.from = Some(Jid::from(from.clone()));
-            presence.to = Some(Jid::from(subscriber.clone()));
-            // RFC 6121 §4.5.2: a remote contact's server is told through the
-            // remote route (gate G18); a refusal drops it.
-            if crate::server::routes::websocket::handlers::presence::is_remote_contact(
-                state,
-                &subscriber,
-            ) {
-                // XEP-0191 §3.3: nothing is routed to a JID the account blocks.
-                if !super::recipient_blocks_sender(state, from_bare_ref, &subscriber).await {
-                    let _ = crate::server::routes::websocket::handlers::presence::offer_presence(
-                        state, presence,
-                    )
-                    .await;
+        .for_each_concurrent(16, |subscriber| {
+            // Each branch is its own re-entrancy scope: branches share one task,
+            // and one that admits to a durable detached SM session opens a write
+            // transaction that must not collide with a sibling's.
+            waddle_tenancy::reentrancy_scope(async move {
+                let mut presence = xmpp_parsers::presence::Presence::new(
+                    xmpp_parsers::presence::Type::Unavailable,
+                );
+                presence.from = Some(Jid::from(from.clone()));
+                presence.to = Some(Jid::from(subscriber.clone()));
+                // RFC 6121 §4.5.2: a remote contact's server is told through the
+                // remote route (gate G18); a refusal drops it.
+                if crate::server::routes::websocket::handlers::presence::is_remote_contact(
+                    state,
+                    &subscriber,
+                ) {
+                    // XEP-0191 §3.3: nothing is routed to a JID the account blocks.
+                    if !super::recipient_blocks_sender(state, from_bare_ref, &subscriber).await {
+                        let _ =
+                            crate::server::routes::websocket::handlers::presence::offer_presence(
+                                state, presence,
+                            )
+                            .await;
+                    }
+                    return;
                 }
-                return;
-            }
-            let stanza = Stanza::Presence(presence);
-            send_stanza_to_available_user_resources_and_detached_available(
-                state,
-                &subscriber,
-                &stanza,
-                "expired detached unavailable presence",
-                None,
-            )
-            .await;
+                let stanza = Stanza::Presence(presence);
+                send_stanza_to_available_user_resources_and_detached_available(
+                    state,
+                    &subscriber,
+                    &stanza,
+                    "expired detached unavailable presence",
+                    None,
+                )
+                .await;
+            })
         })
         .await;
 

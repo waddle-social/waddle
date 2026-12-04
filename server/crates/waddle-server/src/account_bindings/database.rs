@@ -342,7 +342,7 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         &self,
         full_jid: &FullJid,
     ) -> Result<Option<StoredResource>, AccountBindingStoreError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let stored = load_resource(&mut tx, full_jid, false).await?;
         tx.rollback().await?;
         Ok(stored.map(|(stored, _)| stored))
@@ -352,7 +352,7 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         &self,
         session: SmSessionKey,
     ) -> Result<Vec<FullJid>, AccountBindingStoreError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let mut resources = Vec::new();
         {
             let mut rows = tx
@@ -379,7 +379,7 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         &self,
         session: SmSessionKey,
     ) -> Result<bool, AccountBindingStoreError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let resumable = {
             let mut rows = tx
                 .query(
@@ -401,7 +401,7 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         after: Option<&BareJid>,
         limit: u32,
     ) -> Result<Vec<BareJid>, AccountBindingStoreError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let mut accounts = Vec::new();
         {
             let mut rows = tx
@@ -432,7 +432,7 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         &self,
         account: &BareJid,
     ) -> Result<Vec<StoredResource>, AccountBindingStoreError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let mut resources = Vec::new();
         {
             let mut rows = tx
