@@ -79,7 +79,7 @@ pub(crate) use repositories::{
     ClosedRoomOwnerResultOutcome, ClosedRoomOwnerResultProposal, ClosedRoomOwnerResultSource,
 };
 pub(crate) use retry::is_database_timeout;
-pub use retry::{run_with_retry, DbRetryClass, RetryExhausted};
+pub use retry::{run_with_retry, DatabaseCause, DbRetryClass, RetryExhausted};
 
 pub(crate) async fn candidate_boolean(
     transaction: &mut EnteredTransaction<'_>,
@@ -113,6 +113,7 @@ use crate::ingress_substrate::{
 };
 use crate::notification_outbox::NotificationClass;
 pub(crate) use effect_descendants::begin_raw_ingress_writer;
+pub(crate) use error::display_chain;
 pub use error::IngressUowError;
 use uuid::Uuid;
 use waddle_xmpp::ingress::ProtocolEpoch;

@@ -11,11 +11,11 @@ use waddle_xmpp::ingress::EffectIntentCodecError;
 impl IngressUowError {
     pub fn retry_class(&self) -> DbRetryClass {
         match self {
-            Self::Database { retry_class } => *retry_class,
+            Self::Database { retry_class, .. } => *retry_class,
             Self::RoomObservation(super::ObservationError::RetryableDatabase(retry_class)) => {
                 *retry_class
             }
-            Self::Substrate(IngressSubstrateError::Database { retry_class }) => *retry_class,
+            Self::Substrate(IngressSubstrateError::Database { retry_class, .. }) => *retry_class,
             Self::MamStore(waddle_xmpp::mam::MamTxStoreError::Database(error)) => {
                 if let Some(error) = error.downcast_ref::<DatabaseError>() {
                     DbRetryClass::from_database_error(error)
@@ -62,6 +62,7 @@ impl From<DatabaseError> for IngressUowError {
         }
         Self::Database {
             retry_class: DbRetryClass::from_database_error(&error),
+            cause: Some(super::DatabaseCause::from_database_error(&error)),
         }
     }
 }
@@ -179,7 +180,12 @@ pub enum IngressUowError {
     #[error("ingress unit of work lineage attestation failed")]
     Lineage(#[source] DatabaseError),
     #[error("ingress unit of work database operation failed")]
-    Database { retry_class: DbRetryClass },
+    Database {
+        retry_class: DbRetryClass,
+        /// Engine diagnostic, absent where the failure was synthesized.
+        #[source]
+        cause: Option<super::DatabaseCause>,
+    },
     #[error(transparent)]
     MamStore(waddle_xmpp::mam::MamTxStoreError),
     #[error(transparent)]
@@ -223,4 +229,17 @@ pub enum IngressUowError {
     Mailbox(#[from] super::MailboxError),
     #[error(transparent)]
     RoomRequest(#[from] super::RoomRequestError),
+}
+
+/// `error` and each of its sources, outermost first, joined with `: `, for a
+/// log field that must not hide the root cause behind a wrapper's message.
+pub(crate) fn display_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }

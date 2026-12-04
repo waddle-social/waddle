@@ -124,9 +124,11 @@ pub const EPOCH_GUARDED_TABLES: [&str; 23] = {
 
 /// Fail-closed errors for the dark ingress substrate.
 ///
-/// The database adapter error is intentionally not retained as a source:
-/// database diagnostics can include SQL values, while an origin-id is an
+/// The database adapter error itself is intentionally not retained as a
+/// source: raw diagnostics could include SQL values, while an origin-id is an
 /// opaque client value that must never appear in Debug or Display output.
+/// Only the bounded [`DatabaseCause`](crate::ingress_uow::DatabaseCause)
+/// (error kind and engine message) is kept.
 #[derive(Debug, Error)]
 pub enum IngressSubstrateError {
     #[error("ingress storage transaction timed out")]
@@ -140,7 +142,12 @@ pub enum IngressSubstrateError {
     #[error("ingress stream is missing")]
     StreamMissing,
     #[error("ingress substrate database operation failed")]
-    Database { retry_class: DbRetryClass },
+    Database {
+        retry_class: DbRetryClass,
+        /// Engine diagnostic, absent where the failure was synthesized.
+        #[source]
+        cause: Option<crate::ingress_uow::DatabaseCause>,
+    },
     #[error("ingress substrate returned a malformed stored message key")]
     InvalidStoredMessageKey,
     #[error("ingress substrate returned a malformed stored timestamp")]
@@ -417,6 +424,7 @@ async fn acquire_epoch_lock_first_in_prepared_transaction(
             EpochLockError::Database(error) => discard_database_error(error),
             EpochLockError::MissingRow => IngressSubstrateError::Database {
                 retry_class: DbRetryClass::NotRetryable,
+                cause: None,
             },
             EpochLockError::UnsupportedLiveEpoch => IngressSubstrateError::UnsupportedLiveEpoch,
         })
@@ -759,6 +767,7 @@ fn relayed_alias_lock_error(error: DatabaseError) -> IngressSubstrateError {
         if database.code().as_deref() == Some("55P03") {
             return IngressSubstrateError::Database {
                 retry_class: DbRetryClass::CanonicalLockContention,
+                cause: None,
             };
         }
     }
@@ -1296,6 +1305,7 @@ pub(in crate::ingress_substrate) async fn install_gc_timeouts(
     } else {
         Err(AliasGcError::Substrate(IngressSubstrateError::Database {
             retry_class: DbRetryClass::NotRetryable,
+            cause: None,
         }))
     }
 }
@@ -1797,6 +1807,9 @@ pub(in crate::ingress_substrate) fn discard_database_error(
     }
     IngressSubstrateError::Database {
         retry_class: DbRetryClass::from_database_error(&error),
+        cause: Some(crate::ingress_uow::DatabaseCause::from_database_error(
+            &error,
+        )),
     }
 }
 
@@ -1848,6 +1861,7 @@ pub(in crate::ingress_substrate) async fn acquire_gc_epoch_lock_first(
             EpochLockError::MissingRow => {
                 AliasGcError::Substrate(IngressSubstrateError::Database {
                     retry_class: DbRetryClass::NotRetryable,
+                    cause: None,
                 })
             }
             EpochLockError::UnsupportedLiveEpoch => {
@@ -2151,6 +2165,7 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
     if FAIL_ORPHAN_SWEEP.try_with(|fail| *fail).unwrap_or(false) {
         return Err(AliasGcError::Substrate(IngressSubstrateError::Database {
             retry_class: DbRetryClass::SerializationFailure,
+            cause: None,
         }));
     }
     // Serialize windows sharing a traversal so a slower pass cannot rewind it.
@@ -2259,6 +2274,7 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
         deleted += usize::try_from(affected).map_err(|_| {
             AliasGcError::Substrate(IngressSubstrateError::Database {
                 retry_class: DbRetryClass::NotRetryable,
+                cause: None,
             })
         })?;
     }
@@ -2421,6 +2437,7 @@ pub(in crate::ingress_substrate) async fn gc_candidate_batch(
                 deleted_messages,
                 IngressSubstrateError::Database {
                     retry_class: DbRetryClass::NotRetryable,
+                    cause: None,
                 }
                 .into(),
             )

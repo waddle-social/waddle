@@ -595,6 +595,7 @@ async fn record_progress(
     {
         return Err(IngressUowError::Database {
             retry_class: DbRetryClass::SqliteContention,
+            cause: None,
         });
     }
     #[cfg(test)]

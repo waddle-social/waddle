@@ -341,6 +341,7 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     if commit_hooks::consume_serialization_failure() {
         return Err(IngressUowError::Database {
             retry_class: DbRetryClass::SerializationFailure,
+            cause: None,
         });
     }
     let room_proof =

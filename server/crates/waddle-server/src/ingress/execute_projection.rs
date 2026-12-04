@@ -2,6 +2,7 @@
 use crate::ingress::decision::IngressDecision;
 use crate::ingress_uow::CarbonReceiptRepository;
 use crate::ingress_uow::IngressUnitOfWork;
+use crate::ingress_uow::{display_chain, DbRetryClass};
 use crate::ingress_uow::{
     settle_recorded, CanonicalMessageRepository, DeliveryEffectRepository, EffectDeliveryBinding,
     EffectIntentRepository, EffectReceiptRepository, IngressUowError, ProjectionRepository,
@@ -170,7 +171,19 @@ pub(super) async fn execute(
     match store_projection(uow, decision, index, effect).await {
         Ok(settled) => EffectOutcome::Settled(settled),
         Err(error) => {
-            tracing::warn!(%error, "local projection settlement failed");
+            // A failure that cannot clear on retry is re-attempted by every
+            // recovery sweep, so it is logged as an error with its cause.
+            let retryable = error.retry_class() != DbRetryClass::NotRetryable
+                || matches!(error, IngressUowError::Timeout);
+            let cause = display_chain(&error);
+            if retryable {
+                tracing::warn!(error = %cause, "local projection settlement failed");
+            } else {
+                tracing::error!(
+                    error = %cause,
+                    "local projection settlement failed and will not succeed on retry"
+                );
+            }
             EffectOutcome::Unavailable
         }
     }

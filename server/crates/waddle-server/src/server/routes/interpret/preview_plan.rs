@@ -218,77 +218,104 @@ pub(super) async fn execute(
     for mutation in mutations {
         // The archive's own tenant holds its preview references.
         let tenant_db = state.db_of(&mutation.archive);
-        let query = mutation_write(&mutation, chrono::Utc::now(), tenant_db.global().driver());
-        if tenant_db.global_actor().ask(query).await.is_err() {
-            warn!("planned preview reference write failed");
-            return super::effects::EffectOutcome::Unavailable;
+        for query in mutation_write(&mutation, chrono::Utc::now(), tenant_db.global().driver()) {
+            if tenant_db.global_actor().ask(query).await.is_err() {
+                warn!("planned preview reference write failed");
+                return super::effects::EffectOutcome::Unavailable;
+            }
         }
     }
     super::effects::EffectOutcome::Completed
 }
 
-/// Frozen projection write shared by standalone and canonical transaction paths.
-/// Canonical callers pass the original acceptance time, never retry wall time.
+/// Frozen projection writes shared by standalone and canonical transaction
+/// paths, to be run in order. Canonical callers pass the original acceptance
+/// time, never retry wall time.
+///
+/// A current reference is written as an insert that skips an existing row
+/// followed by a guarded update, not as one upsert: the per-tenant Turso
+/// engine rejects a subquery (`EXISTS`, `IN`) in an upsert's
+/// `DO UPDATE ... WHERE`, which the ordering guards need. On a fresh row the
+/// update changes nothing.
 pub(crate) fn mutation_write(
     mutation: &LinkPreviewMediaRefMutation,
     now: chrono::DateTime<chrono::Utc>,
     driver: DatabaseDriver,
-) -> DbExecute {
-    use crate::db::actor::DbExecute;
+) -> Vec<DbExecute> {
     let now = now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let mut query = match mutation.state {
+    let queries = match mutation.state {
         // A reference names an upload slot this deployment holds. One that
         // names no slot (removed meanwhile, or never this deployment's) is
         // not written, so that the transaction it is part of still commits.
-        LinkPreviewMediaRefState::Current => DbExecute {
-            sql: r#"
+        LinkPreviewMediaRefState::Current => vec![
+            DbExecute {
+                sql: r#"
                 INSERT INTO link_preview_media_refs
                     (upload_slot_id, archive_jid, message_id, current_archive_id,
                      state, created_at, updated_at)
                 SELECT ?, ?, ?, ?, ?, ?, ?
                 WHERE EXISTS (SELECT 1 FROM upload_slots WHERE id = ?)
-                ON CONFLICT (upload_slot_id, archive_jid, message_id) DO UPDATE SET
-                    current_archive_id = excluded.current_archive_id,
-                    state = excluded.state,
-                    updated_at = excluded.updated_at
-                WHERE link_preview_media_refs.updated_at <= excluded.updated_at
+                ON CONFLICT (upload_slot_id, archive_jid, message_id) DO NOTHING
+            "#
+                .to_owned(),
+                params: crate::db_params![
+                    mutation.upload_slot_id.to_string(),
+                    mutation.archive.to_string(),
+                    mutation.message_id.as_str().to_owned(),
+                    mutation.current_archive_stanza_id.id.clone(),
+                    "current".to_owned(),
+                    now.clone(),
+                    now.clone(),
+                    mutation.upload_slot_id.to_string(),
+                ],
+            },
+            DbExecute {
+                sql: r#"
+                UPDATE link_preview_media_refs
+                SET current_archive_id = ?, state = ?, updated_at = ?
+                WHERE upload_slot_id = ? AND archive_jid = ? AND message_id = ?
+                  AND updated_at <= ?
                   AND (
-                    link_preview_media_refs.updated_at < excluded.updated_at
-                    OR link_preview_media_refs.current_archive_id = excluded.current_archive_id
+                    updated_at < ?
+                    OR current_archive_id = ?
                     OR EXISTS (
                         SELECT 1 FROM mam_messages current_revision
                         JOIN mam_messages proposed_revision
                           ON current_revision.room_jid = proposed_revision.room_jid
                         WHERE current_revision.room_jid = link_preview_media_refs.archive_jid
                           AND current_revision.id = link_preview_media_refs.current_archive_id
-                          AND proposed_revision.id = excluded.current_archive_id
+                          AND proposed_revision.id = ?
                           AND current_revision.archive_seq < proposed_revision.archive_seq
                     )
                   )
-                  AND (link_preview_media_refs.state <> 'unreferenced'
-                       OR link_preview_media_refs.current_archive_id <> excluded.current_archive_id)
+                  AND (state <> 'unreferenced' OR current_archive_id <> ?)
                   AND NOT EXISTS (
                     SELECT 1 FROM mam_messages newer JOIN mam_messages proposed
                       ON newer.room_jid = proposed.room_jid
                     WHERE newer.room_jid = link_preview_media_refs.archive_jid
                       AND newer.id = link_preview_media_refs.current_archive_id
-                      AND proposed.id = excluded.current_archive_id
+                      AND proposed.id = ?
                       AND newer.archive_seq > proposed.archive_seq
                   )
             "#
-            .to_owned(),
-            params: crate::db_params![
-                mutation.upload_slot_id.to_string(),
-                mutation.archive.to_string(),
-                mutation.message_id.as_str().to_owned(),
-                mutation.current_archive_stanza_id.id.clone(),
-                "current".to_owned(),
-                now.clone(),
-                now,
-                mutation.upload_slot_id.to_string(),
-            ],
-        },
-        LinkPreviewMediaRefState::Unreferenced => DbExecute {
+                .to_owned(),
+                params: crate::db_params![
+                    mutation.current_archive_stanza_id.id.clone(),
+                    "current".to_owned(),
+                    now.clone(),
+                    mutation.upload_slot_id.to_string(),
+                    mutation.archive.to_string(),
+                    mutation.message_id.as_str().to_owned(),
+                    now.clone(),
+                    now,
+                    mutation.current_archive_stanza_id.id.clone(),
+                    mutation.current_archive_stanza_id.id.clone(),
+                    mutation.current_archive_stanza_id.id.clone(),
+                    mutation.current_archive_stanza_id.id.clone(),
+                ],
+            },
+        ],
+        LinkPreviewMediaRefState::Unreferenced => vec![DbExecute {
             sql: r#"
                 UPDATE link_preview_media_refs SET state = ?, updated_at = ?
                 WHERE upload_slot_id = ? AND archive_jid = ? AND message_id = ?
@@ -305,14 +332,22 @@ pub(crate) fn mutation_write(
                 "current".to_owned(),
                 now,
             ],
-        },
+        }],
     };
     match driver {
-        DatabaseDriver::Sqlite => {
-            query.sql = query.sql.replace("link_preview_media_refs.updated_at <= excluded.updated_at", "julianday(link_preview_media_refs.updated_at) <= julianday(excluded.updated_at)").replace("link_preview_media_refs.updated_at < excluded.updated_at", "julianday(link_preview_media_refs.updated_at) < julianday(excluded.updated_at)").replace("updated_at <= ?", "julianday(updated_at) <= julianday(?)");
-        }
+        DatabaseDriver::Sqlite => queries
+            .into_iter()
+            .map(|mut query| {
+                // Timestamps are RFC 3339 text of varying precision, so
+                // compare them as instants.
+                query.sql = query
+                    .sql
+                    .replace("updated_at <= ?", "julianday(updated_at) <= julianday(?)")
+                    .replace("updated_at < ?", "julianday(updated_at) < julianday(?)");
+                query
+            })
+            .collect(),
     }
-    query
 }
 
 #[cfg(test)]

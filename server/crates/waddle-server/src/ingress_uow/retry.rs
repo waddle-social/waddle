@@ -62,6 +62,54 @@ impl DbRetryClass {
     }
 }
 
+/// Operator diagnostic retained from a database failure that ingress otherwise
+/// reduces to a [`DbRetryClass`]: the driver-independent kind and the engine's
+/// own message, bounded in length.
+///
+/// The engines behind ingress storage (SQLite and per-tenant Turso) name
+/// tables, columns and unsupported syntax in their messages and never echo
+/// bound parameter values, so the text is safe for logs. It exists so that a
+/// failure that retries forever can be diagnosed from the log line alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseCause {
+    kind: crate::db::DatabaseErrorKind,
+    detail: String,
+}
+
+impl DatabaseCause {
+    /// Longest engine message kept, in bytes of UTF-8 (cut on a character
+    /// boundary).
+    const MAX_DETAIL_BYTES: usize = 240;
+
+    pub(crate) fn from_database_error(error: &DatabaseError) -> Self {
+        let mut detail = error.to_string();
+        if detail.len() > Self::MAX_DETAIL_BYTES {
+            let mut end = Self::MAX_DETAIL_BYTES;
+            while !detail.is_char_boundary(end) {
+                end -= 1;
+            }
+            detail.truncate(end);
+            detail.push_str("...");
+        }
+        Self {
+            kind: error.kind(),
+            detail,
+        }
+    }
+
+    pub fn kind(&self) -> crate::db::DatabaseErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for DatabaseCause {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:?} database error: {}", self.kind, self.detail)
+    }
+}
+
+impl std::error::Error for DatabaseCause {}
+
 /// The last retryable failure after all transaction attempts have been used.
 #[derive(Debug)]
 pub struct RetryExhausted<E> {
@@ -335,6 +383,7 @@ mod tests {
                 if attempt < 2 {
                     Err(IngressUowError::Database {
                         retry_class: DbRetryClass::SerializationFailure,
+                        cause: None,
                     })
                 } else {
                     Ok(42_u8)
@@ -354,6 +403,7 @@ mod tests {
             async {
                 Err::<(), _>(IngressUowError::Database {
                     retry_class: DbRetryClass::NotRetryable,
+                    cause: None,
                 })
             }
         })
@@ -363,7 +413,8 @@ mod tests {
             Err(RetryExhausted {
                 attempts: 1,
                 last_error: IngressUowError::Database {
-                    retry_class: DbRetryClass::NotRetryable
+                    retry_class: DbRetryClass::NotRetryable,
+                    cause: None
                 }
             })
         ));
@@ -380,6 +431,7 @@ mod tests {
                 async {
                     Err::<(), _>(IngressUowError::Database {
                         retry_class: DbRetryClass::SqliteContention,
+                        cause: None,
                     })
                 }
             }),
@@ -397,6 +449,7 @@ mod tests {
             async {
                 Err::<(), _>(IngressUowError::Database {
                     retry_class: DbRetryClass::SerializationFailure,
+                    cause: None,
                 })
             }
         })
@@ -406,7 +459,8 @@ mod tests {
             Err(RetryExhausted {
                 attempts: 5,
                 last_error: IngressUowError::Database {
-                    retry_class: DbRetryClass::SerializationFailure
+                    retry_class: DbRetryClass::SerializationFailure,
+                    cause: None
                 }
             })
         ));

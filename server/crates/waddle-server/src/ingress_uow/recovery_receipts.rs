@@ -357,6 +357,7 @@ impl RecoveryReceiptRepository {
                         if matches!(error, IngressUowError::EffectIntentMessageMissing) {
                             IngressUowError::Database {
                                 retry_class: super::DbRetryClass::CanonicalLockContention,
+                                cause: None,
                             }
                         } else {
                             error
@@ -372,6 +373,7 @@ impl RecoveryReceiptRepository {
             // A new parent must never be acquired after the pending child.
             return Err(IngressUowError::Database {
                 retry_class: super::DbRetryClass::CanonicalLockContention,
+                cause: None,
             });
         }
         let mut frozen: Option<(Box<MessageEnvelope>, Option<NotificationCandidate>)> = None;
