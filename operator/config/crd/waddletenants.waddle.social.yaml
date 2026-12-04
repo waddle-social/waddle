@@ -276,30 +276,37 @@ spec:
                 type: string
               quotas:
                 description: |-
-                  Optional per-tenant connection, room, storage, and inference spend quotas. Projected
-                  but not enforced by the server yet (`QuotasEnforced=False`).
+                  Optional per-tenant connection, room, storage, and inference spend quotas, projected
+                  to the server and enforced by it per tenant. Per-tenant rate limits are not
+                  available.
                 nullable: true
                 properties:
                   maxConcurrentConnections:
-                    description: Maximum concurrent XMPP/WebSocket sessions for this tenant.
+                    description: |-
+                      Maximum concurrent bound XMPP sessions for this tenant. A session over the limit is
+                      refused with `resource-constraint`.
                     format: uint32
                     minimum: 0.0
                     nullable: true
                     type: integer
                   maxInferenceSpendMicrocents:
-                    description: Maximum inference spend budget in microcents.
+                    description: Maximum brokered inference spend in microcents; inference over the budget is denied.
                     format: uint64
                     minimum: 0.0
                     nullable: true
                     type: integer
                   maxRooms:
-                    description: Maximum rooms/channels allowed in this tenant.
+                    description: |-
+                      Maximum rooms (channels and ad-hoc rooms, not group conversations) in this tenant.
+                      Creating a room over the limit is refused.
                     format: uint32
                     minimum: 0.0
                     nullable: true
                     type: integer
                   maxStorageBytes:
-                    description: Maximum aggregate tenant storage in bytes.
+                    description: |-
+                      Maximum bytes of uploaded files (XEP-0363) the tenant may hold, counting upload slots
+                      granted but not yet used. A slot request over the limit gets the XEP-0363 quota error.
                     format: uint64
                     minimum: 0.0
                     nullable: true
