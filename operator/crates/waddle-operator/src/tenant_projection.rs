@@ -908,6 +908,7 @@ mod tests {
             json!({ "enabledPlugins": ["github-bot"], "modules": { "github-bot": {
                 "config": { "org": tenant },
                 "configSecretFiles": { "api_token": format!("/secrets/{tenant}/token") },
+                "providerRoomGrants": [format!("general@muc.{tenant}")],
                 "providerWebhooks": { "github": { "secretFile": format!("/secrets/{tenant}/hook") } }
             } } })
         };
@@ -934,6 +935,10 @@ mod tests {
             assert_eq!(
                 settings["configSecretFiles"]["api_token"],
                 json!(format!("/secrets/{tenant_id}/token"))
+            );
+            assert_eq!(
+                settings["providerRoomGrants"],
+                json!([format!("general@muc.{tenant_id}")])
             );
             assert_eq!(
                 settings["providerWebhooks"]["github"]["secretFile"],

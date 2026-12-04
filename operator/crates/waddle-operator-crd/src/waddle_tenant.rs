@@ -241,6 +241,11 @@ pub struct TenantExtensionModuleSpec {
     /// under this tenant's directory of the server's `WADDLE_TENANT_SECRETS_DIR`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config_secret_files: BTreeMap<String, String>,
+    /// Bare room JIDs this tenant's provider webhooks may post into. Each must be a room on
+    /// this tenant's own MUC domain; the server refuses the tenant's plugin runtime otherwise.
+    /// The server's catalog grants are never given to a tenant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_room_grants: Vec<String>,
     /// Provider webhooks delivered to this tenant's plugin instance, keyed by provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_webhooks: BTreeMap<String, TenantProviderWebhookSpec>,

@@ -201,6 +201,14 @@ spec:
                             Config key -> secret file path, injected into `config` as a string. Each path must lie
                             under this tenant's directory of the server's `WADDLE_TENANT_SECRETS_DIR`.
                           type: object
+                        providerRoomGrants:
+                          description: |-
+                            Bare room JIDs this tenant's provider webhooks may post into. Each must be a room on
+                            this tenant's own MUC domain; the server refuses the tenant's plugin runtime otherwise.
+                            The server's catalog grants are never given to a tenant.
+                          items:
+                            type: string
+                          type: array
                         providerWebhooks:
                           additionalProperties:
                             description: One provider's webhook ingress of a tenant's plugin instance.
