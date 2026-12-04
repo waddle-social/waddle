@@ -229,7 +229,11 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
         };
         Ok(self
             .purger
-            .purge(request, held.as_ref().map(|services| services.db.global()))
+            .purge(
+                request,
+                held.as_ref().map(|services| services.db.global()),
+                self.state.broker_custody().map(AsRef::as_ref),
+            )
             .await?)
     }
 }

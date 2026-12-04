@@ -63,6 +63,13 @@ pub struct EnrollCredentialInput {
     pub plaintext: SecretBytes,
 }
 
+/// What [`BrokerCustodyService::purge_tenant_custody`] deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenantCustodyPurge {
+    pub envelopes_deleted: u64,
+    pub nonces_deleted: u64,
+}
+
 /// Summary of a restore-drill purge pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreReopenReport {
@@ -444,6 +451,25 @@ impl BrokerCustodyService {
         tenant_store: &dyn TenantStore,
         permission_backend: &dyn PermissionBackend,
     ) -> Result<(), BrokerError> {
+        self.purge_tenant_custody(tenant_id).await?;
+        tenant_store.delete_tenant(tenant_id).await?;
+        permission_backend.delete_tenant_store(tenant_id).await?;
+        Ok(())
+    }
+
+    /// Destroys one tenant's broker custody and nothing else: the tenant's
+    /// vault envelopes and enrollment nonces are deleted, its KMS wrapping
+    /// secrets are destroyed, and the destruction is appended to the ledger.
+    ///
+    /// The destruction ledger and retired-account registry are append-only
+    /// and deployment-wide; only entries are added, and only for `tenant_id`.
+    /// The `Tenant` entry is appended first, so enrollment for the tenant
+    /// fails closed before any row is deleted. Every step is idempotent, so a
+    /// failed call is retried by calling it again.
+    pub async fn purge_tenant_custody(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<TenantCustodyPurge, BrokerError> {
         let now = now_ms();
         self.ledger
             .append_destruction(&DestructionRecord {
@@ -502,11 +528,15 @@ impl BrokerCustodyService {
             Err(BrokerError::Kms(KmsError::KeyNotFound(_) | KmsError::KeyDestroyed(_))) => {}
             Err(err) => return Err(err),
         }
-        let _ = self.ledger.delete_envelopes_for_tenant(tenant_id).await?;
-
-        tenant_store.delete_tenant(tenant_id).await?;
-        permission_backend.delete_tenant_store(tenant_id).await?;
-        Ok(())
+        let envelopes_deleted = self.ledger.delete_envelopes_for_tenant(tenant_id).await?;
+        let nonces_deleted = self
+            .ledger
+            .delete_enrollment_nonces_for_tenant(tenant_id)
+            .await?;
+        Ok(TenantCustodyPurge {
+            envelopes_deleted,
+            nonces_deleted,
+        })
     }
 
     /// Transitions the broker into restore mode (`egress_open = false`),

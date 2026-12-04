@@ -11,9 +11,15 @@ use jid::{BareJid, DomainPart};
 use serde_json::json;
 use tempfile::TempDir;
 use url::Url;
-use waddle_broker_core::identity::TenantId;
+use uuid::Uuid;
+use waddle_broker::ledger::{DestructionRecord, DestructionTargetKind};
+use waddle_broker::{
+    BrokerCustodyService, BrokerError, DestructionLedgerStore, EnrollCredentialInput,
+    KeyHierarchyService, LocalKmsProvider, SecretBytes, TursoLedgerStore,
+};
+use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_server::server::tenant_purge::{
-    TenantDataPurger, TenantPurgeRequest, TenantPurgeResult, TenantPurgeScope,
+    TenantDataPurger, TenantPurgeError, TenantPurgeRequest, TenantPurgeResult, TenantPurgeScope,
 };
 use waddle_server::server::tenant_routing::{
     reconcile_tenants_dir_once, ResolvedTenant, TenantHostResolver, TenantStorageProvisioner,
@@ -48,6 +54,7 @@ fn id(raw: &str) -> TenantId {
 struct TestProvisioner {
     factory: TenantServicesFactory,
     purger: TenantDataPurger,
+    custody: Arc<BrokerCustodyService>,
     open: Mutex<HashMap<TenantId, Arc<TenantServices>>>,
     results: Mutex<Vec<TenantPurgeResult>>,
 }
@@ -93,7 +100,11 @@ impl TenantStorageProvisioner for TestProvisioner {
         let held = self.open.lock().expect("open").remove(&request.tenant_id);
         let result = self
             .purger
-            .purge(request, held.as_ref().map(|services| services.db.global()))
+            .purge(
+                request,
+                held.as_ref().map(|services| services.db.global()),
+                Some(self.custody.as_ref()),
+            )
             .await?;
         self.results.lock().expect("results").push(result.clone());
         Ok(result)
@@ -106,6 +117,7 @@ struct Fixture {
     data_dir: PathBuf,
     uploads_dir: PathBuf,
     blobs: Arc<LocalStorage>,
+    custody: Arc<BrokerCustodyService>,
     resolver: TenantHostResolver,
     provisioner: TestProvisioner,
 }
@@ -120,6 +132,21 @@ impl Fixture {
         std::fs::create_dir_all(&tenants_dir).expect("tenants dir");
         std::fs::create_dir_all(&data_dir).expect("data dir");
         let blobs = Arc::new(LocalStorage::new(uploads_dir.clone()));
+        let custody = Arc::new(
+            BrokerCustodyService::new(
+                Arc::new(KeyHierarchyService::new(
+                    "waddle.social",
+                    Arc::new(LocalKmsProvider::new()),
+                )),
+                Arc::new(
+                    TursoLedgerStore::open_in_dir(&temp.path().join("broker"))
+                        .await
+                        .expect("broker ledger"),
+                ),
+            )
+            .await
+            .expect("custody"),
+        );
         let provisioner = TestProvisioner {
             factory: TenantServicesFactory::new(&data_dir),
             purger: TenantDataPurger::new(
@@ -127,6 +154,7 @@ impl Fixture {
                 Arc::clone(&blobs) as Arc<dyn BlobStorage>,
                 id("waddle.social"),
             ),
+            custody: Arc::clone(&custody),
             open: Mutex::new(HashMap::new()),
             results: Mutex::new(Vec::new()),
         };
@@ -137,11 +165,13 @@ impl Fixture {
             data_dir,
             uploads_dir,
             blobs,
+            custody,
             resolver,
             provisioner,
         };
         for tenant in [A, B] {
             fixture.write_manifest(tenant);
+            fixture.enroll_broker_credentials(tenant).await;
         }
         fixture.reload().await;
         for tenant in [A, B] {
@@ -155,6 +185,78 @@ impl Fixture {
             }
         }
         fixture
+    }
+
+    /// A tenant-wide and a member credential, a rotation (a ledger entry
+    /// before any purge), and the nonce rows they claimed.
+    async fn enroll_broker_credentials(&self, tenant: &str) {
+        let tenant_id = id(tenant);
+        let mut first = None;
+        for (nonce, account_id) in [("tenant", None), ("member", Some(AccountId::new_v4()))] {
+            let receipt = self
+                .custody
+                .enroll(EnrollCredentialInput {
+                    tenant_id: tenant_id.clone(),
+                    account_id,
+                    provider: "openrouter".to_owned(),
+                    nonce: format!("{nonce}-nonce-of-{tenant}"),
+                    payload_digest_sha256: [7; 32],
+                    expires_at_ms: i64::MAX,
+                    plaintext: SecretBytes::from_slice(format!("sk-{nonce}-{tenant}").as_bytes())
+                        .expect("secret"),
+                })
+                .await
+                .expect("enroll");
+            first.get_or_insert(receipt.credential_id);
+        }
+        self.custody
+            .rotate(
+                &tenant_id,
+                first.expect("enrolled"),
+                &SecretBytes::from_slice(b"sk-rotated").expect("secret"),
+            )
+            .await
+            .expect("rotate");
+    }
+
+    async fn envelopes(&self, tenant: &str) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = self
+            .custody
+            .ledger()
+            .list_envelopes_for_tenant(&id(tenant))
+            .await
+            .expect("list envelopes")
+            .into_iter()
+            .map(|record| record.credential_id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn destructions_of(&self, tenant: &str) -> Vec<DestructionRecord> {
+        self.custody
+            .ledger()
+            .list_destructions()
+            .await
+            .expect("list destructions")
+            .into_iter()
+            .filter(|record| record.tenant_id == id(tenant))
+            .collect()
+    }
+
+    async fn replay_enroll(&self, tenant: &str, nonce: &str) -> Result<bool, BrokerError> {
+        self.custody
+            .enroll(EnrollCredentialInput {
+                tenant_id: id(tenant),
+                account_id: None,
+                provider: "openrouter".to_owned(),
+                nonce: format!("{nonce}-nonce-of-{tenant}"),
+                payload_digest_sha256: [7; 32],
+                expires_at_ms: i64::MAX,
+                plaintext: SecretBytes::from_slice(b"ignored").expect("secret"),
+            })
+            .await
+            .map(|receipt| receipt.replayed)
     }
 
     fn write_manifest(&self, tenant: &str) {
@@ -286,6 +388,11 @@ async fn purging_one_tenant_leaves_the_other_tenants_database_and_uploads_untouc
     let fx = Fixture::new().await;
     fx.assert_untouched(A);
     fx.assert_untouched(B);
+    let b_envelopes = fx.envelopes(B).await;
+    let b_destructions = fx.destructions_of(B).await;
+    let a_destructions = fx.destructions_of(A).await;
+    assert_eq!(b_envelopes.len(), 2);
+    assert!(!a_destructions.is_empty(), "the rotation is in the ledger");
 
     fx.remove_manifest(A);
     fx.write_purge(A, "uid-a-1");
@@ -303,9 +410,65 @@ async fn purging_one_tenant_leaves_the_other_tenants_database_and_uploads_untouc
         serde_json::from_slice(&std::fs::read(fx.record_path(A)).expect("record")).expect("json");
     assert_eq!(record["tenantUid"], "uid-a-1");
     assert_eq!(record["blobsRemoved"], 2);
-    assert_eq!(record["purged"], json!(["database", "uploads"]));
-    assert_eq!(record["unsupported"], json!(["broker"]));
+    assert_eq!(record["purged"], json!(["database", "uploads", "broker"]));
+    assert_eq!(record["brokerEnvelopesRemoved"], 2);
+    assert!(record.get("unsupported").is_none());
     assert!(!fx.record_path(B).exists());
+
+    // A's vault rows are gone and its destruction is appended to the ledger,
+    // whose earlier entries stay.
+    assert!(fx.envelopes(A).await.is_empty());
+    let after_a = fx.destructions_of(A).await;
+    for entry in &a_destructions {
+        assert!(after_a.contains(entry), "ledger history is kept: {entry:?}");
+    }
+    assert!(after_a.iter().any(|entry| {
+        entry.target_kind == DestructionTargetKind::Tenant && entry.target_id == A
+    }));
+    assert!(after_a
+        .iter()
+        .any(|entry| entry.target_kind == DestructionTargetKind::KmsKey));
+    assert!(matches!(
+        fx.replay_enroll(A, "tenant").await,
+        Err(BrokerError::TenantDestroyed(_))
+    ));
+
+    // B's vault rows, nonces, KMS keys and ledger entries are untouched.
+    assert_eq!(fx.envelopes(B).await, b_envelopes);
+    assert_eq!(fx.destructions_of(B).await, b_destructions);
+    for credential_id in &b_envelopes {
+        fx.custody
+            .unseal_for_egress(&id(B), *credential_id)
+            .await
+            .expect("B credential unseals");
+    }
+    assert!(
+        fx.replay_enroll(B, "tenant").await.expect("B nonce row"),
+        "B's enrollment nonce is still recorded"
+    );
+}
+
+#[tokio::test]
+async fn the_broker_scope_without_a_custody_service_fails_and_records_nothing() {
+    let fx = Fixture::new().await;
+    let request = TenantPurgeRequest::parse(
+        A,
+        purge_body(A, "uid-a-1", &["broker"]).to_string().as_bytes(),
+    )
+    .expect("request");
+    let err = fx
+        .provisioner
+        .purger
+        .purge(&request, None, None)
+        .await
+        .expect_err("no custody service");
+    assert!(
+        matches!(err, TenantPurgeError::BrokerUnavailable),
+        "{err:?}"
+    );
+    assert!(!fx.record_path(A).exists());
+    assert_eq!(fx.envelopes(A).await.len(), 2);
+    assert_eq!(fx.envelopes(B).await.len(), 2);
 }
 
 #[tokio::test]

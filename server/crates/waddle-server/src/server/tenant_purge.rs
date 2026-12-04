@@ -26,14 +26,22 @@
 //! the once-per-`tenantUid` guard; it is written only after every deletion
 //! succeeded, so a failed purge is retried and a repeated one is a no-op.
 //!
-//! The `broker` scope (credential vault and destruction-ledger rows) is not
-//! deleted yet: those ledgers are deployment-wide, append-only stores. It is
-//! reported as unsupported, never silently treated as done.
+//! The `broker` scope destroys that one tenant's broker custody
+//! ([`waddle_broker::custody::BrokerCustodyService::purge_tenant_custody`]):
+//! its credential vault envelopes and enrollment nonces are deleted and its
+//! KMS wrapping secrets destroyed, by `tenant_id`, in the deployment-wide
+//! vault. The destruction ledger is append-only, so the destruction is
+//! recorded by appending entries for this tenant; no ledger history is
+//! deleted and no other tenant's rows are read or written. A `broker` scope
+//! with no broker custody service running fails the purge (it is retried), so
+//! the record never claims credentials were destroyed that were not.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use waddle_broker::custody::BrokerCustodyService;
+use waddle_broker::BrokerError;
 use waddle_broker_core::identity::TenantId;
 
 use crate::db::{Database, DatabaseError};
@@ -62,7 +70,8 @@ pub enum TenantPurgeScope {
     Database,
     /// The tenant's blobs under `<tenantId>/`.
     Uploads,
-    /// Broker credentials and ledger rows (not supported yet).
+    /// The tenant's broker credential vault rows and KMS keys; the
+    /// destruction is appended to the destruction ledger.
     Broker,
 }
 
@@ -145,6 +154,10 @@ pub enum TenantPurgeError {
     CloseDatabase(#[from] DatabaseError),
     #[error("deleting uploads: {0}")]
     Uploads(#[from] StorageError),
+    #[error("the request names the broker scope but no broker custody service is running")]
+    BrokerUnavailable,
+    #[error("destroying broker custody: {0}")]
+    Broker(#[from] BrokerError),
     #[error("{what}: {source}")]
     Io {
         what: &'static str,
@@ -163,10 +176,10 @@ pub struct TenantPurgeRecord {
     pub purged_at: String,
     /// Scopes whose data was deleted.
     pub purged: Vec<TenantPurgeScope>,
-    /// Scopes the request named that this server cannot delete yet.
-    pub unsupported: Vec<TenantPurgeScope>,
     pub database_files_removed: u64,
     pub blobs_removed: u64,
+    /// Vault envelopes deleted by the `broker` scope.
+    pub broker_envelopes_removed: u64,
 }
 
 /// What a purge request resulted in.
@@ -294,7 +307,8 @@ impl TenantDataPurger {
 
     /// Delete the data `request` names for its tenant.
     ///
-    /// `held` is the tenant's open database, if the process has one: it is
+    /// `broker` is the running broker custody service; the `broker` scope
+    /// needs it. `held` is the tenant's open database, if the process has one: it is
     /// closed first so its owner thread cannot write the file back. The caller
     /// has already stopped the tenant's runtime and checked that the tenant is
     /// not served.
@@ -306,6 +320,7 @@ impl TenantDataPurger {
         &self,
         request: &TenantPurgeRequest,
         held: Option<&Database>,
+        broker: Option<&BrokerCustodyService>,
     ) -> Result<TenantPurgeResult, TenantPurgeError> {
         let tenant_id = &request.tenant_id;
         if *tenant_id == self.default_tenant {
@@ -324,9 +339,9 @@ impl TenantDataPurger {
         }
 
         let mut purged = Vec::new();
-        let mut unsupported = Vec::new();
         let mut database_files_removed = 0;
         let mut blobs_removed = 0;
+        let mut broker_envelopes_removed = 0;
         for scope in &request.scopes {
             match scope {
                 TenantPurgeScope::Database => {
@@ -340,7 +355,14 @@ impl TenantDataPurger {
                         .await?;
                     purged.push(*scope);
                 }
-                TenantPurgeScope::Broker => unsupported.push(*scope),
+                TenantPurgeScope::Broker => {
+                    let broker = broker.ok_or(TenantPurgeError::BrokerUnavailable)?;
+                    broker_envelopes_removed = broker
+                        .purge_tenant_custody(tenant_id)
+                        .await?
+                        .envelopes_deleted;
+                    purged.push(*scope);
+                }
             }
         }
 
@@ -350,9 +372,9 @@ impl TenantDataPurger {
             requested_at: request.requested_at.clone(),
             purged_at: chrono::Utc::now().to_rfc3339(),
             purged,
-            unsupported,
             database_files_removed,
             blobs_removed,
+            broker_envelopes_removed,
         };
         self.write_record(&record).await?;
         Ok(TenantPurgeResult::Purged(record))

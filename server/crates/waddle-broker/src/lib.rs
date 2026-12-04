@@ -50,7 +50,7 @@ pub use authz::{
 };
 pub use custody::{
     BrokerCustodyService, CredentialLifecycleStatus, CredentialReceipt, EnrollCredentialInput,
-    RestoreReopenReport,
+    RestoreReopenReport, TenantCustodyPurge,
 };
 pub use egress::{
     is_blocked_admin_path, resolve_and_validate_addrs, validate_operation_path, BrokerEgressClient,

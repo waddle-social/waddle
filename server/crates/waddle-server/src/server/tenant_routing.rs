@@ -1567,12 +1567,9 @@ async fn apply_purge_requests(
                     database_files_removed = record.database_files_removed,
                     blobs_removed = record.blobs_removed,
                     purged = ?record.purged,
-                    unsupported = ?record.unsupported,
+                    broker_envelopes_removed = record.broker_envelopes_removed,
                     "purged tenant data"
                 );
-                if !record.unsupported.is_empty() {
-                    warn!(%tenant_id, unsupported = ?record.unsupported, "purge scopes not supported by this server were not deleted");
-                }
                 add_tenant_purge_request(TenantPurgeOutcome::Purged);
             }
             Ok(TenantPurgeResult::AlreadyPurged) => {

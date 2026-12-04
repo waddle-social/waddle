@@ -910,6 +910,24 @@ impl DestructionLedgerStore for TursoLedgerStore {
             .map_err(|err| LedgerError::Backend(format!("delete_envelopes_for_tenant: {err}")))?;
         Ok(affected)
     }
+
+    async fn delete_enrollment_nonces_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<u64, LedgerError> {
+        let guard = self.ledger.lock().await;
+        let affected = guard
+            .conn
+            .execute(
+                "DELETE FROM broker_enrollment_nonces WHERE tenant_id = ?1",
+                (tenant_id.as_str().to_owned(),),
+            )
+            .await
+            .map_err(|err| {
+                LedgerError::Backend(format!("delete_enrollment_nonces_for_tenant: {err}"))
+            })?;
+        Ok(affected)
+    }
 }
 
 fn parse_turso_nonce_row(row: &turso::Row) -> Result<EnrollmentNonceRecord, LedgerError> {
