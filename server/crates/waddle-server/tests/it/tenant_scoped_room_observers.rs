@@ -34,7 +34,7 @@ const ROOM_B: &str = "general@muc.tenantb.test";
 /// A room at a MUC service that no tenant runs.
 const ROOM_ORPHAN: &str = "general@muc.orphan.test";
 
-fn manifests() -> Vec<TenantManifestSpec> {
+pub(crate) fn manifests() -> Vec<TenantManifestSpec> {
     [TENANT_A, TENANT_B]
         .into_iter()
         .map(|tenant_id| TenantManifestSpec {
@@ -64,7 +64,10 @@ fn room(jid: &str) -> BareJid {
 /// The fixture component declares the manifest id `message-hook-fixture`,
 /// which a module's configured name must match, so a manager loads one
 /// observer.
-fn observer_module(scope: RoomObservationScope, generation: u64) -> ExtensionModuleConfig {
+pub(crate) fn observer_module(
+    scope: RoomObservationScope,
+    generation: u64,
+) -> ExtensionModuleConfig {
     let name = "message-hook-fixture";
     ExtensionModuleConfig {
         room_observation: Some(RoomObservationConfig {
@@ -97,7 +100,7 @@ fn observer_module(scope: RoomObservationScope, generation: u64) -> ExtensionMod
 
 /// One observer of `generation` with `scope`, owned by `owner` (or by no
 /// tenant).
-async fn manager(
+pub(crate) async fn manager(
     owner: Option<&str>,
     scope: RoomObservationScope,
     generation: u64,
@@ -125,7 +128,7 @@ fn scopes() -> [RoomObservationScope; 2] {
 }
 
 /// A manager of `owner` that runs no observer.
-async fn idle_manager(owner: &str) -> Arc<ExtensionManager> {
+pub(crate) async fn idle_manager(owner: &str) -> Arc<ExtensionManager> {
     Arc::new(
         ExtensionManager::from_config(ExtensionConfig {
             enabled: true,

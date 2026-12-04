@@ -8,13 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::tenant_scoped_room_observers::{idle_manager, manager as observer_manager, manifests};
 use waddle_broker_core::identity::TenantId;
-use waddle_extensions::types::ExtensionCapability;
-use waddle_extensions::{
-    ExtensionConfig, ExtensionManager, ExtensionModuleConfig, ObservationGeneration,
-    RoomObservationConfig, RoomObservationScope,
-};
-use waddle_server::server::tenancy_bootstrap::{TenantFederationSpec, TenantManifestSpec};
+use waddle_extensions::{ExtensionManager, RoomObservationScope};
 use waddle_server::test_support::{
     replace_tenant_extension_manager, running_room_observers, start_room_observers,
     websocket_state_with_tenant_extension_managers, WebSocketState,
@@ -27,95 +23,13 @@ fn tenant(id: &str) -> TenantId {
     TenantId::parse(id).expect("tenant id")
 }
 
-fn manifests() -> Vec<TenantManifestSpec> {
-    [TENANT_A, TENANT_B]
-        .into_iter()
-        .map(|tenant_id| TenantManifestSpec {
-            tenant_id: tenant_id.to_owned(),
-            openfga_store_id: None,
-            openfga_model_id: None,
-            owners: Vec::new(),
-            placement_mode: None,
-            hostnames: vec![tenant_id.to_owned()],
-            auth_providers: Vec::new(),
-            cors_origins: Vec::new(),
-            gif_proxy_origin: None,
-            federation: TenantFederationSpec {
-                peers: Vec::new(),
-                ..Default::default()
-            },
-            rooms: None,
-            ..Default::default()
-        })
-        .collect()
-}
-
-/// The fixture component declares the manifest id `message-hook-fixture`,
-/// which a module's configured name must match, so a manager loads one
-/// observer.
-fn observer_module(scope: RoomObservationScope, generation: u64) -> ExtensionModuleConfig {
-    let name = "message-hook-fixture";
-    ExtensionModuleConfig {
-        room_observation: Some(RoomObservationConfig {
-            generation: ObservationGeneration::try_new(generation).expect("generation"),
-            scope,
-            max_concurrent: 1,
-        }),
-        runtime_limits: Default::default(),
-        name: name.to_owned(),
-        namespace: "urn:test:message-hook".to_owned(),
-        registry: Default::default(),
-        digest: None,
-        tag: None,
-        config: serde_json::json!(1),
-        capability_grants: vec![ExtensionCapability::MessageObserve],
-        allowed_http_origins: Vec::new(),
-        provider_room_grants: Vec::new(),
-        config_secret_files: Default::default(),
-        local_path: Some(
-            std::path::Path::new(
-                &std::env::var_os("CARGO_MANIFEST_DIR")
-                    .expect("test runner sets CARGO_MANIFEST_DIR"),
-            )
-            .join("../waddle-extensions/tests/it/fixtures/message_hook.wat")
-            .display()
-            .to_string(),
-        ),
-    }
-}
-
-/// One observer of `generation` with `scope`, owned by `owner` (or by no
-/// tenant).
-async fn manager(
-    owner: Option<&str>,
-    scope: RoomObservationScope,
-    generation: u64,
-) -> Arc<ExtensionManager> {
-    let manager = ExtensionManager::from_config(ExtensionConfig {
-        enabled: true,
-        modules: vec![observer_module(scope, generation)],
-        ..Default::default()
-    })
-    .await
-    .expect("observer manager");
-    Arc::new(match owner {
-        Some(tenant) => manager.with_tenant_id(TenantId::parse(tenant).expect("tenant id")),
-        None => manager,
-    })
-}
-
 async fn manager(owner: &str, generation: u64) -> Arc<ExtensionManager> {
-    let manager = ExtensionManager::from_config(ExtensionConfig {
-        enabled: true,
-        modules: vec![observer_module(
-            RoomObservationScope::AllHostedRooms,
-            generation,
-        )],
-        ..Default::default()
-    })
+    observer_manager(
+        Some(owner),
+        RoomObservationScope::AllHostedRooms,
+        generation,
+    )
     .await
-    .expect("observer manager");
-    Arc::new(manager.with_tenant_id(tenant(owner)))
 }
 
 /// A started server where tenant A runs an observer of generation 1 and
@@ -207,16 +121,7 @@ async fn a_rebuilt_runtime_restarts_its_tenants_observer_alone() {
 #[tokio::test]
 async fn a_runtime_with_no_observer_runs_no_actor() {
     let state = started().await;
-    let idle = Arc::new(
-        ExtensionManager::from_config(ExtensionConfig {
-            enabled: true,
-            modules: Vec::new(),
-            ..Default::default()
-        })
-        .await
-        .expect("idle manager")
-        .with_tenant_id(tenant(TENANT_B)),
-    );
+    let idle = idle_manager(TENANT_B).await;
     replace_tenant_extension_manager(&state, &tenant(TENANT_B), Some(idle)).await;
     // The change is applied once tenant A's observer survives a pass that
     // also saw tenant B's idle runtime.
