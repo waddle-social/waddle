@@ -29,7 +29,7 @@ use waddle_server::server::extension_host_adapter::{
     HostSendMessage,
 };
 use waddle_server::server::tenancy_bootstrap::{
-    TenantExtensionsPolicySpec, TenantFederationSpec, TenantManifestSpec,
+    TenantExtensionModuleSpec, TenantExtensionsPolicySpec, TenantFederationSpec, TenantManifestSpec,
 };
 use waddle_server::server::tenant_extensions::{
     effective_plugins, tenant_launch_signing_key, ExtensionCommandInstaller,
@@ -67,6 +67,19 @@ fn manifest(id: &str, extensions: Option<Vec<&str>>) -> TenantManifestSpec {
         hostnames: vec![id.to_owned()],
         federation: TenantFederationSpec::default(),
         extensions: extensions.map(|plugins| TenantExtensionsPolicySpec {
+            // The fixture component reads its configuration as a number.
+            modules: plugins
+                .iter()
+                .map(|plugin| {
+                    (
+                        (*plugin).to_owned(),
+                        TenantExtensionModuleSpec {
+                            config: serde_json::json!(0),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
             enabled_plugins: plugins.into_iter().map(str::to_owned).collect(),
             ..Default::default()
         }),

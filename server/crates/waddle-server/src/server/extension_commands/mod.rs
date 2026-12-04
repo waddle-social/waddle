@@ -325,7 +325,8 @@ pub(crate) fn tenant_extensions(
         deferred_extension_host_tools as Arc<dyn ext_host::ExtensionHostTools>,
         deferred_extension_inference_host as Arc<dyn ext_runtime::ExtensionInferenceHost>,
         installer,
-    ))
+    )
+    .with_tenant_secrets_dir(server_config.tenancy.tenant_secrets_dir.clone()))
 }
 
 /// Reject private `/ai` output mode inside MUC rooms before extension execution
