@@ -55,7 +55,7 @@ public struct TimelineWindow: Equatable, Sendable {
             jumpToLatest(in: index)
             return range
         }
-        if mode == .detached {
+        if mode != .following {
             recordAnchoredRange(anchored, in: index)
             return range
         }

@@ -103,7 +103,7 @@ struct MessageFocusTests {
     }
 
     @MainActor
-    @Test func noEligibleRowBeyondTheWindowLeavesTheMoveUnhandled() {
+    @Test func noEligibleRowBeyondTheWindowStillHandlesTheMoveWithACursor() {
         let timeline = makeTimeline([row("call", isCall: true), row("latest")])
         var focus = MessageFocus()
         focus.update(rows: ["latest"], newestFirst: false)
@@ -112,7 +112,7 @@ struct MessageFocusTests {
             #expect(MessageFocus.rowID(beyond: 1..<2, direction: direction, in: timeline) == nil)
             return nil
         }
-        #expect(!handled)
+        #expect(handled)
         #expect(focus.id == "latest")
 
         focus.clear()

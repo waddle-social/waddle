@@ -33,11 +33,15 @@ struct TimelineScroller: View {
         let revision = timeline.revision
         let _ = model.synchronize(
             with: timeline, protecting: actions.keyboardFocusedMessageID,
-            visibleRows: anchorRows, reveal: actions.scrollRequest, unread: newestFirst ? nil : unreadAnchorID
+            visibleRows: measurements.rows, restoring: restoration?.visibleRows,
+            reveal: actions.scrollRequest, unread: newestFirst ? nil : unreadAnchorID
         )
         let feed = feedCache.feed(for: timeline, range: model.window.range, layout: layout)
         let pendingScroll = model.scroll
         let pendingRestoration = restoration
+        let missingReveal = actions.scrollRequest.flatMap {
+            timeline.feedIndex.position(of: $0) == nil ? $0 : nil
+        }
         let window = model.window
         let jumpUnseenCount = model.showsJump ? model.unseenCount : nil
         let jump = {
@@ -63,11 +67,9 @@ struct TimelineScroller: View {
                             measurements.measure(
                                 row.message, id: entry.id, restoration: pendingRestoration, pending: $restoration,
                                 onVisible: {
-                                    guard restoration == nil, timeline.revision == revision,
+                                    guard timeline.revision == revision,
                                           model.window.range == window.range else { return }
-                                    withoutViewportAnimation {
-                                        model.keepVisibleRows(measurements.rows, in: timeline.feedIndex)
-                                    }
+                                    checkVisibleRows(in: timeline)
                                 }
                             )
                         }
@@ -82,15 +84,23 @@ struct TimelineScroller: View {
             .modifier(ConversationScrollAnchor(newestFirst: newestFirst))
             .scrollDismissesKeyboard(.interactively)
             .messageTimelineKeyboard(feed: feed, moveBeyondWindow: keyboardMove(in: timeline)) { id in
-                guard restoration == nil else { return }
-                withoutViewportAnimation { model.focus(id, in: timeline.feedIndex, visibleRows: anchorRows) }
+                withoutViewportAnimation {
+                    let replacingRestore = isRestoring
+                    restoration = nil
+                    model.focus(id, in: timeline.feedIndex, visibleRows: measurements.rows, replacingRestore: replacingRestore)
+                }
             }
             .modifier(TimelineScrollEffects(
                 model: model, pending: pendingScroll, feed: feed, proxy: proxy,
-                liveEdgeID: Self.liveEdgeID, restoration: $restoration,
+                liveEdgeID: Self.liveEdgeID, restoration: $restoration, scrollOffset: measurements.scrollOffset,
+                missingReveal: missingReveal,
                 unseenCount: jumpUnseenCount, jump: jump,
-                pinToLatest: { measurements.scrollOffset.pin(to: newestFirst ? .top : .bottom) }
+                pinToLatest: { measurements.scrollOffset.pin(to: newestFirst ? .top : .bottom) },
+                checkVisibleRows: { checkVisibleRows(in: timeline) }
             ))
+            .onChange(of: actions.keyboardFocusedMessageID) { _, id in
+                if id == nil, model.window.isHeld { checkVisibleRows(in: timeline) }
+            }
             .onChange(of: renderState, initial: true) { _, state in
                 if let state { didRender?(conversation, state, measurements, jump) }
             }
@@ -109,10 +119,6 @@ struct TimelineScroller: View {
         )
     }
 
-    private var anchorRows: [ThreadViewport.Row] {
-        restoration?.visibleRows ?? measurements.rows
-    }
-
     private var isRestoring: Bool {
         if case .restore = model.scroll?.destination { return true }
         return restoration != nil
@@ -128,7 +134,7 @@ struct TimelineScroller: View {
                     Task { @MainActor in model.setLiveEdgeVisible(visible) }
                 })
                 .accessibilityHidden(true)
-        } else if !window.reachesLatest {
+        } else if window.isHeld || !window.reachesLatest {
             windowEdge(.newer, window: window, timeline: timeline)
         }
     }
@@ -147,11 +153,30 @@ struct TimelineScroller: View {
         _ direction: TimelineWindow.Direction, window: TimelineWindow, timeline: ConversationTimeline
     ) -> some View {
         let revision = timeline.revision
-        return TimelineWindowEdge(direction: direction, slidesOnVisibility: !window.isHeld) {
+        return TimelineWindowEdge(direction: direction) {
             guard restoration == nil, timeline.revision == revision, model.window == window else { return }
+            if window.isHeld, direction == .newer {
+                model.jumpToLatest(in: timeline.feedIndex)
+                return
+            }
             withoutViewportAnimation {
                 model.slide(direction, in: timeline.feedIndex, visibleRows: measurements.rows)
             }
+        } onVisibility: { visible in
+            model.setWindowEdgeVisible(visible, direction: direction)
+            if visible {
+                Task { @MainActor in
+                    guard timeline.revision == revision, model.window == window else { return }
+                    checkVisibleRows(in: timeline)
+                }
+            }
+        }
+    }
+
+    private func checkVisibleRows(in timeline: ConversationTimeline) {
+        guard restoration == nil else { return }
+        withoutViewportAnimation {
+            model.keepVisibleRows(measurements.rows, in: timeline.feedIndex)
         }
     }
 
@@ -166,7 +191,9 @@ struct TimelineScroller: View {
         #if os(macOS)
         { direction in
             withoutViewportAnimation {
-                model.moveFocus(direction, in: timeline, newestFirst: newestFirst)
+                let destination = model.moveFocus(direction, in: timeline, newestFirst: newestFirst)
+                if destination != nil { restoration = nil }
+                return destination
             }
         }
         #else

@@ -8,7 +8,15 @@ import XCTest
 @MainActor
 final class TimelineWindowHostedTests: XCTestCase {
     func testChatOrderSlidesThroughLoadedHistoryAndBackToLiveEdge() throws {
-        try withRoom(order: .chat) { room in
+        try checkLoadedHistoryRoundTrip(order: .chat)
+    }
+
+    func testSocialOrderSlidesThroughLoadedHistoryAndBackToLiveEdge() throws {
+        try checkLoadedHistoryRoundTrip(order: .social)
+    }
+
+    private func checkLoadedHistoryRoundTrip(order: Preferences.MessageOrder) throws {
+        try withRoom(order: order) { room in
             let size = TimelineWindow.Sizes.standard.size
             XCTAssertEqual(room.state?.range, (2_000 - size)..<2_000)
             XCTAssertEqual(room.state?.reachesOldest, false)
@@ -23,34 +31,28 @@ final class TimelineWindowHostedTests: XCTestCase {
             }
             XCTAssertTrue(sawClippedAnchor, "No older slide began with a partly clipped top row")
             XCTAssertEqual(room.state?.range, 0..<size)
-            HostedSplitShell.scrollTimeline(room.scrollView, to: .top)
+            let oldestEdge: VerticalEdge = order == .chat ? .top : .bottom
+            // The header at the older end is taller than its estimate: arrive, let it lay out, arrive again.
+            HostedSplitShell.scrollTimeline(room.scrollView, to: oldestEdge)
+            _ = room.settle { room.state?.reachesOldest == true }
+            HostedSplitShell.scrollTimeline(room.scrollView, to: oldestEdge)
             // The off-screen window leaves the header out of its accessibility tree, so check
             // what puts it in the list: the window starts at the oldest loaded row, and the
-            // scroll to the very top held.
+            // scroll to the older end held.
             XCTAssertTrue(room.settle { room.state?.reachesOldest == true }, "The window did not settle at the oldest loaded row")
             let clip = room.scrollView.contentView
-            XCTAssertEqual(clip.bounds.minY, clip.documentRect.minY - room.scrollView.contentInsets.top, accuracy: 1,
+            let insets = room.scrollView.contentInsets
+            let expectedOldestOffset = (oldestEdge == .top) == clip.isFlipped
+                ? clip.documentRect.minY - (clip.isFlipped ? insets.top : insets.bottom)
+                : clip.documentRect.maxY + (clip.isFlipped ? insets.bottom : insets.top) - clip.bounds.height
+            XCTAssertEqual(clip.bounds.minY, expectedOldestOffset, accuracy: 1,
                            "The scroll to the oldest loaded row did not hold")
 
             while room.state?.isFollowingLatest == false { _ = try room.slide(.newer) }
             XCTAssertEqual(room.state?.range, (2_000 - size)..<2_000)
-            HostedSplitShell.scrollTimeline(room.scrollView, to: .bottom)
+            HostedSplitShell.scrollTimeline(room.scrollView, to: order == .chat ? .bottom : .top)
             XCTAssertTrue(room.settle { room.state?.isAtLiveEdge == true })
             XCTAssertTrue(room.sample.port.historyRequests.isEmpty, "Scrolling within loaded history fetched an archive page")
-        }
-    }
-
-    func testSocialOrderKeepsAClippedRowInPlaceDuringSlides() throws {
-        try withRoom(order: .social) { room in
-            XCTAssertEqual(room.state?.reachesOldest, false)
-            let older = try room.slide(.older)
-            let secondOlder = try room.slide(.older)
-            let newer = try room.slide(.newer)
-            XCTAssertTrue([older, secondOlder, newer].contains { $0.top < 0 },
-                          "None of the social-order slides began with a partly clipped top row")
-            _ = try room.slide(.newer)
-            XCTAssertTrue(room.state?.isFollowingLatest == true)
-            XCTAssertTrue(room.sample.port.historyRequests.isEmpty)
         }
     }
 
@@ -150,6 +152,7 @@ private final class RenderProbe {
 
 @MainActor
 private struct Room {
+    nonisolated(unsafe) static var dbgWhy = ""
     let sample: SampleSession
     let timeline: ConversationTimeline
     let content: NSView
@@ -169,7 +172,10 @@ private struct Room {
         return HostedSplitShell.settleLayout(of: content) {
             let frames = rowFrames
             defer { previous = frames }
-            return state?.isRestoring == false && !frames.isEmpty && frames == previous && condition()
+            let ok = state?.isRestoring == false && !frames.isEmpty && frames == previous && condition()
+            if !ok { Room.dbgWhy = "restoring=\(String(describing: state?.isRestoring)) frames=\(frames.count) stable=\(frames == previous) pendingLayout=\(HostedSplitShell.hasPendingLayout(content)) cond=\(condition())" }
+            else { Room.dbgWhy = "ok but pendingLayout=\(HostedSplitShell.hasPendingLayout(content))" }
+            return ok
         }
     }
 
@@ -190,7 +196,7 @@ private struct Room {
         let inset = scrollView.contentView.bounds.height / 3
         for offset in [inset, inset + 13, 0] where state?.range == before.range {
             HostedSplitShell.scrollTimeline(scrollView, to: edge, inset: offset)
-            XCTAssertTrue(settle { true }, "Layout stayed busy scrolling \(direction) from \(before.range)")
+            XCTAssertTrue(settle { true }, "Layout stayed busy scrolling \(direction) from \(before.range): \(Room.dbgWhy)")
         }
         XCTAssertTrue(settle { state?.range != before.range }, "No slide occurred scrolling \(direction) from \(before.range)")
         let after = try XCTUnwrap(state)

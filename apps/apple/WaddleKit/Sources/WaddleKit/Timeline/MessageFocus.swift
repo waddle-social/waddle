@@ -40,7 +40,7 @@ public struct MessageFocus: Sendable {
         }
 
         let chronological: TimelineWindow.Direction = (direction == .up) != newestFirst ? .older : .newer
-        guard let destination = beyondWindow(chronological) else { return false }
+        guard let destination = beyondWindow(chronological) else { return id != nil }
         rows = destination.rows
         id = destination.id
         return true

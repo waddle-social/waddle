@@ -42,6 +42,7 @@ final class TimelineWindowModelTests: XCTestCase {
 
         XCTAssertEqual(model.window.range, 2..<8)
         XCTAssertFalse(model.window.isFollowingLatest)
+        XCTAssertEqual(model.unseenCount, 0)
         XCTAssertEqual(model.take(model.scroll), .restore([anchor]))
     }
 
@@ -73,9 +74,65 @@ final class TimelineWindowModelTests: XCTestCase {
         model.slide(.older, in: timeline.feedIndex, visibleRows: [oldestVisible])
         XCTAssertTrue(model.window.isFollowingLatest)
 
-        model.endScrolling(jump)
-        model.keepVisibleRows([oldestVisible], in: timeline.feedIndex)
+        model.endScrolling(jump) {
+            model.keepVisibleRows([oldestVisible], in: timeline.feedIndex)
+        }
         XCTAssertFalse(model.window.isFollowingLatest)
+    }
+
+    func testVisibleEdgeRetriesAfterScrollingFinishes() throws {
+        let (_, timeline, model) = makeTimeline()
+        model.jumpToLatest(in: timeline.feedIndex)
+        let jump = try XCTUnwrap(model.scroll)
+        _ = model.take(jump)
+        model.beginScrolling(jump)
+
+        model.setWindowEdgeVisible(true, direction: .older)
+        model.keepVisibleRows([], in: timeline.feedIndex)
+        XCTAssertEqual(model.window.range, 6..<12)
+        model.endScrolling(jump) {
+            model.keepVisibleRows([], in: timeline.feedIndex)
+        }
+        XCTAssertEqual(model.window.range, 4..<10)
+    }
+
+    func testVisibleEdgeRemainsASlideRequestAfterAQueuedRestore() {
+        let (_, timeline, model) = makeTimeline()
+        let anchor = row(at: 6, in: timeline)
+        model.keepVisibleRows([anchor], in: timeline.feedIndex)
+        model.setWindowEdgeVisible(true, direction: .older)
+
+        model.keepVisibleRows([anchor], in: timeline.feedIndex)
+        XCTAssertEqual(model.window.range, 4..<10)
+        XCTAssertEqual(model.take(model.scroll), .restore([anchor]))
+
+        model.keepVisibleRows([anchor], in: timeline.feedIndex)
+        XCTAssertEqual(model.window.range, 2..<8)
+        XCTAssertEqual(model.take(model.scroll), .restore([anchor]))
+    }
+
+    func testJumpCompletionIsSkippedWhenARevealIsQueued() throws {
+        let (_, timeline, model) = makeTimeline()
+        model.jumpToLatest(in: timeline.feedIndex)
+        let jump = try XCTUnwrap(model.scroll)
+        _ = model.take(jump)
+        model.beginScrolling(jump)
+
+        let target = timeline.feedIndex.id(at: 2)
+        model.synchronize(with: timeline, reveal: target)
+        model.endScrolling(jump) { XCTFail("The superseded jump tried to pin the viewport") }
+        XCTAssertEqual(model.take(model.scroll), .reveal(target))
+    }
+
+    func testKeyboardRevealSupersedesARestoreEvenForAVisibleRow() {
+        let (_, timeline, model) = makeTimeline()
+        let anchor = row(at: 6, in: timeline)
+        model.keepVisibleRows([anchor], in: timeline.feedIndex)
+        XCTAssertEqual(model.scroll?.destination, .restore([anchor]))
+
+        model.focus(anchor.id, in: timeline.feedIndex, visibleRows: [anchor], replacingRestore: true)
+
+        XCTAssertEqual(model.take(model.scroll), .keyboard(anchor.id))
     }
 
     func testOwnSendJumpsOnlyWithoutMessageFocus() {
@@ -93,6 +150,45 @@ final class TimelineWindowModelTests: XCTestCase {
         }
     }
 
+    func testOwnSendWithANewerReplySupersedesAQueuedRestore() {
+        let (store, timeline, model) = makeTimeline()
+        let anchor = row(at: 6, in: timeline)
+        model.slide(.older, in: timeline.feedIndex, visibleRows: [anchor])
+        XCTAssertEqual(model.scroll?.destination, .restore([anchor]))
+
+        store.ingest(contentsOf: [message(12, live: true, nick: me.nick), message(13, live: true)])
+        model.synchronize(with: timeline, visibleRows: [anchor])
+
+        XCTAssertEqual(model.window.range, 8..<14)
+        XCTAssertEqual(model.unseenCount, 0)
+        XCTAssertEqual(model.take(model.scroll), .latest(animated: true))
+    }
+
+    func testOwnSendDoesNotSupersedeAQueuedReveal() {
+        let (store, timeline, model) = makeTimeline()
+        let target = timeline.feedIndex.id(at: 2)
+        model.synchronize(with: timeline, reveal: target)
+        let reveal = model.scroll
+
+        store.ingest(message(12, live: true, nick: me.nick))
+        model.synchronize(with: timeline, reveal: target)
+
+        XCTAssertFalse(model.window.isFollowingLatest)
+        XCTAssertEqual(model.take(reveal), .reveal(target))
+    }
+
+    func testReorderingTheNewestRowDoesNotCountExistingRowsAsUnseen() throws {
+        let (_, timeline, model) = makeTimeline()
+        model.slide(.older, in: timeline.feedIndex, visibleRows: [])
+        var rows = timeline.items
+        let newest = try XCTUnwrap(rows.popLast())
+        rows.insert(newest, at: 9)
+        timeline.publish(rows)
+        model.synchronize(with: timeline)
+
+        XCTAssertEqual(model.unseenCount, 0)
+    }
+
     func testRevealCentersAndSupersedesTheUnreadAnchor() {
         let (_, timeline, model) = makeTimeline(count: 20)
         let target = timeline.feedIndex.id(at: 5)
@@ -100,7 +196,7 @@ final class TimelineWindowModelTests: XCTestCase {
         model.synchronize(with: timeline, reveal: target, unread: unread)
 
         XCTAssertEqual(model.window.range, 2..<8)
-        XCTAssertEqual(model.take(model.scroll), .reveal(target, loaded: true))
+        XCTAssertEqual(model.take(model.scroll), .reveal(target))
         model.synchronize(with: timeline, unread: unread)
         XCTAssertNil(model.scroll)
     }
@@ -114,17 +210,28 @@ final class TimelineWindowModelTests: XCTestCase {
         XCTAssertEqual(model.take(model.scroll), .unread(unread))
     }
 
-    func testRevealOutsideTheIndexDoesNotWaitForAnotherPublication() throws {
+    func testRevealOutsideTheIndexLeavesAQueuedRestoreAndDoesNotWaitForAnotherPublication() throws {
         let (_, timeline, model) = makeTimeline()
-        let target = "not-yet-loaded"
+        let anchor = row(at: 6, in: timeline)
+        model.keepVisibleRows([anchor], in: timeline.feedIndex)
+        let restore = model.scroll
+        let target = "window-12"
+        var wire = message(12)
+        wire.thread = "thread-root"
+        let reply = TimelineItem(id: target, presentationID: target, conversation: roomConversation,
+                                 isMine: false, message: wire, body: "Thread reply")
+        timeline.publish(timeline.items + [reply])
+        XCTAssertNotNil(timeline.item(withID: target))
+        XCTAssertNil(timeline.feedIndex.position(of: target))
         model.synchronize(with: timeline, reveal: target)
 
-        XCTAssertEqual(model.window.range, 6..<12)
-        XCTAssertEqual(model.take(model.scroll), .reveal(target, loaded: false))
-        let laterRow = try XCTUnwrap(timeline.items.last).presented(as: target)
+        XCTAssertEqual(model.window.range, 4..<10)
+        XCTAssertEqual(model.take(restore), .restore([anchor]))
+        var laterRow = try XCTUnwrap(timeline.item(withID: target))
+        laterRow.message.thread = nil
         timeline.publish(Array(timeline.items.dropLast()) + [laterRow])
         model.synchronize(with: timeline, reveal: target)
-        XCTAssertNotEqual(model.scroll?.destination, .reveal(target, loaded: true))
+        XCTAssertNotEqual(model.scroll?.destination, .reveal(target))
     }
 
     func testNewerRevealSupersedesPendingScrollAndIsNotClearedByIt() {
@@ -136,13 +243,14 @@ final class TimelineWindowModelTests: XCTestCase {
         model.synchronize(with: timeline, reveal: second)
 
         XCTAssertNil(model.take(supersededScroll))
-        XCTAssertEqual(model.take(model.scroll), .reveal(second, loaded: true))
+        XCTAssertEqual(model.take(model.scroll), .reveal(second))
         XCTAssertEqual(TimelineWindowModel.requestAfterHandling(first, current: second), second)
         XCTAssertNil(TimelineWindowModel.requestAfterHandling(second, current: second))
     }
 
     func testHoldingKeepsPreBatchRowsBoundedAndCountsFullFeedArrivals() {
         let (store, timeline, model) = makeTimeline()
+        model.setLiveEdgeVisible(false)
         let protected = timeline.feedIndex.id(at: 6)
         store.ingest(contentsOf: (12..<14).map { message($0, live: true) })
         model.synchronize(with: timeline, protecting: protected)
@@ -159,9 +267,52 @@ final class TimelineWindowModelTests: XCTestCase {
             XCTAssertEqual(model.unseenCount, end - 12)
         }
         model.synchronize(with: timeline)
-        XCTAssertTrue(model.window.isFollowingLatest)
-        XCTAssertFalse(model.window.isHeld)
-        XCTAssertTrue(model.window.reachesLatest)
+        XCTAssertTrue(model.window.isHeld)
+        XCTAssertEqual(model.window.range, heldRange)
+        XCTAssertEqual(model.unseenCount, 50)
+    }
+
+    func testArrivalsProtectVisibleRowsUntilTheReaderReturnsToTheEdgeOrJumps() {
+        for jump in [false, true] {
+            let (store, timeline, model) = makeTimeline()
+            let visible = row(at: 7, in: timeline)
+            model.setLiveEdgeVisible(false)
+
+            store.ingest(contentsOf: (12..<16).map { message($0, live: true) })
+            model.synchronize(with: timeline, visibleRows: [visible])
+
+            XCTAssertTrue(model.window.isHeld)
+            XCTAssertEqual(model.window.range, 6..<12)
+            XCTAssertEqual(model.unseenCount, 4)
+            XCTAssertEqual(model.take(model.scroll), .restore([visible]))
+
+            if jump {
+                model.jumpToLatest(in: timeline.feedIndex)
+            } else {
+                model.setWindowEdgeVisible(true, direction: .newer)
+                model.keepVisibleRows([], in: timeline.feedIndex)
+            }
+            XCTAssertEqual(model.window.range, 10..<16)
+            XCTAssertTrue(model.window.isFollowingLatest)
+            XCTAssertEqual(model.unseenCount, 0)
+            XCTAssertEqual(model.take(model.scroll), .latest(animated: true))
+            model.setLiveEdgeVisible(true)
+            XCTAssertFalse(model.showsJump)
+        }
+    }
+
+    func testArrivalsProtectCurrentMeasurementsWhileRestoringAnOlderSample() {
+        let (store, timeline, model) = makeTimeline()
+        model.setLiveEdgeVisible(false)
+        let visible = row(at: 7, in: timeline)
+        let saved = row(at: 10, in: timeline)
+
+        store.ingest(contentsOf: (12..<16).map { message($0, live: true) })
+        model.synchronize(with: timeline, visibleRows: [visible], restoring: [saved])
+
+        XCTAssertTrue(model.window.isHeld)
+        XCTAssertEqual(model.window.range, 6..<12)
+        XCTAssertEqual(model.take(model.scroll), .restore([saved]))
     }
 
     func testDetachedWindowAtTheIndexEndLeavesTheLiveEdgeInactive() {

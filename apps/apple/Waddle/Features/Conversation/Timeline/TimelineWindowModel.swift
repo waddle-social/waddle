@@ -9,7 +9,7 @@ final class TimelineWindowModel {
         enum Destination: Equatable {
             case latest(animated: Bool)
             case restore([ThreadViewport.Row])
-            case reveal(String, loaded: Bool)
+            case reveal(String)
             case unread(String)
             case keyboard(String)
         }
@@ -23,12 +23,14 @@ final class TimelineWindowModel {
     @ObservationIgnored private(set) var scroll: Scroll?
     @ObservationIgnored private(set) var slideAnchor: ThreadViewport.Row?
     @ObservationIgnored private var edgeVisible = true
+    @ObservationIgnored private var olderEdgeVisible = false
+    @ObservationIgnored private var newerEdgeVisible = false
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var scrollingGeneration: Int?
     @ObservationIgnored private var revision: UInt64?
-    @ObservationIgnored private var newestID: String?
+    @ObservationIgnored private var previousIndex: TimelineFeedIndex?
     @ObservationIgnored private var renderedIDs: [String] = []
-    @ObservationIgnored private var protectedID: String?
+    @ObservationIgnored private var focusedID: String?
     @ObservationIgnored private var revealRequest: String?
     @ObservationIgnored private var unreadAnchor: String?
 
@@ -45,21 +47,22 @@ final class TimelineWindowModel {
     /// already invalidated the body for these inputs, so this does not notify it again.
     func synchronize(
         with timeline: ConversationTimeline, protecting focus: String? = nil,
-        visibleRows: [ThreadViewport.Row] = [], reveal request: String? = nil, unread anchor: String? = nil
+        visibleRows: [ThreadViewport.Row] = [], restoring savedRows: [ThreadViewport.Row]? = nil,
+        reveal request: String? = nil, unread anchor: String? = nil
     ) {
         _ = invalidation
         let index = timeline.feedIndex
-        if revision != timeline.revision || (window.isHeld && protectedID != focus) {
-            updatePublication(timeline, visibleRows: visibleRows, protecting: focus)
+        focusedID = focus
+        if revision != timeline.revision {
+            updatePublication(timeline, visibleRows: visibleRows, restoreRows: savedRows ?? visibleRows, protecting: focus)
         }
         let requestChanged = revealRequest != request
         let anchorChanged = unreadAnchor != anchor
         revealRequest = request
         unreadAnchor = anchor
-        if requestChanged, let request {
-            let loaded = window.center(on: request, in: index)
+        if requestChanged, let request, window.center(on: request, in: index) {
             if !window.isFollowingLatest { edgeVisible = false }
-            schedule(.reveal(request, loaded: loaded))
+            schedule(.reveal(request))
         } else if request == nil, anchorChanged, let anchor, window.center(on: anchor, in: index) {
             if !window.isFollowingLatest { edgeVisible = false }
             schedule(.unread(anchor))
@@ -75,7 +78,7 @@ final class TimelineWindowModel {
     }
 
     func jumpToLatest(in index: TimelineFeedIndex) {
-        jump(in: index, animated: true)
+        queueJump(in: index)
         invalidation += 1
     }
 
@@ -86,14 +89,40 @@ final class TimelineWindowModel {
         invalidation += 1
     }
 
+    func setWindowEdgeVisible(_ visible: Bool, direction: TimelineWindow.Direction) {
+        switch direction {
+        case .older: olderEdgeVisible = visible
+        case .newer: newerEdgeVisible = visible
+        }
+    }
+
     func keepVisibleRows(_ rows: [ThreadViewport.Row], in index: TimelineFeedIndex) {
-        guard canSlide, !window.isHeld, keep(rows, in: index) else { return }
+        guard canSlide else { return }
+        if window.isHeld {
+            // The newer control is at the live end of the held slice.
+            if newerEdgeVisible, focusedID == nil { jumpToLatest(in: index) }
+            return
+        }
+        let visibleEdge: TimelineWindow.Direction? = newerEdgeVisible && !window.isFollowingLatest
+            ? .newer : (olderEdgeVisible && !window.reachesOldest ? .older : nil)
+        let slidAtEdge = visibleEdge.map { window.slide($0, in: index) } == true
+        guard slidAtEdge || keep(rows, in: index) else { return }
+        edgeVisible = false
         restore(rows, in: index)
         invalidation += 1
     }
 
-    func focus(_ id: String, in index: TimelineFeedIndex, visibleRows: [ThreadViewport.Row]) {
-        guard canSlide, let position = index.position(of: id), window.range.contains(position) else { return }
+    func focus(
+        _ id: String, in index: TimelineFeedIndex, visibleRows: [ThreadViewport.Row], replacingRestore: Bool = false
+    ) {
+        guard let position = index.position(of: id), window.range.contains(position) else { return }
+        if replacingRestore {
+            if let scroll, case .reveal = scroll.destination { return }
+            schedule(.keyboard(id))
+            invalidation += 1
+            return
+        }
+        guard canSlide else { return }
         let slid = !window.isHeld && window.keep(id, in: index)
         if slid { edgeVisible = false }
         if visibleRows.contains(where: { $0.id == id }) {
@@ -135,8 +164,11 @@ final class TimelineWindowModel {
         scrollingGeneration = scroll.generation
     }
 
-    func endScrolling(_ scroll: Scroll) {
-        if scrollingGeneration == scroll.generation { scrollingGeneration = nil }
+    func endScrolling(_ scroll: Scroll, then finish: () -> Void) {
+        guard scrollingGeneration == scroll.generation else { return }
+        scrollingGeneration = nil
+        guard generation == scroll.generation else { return }
+        finish()
     }
 
     static func requestAfterHandling(_ target: String, current: String?) -> String? {
@@ -145,49 +177,68 @@ final class TimelineWindowModel {
 
     private var canSlide: Bool { scroll == nil && scrollingGeneration == nil }
 
+    private var canJumpForOwnSend: Bool {
+        guard scrollingGeneration == nil else { return false }
+        switch scroll?.destination {
+        case nil, .restore: return true
+        default: return false
+        }
+    }
+
     private func updatePublication(
-        _ timeline: ConversationTimeline, visibleRows: [ThreadViewport.Row], protecting focus: String?
+        _ timeline: ConversationTimeline, visibleRows: [ThreadViewport.Row], restoreRows: [ThreadViewport.Row],
+        protecting focus: String?
     ) {
         let index = timeline.feedIndex
         let wasAtEdge = isAtLiveEdge
         let oldWindow = window
-        let oldNewest = newestID
-        let opening = revision == nil
-        let published = revision != timeline.revision
+        let previous = previousIndex
         revision = timeline.revision
-        newestID = index.ids.last
-        protectedID = focus
-        window.resolve(in: index, protecting: Set(focus.map { [$0] } ?? []))
+        previousIndex = index
+        var protected = Set(focus.map { [$0] } ?? [])
+        if !wasAtEdge {
+            protected.formUnion(visibleRows.lazy.filter { $0.visibleFraction > 0 }.map(\.id))
+        }
+        window.resolve(in: index, protecting: protected)
         if !window.isFollowingLatest { edgeVisible = false }
 
         if index.isEmpty { unseenCount = 0 }
-        guard !opening else { return }
-        if newestID != oldNewest, !index.isEmpty, focus == nil, scroll == nil,
-           (window.isFollowingLatest && wasAtEdge) || timeline.feedItem(at: index.count - 1).isMine {
-            if !wasAtEdge {
-                jump(in: index, animated: oldNewest != nil)
-            } else {
-                unseenCount = 0
-                // Already at the end: the scroll view keeps its end as the content grows, so
-                // this only has to settle there. An animated scroll to a row that is not
-                // built yet lands short of it.
-                schedule(.latest(animated: false))
+        guard let previous else { return }
+        var sentByMe = false
+        var arrivals = 0
+        if (!wasAtEdge || focus != nil), previous.ids != index.ids {
+            // A timestamp can reorder existing rows. An older archive page also adds IDs
+            // without a live arrival; still count new archive rows beyond the previous end.
+            let previousEnd = previous.ids.last.flatMap { index.position(of: $0) }
+            for position in index.ids.indices where previous.position(of: index.id(at: position)) == nil {
+                let item = timeline.feedItem(at: position)
+                let live = item.message.isLive
+                if item.isMine && (live || item.isLocalEcho) { sentByMe = true }
+                if item.countsAsUnread, live || previousEnd.map({ position > $0 }) == true {
+                    arrivals += 1
+                }
             }
+        }
+        if sentByMe, focus == nil, !wasAtEdge, canJumpForOwnSend {
+            queueJump(in: index)
             return
         }
-        if newestID != oldNewest, let oldNewest, let position = index.position(of: oldNewest) {
-            for offset in (position + 1)..<index.count where timeline.feedItem(at: offset).countsAsUnread {
-                unseenCount += 1
-            }
+        if wasAtEdge, window.isFollowingLatest, focus == nil, canSlide,
+           let newest = index.ids.last, newest != previous.ids.last {
+            unseenCount = 0
+            // The scroll view keeps its end as the new rows are laid out.
+            schedule(.latest(animated: false))
+            return
         }
+        if !previous.isEmpty, !isAtLiveEdge || focus != nil { unseenCount += arrivals }
 
         guard canSlide else { return }
-        let slid = published && !window.isHeld && keep(visibleRows, in: index)
+        let slid = !window.isHeld && keep(restoreRows, in: index)
         if slid || !index.ids[window.range].elementsEqual(renderedIDs)
             || oldWindow.reachesOldest != window.reachesOldest
             || oldWindow.reachesLatest != window.reachesLatest
             || oldWindow.isFollowingLatest != window.isFollowingLatest {
-            restore(visibleRows, in: index)
+            restore(restoreRows, in: index)
         }
     }
 
@@ -212,15 +263,16 @@ final class TimelineWindowModel {
         }
     }
 
-    private func jump(in index: TimelineFeedIndex, animated: Bool) {
+    private func queueJump(in index: TimelineFeedIndex) {
         window.jumpToLatest(in: index)
+        edgeVisible = false
         unseenCount = 0
-        schedule(.latest(animated: animated))
+        schedule(.latest(animated: true))
     }
 
     private func schedule(_ destination: Scroll.Destination) {
         if case .restore(let rows) = destination {
-            slideAnchor = rows.first
+            slideAnchor = ThreadViewportRestoration.anchor(in: rows)
         } else {
             slideAnchor = nil
         }

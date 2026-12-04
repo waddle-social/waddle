@@ -12,13 +12,14 @@ final class TimelineViewportRestorationTests: XCTestCase {
     }
 
     func testViewportHeightRowKeepsItsSignedTop() async throws {
-        // Known gap: in the chat order SwiftUI puts a row exactly as tall as the viewport back
-        // at the top after the correction, and reports no new geometry, so the row ends 19 pt
-        // off. Shorter and taller rows hold. Not strict: the social order passes.
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("A viewport-height row is not restored in the chat order", options: options)
         try await checkRestoration(height: .equal)
+    }
+
+    func testViewportHeightAnchorFallsBackOnlyWhenAnotherRowIsVisible() {
+        let equal = ThreadViewport.Row(id: "equal", top: -19, height: 280, viewportHeight: 280)
+        let shorter = ThreadViewport.Row(id: "shorter", top: 261, height: 56, viewportHeight: 280)
+        XCTAssertEqual(ThreadViewportRestoration.anchor(in: [equal, shorter]), shorter)
+        XCTAssertEqual(ThreadViewportRestoration.anchor(in: [equal]), equal)
     }
 
     func testRowTallerThanViewportKeepsItsSignedTop() async throws {
@@ -83,16 +84,70 @@ final class TimelineViewportRestorationTests: XCTestCase {
         XCTAssertNil(current)
     }
 
+    func testCorrectionLeavesReaderMovementAfterTheFirstWriteAlone() throws {
+        let wanted = ThreadViewport.Row(id: "anchor", top: -19, height: 56, viewportHeight: 280)
+        let measured = ThreadViewport.Row(id: "anchor", top: 0, height: 56, viewportHeight: 280)
+        var offset = ViewportScrollOffset.Sample(offset: 100)
+        var current: ThreadViewportRestoration? = ThreadViewportRestoration(row: wanted, startingAt: offset)
+        let pending = Binding(get: { current }, set: { current = $0 })
+        try XCTUnwrap(current).correct(in: measured, pending: pending, measuredAt: offset, readOffset: { offset }) {
+            offset = .init(offset: offset.offset + $0)
+            return true
+        }
+        XCTAssertEqual(offset.offset, 119)
+        let afterScroll = ThreadViewport.Row(id: "anchor", top: -23, height: 56, viewportHeight: 280)
+        // AppKit reports the reader's own scrolling; an offset that moved without it is layout.
+        offset = .init(offset: 123, userScrolls: 1)
+        try XCTUnwrap(current).correct(in: afterScroll, pending: pending, measuredAt: offset, readOffset: { offset }) { _ in
+            XCTFail("The correction tried to undo the reader's movement")
+            return true
+        }
+        XCTAssertNil(current)
+    }
+
+    func testCorrectionDiscardsGeometryMeasuredBeforeTheReaderMoved() {
+        let wanted = ThreadViewport.Row(id: "anchor", top: -19, height: 56, viewportHeight: 280)
+        let measured = ThreadViewport.Row(id: "anchor", top: 0, height: 56, viewportHeight: 280)
+        let before = ViewportScrollOffset.Sample(offset: 100)
+        let after = ViewportScrollOffset.Sample(offset: 104, userScrolls: 1)
+        let target = ThreadViewportRestoration(row: wanted, startingAt: before)
+        var current: ThreadViewportRestoration? = target
+        let pending = Binding(get: { current }, set: { current = $0 })
+        target.correct(in: measured, pending: pending, measuredAt: before, readOffset: { after }) { _ in
+            XCTFail("The correction used geometry from before the movement")
+            return true
+        }
+        XCTAssertNil(current)
+    }
+
+    func testLiveScrollDuringTheFirstPassCancelsCorrection() {
+        let wanted = ThreadViewport.Row(id: "anchor", top: -19, height: 56, viewportHeight: 280)
+        let measured = ThreadViewport.Row(id: "anchor", top: 0, height: 56, viewportHeight: 280)
+        let before = ViewportScrollOffset.Sample(offset: 100)
+        let after = ViewportScrollOffset.Sample(offset: 104, userScrolls: 1)
+        let target = ThreadViewportRestoration(row: wanted, startingAt: before)
+        var current: ThreadViewportRestoration? = target
+        let pending = Binding(get: { current }, set: { current = $0 })
+        target.correct(in: measured, pending: pending, measuredAt: after, readOffset: { after }) { _ in
+            XCTFail("The correction used geometry from after the reader moved")
+            return true
+        }
+        XCTAssertNil(current)
+    }
+
     private func checkRestoration(height: AnchorHeight, slidesAgain: Bool = false) async throws {
         for newestFirst in [false, true] {
-            try await checkRestoration(height: height, newestFirst: newestFirst, legacy: false, slidesAgain: slidesAgain)
+            try await checkRestoration(height: height, newestFirst: newestFirst, path: .conversation, slidesAgain: slidesAgain)
+            try await checkRestoration(height: height, newestFirst: newestFirst, path: .thread, slidesAgain: slidesAgain)
             if #available(macOS 15.0, *) {
-                try await checkRestoration(height: height, newestFirst: newestFirst, legacy: true, slidesAgain: slidesAgain)
+                try await checkRestoration(height: height, newestFirst: newestFirst, path: .legacyThread, slidesAgain: slidesAgain)
             }
         }
     }
 
-    private func checkRestoration(height: AnchorHeight, newestFirst: Bool, legacy: Bool, slidesAgain: Bool) async throws {
+    private func checkRestoration(
+        height: AnchorHeight, newestFirst: Bool, path: AnchorPath, slidesAgain: Bool
+    ) async throws {
         let fixture = RestorationFixture(newestFirst: newestFirst, slidesAgain: slidesAgain)
         let size = CGSize(width: 320, height: 280)
         let window = NSWindow(
@@ -100,7 +155,7 @@ final class TimelineViewportRestorationTests: XCTestCase {
         )
         window.isReleasedWhenClosed = false
         let controller = NSHostingController(rootView: RestorationContent(
-            fixture: fixture, height: height, legacy: legacy
+            fixture: fixture, height: height, path: path
         ).frame(width: size.width, height: size.height))
         window.contentViewController = controller
         window.setContentSize(size)
@@ -109,7 +164,6 @@ final class TimelineViewportRestorationTests: XCTestCase {
 
         let view = controller.view
         let order = newestFirst ? "social" : "chat"
-        let path = legacy ? "legacy" : "default"
         let context = "\(height), \(order), \(path)"
         let anchorID = fixture.anchorID
         try await waitForHostedCondition("The \(context) scroll view is ready") {
@@ -157,6 +211,10 @@ final class TimelineViewportRestorationTests: XCTestCase {
     }
 }
 
+private enum AnchorPath {
+    case conversation, thread, legacyThread
+}
+
 private enum AnchorHeight: Equatable {
     case short, equal, tall
 
@@ -199,15 +257,15 @@ private final class RestorationFixture {
 private struct RestorationContent: View {
     let fixture: RestorationFixture
     let height: AnchorHeight
-    let legacy: Bool
+    let path: AnchorPath
     @State private var range = 0..<40
     @State private var pending: ThreadViewportRestoration?
     @State private var rowsBeforeSlide: [ThreadViewport.Row] = []
 
-    init(fixture: RestorationFixture, height: AnchorHeight, legacy: Bool) {
+    init(fixture: RestorationFixture, height: AnchorHeight, path: AnchorPath) {
         self.fixture = fixture
         self.height = height
-        self.legacy = legacy
+        self.path = path
     }
 
     var body: some View {
@@ -229,11 +287,14 @@ private struct RestorationContent: View {
                     .background(fixture.measurements.scrollOffset.probe)
                 }
                 Group {
-                    if legacy {
+                    switch path {
+                    case .conversation:
+                        scroll.modifier(ConversationScrollAnchor(newestFirst: fixture.newestFirst))
+                    case .legacyThread:
                         scroll.modifier(LegacyThreadEdgeScroll(
                             newestFirst: fixture.newestFirst, request: nil, liveEdgeID: ThreadScrollAnchor.liveEdgeID
                         ))
-                    } else {
+                    case .thread:
                         scroll.modifier(ThreadScrollAnchor(newestFirst: fixture.newestFirst, request: nil))
                     }
                 }
@@ -247,7 +308,9 @@ private struct RestorationContent: View {
                 // Restore once the new rows are rendered, as the timelines do.
                 .onChange(of: range) {
                     let previous = pending?.id
-                    ThreadViewportRestoration.restore(rowsBeforeSlide, pending: $pending, proxy: proxy)
+                    ThreadViewportRestoration.restore(
+                        rowsBeforeSlide, pending: $pending, proxy: proxy, scrollOffset: fixture.measurements.scrollOffset
+                    )
                     if fixture.firstRestoration == nil {
                         fixture.firstRestoration = pending?.id
                         if fixture.slidesAgain { withoutViewportAnimation { range = 15..<55 } }

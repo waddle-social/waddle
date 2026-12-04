@@ -36,11 +36,15 @@ final class ThreadViewportMeasurements {
                 }
                 if let measurement, let target = measurement.restoration {
                     guard pending.wrappedValue == target else { return }
+                    let offset = self.scrollOffset.sample
                     // Several samples can arrive before a native write. Apply only the latest delta.
                     self.correctionTask?.cancel()
                     self.correctionTask = Task { @MainActor in
                         guard !Task.isCancelled else { return }
-                        target.correct(in: measurement.row, pending: pending, moveBy: self.scrollOffset.move)
+                        target.correct(
+                            in: measurement.row, pending: pending, measuredAt: offset,
+                            readOffset: { self.scrollOffset.sample }, moveBy: self.scrollOffset.move
+                        )
                     }
                 } else if !wasVisible, self.positions[id] != nil, let onVisible {
                     self.checkVisibility(afterUpdating: onVisible)

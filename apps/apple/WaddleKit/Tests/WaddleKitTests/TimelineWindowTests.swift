@@ -35,7 +35,7 @@ struct TimelineWindowTests {
         #expect(window.resolve(in: index(0..<25)) == 18..<25)
     }
 
-    @Test func protectedEvictionHoldsABoundedWindowUntilProtectionEnds() {
+    @Test func protectedEvictionHoldsABoundedWindowEvenAfterProtectionClears() {
         var window = TimelineWindow(sizes: sizes)
         _ = window.resolve(in: index(0..<10))
         #expect(window.resolve(in: index(0..<12), protecting: ["row-4"]) == 4..<12)
@@ -48,10 +48,8 @@ struct TimelineWindowTests {
             #expect(!window.reachesLatest)
         }
 
-        #expect(window.resolve(in: index(0..<43)) == 36..<43)
-        #expect(window.isFollowingLatest)
-        #expect(!window.isHeld)
-        #expect(window.reachesLatest)
+        #expect(window.resolve(in: index(0..<43)) == 4..<12)
+        #expect(window.isHeld)
     }
 
     @Test func protectionOutsideTheDroppedRowsDoesNotHold() {
@@ -274,8 +272,8 @@ struct TimelineWindowTests {
             #expect(window.resolve(in: feed(count), protecting: ["row-850"]) == 850..<1_050)
             #expect(window.isHeld)
         }
-        #expect(window.resolve(in: feed(2_000)) == 1_800..<2_000)
-        #expect(window.isFollowingLatest)
+        #expect(window.resolve(in: feed(2_000)) == 850..<1_050)
+        #expect(window.isHeld)
 
         #expect(window.center(on: "row-500", in: feed(2_000)) == true)
         #expect(window.range == 425..<575)
