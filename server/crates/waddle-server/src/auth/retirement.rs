@@ -447,7 +447,11 @@ pub async fn jid_is_retired(db: &Database, jid: &BareJid) -> Result<bool, Databa
     let Some(key) = retirement_key_of(jid) else {
         return Ok(false);
     };
-    let mut tx = db.begin().await?;
+    // A read transaction: this runs inside concurrent fan-outs (a presence
+    // broadcast checks each remote subscriber from one task), where a write
+    // transaction held across an await point makes the next sibling's
+    // `begin` fail as re-entrant and its stanza is refused.
+    let mut tx = db.begin_read().await?;
     let mut rows = tx
         .query(
             "SELECT 1 FROM retired_account_jids WHERE jid_key = ?",
