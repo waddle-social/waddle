@@ -17,7 +17,7 @@ use crate::server::routes::websocket::tests::{
 use std::sync::Arc;
 use std::time::Duration;
 use waddle_xmpp::ingress::{DigestContext, DigestInput, WireHandledCount};
-use waddle_xmpp::mam::{ArchivedMessage, SqlxMamStorage};
+use waddle_xmpp::mam::ArchivedMessage;
 use waddle_xmpp::pending_delivery::SmSessionId;
 
 async fn state_for(fixture: &IngressFixture) -> Arc<WebSocketState> {
@@ -26,11 +26,7 @@ async fn state_for(fixture: &IngressFixture) -> Arc<WebSocketState> {
         .expect("exclusive fixture state")
         .deps
         .protocol
-        .mam_storage = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+        .mam_storage = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     state.rebind_test_stores();
     state
 }

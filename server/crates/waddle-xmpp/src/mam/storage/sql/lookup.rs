@@ -1,68 +1,11 @@
 use jid::BareJid;
-use sqlx::SqliteConnection;
 use waddle_xmpp_core::mam::ArchivedMessage;
-use waddle_xmpp_core::xep0359::{OriginId, StanzaId};
+use waddle_xmpp_core::xep0359::OriginId;
 
 use super::decode::decode_message_row;
 use super::query::escape_like_pattern;
 use super::schema::SELECT_COLUMNS;
-use super::SqlxMamStorage;
 use crate::mam::storage::{MamArchiveKind, MamSql, MamSqlExecutor, MamStorageError};
-
-impl SqlxMamStorage {
-    /// Read a message by archive primary key on a caller-owned SQLite connection.
-    pub async fn get_message_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive_id: &str,
-    ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        get_sqlite(conn, archive_id).await
-    }
-
-    pub async fn get_message_by_stanza_id_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        stanza_id: &str,
-    ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        get_sqlite_by_stanza_id(conn, archive, stanza_id).await
-    }
-
-    pub async fn get_message_by_message_id_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        message_id: &str,
-    ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        get_sqlite_by_message_id(conn, archive, message_id).await
-    }
-
-    pub async fn get_message_by_sender_and_origin_id_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        archive_kind: MamArchiveKind,
-        sender: &jid::Jid,
-        origin_id: &OriginId,
-    ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        get_sqlite_by_sender_and_origin_id(conn, archive, archive_kind, sender, origin_id).await
-    }
-
-    pub async fn get_message_by_archive_or_stanza_id_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        stanza_id: &str,
-    ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        sqlite(conn, archive, stanza_id).await
-    }
-
-    /// Resolve an archive or wire stanza ID in SQLite's main database on the
-    /// caller's admitted connection. Transaction ownership remains with the
-    /// caller; this function performs no initialization.
-    pub async fn lookup_archive_or_stanza_id_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        id: &StanzaId,
-    ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        let archive = id.by.to_bare();
-        sqlite_in_relation(conn, "main.mam_messages", &archive, id.as_str()).await
-    }
-}
 
 pub(super) async fn get_sqlite(
     conn: &mut dyn MamSqlExecutor,

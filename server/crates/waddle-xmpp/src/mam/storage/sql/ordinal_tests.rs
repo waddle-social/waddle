@@ -1,11 +1,12 @@
 use super::tx_write::{
-    store_archived_message_on_sqlite_connection, ArchiveExpectation, MamTxStoreError,
-    MamTxStoreOutcome,
+    store_archived_message, ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome,
 };
-use super::SqlxMamStorage;
+use super::TenantMamStorage;
 use crate::mam::storage::{MamArchiveKind, MamStorage, StoreOutcome};
 use chrono::{Duration, Utc};
 use jid::BareJid;
+use waddle_tenancy::tenant_db::TxMode;
+use waddle_tenancy::TenantValue;
 use waddle_xmpp_core::mam::{ArchiveOrdinal, ArchivedMessage, MamQuery};
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -18,31 +19,33 @@ fn message(archive: &BareJid, id: &str) -> ArchivedMessage {
 }
 
 async fn store_expected(
-    storage: &SqlxMamStorage,
+    storage: &TenantMamStorage,
     archive: &BareJid,
     message: &ArchivedMessage,
     expectation: ArchiveExpectation,
 ) -> Result<MamTxStoreOutcome, MamTxStoreError> {
     let mut tx = storage
-        .pool
-        .begin()
+        .tenant_db()
+        .begin(TxMode::Write)
         .await
         .map_err(crate::mam::MamSqlError::from)?;
-    let result =
-        store_archived_message_on_sqlite_connection(&mut tx, archive, message, expectation).await?;
+    let result = store_archived_message(&mut tx, archive, message, expectation).await?;
     tx.commit().await.map_err(crate::mam::MamSqlError::from)?;
     Ok(result)
 }
 
-async fn delete(storage: &SqlxMamStorage, id: &str) {
-    sqlx::query("DELETE FROM mam_messages WHERE id = $1")
-        .bind(id)
-        .execute(&storage.pool)
+async fn delete(storage: &TenantMamStorage, id: &str) {
+    storage
+        .tenant_db()
+        .execute(
+            "DELETE FROM mam_messages WHERE id = ?",
+            vec![TenantValue::from(id)],
+        )
         .await
         .expect("delete row");
 }
 
-async fn repair_contract(storage: SqlxMamStorage) {
+async fn repair_contract(storage: TenantMamStorage) {
     let archive: BareJid = format!("ordinal-{}@example.com", uuid::Uuid::now_v7())
         .parse()
         .expect("archive");
@@ -135,19 +138,18 @@ async fn repair_contract(storage: SqlxMamStorage) {
 }
 
 #[tokio::test]
-async fn sqlite_repair_preserves_position_and_tail_high_water_mark() {
-    repair_contract(SqlxMamStorage::open_in_memory().await.expect("schema")).await;
+async fn repair_preserves_position_and_tail_high_water_mark() {
+    repair_contract(TenantMamStorage::open_for_test().await.expect("schema")).await;
 }
 
 #[tokio::test]
-async fn sqlite_file_concurrent_origin_writers_do_not_upgrade_stale_snapshots() {
-    let file = tempfile::NamedTempFile::new().expect("SQLite file");
-    let storage = SqlxMamStorage::open(&format!("sqlite://{}", file.path().display()))
+async fn concurrent_origin_writers_do_not_upgrade_stale_snapshots() {
+    let storage = TenantMamStorage::open_for_test()
         .await
         .expect("file schema");
     let archive: BareJid = "concurrent-origin@example.com".parse().expect("archive");
-    // A real WAL file supplies multiple pooled connections. Each origin causes
-    // the writer to read tombstone candidates before allocation.
+    // Each origin causes the writer to read tombstone candidates before
+    // allocation, so every writer must reserve the database first.
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
     let mut tasks = tokio::task::JoinSet::new();
     for index in 0..8 {
@@ -174,7 +176,7 @@ async fn sqlite_file_concurrent_origin_writers_do_not_upgrade_stale_snapshots() 
     assert_eq!(ordinals, (1..=8).collect::<Vec<_>>());
 }
 
-async fn projection_conflict(storage: SqlxMamStorage) {
+async fn projection_conflict(storage: TenantMamStorage) {
     use waddle_xmpp_core::mam::{ArchivedMucSender, ArchivedRichMessage};
     use waddle_xmpp_core::types::{Affiliation, Role};
     use xmpp_parsers::message::{Message, MessageType};
@@ -333,6 +335,6 @@ async fn projection_conflict(storage: SqlxMamStorage) {
 }
 
 #[tokio::test]
-async fn sqlite_existing_archive_rejects_changed_projection() {
-    projection_conflict(SqlxMamStorage::open_in_memory().await.expect("schema")).await;
+async fn existing_archive_rejects_changed_projection() {
+    projection_conflict(TenantMamStorage::open_for_test().await.expect("schema")).await;
 }

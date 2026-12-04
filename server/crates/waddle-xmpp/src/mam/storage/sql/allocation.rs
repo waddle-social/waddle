@@ -1,5 +1,4 @@
 use jid::BareJid;
-use sqlx::SqliteConnection;
 use waddle_xmpp_core::mam::ArchiveOrdinal;
 
 use crate::mam::storage::{MamSqlError, MamSqlExecutor};
@@ -28,14 +27,6 @@ pub async fn lock_archive_sequence(
     conn.execute(SQLITE_LOCK, vec![archive.to_string().into()])
         .await?;
     Ok(())
-}
-
-/// [`lock_archive_sequence`] on an sqlx-tracked SQLite transaction.
-pub async fn lock_archive_sequence_on_sqlite_connection(
-    conn: &mut SqliteConnection,
-    archive: &BareJid,
-) -> Result<(), MamSqlError> {
-    lock_archive_sequence(conn, archive).await
 }
 
 pub(super) fn decode_ordinal(value: i64) -> Result<ArchiveOrdinal, MamSqlError> {

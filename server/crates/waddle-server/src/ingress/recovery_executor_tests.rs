@@ -1176,7 +1176,7 @@ mod pin_tests {
     use std::sync::Arc;
     use std::time::Duration;
     use waddle_xmpp::ingress::{DigestContext, DigestInput, IngressEffectIntent};
-    use waddle_xmpp::mam::{ArchivedMessage, SqlxMamStorage};
+    use waddle_xmpp::mam::ArchivedMessage;
     use waddle_xmpp::registry::OutboundStanza;
     use waddle_xmpp::Stanza;
     use waddle_xmpp_core::xep0359::StanzaId;
@@ -1203,11 +1203,7 @@ mod pin_tests {
             .expect("exclusive state")
             .deps
             .protocol
-            .mam_storage = Arc::new(
-            SqlxMamStorage::open(f.db.database_url())
-                .await
-                .expect("MAM"),
-        );
+            .mam_storage = Arc::new(crate::db::DatabaseMamStorage::new(f.db.clone()));
         state.rebind_test_stores();
         state
     }

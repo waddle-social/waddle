@@ -1,12 +1,13 @@
 //! Minimal SQL executor seam for MAM storage (SQLite dialect).
 //!
 //! MAM statements run through [`MamSqlExecutor`] over a neutral
-//! [`MamValue`]/[`MamRow`] so the same code serves an sqlx SQLite connection
-//! and the server's database transaction, including the per-tenant backend
-//! (ADR-0022). Placeholders are positional `?`.
+//! [`MamValue`]/[`MamRow`] so the same code serves a per-tenant database
+//! transaction (ADR-0022) and the server's database facade. Placeholders are
+//! positional `?`.
 
 use async_trait::async_trait;
-use sqlx::{Row as _, SqliteConnection};
+use waddle_tenancy::tenant_db::TenantTxHandle;
+use waddle_tenancy::{TenantDbError, TenantRow, TenantValue};
 
 /// A bindable or decoded SQL value.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,11 +94,10 @@ impl std::error::Error for MamSqlError {
     }
 }
 
-impl From<sqlx::Error> for MamSqlError {
-    fn from(error: sqlx::Error) -> Self {
-        let unique = error
-            .as_database_error()
-            .is_some_and(|error| error.is_unique_violation());
+impl From<TenantDbError> for MamSqlError {
+    fn from(error: TenantDbError) -> Self {
+        let unique =
+            matches!(&error, TenantDbError::Constraint(message) if message.contains("UNIQUE"));
         Self::new(error, unique)
     }
 }
@@ -232,57 +232,42 @@ impl MamSql {
     }
 }
 
-fn sqlite_row(row: &sqlx::sqlite::SqliteRow) -> MamRow {
+fn to_tenant_value(value: MamValue) -> TenantValue {
+    match value {
+        MamValue::Null => TenantValue::Null,
+        MamValue::Integer(v) => TenantValue::Integer(v),
+        MamValue::Real(v) => TenantValue::Real(v),
+        MamValue::Text(v) => TenantValue::Text(v),
+        MamValue::Blob(v) => TenantValue::Blob(v),
+    }
+}
+
+fn from_tenant_row(row: TenantRow) -> MamRow {
     MamRow::new(
-        (0..row.len())
-            .map(|idx| {
-                if let Ok(value) = row.try_get::<Option<i64>, _>(idx) {
-                    return value.map_or(MamValue::Null, MamValue::Integer);
-                }
-                if let Ok(value) = row.try_get::<Option<f64>, _>(idx) {
-                    return value.map_or(MamValue::Null, MamValue::Real);
-                }
-                if let Ok(value) = row.try_get::<Option<String>, _>(idx) {
-                    return value.map_or(MamValue::Null, MamValue::Text);
-                }
-                if let Ok(value) = row.try_get::<Option<Vec<u8>>, _>(idx) {
-                    return value.map_or(MamValue::Null, MamValue::Blob);
-                }
-                MamValue::Null
+        row.into_values()
+            .into_iter()
+            .map(|value| match value {
+                TenantValue::Null => MamValue::Null,
+                TenantValue::Integer(v) => MamValue::Integer(v),
+                TenantValue::Real(v) => MamValue::Real(v),
+                TenantValue::Text(v) => MamValue::Text(v),
+                TenantValue::Blob(v) => MamValue::Blob(v),
             })
             .collect(),
     )
 }
 
-fn bind_all(
-    sql: &str,
-    params: Vec<MamValue>,
-) -> sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> {
-    let mut query = sqlx::query(sql);
-    for value in params {
-        query = match value {
-            MamValue::Null => query.bind(Option::<String>::None),
-            MamValue::Integer(value) => query.bind(value),
-            MamValue::Real(value) => query.bind(value),
-            MamValue::Text(value) => query.bind(value),
-            MamValue::Blob(value) => query.bind(value),
-        };
-    }
-    query
-}
-
+/// A per-tenant database transaction. Statements run inside it, so MAM
+/// writes are accepted and the caller owns commit and rollback.
 #[async_trait]
-impl MamSqlExecutor for SqliteConnection {
+impl MamSqlExecutor for TenantTxHandle {
     fn in_transaction(&self) -> bool {
-        use sqlx::Connection as _;
-        self.is_in_transaction()
+        true
     }
 
     async fn execute(&mut self, sql: &str, params: Vec<MamValue>) -> Result<u64, MamSqlError> {
-        Ok(bind_all(sql, params)
-            .execute(&mut *self)
-            .await?
-            .rows_affected())
+        let params: Vec<TenantValue> = params.into_iter().map(to_tenant_value).collect();
+        Ok(TenantTxHandle::execute(self, sql, params).await?)
     }
 
     async fn fetch_all(
@@ -290,7 +275,8 @@ impl MamSqlExecutor for SqliteConnection {
         sql: &str,
         params: Vec<MamValue>,
     ) -> Result<Vec<MamRow>, MamSqlError> {
-        let rows = bind_all(sql, params).fetch_all(&mut *self).await?;
-        Ok(rows.iter().map(sqlite_row).collect())
+        let params: Vec<TenantValue> = params.into_iter().map(to_tenant_value).collect();
+        let rows = TenantTxHandle::query(self, sql, params).await?;
+        Ok(rows.into_iter().map(from_tenant_row).collect())
     }
 }

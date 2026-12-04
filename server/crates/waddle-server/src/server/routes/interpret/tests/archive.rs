@@ -905,7 +905,7 @@ async fn origin_lookup_finds_targets_beyond_default_page_in_memory() {
 
 #[tokio::test]
 async fn origin_lookup_finds_targets_beyond_default_page_in_sqlite() {
-    let storage = waddle_xmpp::mam::SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("SQLite MAM storage");
     assert_origin_lookup_finds_targets_beyond_default_page(Arc::new(storage)).await;

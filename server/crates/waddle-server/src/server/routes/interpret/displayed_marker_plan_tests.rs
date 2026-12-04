@@ -12,7 +12,7 @@ use std::sync::Arc;
 use waddle_xmpp::inbox::storage::InboxStorage;
 use waddle_xmpp::inbox::{ConversationKind, InboxEntry};
 use waddle_xmpp::ingress::WireHandledCount;
-use waddle_xmpp::mam::{ArchivedMessage, MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::{ArchivedMessage, MamStorage};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::protocol::{MarkerConversation, OutboundEvent};
 use waddle_xmpp::registry::ConnectionRegistry;
@@ -41,11 +41,7 @@ async fn plan_marker(submission: &mut IngressSubmission, deps: &Deps<'_>, room: 
 async fn mam_failure_is_nonadvancing_with_healthy_retry(fixture: IngressFixture) {
     let owner = fixture.principal.bare_jid().clone();
     let room: jid::BareJid = "team@conf.example.com".parse().expect("room");
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let inbox: Arc<dyn InboxStorage> = Arc::new(
         crate::inbox::DatabaseInboxStorage::open(Some(fixture.db.database_url()))
             .await

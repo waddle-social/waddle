@@ -8,7 +8,7 @@ use crate::mam::MamArchiveKind;
 ///
 /// XEP-0313 §4.3.1 distinguishes the owner self-chat case from ordinary
 /// bare and full `with` semantics. Pre-computing the classification and
-/// bind values keeps their lifetimes stable for sqlx and makes the
+/// bind values keeps their lifetimes stable and makes the
 /// matching shape readable at the SQL emit site.
 pub(super) struct WithFilter {
     /// The bare form of the query `with`. Used for both equality

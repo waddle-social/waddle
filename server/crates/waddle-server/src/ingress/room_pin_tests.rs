@@ -13,7 +13,7 @@ use jid::{BareJid, FullJid};
 use kameo::actor::Spawn;
 use std::time::Duration;
 use waddle_xmpp::ingress::IngressEffectIntent;
-use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::muc::pin::{PinChangeRequest, PinPreview, PinStateChange, PinnedEntry};
 use waddle_xmpp::muc::room_actor::{ApplyPin, GetPinList, Join};
 use waddle_xmpp::muc::room_registry_actor::{CreateRoom, RoomRegistryActor};
@@ -97,11 +97,8 @@ async fn room_pin_seam(mut fixture: IngressFixture, retract: bool, fail_pin: boo
         })
         .await
         .expect("join");
-    let mam: std::sync::Arc<dyn MamStorage> = std::sync::Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: std::sync::Arc<dyn MamStorage> =
+        std::sync::Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let target_id = StanzaId::new("pin-target", room.clone().into());
     let mut target = waddle_xmpp::mam::ArchivedMessage::for_test(
         room.with_resource_str("romeo").expect("nick").into(),
@@ -940,11 +937,8 @@ async fn secondary_room_snapshot_failure(fixture: IngressFixture, subject: bool,
         subject,
         armed: std::sync::atomic::AtomicBool::new(true),
     };
-    let mam: std::sync::Arc<dyn MamStorage> = std::sync::Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: std::sync::Arc<dyn MamStorage> =
+        std::sync::Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     // A room's own message is delivered only through the WebSocket state's
     // host-grant gate.
     let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
@@ -1152,11 +1146,8 @@ async fn room_pin_preview_lookup_failure(fixture: IngressFixture) {
         })
         .await
         .expect("room");
-    let mam: std::sync::Arc<dyn MamStorage> = std::sync::Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: std::sync::Arc<dyn MamStorage> =
+        std::sync::Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let target_id = StanzaId::new("preview-target", room.clone().into());
     let mut target = waddle_xmpp::mam::ArchivedMessage::for_test(
         room.with_resource_str("author").expect("nick").into(),

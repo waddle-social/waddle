@@ -328,9 +328,7 @@ async fn inbox_projection_a_b_retry_a_applies_once_sqlite() {
 
 #[tokio::test]
 async fn mam_repository_sqlite_preserves_recorded_identity_and_repair_timestamp() {
-    use waddle_xmpp::mam::{
-        ArchiveExpectation, ArchivedMessage, MamStorage, MamTxStoreOutcome, SqlxMamStorage,
-    };
+    use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage, MamStorage, MamTxStoreOutcome};
     use waddle_xmpp_core::xep0359::StanzaId;
 
     let db = Database::in_memory("mam_repository")
@@ -340,9 +338,7 @@ async fn mam_repository_sqlite_preserves_recorded_identity_and_repair_timestamp(
         .run(&db)
         .await
         .expect("sqlite migrations");
-    let storage = SqlxMamStorage::from_sqlite_pool(db.sqlite_pool().expect("sqlite pool").clone())
-        .await
-        .expect("sqlite MAM");
+    let storage = crate::db::DatabaseMamStorage::new(db.clone());
     let archive: jid::BareJid = "archive@example.com".parse().expect("archive");
     let mut message = ArchivedMessage::for_test(
         "sender@example.com/device".parse().expect("sender"),

@@ -531,8 +531,8 @@ async fn assert_archive_receipt_order(storage: &dyn MamStorage) {
 }
 
 #[tokio::test]
-async fn xep0313_sqlite_archive_order_survives_backdated_messages() {
-    let storage = waddle_xmpp::mam::SqlxMamStorage::open("sqlite::memory:")
+async fn xep0313_tenant_archive_order_survives_backdated_messages() {
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .unwrap();
     assert_archive_receipt_order(&storage).await;

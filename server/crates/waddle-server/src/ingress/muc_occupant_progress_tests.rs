@@ -387,10 +387,8 @@ async fn partial_broadcast(fixture: IngressFixture, bodyless: bool, retry_case: 
         return;
     }
     if let Some(original) = frozen_archive.as_ref() {
-        use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
-        let storage = SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM reader");
+        use waddle_xmpp::mam::MamStorage;
+        let storage = crate::db::DatabaseMamStorage::new(fixture.db.clone());
         let stored = storage
             .get_message(&original.id)
             .await

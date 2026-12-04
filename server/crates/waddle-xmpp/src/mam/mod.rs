@@ -5,7 +5,8 @@
 //! ## Storage
 //!
 //! The [`storage`] module provides persistent storage backends for archived
-//! messages. The primary implementation uses sqlx-backed SQLite storage.
+//! messages. The primary implementation is [`TenantMamStorage`], on a per-tenant
+//! Turso database.
 //!
 //! ## IQ Handling
 //!
@@ -18,10 +19,9 @@ pub mod storage;
 
 pub use storage::executor_ops;
 pub use storage::{
-    lock_archive_sequence, lock_archive_sequence_on_sqlite_connection, query_archive,
-    store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,
+    lock_archive_sequence, query_archive, store_archived_message, ArchiveExpectation,
     InMemoryMamStorage, MamArchiveKind, MamRow, MamSql, MamSqlError, MamSqlExecutor, MamStorage,
-    MamStorageError, MamTxStoreError, MamTxStoreOutcome, MamValue, SqlxMamStorage, StoreOutcome,
+    MamStorageError, MamTxStoreError, MamTxStoreOutcome, MamValue, StoreOutcome, TenantMamStorage,
     TerminalTombstoneOutcome,
 };
 pub use waddle_xmpp_core::mam::{

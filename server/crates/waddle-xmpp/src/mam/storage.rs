@@ -1,4 +1,4 @@
-//! MAM storage trait and sqlx-backed implementations.
+//! MAM storage trait and its per-tenant Turso and in-memory implementations.
 //!
 //! Provides persistent storage for archived messages (XEP-0313).
 //! The storage layer supports:
@@ -10,7 +10,7 @@ mod error;
 mod executor;
 mod in_memory;
 mod query_semantics;
-mod sqlx_store;
+mod sql;
 mod tombstone;
 mod traits;
 
@@ -20,10 +20,9 @@ mod tests;
 pub use error::MamStorageError;
 pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamValue};
 pub use in_memory::InMemoryMamStorage;
-pub use sqlx_store::executor_ops;
-pub use sqlx_store::{
-    lock_archive_sequence, lock_archive_sequence_on_sqlite_connection, query_archive,
-    store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,
-    MamTxStoreError, MamTxStoreOutcome, SqlxMamStorage,
+pub use sql::executor_ops;
+pub use sql::{
+    lock_archive_sequence, query_archive, store_archived_message, ArchiveExpectation,
+    MamTxStoreError, MamTxStoreOutcome, TenantMamStorage,
 };
 pub use traits::{MamArchiveKind, MamStorage, StoreOutcome, TerminalTombstoneOutcome};

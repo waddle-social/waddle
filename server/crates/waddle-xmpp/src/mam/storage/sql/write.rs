@@ -7,54 +7,12 @@ use crate::mam::storage::tombstone::origin_id_tombstone_match;
 use crate::mam::storage::{
     MamSql, MamSqlError, MamSqlExecutor, MamStorageError, StoreOutcome, TerminalTombstoneOutcome,
 };
-use crate::muc::RoomClaimFenceContext;
 use jid::BareJid;
-use sqlx::{SqliteConnection, SqlitePool};
 use tracing::debug;
 use uuid::Uuid;
 use waddle_xmpp_core::mam::{
     ArchiveOrdinal, ArchivedMessage, ArchivedRichMessage, ArchivedRichPayload, CorrectionScope,
 };
-
-pub(super) async fn store_message(
-    pool: &SqlitePool,
-    archive_jid: &BareJid,
-    message: &ArchivedMessage,
-) -> Result<StoreOutcome, MamStorageError> {
-    // Acquire the write reservation before tombstone reads: a deferred
-    // WAL transaction cannot upgrade a snapshot after another writer commits.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let outcome = store_message_sqlite_connection(&mut *tx, archive_jid, message).await?;
-    if matches!(&outcome, StoreOutcome::TombstoneHit(_)) {
-        tx.rollback().await?;
-    } else {
-        tx.commit().await?;
-    }
-    Ok(outcome)
-}
-
-impl super::SqlxMamStorage {
-    /// Store a message in a caller-owned SQLite transaction.
-    pub async fn store_message_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        message: &ArchivedMessage,
-    ) -> Result<StoreOutcome, MamStorageError> {
-        store_message_sqlite_connection(conn, archive, message).await
-    }
-
-    /// SQLite has no cluster claim relation, matching the pool-backed
-    /// implementation's portable fallback to ordinary archive storage.
-    pub async fn store_message_fenced_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        message: &ArchivedMessage,
-        fence: &RoomClaimFenceContext,
-    ) -> Result<StoreOutcome, MamStorageError> {
-        let _ = fence;
-        store_message_sqlite_connection(conn, archive, message).await
-    }
-}
 
 pub(super) async fn store_message_sqlite_connection(
     conn: &mut dyn MamSqlExecutor,
@@ -236,49 +194,6 @@ pub(super) async fn find_origin_tombstone_sqlite(
         }
     }
     Ok(None)
-}
-
-pub(super) async fn replace_with_tombstone(
-    pool: &SqlitePool,
-    archive_id: &str,
-    tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
-) -> Result<bool, MamStorageError> {
-    // The original and each of its XEP-0308 corrections change together.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let replaced =
-        replace_with_tombstone_sqlite_connection(&mut *tx, archive_id, tombstone).await?;
-    tx.commit().await?;
-    Ok(replaced)
-}
-
-pub(super) async fn replace_with_terminal_tombstone(
-    pool: &SqlitePool,
-    archive_id: &str,
-    tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
-) -> Result<TerminalTombstoneOutcome, MamStorageError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let outcome =
-        replace_with_terminal_tombstone_sqlite_connection(&mut *tx, archive_id, tombstone).await?;
-    tx.commit().await?;
-    Ok(outcome)
-}
-
-impl super::SqlxMamStorage {
-    pub async fn replace_with_tombstone_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive_id: &str,
-        tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
-    ) -> Result<bool, MamStorageError> {
-        replace_with_tombstone_sqlite_connection(conn, archive_id, tombstone).await
-    }
-
-    pub async fn replace_with_terminal_tombstone_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive_id: &str,
-        tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
-    ) -> Result<TerminalTombstoneOutcome, MamStorageError> {
-        replace_with_terminal_tombstone_sqlite_connection(conn, archive_id, tombstone).await
-    }
 }
 
 pub(super) async fn replace_with_tombstone_sqlite_connection(

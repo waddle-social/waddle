@@ -1,17 +1,53 @@
 use super::{
-    InMemoryMamStorage, MamArchiveKind, MamStorage, MamStorageError, SqlxMamStorage, StoreOutcome,
+    InMemoryMamStorage, MamArchiveKind, MamStorage, MamStorageError, StoreOutcome, TenantMamStorage,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use jid::{BareJid, Jid};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 use waddle_xmpp_core::mam::{ArchivedMessage, MamFilterStanzaId, MamQuery, MamResult};
 
 fn filter_id(s: &str) -> MamFilterStanzaId {
     MamFilterStanzaId::try_new(s).expect("valid test fixture id")
 }
 
-async fn create_test_storage() -> SqlxMamStorage {
-    SqlxMamStorage::open_in_memory().await.unwrap()
+async fn create_test_storage() -> TenantMamStorage {
+    TenantMamStorage::open_for_test().await.unwrap()
+}
+
+/// Provision a tenant database file from the baseline schema in `dir`.
+async fn provision_tenant_file(dir: &Path) -> PathBuf {
+    let template = dir.join("template.db");
+    build_template(&template, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("template");
+    let path = dir.join("tenant.db");
+    provision_from_template(&template, &path)
+        .await
+        .expect("provision");
+    path
+}
+
+/// Open the archive stored in the tenant database file at `path`.
+async fn open_tenant_file(path: &Path) -> TenantMamStorage {
+    let db = TenantDb::open(
+        path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("open tenant file");
+    TenantMamStorage::from_tenant_db(db)
+}
+
+/// Close the database so the file can be reopened by a new owner.
+async fn close_archive(storage: TenantMamStorage) {
+    storage
+        .tenant_db()
+        .clone()
+        .close()
+        .await
+        .expect("close tenant database");
 }
 
 fn jid(value: &str) -> Jid {
@@ -1434,41 +1470,29 @@ async fn test_fulltext_query_filters_before_pagination_and_count() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_sqlite_file_backing_persists() {
-    let artifacts = PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),
-    )
-    .join("target/test-artifacts");
-    std::fs::create_dir_all(&artifacts).expect("artifacts dir");
-    let path = artifacts.join(format!("mam-{}.db", uuid::Uuid::new_v4()));
-    let database_url = format!("sqlite://{}", path.display());
+async fn test_tenant_file_backing_persists() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = provision_tenant_file(dir.path()).await;
     let archive = bare("room@conference.example.com");
     let archive_jid = jid("room@conference.example.com");
 
     {
-        let storage = SqlxMamStorage::open(&database_url).await.expect("storage");
+        let storage = open_tenant_file(&path).await;
         let msg = ArchivedMessage {
             body: Some("persisted".to_string()),
             ..ArchivedMessage::for_test(user_device(), archive_jid.clone())
         };
         storage.store_message(&archive, &msg).await.expect("store");
+        close_archive(storage).await;
     }
 
-    let reopened = SqlxMamStorage::open(&database_url).await.expect("reopen");
+    let reopened = open_tenant_file(&path).await;
     let result = reopened
         .query_messages(&archive, MamArchiveKind::Room, &MamQuery::default())
         .await
         .expect("query");
     assert_eq!(result.messages.len(), 1);
     assert_eq!(result.messages[0].body.as_deref(), Some("persisted"));
-
-    for cleanup in [
-        path.clone(),
-        PathBuf::from(format!("{}-shm", path.display())),
-        PathBuf::from(format!("{}-wal", path.display())),
-    ] {
-        let _ = std::fs::remove_file(cleanup);
-    }
 }
 
 #[tokio::test]
@@ -1527,14 +1551,9 @@ async fn reaction_round_trips_through_in_memory_storage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reaction_round_trips_through_persistent_sqlite() {
-    let artifacts = PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),
-    )
-    .join("target/test-artifacts");
-    std::fs::create_dir_all(&artifacts).expect("artifacts dir");
-    let path = artifacts.join(format!("mam-reaction-{}.db", uuid::Uuid::new_v4()));
-    let database_url = format!("sqlite://{}", path.display());
+async fn reaction_round_trips_through_persistent_tenant_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = provision_tenant_file(dir.path()).await;
     let archive = bare("room@conference.example.com");
     let archive_jid = jid("room@conference.example.com");
 
@@ -1544,7 +1563,7 @@ async fn reaction_round_trips_through_persistent_sqlite() {
         waddle_xmpp_core::mam::RichText::try_new("👍").expect("non-empty emoji literal");
 
     {
-        let storage = SqlxMamStorage::open(&database_url).await.expect("storage");
+        let storage = open_tenant_file(&path).await;
         let msg = ArchivedMessage {
             stanza_id: Some(waddle_xmpp_core::xep0359::StanzaId::new(
                 "room-stanza-reaction",
@@ -1563,9 +1582,10 @@ async fn reaction_round_trips_through_persistent_sqlite() {
             ..ArchivedMessage::for_test(archive_alice(&archive), archive_jid.clone())
         };
         storage.store_message(&archive, &msg).await.expect("store");
+        close_archive(storage).await;
     }
 
-    let reopened = SqlxMamStorage::open(&database_url).await.expect("reopen");
+    let reopened = open_tenant_file(&path).await;
     let result = reopened
         .query_messages(&archive, MamArchiveKind::Room, &MamQuery::default())
         .await
@@ -1586,155 +1606,6 @@ async fn reaction_round_trips_through_persistent_sqlite() {
             );
         }
         other => panic!("expected Reactions rich payload, got {other:?}"),
-    }
-
-    for cleanup in [
-        path.clone(),
-        PathBuf::from(format!("{}-shm", path.display())),
-        PathBuf::from(format!("{}-wal", path.display())),
-    ] {
-        let _ = std::fs::remove_file(cleanup);
-    }
-}
-
-/// Regression: pre-#228 deployments created `mam_messages` with
-/// `body TEXT NOT NULL`. `CREATE TABLE IF NOT EXISTS` is a no-op
-/// against the existing table, so the constraint never gets dropped
-/// even after the schema source was relaxed in #228. Every body-less
-/// archive write (XEP-0444 reactions, XEP-0424 retractions, sticker-
-/// / shared-file-only stanzas) was then rejected by the engine with
-/// `23502 not_null_violation` (Postgres) or
-/// `NOT NULL constraint failed: mam_messages.body` (SQLite), dropping
-/// the row entirely.
-///
-/// Production manifested this as "MUC reactions vanish after refresh"
-/// — live reactions reflected to occupants normally, then never
-/// appeared in MAM replay because the archive write was dropped.
-/// This test pins the migration round-trip end-to-end:
-///
-/// 1. Pre-populate a SQLite file with the *legacy* `body TEXT NOT
-///    NULL` schema, mirroring production drift.
-/// 2. Open via `SqlxMamStorage` — `ensure_sqlite_schema` detects the
-///    legacy shape via `PRAGMA table_info` and runs the 12-step table
-///    rebuild that relaxes `body`.
-/// 3. Write a body-less reaction `ArchivedMessage`. Pre-fix this
-///    would fail with `NOT NULL constraint failed`.
-/// 4. Query and assert the row lands with the reactions rich payload
-///    intact.
-#[tokio::test(flavor = "multi_thread")]
-async fn reaction_lands_after_legacy_body_not_null_schema_migrated() {
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let artifacts = PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),
-    )
-    .join("target/test-artifacts");
-    std::fs::create_dir_all(&artifacts).expect("artifacts dir");
-    let path = artifacts.join(format!("mam-legacy-body-{}.db", uuid::Uuid::new_v4()));
-    let database_url = format!("sqlite://{}?mode=rwc", path.display());
-
-    // 1. Pre-populate the file with the legacy `body TEXT NOT NULL`
-    //    schema. Mirror exactly what a pre-#228 deploy looked like —
-    //    no rich_payload column, no stanza_xml column, etc.
-    {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&database_url)
-            .await
-            .expect("open raw pool");
-        sqlx::query(
-            r#"
-            CREATE TABLE mam_messages (
-                id TEXT PRIMARY KEY,
-                room_jid TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                from_jid TEXT NOT NULL,
-                to_jid TEXT NOT NULL,
-                body TEXT NOT NULL,
-                stanza_id TEXT,
-                thread_id TEXT,
-                reply_to_id TEXT,
-                reply_to_jid TEXT,
-                origin_id TEXT,
-                message_type TEXT NOT NULL DEFAULT 'chat',
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("seed legacy schema");
-        pool.close().await;
-    }
-
-    // 2. Open via SqlxMamStorage — schema migration runs.
-    let archive = bare("room@conference.example.com");
-    let archive_jid = jid("room@conference.example.com");
-    let storage = SqlxMamStorage::open(&database_url)
-        .await
-        .expect("storage open after legacy seed");
-
-    // 3. Write a body-less reaction. Pre-fix this would fail with
-    //    `NOT NULL constraint failed: mam_messages.body`.
-    let target_id = waddle_xmpp_core::mam::RichMessageId::try_new("room-stanza-original")
-        .expect("non-empty target id");
-    let thumbs_up =
-        waddle_xmpp_core::mam::RichText::try_new("👍").expect("non-empty emoji literal");
-    let msg = ArchivedMessage {
-        body: None,
-        stanza_id: Some(waddle_xmpp_core::xep0359::StanzaId::new(
-            "room-stanza-reaction",
-            archive_jid.clone(),
-        )),
-        message_type: xmpp_parsers::message::MessageType::Groupchat,
-        rich: Some(waddle_xmpp_core::mam::ArchivedRichMessage {
-            payload: Some(waddle_xmpp_core::mam::ArchivedRichPayload::Reactions(
-                waddle_xmpp_core::mam::ArchivedReactionSet {
-                    target_id: target_id.clone(),
-                    emojis: vec![thumbs_up.clone()],
-                },
-            )),
-            ..Default::default()
-        }),
-        ..ArchivedMessage::for_test(archive_alice(&archive), archive_jid.clone())
-    };
-    storage
-        .store_message(&archive, &msg)
-        .await
-        .expect("body-less reaction lands after legacy migration");
-
-    // 4. Confirm the row is there with the reaction payload intact.
-    let result = storage
-        .query_messages(&archive, MamArchiveKind::Room, &MamQuery::default())
-        .await
-        .expect("query");
-    assert_eq!(result.messages.len(), 1);
-    let archived = &result.messages[0];
-    assert!(
-        archived.body.is_none(),
-        "reaction row must round-trip with NULL body"
-    );
-    let rich = archived
-        .rich
-        .as_ref()
-        .expect("rich payload survives the legacy migration");
-    match rich.payload.as_ref() {
-        Some(waddle_xmpp_core::mam::ArchivedRichPayload::Reactions(set)) => {
-            assert_eq!(set.target_id.as_str(), "room-stanza-original");
-            assert_eq!(
-                set.emojis.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
-                vec!["👍"]
-            );
-        }
-        other => panic!("expected Reactions rich payload, got {other:?}"),
-    }
-
-    for cleanup in [
-        path.clone(),
-        PathBuf::from(format!("{}-shm", path.display())),
-        PathBuf::from(format!("{}-wal", path.display())),
-    ] {
-        let _ = std::fs::remove_file(cleanup);
     }
 }
 
@@ -2021,7 +1892,7 @@ async fn xep_0421_tombstones_keep_the_original_authors_occupant_id() {
 }
 
 #[tokio::test]
-async fn xep_0313_sqlx_archive_returns_messages_in_commit_order() {
+async fn xep_0313_tenant_archive_returns_messages_in_commit_order() {
     // XEP-0313 archive order follows commits independently of timestamps and IDs.
     let storage = create_test_storage().await;
     let archive = bare("room@conference.example.com");
@@ -2108,7 +1979,7 @@ async fn xep_0313_in_memory_archive_returns_messages_in_commit_order() {
 }
 
 #[tokio::test]
-async fn xep_0313_sqlx_archive_uses_commit_order_when_timestamps_match() {
+async fn xep_0313_tenant_archive_uses_commit_order_when_timestamps_match() {
     // XEP-0313 §archive_order warns that "multiple messages may share the
     // same timestamp", so commit ordinals preserve their received order.
     let storage = create_test_storage().await;
@@ -2246,7 +2117,7 @@ async fn in_memory_query_stanza_id_no_match_returns_empty() {
 }
 
 #[tokio::test]
-async fn sqlx_query_filters_by_stanza_id() {
+async fn tenant_query_filters_by_stanza_id() {
     // `MamQuery.stanza_ids` filters by the canonical XEP-0359 room-stamped id,
     // stored in the `id` column (not the `stanza_id` column which holds the
     // wire <message id>). Confirmed against `groupchat_archive.rs:10,94-97`.

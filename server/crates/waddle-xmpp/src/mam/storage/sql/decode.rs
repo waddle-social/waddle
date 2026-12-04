@@ -34,7 +34,7 @@ pub(super) fn decode_message_row(row: &MamRow) -> Result<ArchivedMessage, MamSto
         // Nullable TEXT — preserves the wire-fidelity distinction
         // between `NULL` (no `<body>` element) and `''` (empty
         // `<body></body>`). Explicit type to avoid ambiguity with
-        // sqlx's inference.
+        // the driver's inference.
         body: row.get_opt_text(5)?,
         stanza_id: stanza_id_raw
             .map(|id| waddle_xmpp_core::xep0359::StanzaId::new(id, archive_jid_for_decode.clone())),

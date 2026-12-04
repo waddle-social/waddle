@@ -21,7 +21,7 @@ use chrono::Utc;
 use jid::{BareJid, Jid};
 use minidom::Element;
 use waddle_xmpp::mam::{ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, StoreOutcome};
-use waddle_xmpp::mam::{InMemoryMamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::{InMemoryMamStorage, TenantMamStorage};
 use waddle_xmpp_core::mam::ThreadId;
 use waddle_xmpp_core::xep0201::{
     build_thread_element, parse_thread_info, thread_info_from_message, ThreadInfo,
@@ -82,9 +82,9 @@ async fn xep_0201_nested_thread_round_trips_through_mam() {
     // L4 promise: write a row with `<thread parent='root-thread'>child-thread</thread>`
     // semantics, query it back, and assert the replay payload contains
     // `<thread parent='root-thread'>child-thread</thread>` on the wire.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = TenantMamStorage::open_for_test()
         .await
-        .expect("open sqlite in-memory");
+        .expect("open tenant archive in-memory");
     let row = nested_thread_groupchat_row(
         "archive-1",
         "alice",
@@ -260,9 +260,9 @@ async fn xep_0201_cross_archive_parent_thread_id_round_trips_without_validation(
     // archive never saw is stored verbatim and replayed verbatim.
     // This test locks that contract so a future "validate parent
     // exists" change cannot land silently.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = TenantMamStorage::open_for_test()
         .await
-        .expect("open sqlite in-memory");
+        .expect("open tenant archive in-memory");
     let row = nested_thread_groupchat_row(
         "archive-cross",
         "alice",
@@ -331,9 +331,9 @@ fn xep_0201_build_thread_element_round_trips_through_parse_thread_info() {
 
 #[tokio::test]
 async fn xep_0201_inmemory_mam_storage_also_round_trips_parent() {
-    // The in-memory MAM backend (used by tests outside of `sqlx::sqlite`)
+    // The in-memory MAM backend (used by tests outside of the tenant database)
     // uses the same `ArchivedMessage` shape and so must round-trip
-    // parent identically to the sqlx backend.
+    // parent identically to the tenant backend.
     let storage = InMemoryMamStorage::new();
     let row = nested_thread_groupchat_row(
         "archive-mem",
@@ -369,9 +369,9 @@ async fn xep_0201_collapsed_thread_field_round_trips_nested_through_storage() {
     // decode combines. This locks the typed-struct round-trip end to
     // end so the field-level collapse never silently regresses to the
     // flat shape.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = TenantMamStorage::open_for_test()
         .await
-        .expect("open sqlite in-memory");
+        .expect("open tenant archive in-memory");
     let original = ThreadInfo::child(
         ThreadId::try_new("c-collapse").expect("non-empty"),
         ThreadId::try_new("r-collapse").expect("non-empty"),
@@ -406,9 +406,9 @@ async fn xep_0201_collapsed_thread_field_round_trips_root_only_through_storage()
     // Root thread (parent = None) must round-trip as `Some(ThreadInfo
     // { id, parent: None })`, not `None`. The encode/decode pair MUST
     // distinguish "no thread" from "root thread".
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = TenantMamStorage::open_for_test()
         .await
-        .expect("open sqlite in-memory");
+        .expect("open tenant archive in-memory");
     let original = ThreadInfo::root(ThreadId::try_new("root-only").expect("non-empty"));
     let mut row =
         nested_thread_groupchat_row("archive-root-only", "alice", "root only", "root-only", None);
@@ -439,9 +439,9 @@ async fn xep_0201_collapsed_thread_field_round_trips_no_thread_through_storage()
     // `thread: None` (no `<thread/>` element on the wire and no row
     // metadata) MUST round-trip as `None` and never decode to
     // `Some(ThreadInfo { id: "", .. })` or similar.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = TenantMamStorage::open_for_test()
         .await
-        .expect("open sqlite in-memory");
+        .expect("open tenant archive in-memory");
     let row = ArchivedMessage {
         ordinal: None,
         id: "archive-no-thread".to_string(),

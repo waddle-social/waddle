@@ -7,17 +7,13 @@ use crate::ingress_uow::SmIngressStreamRepository;
 use std::sync::Arc;
 use std::time::Duration;
 use waddle_xmpp::ingress::WireHandledCount;
-use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::registry::ConnectionRegistry;
 
 async fn foreign_error_survives_exact_replay(fixture: IngressFixture) {
     let registry = ConnectionRegistry::new();
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let mut deps = Deps::registry_only(&registry);
     deps.mam_storage = Some(&mam);
     let mut submission = fixture.submission(Some("foreign-error"), "correction");

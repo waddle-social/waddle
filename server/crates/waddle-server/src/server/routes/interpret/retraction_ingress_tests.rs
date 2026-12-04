@@ -10,7 +10,6 @@ use crate::ingress::{IngressDecisionClass, IngressEffectCapture};
 use crate::server::routes::interpret::effects::{ImmediateSink, PlanFailure, PlanSink};
 use crate::server::routes::interpret::message_plan::finish_plan;
 use std::time::Duration;
-use waddle_xmpp::mam::SqlxMamStorage;
 use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, PendingRowId, QuotaPolicy};
 use waddle_xmpp_core::xep0359::StanzaId as Xep0359StanzaId;
@@ -23,11 +22,7 @@ async fn seed(
     BareJid,
     waddle_xmpp::mam::ArchivedMessage,
 ) {
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let room: BareJid = "retract@muc.example.com".parse().expect("room");
     let mut original = waddle_xmpp::mam::ArchivedMessage::for_test(
         fixture.principal.bare_jid().clone().into(),

@@ -3,39 +3,15 @@
 use std::collections::HashSet;
 
 use jid::BareJid;
-use sqlx::SqliteConnection;
 use waddle_xmpp_core::mam::{ArchiveOrdinal, MamQuery, MamResult};
 
 use super::decode::decode_message_row;
 use super::query::{push_sqlite_mam_filters, WithFilter};
 use super::schema::SELECT_COLUMNS;
-use super::SqlxMamStorage;
 use crate::mam::storage::query_semantics::{
     finalize_result, missing_requested_id_in_set, uses_backward_pagination,
 };
 use crate::mam::storage::{MamArchiveKind, MamSql, MamSqlExecutor, MamStorageError};
-
-impl SqlxMamStorage {
-    pub async fn count_messages_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-    ) -> Result<u32, MamStorageError> {
-        count_sqlite_connection(conn, archive).await
-    }
-
-    /// Query a MAM archive using one caller-owned SQLite connection.
-    ///
-    /// No pool is opened, and transaction ownership remains with the caller.
-    pub async fn query_on_sqlite_connection(
-        conn: &mut SqliteConnection,
-        archive: &BareJid,
-        archive_kind: MamArchiveKind,
-        query: &MamQuery,
-    ) -> Result<MamResult, MamStorageError> {
-        require_transaction(MamSqlExecutor::in_transaction(&*conn))?;
-        query_sqlite_connection(conn, archive, archive_kind, query).await
-    }
-}
 
 pub(super) async fn count_sqlite_connection(
     conn: &mut dyn MamSqlExecutor,
@@ -45,16 +21,6 @@ pub(super) async fn count_sqlite_connection(
     query.push_bind(archive.to_string());
     let count = scalar_i64(query, conn).await?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
-fn require_transaction(in_transaction: bool) -> Result<(), MamStorageError> {
-    if in_transaction {
-        Ok(())
-    } else {
-        Err(MamStorageError::Database(
-            "MAM query requires a caller-owned transaction".to_owned(),
-        ))
-    }
 }
 
 /// Query a MAM archive on any [`MamSqlExecutor`]; transaction ownership

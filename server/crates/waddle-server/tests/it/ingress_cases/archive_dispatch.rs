@@ -487,9 +487,7 @@ async fn pending_stream_progress(fixture: IngressFixture) {
         .expect("register recipient with user actor");
     let authority = Arc::new(fixture.authority().await);
     let mam: Arc<dyn waddle_xmpp::mam::MamStorage> = Arc::new(
-        waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("open message archive storage"),
+        waddle_server::db::DatabaseMamStorage::new(fixture.db.clone()),
     );
     let task = tokio::spawn({
         let store = store.clone();

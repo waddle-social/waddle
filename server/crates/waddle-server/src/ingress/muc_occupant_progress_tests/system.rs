@@ -13,7 +13,7 @@ use crate::server::routes::interpret::DeliveryExecutionContext;
 use crate::server::routes::websocket::tests as socket_tests;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::muc::pin::PinChangeRequest;
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -50,11 +50,7 @@ async fn partial_pin_broadcast(fixture: IngressFixture) {
             .await
             .expect("join");
     }
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let target_id = StanzaId::new("pin-target", room.clone().into());
     let mut target = waddle_xmpp::mam::ArchivedMessage::for_test(
         room.with_resource_str("romeo").expect("nick").into(),

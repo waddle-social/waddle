@@ -1126,16 +1126,7 @@ async fn test_app() -> Router {
 async fn test_app_for_state(state: Arc<AppState>) -> Router {
     let server_config = ServerConfig::test_homeserver();
     let mam_storage: Arc<dyn waddle_xmpp::mam::MamStorage> = Arc::new(
-        waddle_xmpp::mam::SqlxMamStorage::from_sqlite_pool(
-            state
-                .db_pool
-                .global()
-                .sqlite_pool()
-                .expect("SQLite test database")
-                .clone(),
-        )
-        .await
-        .unwrap(),
+        crate::db::DatabaseMamStorage::new(state.db_pool.global().clone()),
     );
     let pubsub_database_storage = Arc::new(
         crate::pubsub::DatabasePubSubStorage::open(Some("sqlite::memory:"))

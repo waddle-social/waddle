@@ -3,7 +3,7 @@
 use waddle_ws_test_support as ws_common;
 
 use tokio::sync::Mutex;
-use waddle_xmpp::mam::{ArchivedMessage, MamQuery, MamStorage, MamStorageError, SqlxMamStorage};
+use waddle_xmpp::mam::{ArchivedMessage, MamQuery, MamStorage, MamStorageError};
 use waddle_xmpp_core::mam::{ArchivedReply, RichMessageId};
 use ws_common::{extract_attr_after, TestServer, WsXmppClient};
 use xmpp_parsers::message::MessageType;
@@ -363,7 +363,7 @@ async fn xep_0461_collapsed_reply_field_round_trips_bare_to_jid_through_storage(
     // Locks the typed-struct round-trip end to end so the field-level
     // collapse never silently regresses to the flat shape. Bare JID
     // case: `to = "juliet@capulet.lit"`.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let original = ArchivedReply {
@@ -397,7 +397,7 @@ async fn xep_0461_collapsed_reply_field_round_trips_full_to_jid_through_storage(
     // Full JID (with resource) must round-trip identically to the bare
     // case — the storage layer must not bare-ify `to` on encode and the
     // decode side must accept the full form.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let original = ArchivedReply {
@@ -440,7 +440,7 @@ async fn xep_0461_collapsed_reply_field_round_trips_no_to_jid_through_storage() 
     // XEP-0461 §3 makes `to` SHOULD, not MUST: a reply with only `id`
     // is well-formed. Must round-trip as `Some(ArchivedReply { id,
     // to: None })`, never as `None`.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let original = ArchivedReply {
@@ -485,7 +485,7 @@ async fn xep_0461_decode_rejects_orphan_reply_to_jid_row() {
     // corruption by silently dropping the orphan `to`. Decode MUST
     // surface this as a serialization error so DB corruption is
     // visible at the boundary.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     storage

@@ -8,7 +8,6 @@ use super::write::{
 use crate::mam::storage::{MamSql, MamSqlError, MamSqlExecutor, MamStorageError};
 use chrono::{DateTime, Utc};
 use jid::BareJid;
-use sqlx::SqliteConnection;
 use std::num::TryFromIntError;
 use thiserror::Error;
 use waddle_xmpp_core::mam::{ArchiveOrdinal, ArchivedMessage, ArchivedRichMessage};
@@ -146,16 +145,6 @@ fn same_projection(
         && xml(stored)? == xml(expected)?)
 }
 
-/// [`store_archived_message`] on an sqlx-tracked SQLite transaction.
-pub async fn store_archived_message_on_sqlite_connection(
-    conn: &mut SqliteConnection,
-    archive: &BareJid,
-    message: &ArchivedMessage,
-    expectation: ArchiveExpectation,
-) -> Result<MamTxStoreOutcome, MamTxStoreError> {
-    store_archived_message(conn, archive, message, expectation).await
-}
-
 /// Store using a caller-owned transaction on any [`MamSqlExecutor`]. The
 /// caller owns commit and rollback.
 /// MAM currently has unbounded retention, so absent recorded identities are repaired.
@@ -268,9 +257,12 @@ pub async fn store_archived_message(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::mam::storage::{MamStorage, SqlxMamStorage};
+    use super::store_archived_message;
+    use super::{ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome};
+    use crate::mam::storage::{MamStorage, TenantMamStorage};
     use chrono::{Duration, Utc};
+    use waddle_tenancy::tenant_db::TxMode;
+    use waddle_xmpp_core::mam::ArchiveOrdinal;
     use waddle_xmpp_core::mam::{
         ArchivedMessage, ArchivedMucSender, ArchivedRichMessage, ArchivedTombstone,
     };
@@ -318,33 +310,22 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_tx_write_preserves_canonical_identity_and_repairs_recorded_timestamp() {
-        let storage = SqlxMamStorage::open_in_memory().await.expect("MAM schema");
-        let pool = storage.sqlite_pool().expect("SQLite pool");
+        let storage = TenantMamStorage::open_for_test().await.expect("MAM schema");
+        let db = storage.tenant_db().clone();
         let archive = unique_archive();
         let mut message = fixture(&archive, &unique_id("canonical"), Some("origin"));
         let wire_id = unique_id("wire");
         message.stanza_id = Some(StanzaId::new(wire_id.clone(), archive.clone().into()));
         message.stanza_xml = None;
-        let mut tx = pool.begin().await.expect("begin");
+        let mut tx = db.begin(TxMode::Write).await.expect("begin");
         assert!(matches!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &message,
-                ArchiveExpectation::Fresh
-            )
-            .await
-            .expect("insert"),
+            store_archived_message(&mut tx, &archive, &message, ArchiveExpectation::Fresh)
+                .await
+                .expect("insert"),
             MamTxStoreOutcome::Inserted { .. }
         ));
         assert!(matches!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &message,
-                ArchiveExpectation::Fresh
-            )
-            .await,
+            store_archived_message(&mut tx, &archive, &message, ArchiveExpectation::Fresh).await,
             Err(MamTxStoreError::Conflict { .. })
         ));
         tx.rollback().await.expect("rollback");
@@ -355,30 +336,20 @@ mod tests {
             archived_at,
             ordinal: None,
         };
-        let mut tx = pool.begin().await.expect("begin repair");
+        let mut tx = db.begin(TxMode::Write).await.expect("begin repair");
         assert_eq!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &message,
-                expected.clone()
-            )
-            .await
-            .expect("repair"),
+            store_archived_message(&mut tx, &archive, &message, expected.clone())
+                .await
+                .expect("repair"),
             MamTxStoreOutcome::Repaired {
                 stanza_id: id.clone(),
                 ordinal: ArchiveOrdinal::from_storage(1).expect("positive ordinal")
             }
         );
         assert_eq!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &message,
-                expected.clone()
-            )
-            .await
-            .expect("existing"),
+            store_archived_message(&mut tx, &archive, &message, expected.clone())
+                .await
+                .expect("existing"),
             MamTxStoreOutcome::Existing {
                 stanza_id: id.clone(),
                 ordinal: ArchiveOrdinal::from_storage(1).expect("positive ordinal")
@@ -386,14 +357,9 @@ mod tests {
         );
         let another = fixture(&archive, &unique_id("same-origin"), Some("origin"));
         assert!(matches!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &another,
-                ArchiveExpectation::Fresh
-            )
-            .await
-            .expect("origin id does not deduplicate"),
+            store_archived_message(&mut tx, &archive, &another, ArchiveExpectation::Fresh)
+                .await
+                .expect("origin id does not deduplicate"),
             MamTxStoreOutcome::Inserted { .. }
         ));
         tx.commit().await.expect("commit repair");
@@ -425,33 +391,22 @@ mod tests {
             )
             .await
             .expect("tombstone");
-        let mut tx = pool.begin().await.expect("begin tombstone");
+        let mut tx = db.begin(TxMode::Write).await.expect("begin tombstone");
         assert_eq!(
-            store_archived_message_on_sqlite_connection(&mut tx, &archive, &message, expected)
+            store_archived_message(&mut tx, &archive, &message, expected)
                 .await
                 .expect("tombstone hit"),
             MamTxStoreOutcome::TombstoneHit(id)
         );
         assert!(matches!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &message,
-                ArchiveExpectation::Fresh
-            )
-            .await,
+            store_archived_message(&mut tx, &archive, &message, ArchiveExpectation::Fresh).await,
             Err(MamTxStoreError::Conflict { .. })
         ));
         let retry = fixture(&archive, &unique_id("retry"), Some("origin"));
         assert!(matches!(
-            store_archived_message_on_sqlite_connection(
-                &mut tx,
-                &archive,
-                &retry,
-                ArchiveExpectation::Fresh
-            )
-            .await
-            .expect("origin tombstone"),
+            store_archived_message(&mut tx, &archive, &retry, ArchiveExpectation::Fresh)
+                .await
+                .expect("origin tombstone"),
             MamTxStoreOutcome::TombstoneHit(_)
         ));
         tx.rollback().await.expect("rollback");

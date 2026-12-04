@@ -332,10 +332,8 @@ async fn lost_phase_c(fixture: IngressFixture) {
         RecoveryPolicyDecision, RecoveryPreparation, RecoverySweepOutcome,
     };
     let (_, _, _, recovery) = committed(&fixture).await;
-    use waddle_xmpp::mam::{ArchivedMessage, MamStorage, SqlxMamStorage};
-    let mam = SqlxMamStorage::open(fixture.db.database_url())
-        .await
-        .expect("MAM storage");
+    use waddle_xmpp::mam::{ArchivedMessage, MamStorage};
+    let mam = waddle_server::db::DatabaseMamStorage::new(fixture.db.clone());
     let mut archived = ArchivedMessage::for_test(
         recovery.sender_jid.clone(),
         recovery.key.room.clone().into(),

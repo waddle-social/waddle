@@ -487,16 +487,14 @@ async fn pending_resource_order(fixture: IngressFixture) {
 }
 
 async fn independent_pending(fixture: IngressFixture) {
-    use waddle_xmpp::mam::{ArchivedMessage, MamStorage, SqlxMamStorage};
+    use waddle_xmpp::mam::{ArchivedMessage, MamStorage};
     use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
     use waddle_xmpp::pending_delivery::QuotaPolicy;
     let resource: FullJid = "juliet@example.com/one"
         .parse()
         .expect("valid recipient resource JID");
     let archive = resource.to_bare();
-    let mam = SqlxMamStorage::open(fixture.db.database_url())
-        .await
-        .expect("open message archive storage");
+    let mam = crate::db::DatabaseMamStorage::new(fixture.db.clone());
     for id in ["promoted-first", "promoted-second"] {
         let mut archived = ArchivedMessage::for_test(
             "romeo@example.com/phone"
