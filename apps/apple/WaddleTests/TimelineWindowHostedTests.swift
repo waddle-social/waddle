@@ -297,7 +297,17 @@ final class TimelineWindowHostedTests: XCTestCase {
             """)
         let room = Room(sample: sample, timeline: timeline, content: content, scrollView: scrollView, order: order, render: render, rows: rows)
         guard room.settle(until: { room.state?.range == 1_850..<2_000 && room.newestIsVisible }) else {
-            XCTFail("The room did not open at the live edge with 150 rows")
+            let frames = rows.frames
+            XCTFail("""
+                The room did not open at the live edge with 150 rows: range \(String(describing: room.state?.range)), \
+                at live edge \(String(describing: room.state?.isAtLiveEdge)), \
+                scroll pending \(String(describing: room.state?.isScrollPending)), \
+                offset \(clip.bounds.minY) of document \(clip.documentRect.height), clip \(clip.bounds.height), \
+                insets \(scrollView.contentInsets), \(frames.count) rows on screen, \
+                tops \(frames.prefix(3).map(\.top)) to \(frames.suffix(3).map { $0.top + $0.height }), \
+                newest on screen \(room.newestIsVisible), \
+                newest row index on screen \(frames.compactMap { timeline.feedIndex.position(of: $0.id) }.max() ?? -1)
+                """)
             return
         }
         try check(room)
