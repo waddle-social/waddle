@@ -1427,7 +1427,7 @@ instead of coming up Ready with failing inserts (see Rollback below).
 `mam_messages` row as one autocommit statement while the pod holds the MAM
 schema advisory lock and before it serves `/health`. Read
 `SELECT count(*), pg_total_relation_size('mam_messages')` on production and
-time `ARCHIVE_ORDINAL_BACKFILL` (`sqlx_store/schema.rs`) against a copy. If
+time `ARCHIVE_ORDINAL_BACKFILL` (since removed with the sqlx MAM store) against a copy. If
 the measured duration approaches the liveness budget
 (`probes.liveness.initialDelaySeconds` + `failureThreshold × periodSeconds`,
 see `server/charts/waddle-server/values.yaml`), raise those values in the

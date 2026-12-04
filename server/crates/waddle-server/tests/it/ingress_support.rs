@@ -78,9 +78,6 @@ impl IngressFixture {
             .run(&db)
             .await
             .expect("ingress migrations");
-        waddle_xmpp::mam::SqlxMamStorage::open(db.database_url())
-            .await
-            .expect("MAM schema");
         waddle_server::inbox::DatabaseInboxStorage::open(Some(db.database_url()))
             .await
             .expect("inbox schema");

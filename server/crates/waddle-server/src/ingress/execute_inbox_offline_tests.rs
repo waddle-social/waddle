@@ -248,9 +248,7 @@ async fn offline_receipts(
     let stamp =
         waddle_xmpp_core::xep0359::StanzaId::new("offline-archive", recipient.clone().into());
     use waddle_xmpp::mam::storage::MamStorage;
-    let mam = waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-        .await
-        .expect("archive store");
+    let mam = crate::db::DatabaseMamStorage::new(fixture.db.clone());
     let mut archived = waddle_xmpp::mam::ArchivedMessage::for_test(
         submission.sender.clone().into(),
         recipient.clone().into(),

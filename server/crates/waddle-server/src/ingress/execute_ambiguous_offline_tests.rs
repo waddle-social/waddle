@@ -80,9 +80,7 @@ async fn run_handoff(
         );
         message.id = stanza_id.id.clone();
         message.stanza_id = Some(stanza_id.clone());
-        waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("real handoff archive")
+        crate::db::DatabaseMamStorage::new(fixture.db.clone())
             .store_message(&resource.to_bare(), &message)
             .await
             .expect("committed archive position");

@@ -162,9 +162,7 @@ async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
             .store_message(&room, &original)
             .await
             .expect("seed lookup");
-        waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("archive")
+        crate::db::DatabaseMamStorage::new(fixture.db.clone())
             .store_message(&room, &original)
             .await
             .expect("seed durable target");
@@ -269,9 +267,7 @@ async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
                     .as_deref(),
                 Some("original content")
             );
-            let archive = waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-                .await
-                .expect("archive");
+            let archive = crate::db::DatabaseMamStorage::new(fixture.db.clone());
             assert!(archive
                 .get_message("target-original")
                 .await

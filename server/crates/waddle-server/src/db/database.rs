@@ -8,6 +8,7 @@ use super::FromStr;
 #[cfg(test)]
 use super::Path;
 use super::SqliteConnectOptions;
+#[cfg(test)]
 use super::SqlitePool;
 use super::{connect_backend, DatabaseBackend, MAIN_POOL_ACQUIRE_TIMEOUT};
 use super::{debug, info, instrument};
@@ -155,6 +156,7 @@ pub struct Database {
 impl Database {
     /// The SQLite pool behind this handle, so colocated stores (MAM, inbox)
     /// share the ingress database instead of opening a second one.
+    #[cfg(test)]
     pub(crate) fn sqlite_pool(&self) -> Option<&SqlitePool> {
         match &self.backend {
             DatabaseBackend::Sqlite(pool) => Some(pool),

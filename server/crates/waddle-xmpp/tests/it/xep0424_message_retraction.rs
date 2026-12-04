@@ -162,9 +162,9 @@ async fn xep0424_author_retry_preserves_terminal_moderation_tombstone_in_all_bac
     )
     .await;
     assert_author_retry_cannot_downgrade_moderation_tombstone(
-        waddle_xmpp::mam::SqlxMamStorage::open_in_memory()
+        waddle_xmpp::mam::TenantMamStorage::open_for_test()
             .await
-            .expect("SQLite MAM storage"),
+            .expect("tenant MAM storage"),
     )
     .await;
 }

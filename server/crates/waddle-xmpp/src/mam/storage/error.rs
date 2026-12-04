@@ -42,8 +42,8 @@ pub enum MamStorageError {
     NotOwner { entity: Entity },
 }
 
-impl From<sqlx::Error> for MamStorageError {
-    fn from(error: sqlx::Error) -> Self {
+impl From<waddle_tenancy::TenantDbError> for MamStorageError {
+    fn from(error: waddle_tenancy::TenantDbError) -> Self {
         Self::Database(error.to_string())
     }
 }

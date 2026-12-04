@@ -1,7 +1,7 @@
 //! [`MamStorage`] over the database facade, so XEP-0313 archives run on the
 //! per-tenant backend (ADR-0022). It shares every statement with
-//! `SqlxMamStorage` through `waddle_xmpp::mam::executor_ops`; only how a
-//! connection or transaction is obtained differs.
+//! `waddle_xmpp::mam::TenantMamStorage` through `waddle_xmpp::mam::executor_ops`;
+//! only how a connection or transaction is obtained differs.
 
 use async_trait::async_trait;
 use jid::BareJid;
@@ -34,6 +34,12 @@ impl DatabaseMamStorage {
             ));
         }
         Ok(Self { db })
+    }
+
+    /// Archive in `db`, whatever its backend. The `mam_messages` and
+    /// `mam_archive_sequences` tables must already exist; no DDL runs.
+    pub fn new(db: Database) -> Self {
+        Self { db }
     }
 
     /// The database this archive lives in.

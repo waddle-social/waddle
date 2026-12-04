@@ -212,12 +212,14 @@ fn xep0431_search_result_carries_optional_room_jid_for_muc_results() {
     );
 }
 
-// ── §"Querying": the sqlx-backed archive honours the search intent ──
+// ── §"Querying": the tenant-backed archive honours the search intent ──
 
-mod sqlx_archive {
+mod tenant_archive {
     use chrono::Utc;
     use jid::{BareJid, Jid};
-    use waddle_xmpp::mam::{ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, SqlxMamStorage};
+    use waddle_xmpp::mam::{
+        ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, TenantMamStorage,
+    };
     use waddle_xmpp_core::mam::RichText;
     use waddle_xmpp_core::xep0359::StanzaId;
     use xmpp_parsers::message::MessageType;
@@ -249,7 +251,9 @@ mod sqlx_archive {
     }
 
     async fn search(bodies: &[&str], needle: &str) -> Vec<String> {
-        let storage = SqlxMamStorage::open_in_memory().await.expect("open sqlite");
+        let storage = TenantMamStorage::open_for_test()
+            .await
+            .expect("open tenant archive");
         for (index, body) in bodies.iter().enumerate() {
             storage
                 .store_message(&room(), &row(&format!("m{index}"), body))

@@ -144,7 +144,7 @@ async fn window_max_over_whole_partition() {
 
 #[tokio::test]
 async fn window_row_number_in_update_from_mam_backfill() {
-    // mam sqlx_store/schema.rs backfill: UPDATE .. AS target SET .. FROM (window subquery) AS ranked
+    // the removed MAM schema backfill: UPDATE .. AS target SET .. FROM (window subquery) AS ranked
     let (_d, db) = fresh().await;
     seed_mam(
         &db,
@@ -306,7 +306,7 @@ async fn json_each_iterates_array_and_object() {
 
 #[tokio::test]
 async fn glob_case_class_patterns_on_mam_body() {
-    // waddle-xmpp mam sqlx_store/query.rs: body GLOB '*[hH][eE]..*', with
+    // waddle-xmpp mam sql/query.rs: body GLOB '*[hH][eE]..*', with
     // metacharacters as one-character classes and non-ASCII case classes.
     let (_d, db) = fresh().await;
     seed_mam(

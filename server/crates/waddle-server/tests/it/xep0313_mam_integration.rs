@@ -6,9 +6,7 @@ use waddle_ws_test_support as ws_common;
 
 use jid::Jid;
 use tokio::sync::Mutex;
-use waddle_xmpp::mam::{
-    ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, MamStorageError, SqlxMamStorage,
-};
+use waddle_xmpp::mam::{ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, MamStorageError};
 use ws_common::{disco_info_query, TestServer, WsXmppClient};
 use xmpp_parsers::message::MessageType;
 use xmpp_parsers::minidom::Element;
@@ -681,7 +679,7 @@ async fn personal_archive_query_without_to_reads_own_archive() {
 // =========================================================================
 //
 // These tests bypass the WebSocket I/O boundary and exercise
-// `SqlxMamStorage` directly. The point is to lock the typed-JID
+// `TenantMamStorage` directly. The point is to lock the typed-JID
 // invariants on the MAM storage surface — `ArchivedMessage.from`/`.to`
 // as `jid::Jid` and the storage trait's `archive_jid` as `&BareJid` —
 // so a future regression that reverts to stringly-typed payloads can't
@@ -715,7 +713,7 @@ async fn xep_0313_full_jid_from_round_trips_through_mam_without_resource_truncat
     // re-parses via `parse_archived_addressing` once at the row
     // boundary. A regression that truncates to bare JID (e.g. via
     // `to_bare()` on the write side) would fail this test.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let archive = archive_bare();
@@ -766,7 +764,7 @@ async fn xep_0313_bare_jid_to_round_trips_through_mam() {
     // round-trip ensures the encoder doesn't accidentally append a
     // resource (e.g. by formatting the writer's full JID instead) and
     // the decoder doesn't split-and-reattach incorrectly.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let archive = archive_bare();
@@ -820,7 +818,7 @@ async fn xep_0313_decode_rejects_unparseable_from_jid_row() {
     // helper and tightening the storage decode to surface the parse
     // error means DB corruption is visible at the boundary instead
     // of being papered over.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let archive = archive_bare();
@@ -877,7 +875,7 @@ async fn xep_0313_decode_rejects_unknown_message_type_row() {
     // string to the wire literal `"groupchat"` etc. would silently
     // misclassify the message. Typing the field as `MessageType` and
     // hard-erroring at the decode boundary makes corruption visible.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let archive = archive_bare();
@@ -921,7 +919,7 @@ async fn xep_0313_with_filter_does_not_match_domain_prefix_collision() {
     // the archived JID (so the row may be the same bare JID, or that
     // bare JID with any resource); a full `with` matches only exact
     // equality.
-    let storage = SqlxMamStorage::open_in_memory()
+    let storage = waddle_xmpp::mam::TenantMamStorage::open_for_test()
         .await
         .expect("open sqlite in-memory");
     let archive = archive_bare();

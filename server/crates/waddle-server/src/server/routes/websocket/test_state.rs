@@ -262,14 +262,8 @@ where
     runner.run(db_pool.global()).await.expect("migrations");
 
     let global = db_pool.global();
-    let mam_storage: Arc<dyn MamStorage> = Arc::new(match global.sqlite_pool() {
-        Some(pool) => waddle_xmpp::mam::SqlxMamStorage::from_sqlite_pool(pool.clone())
-            .await
-            .expect("shared MAM schema"),
-        None => waddle_xmpp::mam::SqlxMamStorage::open(global.database_url())
-            .await
-            .expect("shared MAM schema"),
-    });
+    let mam_storage: Arc<dyn MamStorage> =
+        Arc::new(crate::db::DatabaseMamStorage::new(global.clone()));
     let test_inbox_storage: Arc<dyn waddle_xmpp::inbox::storage::InboxStorage> = Arc::new(
         DatabaseInboxStorage::from_database(db_pool.global().clone())
             .await

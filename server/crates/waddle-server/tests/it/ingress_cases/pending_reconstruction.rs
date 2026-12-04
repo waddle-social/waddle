@@ -297,12 +297,10 @@ async fn notification_only(fixture: IngressFixture) {
     .await
     .expect("pending receipt");
     use waddle_server::pending_delivery::{flush_for_resource, FlushContext, MamArchiveResolver};
-    use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
-    let mam = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    use waddle_xmpp::mam::MamStorage;
+    let mam = Arc::new(waddle_server::db::DatabaseMamStorage::new(
+        fixture.db.clone(),
+    ));
     let PendingPayload::Archived(stamp) = &row(&first).payload else {
         panic!("archived row")
     };

@@ -23,6 +23,7 @@ mod schema;
 mod value;
 
 use sqlx::sqlite::SqliteConnectOptions;
+#[cfg(test)]
 use sqlx::sqlite::SqlitePool;
 #[cfg(test)]
 use std::path::Path;

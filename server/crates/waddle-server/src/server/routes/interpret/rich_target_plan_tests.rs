@@ -6,16 +6,12 @@ use crate::ingress::commit::commit_submission;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress::IngressDecisionClass;
 use std::sync::Arc;
-use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::protocol::{StanzaDispatcher, XmppStateMachine};
 use waddle_xmpp::registry::ConnectionRegistry;
 
 async fn rich_target_read(fixture: IngressFixture, retract: bool, fail_read: bool) {
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     if fail_read {
         fixture
             .execute(
@@ -126,11 +122,7 @@ async fn groupchat_rich_target_failure(fixture: IngressFixture, stop_actor: bool
         })
         .await
         .expect("join");
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     if stop_actor {
         let mut original =
             waddle_xmpp::mam::ArchivedMessage::for_test(nick.clone(), room.clone().into());

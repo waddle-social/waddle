@@ -352,9 +352,7 @@ async fn rejoin_and_nickname_reuse(fixture: IngressFixture) {
         .await
         .expect("room actor");
     let mam: Arc<dyn waddle_xmpp::mam::MamStorage> = Arc::new(
-        waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
+        waddle_server::db::DatabaseMamStorage::new(fixture.db.clone()),
     );
     let mut deps = state.recovery_deps();
     deps.mam_storage = Some(&mam);

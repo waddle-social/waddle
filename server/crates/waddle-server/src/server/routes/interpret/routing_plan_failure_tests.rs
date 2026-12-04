@@ -73,11 +73,8 @@ async fn blocklist_failure(fixture: IngressFixture) {
     let blocking: Arc<dyn BlockingStorage> = Arc::new(
         crate::db::blocking::DatabaseBlockingStorage::new(fixture.db.clone()),
     );
-    let mam: Arc<dyn waddle_xmpp::mam::MamStorage> = Arc::new(
-        waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn waddle_xmpp::mam::MamStorage> =
+        Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let mut deps = Deps::registry_only(&registry);
     deps.message_dispatcher = Some(&dispatcher);
     deps.blocking_storage = Some(&blocking);
@@ -202,11 +199,8 @@ async fn nonexistent_rejection(fixture: IngressFixture) {
     let mut dispatcher = StanzaDispatcher::new();
     waddle_xmpp::protocol::handlers::register_default_message_handlers(&mut dispatcher);
     let dispatcher = Arc::new(dispatcher);
-    let mam: Arc<dyn waddle_xmpp::mam::MamStorage> = Arc::new(
-        waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn waddle_xmpp::mam::MamStorage> =
+        Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let mut deps = Deps::new(&registry, "example.com");
     deps.web_socket_state = Some(&state);
     deps.message_dispatcher = Some(&dispatcher);

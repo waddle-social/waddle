@@ -1,5 +1,5 @@
 //! The archive operations on any [`MamSqlExecutor`], so one implementation
-//! serves the sqlx SQLite pool and the server's database facade (including
+//! serves the per-tenant database and the server's database facade (including
 //! the per-tenant backend, ADR-0022). Transaction ownership stays with the
 //! caller: writes need an executor already inside a transaction.
 

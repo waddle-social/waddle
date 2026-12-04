@@ -9,17 +9,13 @@ use crate::ingress::{IngressDecisionClass, IngressStreamIdentity};
 use crate::ingress_uow::SmIngressStreamRepository;
 use std::sync::Arc;
 use waddle_xmpp::ingress::WireHandledCount;
-use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::protocol::MessageRef;
 use waddle_xmpp::registry::ConnectionRegistry;
 
 async fn correction_second_read_failure(fixture: IngressFixture) {
-    let mam: Arc<dyn MamStorage> = Arc::new(
-        SqlxMamStorage::open(fixture.db.database_url())
-            .await
-            .expect("MAM"),
-    );
+    let mam: Arc<dyn MamStorage> = Arc::new(crate::db::DatabaseMamStorage::new(fixture.db.clone()));
     let socket = crate::server::routes::websocket::tests::create_test_websocket_state().await;
     let registry = ConnectionRegistry::new();
     let mut deps = Deps::registry_only(&registry);

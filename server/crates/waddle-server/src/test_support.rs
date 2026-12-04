@@ -1068,18 +1068,6 @@ pub async fn create_inbox_startup_for_test(
         .map(InboxStartupForTest)
 }
 
-/// Initialize MAM on the same SQLite pool used by a disposable fixture.
-#[cfg(feature = "test-support")]
-pub async fn initialize_mam_on_sqlite_test_pool(
-    pool: &DatabasePool,
-) -> Result<(), waddle_xmpp::mam::MamStorageError> {
-    let sqlite = pool.global().sqlite_pool().ok_or_else(|| {
-        waddle_xmpp::mam::MamStorageError::Database("test fixture requires SQLite".to_owned())
-    })?;
-    waddle_xmpp::mam::SqlxMamStorage::from_sqlite_pool(sqlite.clone()).await?;
-    Ok(())
-}
-
 /// Read-only observations of a verified attachment with one slot per lane.
 #[cfg(feature = "test-support")]
 pub struct VerifiedAttachmentObservations {

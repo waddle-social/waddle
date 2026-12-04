@@ -86,8 +86,9 @@ waddle-extensions = { path = "../waddle-extensions" }
 waddle-xmpp-core = { path = "../waddle-xmpp-core" }
 waddle-sfu = { path = "../waddle-sfu" }
 
-# Database
-sqlx = { workspace = true }
+# Per-tenant database (MAM archive)
+waddle-tenancy = { path = "../waddle-tenancy" }
+tempfile = { version = "3.27", optional = true }
 
 [dev-dependencies]
 tokio-test = "0.4"
@@ -104,6 +105,8 @@ mockito = "1.7"
 aws-lc-rs = "1.17"
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
+# Integration tests build `TenantMamStorage::open_for_test` from this crate.
+waddle-xmpp = { path = ".", features = ["test-utils"] }
 
 [features]
 # Exposes `insert_raw_*_for_test` storage helpers (and other test-only
@@ -118,6 +121,7 @@ test-utils = [
   "waddle-xmpp-core/test-utils",
   "opentelemetry_sdk/testing",
   "dep:tracing-subscriber",
+  "dep:tempfile",
 ]
 
 [lints]

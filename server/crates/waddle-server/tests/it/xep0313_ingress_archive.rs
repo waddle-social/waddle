@@ -24,7 +24,7 @@ use waddle_server::ingress_uow::{EffectIntentRepository, MamArchiveRepository, R
 use waddle_xmpp::ingress::IngressEffectIntent;
 use waddle_xmpp::mam::{
     build_result_messages, ArchiveExpectation, ArchiveOrdinal, ArchivedMessage, ArchivedTombstone,
-    MamArchiveKind, MamQuery, MamStorage, SqlxMamStorage, MAM_NS,
+    MamArchiveKind, MamQuery, MamStorage, MAM_NS,
 };
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -85,9 +85,7 @@ fn add_archive(
 
 /// Assert the actual MAM result builder's wire UID and forwarded payload against queried rows.
 async fn query_wire(fixture: &IngressFixture, archive: &BareJid) -> Vec<ArchivedMessage> {
-    let store = SqlxMamStorage::open(fixture.db.database_url())
-        .await
-        .expect("MAM reader");
+    let store = waddle_server::db::DatabaseMamStorage::new(fixture.db.clone());
     let result = store
         .query_messages(archive, MamArchiveKind::Personal, &MamQuery::default())
         .await
