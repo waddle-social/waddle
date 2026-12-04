@@ -73,17 +73,19 @@ By default this chart creates a PVC and stores:
 
 - `WADDLE_UPLOAD_DIR`: `<mountPath>/<uploadSubPath>`
 
-Primary database wiring is DSN based for sqlx:
+Each database is a local Turso (SQLite-format) file on the PVC, named by a
+`sqlite://` URL such as `sqlite:///var/lib/waddle/waddle.db`:
 
-- `WADDLE_DATABASE_URL` (primary DB DSN)
-- `WADDLE_XMPP_MAM_DATABASE_URL` (optional SQLite MAM DSN override)
-- `WADDLE_XMPP_INBOX_DATABASE_URL` (optional SQLite inbox DSN override)
+- `WADDLE_DATABASE_URL`: the deployment database file
+- `WADDLE_XMPP_MAM_DATABASE_URL`, `WADDLE_XMPP_INBOX_DATABASE_URL` and
+  `WADDLE_XMPP_PUBSUB_DATABASE_URL`: optional separate files for those stores;
+  unset, they share `WADDLE_DATABASE_URL`
 
-Set DSNs with either:
-
-- non-sensitive `database.*` values (ConfigMap), or
-- `secret.databaseUrl` (recommended for credentials); SQLite overrides may use
-  `secret.xmppMamDatabaseUrl` / `secret.xmppInboxDatabaseUrl` / `secret.xmppPubsubDatabaseUrl`.
+An unset URL, or `sqlite::memory:`, gives a throwaway database that does not
+survive a restart. Each file is opened with an exclusive lock, so only one
+process may use it at a time. The URLs are file paths, not credentials, so
+`database.*` values (ConfigMap) are the normal place for them; the matching
+`secret.*` values exist for deployments that keep paths out of ConfigMaps.
 
 Scaling note:
 - `replicaCount` above 1 fails render: a deployment is one process.
@@ -121,7 +123,7 @@ from explicit `secret.*` values:
 - `WADDLE_AUTH_PROVIDERS_JSON`
 - `WADDLE_DATABASE_URL`
 - `WADDLE_XMPP_MAM_DATABASE_URL`, `WADDLE_XMPP_INBOX_DATABASE_URL`,
-  `WADDLE_XMPP_PUBSUB_DATABASE_URL` (SQLite overrides only)
+  `WADDLE_XMPP_PUBSUB_DATABASE_URL` (separate database files)
 - `WADDLE_SPICEDB_PRESHARED_KEY`
 
 Provider JSON may also be set in `config.authProvidersJson`, but
