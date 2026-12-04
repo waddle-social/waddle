@@ -409,6 +409,21 @@ pub async fn send(peer: &Deployment, local: &str, remote: &str, stanza: impl Int
         .expect("the stanza is written");
 }
 
+/// Like [`send`], but whether the peer got a stream to `remote` and wrote
+/// `stanza` to it: a deployment that refuses the destination domain in the
+/// stream header gives none.
+pub async fn try_send(
+    peer: &Deployment,
+    local: &str,
+    remote: &str,
+    stanza: impl Into<Element>,
+) -> bool {
+    let Ok(stream) = peer.handle.connect(&domain(local), &domain(remote)).await else {
+        return false;
+    };
+    peer.handle.transmit(&stream, stanza.into()).await.is_ok()
+}
+
 /// Wait up to `wait` for `found` to return something.
 pub async fn wait_for<T>(wait: Duration, found: impl Fn() -> Option<T>) -> Option<T> {
     let deadline = tokio::time::Instant::now() + wait;

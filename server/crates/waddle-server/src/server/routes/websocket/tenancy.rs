@@ -629,7 +629,7 @@ mod own_services_tests {
 mod live_served_tests {
     use std::sync::Arc;
 
-    use jid::DomainRef;
+    use jid::DomainPart;
     use minidom::Element;
     use xmpp_parsers::message::Message;
 
@@ -657,6 +657,7 @@ mod live_served_tests {
         create_test_websocket_state_with_ingress_factory(
             empty_extension_manager().await,
             TestStateOverrides {
+                db_pool: Some(Arc::clone(&app_state.db_pool)),
                 app_state: Some(app_state),
                 ..TestStateOverrides::default()
             },
@@ -672,8 +673,8 @@ mod live_served_tests {
         resolver.replace_table(table);
     }
 
-    fn domain(text: &str) -> &DomainRef {
-        DomainRef::from_str(text).expect("a domain")
+    fn domain(text: &str) -> DomainPart {
+        text.parse().expect("a domain")
     }
 
     /// The `by` of each `<stanza-id/>` `by` names in a remote message after
@@ -704,22 +705,22 @@ mod live_served_tests {
     #[tokio::test]
     async fn served_domains_follow_the_routing_table_without_a_restart() {
         let state = state(&[manifest("tenant-b.test")]).await;
-        assert!(state.hosted().served().serves(domain("tenant-b.test")));
-        assert!(!state.hosted().served().serves(domain("tenant-c.test")));
+        assert!(state.hosted().served().serves(&domain("tenant-b.test")));
+        assert!(!state.hosted().served().serves(&domain("tenant-c.test")));
 
         // A tenant added at runtime is served from the next read.
         reload(
             &state,
             &[manifest("tenant-b.test"), manifest("tenant-c.test")],
         );
-        assert!(state.hosted().served().serves(domain("tenant-c.test")));
-        assert!(state.hosted().served().serves(domain("muc.tenant-c.test")));
+        assert!(state.hosted().served().serves(&domain("tenant-c.test")));
+        assert!(state.hosted().served().serves(&domain("muc.tenant-c.test")));
 
         // A tenant removed at runtime is no longer served.
         reload(&state, &[manifest("tenant-c.test")]);
-        assert!(!state.hosted().served().serves(domain("tenant-b.test")));
-        assert!(!state.hosted().served().serves(domain("muc.tenant-b.test")));
-        assert!(state.hosted().served().serves(domain("tenant-c.test")));
+        assert!(!state.hosted().served().serves(&domain("tenant-b.test")));
+        assert!(!state.hosted().served().serves(&domain("muc.tenant-b.test")));
+        assert!(state.hosted().served().serves(&domain("tenant-c.test")));
     }
 
     #[tokio::test]
@@ -765,15 +766,15 @@ mod live_served_tests {
         let state = state(&[manifest("tenant-b.test"), manifest("tenant-c.test")]).await;
         let hosted = state.hosted();
         let b = hosted
-            .tenant_for_domain(domain("muc.tenant-b.test"))
+            .tenant_for_domain(&domain("muc.tenant-b.test"))
             .expect("tenant b");
         let c = hosted
-            .tenant_for_domain(domain("muc.tenant-c.test"))
+            .tenant_for_domain(&domain("muc.tenant-c.test"))
             .expect("tenant c");
         assert_ne!(b.tenant_id(), c.tenant_id());
-        assert!(b.serves_domain(domain("muc.tenant-b.test")));
-        assert!(!b.serves_domain(domain("tenant-c.test")));
-        assert!(!b.serves_domain(domain("muc.tenant-c.test")));
-        assert!(!c.serves_domain(domain("tenant-b.test")));
+        assert!(b.serves_domain(&domain("muc.tenant-b.test")));
+        assert!(!b.serves_domain(&domain("tenant-c.test")));
+        assert!(!b.serves_domain(&domain("muc.tenant-c.test")));
+        assert!(!c.serves_domain(&domain("tenant-b.test")));
     }
 }

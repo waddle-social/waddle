@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::s2s::{DestinationStatus, InboundAdmission};
 
+use super::local::LocalDomains;
 use crate::s2s::config::S2sConfig;
 
 /// What the stream headers of a connection claimed.

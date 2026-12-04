@@ -20,8 +20,8 @@ use std::sync::Arc;
 use jid::DomainPart;
 use minidom::Element;
 use support::{
-    domain, jid, listener, send, start_routed_serving, wait_for, CapturingSink, Deployment, Pki,
-    Routed, Spec, ARRIVES, HOME_A, HOME_B, QUIET,
+    domain, jid, listener, send, start_routed_serving, try_send, wait_for, CapturingSink,
+    Deployment, Pki, Routed, Spec, ARRIVES, HOME_A, HOME_B, QUIET,
 };
 use waddle_server::destination::{
     offer_iq, Destination, IqOffer, RemoteDestination, ServedDomains, ServedService,
@@ -121,7 +121,8 @@ async fn a_second_tenants_domain_was_refused_while_only_the_first_was_served() {
         ServedTenants::single(tenant(HOME_A)),
     )
     .await;
-    send(&b, HOME_B, TENANT_B, ping(BOB, TENANT_B, "ping-b")).await;
+    // The transport refuses the domain in the stream header.
+    let _ = try_send(&b, HOME_B, TENANT_B, ping(BOB, TENANT_B, "ping-b")).await;
     assert!(
         wait_for(QUIET, || captured.with_id("ping-b").into_iter().next())
             .await
@@ -135,7 +136,10 @@ async fn a_local_domain_no_tenant_serves_is_not_the_default_tenants() {
     let pki = Pki::new();
     let tenants = ServedTenants::fixed([tenant(HOME_A), tenant(TENANT_B)]);
     let (_a, b, captured) = deployment(&pki, &[HOME_A, TENANT_B, NOBODY], tenants).await;
-    send(&b, HOME_B, NOBODY, ping(BOB, NOBODY, "ping-nobody")).await;
+    assert!(
+        !try_send(&b, HOME_B, NOBODY, ping(BOB, NOBODY, "ping-nobody")).await,
+        "the transport refuses a domain no tenant serves"
+    );
     assert!(
         wait_for(QUIET, || captured.with_id("ping-nobody").into_iter().next())
             .await
@@ -326,7 +330,9 @@ async fn answered(
     id: &str,
     wait: std::time::Duration,
 ) -> bool {
-    send(peer, HOME_B, to, ping(BOB, to, id)).await;
+    if !try_send(peer, HOME_B, to, ping(BOB, to, id)).await {
+        return false;
+    }
     wait_for(wait, || captured.with_id(id).into_iter().next())
         .await
         .is_some()
