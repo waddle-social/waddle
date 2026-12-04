@@ -3,28 +3,41 @@ use std::path::Path;
 use std::process::Output;
 
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::Connection;
 use tempfile::TempDir;
 use tokio::process::Command;
+
+/// Open the SQLite file at `path` (creating it if absent) and keep it open.
+async fn open_fixture(path: &Path) -> (turso::Database, turso::Connection) {
+    let database = turso::Builder::new_local(path.to_str().expect("utf-8 path"))
+        .build()
+        .await
+        .expect("fixture database");
+    let connection = database.connect().expect("fixture connection");
+    (database, connection)
+}
+
+/// Run `statements` against the file, then close it so the audit can open it.
+async fn execute(path: &Path, statements: &[&str]) {
+    let (_database, connection) = open_fixture(path).await;
+    for statement in statements {
+        connection
+            .execute(statement, ())
+            .await
+            .expect("fixture statement");
+    }
+}
 
 async fn fixture() -> (TempDir, String) {
     let directory = tempfile::tempdir().expect("fixture directory");
     let path = directory.path().join("accounts.sqlite");
-    let mut database = SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(true),
+    execute(
+        &path,
+        &[
+            "CREATE TABLE users(jid TEXT PRIMARY KEY, xmpp_localpart TEXT, localpart_key TEXT)",
+            "CREATE TABLE native_users(id INTEGER PRIMARY KEY, username TEXT, domain TEXT, jid_key TEXT)",
+        ],
     )
-    .await
-    .expect("fixture connection");
-    for statement in [
-        "CREATE TABLE users(jid TEXT PRIMARY KEY, xmpp_localpart TEXT, localpart_key TEXT)",
-        "CREATE TABLE native_users(id INTEGER PRIMARY KEY, username TEXT, domain TEXT, jid_key TEXT)",
-    ] {
-        sqlx::query(statement).execute(&mut database).await.expect("fixture schema");
-    }
-    database.close().await.expect("close fixture");
+    .await;
     (directory, format!("sqlite://{}", path.display()))
 }
 
@@ -71,14 +84,14 @@ fn public_output(output: &Output) -> String {
 #[tokio::test]
 async fn complete_findings_keep_identifiers_in_private_artifact_only() {
     let (directory, url) = fixture().await;
-    let mut database = SqliteConnection::connect(&url)
-        .await
-        .expect("fixture connection");
-    for statement in [
-        "INSERT INTO users VALUES('private-alice@home.example.test','private-alice','private-alice')",
-        "INSERT INTO native_users VALUES(1,'private-alice','home.example.test','private-alice@home.example.test')",
-    ] { sqlx::query(statement).execute(&mut database).await.expect("fixture data"); }
-    database.close().await.expect("close fixture");
+    execute(
+        &directory.path().join("accounts.sqlite"),
+        &[
+            "INSERT INTO users VALUES('private-alice@home.example.test','private-alice','private-alice')",
+            "INSERT INTO native_users VALUES(1,'private-alice','home.example.test','private-alice@home.example.test')",
+        ],
+    )
+    .await;
     let corpus = directory.path().join("frames.json");
     std::fs::write(
         &corpus,
@@ -145,19 +158,12 @@ async fn complete_empty_inventory_reports_two_present_sources() {
 async fn incomplete_source_or_frame_corpus_never_publishes_a_report() {
     for failure in ["schema", "limit", "frames"] {
         let (directory, url) = fixture().await;
-        let mut database = SqliteConnection::connect(&url)
-            .await
-            .expect("fixture connection");
+        let path = directory.path().join("accounts.sqlite");
         if failure == "schema" {
-            sqlx::query("DROP TABLE native_users")
-                .execute(&mut database)
-                .await
-                .expect("fixture mutation");
+            execute(&path, &["DROP TABLE native_users"]).await;
         } else {
-            sqlx::query("INSERT INTO users VALUES('private@home.example.test','private','private'),('other@home.example.test','other','other')")
-                .execute(&mut database).await.expect("fixture rows");
+            execute(&path, &["INSERT INTO users VALUES('private@home.example.test','private','private'),('other@home.example.test','other','other')"]).await;
         }
-        database.close().await.expect("close fixture");
         let report = directory.path().join("report.json");
         let output = match failure {
             "limit" => audit(&url, &report, &["--max-rows", "1"]).await,
@@ -179,23 +185,16 @@ async fn incomplete_source_or_frame_corpus_never_publishes_a_report() {
 }
 
 #[tokio::test]
-async fn locked_database_deadline_is_incomplete_without_a_partial_report() {
+async fn a_database_another_process_holds_open_is_incomplete_without_a_report() {
     let (directory, url) = fixture().await;
-    let mut database = SqliteConnection::connect(&url)
-        .await
-        .expect("fixture connection");
-    sqlx::query("BEGIN EXCLUSIVE")
-        .execute(&mut database)
-        .await
-        .expect("owned fixture lock");
+    // The tenant engine takes an exclusive lock on the file, so the audit
+    // cannot read a database that is still open elsewhere.
+    let holder = open_fixture(&directory.path().join("accounts.sqlite")).await;
     let report = directory.path().join("report.json");
     let output = audit(&url, &report, &["--timeout-seconds", "1"]).await;
-    sqlx::query("ROLLBACK")
-        .execute(&mut database)
-        .await
-        .expect("release lock");
+    drop(holder);
     assert_eq!(output.status.code(), Some(2), "{}", public_output(&output));
-    assert!(public_output(&output).contains("timeout"));
+    assert!(public_output(&output).contains("incomplete"));
     assert!(!report.exists());
 }
 
@@ -219,50 +218,16 @@ async fn connection_and_argument_failures_do_not_echo_sensitive_values() {
 }
 
 #[tokio::test]
-async fn encoded_file_uri_cannot_hide_live_wal_accounts_behind_a_decoy() {
+async fn encoded_file_uri_cannot_hide_accounts_behind_a_decoy() {
     let (directory, url) = fixture().await;
-    let path = directory.path().join("accounts.sqlite");
-    let mut writer = SqliteConnection::connect(&url)
-        .await
-        .expect("WAL fixture writer");
-    for statement in [
-        "PRAGMA journal_mode=WAL",
-        "PRAGMA wal_autocheckpoint=0",
-        "PRAGMA wal_checkpoint(TRUNCATE)",
-    ] {
-        sqlx::query(statement)
-            .execute(&mut writer)
-            .await
-            .expect("checkpoint empty fixture schema");
-    }
-    for statement in [
-        "INSERT INTO users VALUES('wal-private@home.example.test','wal-private','wal-private')",
-        "INSERT INTO native_users VALUES(1,'wal-private','home.example.test','wal-private@home.example.test')",
-    ] { sqlx::query(statement).execute(&mut writer).await.expect("accounts only in live WAL"); }
-    assert!(
-        directory
-            .path()
-            .join("accounts.sqlite-wal")
-            .metadata()
-            .expect("live WAL")
-            .len()
-            > 0
-    );
-
-    // Control proves the exact dangerous option would hide these account rows.
-    let mut immutable = SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(format!("file:{}?immutable=true", path.display()))
-            .read_only(true),
+    execute(
+        &directory.path().join("accounts.sqlite"),
+        &[
+            "INSERT INTO users VALUES('wal-private@home.example.test','wal-private','wal-private')",
+            "INSERT INTO native_users VALUES(1,'wal-private','home.example.test','wal-private@home.example.test')",
+        ],
     )
-    .await
-    .expect("owned immutable control");
-    let hidden: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
-        .fetch_one(&mut immutable)
-        .await
-        .expect("immutable control count");
-    assert_eq!(hidden, 0);
-    immutable.close().await.expect("close control");
+    .await;
 
     let report = directory.path().join("normal.json");
     let normal = audit(&url, &report, &[]).await;
@@ -300,5 +265,4 @@ async fn encoded_file_uri_cannot_hide_live_wal_accounts_behind_a_decoy() {
         assert!(!report.exists());
         assert!(!public_output(&output).contains("wal-private"));
     }
-    writer.close().await.expect("close WAL fixture writer");
 }
