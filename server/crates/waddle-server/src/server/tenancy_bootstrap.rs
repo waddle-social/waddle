@@ -106,10 +106,22 @@ impl TenantExtensionsPolicySpec {
 }
 
 /// The `quotas` block of a tenant manifest (`WaddleTenant.spec.quotas`),
-/// limited to the limits the server enforces.
+/// limited to the limits the server enforces. A limit the manifest leaves
+/// out is not enforced; `0` is a limit that admits nothing.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantQuotasSpec {
+    /// Most XMPP sessions the tenant may have bound at once.
+    #[serde(default)]
+    pub max_concurrent_connections: Option<u32>,
+    /// Most rooms the tenant may have, counting channels and ad-hoc rooms
+    /// but not group conversations.
+    #[serde(default)]
+    pub max_rooms: Option<u32>,
+    /// Most bytes of uploaded files (XEP-0363) the tenant may hold,
+    /// counting slots granted but not yet used.
+    #[serde(default)]
+    pub max_storage_bytes: Option<u64>,
     /// Brokered inference spend this tenant may use, in microcents.
     #[serde(default)]
     pub max_inference_spend_microcents: Option<u64>,

@@ -96,8 +96,9 @@ pub enum UploadError {
     FileTooLarge { max_size: u64 },
     /// User is not allowed to upload files.
     NotAllowed,
-    /// User has exceeded their upload quota.
-    QuotaReached { retry_at: DateTime<Utc> },
+    /// An upload quota is reached. `retry_at` is when the requester may try
+    /// again; a quota that frees only when files are removed has none.
+    QuotaReached { retry_at: Option<DateTime<Utc>> },
     /// Bad request (missing or invalid attributes).
     BadRequest(UploadBadRequest),
     /// Internal server error.
@@ -274,7 +275,11 @@ pub fn build_upload_error(original_iq: &Iq, error: &UploadError) -> Iq {
                 )
                 .build(),
         ),
-        UploadError::QuotaReached { retry_at } => {
+        // XEP-0363 §4: <retry/> is optional, and a quota with no known time
+        // of release carries none.
+        UploadError::QuotaReached {
+            retry_at: Some(retry_at),
+        } => {
             let stamp = retry_at.to_rfc3339_opts(SecondsFormat::Secs, true);
             Some(
                 Element::builder("retry", NS_HTTP_UPLOAD)

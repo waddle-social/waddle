@@ -365,7 +365,7 @@ fn test_build_upload_error_quota_reached() {
     let error_response = build_upload_error(
         &upload_request_iq("error-3", "quota.jpg", 100),
         &UploadError::QuotaReached {
-            retry_at: fixed_retry_at(),
+            retry_at: Some(fixed_retry_at()),
         },
     );
 
@@ -384,6 +384,26 @@ fn test_build_upload_error_quota_reached() {
     assert_eq!(retry.attr("stamp"), Some("2026-05-31T12:34:56Z"));
 }
 
+/// XEP-0363 §4: `<retry/>` is optional; a quota that frees only when files
+/// are removed names no time.
+#[test]
+fn test_build_upload_error_quota_reached_without_retry_time() {
+    let error_response = build_upload_error(
+        &upload_request_iq("error-3b", "quota.jpg", 100),
+        &UploadError::QuotaReached { retry_at: None },
+    );
+
+    let Iq::Error { error, .. } = error_response else {
+        panic!("Expected upload error IQ");
+    };
+    assert_eq!(error.type_, ErrorType::Wait);
+    assert_eq!(
+        error.defined_condition,
+        DefinedCondition::ResourceConstraint
+    );
+    assert!(error.other.is_none());
+}
+
 #[test]
 fn test_upload_error_display() {
     assert_eq!(
@@ -396,7 +416,7 @@ fn test_upload_error_display() {
     );
     assert_eq!(
         UploadError::QuotaReached {
-            retry_at: fixed_retry_at(),
+            retry_at: Some(fixed_retry_at()),
         }
         .to_string(),
         "Upload quota exceeded"

@@ -3094,7 +3094,8 @@ where
         RegistrationAfterFrame::Unchanged => {}
         failure @ (RegistrationAfterFrame::SessionInitializationFailed
         | RegistrationAfterFrame::RegistrationTemporarilyUnavailable
-        | RegistrationAfterFrame::AccountRetired) => {
+        | RegistrationAfterFrame::AccountRetired
+        | RegistrationAfterFrame::TenantConnectionQuotaReached) => {
             if close_if_frame_authority_revoked(
                 state,
                 conn,
@@ -3108,6 +3109,21 @@ where
             }
             let account_retired = matches!(failure, RegistrationAfterFrame::AccountRetired);
             let stream_error = if matches!(
+                failure,
+                RegistrationAfterFrame::TenantConnectionQuotaReached
+            ) {
+                // RFC 6120 §4.9.3.17: the tenant's operator limits how many
+                // sessions it holds; a later stream may be admitted once
+                // another one has ended.
+                super::transport_xml::element_to_xml(
+                    xmpp_parsers::stream_error::StreamError::new(
+                        xmpp_parsers::stream_error::DefinedCondition::ResourceConstraint,
+                        "en",
+                        "This community has reached its connection limit; please try again later.",
+                    )
+                    .into(),
+                )
+            } else if matches!(
                 failure,
                 RegistrationAfterFrame::RegistrationTemporarilyUnavailable
             ) {

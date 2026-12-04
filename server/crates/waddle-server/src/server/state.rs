@@ -106,6 +106,12 @@ pub struct AppState {
     pub node_lifecycle: NodeLifecycle,
     /// Per-process capacity reserved for live and pending WebSocket connections.
     pub(crate) websocket_inventory: IoCustodianInventory,
+    /// Bound sessions per tenant, against each tenant's
+    /// `maxConcurrentConnections` quota.
+    pub tenant_connections: Arc<crate::server::tenant_quotas::TenantConnectionLedger>,
+    /// Serializes room creation per tenant, against each tenant's `maxRooms`
+    /// quota.
+    pub tenant_room_admission: crate::server::tenant_quotas::TenantRoomAdmission,
     #[cfg(feature = "test-support")]
     pub websocket_admission_test_barriers: crate::websocket_transport::AdmissionTestBarriers,
     /// Immutable database-lineage topology, published exactly once after all
@@ -308,6 +314,7 @@ impl AppState {
                     owners: Vec::new(),
                     cors_origins: Vec::new(),
                     gif_proxy_origin: None,
+                    quotas: Default::default(),
                 },
             ),
         );
@@ -356,6 +363,8 @@ impl AppState {
             node_lifecycle,
             websocket_inventory: IoCustodianInventory::new(max_websocket_connections.get())
                 .expect("validated WebSocket capacity is positive"),
+            tenant_connections: Default::default(),
+            tenant_room_admission: Default::default(),
             #[cfg(feature = "test-support")]
             websocket_admission_test_barriers: Default::default(),
             lineage_registry: OnceLock::new(),
