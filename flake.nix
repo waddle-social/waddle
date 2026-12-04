@@ -849,6 +849,10 @@
               useradd -r -g waddle -d /var/lib/waddle -s /usr/sbin/nologin waddle
               mkdir -p /app /var/lib/waddle
               chown waddle:waddle /var/lib/waddle
+              # Writable scratch in the container layer, so temp files never
+              # outlive a container restart.
+              mkdir -p /tmp
+              chmod 1777 /tmp
             '';
             enableFakechroot = true;
             config = {
