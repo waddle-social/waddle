@@ -103,7 +103,9 @@ impl TenantPurgeRequest {
     pub fn parse(file_stem: &str, raw: &[u8]) -> Result<Self, PurgeRequestError> {
         let request: Self = serde_json::from_slice(raw)?;
         if request.api_version != PURGE_REQUEST_API_VERSION {
-            return Err(PurgeRequestError::UnsupportedApiVersion(request.api_version));
+            return Err(PurgeRequestError::UnsupportedApiVersion(
+                request.api_version,
+            ));
         }
         if request.tenant_id.as_str() != file_stem {
             return Err(PurgeRequestError::TenantMismatch {
@@ -216,12 +218,12 @@ impl TenantDataPurger {
     ) -> Result<Option<TenantPurgeRecord>, TenantPurgeError> {
         let path = self.record_path(tenant_id);
         match tokio::fs::read(&path).await {
-            Ok(raw) => serde_json::from_slice(&raw)
-                .map(Some)
-                .map_err(|e| TenantPurgeError::AmbiguousRecord {
+            Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| {
+                TenantPurgeError::AmbiguousRecord {
                     path,
                     detail: e.to_string(),
-                }),
+                }
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(TenantPurgeError::AmbiguousRecord {
                 path,
@@ -262,7 +264,9 @@ impl TenantDataPurger {
     async fn remove_database_files(&self, tenant_id: &TenantId) -> Result<u64, TenantPurgeError> {
         let mut removed = 0;
         for suffix in DATABASE_FILE_SUFFIXES {
-            let path = self.data_dir.join(format!("{}{suffix}", tenant_id.as_str()));
+            let path = self
+                .data_dir
+                .join(format!("{}{suffix}", tenant_id.as_str()));
             match tokio::fs::symlink_metadata(&path).await {
                 Ok(meta) if meta.is_file() => {}
                 Ok(_) => return Err(TenantPurgeError::NotAPlainFile { path }),

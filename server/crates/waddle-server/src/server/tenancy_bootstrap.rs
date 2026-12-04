@@ -10,9 +10,7 @@ use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::TenantAuthzStoreRef;
 use waddle_extensions::PluginId;
 use waddle_xmpp::telemetry::attributes::{TenantManifestRejection, TenantPurgeOutcome};
-use waddle_xmpp::telemetry::reliability::{
-    add_tenant_manifest_rejected, add_tenant_purge_request,
-};
+use waddle_xmpp::telemetry::reliability::{add_tenant_manifest_rejected, add_tenant_purge_request};
 
 use crate::server::tenant_purge::{TenantPurgeRequest, PURGE_REQUEST_EXTENSION};
 

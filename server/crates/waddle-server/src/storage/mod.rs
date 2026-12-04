@@ -299,9 +299,8 @@ impl BlobStorage for S3Storage {
     }
 
     fn delete_prefix(&self, prefix: &str) -> BoxFuture<'_, Result<u64, StorageError>> {
-        let checked = checked_prefix_segments(prefix).map(|segments| {
-            object_store::path::Path::from_iter(segments)
-        });
+        let checked = checked_prefix_segments(prefix)
+            .map(|segments| object_store::path::Path::from_iter(segments));
         Box::pin(async move {
             use futures::TryStreamExt;
             let path = checked?;
@@ -315,9 +314,7 @@ impl BlobStorage for S3Storage {
             for object in objects {
                 match self.store.delete(&object.location).await {
                     Ok(()) | Err(object_store::Error::NotFound { .. }) => removed += 1,
-                    Err(e) => {
-                        return Err(StorageError::Internal(format!("S3 delete failed: {e}")))
-                    }
+                    Err(e) => return Err(StorageError::Internal(format!("S3 delete failed: {e}"))),
                 }
             }
             Ok(removed)

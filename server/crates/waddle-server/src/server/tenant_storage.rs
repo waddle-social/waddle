@@ -21,9 +21,7 @@ use crate::config::{LineageConfig, StorageConfig};
 use crate::db::lineage::{self, LineageError, LineageUuid};
 use crate::db::DatabaseError;
 use crate::server::state::AppState;
-use crate::server::tenant_purge::{
-    TenantDataPurger, TenantPurgeRequest, TenantPurgeResult,
-};
+use crate::server::tenant_purge::{TenantDataPurger, TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_routing::TenantStorageProvisioner;
 use crate::server::tenant_services::{TenantServices, TenantServicesFactory};
 
