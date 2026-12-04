@@ -10,10 +10,13 @@ mod telemetry;
 
 use crate::ingress_uow::{initialize_room_observations, RoomObservationRepository};
 use crate::server::routes::websocket::WebSocketState;
+use crate::server::tenant_extensions::TenantExtensionRuntime;
 use jid::BareJid;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, Semaphore};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use waddle_broker_core::identity::TenantId;
 use waddle_extensions::{ConfiguredRoomObserver, PluginId, RoomObservationSubscription};
@@ -21,6 +24,9 @@ use waddle_xmpp::muc::room_actor::{
     NotifyRoomExtensions, RoomExtensionSubscriber, SubscribeRoomExtension,
 };
 use waddle_xmpp::muc::room_registry_actor::GetRoom;
+
+/// How long a tenant whose observers failed to start waits for the next try.
+const OBSERVER_RECONCILE_RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ObservationRuntimeError {
@@ -36,9 +42,37 @@ pub(crate) enum ObservationRuntimeError {
     AdmissionDeferred,
 }
 
+/// The installation observer actors of every tenant that runs a runtime,
+/// kept in line with the tenants' extension runtimes: a tenant's observers
+/// start when its runtime appears, stop when the runtime goes, and restart
+/// when the runtime is rebuilt. Tenants never share an actor, so one tenant's
+/// change leaves every other tenant's observers running.
 pub(crate) struct RoomObservationActors {
-    mailboxes: HashMap<(TenantId, PluginId), (ConfiguredRoomObserver, mpsc::Sender<BareJid>)>,
+    tenants: Mutex<HashMap<TenantId, TenantObservers>>,
+    /// Serializes passes that start and stop tenants' actors.
+    reconcile: tokio::sync::Mutex<()>,
+    process_limit: Arc<Semaphore>,
+    cancellation: CancellationToken,
+    /// The task that follows the tenants' runtimes.
+    watcher: TaskTracker,
+}
+
+/// The observers one runtime runs.
+struct TenantObservers {
+    /// The runtime these observers belong to: a rebuilt runtime is another
+    /// `Arc`, and replaces them.
+    runtime: Arc<TenantExtensionRuntime>,
+    mailboxes: HashMap<PluginId, (ConfiguredRoomObserver, mpsc::Sender<BareJid>)>,
+    stop: CancellationToken,
     tasks: TaskTracker,
+}
+
+impl TenantObservers {
+    async fn stop(self) {
+        self.stop.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
 }
 
 struct SubscriptionMailbox {
@@ -84,36 +118,124 @@ pub(crate) fn room_observation_subscriptions(
 }
 
 impl RoomObservationActors {
+    /// Initialize the observer store, start the observers of every tenant
+    /// that runs one, bind them to the ingress authority, and follow the
+    /// tenants' runtimes from then on.
     pub(crate) async fn start(state: &Arc<WebSocketState>) -> Result<(), ObservationRuntimeError> {
-        // Every tenant runs the observers of its own runtime: its own rows,
-        // its own generations, its own actors.
-        let tenants: Vec<_> = state
-            .deps
-            .protocol
-            .extensions
-            .runtimes()
-            .into_iter()
-            .map(|runtime| {
-                (
-                    runtime.tenant_id().clone(),
-                    runtime.muc_domain().clone(),
-                    runtime.manager().configured_room_observers(),
-                )
-            })
-            .collect();
         // Source freshness is shared across replicas. Even a node with no
         // local observers must invalidate old results on accepted edits or
         // retractions, so it initializes the store and binds an empty service.
         let global = state.deps.app_state.db_pool.global();
         initialize_room_observations(global).await?;
         let authority = &state.deps.protocol.ingress;
-        for (_, muc_domain, configured) in &tenants {
+        let actors = Arc::new(Self {
+            tenants: Mutex::new(HashMap::new()),
+            reconcile: tokio::sync::Mutex::new(()),
+            process_limit: Arc::new(Semaphore::new(32)),
+            cancellation: authority.observation_cancellation(),
+            watcher: TaskTracker::new(),
+        });
+        // Subscribe before the first pass: a runtime change that lands after
+        // it is read raises the signal, and the pass is idempotent.
+        let mut changes = state.deps.protocol.extensions.subscribe_changes();
+        if let Some((_, error)) = actors.reconcile_runtimes(state).await.into_iter().next() {
+            return Err(error);
+        }
+        authority.bind_room_observers(Arc::clone(&actors));
+        let state = Arc::downgrade(state);
+        let follower = Arc::clone(&actors);
+        actors.watcher.spawn(async move {
+            let mut retry = false;
+            loop {
+                tokio::select! {
+                    () = follower.cancellation.cancelled() => break,
+                    changed = changes.changed() => if changed.is_err() { break },
+                    () = tokio::time::sleep(OBSERVER_RECONCILE_RETRY), if retry => {}
+                }
+                let Some(state) = state.upgrade() else { break };
+                let failures = follower.reconcile_runtimes(&state).await;
+                for (tenant_id, error) in &failures {
+                    tracing::warn!(%tenant_id, %error, "failed to reconcile the tenant's room observers; retrying");
+                }
+                retry = !failures.is_empty();
+            }
+        });
+        Ok(())
+    }
+
+    /// Bring the running observers in line with the runtimes that serve now:
+    /// stop those of a removed or rebuilt runtime, then start those of a
+    /// runtime that has none. Returns the tenants whose observers could not
+    /// be started; they are tried again by the next pass.
+    pub(crate) async fn reconcile_runtimes(
+        &self,
+        state: &Arc<WebSocketState>,
+    ) -> Vec<(TenantId, ObservationRuntimeError)> {
+        let _guard = self.reconcile.lock().await;
+        let serving: HashMap<TenantId, Arc<TenantExtensionRuntime>> = state
+            .deps
+            .protocol
+            .extensions
+            .runtimes()
+            .into_iter()
+            .map(|runtime| (runtime.tenant_id().clone(), runtime))
+            .collect();
+        let stale: Vec<TenantObservers> = {
+            let mut tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+            let gone: Vec<TenantId> = tenants
+                .iter()
+                .filter(|(tenant_id, observers)| {
+                    !serving
+                        .get(*tenant_id)
+                        .is_some_and(|runtime| Arc::ptr_eq(runtime, &observers.runtime))
+                })
+                .map(|(tenant_id, _)| tenant_id.clone())
+                .collect();
+            gone.iter().filter_map(|id| tenants.remove(id)).collect()
+        };
+        // A replaced generation's actors are gone before the next one's rows
+        // are written, so two generations never run side by side.
+        for observers in stale {
+            observers.stop().await;
+        }
+        let missing: Vec<_> = {
+            let tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+            serving
+                .into_iter()
+                .filter(|(tenant_id, _)| !tenants.contains_key(tenant_id))
+                .collect()
+        };
+        let mut failures = Vec::new();
+        for (tenant_id, runtime) in missing {
+            match self.start_tenant(state, &runtime).await {
+                Ok(observers) => {
+                    self.tenants
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(tenant_id, observers);
+                }
+                Err(error) => failures.push((tenant_id, error)),
+            }
+        }
+        failures
+    }
+
+    /// Record `runtime`'s configured observers and start one actor for each.
+    async fn start_tenant(
+        &self,
+        state: &Arc<WebSocketState>,
+        runtime: &Arc<TenantExtensionRuntime>,
+    ) -> Result<TenantObservers, ObservationRuntimeError> {
+        let configured = runtime.manager().configured_room_observers();
+        let muc_domain = runtime.muc_domain();
+        let authority = &state.deps.protocol.ingress;
+        if !configured.is_empty() {
             crate::ingress_uow::run_with_retry(5, || async {
                 let mut tx = authority.observation_transaction().await?;
                 RoomObservationRepository::sync_configured(
                     &mut tx,
                     muc_domain,
-                    configured,
+                    &configured,
                     crate::time::now_ms(),
                 )
                 .await?;
@@ -122,29 +244,27 @@ impl RoomObservationActors {
             .await
             .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))?;
         }
+        let stop = self.cancellation.child_token();
         let tasks = TaskTracker::new();
-        let process_limit = Arc::new(Semaphore::new(32));
-        let cancellation = authority.observation_cancellation();
         let mut mailboxes = HashMap::new();
-        for (tenant_id, muc_domain, configured) in tenants {
-            for observer in configured {
-                let (sender, receiver) = mpsc::channel(128);
-                mailboxes.insert(
-                    (tenant_id.clone(), observer.plugin.clone()),
-                    (observer.clone(), sender.clone()),
-                );
-                tasks.spawn(actor::run(
-                    Arc::downgrade(state),
-                    muc_domain.clone(),
-                    observer,
-                    receiver,
-                    process_limit.clone(),
-                    cancellation.clone(),
-                ));
-            }
+        for observer in configured {
+            let (sender, receiver) = mpsc::channel(128);
+            mailboxes.insert(observer.plugin.clone(), (observer.clone(), sender));
+            tasks.spawn(actor::run(
+                Arc::downgrade(state),
+                muc_domain.clone(),
+                observer,
+                receiver,
+                self.process_limit.clone(),
+                stop.clone(),
+            ));
         }
-        authority.bind_room_observers(Arc::new(Self { mailboxes, tasks }));
-        Ok(())
+        Ok(TenantObservers {
+            runtime: Arc::clone(runtime),
+            mailboxes,
+            stop,
+            tasks,
+        })
     }
 
     pub(crate) async fn notify_room(
@@ -154,16 +274,28 @@ impl RoomObservationActors {
         plugin: &PluginId,
     ) {
         // The observer that wakes is the one of the tenant hosting the room.
-        let Some((tenant_id, _)) = room_observer_manager(state, room) else {
+        let Some((tenant_id, manager)) = room_observer_manager(state, room) else {
             return;
         };
-        let Some((observer, sender)) = self.mailboxes.get(&(tenant_id, plugin.clone())) else {
-            return;
+        let (observer, sender) = {
+            let tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+            // Observers of a runtime that is being replaced take no wake-up;
+            // durable recovery reaches the rooms through its successor.
+            let Some(observers) = tenants
+                .get(&tenant_id)
+                .filter(|observers| Arc::ptr_eq(observers.runtime.manager(), &manager))
+            else {
+                return;
+            };
+            let Some((observer, sender)) = observers.mailboxes.get(plugin) else {
+                return;
+            };
+            (observer.clone(), sender.clone())
         };
         if !observer.scope.includes(room) {
             return;
         }
-        let subscription = subscription(observer, room.clone());
+        let subscription = subscription(&observer, room.clone());
         // The same path repairs subscriptions on a newly reclaimed actor.
         if let Ok(Some(actor)) = state
             .deps
@@ -198,8 +330,39 @@ impl RoomObservationActors {
     }
 
     pub(crate) async fn join(&self) {
-        self.tasks.close();
-        self.tasks.wait().await;
+        self.watcher.close();
+        self.watcher.wait().await;
+        let _guard = self.reconcile.lock().await;
+        let tenants: Vec<_> = self
+            .tenants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, observers)| observers)
+            .collect();
+        for observers in tenants {
+            observers.stop().await;
+        }
+    }
+
+    /// The generations of the observer actors that run for each tenant that
+    /// runs any.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn running_observers(&self) -> std::collections::BTreeMap<TenantId, Vec<u64>> {
+        let tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+        tenants
+            .iter()
+            .filter_map(|(tenant_id, observers)| {
+                let mut generations: Vec<u64> = observers
+                    .mailboxes
+                    .values()
+                    .filter(|(_, sender)| !sender.is_closed())
+                    .map(|(observer, _)| observer.generation.get())
+                    .collect();
+                generations.sort_unstable();
+                (!generations.is_empty()).then(|| (tenant_id.clone(), generations))
+            })
+            .collect()
     }
 }
 

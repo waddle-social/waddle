@@ -557,6 +557,49 @@ pub fn effective_policy(
     })
 }
 
+/// The policy and runtime that serve `manager` as the runtime of the tenant
+/// `input` describes, with commands registered by `installer`.
+async fn fixed_runtime(
+    input: &TenantExtensionsInput,
+    manager: Arc<ExtensionManager>,
+    installer: &dyn ExtensionCommandInstaller,
+    generation: u64,
+) -> (Arc<TenantExtensionsPolicy>, Arc<TenantExtensionRuntime>) {
+    let plugins: BTreeSet<PluginId> = manager
+        .configured_plugins()
+        .map(|(manifest, _)| manifest.id)
+        .collect();
+    let policy = Arc::new(TenantExtensionsPolicy {
+        plugins,
+        settings: if input.deployment_default && input.manifest.is_none() {
+            ModuleSettings::Deployment
+        } else {
+            ModuleSettings::Tenant(BTreeMap::new())
+        },
+    });
+    let ingress = match policy.settings {
+        ModuleSettings::Deployment => RuntimeIngress::Deployment,
+        ModuleSettings::Tenant(_) => {
+            RuntimeIngress::Tenant(Arc::new(ProviderIngressRegistry::default()))
+        }
+    };
+    let runtime = TenantExtensionRuntime {
+        tenant_id: input.tenant_id.clone(),
+        account_domain: input.account_domain.clone(),
+        muc_domain: input.muc_domain.clone(),
+        extensions_service: input.extensions_service.clone(),
+        generation,
+        policy: Arc::clone(&policy),
+        modules: Vec::new(),
+        ingress,
+        manager,
+        commands: Arc::new(CommandRegistry::for_tenant(input.tenant_id.clone())),
+        live: CancellationToken::new(),
+    };
+    installer.install(&runtime).await;
+    (policy, Arc::new(runtime))
+}
+
 type RuntimeMap = HashMap<TenantId, Arc<TenantExtensionRuntime>>;
 type PolicyMap = HashMap<TenantId, Arc<TenantExtensionsPolicy>>;
 
@@ -567,6 +610,8 @@ pub struct TenantExtensions {
     runtimes: RwLock<Arc<RuntimeMap>>,
     generation: AtomicU64,
     reconcile: tokio::sync::Mutex<()>,
+    /// Raised whenever a reconcile pass changes a tenant's runtime.
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for TenantExtensions {
@@ -603,6 +648,7 @@ impl TenantExtensions {
             runtimes: RwLock::new(Arc::new(HashMap::new())),
             generation: AtomicU64::new(0),
             reconcile: tokio::sync::Mutex::new(()),
+            changes: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -626,40 +672,9 @@ impl TenantExtensions {
         let mut policies = PolicyMap::new();
         let mut runtimes = RuntimeMap::new();
         for (input, manager) in tenants {
-            let plugins: BTreeSet<PluginId> = manager
-                .configured_plugins()
-                .map(|(manifest, _)| manifest.id)
-                .collect();
-            let policy = Arc::new(TenantExtensionsPolicy {
-                plugins,
-                settings: if input.deployment_default && input.manifest.is_none() {
-                    ModuleSettings::Deployment
-                } else {
-                    ModuleSettings::Tenant(BTreeMap::new())
-                },
-            });
-            let ingress = match policy.settings {
-                ModuleSettings::Deployment => RuntimeIngress::Deployment,
-                ModuleSettings::Tenant(_) => {
-                    RuntimeIngress::Tenant(Arc::new(ProviderIngressRegistry::default()))
-                }
-            };
-            let runtime = TenantExtensionRuntime {
-                tenant_id: input.tenant_id.clone(),
-                account_domain: input.account_domain.clone(),
-                muc_domain: input.muc_domain.clone(),
-                extensions_service: input.extensions_service.clone(),
-                generation: 1,
-                policy: Arc::clone(&policy),
-                modules: Vec::new(),
-                ingress,
-                manager,
-                commands: Arc::new(CommandRegistry::for_tenant(input.tenant_id.clone())),
-                live: CancellationToken::new(),
-            };
-            installer.install(&runtime).await;
+            let (policy, runtime) = fixed_runtime(&input, manager, installer, 1).await;
             policies.insert(input.tenant_id.clone(), policy);
-            runtimes.insert(input.tenant_id, Arc::new(runtime));
+            runtimes.insert(input.tenant_id, runtime);
         }
         Self {
             builder: None,
@@ -667,7 +682,41 @@ impl TenantExtensions {
             runtimes: RwLock::new(Arc::new(runtimes)),
             generation: AtomicU64::new(1),
             reconcile: tokio::sync::Mutex::new(()),
+            changes: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    /// Make `manager` the runtime of the tenant `input` describes, or remove
+    /// the tenant's runtime when `manager` is `None`, as a reconcile pass
+    /// that rebuilt or dropped it would, for suites that follow runtime
+    /// changes of a registry built with [`Self::fixed`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn replace_fixed_tenant(
+        &self,
+        input: TenantExtensionsInput,
+        manager: Option<Arc<ExtensionManager>>,
+        installer: &dyn ExtensionCommandInstaller,
+    ) {
+        let _guard = self.reconcile.lock().await;
+        let mut policies = (*self.policies_snapshot()).clone();
+        let mut runtimes = (*self.runtimes_snapshot()).clone();
+        if let Some(old) = runtimes.remove(&input.tenant_id) {
+            old.live.cancel();
+        }
+        policies.remove(&input.tenant_id);
+        if let Some(manager) = manager {
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let (policy, runtime) = fixed_runtime(&input, manager, installer, generation).await;
+            policies.insert(input.tenant_id.clone(), policy);
+            runtimes.insert(input.tenant_id, runtime);
+        }
+        if let Ok(mut guard) = self.policies.write() {
+            *guard = Arc::new(policies);
+        }
+        if let Ok(mut guard) = self.runtimes.write() {
+            *guard = Arc::new(runtimes);
+        }
+        self.changes.send_modify(|version| *version += 1);
     }
 
     /// A registry serving no tenant.
@@ -678,6 +727,7 @@ impl TenantExtensions {
             runtimes: RwLock::new(Arc::new(HashMap::new())),
             generation: AtomicU64::new(0),
             reconcile: tokio::sync::Mutex::new(()),
+            changes: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -817,6 +867,15 @@ impl TenantExtensions {
         if let Ok(mut guard) = self.runtimes.write() {
             *guard = Arc::new(next);
         }
+        if !changed.is_empty() {
+            self.changes.send_modify(|version| *version += 1);
+        }
         (changed, errors)
+    }
+
+    /// A receiver raised after every reconcile pass that changed a tenant's
+    /// runtime, for a consumer that keeps its own state per runtime.
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 }

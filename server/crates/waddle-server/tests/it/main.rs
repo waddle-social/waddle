@@ -153,6 +153,7 @@ pub mod tenant_push_identity;
 pub mod tenant_quotas;
 pub mod tenant_registry_scoping;
 pub mod tenant_resource_semaphores;
+pub mod tenant_room_observer_reload;
 pub mod tenant_room_observer_storage;
 pub mod tenant_runtime_context;
 pub mod tenant_scoped_accounts;
