@@ -229,4 +229,11 @@ pub trait DestructionLedgerStore: Send + Sync {
     ) -> Result<u64, LedgerError>;
 
     async fn delete_envelopes_for_tenant(&self, tenant_id: &TenantId) -> Result<u64, LedgerError>;
+
+    /// Deletes the enrollment nonce rows of one tenant. The destruction ledger
+    /// and retired-account registry are append-only and are never touched.
+    async fn delete_enrollment_nonces_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<u64, LedgerError>;
 }
