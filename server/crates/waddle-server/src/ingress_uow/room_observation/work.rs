@@ -485,8 +485,12 @@ pub(super) async fn finish(
     Ok(true)
 }
 
+/// The rooms of the tenant whose MUC service is `muc_domain` where `observer`
+/// has work or a publication due. A room of another tenant is never due, even
+/// when the observer's scope names it.
 pub(super) async fn due_rooms(
     tx: &mut IngressUowTransaction<'_>,
+    muc_domain: &jid::DomainPart,
     observer: &ConfiguredRoomObserver,
     after: Option<&BareJid>,
     now_ms: i64,
@@ -504,6 +508,7 @@ pub(super) async fn due_rooms(
             for room in configured
                 .iter()
                 .filter(|room| after.is_none_or(|cursor| room.to_string() > cursor.to_string()))
+                .filter(|room| room.domain().as_str() == muc_domain.as_str())
             {
                 if room_due(tx, observer, room, now_ms).await? {
                     rooms.push(room.clone());
@@ -513,7 +518,10 @@ pub(super) async fn due_rooms(
                 }
             }
             if rooms.is_empty() && after.is_some() {
-                for room in &configured {
+                for room in configured
+                    .iter()
+                    .filter(|room| room.domain().as_str() == muc_domain.as_str())
+                {
                     if room_due(tx, observer, room, now_ms).await? {
                         rooms.push(room.clone());
                         if rooms.len() >= limit as usize {
@@ -525,9 +533,9 @@ pub(super) async fn due_rooms(
             Ok(rooms)
         }
         RoomObservationScope::AllHostedRooms => {
-            let rooms = all_rooms_page(tx, observer, after, now_ms, limit).await?;
+            let rooms = all_rooms_page(tx, muc_domain, observer, after, now_ms, limit).await?;
             if rooms.is_empty() && after.is_some() {
-                all_rooms_page(tx, observer, None, now_ms, limit).await
+                all_rooms_page(tx, muc_domain, observer, None, now_ms, limit).await
             } else {
                 Ok(rooms)
             }
@@ -570,6 +578,7 @@ async fn room_due(
 
 async fn all_rooms_page(
     tx: &mut IngressUowTransaction<'_>,
+    muc_domain: &jid::DomainPart,
     observer: &ConfiguredRoomObserver,
     after: Option<&BareJid>,
     now_ms: i64,
@@ -579,8 +588,8 @@ async fn all_rooms_page(
         .map_err(|_| ObservationError::GenerationOutOfRange)?;
     let cursor = after.map(ToString::to_string).unwrap_or_default();
     let mut rows = tx.transaction_mut().query(
-        "SELECT room_jid FROM extension_room_observation_work WHERE plugin_id = ? AND generation = ? AND identity = ? AND room_jid > ? AND ((status = 'pending' AND due_at_ms <= ?) OR (status IN ('leased', 'started') AND lease_until_ms <= ?)) UNION SELECT room_jid FROM extension_room_publications WHERE plugin_id = ? AND generation = ? AND identity = ? AND room_jid > ? AND status = 'pending' ORDER BY room_jid LIMIT ?",
-        crate::db_params![observer.plugin.as_str(), generation, observer.identity.as_str(), &cursor, now_ms, now_ms, observer.plugin.as_str(), generation, observer.identity.as_str(), &cursor, i64::from(limit)],
+        "SELECT room_jid FROM extension_room_observation_work WHERE plugin_id = ? AND generation = ? AND identity = ? AND substr(room_jid, instr(room_jid, '@') + 1) = ? AND room_jid > ? AND ((status = 'pending' AND due_at_ms <= ?) OR (status IN ('leased', 'started') AND lease_until_ms <= ?)) UNION SELECT room_jid FROM extension_room_publications WHERE plugin_id = ? AND generation = ? AND identity = ? AND substr(room_jid, instr(room_jid, '@') + 1) = ? AND room_jid > ? AND status = 'pending' ORDER BY room_jid LIMIT ?",
+        crate::db_params![observer.plugin.as_str(), generation, observer.identity.as_str(), muc_domain.as_str(), &cursor, now_ms, now_ms, observer.plugin.as_str(), generation, observer.identity.as_str(), muc_domain.as_str(), &cursor, i64::from(limit)],
     ).await?;
     let mut rooms = Vec::new();
     while let Some(row) = rows.next().await? {

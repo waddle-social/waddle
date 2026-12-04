@@ -5,7 +5,7 @@ use crate::ingress_uow::IngressUowTransaction;
 use crate::ingress_uow::ObservationWork;
 use crate::ingress_uow::RoomObservationRepository;
 use crate::server::routes::websocket::WebSocketState;
-use jid::BareJid;
+use jid::{BareJid, DomainPart};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use waddle_xmpp::muc::room_registry_actor::GetOrRestoreDurableRoom;
 
 pub(super) async fn run(
     state: Weak<WebSocketState>,
+    muc_domain: DomainPart,
     observer: ConfiguredRoomObserver,
     mut receiver: mpsc::Receiver<BareJid>,
     process_limit: Arc<Semaphore>,
@@ -53,7 +54,7 @@ pub(super) async fn run(
             },
             _ = tick.tick() => {
                 let Some(state) = state.upgrade() else { break; };
-                match due_rooms(&state, &observer, recovery_cursor.as_ref()).await {
+                match due_rooms(&state, &muc_domain, &observer, recovery_cursor.as_ref()).await {
                     Ok(rooms) => {
                         recovery_cursor = rooms.last().cloned();
                         for room in rooms { scheduler.wake(room); }
@@ -86,6 +87,7 @@ pub(super) async fn run(
 
 async fn due_rooms(
     state: &WebSocketState,
+    muc_domain: &DomainPart,
     observer: &ConfiguredRoomObserver,
     after: Option<&BareJid>,
 ) -> Result<Vec<BareJid>, ObservationRuntimeError> {
@@ -95,9 +97,15 @@ async fn due_rooms(
         .ingress
         .observation_transaction()
         .await?;
-    let rooms =
-        RoomObservationRepository::due_rooms(&mut tx, observer, after, crate::time::now_ms(), 512)
-            .await?;
+    let rooms = RoomObservationRepository::due_rooms(
+        &mut tx,
+        muc_domain,
+        observer,
+        after,
+        crate::time::now_ms(),
+        512,
+    )
+    .await?;
     tx.commit().await?;
     Ok(rooms)
 }
@@ -107,10 +115,10 @@ async fn process_room(
     subscription: &RoomObservationSubscription,
 ) -> Result<bool, ObservationRuntimeError> {
     // Observers see only rooms of their own tenant, including work that
-    // predates this check.
-    if !super::observer_tenant_owns_room(state, &subscription.room) {
+    // predates this check: the manager is the one of the room's tenant.
+    let Some((_, manager)) = super::room_observer_manager(state, &subscription.room) else {
         return Ok(false);
-    }
+    };
     // Only the current hosted-room owner invokes an installation observer.
     if !matches!(
         state
@@ -127,9 +135,6 @@ async fn process_room(
         return Ok(false);
     }
     super::publication::publish_pending(state, subscription).await?;
-    let Some(manager) = super::observer_manager(state) else {
-        return Ok(false);
-    };
     let authority = &state.deps.protocol.ingress;
     let work = crate::ingress_uow::run_with_retry(5, || async {
         let mut tx = authority.observation_transaction().await?;

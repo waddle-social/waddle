@@ -68,7 +68,7 @@ impl TenantConnectionLedger {
         let mut open = self
             .open
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         let count = open.entry(tenant.clone()).or_insert(0);
         if let Some(limit) = limit {
             if *count >= limit {
@@ -86,7 +86,7 @@ impl TenantConnectionLedger {
     pub fn open_count(&self, tenant: &TenantId) -> u32 {
         self.open
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
             .get(tenant)
             .copied()
             .unwrap_or(0)
@@ -113,7 +113,7 @@ impl Drop for TenantConnectionPermit {
             .ledger
             .open
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         if let Some(count) = open.get_mut(&self.tenant) {
             *count = count.saturating_sub(1);
             if *count == 0 {
@@ -139,7 +139,7 @@ impl TenantRoomAdmission {
             let mut locks = self
                 .locks
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             Arc::clone(locks.entry(tenant.clone()).or_default())
         };
         lock.lock_owned().await

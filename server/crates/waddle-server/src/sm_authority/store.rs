@@ -105,7 +105,7 @@ impl DurableSmStore {
         &self,
         session: SmSessionKey,
     ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let record = record::load(&mut tx, session).await?;
         tx.rollback().await?;
         Ok(record)
