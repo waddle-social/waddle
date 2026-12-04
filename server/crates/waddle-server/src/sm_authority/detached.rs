@@ -112,7 +112,7 @@ impl DurableSmStore {
         resource: &FullJid,
         now: DateTime<Utc>,
     ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let sessions = record::load_resource(&mut tx, resource).await?;
         tx.rollback().await?;
         Ok(sessions
@@ -277,6 +277,15 @@ impl DurableDetachedSessions for DurableDetachedRecipients {
                     FenceError::StaleGeneration { .. },
                 ))) if attempts < ADMISSION_ATTEMPTS => {
                     tracing::debug!(%stream_id, "detached durable SM session was resumed during an admission; reading it again");
+                }
+                // A storage failure is not a refusal: the frame may belong to a
+                // live detached session, so the caller must see an outage
+                // rather than "no session".
+                Err(AdmissionError::Rejected(AdmissionRejection::Store(error))) => {
+                    warn!(%stream_id, %error, "detached durable SM admission failed in storage");
+                    return Err(SmRegistryError::StorageUnavailable(
+                        StorageOutageCause::Backend,
+                    ));
                 }
                 // A known refusal: the session went live, ended, moved or is
                 // full. Nothing is in its custody.

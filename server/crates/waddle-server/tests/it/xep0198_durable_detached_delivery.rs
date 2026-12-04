@@ -18,6 +18,7 @@ use waddle_xmpp::stream_management::SM_NS;
 const ACCOUNTS: &[(&str, &str)] = &[
     ("alice", "durable-detached-alice"),
     ("bob", "durable-detached-bob"),
+    ("carol", "durable-detached-carol"),
 ];
 const DURABLE: (&str, &str) = ("WADDLE_XMPP_DURABLE_SM", "durable");
 const STATE_DETACHED: i64 = 2;
@@ -326,4 +327,77 @@ async fn a_bare_jid_message_reaches_the_live_resource_and_the_detached_session()
         ["b1"],
         "the detached session replays the message once"
     );
+}
+
+/// A contact's resumable phone: subscribed to alice, presence-available,
+/// then its transport lost. Returns the detached session's id.
+async fn detached_subscriber(
+    fixture: &Fixture,
+    alice: &mut WsXmppClient,
+    account: usize,
+) -> String {
+    let name = ACCOUNTS[account].0;
+    let mut contact = authenticate(&fixture.server, account).await;
+    contact.bind("phone").await.expect("bind phone");
+    send_element(
+        &mut contact,
+        sm("enable").attr(nc!("resume"), "true").build(),
+    )
+    .await;
+    recv_sm(&mut contact, "enabled").await;
+    send_element(&mut contact, presence()).await;
+    contact
+        .send(r#"<presence xmlns="jabber:client" type="subscribe" to="alice@localhost"/>"#)
+        .await
+        .expect("subscribe");
+    alice
+        .recv_matching(|frame| {
+            frame.contains("type='subscribe'") && frame.contains(&format!("from='{name}@"))
+        })
+        .await
+        .expect("alice receives the subscribe");
+    alice
+        .send(&format!(
+            r#"<presence xmlns="jabber:client" type="subscribed" to="{name}@localhost"/>"#
+        ))
+        .await
+        .expect("approve");
+    contact
+        .recv_matching_within(Duration::from_secs(10), |frame| {
+            frame.contains("<presence") && frame.contains("from='alice@localhost")
+        })
+        .await
+        .expect("contact receives alice's presence once subscribed");
+    drain_counted(&mut contact, Duration::from_secs(1)).await;
+    drop(contact);
+    wait_for_session(
+        &fixture.server,
+        &format!("{name}@localhost/phone"),
+        Duration::from_secs(15),
+        |row| row.state == STATE_DETACHED,
+    )
+    .await
+    .session_id
+}
+
+/// Alice's presence broadcast fans out to subscribers on one task. Two of
+/// them are detached durable sessions, each admitted in its own write
+/// transaction; neither admission may fail the other's.
+#[tokio::test]
+async fn a_presence_broadcast_is_retained_by_every_detached_durable_subscriber() {
+    let fixture = fixture().await;
+    let mut alice = authenticate(&fixture.server, 0).await;
+    alice.bind("desk").await.expect("bind desk");
+    send_element(&mut alice, presence()).await;
+    let bob_session = detached_subscriber(&fixture, &mut alice, 1).await;
+    let carol_session = detached_subscriber(&fixture, &mut alice, 2).await;
+
+    let before = (
+        retained_frames(&fixture.server, &bob_session).await,
+        retained_frames(&fixture.server, &carol_session).await,
+    );
+    send_element(&mut alice, presence()).await;
+
+    wait_for_retained(&fixture.server, &bob_session, before.0 + 1).await;
+    wait_for_retained(&fixture.server, &carol_session, before.1 + 1).await;
 }

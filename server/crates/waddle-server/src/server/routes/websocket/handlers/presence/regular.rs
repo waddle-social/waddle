@@ -792,71 +792,76 @@ async fn broadcast_presence_to_subscribers(
 
     let sender_blocklist_ref = &sender_blocklist;
     futures::stream::iter(targets)
-        .for_each_concurrent(PRESENCE_FANOUT_CONCURRENCY, |subscriber_bare| async move {
-            // RFC 6121 §4.4.2: relay the user's own stanza (readdressed), never a
-            // rebuild — a rebuild drops extensions and would misattribute the
-            // server's XEP-0115 caps to the contact (issue #1101).
-            let mut relayed = presence.clone();
-            relayed.from = Some(Jid::from(sender_jid.clone()));
-            relayed.to = Some(Jid::from(subscriber_bare.clone()));
-            // A remote contact's server receives the presence through the
-            // remote route (RFC 6121 §4.2.2, §4.4.2; gate G18). A refusal, such
-            // as a full queue for the contact's domain, drops it.
-            if super::remote::is_remote_contact(state, &subscriber_bare) {
-                let _ = super::remote::offer_presence(state, relayed).await;
-                return;
-            }
-            let stanza = Stanza::Presence(relayed);
-            if super::subscription::try_route_presence_to_bare_remote(
-                state,
-                &subscriber_bare,
-                &stanza,
-                ordered_relay_origin,
-            )
-            .await
-            {
-                return;
-            }
-            let live_resources: Vec<FullJid> =
-                crate::server::routes::websocket::handlers::account_reads::available_resources(
+        .for_each_concurrent(PRESENCE_FANOUT_CONCURRENCY, |subscriber_bare| {
+            // Each branch is its own re-entrancy scope: branches share one task,
+            // and one that admits to a durable detached SM session opens a write
+            // transaction that must not collide with a sibling's.
+            waddle_tenancy::reentrancy_scope(async move {
+                // RFC 6121 §4.4.2: relay the user's own stanza (readdressed), never a
+                // rebuild — a rebuild drops extensions and would misattribute the
+                // server's XEP-0115 caps to the contact (issue #1101).
+                let mut relayed = presence.clone();
+                relayed.from = Some(Jid::from(sender_jid.clone()));
+                relayed.to = Some(Jid::from(subscriber_bare.clone()));
+                // A remote contact's server receives the presence through the
+                // remote route (RFC 6121 §4.2.2, §4.4.2; gate G18). A refusal, such
+                // as a full queue for the contact's domain, drops it.
+                if super::remote::is_remote_contact(state, &subscriber_bare) {
+                    let _ = super::remote::offer_presence(state, relayed).await;
+                    return;
+                }
+                let stanza = Stanza::Presence(relayed);
+                if super::subscription::try_route_presence_to_bare_remote(
                     state,
                     &subscriber_bare,
+                    &stanza,
+                    ordered_relay_origin,
                 )
                 .await
-                .into_iter()
-                .map(|(jid, _)| jid)
-                .collect();
-            let mut excluded_resources = Vec::with_capacity(live_resources.len());
-            for resource in live_resources {
-                if sender_blocklist_ref.contains_jid(&Jid::from(resource.clone())) {
-                    excluded_resources.push(resource);
-                    continue;
-                }
-                match state
-                    .deps
-                    .protocol
-                    .connection_registry
-                    .try_send_to(&resource, stanza.clone())
                 {
-                    waddle_xmpp::registry::BroadcastOutcome::Delivered
-                    | waddle_xmpp::registry::BroadcastOutcome::DroppedFull => {
-                        excluded_resources.push(resource);
-                    }
-                    waddle_xmpp::registry::BroadcastOutcome::NotConnected
-                    | waddle_xmpp::registry::BroadcastOutcome::DroppedClosed => {}
+                    return;
                 }
-            }
-            // Exclude delivered and backpressured live resources (which are not
-            // detached), while allowing NotConnected / DroppedClosed resources
-            // that detached mid-fanout to fall through to detached SM recording.
-            record_stanza_for_detached_available_resources_excluding(
-                state,
-                &subscriber_bare,
-                &stanza,
-                "presence broadcast",
-                &excluded_resources,
-            )
-            .await;
+                let live_resources: Vec<FullJid> =
+                    crate::server::routes::websocket::handlers::account_reads::available_resources(
+                        state,
+                        &subscriber_bare,
+                    )
+                    .await
+                    .into_iter()
+                    .map(|(jid, _)| jid)
+                    .collect();
+                let mut excluded_resources = Vec::with_capacity(live_resources.len());
+                for resource in live_resources {
+                    if sender_blocklist_ref.contains_jid(&Jid::from(resource.clone())) {
+                        excluded_resources.push(resource);
+                        continue;
+                    }
+                    match state
+                        .deps
+                        .protocol
+                        .connection_registry
+                        .try_send_to(&resource, stanza.clone())
+                    {
+                        waddle_xmpp::registry::BroadcastOutcome::Delivered
+                        | waddle_xmpp::registry::BroadcastOutcome::DroppedFull => {
+                            excluded_resources.push(resource);
+                        }
+                        waddle_xmpp::registry::BroadcastOutcome::NotConnected
+                        | waddle_xmpp::registry::BroadcastOutcome::DroppedClosed => {}
+                    }
+                }
+                // Exclude delivered and backpressured live resources (which are not
+                // detached), while allowing NotConnected / DroppedClosed resources
+                // that detached mid-fanout to fall through to detached SM recording.
+                record_stanza_for_detached_available_resources_excluding(
+                    state,
+                    &subscriber_bare,
+                    &stanza,
+                    "presence broadcast",
+                    &excluded_resources,
+                )
+                .await;
+            })
         })
         .await;
 }

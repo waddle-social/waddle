@@ -167,9 +167,14 @@ mod tests {
         )
         .await
         .expect("canonical");
-        RoomObservationRepository::sync_configured(&mut tx, &[observer], now.timestamp_millis())
-            .await
-            .expect("config");
+        RoomObservationRepository::sync_configured(
+            &mut tx,
+            &subscription.room.domain().to_owned(),
+            &[observer],
+            now.timestamp_millis(),
+        )
+        .await
+        .expect("config");
         EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
             .await
             .expect("intent");

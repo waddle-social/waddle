@@ -48,7 +48,10 @@ pub(super) async fn execute_ready(
     let state = tokio::sync::Mutex::new(batch);
     futures::future::join_all(ready.into_iter().map(|(index, planned)| {
         let state = &state;
-        async move {
+        // Each branch is its own re-entrancy scope: the branches run on one
+        // task, and each records its receipt in a write transaction that must
+        // not collide with a sibling's.
+        waddle_tenancy::reentrancy_scope(async move {
             let effect = &decision.external[index];
             let already_receipted = !decision.external_receipts[index].is_empty()
                 && decision.external_receipts[index]
@@ -123,7 +126,7 @@ pub(super) async fn execute_ready(
                     }
                 }
             }
-        }
+        })
     }))
     .await;
 }

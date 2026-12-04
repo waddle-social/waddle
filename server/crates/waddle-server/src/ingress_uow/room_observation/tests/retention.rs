@@ -47,9 +47,14 @@ async fn seed(
     let key = MessageKey::new();
     let mut tx = fixture.uow.begin().await.expect("seed");
     record_message(&mut tx, key).await;
-    Repo::sync_configured(&mut tx, std::slice::from_ref(observer), ms(at))
-        .await
-        .expect("sync");
+    Repo::sync_configured(
+        &mut tx,
+        &super::muc(),
+        std::slice::from_ref(observer),
+        ms(at),
+    )
+    .await
+    .expect("sync");
     capture(
         &mut tx,
         key,

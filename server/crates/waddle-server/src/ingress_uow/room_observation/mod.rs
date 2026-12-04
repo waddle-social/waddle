@@ -140,12 +140,16 @@ pub struct RoomPublication {
 pub struct RoomObservationRepository;
 
 impl RoomObservationRepository {
+    /// Reconcile the observers of the tenant whose MUC service is
+    /// `muc_domain`, the domain of every room they may observe. Observers of
+    /// other tenants are left as they are.
     pub async fn sync_configured(
         tx: &mut super::IngressUowTransaction<'_>,
+        muc_domain: &jid::DomainPart,
         configured: &[ConfiguredRoomObserver],
         now_ms: i64,
     ) -> Result<(), ObservationError> {
-        sources::sync_configured(tx, configured, now_ms).await
+        sources::sync_configured(tx, muc_domain, configured, now_ms).await
     }
 
     pub async fn capture(
@@ -202,14 +206,17 @@ impl RoomObservationRepository {
         work::finish(tx, work, outcome, now_ms).await
     }
 
+    /// The rooms of the tenant whose MUC service is `muc_domain` where
+    /// `observer` has work due.
     pub async fn due_rooms(
         tx: &mut super::IngressUowTransaction<'_>,
+        muc_domain: &jid::DomainPart,
         observer: &ConfiguredRoomObserver,
         after: Option<&jid::BareJid>,
         now_ms: i64,
         limit: u32,
     ) -> Result<Vec<jid::BareJid>, ObservationError> {
-        work::due_rooms(tx, observer, after, now_ms, limit).await
+        work::due_rooms(tx, muc_domain, observer, after, now_ms, limit).await
     }
 
     pub async fn publication(

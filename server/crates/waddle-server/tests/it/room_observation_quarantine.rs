@@ -100,9 +100,14 @@ async fn seed_work(
     )
     .await
     .expect("canonical");
-    RoomObservationRepository::sync_configured(&mut tx, std::slice::from_ref(obs), now_ms)
-        .await
-        .expect("sync");
+    RoomObservationRepository::sync_configured(
+        &mut tx,
+        &room().domain().to_owned(),
+        std::slice::from_ref(obs),
+        now_ms,
+    )
+    .await
+    .expect("sync");
     EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
         .await
         .expect("reconcile");
@@ -161,12 +166,17 @@ async fn expired_started_lease_and_unresolved_failure_quarantine_without_redispa
         .await
         .expect("claim quarantines")
         .is_none());
-    assert!(
-        RoomObservationRepository::due_rooms(&mut tx, &obs, None, expired_at + 180_000, 10)
-            .await
-            .expect("due rooms")
-            .is_empty()
-    );
+    assert!(RoomObservationRepository::due_rooms(
+        &mut tx,
+        &room().domain().to_owned(),
+        &obs,
+        None,
+        expired_at + 180_000,
+        10,
+    )
+    .await
+    .expect("due rooms")
+    .is_empty());
     tx.commit().await.expect("commit quarantine");
 
     assert_eq!(
