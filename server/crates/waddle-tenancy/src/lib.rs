@@ -15,6 +15,6 @@ pub use quiesce::{
 };
 pub use spiffe_x509::{extract_spiffe_id_from_der, spiffe_matches_cell_role, SpiffeCertError};
 pub use tenant_db::{
-    build_template, provision_from_template, OpenLimit, Row as TenantRow, TenantDb, TenantDbError,
-    TenantDbOptions, Tx as TenantTx, Value as TenantValue,
+    build_template, provision_from_template, reentrancy_scope, OpenLimit, Row as TenantRow,
+    TenantDb, TenantDbError, TenantDbOptions, Tx as TenantTx, Value as TenantValue,
 };

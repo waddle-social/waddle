@@ -89,6 +89,7 @@ pub mod permission_openfga_modular_models;
 pub mod permission_spicedb_id_limit;
 pub mod permission_spicedb_tenant_scoping;
 pub mod placement_write_and_worker_fencing;
+pub mod profile_backfill_tenant_turso;
 pub mod proto_calendar_overrides_ws;
 pub mod proto_calendar_rsvp_ws;
 pub mod proto_calendar_xcal_ws;
