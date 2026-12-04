@@ -39,6 +39,7 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
     RejectedManifestFile, TenantManifestSpec,
 };
+use crate::server::tenant_quotas::TenantQuotas;
 use crate::server::tenant_scope::TenantKey;
 
 /// Default poll interval for `/etc/waddle/tenants` ConfigMap hot-reload.
@@ -69,6 +70,9 @@ pub struct ResolvedTenant {
     /// GIF search (manifest `gifProxyOrigin`, or `WADDLE_GIF_PROXY_ORIGIN`
     /// for the default tenant). Advertised in `/api/auth/session`.
     pub gif_proxy_origin: Option<Origin>,
+    /// The resource limits this tenant's manifest sets (`quotas`); the
+    /// default tenant of a single-tenant deployment has none.
+    pub quotas: TenantQuotas,
 }
 
 impl ResolvedTenant {
@@ -100,6 +104,7 @@ impl ResolvedTenant {
             owners,
             cors_origins: Vec::new(),
             gif_proxy_origin: None,
+            quotas: TenantQuotas::default(),
         })
     }
 
@@ -974,6 +979,8 @@ impl TenantHostResolver {
             None => None,
         };
 
+        let quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
+
         let mut hosts: Vec<(String, ResolvedTenant)> = Vec::new();
         for raw_host in raw_hosts {
             let canonical_host = normalize_manifest_hostname(raw_host).map_err(|reason| {
@@ -1001,6 +1008,7 @@ impl TenantHostResolver {
                     owners: spec.owners.clone(),
                     cors_origins: cors_origins.clone(),
                     gif_proxy_origin: gif_proxy_origin.clone(),
+                    quotas,
                 },
             ));
         }

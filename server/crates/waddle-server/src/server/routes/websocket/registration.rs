@@ -229,11 +229,46 @@ pub(super) enum RegistrationAfterFrame {
     /// neither a fresh binding nor a resume of one is published, and the
     /// stream ends with `<not-authorized/>`.
     AccountRetired,
+    /// The account's tenant already has as many bound sessions as its
+    /// `maxConcurrentConnections` quota allows. The stream ends with
+    /// `<resource-constraint/>`.
+    TenantConnectionQuotaReached,
     AuthorityRevoked,
     /// Resume finalization has moved the durable detached snapshot into the
     /// live connection. Retain registry ownership so normal shutdown cleanup
     /// can store that exact live SM state before unregistering.
     AuthorityRevokedAfterSmFinalization,
+}
+
+/// Count the session `jid` binds against its tenant's connection quota.
+/// `Some` is the refusal; `None` means the connection holds its slot.
+fn admit_tenant_connection(
+    state: &WebSocketState,
+    conn: &mut WsConnState,
+    jid: &FullJid,
+) -> Option<RegistrationAfterFrame> {
+    let app_state = &state.deps.app_state;
+    // An address no tenant serves has no tenant quota to count against.
+    let tenant = app_state
+        .tenant_resolver
+        .tenant_for_account_domain(jid.domain().as_str())?;
+    match app_state
+        .tenant_connections
+        .admit(&tenant.tenant_id, tenant.quotas.max_concurrent_connections)
+    {
+        Ok(permit) => {
+            conn.tenant_connection = Some(permit);
+            None
+        }
+        Err(reached) => {
+            info!(
+                tenant = %tenant.tenant_id,
+                limit = reached.limit,
+                "binding refused: the tenant is at its connection quota"
+            );
+            Some(RegistrationAfterFrame::TenantConnectionQuotaReached)
+        }
+    }
 }
 
 fn registration_authoritative(
@@ -1191,6 +1226,14 @@ where
     if state.deps.protocol.retired_accounts.holds(&jid.to_bare()) {
         info!("binding refused: the account is retired");
         return RegistrationAfterFrame::AccountRetired;
+    }
+
+    // A tenant at its connection quota binds no further session, fresh or
+    // resumed; one count per connection, taken before anything is published.
+    if conn.tenant_connection.is_none() {
+        if let Some(refusal) = admit_tenant_connection(state, conn, &jid) {
+            return refusal;
+        }
     }
 
     // Mirror the bind transition into the per-connection state machine (#229

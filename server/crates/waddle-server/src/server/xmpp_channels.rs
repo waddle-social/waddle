@@ -151,6 +151,32 @@ pub(crate) async fn get_xmpp_channel(
     row.as_ref().map(parse_channel_record).transpose()
 }
 
+/// The catalog rows of `tenant`'s channels as (id, is a group conversation),
+/// the part of each row a room count needs.
+pub(crate) async fn list_xmpp_channel_kinds(
+    actor: ActorRef<DbActor>,
+    tenant: &TenantKey,
+) -> Result<Vec<(String, bool)>, String> {
+    let rows = actor
+        .ask(DbQuery {
+            sql: "SELECT id, channel_type FROM channels WHERE tenant_id = ?".to_string(),
+            params: vec![tenant.as_str().into()],
+        })
+        .await
+        .map_err(|e| format!("Failed to query channels: {e}"))?;
+    rows.iter()
+        .map(|row| {
+            let id = db_string(row, 0, "id")?;
+            let channel_type = db_string(row, 1, "channel_type")?;
+            let group_dm = matches!(
+                waddle_xmpp::ChannelType::parse(&channel_type),
+                Some(waddle_xmpp::ChannelType::GroupDm)
+            );
+            Ok((id, group_dm))
+        })
+        .collect()
+}
+
 pub(crate) async fn list_xmpp_channels(
     actor: ActorRef<DbActor>,
     tenant: &TenantKey,
