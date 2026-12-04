@@ -52,7 +52,7 @@ struct TimelineScroller: View {
         let renderState = didRender.map { _ in
             TimelineRenderState(
                 range: range, rowIDs: feed.entries.map(\.id), revision: revision,
-                reachesOldest: model.window.reachesOldest, isAtLiveEdge: !model.showsJump,
+                reachesOldest: model.window.reachesOldest, isAtLiveEdge: model.isAtLiveEdge,
                 unseenCount: model.unseenCount, showsJump: model.showsJump, isScrollPending: model.isScrollPending
             )
         }

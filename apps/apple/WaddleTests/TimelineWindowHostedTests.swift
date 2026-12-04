@@ -59,8 +59,12 @@ final class TimelineWindowHostedTests: XCTestCase {
         }
     }
 
-    func testJumpToLatestFromSixHundredRowsUpInBothOrders() throws {
-        for order in [Preferences.MessageOrder.chat, .social] {
+    func testJumpToLatestFromSixHundredRowsUpInChatOrder() throws { try checkJumpToLatestFromSixHundredRowsUp(order: .chat) }
+
+    func testJumpToLatestFromSixHundredRowsUpInSocialOrder() throws { try checkJumpToLatestFromSixHundredRowsUp(order: .social) }
+
+    private func checkJumpToLatestFromSixHundredRowsUp(order: Preferences.MessageOrder) throws {
+        do {
             try withRoom(order: order) { room in
                 for _ in 0..<4 { try room.grow() }
                 try room.reveal(position: 1_399)
@@ -86,8 +90,12 @@ final class TimelineWindowHostedTests: XCTestCase {
         }
     }
 
-    func testArrowAtTheLiveEdgeDoesNotShowTheJumpPillInEitherOrder() throws {
-        for order in [Preferences.MessageOrder.chat, .social] {
+    func testArrowAtTheLiveEdgeDoesNotShowTheJumpPillInChatOrder() throws { try checkArrowAtTheLiveEdgeDoesNotShowTheJumpPill(order: .chat) }
+
+    func testArrowAtTheLiveEdgeDoesNotShowTheJumpPillInSocialOrder() throws { try checkArrowAtTheLiveEdgeDoesNotShowTheJumpPill(order: .social) }
+
+    private func checkArrowAtTheLiveEdgeDoesNotShowTheJumpPill(order: Preferences.MessageOrder) throws {
+        do {
             try withRoom(order: order) { room in
                 let composer = try XCTUnwrap(room.composer(in: room.content))
                 let window = try XCTUnwrap(room.content.window)
@@ -112,8 +120,12 @@ final class TimelineWindowHostedTests: XCTestCase {
         }
     }
 
-    func testArrivalIsFollowedFromJustShortOfTheLiveEdgeInBothOrders() throws {
-        for order in [Preferences.MessageOrder.chat, .social] {
+    func testArrivalIsFollowedFromJustShortOfTheLiveEdgeInChatOrder() throws { try checkArrivalIsFollowedFromJustShortOfTheLiveEdge(order: .chat) }
+
+    func testArrivalIsFollowedFromJustShortOfTheLiveEdgeInSocialOrder() throws { try checkArrivalIsFollowedFromJustShortOfTheLiveEdge(order: .social) }
+
+    private func checkArrivalIsFollowedFromJustShortOfTheLiveEdge(order: Preferences.MessageOrder) throws {
+        do {
             try withRoom(order: order) { room in
                 // Half a screen away the lazy marker is gone, as on `main`: that reader is away.
                 room.scroll(to: room.liveEdge, inset: 40)
@@ -131,8 +143,12 @@ final class TimelineWindowHostedTests: XCTestCase {
         }
     }
 
-    func testRevealOneThousandRowsBackInBothOrders() throws {
-        for order in [Preferences.MessageOrder.chat, .social] {
+    func testRevealOneThousandRowsBackInChatOrder() throws { try checkRevealOneThousandRowsBack(order: .chat) }
+
+    func testRevealOneThousandRowsBackInSocialOrder() throws { try checkRevealOneThousandRowsBack(order: .social) }
+
+    private func checkRevealOneThousandRowsBack(order: Preferences.MessageOrder) throws {
+        do {
             try withRoom(order: order) { room in
                 try room.reveal(position: 999)
                 XCTAssertNotNil(room.frame(of: room.timeline.feedIndex.id(at: 999)))
@@ -142,8 +158,12 @@ final class TimelineWindowHostedTests: XCTestCase {
         }
     }
 
-    func testRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScrollInEitherOrder() throws {
-        for order in [Preferences.MessageOrder.chat, .social] {
+    func testRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScrollInChatOrder() throws { try checkRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScroll(order: .chat) }
+
+    func testRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScrollInSocialOrder() throws { try checkRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScroll(order: .social) }
+
+    private func checkRevealingTheFirstRenderedRowStaysCentredWithoutAKeepPlaceScroll(order: Preferences.MessageOrder) throws {
+        do {
             try withRoom(order: order) { room in
                 let firstScroll = room.render.scrolls.count
                 try room.reveal(position: 1_850)
@@ -304,7 +324,11 @@ final class TimelineWindowHostedTests: XCTestCase {
             room.scroll(to: room.liveEdge)
             opened = room.settle(until: isOpen)
         }
-        if !opened, ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 {
+        // Only the one state seen there: the right rows, nothing pending, rows on screen, newest missing.
+        let lacksNewestRows = room.state?.range == 1_850..<2_000 && room.state?.isScrollPending == false
+            && !rows.frames.isEmpty && !room.newestIsVisible
+        if !opened, order == .chat, lacksNewestRows,
+           ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 {
             // On the CI Mac (macOS 26, Xcode 26.1) this off-screen host leaves the last rows of a
             // chat-order list unbuilt even after scrolling to its end, so nothing here can start.
             // The performance fixture opens the same room there and does reach the live edge.
