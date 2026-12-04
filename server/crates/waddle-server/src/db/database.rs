@@ -1,6 +1,7 @@
 //! Implementation behind the parent module facade.
 
 use super::lineage;
+use super::scratch::{self, scratch_root};
 use super::Error;
 use super::{debug, info, instrument};
 use super::{ConnectionGuard, DatabaseDriver, Transaction};
@@ -101,17 +102,6 @@ static TEMPLATE: tokio::sync::OnceCell<PathBuf> = tokio::sync::OnceCell::const_n
 /// Files already opened by this process, so a second handle to the same file
 /// shares its owner thread instead of opening a second owner.
 static OPEN_FILES: OnceLock<Mutex<std::collections::HashMap<PathBuf, TenantDb>>> = OnceLock::new();
-
-/// Where throwaway databases live: memory-backed storage where the platform
-/// has it, so a "memory" database costs no disk writes or syncs.
-fn scratch_root() -> PathBuf {
-    let shm = Path::new("/dev/shm");
-    if shm.is_dir() {
-        shm.to_path_buf()
-    } else {
-        std::env::temp_dir()
-    }
-}
 
 fn connection_failed(context: &str, error: impl std::fmt::Display) -> DatabaseError {
     DatabaseError::ConnectionFailed(format!("{context}: {error}"))
@@ -240,9 +230,11 @@ impl Database {
         debug!(driver = ?config.driver, "Opening database");
         let (db, scratch) = if sqlite_url_is_in_memory(&config.database_url) {
             let template = baseline_template().await?;
+            let process_root =
+                scratch::process_root().map_err(|e| connection_failed("create scratch root", e))?;
             let dir = tempfile::Builder::new()
-                .prefix("waddle-tenant-")
-                .tempdir_in(scratch_root())
+                .prefix("tenant-")
+                .tempdir_in(process_root)
                 .map_err(|e| connection_failed("create scratch directory", e))?;
             let path = dir.path().join("tenant.db");
             provision_from_template(template, &path).await?;
