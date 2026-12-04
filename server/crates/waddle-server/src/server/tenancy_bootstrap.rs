@@ -9,8 +9,10 @@ use tracing::{info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::TenantAuthzStoreRef;
 use waddle_extensions::PluginId;
-use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
-use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
+use waddle_xmpp::telemetry::attributes::{TenantManifestRejection, TenantPurgeOutcome};
+use waddle_xmpp::telemetry::reliability::{add_tenant_manifest_rejected, add_tenant_purge_request};
+
+use crate::server::tenant_purge::{TenantPurgeRequest, PURGE_REQUEST_EXTENSION};
 
 /// Per-tenant manifest JSON written into `WADDLE_TENANTS_DIR` (`<tenant_id>.json`)
 /// by the `WaddleTenant` Kubernetes operator.
@@ -154,7 +156,7 @@ pub struct TenantFederationSpec {
     pub trusted_homes: Vec<String>,
 }
 
-/// Sorted `*.json` file paths in `dir`, or `None` when `dir` does not exist
+/// Sorted `*.json` manifest and `*.purge` request file paths in `dir`, or `None` when `dir` does not exist
 /// yet (e.g. before any `WaddleTenant` ConfigMap has mounted).
 async fn manifest_paths(dir: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
     if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
@@ -171,7 +173,10 @@ async fn manifest_paths(dir: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
         )
     })? {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+        if matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("json" | PURGE_REQUEST_EXTENSION)
+        ) {
             paths.push(path);
         }
     }
@@ -255,6 +260,9 @@ pub struct ManifestSet {
     pub digest: [u8; 32],
     pub manifests: Vec<TenantManifestSpec>,
     pub rejected_files: Vec<RejectedManifestFile>,
+    /// Valid `<tenantId>.purge` requests of the same snapshot. They are
+    /// instructions only for a tenant with no manifest in this set.
+    pub purge_requests: Vec<TenantPurgeRequest>,
 }
 
 impl ManifestSet {
@@ -302,9 +310,28 @@ pub async fn load_tenant_manifest_set(dir: &Path) -> anyhow::Result<Option<Manif
     let mut hasher = Sha256::new();
     let mut manifests = Vec::with_capacity(paths.len());
     let mut rejected_files = Vec::new();
+    let mut purge_requests = Vec::new();
     for path in paths {
         let raw = read_manifest(&path).await;
         hash_manifest(&mut hasher, &path, raw.as_deref().unwrap_or_default());
+        if path.extension().and_then(|ext| ext.to_str()) == Some(PURGE_REQUEST_EXTENSION) {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            let parsed = match &raw {
+                Ok(raw) => TenantPurgeRequest::parse(stem, raw).map_err(|e| e.to_string()),
+                Err(err) => Err(err.to_string()),
+            };
+            match parsed {
+                Ok(request) => purge_requests.push(request),
+                Err(err) => {
+                    warn!(path = %path.display(), %err, "tenant purge request is refused; no data is deleted");
+                    add_tenant_purge_request(TenantPurgeOutcome::Rejected);
+                }
+            }
+            continue;
+        }
         match raw {
             Err(err) => {
                 warn!(path = %path.display(), %err, "tenant manifest is unreadable; its tenant is disabled unless it is already serving");
@@ -335,6 +362,7 @@ pub async fn load_tenant_manifest_set(dir: &Path) -> anyhow::Result<Option<Manif
         digest: hasher.finalize().into(),
         manifests,
         rejected_files,
+        purge_requests,
     }))
 }
 

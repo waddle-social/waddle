@@ -159,6 +159,7 @@ pub use implementation::SmResumeOutcome;
 pub use implementation::SweepOutcome;
 pub use implementation::TenantExtensionsFault;
 pub use implementation::TenantManifestRejection;
+pub use implementation::TenantPurgeOutcome;
 pub use implementation::WebhookEventType;
 pub use implementation::WebhookOutcome;
 pub use s2s::S2sDialbackResult;

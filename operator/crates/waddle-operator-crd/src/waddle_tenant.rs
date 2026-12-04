@@ -7,7 +7,10 @@ use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::canonical::{is_canonical_dns_name, is_canonical_localpart, TENANT_COMPONENT_PREFIXES};
+use crate::canonical::{
+    is_canonical_dns_name, is_canonical_federation_domain, is_canonical_localpart,
+    TENANT_COMPONENT_PREFIXES,
+};
 use crate::dependencies::LocalObjectRef;
 use crate::identifiers::{ResourceName, XmppDomain};
 use crate::server_config::IngressSpec;
@@ -180,21 +183,24 @@ pub enum TenantDeletionPolicy {
     Purge,
 }
 
-/// Optional resource and spend quotas for a `WaddleTenant`. The server does not enforce
-/// them yet; the tenant reports `QuotasEnforced=False` while they are set.
+/// Optional resource and spend quotas for a `WaddleTenant`, enforced by the server per
+/// tenant. A quota that is left unset limits nothing; `0` is a limit that admits nothing.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantQuotasSpec {
-    /// Maximum concurrent XMPP/WebSocket sessions for this tenant.
+    /// Maximum concurrent bound XMPP sessions for this tenant. A session over the limit is
+    /// refused with `resource-constraint`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_connections: Option<u32>,
-    /// Maximum rooms/channels allowed in this tenant.
+    /// Maximum rooms (channels and ad-hoc rooms, not group conversations) in this tenant.
+    /// Creating a room over the limit is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rooms: Option<u32>,
-    /// Maximum aggregate tenant storage in bytes.
+    /// Maximum bytes of uploaded files (XEP-0363) the tenant may hold, counting upload slots
+    /// granted but not yet used. A slot request over the limit gets the XEP-0363 quota error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_storage_bytes: Option<u64>,
-    /// Maximum inference spend budget in microcents.
+    /// Maximum brokered inference spend in microcents; inference over the budget is denied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_inference_spend_microcents: Option<u64>,
 }
@@ -318,8 +324,9 @@ pub struct WaddleTenantSpec {
     #[schemars(length(max = 64))]
     pub rooms: Option<Vec<TenantRoomSpec>>,
 
-    /// Optional per-tenant connection, room, storage, and inference spend quotas. Projected
-    /// but not enforced by the server yet (`QuotasEnforced=False`).
+    /// Optional per-tenant connection, room, storage, and inference spend quotas, projected
+    /// to the server and enforced by it per tenant. Per-tenant rate limits are not
+    /// available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
 
@@ -342,6 +349,20 @@ pub struct TenantFederationSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 64), inner(length(max = 253)))]
     pub peers: Vec<String>,
+
+    /// Remote domains this tenant trusts to home its owners, admins and moderators:
+    /// fully qualified, canonical lower-case DNS names (A-labels, no trailing dot, not an
+    /// IP address) that are not this tenant's own `tenantId`, `muc.<tenantId>` or
+    /// `spaces.<tenantId>`. The list is this tenant's own; other tenants of the same
+    /// `WaddleServer` honour none of it. Domains of tenants hosted by the server are
+    /// not trusted homes: they federate through `peers`. When omitted, the tenant
+    /// trusts no remote home.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64), inner(length(max = 253)))]
+    #[x_kube(
+        validation = r#"self.all(h, h.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') && !h.matches('(^|\\.)[0-9]+$') && !h.matches('(^|\\.)0[xX][0-9a-fA-F]*$'))"#
+    )]
+    pub trusted_homes: Vec<String>,
 }
 
 /// What a declared room is for.
@@ -642,6 +663,9 @@ pub enum TenantValidationViolation {
     /// A `federation.peers` entry is not a canonical tenant id, names the
     /// tenant itself, or is repeated.
     InvalidFederationPeer,
+    /// A `federation.trustedHomes` entry is not a fully qualified canonical DNS name,
+    /// names one of the tenant's own domains, or is repeated.
+    InvalidFederationTrustedHome,
     /// A `rooms` entry's id is not a canonical XMPP localpart, or an
     /// `announcement` room lets `members` post.
     InvalidRoom,
@@ -696,6 +720,12 @@ impl fmt::Display for TenantValidationViolation {
                 f,
                 "spec.federation.peers entries must be distinct canonical tenantIds other than \
                  the tenant's own"
+            ),
+            Self::InvalidFederationTrustedHome => write!(
+                f,
+                "spec.federation.trustedHomes entries must be distinct, fully qualified, \
+                 canonical lower-case DNS names that are none of the tenant's own domains \
+                 (tenantId, muc.<tenantId>, spaces.<tenantId>)"
             ),
             Self::InvalidRoom => write!(
                 f,
@@ -808,6 +838,19 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
                 || !seen.insert(peer.as_str())
         }) {
             violations.push(TenantValidationViolation::InvalidFederationPeer);
+        }
+        let own = [
+            spec.tenant_id.clone(),
+            format!("muc.{}", spec.tenant_id),
+            format!("spaces.{}", spec.tenant_id),
+        ];
+        let mut seen_homes = BTreeSet::new();
+        if federation.trusted_homes.iter().any(|home| {
+            !is_canonical_federation_domain(home)
+                || own.contains(home)
+                || !seen_homes.insert(home.as_str())
+        }) {
+            violations.push(TenantValidationViolation::InvalidFederationTrustedHome);
         }
     }
 
@@ -1194,6 +1237,7 @@ mod tests {
         let mut spec = sample_tenant_spec();
         spec.federation = Some(TenantFederationSpec {
             peers: vec!["rawkode.chat".to_owned()],
+            trusted_homes: Vec::new(),
         });
         assert!(validate_tenant_spec(&spec).is_ok());
 
@@ -1204,13 +1248,81 @@ mod tests {
             vec!["rawkode.chat".to_owned(), "rawkode.chat".to_owned()],
         ] {
             let mut spec = sample_tenant_spec();
-            spec.federation = Some(TenantFederationSpec { peers: bad.clone() });
+            spec.federation = Some(TenantFederationSpec {
+                peers: bad.clone(),
+                trusted_homes: Vec::new(),
+            });
             let report = validate_tenant_spec(&spec).expect_err("bad federation peers must fail");
             assert!(
                 report
                     .violations()
                     .contains(&TenantValidationViolation::InvalidFederationPeer),
                 "{bad:?} must report InvalidFederationPeer"
+            );
+        }
+    }
+
+    fn trusted_homes_spec(homes: &[&str]) -> WaddleTenantSpec {
+        let mut spec = sample_tenant_spec();
+        spec.federation = Some(TenantFederationSpec {
+            peers: Vec::new(),
+            trusted_homes: homes.iter().map(|home| (*home).to_owned()).collect(),
+        });
+        spec
+    }
+
+    #[test]
+    fn tenant_federation_trusted_homes_must_be_remote_fully_qualified_domains() {
+        let ok = trusted_homes_spec(&["remote.example", "xn--bcher-kva.example"]);
+        assert!(validate_tenant_spec(&ok).is_ok());
+
+        for bad in [
+            vec!["localhost"],
+            vec!["Remote.Example"],
+            vec!["remote.example."],
+            vec![" remote.example"],
+            vec!["127.0.0.1"],
+            vec!["127.1"],
+            vec!["0x7f.1"],
+            vec!["bücher.example"],
+            vec!["waddle.social"],
+            vec!["muc.waddle.social"],
+            vec!["spaces.waddle.social"],
+            vec!["remote.example", "remote.example"],
+        ] {
+            let spec = trusted_homes_spec(&bad);
+            let report = validate_tenant_spec(&spec).expect_err("bad trusted home must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidFederationTrustedHome),
+                "{bad:?} must report InvalidFederationTrustedHome"
+            );
+        }
+    }
+
+    #[test]
+    fn tenant_cel_validates_federation_trusted_homes() {
+        let ok = WaddleTenant::new(
+            "waddle-social",
+            trusted_homes_spec(&["remote.example", "a.b-c.example"]),
+        );
+        assert!(ok.validate_cel().is_ok(), "{:?}", ok.validate_cel());
+        for bad in [
+            "localhost",
+            "Remote.Example",
+            "remote.example.",
+            "127.0.0.1",
+            "127.1",
+            "0x7f.1",
+            "example.0X7F",
+            "bücher.example",
+            "under_score.example",
+        ] {
+            let tenant = WaddleTenant::new("waddle-social", trusted_homes_spec(&[bad]));
+            assert!(
+                tenant.validate_cel().is_err(),
+                "CEL must reject trusted home {bad:?}"
             );
         }
     }

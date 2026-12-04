@@ -48,6 +48,37 @@ pub trait BlobStorage: Send + Sync {
 
     /// Retrieve bytes and metadata for the given key.
     fn get(&self, key: &str) -> BoxFuture<'_, Result<(bytes::Bytes, BlobMeta), StorageError>>;
+
+    /// Delete every blob whose key starts with `prefix` and return how many
+    /// blobs were removed. Idempotent: a prefix with no blobs removes none.
+    ///
+    /// `prefix` must be a whole-segment path ending in `/` (for example
+    /// `acme.example/`), so `acme.example/` never matches
+    /// `acme.example.net/...`. Anything else is refused without deleting.
+    fn delete_prefix(&self, prefix: &str) -> BoxFuture<'_, Result<u64, StorageError>>;
+}
+
+/// The segments of a deletion prefix, or why it is refused. A prefix is a
+/// non-empty, relative, whole-segment path ending in `/`.
+fn checked_prefix_segments(prefix: &str) -> Result<Vec<&str>, StorageError> {
+    let refuse = || {
+        StorageError::Internal(format!(
+            "refusing to delete blobs under unsafe prefix {prefix:?}"
+        ))
+    };
+    let body = prefix.strip_suffix('/').ok_or_else(refuse)?;
+    let segments: Vec<&str> = body.split('/').collect();
+    let safe = segments.iter().all(|segment| {
+        !segment.is_empty()
+            && *segment != "."
+            && *segment != ".."
+            && !segment.contains(['\\', '\0'])
+    });
+    if safe {
+        Ok(segments)
+    } else {
+        Err(refuse())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +158,55 @@ impl BlobStorage for LocalStorage {
             Ok((bytes::Bytes::from(data), BlobMeta { content_type }))
         })
     }
+
+    fn delete_prefix(&self, prefix: &str) -> BoxFuture<'_, Result<u64, StorageError>> {
+        let checked = checked_prefix_segments(prefix).map(|segments| {
+            segments
+                .into_iter()
+                .fold(self.base_dir.clone(), |dir, segment| dir.join(segment))
+        });
+        Box::pin(async move {
+            let dir = checked?;
+            tokio::task::spawn_blocking(move || remove_local_tree(&dir))
+                .await
+                .map_err(|e| StorageError::Internal(format!("blob delete task failed: {e}")))?
+        })
+    }
+}
+
+/// Remove the directory `dir` and everything under it, returning the number of
+/// blobs (files other than `.meta` sidecars) removed. A missing directory
+/// removes none, and a symlink is refused rather than followed.
+fn remove_local_tree(dir: &std::path::Path) -> Result<u64, StorageError> {
+    let io = |what: &str, e: std::io::Error| StorageError::Internal(format!("{what}: {e}"));
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(StorageError::Internal(format!(
+                "refusing to delete {}: not a plain directory",
+                dir.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(io("failed to stat blob directory", e)),
+    }
+    let mut blobs = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).map_err(|e| io("failed to list blobs", e))? {
+            let entry = entry.map_err(|e| io("failed to list blobs", e))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| io("failed to stat blob", e))?;
+            if file_type.is_dir() {
+                stack.push(entry.path());
+            } else if !entry.file_name().to_string_lossy().ends_with(".meta") {
+                blobs += 1;
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| io("failed to delete blob directory", e))?;
+    Ok(blobs)
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +295,28 @@ impl BlobStorage for S3Storage {
                 .map_err(|e| StorageError::Internal(format!("S3 read body failed: {e}")))?;
 
             Ok((data, BlobMeta { content_type }))
+        })
+    }
+
+    fn delete_prefix(&self, prefix: &str) -> BoxFuture<'_, Result<u64, StorageError>> {
+        let checked = checked_prefix_segments(prefix).map(object_store::path::Path::from_iter);
+        Box::pin(async move {
+            use futures::TryStreamExt;
+            let path = checked?;
+            let objects: Vec<object_store::ObjectMeta> = self
+                .store
+                .list(Some(&path))
+                .try_collect()
+                .await
+                .map_err(|e| StorageError::Internal(format!("S3 list failed: {e}")))?;
+            let mut removed = 0u64;
+            for object in objects {
+                match self.store.delete(&object.location).await {
+                    Ok(()) | Err(object_store::Error::NotFound { .. }) => removed += 1,
+                    Err(e) => return Err(StorageError::Internal(format!("S3 delete failed: {e}"))),
+                }
+            }
+            Ok(removed)
         })
     }
 }

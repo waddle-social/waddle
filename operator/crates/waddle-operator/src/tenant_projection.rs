@@ -70,7 +70,7 @@ pub struct TenantProjectionSpec {
     /// (omitted: the server's built-in rooms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rooms: Option<Vec<TenantRoomSpec>>,
-    /// Optional tenant quotas (not enforced by the server yet).
+    /// Optional tenant quotas (connections, rooms, storage and inference spend), enforced by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
     /// Optional tenant extension policy (not enforced by the server yet).
@@ -923,6 +923,36 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&data["rawkode.chat.json"]).expect("manifest");
         assert_eq!(manifest["federation"]["peers"], json!(["waddle.social"]));
+    }
+
+    #[test]
+    fn federation_trusted_homes_are_projected_per_tenant() {
+        let mut waddle = spec("waddle.social", &[]);
+        waddle["federation"] = json!({ "trustedHomes": ["home.example", "other.example"] });
+        let rawkode = spec("rawkode.chat", &["waddle.rawkode.chat"]);
+        let a = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
+        let b = tenant("rawkode-chat", "uid-b", "2026-02-01T00:00:00Z", rawkode);
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![a.clone(), b.clone()],
+            projections: vec![projection(&a), projection(&b)],
+            other_servers: Vec::new(),
+            served: BTreeMap::new(),
+        };
+        // Trusted homes are not claims: another tenant listing the same domain never conflicts.
+        assert_eq!(find_claim_conflict(&snapshot, &a), None);
+        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
+        let waddle_manifest: serde_json::Value =
+            serde_json::from_str(&data["waddle.social.json"]).expect("manifest");
+        assert_eq!(
+            waddle_manifest["federation"]["trustedHomes"],
+            json!(["home.example", "other.example"])
+        );
+        let rawkode_manifest: serde_json::Value =
+            serde_json::from_str(&data["rawkode.chat.json"]).expect("manifest");
+        assert!(
+            rawkode_manifest.get("federation").is_none(),
+            "a tenant that lists no trusted homes projects none: {rawkode_manifest}"
+        );
     }
 
     #[test]

@@ -193,6 +193,11 @@ impl TenantServicesFactory {
         self
     }
 
+    /// The directory holding every tenant's `<tenant>.db`.
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     /// `TenantId` is a validated lowercase DNS name, so it is a safe file name.
     fn tenant_path(&self, tenant_id: &TenantId) -> PathBuf {
         self.data_dir.join(format!("{}.db", tenant_id.as_str()))

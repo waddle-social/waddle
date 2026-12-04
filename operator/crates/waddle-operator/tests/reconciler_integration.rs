@@ -2278,10 +2278,14 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
         wt_status.openfga_model_hash.as_deref(),
         Some(desired_hash.as_str())
     );
-    assert!(wt_status
-        .conditions
-        .iter()
-        .any(|c| c.type_ == "QuotasEnforced" && c.status == "False"));
+    assert!(
+        !wt_status
+            .conditions
+            .iter()
+            .any(|c| c.type_ == "QuotasEnforced"),
+        "the server enforces spec.quotas, so no QuotasEnforced condition is reported: {:?}",
+        wt_status.conditions
+    );
     assert!(wt_status
         .conditions
         .iter()
