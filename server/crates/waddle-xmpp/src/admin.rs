@@ -22,6 +22,14 @@
 /// var or disco#items the commands node and look for the entry.
 pub const NS_ADMIN_USERS_LIST: &str = "urn:waddle:admin:users:list:0";
 
+/// XEP-0133 `FORM_TYPE` of every service-administration form.
+pub const NS_ADMIN: &str = "http://jabber.org/protocol/admin";
+
+/// XEP-0133 "Delete User" command node. It is a command node only:
+/// XEP-0133 defines no disco feature for it, and the node is discovered
+/// through `disco#items` on the XEP-0050 commands node.
+pub const NS_ADMIN_DELETE_USER: &str = "http://jabber.org/protocol/admin#delete-user";
+
 /// Exact-owner/node push inventory over XEP-0050 (community-owner only).
 pub const NS_ADMIN_PUSH_INSPECT: &str = "urn:waddle:admin:push:inspect:0";
 /// Explicitly confirmed push-node retirement over XEP-0050.

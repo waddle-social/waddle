@@ -3,7 +3,7 @@
 //! Retirement ([`super::retirement::retire_account`]) removes the account's
 //! rows. The streams the account has open at that moment, and the
 //! stream-management sessions waiting for it to resume, are held by the
-//! replicas that serve them. `waddle-server account retire` ends them in a
+//! replicas that serve them. The XEP-0133 "Delete User" command ends them in a
 //! second step, after the retirement committed:
 //!
 //! - It records a *request* that names the account

@@ -61,7 +61,7 @@ occupied (the room tells its occupants, including those on other
 deployments), and it leaves the rooms it joined on other deployments.
 
 Each server acknowledges the request with what it ended, and the command
-prints one line per server.
+waits for the acknowledgements.
 
 Afterwards:
 
@@ -99,110 +99,79 @@ It does not:
    have another owner granted first. Revoke its standing in rooms no scope
    enrolls through those rooms' own administration.
 
-2. **Retire the account** while the servers run, so that they end its
-   sessions.
+2. **Retire the account** through the running server, with the XEP-0133
+   "Delete User" ad-hoc command (XEP-0050) as an owner of the account's
+   tenant. There is no offline command: Turso takes an exclusive lock on a
+   tenant's database file, so a second process cannot open it while the
+   server runs, and the retirement needs the servers running to end the
+   account's sessions.
 
-   On PostgreSQL, as the migrator login acting as the schema owner, with the
-   owner phase's environment (`WADDLE_DATABASE_URL`,
-   `WADDLE_DB_MIGRATOR_LOGIN`, `WADDLE_XMPP_MAM_SCHEMA_OWNER`,
-   `WADDLE_XMPP_MAM_CLAIM_SCHEMA`):
+   Send `execute` for the node `http://jabber.org/protocol/admin#delete-user`
+   to the server's domain. The server answers `status='executing'` with a
+   form whose `FORM_TYPE` is `http://jabber.org/protocol/admin` and a
+   required `jid-multi` field `accountjids`. Submit the form with the bare
+   JIDs of up to 10 accounts of the owner's own tenant:
 
-   ```sh
-   waddle-server account retire --jid user@example.com
+   ```xml
+   <iq type='set' id='delete-user-2' to='example.com'>
+     <command xmlns='http://jabber.org/protocol/commands'
+              node='http://jabber.org/protocol/admin#delete-user'
+              sessionid='...'>
+       <x xmlns='jabber:x:data' type='submit'>
+         <field var='FORM_TYPE'><value>http://jabber.org/protocol/admin</value></field>
+         <field var='accountjids'><value>user@example.com</value></field>
+       </x>
+     </command>
+   </iq>
    ```
 
-   On SQLite, name the server's database file:
+   The command is discoverable through `disco#items` on the commands node.
+   A requester who is not an owner of the account's tenant receives
+   `forbidden`; a malformed submission, a JID with no localpart or a JID that
+   is not a local account receives `bad-request`; a failed statement
+   receives `internal-server-error`.
 
-   ```sh
-   waddle-server account retire --jid user@example.com \
-       --sqlite-database /var/lib/waddle/waddle.db
-   ```
+   The server answers `status='completed'` with notes:
 
-   The command prints what it did as JSON: the canonical JID, whether this
-   run recorded it (`newly_retired`), how many native and account rows it
-   removed, how many offline messages it removed under the canonical JID
-   (`offline_messages_removed`) and under other spellings
-   (`offline_spellings_removed`, `null` when that sweep did not complete),
-   and under `sessions` the request it recorded (`request`),
-   whether every serving server confirmed (`confirmed`) and one entry per
-   server (`replicas`):
+   - an `info` note counts the accounts retired;
+   - a `warn` note says that not every serving server confirmed ending the
+     account's sessions within 10 s: the account is retired, and a server
+     that did not confirm ends the sessions when it next polls (within about
+     a second when it is running). Submit the form again to wait again;
+   - a `warn` note says that the offline messages kept under other spellings
+     of the JID were not all removed: submit the form again.
 
-   ```json
-   {"replica": "<32 hex>", "node": "<node id>/<epoch>", "state": "completed",
-    "streams_closed": 1, "detached_sessions_ended": 0}
-   ```
-
-   `node` is the server's clustering node identity, or its host name and
-   process ID. `state` is:
-
-   - `completed`: the server ended every stream and detached session of the
-     account it held, and counted them;
-   - `lapsed`: the server stopped renewing its lease before it completed.
-     It is stopped or stalled; if it serves again within a day it ends what
-     it holds then;
-   - `pending`: the server renews its lease and has not completed within
-     the wait.
-
-   The command waits at most `--session-wait` seconds (default 30, at most
-   600) and reports when no server is `pending`; the shortest run takes
-   about a second. A server whose lease is not renewed is reported
-   `lapsed` about 17 s after the command first reads it: the lease's 15 s
-   lifetime and a 2 s grace. A lapsed server holds none of the account's
-   sessions any more: its streams went with its process or will be ended
-   when it serves again. With no server running (a stopped
-   SQLite deployment, for example) `replicas` is empty: the request stays,
-   and a server that starts within a day ends the account's remaining
-   detached sessions and refuses its bindings.
-
-   Repeating the command is safe: it reports the JID as already retired,
+   Submitting the form again is safe: it finds the JID already retired,
    removes whatever account rows and offline messages it still finds and
    records a new request, which every serving server takes up again.
 
-   Exit codes:
+   Each serving server acknowledges the request with what it ended
+   (`account_session_ending_acks`). A server that stopped renewing its lease
+   is `lapsed` about 17 s after the request is first read (the lease's 15 s
+   lifetime and a 2 s grace) and holds none of the account's sessions any
+   more: its streams went with its process or will be ended when it serves
+   again. A request that finds no serving server stays recorded, and a
+   server that starts within a day ends the account's remaining detached
+   sessions and refuses its bindings.
 
-   - 0: retired, and no serving server is `pending` (`lapsed` servers are
-     listed);
-   - 1: the database returned an error. If the JSON was printed, the account
-     is retired, and either the offline messages under other spellings of
-     its JID were not all removed (`offline_spellings_removed` is `null`;
-     the sweep failed or ran out of its 30 s bound and changed nothing) or
-     its sessions' end was not requested or not read: run the command
-     again. A sweep that runs out of its bound on every run means the
-     offline store is too large to read within it; those messages stay
-     undelivered;
-   - 2: the JID names no account address or the database was not named;
-   - 3: retired, and a serving server has not confirmed ending the
-     account's sessions (`pending`). Run the command again; a server that
-     stays `pending` cannot reach its database or cannot close a stream,
-     and its logs say which.
+   The retirement locks the two account tables for its one transaction;
+   the writers of those tables that arrive meanwhile (registrations, and
+   every login) wait until it ends. SQLite runs one writing transaction at a
+   time. The sweep of other spellings, the request and the wait that follow
+   lock no account table.
 
-   On PostgreSQL the retirement locks the two account tables for its one
-   transaction. Every writer of those tables that arrives while the act
-   waits for the lock or holds it waits until the act ends: registrations,
-   and also every login, which records a session. The act waits at most 2 s
-   for the lock; if a long-running transaction holds the tables it exits
-   with code 1 without having changed anything, and logins that queued
-   behind it proceed. Run it again. Once it holds the lock, the transaction
-   is a handful of statements (ten for a usual account) and usually takes
-   milliseconds; it has no deadline of its own, and each statement runs at
-   most 5 s. The delete of the account row removes the account's
-   identity-provider links and sessions with it, and an account with so
-   many of them that the delete does not finish is reported with exit code
-   1 and nothing changed. The sweep of other spellings, the request and
-   the wait that follow lock no account table.
-
-3. **Check the report.** The command sees only the servers that hold a
-   lease, so first check that `replicas` lists every server that serves
-   the deployment. A server is missing when it runs a release without this
+3. **Check the outcome.** The command sees only the servers that hold a
+   lease, so first check that every server that serves the deployment
+   runs a release with this step. A server is missing when it runs a release without this
    step, when its restricted runtime role lacks the grants the owner phase
    of this release adds, when it cannot write its lease, or when its clock
    runs well behind the command's host (see [Ending sessions](#ending-sessions)); such a server
    ends nothing, and the account's streams on it stay open until the client
    disconnects or the server restarts.
 
-   With every serving server listed, exit code 0 and every server
-   `completed` mean that no server holds a session of the account. A
-   `lapsed` server that is still running is stalled: once it serves again
+   With every serving server on such a release, a result without a `warn`
+   note about sessions means that no server holds a session of the account.
+   A `lapsed` server that is still running is stalled: once it serves again
    within a day it ends what it holds; restart it if it does not recover. A
    server started more than a day after the retirement holds no session of
    the account from before it started and refuses none of its bindings,
