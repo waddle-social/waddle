@@ -501,9 +501,15 @@ impl AppState {
     /// Drop `tenant_id`'s services (the database file stays); its runtime
     /// follows the next reconcile.
     pub(crate) fn release_tenant_services(&self, tenant_id: &TenantId) {
-        if let Ok(mut guard) = self.tenant_services.write() {
-            guard.remove(tenant_id);
-        }
+        self.take_tenant_services(tenant_id);
+    }
+
+    /// [`Self::release_tenant_services`], handing back what it dropped.
+    pub(crate) fn take_tenant_services(&self, tenant_id: &TenantId) -> Option<Arc<TenantServices>> {
+        self.tenant_services
+            .write()
+            .ok()
+            .and_then(|mut guard| guard.remove(tenant_id))
     }
 
     /// Rebuild every runtime from the deployment objects the state holds now,

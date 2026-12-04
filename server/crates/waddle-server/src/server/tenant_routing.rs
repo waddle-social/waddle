@@ -30,9 +30,9 @@ use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::PermissionBackend;
 use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::telemetry::attributes::{
-    set_served_tenants, MetricAttribute, TenantLabel, TenantManifestRejection,
+    set_served_tenants, MetricAttribute, TenantLabel, TenantManifestRejection, TenantPurgeOutcome,
 };
-use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
+use waddle_xmpp::telemetry::reliability::{add_tenant_manifest_rejected, add_tenant_purge_request};
 
 use crate::auth::ProviderRegistry;
 use crate::server::declared_rooms::DeclaredRooms;
@@ -41,6 +41,7 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
     RejectedManifestFile, TenantManifestSpec,
 };
+use crate::server::tenant_purge::{TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_quotas::TenantQuotas;
 use crate::server::tenant_scope::TenantKey;
 
@@ -1470,6 +1471,17 @@ pub trait TenantStorageProvisioner: Send + Sync {
     async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()>;
     /// Release the storage of a tenant no longer served. Never deletes data.
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()>;
+    /// Stop `request`'s tenant and delete its data. Called only for a tenant
+    /// the operator marked for purge that has no manifest in the snapshot and
+    /// is not served. A provisioner that cannot purge refuses, so data stays.
+    async fn purge_tenant(
+        &self,
+        _request: &TenantPurgeRequest,
+    ) -> anyhow::Result<TenantPurgeResult> {
+        Err(anyhow::anyhow!(
+            "this storage provisioner cannot purge tenant data"
+        ))
+    }
 }
 
 #[async_trait::async_trait]
@@ -1480,6 +1492,13 @@ impl<T: TenantStorageProvisioner + ?Sized> TenantStorageProvisioner for Arc<T> {
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         (**self).evict_tenant(tenant_id).await
+    }
+
+    async fn purge_tenant(
+        &self,
+        request: &TenantPurgeRequest,
+    ) -> anyhow::Result<TenantPurgeResult> {
+        (**self).purge_tenant(request).await
     }
 }
 
@@ -1506,6 +1525,70 @@ async fn provision_manifest_tenant(
     Ok(())
 }
 
+/// Act on the purge requests of one directory snapshot after its routing table
+/// is live. Returns whether a failure remains to be retried.
+///
+/// A request runs only for a tenant that has no manifest of any kind in the
+/// snapshot (valid, rejected or unreadable), is not the default tenant and is
+/// not in the published table. Everything else is left alone and counted
+/// `skipped_live`; a tenant missing from the snapshot without a request is
+/// never touched.
+async fn apply_purge_requests(
+    set: &ManifestSet,
+    next_tenants: &HashSet<TenantId>,
+    default_id: &TenantId,
+    storage: Option<&dyn TenantStorageProvisioner>,
+) -> bool {
+    let mut transient = false;
+    for request in &set.purge_requests {
+        let tenant_id = &request.tenant_id;
+        let live = tenant_id == default_id
+            || next_tenants.contains(tenant_id)
+            || set
+                .manifests
+                .iter()
+                .any(|manifest| manifest.tenant_id == tenant_id.as_str())
+            || set.rejected_files_of(tenant_id).next().is_some();
+        if live {
+            warn!(%tenant_id, tenant_uid = %request.tenant_uid, "purge request ignored: the tenant has a manifest or is the default tenant");
+            add_tenant_purge_request(TenantPurgeOutcome::SkippedLive);
+            continue;
+        }
+        let Some(storage) = storage else {
+            warn!(%tenant_id, "purge request ignored: this server has no tenant storage to purge");
+            add_tenant_purge_request(TenantPurgeOutcome::Rejected);
+            continue;
+        };
+        match storage.purge_tenant(request).await {
+            Ok(TenantPurgeResult::Purged(record)) => {
+                info!(
+                    %tenant_id,
+                    tenant_uid = %record.tenant_uid,
+                    database_files_removed = record.database_files_removed,
+                    blobs_removed = record.blobs_removed,
+                    purged = ?record.purged,
+                    unsupported = ?record.unsupported,
+                    "purged tenant data"
+                );
+                if !record.unsupported.is_empty() {
+                    warn!(%tenant_id, unsupported = ?record.unsupported, "purge scopes not supported by this server were not deleted");
+                }
+                add_tenant_purge_request(TenantPurgeOutcome::Purged);
+            }
+            Ok(TenantPurgeResult::AlreadyPurged) => {
+                info!(%tenant_id, tenant_uid = %request.tenant_uid, "tenant data was already purged");
+                add_tenant_purge_request(TenantPurgeOutcome::AlreadyPurged);
+            }
+            Err(err) => {
+                warn!(%tenant_id, tenant_uid = %request.tenant_uid, error = %format!("{err:#}"), "failed to purge tenant data; it is retried");
+                add_tenant_purge_request(TenantPurgeOutcome::Failed);
+                transient = true;
+            }
+        }
+    }
+    transient
+}
+
 /// Perform a single hot-reload pass of `tenants_dir`.
 ///
 /// Ordering invariant:
@@ -1525,6 +1608,8 @@ async fn provision_manifest_tenant(
 ///    tenant must provision; if it does not, nothing is published.
 /// 3. Atomically swap the new routing table into `resolver`.
 /// 4. Evict (never purge) tenants removed from the prior table.
+/// 5. Purge only the tenants the same snapshot carries a `<tenantId>.purge`
+///    request for and no manifest (see [`apply_purge_requests`]).
 ///
 /// A transient failure (an unreadable manifest, a tenant that would not
 /// provision) leaves the pass unrecorded, so it is retried with a growing
@@ -1695,6 +1780,8 @@ async fn reload_manifest_set(
             }
         }
     }
+
+    transient |= apply_purge_requests(set, &next_tenants, &default_id, tenant_storage).await;
 
     info!(
         host_count,

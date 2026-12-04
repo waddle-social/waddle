@@ -2390,6 +2390,49 @@ impl MetricAttribute for TenantExtensionsFault {
     }
 }
 
+/// `outcome` — what a tenant purge request resulted in. The tenant is never an
+/// attribute: a purged tenant is not served, so its label would be `unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantPurgeOutcome {
+    /// The tenant's data was deleted and the purge recorded.
+    Purged,
+    /// The purge was already recorded for this tenant incarnation; nothing was deleted.
+    AlreadyPurged,
+    /// The tenant is still served or has a manifest file in the same
+    /// snapshot, so its data is live and nothing was deleted.
+    SkippedLive,
+    /// The request file was malformed or ambiguous and was refused.
+    Rejected,
+    /// Deleting failed part-way; nothing was recorded and it is retried.
+    Failed,
+}
+
+impl TenantPurgeOutcome {
+    pub const ALL: [Self; 5] = [
+        Self::Purged,
+        Self::AlreadyPurged,
+        Self::SkippedLive,
+        Self::Rejected,
+        Self::Failed,
+    ];
+}
+
+impl sealed::Sealed for TenantPurgeOutcome {}
+impl MetricAttribute for TenantPurgeOutcome {
+    fn key(&self) -> &'static str {
+        "outcome"
+    }
+    fn value(&self) -> &'static str {
+        match self {
+            Self::Purged => "purged",
+            Self::AlreadyPurged => "already_purged",
+            Self::SkippedLive => "skipped_live",
+            Self::Rejected => "rejected",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// `stage` — where a push notification's recipient could not be resolved to
 /// a tenant of this process, so it was delivered through no Push Service
 /// (ADR-0021 tenant isolation). Never carries the tenant or the account.

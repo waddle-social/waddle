@@ -187,6 +187,13 @@ impl Database {
         }
     }
 
+    /// Stop the database's owner thread after its queued work and close the
+    /// file. Every clone of this handle fails with a closed-database error
+    /// afterwards, which is how a purged tenant's sessions lose its data.
+    pub(crate) async fn close(&self) -> Result<(), DatabaseError> {
+        self.db.clone().close().await.map_err(DatabaseError::from)
+    }
+
     /// The tenant database behind this handle.
     #[cfg(test)]
     pub(crate) fn tenant_db(&self) -> &TenantDb {

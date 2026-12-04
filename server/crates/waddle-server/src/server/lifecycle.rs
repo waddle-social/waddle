@@ -180,7 +180,12 @@ pub async fn start_with_config(
         }
         None => None,
     };
-    let initial_tenants_digest = manifest_set.as_ref().map(|set| set.digest);
+    // A purge request present at boot is acted on by the first reload pass, so
+    // the reloader must not treat the boot snapshot as already applied.
+    let initial_tenants_digest = manifest_set
+        .as_ref()
+        .filter(|set| set.purge_requests.is_empty())
+        .map(|set| set.digest);
     // Only manifests the routing table accepts reach authorization or
     // storage provisioning: a rejected manifest never registers an OpenFGA
     // store reference or creates a tenant store. The default tenant's own
