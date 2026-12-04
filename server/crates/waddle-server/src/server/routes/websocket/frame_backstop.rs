@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use tracing::{info_span, warn, Instrument, Span};
 use waddle_xmpp::metrics;
+use waddle_xmpp::telemetry::attributes::TenantLabel;
 use waddle_xmpp::Stanza;
 
 use super::handlers::iq::errors::resource_constraint_iq_error;
@@ -94,6 +95,9 @@ pub(crate) struct StanzaBackstop {
     iq_reply: Option<IqReply>,
     /// Per-dispatch diagnostic span; becomes an OTEL span via the global bridge.
     span: Span,
+    /// The bounded `tenant` label of the connection's tenant, on the metrics
+    /// and the span (never the account or its JID).
+    tenant: TenantLabel,
 }
 
 impl StanzaBackstop {
@@ -102,7 +106,11 @@ impl StanzaBackstop {
     /// binding happened) stamps the correlation attributes from #1326: the
     /// XMPP resource plus the bare user JID, so one attribute search joins a
     /// browser session's Faro beacons to its server-side spans.
-    pub(crate) fn capture(stanza: &Stanza, bound_jid: Option<&jid::FullJid>) -> Self {
+    pub(crate) fn capture(
+        stanza: &Stanza,
+        bound_jid: Option<&jid::FullJid>,
+        tenant: TenantLabel,
+    ) -> Self {
         let correlation = MessageCorrelation::capture(stanza);
         match stanza {
             // Only IQ `get`/`set` carry a request payload AND owe a response, so
@@ -120,15 +128,26 @@ impl StanzaBackstop {
                     }),
                     correlation,
                     bound_jid,
+                    tenant,
                 ),
-                _ => Self::build("iq", String::new(), None, correlation, bound_jid),
+                _ => Self::build("iq", String::new(), None, correlation, bound_jid, tenant),
             },
-            Stanza::Presence(_) => {
-                Self::build("presence", String::new(), None, correlation, bound_jid)
-            }
-            Stanza::Message(_) => {
-                Self::build("message", String::new(), None, correlation, bound_jid)
-            }
+            Stanza::Presence(_) => Self::build(
+                "presence",
+                String::new(),
+                None,
+                correlation,
+                bound_jid,
+                tenant,
+            ),
+            Stanza::Message(_) => Self::build(
+                "message",
+                String::new(),
+                None,
+                correlation,
+                bound_jid,
+                tenant,
+            ),
         }
     }
 
@@ -138,6 +157,7 @@ impl StanzaBackstop {
         iq_reply: Option<IqReply>,
         correlation: MessageCorrelation,
         bound_jid: Option<&jid::FullJid>,
+        tenant: TenantLabel,
     ) -> Self {
         // `otel.status_code` is declared Empty and recorded as ERROR on elapse;
         // `tracing-opentelemetry` maps that field onto the OTEL span status.
@@ -152,6 +172,7 @@ impl StanzaBackstop {
             "xmpp.stanza.dispatch",
             stanza_kind = kind,
             payload_ns = %payload_ns,
+            tenant = tenant.as_str(),
             otel.status_code = tracing::field::Empty,
             condition = tracing::field::Empty,
             message_id = tracing::field::Empty,
@@ -174,6 +195,7 @@ impl StanzaBackstop {
             payload_ns,
             iq_reply,
             span,
+            tenant,
         }
     }
 
@@ -183,7 +205,7 @@ impl StanzaBackstop {
     /// empty successful response distinct from a cancelled, unhandled stanza.
     /// Records the timeout metric and a `warn!`, and marks the span errored.
     fn on_timeout(self) -> StanzaTimeout {
-        metrics::record_stanza_handler_timeout(self.kind, &self.payload_ns);
+        metrics::record_stanza_handler_timeout(self.kind, &self.payload_ns, self.tenant);
         self.span.record("otel.status_code", "ERROR");
         let _enter = self.span.enter();
         match &self.iq_reply {
@@ -336,6 +358,7 @@ where
     }
     let span = backstop.span.clone();
     let kind = backstop.kind;
+    let tenant = backstop.tenant;
     let started = std::time::Instant::now();
     let dispatch = tokio::time::timeout(STANZA_HANDLER_WEDGE_TIMEOUT, dispatch.instrument(span));
     let result = dispatch.await;
@@ -343,8 +366,8 @@ where
         .is_some_and(|(permit, shutdown)| shutdown.is_cancelled() || permit.revalidate().is_err());
     let result = match result {
         Ok(responses) => {
-            metrics::record_stanza(kind, "inbound");
-            metrics::record_stanza_latency(started.elapsed().as_secs_f64() * 1000.0, kind);
+            metrics::record_stanza(kind, "inbound", tenant);
+            metrics::record_stanza_latency(started.elapsed().as_secs_f64() * 1000.0, kind, tenant);
             Ok(responses)
         }
         Err(_elapsed) => Err(backstop.on_timeout()),

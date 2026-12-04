@@ -104,6 +104,10 @@ pub struct ConnectionRegistry {
     foreign: OnceLock<Arc<dyn ForeignDelivery>>,
     /// Canonical tenant bound to this connection registry when tenant-scoped.
     tenant_id: Option<waddle_broker_core::identity::TenantId>,
+    /// The `tenant` metric label of this registry, fixed at its first
+    /// connection change so a connection's `+1` and `-1` always land on the
+    /// same series even if the served set changes in between.
+    tenant_label: OnceLock<crate::telemetry::attributes::TenantLabel>,
 }
 
 impl ConnectionRegistry {
@@ -130,7 +134,16 @@ impl ConnectionRegistry {
             sm_stream_owners: Arc::new(DashMap::new()),
             foreign: OnceLock::new(),
             tenant_id,
+            tenant_label: OnceLock::new(),
         }
+    }
+
+    /// The bounded `tenant` metric label of this registry: its tenant id
+    /// when that tenant is served, `unknown` otherwise.
+    fn tenant_label(&self) -> crate::telemetry::attributes::TenantLabel {
+        *self.tenant_label.get_or_init(|| {
+            crate::telemetry::attributes::TenantLabel::of_optional(self.tenant_id.as_ref())
+        })
     }
 
     /// Canonical tenant bound to this connection registry, if configured.

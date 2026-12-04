@@ -6,6 +6,7 @@ use std::future::pending;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use waddle_xmpp::telemetry::attributes::TenantLabel;
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::Message;
@@ -87,7 +88,7 @@ async fn groupchat_dispatch_span_carries_correlation_and_bound_identity_without_
         .finish();
 
     let _guard = tracing::subscriber::set_default(subscriber);
-    let backstop = StanzaBackstop::capture(&stanza, Some(&bound));
+    let backstop = StanzaBackstop::capture(&stanza, Some(&bound), TenantLabel::UNKNOWN);
     run_with_backstop(backstop, async {
         tracing::info!("dispatch field probe");
         Vec::<String>::new()
@@ -144,7 +145,7 @@ async fn already_revoked_admission_never_starts_dispatch_and_preserves_sm_hole()
         Vec::new()
     };
     let guarded = run_with_backstop_and_admission(
-        StanzaBackstop::capture(&stanza, None),
+        StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN),
         dispatch,
         &permit,
         &shutdown,
@@ -193,7 +194,7 @@ async fn revoked_after_committed_dispatch_suppresses_frames_but_settles_sm() {
         vec!["<message type='result'/>".to_string()]
     };
     let mut guarded = Box::pin(run_with_backstop_and_admission(
-        StanzaBackstop::capture(&stanza, None),
+        StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN),
         dispatch,
         &permit,
         &shutdown,
@@ -236,7 +237,7 @@ async fn revoked_after_committed_dispatch_suppresses_frames_but_settles_sm() {
 async fn iq_get_timeout_yields_conformant_resource_constraint() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = iq_get_stanza("disco-1", "alice@example.com/web", "upload.example.com");
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     let mut fut = Box::pin(run_with_backstop(backstop, pending::<Vec<String>>()));
     assert!(
@@ -303,7 +304,7 @@ async fn iq_timeout_exports_span_status_error() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let spans = waddle_xmpp::telemetry::test_support::acquire_spans();
     let stanza = iq_get_stanza("disco-1", "alice@example.com/web", "upload.example.com");
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     let mut fut = Box::pin(run_with_backstop(backstop, pending::<Vec<String>>()));
     assert!(
@@ -329,7 +330,7 @@ async fn iq_timeout_exports_span_status_error() {
 async fn message_timeout_yields_no_response() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = message_stanza();
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     let fut = run_with_backstop(backstop, pending::<Vec<String>>());
     tokio::time::advance(STANZA_HANDLER_WEDGE_TIMEOUT + Duration::from_millis(1)).await;
@@ -347,7 +348,7 @@ async fn message_timeout_yields_no_response() {
 async fn presence_timeout_yields_no_response() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = presence_stanza();
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     let fut = run_with_backstop(backstop, pending::<Vec<String>>());
     tokio::time::advance(STANZA_HANDLER_WEDGE_TIMEOUT + Duration::from_millis(1)).await;
@@ -364,7 +365,7 @@ async fn iq_result_timeout_yields_no_response() {
     // `capture`).
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = iq_result_stanza("ack-1");
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     let fut = run_with_backstop(backstop, pending::<Vec<String>>());
     tokio::time::advance(STANZA_HANDLER_WEDGE_TIMEOUT + Duration::from_millis(1)).await;
@@ -390,7 +391,7 @@ async fn stanza_timeout_exports_the_canonical_counter_end_to_end() {
         "alice@example.com/web",
         "upload.example.com",
     );
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     let fut = run_with_backstop(backstop, pending::<Vec<String>>());
     tokio::time::advance(STANZA_HANDLER_WEDGE_TIMEOUT + Duration::from_millis(1)).await;
@@ -414,7 +415,7 @@ async fn stanza_timeout_exports_the_canonical_counter_end_to_end() {
 async fn fast_dispatch_passes_through_untouched() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = iq_get_stanza("disco-2", "alice@example.com/web", "example.com");
-    let backstop = StanzaBackstop::capture(&stanza, None);
+    let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
 
     // A handler that completes immediately must pass its response through
     // unchanged, with no timeout reply.
@@ -438,7 +439,7 @@ async fn commit_backstop_preserves_decision_after_admission_revocation() {
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let result = run_commit_with_backstop_and_admission(
-        StanzaBackstop::capture(&stanza, None),
+        StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN),
         async {
             lifecycle.begin_fenced_recovery();
             crate::ingress::IngressDecisionClass::Accepted
@@ -467,7 +468,7 @@ async fn dispatch_span_is_a_root_inside_the_actor_lifecycle_span() {
 
     let lifecycle = tracing::info_span!("actor.lifecycle");
     async {
-        let backstop = StanzaBackstop::capture(&stanza, None);
+        let backstop = StanzaBackstop::capture(&stanza, None, TenantLabel::UNKNOWN);
         let _ = run_with_backstop(backstop, async { Vec::<String>::new() }).await;
     }
     .instrument(lifecycle)
@@ -483,4 +484,75 @@ async fn dispatch_span_is_a_root_inside_the_actor_lifecycle_span() {
         opentelemetry::trace::SpanId::INVALID,
         "dispatch must not be parented to the suppressed actor lifecycle span"
     );
+}
+
+/// The `tenant` of the stanza metrics and of the dispatch span is the
+/// manifest tenant id for each of two served tenants, `unknown` for a
+/// tenant that is not served, and never the account JID of the stanza.
+#[tokio::test(flavor = "current_thread")]
+async fn stanza_metrics_and_dispatch_span_carry_the_bounded_tenant_label() {
+    use waddle_broker_core::identity::TenantId;
+    use waddle_xmpp::telemetry::attributes::set_served_tenants;
+
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let spans = waddle_xmpp::telemetry::test_support::acquire_spans();
+    let acme = TenantId::parse("acme.example").expect("tenant id");
+    let globex = TenantId::parse("globex.example").expect("tenant id");
+    let stranger = TenantId::parse("stranger.example").expect("tenant id");
+    set_served_tenants([&acme, &globex]);
+
+    let bound: jid::FullJid = "alice@acme.example/web".parse().expect("bound jid");
+    for tenant in [&acme, &acme, &globex, &stranger] {
+        let stanza = presence_stanza();
+        let backstop = StanzaBackstop::capture(&stanza, Some(&bound), TenantLabel::of(tenant));
+        run_with_backstop(backstop, async { Vec::<String>::new() })
+            .await
+            .expect("dispatch completes");
+    }
+
+    for (tenant, expected) in [("acme.example", 2), ("globex.example", 1), ("unknown", 1)] {
+        assert_eq!(
+            metrics.counter_sum("xmpp.stanzas.processed", &[("tenant", tenant)]),
+            Some(expected),
+            "stanzas.processed for {tenant}"
+        );
+        assert_eq!(
+            metrics.histogram_count("xmpp.stanza.latency", &[("tenant", tenant)]),
+            Some(expected),
+            "stanza.latency for {tenant}"
+        );
+    }
+    assert_eq!(
+        metrics.counter_sum("xmpp.stanzas.processed", &[("tenant", "stranger.example")]),
+        Some(0),
+        "an unserved tenant must not become its own series"
+    );
+
+    let mut span_tenants: Vec<String> = spans
+        .exported()
+        .into_iter()
+        .filter(|span| span.name == "xmpp.stanza.dispatch")
+        .filter_map(|span| {
+            span.attributes
+                .iter()
+                .find(|attribute| attribute.key.as_str() == "tenant")
+                .map(|attribute| attribute.value.to_string())
+        })
+        .collect();
+    span_tenants.sort();
+    assert_eq!(
+        span_tenants,
+        ["acme.example", "acme.example", "globex.example", "unknown"]
+    );
+
+    // No exported metric attribute or tenant span value is a JID.
+    for (_, attributes) in metrics
+        .counter_samples("xmpp.stanzas.processed")
+        .unwrap_or_default()
+    {
+        for (key, value) in attributes {
+            assert!(!value.contains('@'), "{key}={value} looks like a JID");
+        }
+    }
+    set_served_tenants([]);
 }

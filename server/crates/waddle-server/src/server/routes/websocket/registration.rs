@@ -939,12 +939,21 @@ async fn unregister_remote_clustered_resource_if_owner(
 /// shape. The bare JID lives on the log and span only — never as a metric
 /// attribute.
 pub(super) fn record_session_init_failure(
+    state: &WebSocketState,
     reason: waddle_xmpp::telemetry::attributes::SessionInitFailureReason,
     jid: &FullJid,
     stream_id: Option<&str>,
     detail: Option<String>,
 ) {
-    use waddle_xmpp::telemetry::attributes::MetricAttribute;
+    use waddle_xmpp::telemetry::attributes::{MetricAttribute, TenantLabel};
+    // The tenant whose domain the account is at: a bounded manifest tenant
+    // id or `unknown`, never the account.
+    let tenant = TenantLabel::of_optional(
+        state
+            .tenant_for_address(&jid.to_bare())
+            .as_ref()
+            .map(|tenant| tenant.tenant_id()),
+    );
     // `error_span!` (not `info_span!`): the registry-level `EnvFilter` gates
     // span export too, so an operator running `RUST_LOG=warn`/`error` must
     // not silently lose the failure span while keeping the log line.
@@ -952,6 +961,7 @@ pub(super) fn record_session_init_failure(
         "xmpp.session.init",
         user = %jid.to_bare(),
         reason = reason.value(),
+        tenant = tenant.as_str(),
     );
     let _enter = span.enter();
     // Inside the span scope so the OTLP log record carries this span's
@@ -974,6 +984,7 @@ pub(super) fn record_session_init_failure(
          client a stream-level internal-server-error.",
         1,
         reason,
+        tenant,
     );
     crate::telemetry::mark_span_error("session initialization failed");
 }
@@ -1246,6 +1257,7 @@ where
                 // point below is the single log line for this failure —
                 // #1175 log hygiene: no second free-standing error!.
                 record_session_init_failure(
+                    state,
                     waddle_xmpp::telemetry::attributes::SessionInitFailureReason::BlocklistLoad,
                     &jid,
                     conn.sm_state.stream_id.as_deref(),
@@ -1284,6 +1296,7 @@ where
                 Ok(Ok(_)) => unreachable!("successful bind preparation handled above"),
             };
             record_session_init_failure(
+                state,
                 waddle_xmpp::telemetry::attributes::SessionInitFailureReason::AuthoritativeRegistration,
                 &jid,
                 conn.sm_state.stream_id.as_deref(),
@@ -1314,6 +1327,7 @@ where
         }
         Err(detail) => {
             record_session_init_failure(
+                state,
                 waddle_xmpp::telemetry::attributes::SessionInitFailureReason::AuthoritativeRegistration,
                 &jid,
                 conn.sm_state.stream_id.as_deref(),
@@ -1354,6 +1368,7 @@ where
                 Ok(Ok(Some(_))) => unreachable!("current publication guard handled above"),
             };
             record_session_init_failure(
+                state,
                 waddle_xmpp::telemetry::attributes::SessionInitFailureReason::AuthoritativeRegistration,
                 &jid,
                 conn.sm_state.stream_id.as_deref(),
@@ -1515,6 +1530,7 @@ where
             error!(jid = %jid, %error, "binding confirmation has an unknown outcome");
             rollback_registered_connection(state, &jid, &published, conn).await;
             record_session_init_failure(
+                state,
                 waddle_xmpp::telemetry::attributes::SessionInitFailureReason::AuthoritativeRegistration,
                 &jid,
                 conn.sm_state.stream_id.as_deref(),
@@ -1547,6 +1563,7 @@ where
                 // The rollback ran and the client gets a stream error; this
                 // record is the server-side trace of it (#1454).
                 record_session_init_failure(
+                    state,
                     waddle_xmpp::telemetry::attributes::SessionInitFailureReason::AuthoritativeRegistration,
                     &jid,
                     conn.sm_state.stream_id.as_deref(),
