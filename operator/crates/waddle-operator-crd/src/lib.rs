@@ -10,7 +10,10 @@ mod validation;
 mod waddle_server;
 mod waddle_tenant;
 
-pub use canonical::{is_canonical_dns_name, is_canonical_localpart, TENANT_COMPONENT_PREFIXES};
+pub use canonical::{
+    is_canonical_dns_name, is_canonical_federation_domain, is_canonical_localpart,
+    TENANT_COMPONENT_PREFIXES,
+};
 pub use dependencies::{
     AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerKmsSpec, BrokerSpec,
     CloudNativePgSource, ExtensionsSpec, ExternalPostgresSource, ExternalSpiceDbSource,

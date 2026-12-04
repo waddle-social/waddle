@@ -208,6 +208,22 @@ spec:
                       type: string
                     maxItems: 64
                     type: array
+                  trustedHomes:
+                    description: |-
+                      Remote domains this tenant trusts to home its owners, admins and moderators:
+                      fully qualified, canonical lower-case DNS names (A-labels, no trailing dot, not an
+                      IP address) that are not this tenant's own `tenantId`, `muc.<tenantId>` or
+                      `spaces.<tenantId>`. The list is this tenant's own; other tenants of the same
+                      `WaddleServer` honour none of it. Domains of tenants hosted by the server are
+                      not trusted homes: they federate through `peers`. When omitted, the tenant
+                      trusts no remote home.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-validations:
+                    - rule: self.all(h, h.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') && !h.matches('(^|\\.)[0-9]+$') && !h.matches('(^|\\.)0[xX][0-9a-fA-F]*$'))
                 type: object
               gifProxyOrigin:
                 description: |-
