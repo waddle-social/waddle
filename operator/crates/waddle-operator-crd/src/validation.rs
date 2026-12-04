@@ -18,7 +18,6 @@ use crate::server_config::{
 };
 use crate::waddle_server::WaddleServerSpec;
 
-const MAX_WAIT_SECS: u64 = 300;
 const WS_KEEPALIVE_MAX_INTERVAL_SECS: u64 = 120;
 const WS_KEEPALIVE_MAX_MISS_LIMIT: u64 = 10;
 const MAX_INGRESS_KNOB: u32 = 32;
@@ -629,17 +628,6 @@ fn validate_postgres(postgres: &PostgresDependencySpec, violations: &mut Vec<Val
         }),
     }
 
-    if let Some(timeout) = postgres.acquire_timeout_secs {
-        if !(1..=MAX_WAIT_SECS).contains(&timeout) {
-            violations.push(ValidationViolation::OutOfRange {
-                field: "spec.storage.postgres.acquireTimeoutSecs",
-                min: 1,
-                max: MAX_WAIT_SECS,
-                actual: timeout,
-            });
-        }
-    }
-
     if let Some(restricted) = &postgres.restricted_runtime {
         if restricted.enabled {
             validate_restricted_runtime(restricted, violations);
@@ -971,14 +959,6 @@ fn validate_numeric_knobs(spec: &WaddleServerSpec, violations: &mut Vec<Validati
             actual: spec.ws_keepalive.miss_limit,
         });
     }
-    if !(1..=MAX_INGRESS_KNOB).contains(&spec.ingress.pool_size) {
-        violations.push(ValidationViolation::OutOfRange {
-            field: "spec.ingress.poolSize",
-            min: 1,
-            max: u64::from(MAX_INGRESS_KNOB),
-            actual: u64::from(spec.ingress.pool_size),
-        });
-    }
     if !(1..=MAX_INGRESS_KNOB).contains(&spec.ingress.retry_attempts) {
         violations.push(ValidationViolation::OutOfRange {
             field: "spec.ingress.retryAttempts",
@@ -1143,9 +1123,6 @@ mod tests {
                         require_healthy: true,
                     }),
                     external: None,
-                    pool_size: 10,
-                    control_plane_pool_size: 4,
-                    acquire_timeout_secs: None,
                     restricted_runtime: None,
                 }),
             },
@@ -1565,9 +1542,6 @@ mod tests {
                     uri_key: "uri".to_owned(),
                     service_name: Some("pg-rw".to_owned()),
                 }),
-                pool_size: 10,
-                control_plane_pool_size: 4,
-                acquire_timeout_secs: Some(30),
                 restricted_runtime: None,
             }),
         };
