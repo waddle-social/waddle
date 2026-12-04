@@ -262,7 +262,7 @@ impl DurableSmStore {
         &self,
         operation: &ResumeOperation,
     ) -> Result<Option<ResumeCandidate>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let stored = record::load_by_token(&mut tx, &operation.token.digest(), false).await?;
         tx.rollback().await?;
         Ok(stored.map(|stored| ResumeCandidate {

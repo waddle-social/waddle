@@ -138,7 +138,7 @@ pub async fn drain_legacy_sm_sessions(
 }
 
 async fn legacy_streams(db: &Database) -> Result<Vec<String>, LegacyDrainError> {
-    let mut tx = db.begin().await?;
+    let mut tx = db.begin_read().await?;
     let mut rows = tx
         .query(
             "SELECT l.stream_id FROM \
@@ -166,7 +166,7 @@ async fn drain_one(
     // The blocklists are read on their own connections before the write
     // transaction, which on SQLite holds the only writer.
     let preview = {
-        let mut tx = db.begin().await?;
+        let mut tx = db.begin_read().await?;
         let frames = durable_rows::load_unacked(&mut tx, stream).await?;
         tx.rollback().await?;
         frames

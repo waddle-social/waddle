@@ -308,7 +308,7 @@ impl DurableSmStore {
         &self,
         limit: u32,
     ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let sessions = record::terminal_with_custody(&mut tx, limit).await?;
         tx.rollback().await?;
         Ok(sessions)
@@ -321,7 +321,7 @@ impl DurableSmStore {
         &self,
         session: SmSessionKey,
     ) -> Result<Option<PersistedSession>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let resource =
             durable_rows::load_resource_snapshot(&mut tx, &record::stream_id(session)).await?;
         tx.rollback().await?;
@@ -390,7 +390,7 @@ impl DurableSmStore {
     pub async fn live_stream_ids(
         &self,
     ) -> Result<Vec<waddle_xmpp::pending_delivery::SmSessionId>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let ids = record::live_stream_ids(&mut tx).await?;
         tx.rollback().await?;
         Ok(ids)
@@ -403,7 +403,7 @@ impl DurableSmStore {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_read().await?;
         let sessions = record::released_terminal_before(&mut tx, before, limit).await?;
         tx.rollback().await?;
         Ok(sessions)
