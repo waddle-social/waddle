@@ -105,7 +105,6 @@ spec:
     - icepuma
     - randax
   extraEnv:
-    TMPDIR: /var/lib/waddle
     WADDLE_DEFAULT_TENANT_ID: waddle.social
     WADDLE_PROVIDER_GITHUB_WEBHOOK_EVENT_HEADER: x-github-event
     WADDLE_PROVIDER_GITHUB_WEBHOOK_DELIVERY_HEADER: x-github-delivery
