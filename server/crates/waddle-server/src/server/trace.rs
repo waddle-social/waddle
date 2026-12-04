@@ -10,7 +10,7 @@ use opentelemetry_http::HeaderExtractor;
 use tower_http::trace::{DefaultOnResponse, OnResponse};
 use tracing::{field, info_span, Level, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-use waddle_xmpp::telemetry::attributes::{HttpRouteTemplate, HttpStatusClass};
+use waddle_xmpp::telemetry::attributes::{HttpRouteTemplate, HttpStatusClass, TenantLabel};
 
 const HTTP_ROUTE_TEMPLATES: &[&str] = &[
     "/health",
@@ -102,6 +102,9 @@ pub(crate) fn make_request_span(request: &Request<Body>) -> Span {
         version = ?request.version(),
         http.route = field::Empty,
         http.status_code = field::Empty,
+        // Recorded by the tenant-resolution middleware once the `Host`
+        // resolved; a bounded manifest tenant id or `unknown`.
+        tenant = field::Empty,
     );
     if let Some(route) = matched_route_template(request) {
         span.record("http.route", route);
@@ -140,6 +143,12 @@ pub(crate) fn observe_http_response<B>(response: &Response<B>, latency: Duration
             latency.as_secs_f64(),
             *route,
             HttpStatusClass::from_status(status),
+            // Operational routes never pass the tenant middleware: `unknown`.
+            response
+                .extensions()
+                .get::<TenantLabel>()
+                .copied()
+                .unwrap_or_default(),
         );
     }
 
@@ -601,6 +610,117 @@ mod tests {
         assert!(
             fields.values().all(|value| !value.contains(credential)),
             "request span must not expose the session credential: {fields:?}",
+        );
+    }
+    /// The request span and the request-duration histogram carry the
+    /// manifest tenant id of the `Host` that resolved, `unknown` for a host
+    /// no tenant serves and for routes outside the tenant middleware; never
+    /// the host string, the path or an account.
+    #[tokio::test(flavor = "current_thread")]
+    async fn request_span_and_duration_carry_the_bounded_tenant_label() {
+        use std::str::FromStr;
+        use std::sync::Arc;
+
+        use crate::server::tenancy_bootstrap::TenantManifestSpec;
+        use crate::server::tenant_routing::{
+            resolve_tenant_host, ResolvedTenant, TenantHostResolver,
+        };
+        use waddle_broker_core::identity::TenantId;
+
+        let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+        let capture = HttpSpanCapture::default();
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+
+        let fallback = ResolvedTenant::from_static_defaults(
+            TenantId::parse("acme.example").expect("tenant id"),
+            "https://acme.apps.example",
+            &url::Url::parse("wss://acme.apps.example/ws").expect("ws url"),
+            jid::DomainPart::from_str("acme.example").expect("domain"),
+            jid::DomainPart::from_str("muc.acme.example").expect("muc domain"),
+            jid::BareJid::from_str("spaces.acme.example").expect("spaces jid"),
+            Vec::new(),
+        )
+        .expect("fallback tenant");
+        let manifest = |tenant_id: &str, host: &str| TenantManifestSpec {
+            tenant_id: tenant_id.to_owned(),
+            hostnames: vec![host.to_owned()],
+            ..Default::default()
+        };
+        let resolver = Arc::new(
+            TenantHostResolver::multi_tenant(
+                fallback,
+                &[
+                    manifest("acme.example", "acme.apps.example"),
+                    manifest("globex.example", "globex.apps.example"),
+                ],
+            )
+            .expect("two-tenant resolver"),
+        );
+        let app = Router::new()
+            .route("/api/auth/session", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                resolver,
+                resolve_tenant_host,
+            ))
+            .layer(axum::middleware::from_fn(attach_http_route_template))
+            .layer(
+                TraceLayer::new_for_http()
+                    .make_span_with(make_request_span)
+                    .on_response(observe_http_response),
+            );
+
+        for (host, span_tenant) in [
+            ("acme.apps.example", "acme.example"),
+            ("globex.apps.example", "globex.example"),
+            ("globex.apps.example", "globex.example"),
+            ("stranger.example.net", "unknown"),
+        ] {
+            capture
+                .fields
+                .lock()
+                .expect("HTTP span capture lock")
+                .clear();
+            let _ = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/auth/session")
+                        .header(axum::http::header::HOST, host)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(
+                capture
+                    .fields
+                    .lock()
+                    .expect("HTTP span capture lock")
+                    .get("tenant")
+                    .map(String::as_str),
+                Some(span_tenant),
+                "span tenant for {host}"
+            );
+        }
+
+        for (tenant, expected) in [("acme.example", 1), ("globex.example", 2), ("unknown", 1)] {
+            assert_eq!(
+                metrics.histogram_count(
+                    "http.server.request.duration",
+                    &[("route", "/api/auth/session"), ("tenant", tenant)],
+                ),
+                Some(expected),
+                "request duration for {tenant}"
+            );
+        }
+        // The unserved host never becomes a label value.
+        assert_eq!(
+            metrics.histogram_count(
+                "http.server.request.duration",
+                &[("tenant", "stranger.example.net")],
+            ),
+            Some(0)
         );
     }
 }

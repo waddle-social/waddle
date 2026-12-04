@@ -64,6 +64,12 @@
 //! [`attributes::MetricAttribute`] for a type whose value space is
 //! unbounded (user input, JIDs, ids of any kind).
 //!
+//! The one operator-controlled identifier allowed is
+//! [`attributes::TenantLabel`] (`tenant`): a served manifest tenant id or
+//! `unknown`, at most `MAX_TENANT_LABELS + 1` = 33 values, built only from a
+//! validated `TenantId`. It may be a third dimension on an instrument whose
+//! other dimensions are small; see `docs/operations/server-metrics.md`.
+//!
 //! # Initialization order
 //!
 //! Instruments bind to the **global meter provider live at their

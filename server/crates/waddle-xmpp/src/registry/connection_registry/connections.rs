@@ -83,7 +83,7 @@ impl ConnectionRegistry {
             }
             dashmap::mapref::entry::Entry::Vacant(vacant) => {
                 vacant.insert(entry);
-                crate::metrics::adjust_connections_active(1);
+                crate::metrics::adjust_connections_active(self.tenant_label(), 1);
                 debug!("Registered new connection");
                 None
             }
@@ -129,7 +129,7 @@ impl ConnectionRegistry {
                 interruption.publish_binding(&binding, || {
                     drop(vacant.insert(entry));
                 })?;
-                crate::metrics::adjust_connections_active(1);
+                crate::metrics::adjust_connections_active(self.tenant_label(), 1);
                 debug!("Registered new connection");
                 None
             }
@@ -171,7 +171,7 @@ impl ConnectionRegistry {
             }
             dashmap::mapref::entry::Entry::Vacant(vacant) => {
                 vacant.insert(entry);
-                crate::metrics::adjust_connections_active(1);
+                crate::metrics::adjust_connections_active(self.tenant_label(), 1);
                 debug!("Registered new connection");
                 None
             }
@@ -195,7 +195,7 @@ impl ConnectionRegistry {
         });
         if let Some((_, entry)) = &removed {
             entry.binding_permit.notify_revoked();
-            crate::metrics::adjust_connections_active(-1);
+            crate::metrics::adjust_connections_active(self.tenant_label(), -1);
             debug!("Unregistered connection");
         } else {
             debug!("Connection was not registered");
@@ -232,7 +232,7 @@ impl ConnectionRegistry {
         });
         if let Some((_, entry)) = &removed {
             entry.binding_permit.notify_revoked();
-            crate::metrics::adjust_connections_active(-1);
+            crate::metrics::adjust_connections_active(self.tenant_label(), -1);
             debug!("Unregistered owned connection");
         } else {
             debug!("Skipped unregister: ownership moved to replacement connection");
@@ -267,7 +267,7 @@ impl ConnectionRegistry {
         });
         if let Some((_, entry)) = &removed {
             entry.binding_permit.notify_revoked();
-            crate::metrics::adjust_connections_active(-1);
+            crate::metrics::adjust_connections_active(self.tenant_label(), -1);
             debug!("Unregistered SM-owned connection at expiry");
         } else {
             debug!("Skipped expiry unregister: entry belongs to a different session or is absent");

@@ -1570,8 +1570,10 @@ async fn session_init_failure_choke_point_counts_and_exports_error_span() {
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let spans = waddle_xmpp::telemetry::test_support::acquire_spans();
 
+    let state = create_test_websocket_state().await;
     let jid: FullJid = "alice@example.com/web".parse().expect("jid");
     super::super::registration::record_session_init_failure(
+        &state,
         waddle_xmpp::telemetry::attributes::SessionInitFailureReason::BlocklistLoad,
         &jid,
         Some("stream-7"),
@@ -1600,6 +1602,84 @@ async fn session_init_failure_choke_point_counts_and_exports_error_span() {
         spans.has_error_status("xmpp.session.init"),
         "the failure span must export with error status (#1428)"
     );
+}
+
+/// The failure counter and span carry the tenant whose domain the account is
+/// at as its manifest tenant id, `unknown` for an account at no served
+/// tenant, and never the account's JID.
+#[tokio::test(flavor = "current_thread")]
+async fn session_init_failure_carries_the_bounded_tenant_label() {
+    use waddle_xmpp::telemetry::attributes::{set_served_tenants, SessionInitFailureReason};
+
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let spans = waddle_xmpp::telemetry::test_support::acquire_spans();
+    let state = create_test_websocket_state().await;
+
+    let served: FullJid = "alice@example.com/web".parse().expect("jid");
+    let tenant_id = state
+        .tenant_for_address(&served.to_bare())
+        .expect("the test state serves example.com")
+        .tenant_id()
+        .clone();
+    set_served_tenants([&tenant_id]);
+    let foreign: FullJid = "bob@elsewhere.invalid/web".parse().expect("jid");
+
+    for jid in [&served, &served, &foreign] {
+        super::super::registration::record_session_init_failure(
+            &state,
+            SessionInitFailureReason::BlocklistLoad,
+            jid,
+            None,
+            None,
+        );
+    }
+
+    assert_eq!(
+        metrics.counter_sum(
+            "waddle.session.init.failed",
+            &[("tenant", tenant_id.as_str())]
+        ),
+        Some(2)
+    );
+    assert_eq!(
+        metrics.counter_sum("waddle.session.init.failed", &[("tenant", "unknown")]),
+        Some(1)
+    );
+    for (_, attributes) in metrics
+        .counter_samples("waddle.session.init.failed")
+        .unwrap_or_default()
+    {
+        for (key, value) in attributes {
+            assert!(!value.contains('@'), "{key}={value} looks like a JID");
+        }
+    }
+    let span_tenants: Vec<String> = spans
+        .exported()
+        .into_iter()
+        .filter(|span| span.name == "xmpp.session.init")
+        .filter_map(|span| {
+            span.attributes
+                .iter()
+                .find(|attribute| attribute.key.as_str() == "tenant")
+                .map(|attribute| attribute.value.to_string())
+        })
+        .collect();
+    assert_eq!(span_tenants.len(), 3);
+    assert_eq!(
+        span_tenants
+            .iter()
+            .filter(|tenant| tenant.as_str() == tenant_id.as_str())
+            .count(),
+        2
+    );
+    assert_eq!(
+        span_tenants
+            .iter()
+            .filter(|tenant| *tenant == "unknown")
+            .count(),
+        1
+    );
+    set_served_tenants([]);
 }
 
 /// ADR-0017 Phase 1: the dominant (non-SM) disconnect teardown mirrors the
