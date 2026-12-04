@@ -29,6 +29,10 @@ struct ThreadReplyTimeline: View {
         let olderControl: ThreadHistoryStore.State?
     }
 
+    private struct RestoreTarget: Hashable {
+        let rowID: String
+    }
+
     let feed: TimelineFeed
     let replies: [TimelineItem]
     let root: Root
@@ -55,8 +59,6 @@ struct ThreadReplyTimeline: View {
     private var newestFirst: Bool { feed.newestFirst }
 
     var body: some View {
-        let pendingRestoration = restoration
-        let isRestoring = pendingRestoration != nil
         let visibleBeforeUpdate = measurements.rows
         let wasAtLatest = measurements.isAtLatest
         let entries = feed.entries
@@ -68,38 +70,37 @@ struct ThreadReplyTimeline: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if newestFirst {
-                        latestEdge(isRestoring: isRestoring)
+                        latestEdge
                         replyStatus
                     } else {
                         if earlierPlacement == .start { earlierReplies }
                         rootPlaceholder
                         if let rootEntry {
-                            measuredRow(rootEntry, restoring: pendingRestoration)
+                            measuredRow(rootEntry, proxy: proxy)
                             divider
                         }
                     }
                     ForEach(replyEntries) { entry in
-                        measuredRow(entry, restoring: pendingRestoration)
+                        measuredRow(entry, proxy: proxy)
                     }
                     if newestFirst {
                         if let rootEntry {
                             if earlierPlacement == .beforeRoot { earlierReplies }
                             divider
-                            measuredRow(rootEntry, restoring: pendingRestoration)
+                            measuredRow(rootEntry, proxy: proxy)
                         } else {
                             rootPlaceholder
                             if earlierPlacement == .end { earlierReplies }
                         }
                     } else {
                         replyStatus
-                        latestEdge(isRestoring: isRestoring)
+                        latestEdge
                     }
                 }
                 .scrollTargetLayout()
                 // Room above the first row for its hover toolbar.
                 .padding(.top, newestFirst ? 0 : Theme.Spacing.l)
                 .padding(.bottom, newestFirst ? Theme.Spacing.s : 0)
-                .background(measurements.scrollOffset.probe)
             }
             .modifier(ThreadScrollAnchor(
                 newestFirst: newestFirst, request: viewportRequest
@@ -125,7 +126,7 @@ struct ThreadReplyTimeline: View {
             }
             .onChange(of: viewportContent) { previous, current in
                 let retainedIDs = Set(entries.map(\.id))
-                let savedRows = restoration?.visibleRows ?? []
+                let savedRows = restoration.map { [$0.row] + $0.fallback } ?? []
                 let retainedRows = savedRows.filter { retainedIDs.contains($0.id) }
                 if restoration != nil, retainedRows.isEmpty { restoration = nil }
                 if restoration == nil { viewport.setAtLatest(wasAtLatest) }
@@ -141,7 +142,7 @@ struct ThreadReplyTimeline: View {
                     guard actions.keyboardFocusedMessageID == nil else { return }
                     scrollToLatest(animated: animated)
                 case .restore(let rows):
-                    ThreadViewportRestoration.restore(rows, pending: $restoration, proxy: proxy)
+                    restore(rows, proxy: proxy)
                 }
             }
             .onChange(of: actions.scrollRequest) { _, target in
@@ -156,14 +157,35 @@ struct ThreadReplyTimeline: View {
         }
     }
 
-    private func measuredRow(_ entry: TimelineFeedEntry, restoring target: ThreadViewportRestoration?) -> some View {
+    private func measuredRow(_ entry: TimelineFeedEntry, proxy: ScrollViewProxy) -> some View {
         let row = MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
         return VStack(alignment: .leading, spacing: 0) {
             // A new page can move the day separator to another row.
             row.separators
-            measurements.measure(row.message, id: entry.id, restoration: target, pending: $restoration)
+            measurements.measure(row.message, id: entry.id, restoration: restoration) { request, destination in
+                guard restoration == request else { return }
+                restoration = nil
+                if let anchor = request.row.anchorFraction(in: destination) {
+                    scrollTo(destination.id, anchor: anchor, proxy: proxy)
+                } else {
+                    restore(request.fallback, proxy: proxy)
+                }
+            }
+            .id(RestoreTarget(rowID: entry.id))
         }
         .id(entry.id)
+    }
+
+    private func restore(_ rows: [ThreadViewport.Row], proxy: ScrollViewProxy) {
+        guard let row = rows.first else { return }
+        restoration = ThreadViewportRestoration(row: row, fallback: Array(rows.dropFirst()))
+        // Keep the target in the lazy stack until its new layout is measured.
+        let anchor = min(1, max(0, row.anchorFraction(in: row) ?? 0))
+        scrollTo(row.id, anchor: anchor, proxy: proxy)
+    }
+
+    private func scrollTo(_ rowID: String, anchor: CGFloat, proxy: ScrollViewProxy) {
+        proxy.scrollTo(RestoreTarget(rowID: rowID), anchor: UnitPoint(x: 0.5, y: anchor))
     }
 
     @ViewBuilder
@@ -251,11 +273,11 @@ struct ThreadReplyTimeline: View {
         loadOlder()
     }
 
-    private func latestEdge(isRestoring: Bool) -> some View {
+    private var latestEdge: some View {
         Color.clear
             .frame(height: newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
             .id(ThreadScrollAnchor.liveEdgeID)
-            .modifier(ThreadLatestEdge(newestFirst: newestFirst, isRestoring: isRestoring, report: updateLatestEdge))
+            .modifier(ThreadLatestEdge(newestFirst: newestFirst, isRestoring: restoration != nil, report: updateLatestEdge))
             .accessibilityHidden(true)
     }
 

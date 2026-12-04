@@ -1,24 +1,30 @@
 import SwiftUI
-import WaddleKit
+
+/// Completion changes the sample even when a scroller-started scroll did not move.
+struct TimelineEdgeVisibility: Equatable, Sendable {
+    let generation: Int
+    let visible: Bool
+}
 
 struct TimelineWindowEdge: View {
-    let direction: TimelineWindow.Direction
-    let slide: () -> Void
-    let onVisibility: (Bool) -> Void
+    let generation: Int
+    /// The scroll generation the button was rendered with, and whether the reader pressed it.
+    let grow: (Int, Bool) -> Void
 
     var body: some View {
-        Button(direction == .older ? "Show earlier messages" : "Show newer messages", action: slide)
+        Button("Show earlier messages") { grow(generation, true) }
             .buttonStyle(.borderless)
             .huddleText(Theme.Typography.caption.weight(600))
             .foregroundStyle(Theme.Colors.actionText)
             .frame(maxWidth: .infinity)
             .padding(.vertical, Theme.Spacing.m)
-            .onGeometryChange(for: Bool.self) { geometry in
-                guard let viewport = geometry.bounds(of: .scrollView), viewport.height > 0 else {
-                    return false
-                }
-                return viewport.minY < geometry.size.height && viewport.maxY > 0
-            } action: { visible in onVisibility(visible) }
-            .onDisappear { onVisibility(false) }
+            .onGeometryChange(for: TimelineEdgeVisibility.self) { [generation] geometry in
+                let visible = geometry.bounds(of: .scrollView).map {
+                    $0.height > 0 && $0.minY <= 0 && $0.maxY >= geometry.size.height
+                } ?? false
+                return TimelineEdgeVisibility(generation: generation, visible: visible)
+            } action: { sample in
+                if sample.visible { grow(sample.generation, false) }
+            }
     }
 }

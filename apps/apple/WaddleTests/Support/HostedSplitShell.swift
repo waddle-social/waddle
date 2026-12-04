@@ -9,13 +9,14 @@ import WaddleKit
 enum HostedSplitShell {
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
-        timelineDidRender: TimelineRenderObserver? = nil,
+        timelineRowProbe: TimelineRowProbe? = nil, timelineDidRender: TimelineRenderObserver? = nil,
         didRender: @escaping (ConversationID?) -> Void
     ) -> NSWindow {
         let size = CGSize.desktop
         let view = sample.host(ObservedSplitShell(didRender: didRender))
             .environment(\.remoteImageStore, imageStore)
             .environment(\.timelineDidRender, timelineDidRender)
+            .environment(\.timelineRowProbe, timelineRowProbe)
             .frame(width: size.width, height: size.height)
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
@@ -73,33 +74,6 @@ enum HostedSplitShell {
         let target = towardMinimum ? min(minimum + inset, maximum) : max(maximum - inset, minimum)
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
         scrollView.reflectScrolledClipView(clip)
-    }
-
-    static func scrollTimeline(_ scrollView: NSScrollView, toward edge: VerticalEdge, by distance: CGFloat) {
-        let clip = scrollView.contentView
-        let towardMinimum = (edge == .top) == clip.isFlipped
-        let offset = towardMinimum ? -distance : distance
-        let target = NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + offset)
-        clip.scroll(to: target)
-        scrollView.reflectScrolledClipView(clip)
-    }
-
-    static func timelineRowFrames(in measurements: ThreadViewportMeasurements) -> [ThreadViewport.Row] {
-        measurements.rows.sorted { $0.top == $1.top ? $0.id < $1.id : $0.top < $1.top }
-    }
-
-    static func accessibilityElement(_ identifier: String, in root: NSView) -> (any NSAccessibilityProtocol)? {
-        var visited = Set<ObjectIdentifier>()
-        func find(_ node: Any) -> (any NSAccessibilityProtocol)? {
-            guard let node = node as? any NSAccessibilityProtocol,
-                  visited.insert(ObjectIdentifier(node)).inserted else { return nil }
-            if node.accessibilityIdentifier() == identifier { return node }
-            for child in node.accessibilityChildren() ?? [] {
-                if let found = find(child) { return found }
-            }
-            return nil
-        }
-        return find(root)
     }
 
     static func hasPendingLayout(_ view: NSView) -> Bool {

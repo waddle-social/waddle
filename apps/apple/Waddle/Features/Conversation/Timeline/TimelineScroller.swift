@@ -8,11 +8,11 @@ struct TimelineScroller: View {
     @Environment(\.timeZone) private var timeZone
     @Environment(\.timelineDidRender) private var didRender
 
-    @State private var model = TimelineWindowModel()
+    @State private var model: TimelineWindowModel
     @State private var feedCache = TimelineFeedCache()
-    @State private var measurements = ThreadViewportMeasurements()
-    @State private var restoration: ThreadViewportRestoration?
     @State private var gallerySelection: MediaGallery.Image.ID?
+    @State private var topRowID: String?
+    @State private var liveEdgeReports = LiveEdgeReports()
 
     let conversation: ConversationID
     let header: ConversationHeaderText
@@ -20,12 +20,14 @@ struct TimelineScroller: View {
     let newestFirst: Bool
 
     private static let liveEdgeID = "timeline-live-edge"
+    private static let liveEdgeReach: CGFloat = 24
 
     init(conversation: ConversationID, header: ConversationHeaderText, unreadAnchorID: String?, newestFirst: Bool) {
         self.conversation = conversation
         self.header = header
         self.unreadAnchorID = unreadAnchorID
         self.newestFirst = newestFirst
+        _model = State(initialValue: TimelineWindowModel(newestFirst: newestFirst))
     }
 
     var body: some View {
@@ -33,76 +35,48 @@ struct TimelineScroller: View {
         let revision = timeline.revision
         let _ = model.synchronize(
             with: timeline, protecting: actions.keyboardFocusedMessageID,
-            visibleRows: measurements.rows, restoring: restoration?.visibleRows,
-            reveal: actions.scrollRequest, unread: newestFirst ? nil : unreadAnchorID
+            reveal: actions.scrollRequest, unread: unreadAnchorID
         )
-        let feed = feedCache.feed(for: timeline, range: model.window.range, layout: layout)
-        let pendingScroll = model.scroll
-        let pendingRestoration = restoration
+        let range = model.window.range
+        let feed = feedCache.feed(for: timeline, range: range, layout: layout)
         let missingReveal = actions.scrollRequest.flatMap {
             timeline.feedIndex.position(of: $0) == nil ? $0 : nil
         }
-        let window = model.window
-        let jumpUnseenCount = model.showsJump ? model.unseenCount : nil
-        let jump = {
-            restoration = nil
-            model.jumpToLatest(in: timeline.feedIndex)
-        }
+        let jump = { model.jumpToLatest(in: timeline.feedIndex) }
         let renderState = didRender.map { _ in
             TimelineRenderState(
-                range: model.window.range, rowIDs: feed.entries.map(\.id), revision: revision,
-                isFollowingLatest: model.window.isFollowingLatest, reachesOldest: model.window.reachesOldest,
-                isAtLiveEdge: model.isAtLiveEdge, unseenCount: model.unseenCount, showsJump: jumpUnseenCount != nil,
-                slideAnchor: model.slideAnchor, isRestoring: isRestoring
+                range: range, rowIDs: feed.entries.map(\.id), revision: revision,
+                reachesOldest: model.window.reachesOldest, isAtLiveEdge: model.isAtLiveEdge,
+                unseenCount: model.unseenCount, showsJump: model.showsJump, isScrollPending: model.isScrollPending
             )
         }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if newestFirst { newestEnd(window, timeline: timeline) } else { oldestEnd(window, timeline: timeline) }
+                    if newestFirst { liveEdge } else { olderEnd(timeline) }
                     ForEach(feed.entries) { entry in
-                        let row = MessageRow(entry: entry) { gallerySelection = $0 }
-                        VStack(alignment: .leading, spacing: 0) {
-                            row.separators
-                            measurements.measure(
-                                row.message, id: entry.id, restoration: pendingRestoration, pending: $restoration,
-                                onVisible: {
-                                    guard timeline.revision == revision,
-                                          model.window.range == window.range else { return }
-                                    checkVisibleRows(in: timeline)
-                                }
-                            )
-                        }
-                        .id(entry.id)
+                        MessageRow(entry: entry) { gallerySelection = $0 }
+                            .modifier(TimelineRowProbing(id: entry.id))
+                            .id(entry.id)
                     }
-                    if newestFirst { oldestEnd(window, timeline: timeline) } else { newestEnd(window, timeline: timeline) }
+                    if newestFirst { olderEnd(timeline) } else { liveEdge }
                 }
                 .scrollTargetLayout()
                 .padding(newestFirst ? .top : .bottom, newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
-                .background(measurements.scrollOffset.probe)
             }
-            .modifier(ConversationScrollAnchor(newestFirst: newestFirst))
+            .defaultScrollAnchor(newestFirst ? .top : .bottom)
             .scrollDismissesKeyboard(.interactively)
             .messageTimelineKeyboard(feed: feed, moveBeyondWindow: keyboardMove(in: timeline)) { id in
-                withoutViewportAnimation {
-                    let replacingRestore = isRestoring
-                    restoration = nil
-                    model.focus(id, in: timeline.feedIndex, visibleRows: measurements.rows, replacingRestore: replacingRestore)
-                }
+                model.focus(id, in: timeline.feedIndex)
             }
+            .modifier(TopRowTracking(isActive: newestFirst, topRowID: $topRowID))
             .modifier(TimelineScrollEffects(
-                model: model, pending: pendingScroll, feed: feed, proxy: proxy,
-                liveEdgeID: Self.liveEdgeID, restoration: $restoration, scrollOffset: measurements.scrollOffset,
-                missingReveal: missingReveal,
-                unseenCount: jumpUnseenCount, jump: jump,
-                pinToLatest: { measurements.scrollOffset.pin(to: newestFirst ? .top : .bottom) },
-                checkVisibleRows: { checkVisibleRows(in: timeline) }
+                model: model, pending: model.scroll, feed: feed, proxy: proxy,
+                liveEdgeID: Self.liveEdgeID, missingReveal: missingReveal,
+                unseenCount: model.showsJump ? model.unseenCount : nil, jump: jump
             ))
-            .onChange(of: actions.keyboardFocusedMessageID) { _, id in
-                if id == nil, model.window.isHeld { checkVisibleRows(in: timeline) }
-            }
             .onChange(of: renderState, initial: true) { _, state in
-                if let state { didRender?(conversation, state, measurements, jump) }
+                if let state { didRender?(conversation, state, jump) }
             }
         }
         .modifier(MediaGalleryPresentation(
@@ -119,85 +93,95 @@ struct TimelineScroller: View {
         )
     }
 
-    private var isRestoring: Bool {
-        if case .restore = model.scroll?.destination { return true }
-        return restoration != nil
+    private var liveEdge: some View {
+        let generation = model.completedScrollGeneration
+        return Color.clear
+            .frame(height: 1)
+            .id(Self.liveEdgeID)
+            .onGeometryChange(for: TimelineEdgeVisibility.self) { geometry in
+                let frame = CGRect(origin: .zero, size: geometry.size)
+                // A jump can rest at the newest row, a few points short of the marker.
+                let visible = geometry.bounds(of: .scrollView).map {
+                    $0.insetBy(dx: 0, dy: -Self.liveEdgeReach).intersects(frame)
+                } ?? false
+                return TimelineEdgeVisibility(generation: generation, visible: visible)
+            } action: { sample in
+                liveEdgeReports.report(sample, to: model)
+            }
+            .onDisappear {
+                liveEdgeReports.report(TimelineEdgeVisibility(generation: generation, visible: false), to: model)
+            }
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
-    private func newestEnd(_ window: TimelineWindow, timeline: ConversationTimeline) -> some View {
-        if window.isFollowingLatest {
-            Color.clear
-                .frame(height: 1)
-                .id(Self.liveEdgeID)
-                .modifier(ThreadLatestEdge(newestFirst: newestFirst, isRestoring: isRestoring, exactVisibility: true) { visible in
-                    Task { @MainActor in model.setLiveEdgeVisible(visible) }
-                })
-                .accessibilityHidden(true)
-        } else if window.isHeld || !window.reachesLatest {
-            windowEdge(.newer, window: window, timeline: timeline)
-        }
-    }
-
-    @ViewBuilder
-    private func oldestEnd(_ window: TimelineWindow, timeline: ConversationTimeline) -> some View {
-        if window.reachesOldest {
+    private func olderEnd(_ timeline: ConversationTimeline) -> some View {
+        if model.window.reachesOldest {
             TimelineHistoryHeader(state: session.history.state(of: conversation), header: header, onLoadOlder: loadOlder)
-                .accessibilityIdentifier("timeline-history-header")
         } else {
-            windowEdge(.older, window: window, timeline: timeline)
-        }
-    }
-
-    private func windowEdge(
-        _ direction: TimelineWindow.Direction, window: TimelineWindow, timeline: ConversationTimeline
-    ) -> some View {
-        let revision = timeline.revision
-        return TimelineWindowEdge(direction: direction) {
-            guard restoration == nil, timeline.revision == revision, model.window == window else { return }
-            if window.isHeld, direction == .newer {
-                model.jumpToLatest(in: timeline.feedIndex)
-                return
+            let range = model.window.range
+            let revision = timeline.revision
+            TimelineWindowEdge(generation: model.completedScrollGeneration) { generation, explicit in
+                guard model.window.range == range, timeline.revision == revision,
+                      model.completedScrollGeneration == generation else { return }
+                model.grow(in: timeline.feedIndex, explicit: explicit)
             }
-            withoutViewportAnimation {
-                model.slide(direction, in: timeline.feedIndex, visibleRows: measurements.rows)
-            }
-        } onVisibility: { visible in
-            model.setWindowEdgeVisible(visible, direction: direction)
-            if visible {
-                Task { @MainActor in
-                    guard timeline.revision == revision, model.window == window else { return }
-                    checkVisibleRows(in: timeline)
-                }
-            }
-        }
-    }
-
-    private func checkVisibleRows(in timeline: ConversationTimeline) {
-        guard restoration == nil else { return }
-        withoutViewportAnimation {
-            model.keepVisibleRows(measurements.rows, in: timeline.feedIndex)
         }
     }
 
     private func loadOlder() {
         guard model.window.reachesOldest else { return }
         let state = session.history.state(of: conversation)
+        // A failed load retries through here too ("Try again").
         guard !state.isLoading, state.failed || (state.hasLoadedLatest && state.hasMoreOlder) else { return }
         Task { await session.loadOlder(conversation) }
     }
 
     private func keyboardMove(in timeline: ConversationTimeline) -> MessageFocus.WindowMove? {
         #if os(macOS)
-        { direction in
-            withoutViewportAnimation {
-                let destination = model.moveFocus(direction, in: timeline, newestFirst: newestFirst)
-                if destination != nil { restoration = nil }
-                return destination
-            }
+        let revision = timeline.revision
+        return {
+            guard timeline.revision == revision else { return nil }
+            return model.moveFocus(in: timeline)
         }
         #else
         nil
         #endif
+    }
+}
+
+/// Tracks the row at the top of the viewport, in the social order only;
+/// the chat order keeps its place with its own prepend handling.
+private struct TopRowTracking: ViewModifier {
+    let isActive: Bool
+    @Binding var topRowID: String?
+
+    func body(content: Content) -> some View {
+        if isActive {
+            content.scrollPosition(id: $topRowID, anchor: .top)
+        } else {
+            content
+        }
+    }
+}
+
+/// The marker leaves and returns within a few layout passes while a list opens or its rows
+/// settle. Reporting each of those would flash the jump pill, so leaving waits a moment.
+@MainActor
+private final class LiveEdgeReports {
+    private var leaving: Task<Void, Never>?
+
+    func report(_ sample: TimelineEdgeVisibility, to model: TimelineWindowModel) {
+        leaving?.cancel()
+        leaving = nil
+        guard !sample.visible else {
+            model.setLiveEdgeVisible(true, generation: sample.generation)
+            return
+        }
+        leaving = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            model.setLiveEdgeVisible(false, generation: sample.generation)
+        }
     }
 }

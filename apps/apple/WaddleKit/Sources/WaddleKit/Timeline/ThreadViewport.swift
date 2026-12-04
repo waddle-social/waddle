@@ -94,9 +94,9 @@ public struct ThreadViewport {
             return .latest(animated: !previous.ids.isEmpty && current.ids.last != previous.ids.last)
         }
         // The uppermost surviving row is the reader's reference point, including when
-        // its top is above the viewport.
+        // its top is above the viewport. Skip rows with no usable alignment.
         let rows = visibleRows.filter {
-            retainedIDs.contains($0.id) && $0.visibleFraction > 0
+            retainedIDs.contains($0.id) && $0.visibleFraction > 0 && $0.anchorFraction(in: $0) != nil
         }.sorted { $0.top < $1.top }
         return rows.isEmpty ? .none : .restore(rows)
     }

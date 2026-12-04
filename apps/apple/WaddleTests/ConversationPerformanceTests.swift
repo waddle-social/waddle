@@ -29,6 +29,7 @@ final class ConversationPerformanceTests: XCTestCase {
     }
 
     func testSwitchingBetweenLoadedRooms() throws {
+        // Measured exactly as on `main`, so the two can be compared.
         try withLoadedRooms { rooms in
             let first = ConversationID.room(SampleSession.performanceRooms[0])
             let second = ConversationID.room(SampleSession.performanceRooms[1])
@@ -71,7 +72,7 @@ final class ConversationPerformanceTests: XCTestCase {
         }
     }
 
-    func testSlidingTheVisibleRoomWindow() throws {
+    func testGrowingTheVisibleRoomWindow() throws {
         try withLoadedRooms(observeTimeline: true) { rooms in
             let timeline = rooms.sample.coordinator.timelines.timeline(for: .room(SampleSession.performanceRooms[0]))
             let scroll = try XCTUnwrap(HostedSplitShell.timelineScrollView(in: rooms.content))
@@ -85,36 +86,20 @@ final class ConversationPerformanceTests: XCTestCase {
             }
 
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
-                let start = expectedRange.lowerBound - sizes.step
-                expectedRange = start..<(start + sizes.size)
+                let before = expectedRange
+                expectedRange = max(0, before.lowerBound - sizes.growStep)..<count
 
                 startMeasuring()
-                // Just inside the end, as a reader arrives there, with the top row partly out of
-                // view. After a slide the reader is left where they were, so the same offset
-                // shows no new row: move a little further until the window slides.
-                let third = scroll.contentView.bounds.height / 3
-                let before = rooms.renderedTimeline(timeline.conversation)?.state.range
-                for inset in [third, third + 13, 0] where rooms.renderedTimeline(timeline.conversation)?.state.range == before {
-                    HostedSplitShell.scrollTimeline(scroll, to: olderEdge, inset: inset)
+                // The lazy stack can revise its estimate of the end as it lays out the button.
+                for _ in 0..<3 where rooms.renderedTimeline(timeline.conversation)?.range == before {
+                    HostedSplitShell.scrollTimeline(scroll, to: olderEdge)
                     _ = HostedSplitShell.settleLayout(of: rooms.content) { true }
                 }
                 let settled = rooms.settleTimeline(timeline, range: expectedRange, count: count)
                 stopMeasuring()
 
-                let rendered = rooms.renderedTimeline(timeline.conversation)
-                let actual = rendered?.state.range.description ?? "no range"
-                XCTAssertTrue(settled, "Expected one slide to \(expectedRange), got \(actual)")
-                guard settled, let rendered else { return }
-                guard let anchor = rendered.state.slideAnchor else {
-                    XCTFail("The slide to \(expectedRange) did not record a visible anchor")
-                    return
-                }
-                guard let row = rendered.measurements.rows.first(where: { $0.id == anchor.id }) else {
-                    XCTFail("Anchor row \(anchor.id) disappeared after the slide to \(expectedRange)")
-                    return
-                }
-                let delta = row.top - anchor.top
-                XCTAssertEqual(delta, 0, accuracy: 1, "Anchor row \(anchor.id) moved \(delta) pt")
+                let actual = rooms.renderedTimeline(timeline.conversation)?.range.description ?? "no range"
+                XCTAssertTrue(settled, "Expected one grow to \(expectedRange), got \(actual)")
             }
         }
     }
@@ -190,8 +175,7 @@ final class ConversationPerformanceTests: XCTestCase {
                 stopMeasuring()
 
                 let rendered = rooms.renderedTimeline(timeline.conversation)
-                let frames = rendered.map { HostedSplitShell.timelineRowFrames(in: $0.measurements) } ?? []
-                let actual = "\(rendered?.state.range.description ?? "no range"), at live edge \(String(describing: rendered?.state.isAtLiveEdge)), restoring \(String(describing: rendered?.state.isRestoring)), newest on screen \(frames.contains { $0.id == timeline.feedIndex.ids.last }), \(frames.count) rows on screen, revision \(String(describing: rendered?.state.revision)) of \(timeline.revision)"
+                let actual = "\(rendered?.range.description ?? "no range"), at live edge \(String(describing: rendered?.isAtLiveEdge)), scroll pending \(String(describing: rendered?.isScrollPending)), revision \(String(describing: rendered?.revision)) of \(timeline.revision)"
                 XCTAssertTrue(
                     settled,
                     "Expected \(expectedRange) of \(expectedCount) rows, got \(actual) of \(timeline.feedIndex.count)"
@@ -230,11 +214,11 @@ final class ConversationPerformanceTests: XCTestCase {
         let imageSession = URLSession(configuration: configuration)
         defer { imageSession.invalidateAndCancel() }
         var renderedSelection: ConversationID?
-        var renderedTimelines: [ConversationID: RenderedTimeline] = [:]
+        var renderedTimeline: (conversation: ConversationID, state: TimelineRenderState)?
         let window = HostedSplitShell.makeWindow(
             for: sample, imageStore: RemoteImageStore(session: imageSession),
-            timelineDidRender: observeTimeline ? { conversation, state, measurements, _ in
-                renderedTimelines[conversation] = RenderedTimeline(state: state, measurements: measurements)
+            timelineDidRender: observeTimeline ? { conversation, state, _ in
+                renderedTimeline = (conversation, state)
             } : nil
         ) {
             renderedSelection = $0
@@ -243,7 +227,10 @@ final class ConversationPerformanceTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         let rooms = LoadedRooms(
             sample: sample, content: content, opens: opens, renderedSelection: { renderedSelection },
-            renderedTimeline: { renderedTimelines[$0] }
+            observesTimeline: observeTimeline, renderedTimeline: { conversation in
+                guard let renderedTimeline, renderedTimeline.conversation == conversation else { return nil }
+                return renderedTimeline.state
+            }
         )
         // A finished open confirms the screen mounted beyond the shell seeing the selection.
         guard HostedSplitShell.settleLayout(of: content, until: { renderedSelection == first && opens.count > 0 }) else {
@@ -266,36 +253,30 @@ final class ConversationPerformanceTests: XCTestCase {
         let content: NSView
         let opens: OpenCounter
         let renderedSelection: () -> ConversationID?
-        let renderedTimeline: (ConversationID) -> RenderedTimeline?
+        let observesTimeline: Bool
+        let renderedTimeline: (ConversationID) -> TimelineRenderState?
 
         func selectAndSettle(_ conversation: ConversationID) -> Bool {
             let opened = opens.count
             sample.navigation.selection = conversation
-            return HostedSplitShell.settleLayout(of: content) { renderedSelection() == conversation && opens.count > opened }
+            return HostedSplitShell.settleLayout(of: content) {
+                guard renderedSelection() == conversation, opens.count > opened else { return false }
+                guard observesTimeline else { return true }
+                guard let state = renderedTimeline(conversation), !state.isScrollPending else { return false }
+                return state.revision == sample.coordinator.timelines.timeline(for: conversation).revision
+            }
         }
 
         func settleTimeline(
             _ timeline: ConversationTimeline, range: Range<Int>, count: Int, requiresLiveEdge: Bool = false
         ) -> Bool {
-            var previousFrames: [ThreadViewport.Row] = []
-            return HostedSplitShell.settleLayout(of: content) {
-                guard let rendered = renderedTimeline(timeline.conversation) else { return false }
-                let state = rendered.state
-                let frames = HostedSplitShell.timelineRowFrames(in: rendered.measurements)
-                defer { previousFrames = frames }
-
-                let newestVisible = frames.contains { $0.id == timeline.feedIndex.ids.last }
+            HostedSplitShell.settleLayout(of: content) {
+                guard let state = renderedTimeline(timeline.conversation) else { return false }
                 return state.range == range && state.entryCount == range.count
                     && state.revision == timeline.revision && timeline.feedIndex.count == count
-                    && !state.isRestoring && !frames.isEmpty && frames == previousFrames
-                    && (!requiresLiveEdge || (state.isAtLiveEdge && newestVisible))
+                    && !state.isScrollPending && (!requiresLiveEdge || state.isAtLiveEdge)
             }
         }
-    }
-
-    private struct RenderedTimeline {
-        let state: TimelineRenderState
-        let measurements: ThreadViewportMeasurements
     }
 
     func testPrependingAnOlderHistoryPage() {

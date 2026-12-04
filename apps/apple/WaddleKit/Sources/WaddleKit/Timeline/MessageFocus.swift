@@ -5,7 +5,7 @@ public struct MessageFocus: Sendable {
     }
 
     /// Returns the new window's cursor rows in display order so the next key can move immediately.
-    public typealias WindowMove = (TimelineWindow.Direction) -> (id: String, rows: [String])?
+    public typealias WindowMove = () -> (id: String, rows: [String])?
 
     public private(set) var id: String?
     private var rows: [String] = []
@@ -39,8 +39,8 @@ public struct MessageFocus: Sendable {
             return id != nil
         }
 
-        let chronological: TimelineWindow.Direction = (direction == .up) != newestFirst ? .older : .newer
-        guard let destination = beyondWindow(chronological) else { return id != nil }
+        let movingOlder = (direction == .up) != newestFirst
+        guard (rows.isEmpty || movingOlder), let destination = beyondWindow() else { return id != nil }
         rows = destination.rows
         id = destination.id
         return true
@@ -54,21 +54,11 @@ public struct MessageFocus: Sendable {
         item.callAnchor == nil || item.tombstone != nil ? item.presentationID : nil
     }
 
-    /// Finds the nearest eligible row past an edge of the current timeline window.
+    /// Finds the next eligible row in the older, loaded history.
     @MainActor
-    public static func rowID(
-        beyond window: Range<Int>, direction: TimelineWindow.Direction, in timeline: ConversationTimeline
-    ) -> String? {
-        let count = timeline.feedIndex.count
-        switch direction {
-        case .older:
-            for position in (0..<min(window.lowerBound, count)).reversed() {
-                if let id = rowID(for: timeline.feedItem(at: position)) { return id }
-            }
-        case .newer:
-            for position in min(window.upperBound, count)..<count {
-                if let id = rowID(for: timeline.feedItem(at: position)) { return id }
-            }
+    public static func rowID(beyond window: Range<Int>, in timeline: ConversationTimeline) -> String? {
+        for position in (0..<window.lowerBound).reversed() {
+            if let id = rowID(for: timeline.feedItem(at: position)) { return id }
         }
         return nil
     }
