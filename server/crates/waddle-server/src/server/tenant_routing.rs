@@ -1092,25 +1092,30 @@ impl TenantHostResolver {
     /// `account_domain`. A domain no active tenant serves has none, in a
     /// multi-tenant server too: it never reads another tenant's list.
     pub fn trusted_homes_of_account_domain(&self, account_domain: &str) -> TenantTrustedHomes {
+        // A single-tenant server has one tenant, the default, and no
+        // manifest unless it names one.
+        if !self.multi_tenant {
+            return match self.manifest_of(&self.fallback.tenant_id) {
+                Some(spec) => TenantTrustedHomes::Listed(trusted_home_set(&spec)),
+                None => TenantTrustedHomes::Snapshot,
+            };
+        }
         let Some(tenant) = self.tenant_for_account_domain(account_domain) else {
             return TenantTrustedHomes::NoTenant;
         };
-        // A single-tenant server answers every domain with its default
-        // tenant; only the domain that tenant serves is its own.
-        if tenant.xmpp_domain.as_str() != account_domain {
-            return TenantTrustedHomes::NoTenant;
-        }
         match self.manifest_of(&tenant.tenant_id) {
-            Some(spec) => TenantTrustedHomes::Listed(
-                spec.federation
-                    .trusted_homes
-                    .iter()
-                    .filter_map(|raw| CanonicalDomain::parse_canonical(raw).ok())
-                    .collect(),
-            ),
+            Some(spec) => TenantTrustedHomes::Listed(trusted_home_set(&spec)),
             None => TenantTrustedHomes::Snapshot,
         }
     }
+}
+
+fn trusted_home_set(spec: &TenantManifestSpec) -> std::collections::BTreeSet<CanonicalDomain> {
+    spec.federation
+        .trusted_homes
+        .iter()
+        .filter_map(|raw| CanonicalDomain::parse_canonical(raw).ok())
+        .collect()
 }
 
 /// The trusted homes `spec` lists: canonical, fully qualified DNS names
