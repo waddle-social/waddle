@@ -23,7 +23,7 @@
 //!   transaction and creates neither the row nor the session.
 //!
 //! A row of the ledger is never updated or deleted. Retirement is an
-//! operator's act (`waddle-server account retire`): on a restricted
+//! operator's act (the XEP-0133 "Delete User" command, `admin::delete_user`): on a restricted
 //! PostgreSQL runtime the runtime role may read the ledger and nothing else,
 //! and may not delete an account row.
 //!

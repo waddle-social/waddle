@@ -5,7 +5,7 @@ use waddle_ws_test_support::{TestServer, WsXmppClient};
 use waddle_xmpp::xep::xep0004::{DataForm, Field};
 
 #[path = "xep0050_wire_support/mod.rs"]
-mod xep0050_wire_support;
+pub(crate) mod xep0050_wire_support;
 
 use xep0050_wire_support::{
     assert_error, client, register_apns, send, submit, value, CLIENT, COMMANDS, INSPECT,

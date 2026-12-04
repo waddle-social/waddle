@@ -355,7 +355,9 @@ async fn a_released_lease_does_not_count() {
         .await
         .expect("the acknowledgements are readable");
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(report.confirmed());
+    assert!(report.settled());
+    // Nobody serves, so nobody ended anything: the request is not confirmed.
+    assert!(!report.confirmed());
     assert!(report.replicas.is_empty(), "{report:?}");
 }
 
