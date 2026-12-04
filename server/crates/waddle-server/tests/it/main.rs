@@ -149,6 +149,7 @@ pub mod tenant_projection_sql;
 pub mod tenant_push_identity;
 pub mod tenant_registry_scoping;
 pub mod tenant_resource_semaphores;
+pub mod tenant_room_observer_storage;
 pub mod tenant_runtime_context;
 pub mod tenant_scoped_accounts;
 pub mod tenant_scoped_room_listings;

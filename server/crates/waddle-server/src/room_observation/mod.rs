@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Semaphore};
 use tokio_util::task::TaskTracker;
+use waddle_broker_core::identity::TenantId;
 use waddle_extensions::{ConfiguredRoomObserver, PluginId, RoomObservationSubscription};
 use waddle_xmpp::muc::room_actor::{
     NotifyRoomExtensions, RoomExtensionSubscriber, SubscribeRoomExtension,
@@ -36,7 +37,7 @@ pub(crate) enum ObservationRuntimeError {
 }
 
 pub(crate) struct RoomObservationActors {
-    mailboxes: HashMap<PluginId, (ConfiguredRoomObserver, mpsc::Sender<BareJid>)>,
+    mailboxes: HashMap<(TenantId, PluginId), (ConfiguredRoomObserver, mpsc::Sender<BareJid>)>,
     tasks: TaskTracker,
 }
 
@@ -53,88 +54,94 @@ impl RoomExtensionSubscriber for SubscriptionMailbox {
     }
 }
 
-/// Whether `room` is hosted by the tenant that owns the observers of this
-/// process's extension manager.
+/// The extension manager whose observers see `room`: the manager of the
+/// tenant that hosts it, found from the room's MUC service.
 ///
 /// An observer receives message bodies, so it only ever sees rooms of its own
-/// tenant, whatever its configured scope names. This fails closed: a manager
-/// bound to no tenant, or a room whose MUC service no active tenant runs,
-/// belongs to nobody. Every path that hands room content to an observer
-/// (dispatch, wake-ups, recovery, invocation) decides through this.
-pub(crate) fn observer_tenant_owns_room(state: &WebSocketState, room: &BareJid) -> bool {
-    let Some(manager) = observer_manager(state) else {
-        return false;
-    };
-    let Some(owner) = manager.tenant_id() else {
-        return false;
-    };
-    state
-        .deps
-        .app_state
-        .tenant_key_for_room(room)
-        .is_some_and(|tenant| tenant.tenant_id() == owner)
+/// tenant, whatever its configured scope names. This fails closed: a room
+/// whose MUC service no active tenant runs, or whose tenant runs no
+/// extensions, belongs to no observer, and no other tenant's manager is ever
+/// a fallback. Every path that hands room content to an observer (dispatch,
+/// wake-ups, recovery, invocation) decides through this.
+pub(crate) fn room_observer_manager(
+    state: &WebSocketState,
+    room: &BareJid,
+) -> Option<(TenantId, Arc<waddle_extensions::ExtensionManager>)> {
+    let tenant = state.deps.app_state.tenant_key_for_room(room)?;
+    let manager = state.deps.protocol.extensions.manager(tenant.tenant_id())?;
+    (manager.tenant_id() == Some(tenant.tenant_id())).then(|| (tenant.tenant_id().clone(), manager))
 }
 
-/// The observers that may see `room`: those selecting it by scope, provided
-/// the room belongs to the tenant that owns the observers.
+/// The observers that may see `room`: those of its tenant that select it by
+/// scope.
 pub(crate) fn room_observation_subscriptions(
     state: &WebSocketState,
     room: &BareJid,
 ) -> Vec<RoomObservationSubscription> {
-    if !observer_tenant_owns_room(state, room) {
-        return Vec::new();
-    }
-    observer_manager(state)
-        .map(|manager| manager.room_observation_subscriptions(room))
+    room_observer_manager(state, room)
+        .map(|(_, manager)| manager.room_observation_subscriptions(room))
         .unwrap_or_default()
-}
-
-/// The extension manager whose room observers run: the default tenant's
-/// runtime. Room observers stay bound to the default tenant until they run
-/// per tenant.
-pub(crate) fn observer_manager(
-    state: &WebSocketState,
-) -> Option<Arc<waddle_extensions::ExtensionManager>> {
-    state
-        .deps
-        .protocol
-        .extensions
-        .manager(state.default_tenant().tenant_id())
 }
 
 impl RoomObservationActors {
     pub(crate) async fn start(state: &Arc<WebSocketState>) -> Result<(), ObservationRuntimeError> {
-        let configured = observer_manager(state)
-            .map(|manager| manager.configured_room_observers())
-            .unwrap_or_default();
+        // Every tenant runs the observers of its own runtime: its own rows,
+        // its own generations, its own actors.
+        let tenants: Vec<_> = state
+            .deps
+            .protocol
+            .extensions
+            .runtimes()
+            .into_iter()
+            .map(|runtime| {
+                (
+                    runtime.tenant_id().clone(),
+                    runtime.muc_domain().clone(),
+                    runtime.manager().configured_room_observers(),
+                )
+            })
+            .collect();
         // Source freshness is shared across replicas. Even a node with no
         // local observers must invalidate old results on accepted edits or
         // retractions, so it initializes the store and binds an empty service.
         let global = state.deps.app_state.db_pool.global();
         initialize_room_observations(global).await?;
         let authority = &state.deps.protocol.ingress;
-        crate::ingress_uow::run_with_retry(5, || async {
-            let mut tx = authority.observation_transaction().await?;
-            RoomObservationRepository::sync_configured(&mut tx, &configured, crate::time::now_ms())
+        for (_, muc_domain, configured) in &tenants {
+            crate::ingress_uow::run_with_retry(5, || async {
+                let mut tx = authority.observation_transaction().await?;
+                RoomObservationRepository::sync_configured(
+                    &mut tx,
+                    muc_domain,
+                    configured,
+                    crate::time::now_ms(),
+                )
                 .await?;
-            tx.commit().await
-        })
-        .await
-        .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))?;
+                tx.commit().await
+            })
+            .await
+            .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))?;
+        }
         let tasks = TaskTracker::new();
         let process_limit = Arc::new(Semaphore::new(32));
         let cancellation = authority.observation_cancellation();
         let mut mailboxes = HashMap::new();
-        for observer in configured {
-            let (sender, receiver) = mpsc::channel(128);
-            mailboxes.insert(observer.plugin.clone(), (observer.clone(), sender.clone()));
-            tasks.spawn(actor::run(
-                Arc::downgrade(state),
-                observer,
-                receiver,
-                process_limit.clone(),
-                cancellation.clone(),
-            ));
+        for (tenant_id, muc_domain, configured) in tenants {
+            for observer in configured {
+                let (sender, receiver) = mpsc::channel(128);
+                mailboxes.insert(
+                    (tenant_id.clone(), observer.plugin.clone()),
+                    (observer.clone(), sender.clone()),
+                );
+                tasks.spawn(actor::run(
+                    Arc::downgrade(state),
+                    muc_domain.clone(),
+                    observer,
+                    receiver,
+                    process_limit.clone(),
+                    cancellation.clone(),
+                ));
+            }
         }
         authority.bind_room_observers(Arc::new(Self { mailboxes, tasks }));
         Ok(())
@@ -146,10 +153,14 @@ impl RoomObservationActors {
         room: &BareJid,
         plugin: &PluginId,
     ) {
-        let Some((observer, sender)) = self.mailboxes.get(plugin) else {
+        // The observer that wakes is the one of the tenant hosting the room.
+        let Some((tenant_id, _)) = room_observer_manager(state, room) else {
             return;
         };
-        if !observer.scope.includes(room) || !observer_tenant_owns_room(state, room) {
+        let Some((observer, sender)) = self.mailboxes.get(&(tenant_id, plugin.clone())) else {
+            return;
+        };
+        if !observer.scope.includes(room) {
             return;
         }
         let subscription = subscription(observer, room.clone());

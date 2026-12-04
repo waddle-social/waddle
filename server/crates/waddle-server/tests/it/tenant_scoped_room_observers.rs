@@ -3,10 +3,13 @@
 //! (umbrella #2927).
 //!
 //! `example.com` (the default tenant, MUC service `muc.example.com`) and
-//! `tenantb.test` (`muc.tenantb.test`) share one process and one extension
-//! manager. The manager is owned by one tenant, so `AllHostedRooms` means
-//! every room that tenant hosts, an explicit room of another tenant selects
-//! nothing, and a room no active tenant hosts reaches no observer at all.
+//! `tenantb.test` (`muc.tenantb.test`) share one process. Each tenant's
+//! extension runtime has a manager of its own, bound to the tenant, so
+//! `AllHostedRooms` means every room that tenant hosts, an explicit room of
+//! another tenant selects nothing, and a room no active tenant hosts, or
+//! whose tenant runs no extensions, reaches no observer at all. Two tenants
+//! that run the same observer plugin each have their own observer, with its
+//! own generation, and never see each other's rooms.
 #![cfg(feature = "test-support")]
 
 use std::sync::Arc;
@@ -20,8 +23,8 @@ use waddle_extensions::{
 };
 use waddle_server::server::tenancy_bootstrap::{TenantFederationSpec, TenantManifestSpec};
 use waddle_server::test_support::{
-    room_observation_subscriptions, websocket_state_with_tenants_and_extension_manager,
-    WebSocketState,
+    room_observation_subscriptions, websocket_state_with_tenant_extension_managers,
+    websocket_state_with_tenants_and_extension_manager, WebSocketState,
 };
 
 const TENANT_A: &str = "example.com";
@@ -58,11 +61,11 @@ fn room(jid: &str) -> BareJid {
 /// The fixture component declares the manifest id `message-hook-fixture`,
 /// which a module's configured name must match, so a manager loads one
 /// observer.
-fn observer_module(scope: RoomObservationScope) -> ExtensionModuleConfig {
+fn observer_module(scope: RoomObservationScope, generation: u64) -> ExtensionModuleConfig {
     let name = "message-hook-fixture";
     ExtensionModuleConfig {
         room_observation: Some(RoomObservationConfig {
-            generation: ObservationGeneration::try_new(1).expect("generation"),
+            generation: ObservationGeneration::try_new(generation).expect("generation"),
             scope,
             max_concurrent: 1,
         }),
@@ -89,11 +92,16 @@ fn observer_module(scope: RoomObservationScope) -> ExtensionModuleConfig {
     }
 }
 
-/// One observer with `scope`, owned by `owner` (or by no tenant).
-async fn manager(owner: Option<&str>, scope: RoomObservationScope) -> Arc<ExtensionManager> {
+/// One observer of `generation` with `scope`, owned by `owner` (or by no
+/// tenant).
+async fn manager(
+    owner: Option<&str>,
+    scope: RoomObservationScope,
+    generation: u64,
+) -> Arc<ExtensionManager> {
     let manager = ExtensionManager::from_config(ExtensionConfig {
         enabled: true,
-        modules: vec![observer_module(scope)],
+        modules: vec![observer_module(scope, generation)],
         ..Default::default()
     })
     .await
@@ -113,9 +121,51 @@ fn scopes() -> [RoomObservationScope; 2] {
     ]
 }
 
-async fn state(owner: Option<&str>, scope: RoomObservationScope) -> Arc<WebSocketState> {
-    websocket_state_with_tenants_and_extension_manager(&manifests(), manager(owner, scope).await)
+/// A manager of `owner` that runs no observer.
+async fn idle_manager(owner: &str) -> Arc<ExtensionManager> {
+    Arc::new(
+        ExtensionManager::from_config(ExtensionConfig {
+            enabled: true,
+            modules: Vec::new(),
+            ..Default::default()
+        })
         .await
+        .expect("idle manager")
+        .with_tenant_id(TenantId::parse(owner).expect("tenant id")),
+    )
+}
+
+/// A server on which `owner` alone runs an observer with `scope`: the
+/// default tenant's runtime when it is the owner, else the owner's own
+/// runtime beside an idle default runtime. A manager bound to no tenant is
+/// the default tenant's runtime.
+async fn state(owner: Option<&str>, scope: RoomObservationScope) -> Arc<WebSocketState> {
+    let manager = manager(owner, scope, 1).await;
+    match owner {
+        Some(TENANT_B) => {
+            websocket_state_with_tenant_extension_managers(
+                &manifests(),
+                idle_manager(TENANT_A).await,
+                vec![(TenantId::parse(TENANT_B).expect("tenant id"), manager)],
+            )
+            .await
+        }
+        _ => websocket_state_with_tenants_and_extension_manager(&manifests(), manager).await,
+    }
+}
+
+/// A server on which both tenants run the observer plugin, each with its own
+/// observer: tenant A's at generation 1 and tenant B's at generation 2.
+async fn state_with_observer_per_tenant(scope: RoomObservationScope) -> Arc<WebSocketState> {
+    websocket_state_with_tenant_extension_managers(
+        &manifests(),
+        manager(Some(TENANT_A), scope.clone(), 1).await,
+        vec![(
+            TenantId::parse(TENANT_B).expect("tenant id"),
+            manager(Some(TENANT_B), scope, 2).await,
+        )],
+    )
+    .await
 }
 
 fn observers_of(state: &WebSocketState, jid: &str) -> Vec<PluginId> {
@@ -190,4 +240,39 @@ async fn observers_bound_to_no_tenant_see_no_room() {
             assert!(observers_of(&state, jid).is_empty(), "{jid} {scope:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn each_tenant_has_an_observer_of_its_own_for_its_own_rooms() {
+    for scope in scopes() {
+        let state = state_with_observer_per_tenant(scope.clone()).await;
+        let a = room_observation_subscriptions(&state, &room(ROOM_A));
+        let b = room_observation_subscriptions(&state, &room(ROOM_B));
+        assert_eq!(a.len(), 1, "{scope:?}");
+        assert_eq!(b.len(), 1, "{scope:?}");
+        // Each room reaches the observer of its own tenant: the generation
+        // tells them apart.
+        assert_eq!(a[0].room, room(ROOM_A), "{scope:?}");
+        assert_eq!(a[0].generation.get(), 1, "{scope:?}");
+        assert_eq!(b[0].room, room(ROOM_B), "{scope:?}");
+        assert_eq!(b[0].generation.get(), 2, "{scope:?}");
+        // A room no tenant hosts still reaches nobody.
+        assert!(
+            room_observation_subscriptions(&state, &room(ROOM_ORPHAN)).is_empty(),
+            "{scope:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_without_an_extension_runtime_has_no_observer_of_another() {
+    // Tenant B runs no extensions: the observer of tenant A never falls back
+    // to serving B's rooms.
+    let state = websocket_state_with_tenants_and_extension_manager(
+        &manifests(),
+        manager(Some(TENANT_A), RoomObservationScope::AllHostedRooms, 1).await,
+    )
+    .await;
+    assert_eq!(observers_of(&state, ROOM_A).len(), 1);
+    assert!(observers_of(&state, ROOM_B).is_empty());
 }

@@ -81,9 +81,14 @@ async fn attempt_one_unknown_after_send_quarantines_immediately_without_attempt_
         )
         .await
         .expect("canonical");
-        RoomObservationRepository::sync_configured(&mut tx, std::slice::from_ref(&obs), now)
-            .await
-            .expect("sync");
+        RoomObservationRepository::sync_configured(
+            &mut tx,
+            &room().domain().to_owned(),
+            std::slice::from_ref(&obs),
+            now,
+        )
+        .await
+        .expect("sync");
         EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
             .await
             .expect("reconcile");

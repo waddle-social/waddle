@@ -389,7 +389,10 @@ pub const CATALOG: &[TableSpec] = &[
         "extension_grants",
         &[jid(&["room_jid"]), Rule::TenantScope("tenant_id")],
     ),
-    broadcast("extension_room_observers"),
+    dropped(
+        "extension_room_observers",
+        "rebuilt per tenant from each tenant's extension runtime at startup; the control database keeps one row per plugin with no tenant",
+    ),
     copy("extension_room_observation_receipts", &[jid(&["room_jid"])]),
     copy("extension_room_observation_work", &[jid(&["room_jid"])]),
     copy("extension_room_publications", &[jid(&["room_jid"])]),

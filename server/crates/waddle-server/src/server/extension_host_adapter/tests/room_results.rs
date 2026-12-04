@@ -131,9 +131,14 @@ async fn saved_publication(
     EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
         .await
         .expect("frozen observer intent");
-    RoomObservationRepository::sync_configured(&mut tx, &[configured], crate::time::now_ms())
-        .await
-        .expect("observer config");
+    RoomObservationRepository::sync_configured(
+        &mut tx,
+        &room.domain().to_owned(),
+        &[configured],
+        crate::time::now_ms(),
+    )
+    .await
+    .expect("observer config");
     RoomObservationRepository::capture(
         &mut tx,
         CapturedRoomSource {
@@ -342,6 +347,7 @@ async fn real_client_room_archive_captures_observer_source(f: IngressFixture) {
     let mut tx = f.uow.begin().await.expect("observer config");
     RoomObservationRepository::sync_configured(
         &mut tx,
+        &fixture.room.domain().to_owned(),
         std::slice::from_ref(&configured),
         crate::time::now_ms(),
     )

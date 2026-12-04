@@ -15,11 +15,13 @@ pub async fn initialize_room_observations(db: &Database) -> Result<(), Observati
 async fn apply_room_observation_schema(tx: &mut Transaction<'_>) -> Result<(), ObservationError> {
     tx.execute(
         r#"CREATE TABLE IF NOT EXISTS extension_room_observers (
-    plugin_id TEXT PRIMARY KEY,
+    muc_domain TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
     generation BIGINT NOT NULL,
     identity TEXT NOT NULL,
     scope_json TEXT NOT NULL,
-    max_concurrent BIGINT NOT NULL
+    max_concurrent BIGINT NOT NULL,
+    PRIMARY KEY (muc_domain, plugin_id)
 )"#,
         (),
     )

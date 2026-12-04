@@ -79,6 +79,7 @@ async fn seed(fixture: &IngressFixture) -> GenerationFixture {
     let mut tx = fixture.uow.begin().await.expect("configure");
     Repo::sync_configured(
         &mut tx,
+        &super::muc(),
         std::slice::from_ref(&observer),
         now.timestamp_millis(),
     )
@@ -149,14 +150,19 @@ async fn generation_bump_skips_completed_history_and_settles_live_custody(fixtur
     let seeded = seed(&fixture).await;
     let newer = configured_observer(2, 'b');
     let mut tx = fixture.uow.begin().await.expect("rollback bump");
-    Repo::sync_configured(&mut tx, std::slice::from_ref(&newer), seeded.now + 1)
-        .await
-        .expect("completed history must not block generation change");
+    Repo::sync_configured(
+        &mut tx,
+        &super::muc(),
+        std::slice::from_ref(&newer),
+        seeded.now + 1,
+    )
+    .await
+    .expect("completed history must not block generation change");
     drop(tx);
     assert_unsettled(&fixture).await;
 
     let mut tx = fixture.uow.begin().await.expect("committed bump");
-    Repo::sync_configured(&mut tx, &[newer], seeded.now + 1)
+    Repo::sync_configured(&mut tx, &super::muc(), &[newer], seeded.now + 1)
         .await
         .expect("advance");
     tx.commit().await.expect("bump commit");
