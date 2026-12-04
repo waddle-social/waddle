@@ -64,7 +64,7 @@ pub struct TenantManifestSpec {
 }
 
 /// The `extensions` block of a tenant manifest (`WaddleTenant.spec.extensions`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantExtensionsPolicySpec {
     /// Extensions enabled for this tenant, as the manifest spells them. An
@@ -81,11 +81,60 @@ pub struct TenantExtensionsPolicySpec {
     /// Whether inference for this tenant must use a Zero Data Retention route.
     #[serde(default)]
     pub zdr_required: bool,
+    /// Per-plugin settings of this tenant's own plugin instances, keyed by
+    /// plugin id. A tenant's module configuration, secret files and provider
+    /// webhook secrets come from here and nowhere else: the deployment
+    /// catalog's values are never given to a tenant that has a manifest.
+    /// A key that is not a valid plugin id disables this tenant's extensions
+    /// ([`Self::module_settings`]).
+    #[serde(default)]
+    pub modules: std::collections::BTreeMap<String, TenantExtensionModuleSpec>,
 }
 
-/// An `extensions.enabledPlugins` entry that is not a valid plugin id.
+/// One plugin's settings in `extensions.modules.<plugin>` of a tenant manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantExtensionModuleSpec {
+    /// Guest configuration of this tenant's instance of the plugin.
+    #[serde(default)]
+    pub config: serde_json::Value,
+    /// Config key -> secret file, injected into `config` as a string. Each
+    /// path must be absolute and lie under this tenant's directory of
+    /// `WADDLE_TENANT_SECRETS_DIR`.
+    #[serde(default)]
+    pub config_secret_files: std::collections::BTreeMap<String, String>,
+    /// Provider webhooks delivered to this tenant's instance, keyed by
+    /// provider id. The secret is this tenant's: another tenant running the
+    /// same plugin never accepts a delivery signed with it.
+    #[serde(default)]
+    pub provider_webhooks: std::collections::BTreeMap<String, TenantProviderWebhookSpec>,
+}
+
+/// One provider's webhook ingress of a tenant's plugin instance.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantProviderWebhookSpec {
+    /// File holding the HMAC-SHA256 secret, under this tenant's directory of
+    /// `WADDLE_TENANT_SECRETS_DIR`.
+    pub secret_file: String,
+    /// Header naming the provider event type (default `x-provider-event`).
+    #[serde(default)]
+    pub event_header: Option<String>,
+    /// Header carrying the delivery id (default `x-provider-delivery`).
+    #[serde(default)]
+    pub delivery_header: Option<String>,
+    /// Header carrying the signature (default `x-provider-signature-256`).
+    #[serde(default)]
+    pub signature_header: Option<String>,
+    /// Prefix of the signature value (default `sha256=`).
+    #[serde(default)]
+    pub signature_prefix: Option<String>,
+}
+
+/// An `extensions.enabledPlugins` or `extensions.modules` key that is not a
+/// valid plugin id.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("extensions.enabledPlugins entry {entry:?} is not a valid plugin id")]
+#[error("extensions plugin entry {entry:?} is not a valid plugin id")]
 pub struct InvalidEnabledPlugin {
     pub entry: String,
 }
@@ -102,6 +151,24 @@ impl TenantExtensionsPolicySpec {
                 PluginId::try_new(entry.clone()).map_err(|_| InvalidEnabledPlugin {
                     entry: entry.clone(),
                 })
+            })
+            .collect()
+    }
+
+    /// The per-plugin settings of `modules`, keyed by typed plugin id, or the
+    /// first key that is not a valid plugin id.
+    pub fn module_settings(
+        &self,
+    ) -> Result<std::collections::BTreeMap<PluginId, TenantExtensionModuleSpec>, InvalidEnabledPlugin>
+    {
+        self.modules
+            .iter()
+            .map(|(entry, spec)| {
+                PluginId::try_new(entry.clone())
+                    .map(|plugin| (plugin, spec.clone()))
+                    .map_err(|_| InvalidEnabledPlugin {
+                        entry: entry.clone(),
+                    })
             })
             .collect()
     }

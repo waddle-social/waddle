@@ -176,6 +176,52 @@ impl ProviderIngressRegistry {
     fn get(&self, provider_id: &str) -> Option<&ProviderIngressConfig> {
         self.configs.get(&provider_env_key(provider_id))
     }
+
+    /// Bind `provider_id` to `plugin` with `secret`, as one tenant's ingress.
+    /// Returns `false`, changing nothing, when `provider_id` is already bound:
+    /// two plugin instances never share a provider's ingress.
+    pub(crate) fn bind_provider(
+        &mut self,
+        provider_id: &str,
+        plugin: PluginId,
+        secret: String,
+        headers: ProviderIngressHeaders,
+    ) -> bool {
+        let key = provider_env_key(provider_id);
+        if self.configs.contains_key(&key) {
+            return false;
+        }
+        self.configs.insert(
+            key,
+            ProviderIngressConfig {
+                plugin,
+                secret,
+                event_header: headers
+                    .event
+                    .unwrap_or_else(|| "x-provider-event".to_owned()),
+                delivery_header: headers
+                    .delivery
+                    .unwrap_or_else(|| "x-provider-delivery".to_owned()),
+                signature_header: headers
+                    .signature
+                    .unwrap_or_else(|| "x-provider-signature-256".to_owned()),
+                signature_prefix: headers
+                    .signature_prefix
+                    .unwrap_or_else(|| "sha256=".to_owned()),
+            },
+        );
+        true
+    }
+}
+
+/// Header names and signature prefix of a provider's webhook; `None` takes
+/// the default.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ProviderIngressHeaders {
+    pub event: Option<String>,
+    pub delivery: Option<String>,
+    pub signature: Option<String>,
+    pub signature_prefix: Option<String>,
 }
 
 fn build_ingress_config(
@@ -237,22 +283,19 @@ async fn provider_webhook_handler(
 }
 
 /// The extension runtime a webhook delivered to the host of `tenant` runs
-/// in. Provider secrets are the deployment's environment, which configures
-/// the default tenant only: a webhook for any other tenant finds no plugin.
+/// in. The provider secrets that verify the delivery are that runtime's own
+/// ([`TenantExtensionRuntime::provider_ingress`]); a tenant without a
+/// runtime finds no plugin.
 fn provider_webhook_runtime(
     websocket_state: &WebSocketState,
     tenant: Option<ResolvedTenant>,
 ) -> Result<Arc<TenantExtensionRuntime>, WebhookError> {
     let resolver = &websocket_state.deps.app_state.tenant_resolver;
-    let fallback = resolver.fallback_tenant();
     let tenant = match tenant {
         Some(tenant) => tenant,
         None if resolver.is_multi_tenant() => return Err(WebhookError::PluginUnavailable),
-        None => fallback.clone(),
+        None => resolver.fallback_tenant(),
     };
-    if tenant.tenant_id != fallback.tenant_id {
-        return Err(WebhookError::PluginUnavailable);
-    }
     websocket_state
         .deps
         .protocol
@@ -281,9 +324,11 @@ async fn accept_provider_webhook(
         PluginId::try_new(path.plugin_id.clone()),
         WebhookError::InvalidPluginId,
     )?;
-    let config = websocket_state
-        .deps
-        .provider_ingress
+    // The deployment's environment secrets serve the runtime of a default
+    // tenant that has no manifest; every other runtime verifies deliveries
+    // with the secrets its own tenant's manifest names, never another's.
+    let ingress = runtime.provider_ingress(&websocket_state.deps.provider_ingress);
+    let config = ingress
         .get(provider.as_str())
         .ok_or(WebhookError::MissingSecret)?;
     if config.plugin != plugin {

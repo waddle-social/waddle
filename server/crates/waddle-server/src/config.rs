@@ -615,11 +615,16 @@ impl BrokerRuntimeConfig {
 }
 
 /// Multi-tenant bootstrap configuration (`WADDLE_DEFAULT_TENANT_ID`,
-/// `WADDLE_TENANTS_DIR`).
+/// `WADDLE_TENANTS_DIR`, `WADDLE_TENANT_SECRETS_DIR`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MultiTenantConfig {
     pub default_tenant_id: Option<TenantId>,
     pub tenants_dir: Option<PathBuf>,
+    /// Root of the tenants' secret files. A tenant's manifest may name
+    /// secret files (extension `configSecretFiles`, provider webhook
+    /// secrets) only under `<root>/<tenant id>/`; without a root it may
+    /// name none.
+    pub tenant_secrets_dir: Option<PathBuf>,
 }
 
 impl MultiTenantConfig {
@@ -653,9 +658,15 @@ impl MultiTenantConfig {
             .map(|v| v.trim())
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
+        let tenant_secrets_dir = vars
+            .get("WADDLE_TENANT_SECRETS_DIR")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
         Ok(Self {
             default_tenant_id,
             tenants_dir,
+            tenant_secrets_dir,
         })
     }
 

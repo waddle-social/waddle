@@ -424,6 +424,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     server_config.tenancy = MultiTenantConfig {
         default_tenant_id: Some(TenantId::parse("waddle.social").expect("tenant")),
         tenants_dir: Some(tenants_dir.clone()),
+        ..Default::default()
     };
     server_config.broker = BrokerRuntimeConfig::from_vars([
         ("WADDLE_BROKER_ENABLED", "true"),

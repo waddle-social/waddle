@@ -131,6 +131,7 @@ fn make_openfga_server_config(
         tenancy: MultiTenantConfig {
             default_tenant_id: Some(TenantId::parse("waddle.social").expect("tenant")),
             tenants_dir,
+            ..Default::default()
         },
         occupant_id_secret: OccupantIdSecret::try_new(
             b"test-occupant-id-secret-32-bytes-long".to_vec(),

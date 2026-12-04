@@ -119,6 +119,9 @@ pub async fn activate_host_grant_marker(
 /// The production source a room actor hydrates its durable audience from:
 /// the channel and parent Space membership the permission store holds.
 pub use crate::server::durable_membership::PermissionDurableMembershipSource;
+/// The production provider webhook router, so suites can deliver signed
+/// webhooks addressed to a tenant's host.
+pub use crate::server::routes::extension_webhooks::router as provider_webhook_router;
 /// The production `/ws` RFC 7395 router, so suites can serve a test state
 /// over a real loopback WebSocket and drive the live connection loop.
 pub use crate::server::routes::websocket::router;

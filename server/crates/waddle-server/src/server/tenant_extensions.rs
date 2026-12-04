@@ -11,9 +11,18 @@
 //! - The deployment's default tenant without a manifest runs the whole
 //!   catalog.
 //! - A tenant whose manifest has no `extensions` block runs none.
-//! - A manifest whose `enabledPlugins` names an invalid plugin id disables
-//!   that tenant's extensions, with a warning and
+//! - A manifest whose `enabledPlugins` or `modules` names an invalid plugin
+//!   id disables that tenant's extensions, with a warning and
 //!   `xmpp.tenancy.extensions.disabled`; the manifest itself stays accepted.
+//!
+//! A tenant's plugin instance is configured from its own manifest only
+//! (`extensions.modules.<plugin>`): its `config`, its `configSecretFiles`
+//! and the secrets of its provider webhooks. The catalog supplies the
+//! artifact and the operator's grants, never a tenant's configuration or
+//! secrets. Secret files must lie under `<WADDLE_TENANT_SECRETS_DIR>/<tenant
+//! id>/`, so one tenant's manifest cannot name another's. Only the default
+//! tenant without a manifest runs the catalog's own configuration and the
+//! deployment's `WADDLE_PROVIDER_*` webhook secrets.
 //!
 //! Every caller resolves the runtime from the tenant of its authenticated
 //! context (the session, the room's service, the HTTP `Host`), never from a
@@ -26,7 +35,8 @@
 //! runtime of a tenant that is removed or rebuilt has its `live` token
 //! cancelled.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -38,12 +48,15 @@ use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::quotas::{TenantResourceController, TenantResourceQuotas};
 use waddle_extensions::host_tools::ExtensionHostTools;
 use waddle_extensions::runtime::ExtensionInferenceHost;
-use waddle_extensions::{ExtensionConfig, ExtensionLoader, ExtensionManager, PluginId};
+use waddle_extensions::{
+    ExtensionConfig, ExtensionLoader, ExtensionManager, ExtensionModuleConfig, PluginId,
+};
 use waddle_xmpp::commands::CommandRegistry;
 use waddle_xmpp::telemetry::attributes::TenantExtensionsFault;
 use waddle_xmpp::telemetry::reliability::add_tenant_extensions_disabled;
 
-use crate::server::tenancy_bootstrap::TenantManifestSpec;
+use crate::server::routes::extension_webhooks::{ProviderIngressHeaders, ProviderIngressRegistry};
+use crate::server::tenancy_bootstrap::{TenantExtensionModuleSpec, TenantManifestSpec};
 use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
 
 /// HKDF salt of per-tenant launch-signing keys.
@@ -56,11 +69,55 @@ pub struct TenantExtensionRuntime {
     muc_domain: DomainPart,
     extensions_service: BareJid,
     generation: u64,
-    plugins: BTreeSet<PluginId>,
+    policy: Arc<TenantExtensionsPolicy>,
+    /// The module configurations this runtime's manager was built from.
+    modules: Vec<ExtensionModuleConfig>,
+    ingress: RuntimeIngress,
     manager: Arc<ExtensionManager>,
     /// The tenant's XEP-0050 extension commands, scoped to the tenant.
     commands: Arc<CommandRegistry>,
     live: CancellationToken,
+}
+
+/// Which provider webhook secrets verify deliveries to a runtime.
+enum RuntimeIngress {
+    /// The deployment's `WADDLE_PROVIDER_*` environment: the default tenant
+    /// without a manifest.
+    Deployment,
+    /// The secrets the runtime's own tenant manifest names.
+    Tenant(Arc<ProviderIngressRegistry>),
+}
+
+/// What a tenant's runtime is configured from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModuleSettings {
+    /// The catalog's own module configuration (the default tenant without a
+    /// manifest).
+    Deployment,
+    /// The tenant manifest's `extensions.modules`, per enabled plugin.
+    Tenant(BTreeMap<PluginId, TenantExtensionModuleSpec>),
+}
+
+/// The plugins a tenant runs and what configures them. A runtime serves
+/// only while it matches its tenant's current policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantExtensionsPolicy {
+    plugins: BTreeSet<PluginId>,
+    settings: ModuleSettings,
+}
+
+impl TenantExtensionsPolicy {
+    /// The plugins the tenant runs.
+    pub fn plugins(&self) -> &BTreeSet<PluginId> {
+        &self.plugins
+    }
+
+    fn none() -> Self {
+        Self {
+            plugins: BTreeSet::new(),
+            settings: ModuleSettings::Tenant(BTreeMap::new()),
+        }
+    }
 }
 
 impl std::fmt::Debug for TenantExtensionRuntime {
@@ -68,7 +125,7 @@ impl std::fmt::Debug for TenantExtensionRuntime {
         f.debug_struct("TenantExtensionRuntime")
             .field("tenant_id", &self.tenant_id)
             .field("generation", &self.generation)
-            .field("plugins", &self.plugins)
+            .field("plugins", &self.policy.plugins)
             .finish_non_exhaustive()
     }
 }
@@ -113,7 +170,27 @@ impl TenantExtensionRuntime {
 
     /// The plugins this runtime runs.
     pub fn plugins(&self) -> &BTreeSet<PluginId> {
-        &self.plugins
+        &self.policy.plugins
+    }
+
+    /// The module configurations of this runtime's plugins, as its manager
+    /// was built from them. Secret files are listed by path, never by
+    /// content.
+    pub fn modules(&self) -> &[ExtensionModuleConfig] {
+        &self.modules
+    }
+
+    /// The provider webhook secrets that verify deliveries to this runtime:
+    /// its own tenant's, or `deployment`'s when the runtime is the default
+    /// tenant's without a manifest.
+    pub(crate) fn provider_ingress<'a>(
+        &'a self,
+        deployment: &'a Arc<ProviderIngressRegistry>,
+    ) -> &'a ProviderIngressRegistry {
+        match &self.ingress {
+            RuntimeIngress::Deployment => deployment,
+            RuntimeIngress::Tenant(registry) => registry,
+        }
     }
 
     /// The tenant's extension manager.
@@ -208,9 +285,155 @@ struct RuntimeBuilder {
     loader: Arc<ExtensionLoader>,
     catalog: ExtensionConfig,
     signing_root: Vec<u8>,
+    secrets_dir: Option<PathBuf>,
     host_tools: Arc<dyn ExtensionHostTools>,
     inference_host: Arc<dyn ExtensionInferenceHost>,
     installer: Arc<dyn ExtensionCommandInstaller>,
+}
+
+/// Why a tenant's secret file cannot be used.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TenantSecretFileError {
+    #[error(
+        "no WADDLE_TENANT_SECRETS_DIR is configured, so tenant manifests may name no secret file"
+    )]
+    NoSecretsDir,
+    #[error("secret file {0:?} is not an absolute path without `.` or `..` components")]
+    NotAbsolute(String),
+    #[error("secret file {0:?} cannot be resolved")]
+    Unresolvable(String),
+    #[error("secret file {0:?} is outside this tenant's secrets directory")]
+    OutsideTenantDirectory(String),
+    #[error("secret file {0:?} cannot be read")]
+    Unreadable(String),
+    #[error("secret file {0:?} is empty")]
+    Empty(String),
+}
+
+/// The real path of `path`, a secret file of `tenant_id`: absolute, and
+/// after resolving links under `<secrets_dir>/<tenant id>/`. A manifest can
+/// therefore never name another tenant's secret.
+pub fn resolve_tenant_secret_path(
+    secrets_dir: Option<&Path>,
+    tenant_id: &TenantId,
+    path: &str,
+) -> Result<PathBuf, TenantSecretFileError> {
+    let root = secrets_dir.ok_or(TenantSecretFileError::NoSecretsDir)?;
+    let candidate = Path::new(path);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return Err(TenantSecretFileError::NotAbsolute(path.to_owned()));
+    }
+    let tenant_root = std::fs::canonicalize(root.join(tenant_id.as_str()))
+        .map_err(|_| TenantSecretFileError::Unresolvable(path.to_owned()))?;
+    let resolved = std::fs::canonicalize(candidate)
+        .map_err(|_| TenantSecretFileError::Unresolvable(path.to_owned()))?;
+    if !resolved.starts_with(&tenant_root) {
+        return Err(TenantSecretFileError::OutsideTenantDirectory(
+            path.to_owned(),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// The trimmed content of `tenant_id`'s secret file `path`.
+fn read_tenant_secret(
+    secrets_dir: Option<&Path>,
+    tenant_id: &TenantId,
+    path: &str,
+) -> Result<String, TenantSecretFileError> {
+    let resolved = resolve_tenant_secret_path(secrets_dir, tenant_id, path)?;
+    let secret = std::fs::read_to_string(resolved)
+        .map_err(|_| TenantSecretFileError::Unreadable(path.to_owned()))?
+        .trim()
+        .to_owned();
+    if secret.is_empty() {
+        return Err(TenantSecretFileError::Empty(path.to_owned()));
+    }
+    Ok(secret)
+}
+
+/// The module configurations `input`'s runtime is built from, out of
+/// `catalog`. A tenant with a manifest gets its configuration and secret
+/// files from that manifest alone; the catalog's values reach only the
+/// default tenant without one.
+///
+/// # Errors
+///
+/// Returns an error when a secret file the tenant names is outside its
+/// directory of `secrets_dir`, or cannot be read.
+pub fn tenant_module_configs(
+    catalog: &ExtensionConfig,
+    input: &TenantExtensionsInput,
+    policy: &TenantExtensionsPolicy,
+    secrets_dir: Option<&Path>,
+) -> anyhow::Result<Vec<ExtensionModuleConfig>> {
+    build_tenant_modules(catalog, input, policy, secrets_dir).map(|(modules, _)| modules)
+}
+
+fn build_tenant_modules(
+    catalog: &ExtensionConfig,
+    input: &TenantExtensionsInput,
+    policy: &TenantExtensionsPolicy,
+    secrets_dir: Option<&Path>,
+) -> anyhow::Result<(Vec<ExtensionModuleConfig>, RuntimeIngress)> {
+    let catalog_modules = catalog.modules.iter().filter(|module| {
+        policy
+            .plugins
+            .iter()
+            .any(|plugin| plugin.as_str() == module.name)
+    });
+    let ModuleSettings::Tenant(settings) = &policy.settings else {
+        return Ok((
+            catalog_modules.cloned().collect(),
+            RuntimeIngress::Deployment,
+        ));
+    };
+    let mut ingress = ProviderIngressRegistry::default();
+    let mut modules = Vec::new();
+    for module in catalog_modules {
+        let plugin = PluginId::try_new(module.name.clone())?;
+        let spec = settings.get(&plugin).cloned().unwrap_or_default();
+        let mut module = module.clone();
+        module.config_secret_files = spec
+            .config_secret_files
+            .iter()
+            .map(|(key, path)| {
+                resolve_tenant_secret_path(secrets_dir, &input.tenant_id, path)
+                    .map(|resolved| (key.clone(), resolved.to_string_lossy().into_owned()))
+            })
+            .collect::<Result<_, _>>()?;
+        module.config = match spec.config {
+            serde_json::Value::Null if !module.config_secret_files.is_empty() => {
+                serde_json::json!({})
+            }
+            config => config,
+        };
+        for (provider, webhook) in &spec.provider_webhooks {
+            let secret = read_tenant_secret(secrets_dir, &input.tenant_id, &webhook.secret_file)?;
+            let bound = ingress.bind_provider(
+                provider,
+                plugin.clone(),
+                secret,
+                ProviderIngressHeaders {
+                    event: webhook.event_header.clone(),
+                    delivery: webhook.delivery_header.clone(),
+                    signature: webhook.signature_header.clone(),
+                    signature_prefix: webhook.signature_prefix.clone(),
+                },
+            );
+            if !bound {
+                anyhow::bail!(
+                    "provider {provider} has a webhook in more than one of the tenant's modules"
+                );
+            }
+        }
+        modules.push(module);
+    }
+    Ok((modules, RuntimeIngress::Tenant(Arc::new(ingress))))
 }
 
 impl RuntimeBuilder {
@@ -221,19 +444,15 @@ impl RuntimeBuilder {
     async fn build(
         &self,
         input: &TenantExtensionsInput,
-        plugins: &BTreeSet<PluginId>,
+        policy: &Arc<TenantExtensionsPolicy>,
         generation: u64,
     ) -> anyhow::Result<TenantExtensionRuntime> {
+        let (modules, ingress) =
+            build_tenant_modules(&self.catalog, input, policy, self.secrets_dir.as_deref())?;
         let config = ExtensionConfig {
             enabled: true,
             cache_dir: self.catalog.cache_dir.clone(),
-            modules: self
-                .catalog
-                .modules
-                .iter()
-                .filter(|module| plugins.iter().any(|plugin| plugin.as_str() == module.name))
-                .cloned()
-                .collect(),
+            modules: modules.clone(),
         };
         let resource_controller = Arc::new(
             TenantResourceController::new(TenantResourceQuotas::default())
@@ -258,7 +477,9 @@ impl RuntimeBuilder {
             muc_domain: input.muc_domain.clone(),
             extensions_service: input.extensions_service.clone(),
             generation,
-            plugins: plugins.clone(),
+            policy: Arc::clone(policy),
+            modules,
+            ingress,
             manager: Arc::new(manager),
             commands: Arc::new(CommandRegistry::for_tenant(input.tenant_id.clone())),
             live: CancellationToken::new(),
@@ -296,28 +517,48 @@ pub fn effective_plugins(
     catalog: &BTreeSet<PluginId>,
     input: &TenantExtensionsInput,
 ) -> Result<BTreeSet<PluginId>, TenantExtensionsFault> {
+    effective_policy(catalog, input).map(|policy| policy.plugins)
+}
+
+/// The policy of `input`'s tenant out of `catalog`: its plugins and what
+/// configures them, or the reason its extensions are disabled.
+pub fn effective_policy(
+    catalog: &BTreeSet<PluginId>,
+    input: &TenantExtensionsInput,
+) -> Result<TenantExtensionsPolicy, TenantExtensionsFault> {
     let Some(manifest) = input.manifest.as_ref() else {
         return Ok(if input.deployment_default {
-            catalog.clone()
+            TenantExtensionsPolicy {
+                plugins: catalog.clone(),
+                settings: ModuleSettings::Deployment,
+            }
         } else {
-            BTreeSet::new()
+            TenantExtensionsPolicy::none()
         });
     };
     let Some(extensions) = manifest.extensions.as_ref() else {
-        return Ok(BTreeSet::new());
+        return Ok(TenantExtensionsPolicy::none());
     };
-    let enabled = extensions.enabled_plugin_ids().map_err(|error| {
+    let invalid = |error| {
         warn!(tenant_id = %input.tenant_id, %error, "tenant extensions disabled");
         TenantExtensionsFault::InvalidPluginEntry
-    })?;
+    };
+    let enabled = extensions.enabled_plugin_ids().map_err(invalid)?;
+    let mut settings = extensions.module_settings().map_err(invalid)?;
     for plugin in enabled.difference(catalog) {
         warn!(tenant_id = %input.tenant_id, %plugin, "tenant enables a plugin this deployment's catalog does not list; ignoring it");
     }
-    Ok(enabled.intersection(catalog).cloned().collect())
+    let plugins: BTreeSet<PluginId> = enabled.intersection(catalog).cloned().collect();
+    // Settings of a plugin the tenant does not run are never applied.
+    settings.retain(|plugin, _| plugins.contains(plugin));
+    Ok(TenantExtensionsPolicy {
+        plugins,
+        settings: ModuleSettings::Tenant(settings),
+    })
 }
 
 type RuntimeMap = HashMap<TenantId, Arc<TenantExtensionRuntime>>;
-type PolicyMap = HashMap<TenantId, Arc<BTreeSet<PluginId>>>;
+type PolicyMap = HashMap<TenantId, Arc<TenantExtensionsPolicy>>;
 
 /// Every tenant's extension runtime, keyed by tenant.
 pub struct TenantExtensions {
@@ -353,6 +594,7 @@ impl TenantExtensions {
                 loader,
                 catalog,
                 signing_root: signing_root.to_vec(),
+                secrets_dir: None,
                 host_tools,
                 inference_host,
                 installer,
@@ -362,6 +604,16 @@ impl TenantExtensions {
             generation: AtomicU64::new(0),
             reconcile: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Let tenant manifests name secret files under `<dir>/<tenant id>/`
+    /// (`WADDLE_TENANT_SECRETS_DIR`). Without a directory they name none.
+    #[must_use]
+    pub fn with_tenant_secrets_dir(mut self, dir: Option<PathBuf>) -> Self {
+        if let Some(builder) = self.builder.as_mut() {
+            builder.secrets_dir = dir;
+        }
+        self
     }
 
     /// A registry serving exactly each `manager` as the runtime of the tenant
@@ -378,19 +630,35 @@ impl TenantExtensions {
                 .configured_plugins()
                 .map(|(manifest, _)| manifest.id)
                 .collect();
+            let policy = Arc::new(TenantExtensionsPolicy {
+                plugins,
+                settings: if input.deployment_default && input.manifest.is_none() {
+                    ModuleSettings::Deployment
+                } else {
+                    ModuleSettings::Tenant(BTreeMap::new())
+                },
+            });
+            let ingress = match policy.settings {
+                ModuleSettings::Deployment => RuntimeIngress::Deployment,
+                ModuleSettings::Tenant(_) => {
+                    RuntimeIngress::Tenant(Arc::new(ProviderIngressRegistry::default()))
+                }
+            };
             let runtime = TenantExtensionRuntime {
                 tenant_id: input.tenant_id.clone(),
                 account_domain: input.account_domain.clone(),
                 muc_domain: input.muc_domain.clone(),
                 extensions_service: input.extensions_service.clone(),
                 generation: 1,
-                plugins: plugins.clone(),
+                policy: Arc::clone(&policy),
+                modules: Vec::new(),
+                ingress,
                 manager,
                 commands: Arc::new(CommandRegistry::for_tenant(input.tenant_id.clone())),
                 live: CancellationToken::new(),
             };
             installer.install(&runtime).await;
-            policies.insert(input.tenant_id.clone(), Arc::new(plugins));
+            policies.insert(input.tenant_id.clone(), policy);
             runtimes.insert(input.tenant_id, Arc::new(runtime));
         }
         Self {
@@ -430,7 +698,7 @@ impl TenantExtensions {
     pub fn runtime(&self, tenant_id: &TenantId) -> Option<Arc<TenantExtensionRuntime>> {
         let policy = self.policies_snapshot().get(tenant_id).cloned()?;
         let runtime = self.runtimes_snapshot().get(tenant_id).cloned()?;
-        (runtime.plugins == *policy && !runtime.live.is_cancelled()).then_some(runtime)
+        (runtime.policy == policy && !runtime.live.is_cancelled()).then_some(runtime)
     }
 
     /// The manager of `tenant_id`'s runtime.
@@ -447,7 +715,7 @@ impl TenantExtensions {
             .filter(|runtime| {
                 policies
                     .get(&runtime.tenant_id)
-                    .is_some_and(|policy| **policy == runtime.plugins)
+                    .is_some_and(|policy| *policy == runtime.policy)
             })
             .cloned()
             .collect()
@@ -469,11 +737,11 @@ impl TenantExtensions {
 
         let mut policies = PolicyMap::new();
         for input in inputs {
-            let plugins = effective_plugins(&catalog, input).unwrap_or_else(|fault| {
+            let policy = effective_policy(&catalog, input).unwrap_or_else(|fault| {
                 add_tenant_extensions_disabled(fault);
-                BTreeSet::new()
+                TenantExtensionsPolicy::none()
             });
-            policies.insert(input.tenant_id.clone(), Arc::new(plugins));
+            policies.insert(input.tenant_id.clone(), Arc::new(policy));
         }
         if let Ok(mut guard) = self.policies.write() {
             *guard = Arc::new(policies.clone());
@@ -484,15 +752,15 @@ impl TenantExtensions {
         let mut changed = Vec::new();
         let mut errors = Vec::new();
         for input in inputs {
-            let Some(plugins) = policies.get(&input.tenant_id) else {
+            let Some(policy) = policies.get(&input.tenant_id) else {
                 continue;
             };
             let existing = current.get(&input.tenant_id);
-            if let Some(existing) = existing.filter(|existing| existing.plugins == **plugins) {
+            if let Some(existing) = existing.filter(|existing| existing.policy == *policy) {
                 next.insert(input.tenant_id.clone(), Arc::clone(existing));
                 continue;
             }
-            if plugins.is_empty() {
+            if policy.plugins.is_empty() {
                 if existing.is_some() {
                     changed.push(ChangedTenant {
                         tenant_id: input.tenant_id.clone(),
@@ -503,9 +771,9 @@ impl TenantExtensions {
                 continue;
             }
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            match builder.build(input, plugins, generation).await {
+            match builder.build(input, policy, generation).await {
                 Ok(runtime) => {
-                    info!(tenant_id = %input.tenant_id, generation, plugins = ?runtime.plugins, "built tenant extension runtime");
+                    info!(tenant_id = %input.tenant_id, generation, plugins = ?runtime.policy.plugins, "built tenant extension runtime");
                     let runtime = Arc::new(runtime);
                     next.insert(input.tenant_id.clone(), Arc::clone(&runtime));
                     changed.push(ChangedTenant {
