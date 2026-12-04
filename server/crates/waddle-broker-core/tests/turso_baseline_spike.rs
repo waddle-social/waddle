@@ -1,5 +1,5 @@
 //! Turso 0.8.4 WAL-mode v1 schema compatibility spike for Waddle's
-//! `server/crates/waddle-server/sql/v1/sqlite.sql` schema, 10 triggers,
+//! `server/crates/waddle-tenancy/sql/tenant_baseline.sql` schema, 10 triggers,
 //! MAM full-text search (`GLOB` vs SQLite `FTS5` vs Turso native `USING fts`),
 //! `CAST(unixepoch('subsec') * 1000 AS INTEGER)` monotonicity, and WAL
 //! checkpoint / cacheflush behavior.
@@ -9,7 +9,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use turso::{Builder, Connection, Database, Value};
 
-const BASELINE_SQL: &str = include_str!("../../waddle-server/sql/v1/sqlite.sql");
+const BASELINE_SQL: &str = include_str!("../../waddle-tenancy/sql/tenant_baseline.sql");
 
 async fn open_wal_db(enable_index_method: bool) -> (TempDir, Database, Connection) {
     let dir = TempDir::new().expect("create tempdir");
@@ -47,7 +47,7 @@ async fn open_wal_db(enable_index_method: bool) -> (TempDir, Database, Connectio
 async fn apply_baseline_schema(conn: &Connection) {
     conn.execute_batch(BASELINE_SQL)
         .await
-        .expect("apply server/crates/waddle-server/sql/v1/sqlite.sql in Turso WAL mode");
+        .expect("apply server/crates/waddle-tenancy/sql/tenant_baseline.sql in Turso WAL mode");
 }
 
 async fn query_i64(conn: &Connection, sql: &str) -> i64 {

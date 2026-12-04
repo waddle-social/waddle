@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use futures::TryStreamExt;
 use serde_json::Value as Json;
 use waddle_broker_core::identity::TenantId;
 use waddle_tenancy::tenant_db::Value;
@@ -16,7 +15,7 @@ use super::catalog::{spec_of, Rule, TableSpec, Treatment, CATALOG};
 use super::destination::{self, Destination};
 use super::error::MigrateError;
 use super::schema::BaselineSchema;
-use super::source::{decode, Source};
+use super::source::Source;
 use super::tenants::{TenantMap, TenantMapSpec};
 
 /// What the operator asked for.
@@ -262,14 +261,12 @@ async fn build_indexes(
                     .filter(|column| wanted.contains(&column.as_str()))
                     .cloned()
                     .collect();
-                let sql = Source::scan_sql(owner, &columns, None);
                 let placer = Placer {
                     map,
                     indexes: &indexes,
                 };
-                let mut rows = sqlx::query(&sql).fetch(source.connection());
-                while let Some(row) = rows.try_next().await? {
-                    let values = decode(&row, columns.len())?;
+                let mut rows = source.scan(owner, &columns, None).await?;
+                while let Some(values) = rows.next().await? {
                     let view = RowView {
                         columns: &columns,
                         values: &values,
@@ -547,10 +544,8 @@ impl Run<'_> {
             }
         }
 
-        let sql = Source::scan_sql(spec.name, columns, spec.order_by);
-        let mut rows = sqlx::query(&sql).fetch(source.connection());
-        while let Some(row) = rows.try_next().await? {
-            let mut values = decode(&row, columns.len())?;
+        let mut rows = source.scan(spec.name, columns, spec.order_by).await?;
+        while let Some(mut values) = rows.next().await? {
             scanned += 1;
             let targets: Vec<usize> = if broadcast {
                 (0..tenant_count).collect()

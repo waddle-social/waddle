@@ -3,12 +3,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Row};
 use waddle_tenancy::tenant_schema::TENANT_BASELINE_SQL;
 
 use super::catalog::{TableSpec, Treatment, CATALOG};
 use super::error::MigrateError;
+
+async fn strings(
+    conn: &turso::Connection,
+    sql: &str,
+    column: usize,
+) -> Result<Vec<String>, MigrateError> {
+    let mut rows = conn.query(sql, ()).await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if let turso::Value::Text(value) = row.get_value(column)? {
+            out.push(value);
+        }
+    }
+    Ok(out)
+}
 
 /// Columns and foreign keys of the baseline schema.
 #[derive(Debug, Clone, Default)]
@@ -20,37 +33,22 @@ pub struct BaselineSchema {
 impl BaselineSchema {
     /// Build the baseline in a scratch in-memory database and read it back.
     pub async fn load() -> Result<Self, MigrateError> {
-        let mut conn = SqliteConnectOptions::new()
-            .in_memory(true)
-            .connect()
-            .await?;
-        sqlx::raw_sql(TENANT_BASELINE_SQL)
-            .execute(&mut conn)
-            .await?;
-        let tables: Vec<String> = sqlx::query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        let db = turso::Builder::new_local(":memory:").build().await?;
+        let conn = db.connect()?;
+        conn.execute_batch(TENANT_BASELINE_SQL).await?;
+        let tables = strings(
+            &conn,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 8) <> '__turso_'",
+            0,
         )
-        .fetch_all(&mut conn)
-        .await?
-        .iter()
-        .map(|row| row.get::<String, _>(0))
-        .collect();
+        .await?;
         let mut schema = Self::default();
         for table in tables {
-            let columns = sqlx::query(&format!("PRAGMA table_info(\"{table}\")"))
-                .fetch_all(&mut conn)
-                .await?
-                .iter()
-                .map(|row| row.get::<String, _>("name"))
-                .collect();
-            let parents = sqlx::query(&format!("PRAGMA foreign_key_list(\"{table}\")"))
-                .fetch_all(&mut conn)
-                .await?
-                .iter()
-                .map(|row| row.get::<String, _>("table"))
-                .collect();
+            let columns = strings(&conn, &format!("PRAGMA table_info(\"{table}\")"), 1).await?;
+            let parents =
+                strings(&conn, &format!("PRAGMA foreign_key_list(\"{table}\")"), 2).await?;
             schema.columns.insert(table.clone(), columns);
-            schema.parents.insert(table, parents);
+            schema.parents.insert(table, parents.into_iter().collect());
         }
         Ok(schema)
     }

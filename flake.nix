@@ -94,12 +94,9 @@
           "Cargo.toml"
           ".config/nextest.toml"
           "wit"
-          "experiments/native-fixture"
           "extensions"
           "crates/waddle-broker"
           "crates/waddle-broker-core"
-          # waddle-broker-core's turso_baseline_spike test embeds the v1 SQLite schema via include_str!.
-          "crates/waddle-server/sql/v1/sqlite.sql"
           "crates/waddle-client-session"
           "crates/waddle-ecdysis"
           "crates/waddle-extensions"
@@ -705,8 +702,6 @@
                 (lib.fileset.difference ./server/crates testFiles)
                 ./server/extensions
                 ./server/vendor
-                ./server/experiments/native-fixture
-                ./server/experiments/grant-fence/Cargo.toml
                 ./server/wit
               ];
           };
@@ -720,8 +715,6 @@
               ./server/crates
               ./server/extensions
               ./server/vendor
-              ./server/experiments/native-fixture
-              ./server/experiments/grant-fence/Cargo.toml
               ./server/wit
             ];
           };
@@ -974,24 +967,13 @@
             ./server/crates
             ./server/extensions
             ./server/vendor
-            ./server/experiments/native-fixture
-            ./server/experiments/grant-fence/Cargo.toml
             ./server/wit
           ];
           serverCheckSrc = lib.fileset.toSource {
             root = ./server;
             fileset = serverCheckFiles;
           };
-          # cargo fmt --all follows the native fixture's owning workspace and
-          # visits its library, binary and integration-test targets as well.
-          serverFmtSrc = lib.fileset.toSource {
-            root = ./server;
-            fileset = lib.fileset.unions [
-              serverCheckFiles
-              ./server/experiments/grant-fence/src
-              ./server/experiments/grant-fence/tests
-            ];
-          };
+          serverFmtSrc = serverCheckSrc;
           baseArgs = {
             pname = "waddle-server";
             version = "0.1.0";
