@@ -742,3 +742,44 @@ pub async fn register_test_connection(
     super::test_bindings::sync_test_binding(state, jid).await;
     owner
 }
+
+/// Make `manager` the extension runtime of `tenant_id` in the fixed registry
+/// of `state`, or remove the tenant's runtime when it is `None`.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn replace_extension_manager(
+    state: &Arc<WebSocketState>,
+    tenant_id: &waddle_broker_core::identity::TenantId,
+    manager: Option<Arc<ExtensionManager>>,
+) {
+    let resolver = &state.deps.app_state.tenant_resolver;
+    let tenant = resolver
+        .active_tenants()
+        .into_iter()
+        .find(|tenant| tenant.tenant_id == *tenant_id)
+        .expect("served tenant");
+    let default_service: jid::BareJid = resolver
+        .fallback_tenant()
+        .service_domains()
+        .extensions
+        .parse()
+        .expect("extensions service");
+    let input = crate::server::tenant_extensions::TenantExtensionsInput::from_resolver(
+        resolver,
+        &tenant,
+        &default_service,
+    )
+    .expect("extensions input");
+    state
+        .deps
+        .protocol
+        .extensions
+        .replace_fixed_tenant(
+            input,
+            manager,
+            &crate::server::extension_commands::ServerExtensionCommands {
+                pubsub_storage: Arc::clone(&state.deps.protocol.pubsub_storage),
+                app_state: Arc::clone(&state.deps.app_state),
+            },
+        )
+        .await;
+}
