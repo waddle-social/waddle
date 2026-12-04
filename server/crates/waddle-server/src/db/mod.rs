@@ -20,8 +20,6 @@ pub mod roster;
 pub mod s2s_accounts;
 pub mod s2s_spaces;
 mod schema;
-pub mod tenant_registry;
-pub mod turso_tenant_store;
 mod value;
 
 use sqlx::sqlite::SqliteConnectOptions;

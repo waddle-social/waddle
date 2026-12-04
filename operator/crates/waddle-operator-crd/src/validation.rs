@@ -1214,8 +1214,6 @@ mod tests {
             backend: StorageBackendKind::Turso,
             turso: Some(TursoStorageSpec {
                 data_dir: "/var/lib/waddle/tenants".to_owned(),
-                reserved_fds: Some(256),
-                rlimit_nofile: Some(65536),
             }),
             postgres: None,
         };

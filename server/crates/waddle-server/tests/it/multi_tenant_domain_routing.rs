@@ -28,7 +28,7 @@ use waddle_server::auth::{
 use waddle_server::config::{
     AuthConfig, AuthzBackendSelection, BrokerRuntimeConfig, IngressConfig, LinkPreviewConfig,
     MaxWebSocketConnections, MultiTenantConfig, OpenFgaConfig, OpenFgaConsistencySetting,
-    ServerConfig, ServerMode, TursoRuntimeConfig,
+    ServerConfig, ServerMode,
 };
 use waddle_server::db::actor::DbActor;
 use waddle_server::db::{Database, MigrationRunner};
@@ -40,12 +40,13 @@ use waddle_server::permissions::{
     Relation, Subject, Tuple, WriteTuple,
 };
 use waddle_server::server::tenancy_bootstrap::{
-    bootstrap_turso_tenant_registry, load_tenant_manifests_with_digest, TenantManifestSpec,
+    load_tenant_manifests_with_digest, TenantManifestSpec,
 };
 use waddle_server::server::tenant_routing::{
     reconcile_tenants_dir_once, resolve_tenant_host, ResolvedTenant, TenantHostResolver,
-    TenantsReloadOutcome,
+    TenantStorageProvisioner, TenantsReloadOutcome,
 };
+use waddle_server::server::tenant_services::TenantServicesFactory;
 use waddle_xmpp::protocol::frame::{parse_frame, InboundFrame, ParseError};
 use waddle_xmpp::protocol::KeepaliveConfig;
 use waddle_xmpp::xep::xep0421::OccupantIdSecret;
@@ -86,9 +87,27 @@ fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManif
     }
 }
 
+/// Provisions each tenant's database through the production
+/// `TenantServicesFactory` (`<data_dir>/<tenant>.db`) and releases nothing:
+/// eviction never purges a tenant's file.
+struct FactoryProvisioner {
+    factory: TenantServicesFactory,
+}
+
+#[async_trait::async_trait]
+impl TenantStorageProvisioner for FactoryProvisioner {
+    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+        self.factory.open(tenant_id).await?;
+        Ok(())
+    }
+
+    async fn evict_tenant(&self, _tenant_id: &TenantId) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 fn make_openfga_server_config(
     endpoint: &str,
-    turso_dir: std::path::PathBuf,
     tenants_dir: Option<std::path::PathBuf>,
 ) -> ServerConfig {
     ServerConfig {
@@ -109,11 +128,6 @@ fn make_openfga_server_config(
         }),
         authz_backend: AuthzBackendSelection::Auto,
         broker: BrokerRuntimeConfig::default(),
-        turso: Some(TursoRuntimeConfig {
-            data_dir: turso_dir,
-            reserved_fds: 64,
-            rlimit_nofile: Some(1024),
-        }),
         tenancy: MultiTenantConfig {
             default_tenant_id: Some(TenantId::parse("waddle.social").expect("tenant")),
             tenants_dir,
@@ -496,7 +510,7 @@ async fn permission_actor_for_tenant_isolates_openfga_stores_per_tenant() {
         .await
         .expect("start in-process OpenFGA");
 
-    let config = make_openfga_server_config(openfga.endpoint(), "/tmp".into(), None);
+    let config = make_openfga_server_config(openfga.endpoint(), None);
 
     let (actor_instance, broker_backend) =
         PermissionActor::from_server_config_with_broker_backend(&config, "waddle.social", &[])
@@ -590,11 +604,7 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
     let openfga = InProcessOpenFgaServer::start()
         .await
         .expect("start openfga");
-    let server_cfg = make_openfga_server_config(
-        openfga.endpoint(),
-        turso_dir.clone(),
-        Some(tenants_dir.clone()),
-    );
+    let server_cfg = make_openfga_server_config(openfga.endpoint(), Some(tenants_dir.clone()));
     let (_, broker_backend) =
         PermissionActor::from_server_config_with_broker_backend(&server_cfg, "waddle.social", &[])
             .await
@@ -619,19 +629,19 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
         .expect("manifests present");
     let mut last_digest = Some(initial_digest);
     let default_tid = TenantId::parse("waddle.social").expect("default tid");
-    let registry = bootstrap_turso_tenant_registry(
-        &TursoRuntimeConfig {
-            data_dir: turso_dir.clone(),
-            reserved_fds: 64,
-            rlimit_nofile: Some(1024),
-        },
-        &default_tid,
-        &initial_manifests,
-        Some(Arc::clone(&broker_backend)),
-    )
-    .await
-    .expect("bootstrap turso registry")
-    .registry;
+    let registry = FactoryProvisioner {
+        factory: TenantServicesFactory::new(&turso_dir),
+    };
+    registry
+        .ensure_tenant(&default_tid)
+        .await
+        .expect("provision default tenant");
+    for spec in &initial_manifests {
+        registry
+            .ensure_tenant(&TenantId::parse(&spec.tenant_id).expect("manifest tenant id"))
+            .await
+            .expect("provision manifest tenant");
+    }
     let resolver = Arc::new(
         TenantHostResolver::multi_tenant(default_fallback_tenant(), &initial_manifests)
             .expect("resolver"),
@@ -761,7 +771,7 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
     assert!(table.get_by_host("waddle.rawkode.chat").is_some());
 
     // Remove the conflicting file and remove `waddle.rawkode.chat.json`:
-    // routing drops `waddle.rawkode.chat`, evicts it from registry, and
+    // routing drops `waddle.rawkode.chat`, evicts it from storage, and
     // preserves `waddle.rawkode.chat.db` on disk (never purges!).
     std::fs::remove_file(tenants_dir.join("conflict.waddle.social.json")).expect("rm conflict");
     std::fs::remove_file(tenants_dir.join("waddle.rawkode.chat.json")).expect("rm byo");
@@ -890,7 +900,7 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
     let openfga = InProcessOpenFgaServer::start()
         .await
         .expect("start in-process OpenFGA");
-    let config = make_openfga_server_config(openfga.endpoint(), "/tmp".into(), None);
+    let config = make_openfga_server_config(openfga.endpoint(), None);
 
     let (actor_instance, broker_backend) =
         PermissionActor::from_server_config_with_broker_backend(&config, "waddle.social", &[])

@@ -1,7 +1,7 @@
 //! T4-S02: Release Evidence Gate 1 — Identity Collision Drill.
 //! Two tenants (`acme.example` and `globex.example`) with identical localpart
-//! `alice` and identical remote participant `bob@remote.example` across storage,
-//! credentials, and both OpenFGA and SpiceDB `PermissionBackend`s.
+//! `alice` and identical remote participant `bob@remote.example` across
+//! broker credentials, and both OpenFGA and SpiceDB `PermissionBackend`s.
 
 use std::sync::Arc;
 
@@ -16,26 +16,12 @@ use waddle_broker::key_hierarchy::KeyHierarchyService;
 use waddle_broker::kms::local::LocalKmsProvider;
 use waddle_broker::ledger::turso::TursoLedgerStore;
 use waddle_broker::secret::SecretBytes;
-use waddle_broker_core::identity::{
-    AccountId, HolderInstance, IncarnationPubKey, SpiffeId, TenantId, TlsExporterProof,
-};
+use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_broker_core::permission::{
     AuthzConsistency, AuthzModule, AuthzObject, AuthzObjectType, AuthzRelation, AuthzSubject,
     AuthzSubjectType, AuthzTuple, CheckDecision, CheckRequest, PermissionBackend,
 };
-use waddle_broker_core::placement::FenceGeneration;
-use waddle_broker_core::store::{TenantQueryScope, TenantStore};
 use waddle_server::permissions::TenantSpiceDbPermissionBackend;
-use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
-
-fn holder() -> HolderInstance {
-    HolderInstance {
-        spiffe_id: SpiffeId::parse("spiffe://trust.example/ns/waddle/sa/cell-shared")
-            .expect("spiffe"),
-        incarnation_pubkey: IncarnationPubKey::from_bytes([8u8; 32]),
-        tls_exporter_proof: TlsExporterProof::new(vec![8u8; 32]).expect("proof"),
-    }
-}
 
 #[tokio::test]
 async fn e2e_gate1_identity_collision_drill_acme_and_globex() {
@@ -43,30 +29,7 @@ async fn e2e_gate1_identity_collision_drill_acme_and_globex() {
     let acme = TenantId::parse("acme.example").expect("acme");
     let globex = TenantId::parse("globex.example").expect("globex");
 
-    // 1. Storage isolation under TursoTenantStore
-    let tenant_store =
-        TursoTenantStore::new(dir.path().join("tenants"), TursoPoolConfig::default(), None)
-            .expect("turso store");
-    tenant_store
-        .provision_tenant(&acme)
-        .await
-        .expect("prov acme");
-    tenant_store
-        .provision_tenant(&globex)
-        .await
-        .expect("prov globex");
-    for t in [&acme, &globex] {
-        tenant_store
-            .open_tenant(&TenantQueryScope {
-                tenant_id: t.clone(),
-                holder: holder(),
-                placement_generation: FenceGeneration::new(1),
-            })
-            .await
-            .expect("open tenant");
-    }
-
-    // 2. Credential custody isolation for colliding "alice" across tenants
+    // 1. Credential custody isolation for colliding "alice" across tenants
     let alice_acme = AccountId::new_v4();
     let alice_globex = AccountId::new_v4();
     let ledger = Arc::new(
@@ -130,7 +93,7 @@ async fn e2e_gate1_identity_collision_drill_acme_and_globex() {
         .await
         .is_err());
 
-    // 3. PermissionBackend collision drill across OpenFGA AND SpiceDB:
+    // 2. PermissionBackend collision drill across OpenFGA AND SpiceDB:
     // identical object IDs ("general", "cred-shared") and identical subject ("bob@remote.example").
     let fga_server = InProcessOpenFgaServer::start().await.expect("openfga");
     let openfga = OpenFgaPermissionBackend::new(OpenFgaConfig {

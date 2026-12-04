@@ -153,10 +153,8 @@ loaded tenant", driven by the manifest list.
 ## Risks
 
 - **Turso engine maturity/compat**: triggers, FTS, `PRAGMA`s, ALTER. Mitigated by gate PR 0.
-- **fd limits**: 3 fds per open tenant DB; capacity `(nofile-reserved)/3`.
-  Hot-path stores must pin only for the duration of a transaction; eviction
-  while a tenant has live sessions causes reopen churn. Set RLIMIT_NOFILE
-  explicitly and size `reservedFds`.
+- **fd limits**: 3 fds per open tenant DB. Each tenant's database stays open
+  for the life of its runtime, so size RLIMIT_NOFILE for the tenant count.
 - **One connection per tenant behind a mutex** serialises that tenant's reads
   too. Needs a small read-connection pool per tenant (WAL allows concurrent readers).
 - **Retries**: transaction bodies must be idempotent; ingress already is.

@@ -6,15 +6,12 @@ use waddle_broker_core::boot_clock::{BootClock, FakeBootClock};
 use waddle_broker_core::holder_pop::HolderKeypair;
 use waddle_broker_core::identity::{CellRole, SpiffeId, TenantId};
 use waddle_broker_core::placement::{FenceGeneration, PlacementLeaseStore, PlacementMode};
-use waddle_broker_core::quotas::TenantResourceQuotas;
 use waddle_broker_core::store::TenantQueryScope;
 use waddle_server::db::placement_fence::assert_transaction_placement_lease;
 use waddle_server::db::{Database, MigrationRunner};
 use waddle_server::room_effect_outbox::check_room_effect_lease_fence;
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
 use waddle_tenancy::quiesce::LocalLeaseGuard;
-use waddle_tenancy::registry::TenantRegistry;
-use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
 use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult};
 use waddle_xmpp::xep::xep0004::{DataForm, FormType};
 use waddle_xmpp::xep::xep0050::{Action, AdHocCommandCondition, Command};
@@ -130,30 +127,14 @@ async fn migration_2026_is_idempotent_and_enforces_immutable_account_id_and_plac
 }
 
 #[tokio::test]
-async fn end_to_end_tenant_registry_boot_clock_and_command_registry_fencing() {
+async fn end_to_end_boot_clock_and_command_registry_fencing() {
     let dir = tempdir().expect("tempdir");
     let lease_store = Arc::new(
         TursoPlacementLeaseStore::open(&dir.path().join("placement.db"))
             .await
             .expect("open placement db"),
     );
-    let tenant_store = Arc::new(
-        TursoTenantStore::new(
-            dir.path().join("tenants"),
-            TursoPoolConfig {
-                rlimit_nofile_override: Some(64),
-                reserved_fds: 16,
-            },
-            Some(Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>),
-        )
-        .expect("turso store"),
-    );
-    let registry = TenantRegistry::new(tenant_store, None, TenantResourceQuotas::default())
-        .expect("tenant registry");
-
     let tenant = TenantId::parse("acme.example").expect("valid");
-    registry.provision_tenant(&tenant).await.expect("provision");
-
     let spiffe =
         SpiffeId::parse("spiffe://waddle.internal/ns/cells/sa/shared-pool").expect("valid spiffe");
     let role = CellRole::parse("shared-pool").expect("role");
@@ -164,14 +145,6 @@ async fn end_to_end_tenant_registry_boot_clock_and_command_registry_fencing() {
         .claim(&tenant, &role, PlacementMode::SharedPool, &holder, 10_000)
         .await
         .expect("claim");
-
-    let scope = TenantQueryScope {
-        tenant_id: tenant.clone(),
-        holder,
-        placement_generation: lease.generation,
-    };
-    let guard = registry.acquire_tenant(&scope).await.expect("acquire");
-    assert_eq!(guard.tenant_id(), &tenant);
 
     // BootInstant local guard + room_effect_outbox fence.
     let clock = Arc::new(FakeBootClock::new(Duration::from_secs(500)));

@@ -12,7 +12,6 @@ use waddle_broker_core::identity::{
 use waddle_broker_core::placement::{
     FenceGeneration, LeaseError, PlacementLease, PlacementLeaseStore, PlacementMode, TransferState,
 };
-use waddle_broker_core::store::{TenantQueryScope, TenantStoreError};
 
 use crate::spiffe_x509::spiffe_matches_cell_role;
 
@@ -751,45 +750,5 @@ impl PlacementLeaseStore for TursoPlacementLeaseStore {
             return Ok(None);
         }
         raw.into_lease(tenant).map(Some)
-    }
-}
-
-/// Storage-host generation check helper verifying that `scope` matches the
-/// authoritative `tenant_placement_fence` singleton row inside a tenant's
-/// Turso WAL database.
-pub async fn verify_turso_write_fence(
-    conn: &turso::Connection,
-    scope: &TenantQueryScope,
-) -> Result<(), TenantStoreError> {
-    let gen_i64 = i64::try_from(scope.placement_generation.get())
-        .map_err(|_| TenantStoreError::Backend("placement generation overflow".to_owned()))?;
-    let mut rows = conn
-        .query(
-            "SELECT 1 FROM tenant_placement_fence
-             WHERE singleton = 1
-               AND holder_spiffe_id = ?1
-               AND holder_incarnation_pubkey = ?2
-               AND generation = ?3",
-            (
-                scope.holder.spiffe_id.as_str(),
-                scope.holder.incarnation_pubkey.as_bytes().to_vec(),
-                gen_i64,
-            ),
-        )
-        .await
-        .map_err(|err| TenantStoreError::Backend(format!("turso write fence check: {err}")))?;
-    if rows
-        .next()
-        .await
-        .map_err(|err| TenantStoreError::Backend(format!("turso write fence row: {err}")))?
-        .is_some()
-    {
-        Ok(())
-    } else {
-        Err(TenantStoreError::StalePlacementGeneration {
-            tenant_id: scope.tenant_id.clone(),
-            expected: scope.placement_generation,
-            actual: FenceGeneration::ZERO,
-        })
     }
 }

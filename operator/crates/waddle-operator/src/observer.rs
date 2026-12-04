@@ -281,19 +281,8 @@ async fn observe_turso_storage(
         || "/var/lib/waddle/tenants".to_owned(),
         |t| t.data_dir.clone(),
     );
-    let reserved_fds = ws
-        .spec
-        .storage
-        .turso
-        .as_ref()
-        .and_then(|t| t.reserved_fds)
-        .unwrap_or(256);
-    let rlimit_nofile = ws.spec.storage.turso.as_ref().and_then(|t| t.rlimit_nofile);
-
     let binding = StorageBinding::Turso {
         data_dir: data_dir.clone(),
-        reserved_fds,
-        rlimit_nofile,
     };
 
     if !ws.spec.persistence.enabled {

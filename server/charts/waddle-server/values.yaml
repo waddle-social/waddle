@@ -120,15 +120,11 @@ persistence:
   uploadSubPath: uploads
 
 database:
-  driver: sqlite
   # Non-sensitive DSN overrides (prefer secret.databaseUrl for credentials).
   url: ""
   xmppMamUrl: ""
   xmppInboxUrl: ""
   xmppPubsubUrl: ""
-  # Main/shared pool connection cap (ADR-0017 element 12). Matches the
-  # historical hardcoded sqlx `.max_connections(10)`.
-  poolSize: 10
 
 xmpp:
   enabled: true

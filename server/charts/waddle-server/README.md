@@ -73,20 +73,11 @@ By default this chart creates a PVC and stores:
 
 - `WADDLE_UPLOAD_DIR`: `<mountPath>/<uploadSubPath>`
 
-Primary database wiring is DSN/driver based for sqlx:
+Primary database wiring is DSN based for sqlx:
 
-- `WADDLE_DB_DRIVER` (default: `sqlite`)
 - `WADDLE_DATABASE_URL` (primary DB DSN)
 - `WADDLE_XMPP_MAM_DATABASE_URL` (optional SQLite MAM DSN override)
 - `WADDLE_XMPP_INBOX_DATABASE_URL` (optional SQLite inbox DSN override)
-- `WADDLE_DB_POOL_SIZE` (`database.poolSize`, default: `10`) — main/shared pool
-  connection cap.
-- `WADDLE_DB_ACQUIRE_TIMEOUT_SECS` (no chart value; set through
-  `containerExtraEnv`, default: `30`, accepted `1`–`300`) — how long a
-  caller of the global database's main pool waits for a connection before
-  failing with a pool timeout. Lowering it turns a
-  stalled acquisition into a client-visible timeout (a stream error for
-  sessions without stream management); measure first.
 
 Set DSNs with either:
 

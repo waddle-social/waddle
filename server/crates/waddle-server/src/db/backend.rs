@@ -71,9 +71,8 @@ impl std::str::FromStr for DatabaseDriver {
 }
 
 /// Default bound on waiting for a main-pool connection before sqlx returns
-/// `PoolTimedOut`: sqlx's own default (30 s), now named and overridable with
-/// `WADDLE_DB_ACQUIRE_TIMEOUT_SECS` (`DatabaseRuntimeConfig`), so it can be
-/// changed by configuration instead of an image rollback.
+/// `PoolTimedOut`: sqlx's own default (30 s), named so it can be overridden
+/// through `DatabaseConfig::acquire_timeout`.
 ///
 /// Deliberately not lowered here. A shorter bound changes what clients see:
 /// a main-pool caller fails with `PoolTimedOut`, which ingress classifies as

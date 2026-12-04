@@ -494,9 +494,7 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
             "storage": {
                 "backend": "Turso",
                 "turso": {
-                    "dataDir": "/var/lib/waddle/tenants",
-                    "reservedFds": 256,
-                    "rlimitNofile": 65536
+                    "dataDir": "/var/lib/waddle/tenants"
                 }
             },
             "authz": {
@@ -554,8 +552,6 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
     let bindings = ResolvedRuntimeBindings {
         storage: StorageBinding::Turso {
             data_dir: "/var/lib/waddle/tenants".to_owned(),
-            reserved_fds: 256,
-            rlimit_nofile: Some(65536),
         },
         authz: AuthzBinding::OpenFga(OpenFgaBinding {
             endpoint: "http://openfga:8080".to_owned(),
@@ -587,14 +583,8 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         Some("/var/lib/waddle/tenants")
     );
     assert!(!data.contains_key("WADDLE_DATABASE_URL"));
-    assert_eq!(
-        data.get("WADDLE_TURSO_RESERVED_FDS").map(String::as_str),
-        Some("256")
-    );
-    assert_eq!(
-        data.get("WADDLE_TURSO_RLIMIT_NOFILE").map(String::as_str),
-        Some("65536")
-    );
+    assert!(!data.contains_key("WADDLE_TURSO_RESERVED_FDS"));
+    assert!(!data.contains_key("WADDLE_TURSO_RLIMIT_NOFILE"));
     assert_eq!(
         data.get("WADDLE_AUTHZ_BACKEND").map(String::as_str),
         Some("openfga")

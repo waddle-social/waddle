@@ -8159,12 +8159,8 @@ name = "waddle-tenancy"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "dashmap",
  "hex",
- "libc",
- "lru 0.18.0",
  "ring",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
@@ -8172,7 +8168,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "turso",
- "uuid",
  "waddle-broker-core",
  "x509-parser 0.18.1",
 ]

@@ -33,7 +33,6 @@ use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
 use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
 
 use crate::auth::ProviderRegistry;
-use crate::db::tenant_registry::ServerTenantRegistry;
 use crate::server::declared_rooms::DeclaredRooms;
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenancy_bootstrap::{
@@ -1344,22 +1343,6 @@ impl<T: TenantStorageProvisioner + ?Sized> TenantStorageProvisioner for Arc<T> {
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         (**self).evict_tenant(tenant_id).await
-    }
-}
-
-#[async_trait::async_trait]
-impl TenantStorageProvisioner for ServerTenantRegistry {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
-        ServerTenantRegistry::ensure_tenant(self, tenant_id)
-            .await
-            .map(|_| ())
-            .map_err(Into::into)
-    }
-
-    async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
-        ServerTenantRegistry::evict_tenant(self, tenant_id)
-            .await
-            .map_err(Into::into)
     }
 }
 

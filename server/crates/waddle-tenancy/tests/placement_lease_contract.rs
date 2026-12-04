@@ -8,13 +8,81 @@ use waddle_broker_core::identity::{CellRole, HolderInstance, SpiffeId, TenantId}
 use waddle_broker_core::placement::{
     FenceGeneration, LeaseError, PlacementLeaseStore, PlacementMode,
 };
-use waddle_broker_core::store::{TenantQueryScope, TenantStore, TenantStoreError};
+use waddle_broker_core::store::{
+    StorageBackendKind, TenantDbHandle, TenantQueryScope, TenantStore, TenantStoreError,
+};
 use waddle_broker_core::trace_verifier::{assert_secret_free, verify_jsonl_trace};
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
 use waddle_tenancy::quiesce::{
     LocalLeaseGuard, PlacementTraceEmitter, QuiesceController, QuiesceError,
 };
-use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
+
+/// A [`TenantStore`] whose write fence is the placement lease itself: a scope
+/// is accepted only while it names the lease's current holder and generation.
+struct LeaseFencedStore {
+    lease_store: Arc<dyn PlacementLeaseStore>,
+}
+
+impl LeaseFencedStore {
+    async fn verify(&self, scope: &TenantQueryScope) -> Result<(), TenantStoreError> {
+        let current = self
+            .lease_store
+            .current(&scope.tenant_id)
+            .await
+            .map_err(|err| TenantStoreError::Backend(format!("lease lookup failed: {err}")))?
+            .ok_or_else(|| TenantStoreError::UnauthorizedHolder(scope.tenant_id.clone()))?;
+        if current.generation != scope.placement_generation {
+            return Err(TenantStoreError::StalePlacementGeneration {
+                tenant_id: scope.tenant_id.clone(),
+                expected: current.generation,
+                actual: scope.placement_generation,
+            });
+        }
+        if current.holder.spiffe_id != scope.holder.spiffe_id
+            || current.holder.incarnation_pubkey != scope.holder.incarnation_pubkey
+        {
+            return Err(TenantStoreError::UnauthorizedHolder(
+                scope.tenant_id.clone(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl TenantStore for LeaseFencedStore {
+    fn backend_kind(&self) -> StorageBackendKind {
+        StorageBackendKind::TursoWal
+    }
+
+    async fn provision_tenant(&self, _tenant_id: &TenantId) -> Result<(), TenantStoreError> {
+        Ok(())
+    }
+
+    async fn open_tenant(
+        &self,
+        scope: &TenantQueryScope,
+    ) -> Result<TenantDbHandle, TenantStoreError> {
+        self.verify(scope).await?;
+        Ok(TenantDbHandle {
+            tenant_id: scope.tenant_id.clone(),
+            backend: StorageBackendKind::TursoWal,
+            placement_generation: scope.placement_generation,
+        })
+    }
+
+    async fn verify_write_fence(&self, scope: &TenantQueryScope) -> Result<(), TenantStoreError> {
+        self.verify(scope).await
+    }
+
+    async fn checkpoint_and_release(&self, _tenant_id: &TenantId) -> Result<(), TenantStoreError> {
+        Ok(())
+    }
+
+    async fn delete_tenant(&self, _tenant_id: &TenantId) -> Result<(), TenantStoreError> {
+        Ok(())
+    }
+}
 
 fn mk_holder(spiffe: &str, cb: [u8; 32]) -> (HolderKeypair, HolderInstance) {
     let spiffe_id = SpiffeId::parse(spiffe).expect("valid spiffe");
@@ -543,15 +611,9 @@ async fn turso_placement_lease_store_passes_all_seven_scenarios() {
             .await
             .expect("open placement.db"),
     );
-    let tenant_store = TursoTenantStore::new(
-        dir.path().join("tenants"),
-        TursoPoolConfig {
-            rlimit_nofile_override: Some(64),
-            reserved_fds: 16,
-        },
-        Some(Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>),
-    )
-    .expect("turso tenant store");
+    let tenant_store = LeaseFencedStore {
+        lease_store: Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>,
+    };
 
     run_all_seven_placement_scenarios(lease_store, &tenant_store).await;
 }

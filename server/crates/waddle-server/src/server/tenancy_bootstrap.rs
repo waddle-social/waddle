@@ -1,24 +1,16 @@
-//! Multi-tenant Turso + OpenFGA startup bootstrap (`WADDLE_TENANTS_DIR`,
-//! `WADDLE_TURSO_*`, `WADDLE_DEFAULT_TENANT_ID`).
+//! Multi-tenant manifest and OpenFGA startup bootstrap (`WADDLE_TENANTS_DIR`,
+//! `WADDLE_DEFAULT_TENANT_ID`).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use waddle_broker_core::identity::TenantId;
-use waddle_broker_core::permission::{PermissionBackend, TenantAuthzStoreRef};
-use waddle_broker_core::quotas::TenantResourceQuotas;
+use waddle_broker_core::permission::TenantAuthzStoreRef;
 use waddle_extensions::PluginId;
-use waddle_tenancy::turso_store::TursoPoolConfig;
 use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
 use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
-
-use crate::config::TursoRuntimeConfig;
-use crate::db::tenant_registry::ServerTenantRegistry;
-use crate::db::turso_tenant_store::ServerTursoTenantStore;
 
 /// Per-tenant manifest JSON written into `WADDLE_TENANTS_DIR` (`<tenant_id>.json`)
 /// by the `WaddleTenant` Kubernetes operator.
@@ -391,85 +383,4 @@ pub fn extract_openfga_store_refs(
         });
     }
     Ok(refs)
-}
-
-/// The stores [`bootstrap_turso_tenant_registry`] opened, and the manifest
-/// tenants whose own store could not be provisioned.
-pub struct TursoTenantBootstrap {
-    pub registry: Arc<ServerTenantRegistry>,
-    /// Manifest tenants that failed provisioning. They stay out of the
-    /// routing table; every other tenant is unaffected.
-    pub unprovisioned: Vec<TenantId>,
-}
-
-/// Initializes [`ServerTursoTenantStore`] and [`ServerTenantRegistry`] under
-/// `turso_cfg.data_dir` and provisions `default_tenant` plus every tenant
-/// declared in `manifests`.
-///
-/// The default tenant must provision. A manifest tenant that cannot is
-/// logged, counted (`xmpp.tenancy.manifest.rejected`) and reported in
-/// [`TursoTenantBootstrap::unprovisioned`]; it disables only itself.
-pub async fn bootstrap_turso_tenant_registry(
-    turso_cfg: &TursoRuntimeConfig,
-    default_tenant: &TenantId,
-    manifests: &[TenantManifestSpec],
-    permission_backend: Option<Arc<dyn PermissionBackend>>,
-) -> anyhow::Result<TursoTenantBootstrap> {
-    tokio::fs::create_dir_all(&turso_cfg.data_dir)
-        .await
-        .map_err(|err| {
-            anyhow::anyhow!(
-                "failed to create Turso tenant data directory {}: {err}",
-                turso_cfg.data_dir.display()
-            )
-        })?;
-    let pool_config = TursoPoolConfig {
-        rlimit_nofile_override: turso_cfg.rlimit_nofile,
-        reserved_fds: turso_cfg.reserved_fds,
-    };
-    let turso_store = ServerTursoTenantStore::new(&turso_cfg.data_dir, pool_config, None)
-        .map_err(|err| anyhow::anyhow!("failed to initialize ServerTursoTenantStore: {err}"))?;
-    let registry = ServerTenantRegistry::new(
-        turso_store.into_store_arc(),
-        permission_backend,
-        TenantResourceQuotas::default(),
-    )
-    .map_err(|err| anyhow::anyhow!("failed to initialize ServerTenantRegistry: {err}"))?;
-
-    let mut tenants_to_provision = vec![default_tenant.clone()];
-    let mut seen = HashSet::from([default_tenant.clone()]);
-    for spec in manifests {
-        match TenantId::parse(&spec.tenant_id) {
-            Ok(tid) => {
-                if seen.insert(tid.clone()) {
-                    tenants_to_provision.push(tid);
-                }
-            }
-            Err(err) => {
-                warn!(tenant_id = %spec.tenant_id, %err, "skipping invalid tenant manifest");
-            }
-        }
-    }
-
-    let mut unprovisioned = Vec::new();
-    for tenant_id in &tenants_to_provision {
-        match registry.ensure_tenant(tenant_id).await {
-            Ok(_) => info!(tenant_id = %tenant_id, "Ensured Turso tenant store"),
-            Err(err) if tenant_id == default_tenant => {
-                return Err(anyhow::anyhow!(
-                    "failed to provision Turso tenant '{tenant_id}': {err}"
-                ));
-            }
-            Err(err) => {
-                warn!(tenant_id = %tenant_id, %err, "failed to provision tenant store; its tenant is disabled");
-                add_tenant_manifest_rejected(TenantManifestRejection::ProvisioningFailed);
-                unprovisioned.push(tenant_id.clone());
-            }
-        }
-    }
-
-    Ok(TursoTenantBootstrap {
-        registry: Arc::new(registry),
-        unprovisioned,
-    })
 }

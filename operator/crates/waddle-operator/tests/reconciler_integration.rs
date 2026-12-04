@@ -1996,7 +1996,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
                 "xmpp": { "domain": "waddle.social" },
                 "storage": {
                     "backend": "Turso",
-                    "turso": { "dataDir": "/var/lib/waddle/tenants", "reservedFds": 256 }
+                    "turso": { "dataDir": "/var/lib/waddle/tenants" }
                 },
                 "authz": {
                     "backend": "OpenFga",
@@ -2616,7 +2616,7 @@ fn seed_ready_ingress_server_and_gateway(cluster: &MockCluster, ns: &str, server
                 "xmpp": { "domain": "waddle.social" },
                 "storage": {
                     "backend": "Turso",
-                    "turso": { "dataDir": "/var/lib/waddle/tenants", "reservedFds": 256 }
+                    "turso": { "dataDir": "/var/lib/waddle/tenants" }
                 },
                 "authz": {
                     "backend": "OpenFga",

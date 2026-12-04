@@ -144,13 +144,9 @@ pub struct AppState {
     /// notifies nobody.
     notifications: OnceLock<std::sync::Weak<crate::server::routes::websocket::WebSocketState>>,
     /// Shared broker-role [`waddle_broker_core::permission::PermissionBackend`]
-    /// (e.g. OpenFGA) backing both `BrokerAdmissionService` and
-    /// `ServerTenantRegistry` when configured.
+    /// (e.g. OpenFGA) backing `BrokerAdmissionService` when configured.
     pub broker_permission_backend:
         Option<Arc<dyn waddle_broker_core::permission::PermissionBackend>>,
-    /// Multi-tenant Turso [`crate::db::tenant_registry::ServerTenantRegistry`]
-    /// initialized when `WADDLE_DB_DRIVER=turso` or `WADDLE_TURSO_DATA_DIR` is set.
-    pub tenant_registry: Option<Arc<crate::db::tenant_registry::ServerTenantRegistry>>,
     /// Strict `Host`-derived multi-tenant resolver shared across HTTP, CORS, and
     /// WebSocket handlers.
     pub tenant_resolver: Arc<crate::server::tenant_routing::TenantHostResolver>,
@@ -373,7 +369,6 @@ impl AppState {
             durable_sm: OnceLock::new(),
             account_authority: OnceLock::new(),
             broker_permission_backend: None,
-            tenant_registry: None,
             tenant_resolver,
             tenant_runtimes,
             tenant_services: std::sync::RwLock::new(std::collections::HashMap::new()),
