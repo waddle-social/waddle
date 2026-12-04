@@ -5,9 +5,7 @@ use tempfile::tempdir;
 use waddle_broker_core::boot_clock::{BootClock, FakeBootClock};
 use waddle_broker_core::holder_pop::HolderKeypair;
 use waddle_broker_core::identity::{CellRole, SpiffeId, TenantId};
-use waddle_broker_core::placement::{FenceGeneration, PlacementLeaseStore, PlacementMode};
-use waddle_broker_core::store::TenantQueryScope;
-use waddle_server::db::placement_fence::assert_transaction_placement_lease;
+use waddle_broker_core::placement::{PlacementLeaseStore, PlacementMode};
 use waddle_server::db::Database;
 use waddle_server::room_effect_outbox::check_room_effect_lease_fence;
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
@@ -19,7 +17,7 @@ use waddle_xmpp::XmppError;
 use xmpp_parsers::iq::Iq;
 
 #[tokio::test]
-async fn migration_2026_is_idempotent_and_enforces_immutable_account_id_and_placement_fence() {
+async fn account_id_is_immutable_on_users_and_native_users() {
     let db = Database::in_memory("m2_migration_test")
         .await
         .expect("in-memory sqlite db");
@@ -76,71 +74,6 @@ async fn migration_2026_is_idempotent_and_enforces_immutable_account_id_and_plac
         native_err.to_string().contains("immutable"),
         "expected immutable error, got: {native_err}"
     );
-
-    // Verify transactional placement fence against migration 2026's `tenant_placement_leases` table.
-    let tenant = TenantId::parse("tenant-a.example").expect("valid");
-    let spiffe =
-        SpiffeId::parse("spiffe://waddle.internal/ns/cells/sa/shared-pool").expect("valid spiffe");
-    let kp = HolderKeypair::generate().expect("kp");
-    let holder = kp.sign_channel_binding(&spiffe, &[0x42; 32]);
-    let scope_gen1 = TenantQueryScope {
-        tenant_id: tenant.clone(),
-        holder: holder.clone(),
-        placement_generation: FenceGeneration::new(1),
-    };
-    let scope_gen2 = TenantQueryScope {
-        tenant_id: tenant.clone(),
-        holder: holder.clone(),
-        placement_generation: FenceGeneration::new(2),
-    };
-
-    // The placement fence reads a shared-database lease table that the
-    // per-tenant baseline does not carry; the fixture supplies it.
-    conn.execute(
-        "CREATE TABLE tenant_placement_leases (
-            tenant_id                 TEXT PRIMARY KEY,
-            cell_role                 TEXT NOT NULL,
-            placement_mode            TEXT NOT NULL,
-            holder_spiffe_id          TEXT NOT NULL,
-            holder_incarnation_pubkey BLOB NOT NULL,
-            holder_tls_exporter_proof BLOB NOT NULL,
-            generation                INTEGER NOT NULL,
-            expires_at_ms             INTEGER NOT NULL,
-            transfer_state            TEXT NOT NULL,
-            transfer_target_json      TEXT,
-            updated_at_ms             INTEGER NOT NULL
-        )",
-        waddle_server::db_params![],
-    )
-    .await
-    .expect("create placement lease table");
-    conn.execute(
-        "INSERT INTO tenant_placement_leases
-         (tenant_id, cell_role, placement_mode, holder_spiffe_id, holder_incarnation_pubkey,
-          holder_tls_exporter_proof, generation, expires_at_ms, transfer_state, updated_at_ms)
-         VALUES (?1, 'shared-pool', 'shared_pool', ?2, ?3, ?4, 2,
-                 CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) + 60000,
-                 'active',
-                 CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER))",
-        waddle_server::db_params![
-            tenant.as_str().to_owned(),
-            holder.spiffe_id.as_str().to_owned(),
-            holder.incarnation_pubkey.as_bytes().to_vec(),
-            holder.tls_exporter_proof.as_bytes().to_vec()
-        ],
-    )
-    .await
-    .expect("insert active lease");
-
-    drop(conn);
-    let mut tx = db.begin().await.expect("begin tx");
-    assert!(assert_transaction_placement_lease(&mut tx, &scope_gen2)
-        .await
-        .is_ok());
-    assert!(assert_transaction_placement_lease(&mut tx, &scope_gen1)
-        .await
-        .is_err());
-    tx.rollback().await.expect("rollback");
 }
 
 #[tokio::test]

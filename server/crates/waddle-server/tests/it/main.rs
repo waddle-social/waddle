@@ -147,6 +147,7 @@ pub mod tenant_isolation_m2;
 pub mod tenant_manifest_isolation;
 pub mod tenant_projection_sql;
 pub mod tenant_push_identity;
+pub mod tenant_quotas;
 pub mod tenant_registry_scoping;
 pub mod tenant_resource_semaphores;
 pub mod tenant_room_observer_storage;

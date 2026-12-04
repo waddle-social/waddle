@@ -21,7 +21,6 @@
 #[path = "ingress_support.rs"]
 mod ingress_support;
 
-
 use jid::BareJid;
 use kameo::actor::{ActorRef, Spawn};
 use serde_json::json;

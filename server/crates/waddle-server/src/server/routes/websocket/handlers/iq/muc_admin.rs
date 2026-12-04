@@ -3625,7 +3625,7 @@ mod tests {
         let pre_result = pre_result.expect("self-kick pre-result row");
         let mut batch = ResponseBatch::default();
 
-        // Real time on purpose: pausing the clock makes every sqlx pool
+        // Real time on purpose: pausing the clock makes every pool
         // acquire race the auto-advanced deadline (instant PoolTimedOut
         // under parallel load). The backpressured sibling send times out on
         // its own after LOCAL_ACCEPTANCE_TIMEOUT (~5s).

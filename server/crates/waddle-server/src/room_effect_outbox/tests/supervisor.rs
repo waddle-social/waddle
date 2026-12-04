@@ -540,7 +540,7 @@ async fn supervisor_retries_transient_store_failure_then_drains_once_store_recov
     )
     .await;
 
-    // Real time on purpose (paused-clock sqlx acquires PoolTimedOut).
+    // Real time on purpose (a paused clock races database waits).
     supervisor.arm(reservation.clone());
     for _ in 0..4 {
         tokio::task::yield_now().await;

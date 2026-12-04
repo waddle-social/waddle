@@ -3,8 +3,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, SqliteConnection};
 use waddle_server::migrate_control_db::catalog::{spec_of, Rule, Treatment, CATALOG};
 use waddle_server::migrate_control_db::{
     domain_of, migrate, BaselineSchema, MigrateError, MigrateOptions, Report, TenantMapSpec,
@@ -91,19 +89,42 @@ async fn every_rule_names_real_columns_and_owners() {
 /// tenant, a sender of another) and fail the foreign key on insert.
 #[tokio::test]
 async fn effect_intent_children_follow_their_message() {
-    let mut conn = SqliteConnectOptions::new()
-        .in_memory(true)
-        .connect()
+    let database = turso::Builder::new_local(":memory:")
+        .build()
         .await
         .expect("in-memory db");
-    exec(&mut conn, TENANT_BASELINE_SQL).await;
-    let children: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
-         WHERE m.type = 'table' AND f.\"table\" = 'ingress_effect_intents'",
-    )
-    .fetch_all(&mut conn)
-    .await
-    .expect("foreign keys");
+    let conn = database.connect().expect("connect");
+    conn.execute_batch(TENANT_BASELINE_SQL)
+        .await
+        .expect("baseline");
+    let mut tables = Vec::new();
+    let mut rows = conn
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 8) <> '__turso_'",
+            (),
+        )
+        .await
+        .expect("tables");
+    while let Some(row) = rows.next().await.expect("table row") {
+        if let turso::Value::Text(name) = row.get_value(0).expect("name") {
+            tables.push(name);
+        }
+    }
+    drop(rows);
+    let mut children: Vec<String> = Vec::new();
+    for table in tables {
+        let mut rows = conn
+            .query(&format!("PRAGMA foreign_key_list(\"{table}\")"), ())
+            .await
+            .expect("foreign keys");
+        while let Some(row) = rows.next().await.expect("foreign key row") {
+            if row.get_value(2).ok() == Some(turso::Value::Text("ingress_effect_intents".into()))
+                && !children.contains(&table)
+            {
+                children.push(table.clone());
+            }
+        }
+    }
     assert!(children.iter().any(|t| t == "ingress_archive_dispatch"));
     let Treatment::Copy(parent_rules) = spec_of("ingress_effect_intents")
         .expect("intents")
@@ -127,9 +148,28 @@ fn domains_come_from_bare_full_and_domain_only_forms() {
     assert_eq!(domain_of(""), None);
 }
 
-async fn exec(conn: &mut SqliteConnection, sql: &str) {
-    sqlx::raw_sql(sql)
-        .execute(conn)
+/// An open plain-SQLite file; the file is released when this is dropped.
+struct Opened {
+    _database: turso::Database,
+    connection: turso::Connection,
+}
+
+async fn open_file(path: &Path) -> Opened {
+    let database = turso::Builder::new_local(path.to_str().expect("utf-8 path"))
+        .build()
+        .await
+        .expect("open fixture database");
+    let connection = database.connect().expect("fixture connection");
+    Opened {
+        _database: database,
+        connection,
+    }
+}
+
+async fn exec(opened: &Opened, sql: &str) {
+    opened
+        .connection
+        .execute_batch(sql)
         .await
         .unwrap_or_else(|error| panic!("{error}: {sql}"));
 }
@@ -138,22 +178,17 @@ async fn exec(conn: &mut SqliteConnection, sql: &str) {
 /// and `b.example`), in the shape of the baseline plus the control-only
 /// tables.
 async fn control_db(path: &Path) {
-    let mut conn = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .expect("create");
-    exec(&mut conn, TENANT_BASELINE_SQL).await;
+    let conn = open_file(path).await;
+    exec(&conn, TENANT_BASELINE_SQL).await;
     exec(
-        &mut conn,
+        &conn,
         "CREATE TABLE tenant_placement_leases (tenant_id TEXT, expires_at_ms INTEGER);
          CREATE TABLE _migrations (version INTEGER);
          INSERT INTO _migrations VALUES (1);",
     )
     .await;
     exec(
-        &mut conn,
+        &conn,
         "INSERT INTO users (jid, username, xmpp_localpart, created_at, updated_at) VALUES
            ('alice@a.example', 'alice', 'alice', 'now', 'now'),
            ('bob@b.example', 'bob', 'bob', 'now', 'now'),
@@ -208,7 +243,7 @@ async fn control_db(path: &Path) {
     // An ingress message whose owner rejected it: the destination admits a
     // decision only as 0 first, so the fixture walks the same steps.
     exec(
-        &mut conn,
+        &conn,
         "INSERT INTO ingress_messages (message_key, digest_version, digest, source_binding_version,
              source_bare_jid, source_auth_context_id, source_auth_context_version,
              source_auth_epoch)
@@ -413,13 +448,9 @@ async fn dry_run_writes_nothing() {
 #[tokio::test]
 async fn rows_no_rule_places_fail_the_run_unless_a_tenant_is_named() {
     let (dir, mut options) = fixture().await;
-    let mut conn = SqliteConnectOptions::new()
-        .filename(dir.path().join("control.db"))
-        .connect()
-        .await
-        .expect("open");
+    let conn = open_file(&dir.path().join("control.db")).await;
     exec(
-        &mut conn,
+        &conn,
         "INSERT INTO users (jid, username, xmpp_localpart, created_at, updated_at) VALUES ('x@stranger.example', 'x', 'x', 'now', 'now')",
     )
     .await;
@@ -442,12 +473,8 @@ async fn rows_no_rule_places_fail_the_run_unless_a_tenant_is_named() {
 #[tokio::test]
 async fn refuses_tables_the_catalog_does_not_name() {
     let (dir, options) = fixture().await;
-    let mut conn = SqliteConnectOptions::new()
-        .filename(dir.path().join("control.db"))
-        .connect()
-        .await
-        .expect("open");
-    exec(&mut conn, "CREATE TABLE brand_new (x INTEGER)").await;
+    let conn = open_file(&dir.path().join("control.db")).await;
+    exec(&conn, "CREATE TABLE brand_new (x INTEGER)").await;
     drop(conn);
     let refused = migrate(&options).await.expect_err("unknown table");
     assert!(matches!(refused, MigrateError::Refused(_)), "{refused}");
@@ -456,13 +483,9 @@ async fn refuses_tables_the_catalog_does_not_name() {
 #[tokio::test]
 async fn refuses_a_control_db_a_server_still_leases() {
     let (dir, mut options) = fixture().await;
-    let mut conn = SqliteConnectOptions::new()
-        .filename(dir.path().join("control.db"))
-        .connect()
-        .await
-        .expect("open");
+    let conn = open_file(&dir.path().join("control.db")).await;
     exec(
-        &mut conn,
+        &conn,
         "INSERT INTO tenant_placement_leases VALUES ('a.example', 99999999999999)",
     )
     .await;

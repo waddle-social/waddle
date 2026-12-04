@@ -2048,6 +2048,8 @@ pub enum MucJoinDenyReason {
     RoomActorError,
     /// The room does not exist and the joiner may not create rooms.
     RoomCreationNotPermitted,
+    /// The room does not exist and its tenant is at its room quota.
+    RoomQuotaReached,
     /// The requested nickname is already in use by another occupant.
     NickConflict,
     /// The session is already in the room under a different nickname
@@ -2085,6 +2087,7 @@ impl MetricAttribute for MucJoinDenyReason {
             Self::RoomFull => "room_full",
             Self::RoomActorError => "room_actor_error",
             Self::RoomCreationNotPermitted => "room_creation_not_permitted",
+            Self::RoomQuotaReached => "room_quota_reached",
             Self::NickConflict => "nick_conflict",
             Self::NickLocked => "nick_locked",
             Self::RoomLocked => "room_locked",

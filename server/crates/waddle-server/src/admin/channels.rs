@@ -597,6 +597,14 @@ fn internal_err(text: impl Into<String>) -> AdminErr {
     Box::new(CommandResult::Error(XmppError::internal(text.into())))
 }
 
+/// A channel refused by the tenant's room quota: `<resource-constraint/>`
+/// (RFC 6120 §8.3.3.10), which a count that could not be made is too.
+fn room_quota_err(error: crate::server::tenant_quotas::RoomQuotaError) -> AdminErr {
+    Box::new(CommandResult::Error(XmppError::resource_constraint(Some(
+        error.to_string(),
+    ))))
+}
+
 fn unavailable(text: impl Into<String>) -> AdminErr {
     Box::new(CommandResult::Error(XmppError::service_unavailable(Some(
         text.into(),
@@ -2304,6 +2312,18 @@ async fn run_create(
     let runtime = state
         .tenant_runtime_for_scope(scope)
         .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
+    // The tenant may hold only `maxRooms` rooms. The creation slot is held
+    // until the channel exists, so the count includes every room admitted
+    // before this one.
+    let _room_admission = match state
+        .tenant_resolver
+        .active_tenant(scope.tenant.tenant_id())
+    {
+        Some(tenant) => crate::server::tenant_quotas::admit_room_creation(state, &tenant)
+            .await
+            .map_err(room_quota_err)?,
+        None => None,
+    };
     let localpart = mint_channel_localpart(&args.name);
     let muc_domain = scope.muc_domain.to_string();
     let channel_jid: BareJid = format!("{localpart}@{muc_domain}")

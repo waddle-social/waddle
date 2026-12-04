@@ -256,33 +256,8 @@ pub(in crate::telemetry) fn log_filter_from(
         .as_deref()
         .and_then(|directives| Some((directives, EnvFilter::try_new(directives).ok()?)));
     match operator_filter {
-        Some((directives, filter)) if names_postgres_notices(directives) => filter,
-        Some((_, filter)) => quiet_postgres_notices(filter),
-        None => quiet_postgres_notices(default_filter()),
-    }
-}
-
-/// sqlx logs every Postgres NOTICE under this target, at WARN.
-const POSTGRES_NOTICE_TARGET: &str = "sqlx::postgres::notice";
-
-/// Whether the operator set a level for exactly the Postgres NOTICE target.
-fn names_postgres_notices(directives: &str) -> bool {
-    directives
-        .split(',')
-        .filter_map(|directive| directive.split_once('='))
-        .any(|(target, _)| target.trim() == POSTGRES_NOTICE_TARGET)
-}
-
-/// Raise the Postgres NOTICE target to ERROR.
-///
-/// The pool checkout hooks issue a defensive `ROLLBACK` on every checkout
-/// (`db::physical_attestation`). Outside a transaction Postgres answers
-/// "there is no transaction in progress", which made up 97% of production
-/// log volume.
-fn quiet_postgres_notices(filter: EnvFilter) -> EnvFilter {
-    match format!("{POSTGRES_NOTICE_TARGET}=error").parse() {
-        Ok(directive) => filter.add_directive(directive),
-        Err(_) => filter,
+        Some((_, filter)) => filter,
+        None => default_filter(),
     }
 }
 

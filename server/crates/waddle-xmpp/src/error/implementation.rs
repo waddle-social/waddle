@@ -251,6 +251,16 @@ impl XmppError {
         }
     }
 
+    /// Create a stanza error for 'resource-constraint' (type `wait`): the
+    /// server lacks the resources, or the quota, to service the request.
+    pub fn resource_constraint(text: Option<String>) -> Self {
+        Self::Stanza {
+            condition: StanzaErrorCondition::ResourceConstraint,
+            error_type: StanzaErrorType::Wait,
+            text,
+        }
+    }
+
     /// Create a stanza error for 'not-allowed'.
     ///
     /// Used when the operation is not allowed (e.g., registration disabled).

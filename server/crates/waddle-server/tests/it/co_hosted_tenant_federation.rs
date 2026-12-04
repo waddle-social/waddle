@@ -54,7 +54,7 @@ const NS_STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
 const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 
 /// How long a case waits for something that should arrive.
-const ARRIVES: Duration = Duration::from_secs(10);
+pub(crate) const ARRIVES: Duration = Duration::from_secs(10);
 /// How long a case waits before concluding that nothing arrives.
 const QUIET: Duration = Duration::from_secs(1);
 
@@ -79,9 +79,9 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
 
 /// The three-tenant server, serving its WebSocket endpoint behind the
 /// strict `Host` routing production mounts it under.
-struct Server {
-    state: Arc<WebSocketState>,
-    url: String,
+pub(crate) struct Server {
+    pub(crate) state: Arc<WebSocketState>,
+    pub(crate) url: String,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -92,7 +92,7 @@ impl Drop for Server {
 }
 
 impl Server {
-    async fn start(manifests: &[TenantManifestSpec]) -> Self {
+    pub(crate) async fn start(manifests: &[TenantManifestSpec]) -> Self {
         let state = websocket_state_with_tenants(manifests).await;
         let resolver = Arc::clone(&state.deps.app_state.tenant_resolver);
         let app = router(Arc::clone(&state)).layer(axum::middleware::from_fn_with_state(
@@ -123,7 +123,26 @@ impl Server {
     }
 
     /// An authenticated client of `localpart@domain`, reached at `host`.
-    async fn client(&self, host: &str, domain: &str, localpart: &str, resource: &str) -> Client {
+    pub(crate) async fn client(
+        &self,
+        host: &str,
+        domain: &str,
+        localpart: &str,
+        resource: &str,
+    ) -> Client {
+        self.connect(host, domain, localpart, resource)
+            .await
+            .expect("authenticated client")
+    }
+
+    /// [`Self::client`], or the error a refused bind answered with.
+    pub(crate) async fn connect(
+        &self,
+        host: &str,
+        domain: &str,
+        localpart: &str,
+        resource: &str,
+    ) -> Result<Client, String> {
         if domain == self.state.deps.auth_state.xmpp_domain {
             seed_local_account(&self.state, localpart).await;
         }
@@ -135,12 +154,11 @@ impl Server {
                 email: None,
             })
             .await;
-        let ws = WsXmppClient::connect_and_auth_with_host(
+        WsXmppClient::connect_and_auth_with_host(
             &self.url, host, domain, localpart, PASSWORD, resource,
         )
         .await
-        .expect("authenticated client");
-        Client(ws)
+        .map(Client)
     }
 
     /// `alice@example.com/desk`, an owner of the deployment, who creates
@@ -163,10 +181,10 @@ impl Server {
     }
 }
 
-struct Client(WsXmppClient);
+pub(crate) struct Client(pub(crate) WsXmppClient);
 
 impl Client {
-    async fn send(&mut self, stanza: Element) {
+    pub(crate) async fn send(&mut self, stanza: Element) {
         self.0
             .send(&String::from(&stanza))
             .await
@@ -174,7 +192,7 @@ impl Client {
     }
 
     /// The next stanza within `budget` that `found` accepts.
-    async fn receives(
+    pub(crate) async fn receives(
         &mut self,
         budget: Duration,
         found: impl Fn(&Element) -> bool,
@@ -193,7 +211,7 @@ impl Client {
     /// Send a join of `room` as `nick`, and return the room's answer: its
     /// refusal from that occupant address, or the joiner's own presence
     /// (status 110), from the nick the room seated it under.
-    async fn join(&mut self, room: &str, nick: &str) -> Element {
+    pub(crate) async fn join(&mut self, room: &str, nick: &str) -> Element {
         let occupant = [room, "/", nick].concat();
         let occupants = [room, "/"].concat();
         self.send(
@@ -237,7 +255,13 @@ impl Client {
         .await;
     }
 
-    async fn iq(&mut self, type_: &str, to: &str, id: &str, payload: Element) -> Element {
+    pub(crate) async fn iq(
+        &mut self,
+        type_: &str,
+        to: &str,
+        id: &str,
+        payload: Element,
+    ) -> Element {
         self.send(
             Element::builder("iq", "jabber:client")
                 .attr(attr!("type"), type_)
@@ -263,7 +287,7 @@ impl Client {
     }
 }
 
-fn statuses(presence: &Element) -> Vec<String> {
+pub(crate) fn statuses(presence: &Element) -> Vec<String> {
     presence
         .children()
         .filter(|child| child.is("x", NS_MUC_USER))

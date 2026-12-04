@@ -336,7 +336,7 @@ fn xep0363_quota_reached_error_carries_retry_child() {
         build_upload_error(
             &upload_request_iq("quota.jpg", 100, None),
             &UploadError::QuotaReached {
-                retry_at: fixed_retry_at(),
+                retry_at: Some(fixed_retry_at()),
             },
         ),
         ErrorType::Wait,
@@ -386,7 +386,7 @@ fn xep0363_quota_retry_app_error_survives_serialization() {
     let parsed = serialized_iq_element(build_upload_error(
         &upload_request_iq("quota.jpg", 100, None),
         &UploadError::QuotaReached {
-            retry_at: fixed_retry_at(),
+            retry_at: Some(fixed_retry_at()),
         },
     ));
     let error = parsed

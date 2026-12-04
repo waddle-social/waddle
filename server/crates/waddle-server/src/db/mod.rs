@@ -12,7 +12,6 @@ pub mod lineage;
 pub mod local_space_subscriptions;
 mod mam_executor;
 mod mam_storage;
-pub mod placement_fence;
 mod pool;
 pub(crate) mod private_xml;
 pub mod roster;

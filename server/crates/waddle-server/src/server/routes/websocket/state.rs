@@ -1822,6 +1822,10 @@ pub(crate) struct WsConnState {
     /// This connection's binding at the account coordinator, once it holds
     /// one.
     pub(super) account_binding: Option<super::account_binding::AccountBindingLink>,
+    /// The slot this connection holds of its tenant's
+    /// `maxConcurrentConnections` quota, once it has bound a session. It
+    /// frees when the connection ends.
+    pub(super) tenant_connection: Option<crate::server::tenant_quotas::TenantConnectionPermit>,
     #[cfg(test)]
     pub(super) resume_binding_attempts: Vec<waddle_xmpp::ownership::BindingRef>,
     pub(crate) phase: ConnectionPhase,
@@ -2038,6 +2042,7 @@ impl WsConnState {
             ),
             bindings: super::connection::BindingLedger::new(connection_ref.clone()),
             account_binding: None,
+            tenant_connection: None,
             connection_ref,
             local_io_relinquishment: None,
             binding_ref: None,

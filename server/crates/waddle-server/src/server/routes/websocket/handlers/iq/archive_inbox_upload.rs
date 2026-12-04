@@ -8,7 +8,7 @@ use super::{
     is_mark_read_iq, is_muc_room_jid, is_upload_request, item_not_found_iq_error,
     jid_malformed_iq_error, not_authorized_iq_error, parse_inbox_query, parse_mam_query,
     parse_mark_read, parse_upload_request, resolve_muc_room_archive_access, sanitize_filename,
-    stanza_to_xml, warn, BareJid, CheckPermission, ConnectionPhase, DbExecute, InboxFinCounts,
+    stanza_to_xml, warn, BareJid, CheckPermission, ConnectionPhase, InboxFinCounts,
     InboxLastMessage, Object, ObjectType, Permission, RoomArchiveAccess, Stanza, Subject,
     UploadError, UploadSlot, WebSocketState, XmppChannelRecord,
 };
@@ -461,13 +461,12 @@ pub(super) async fn handle_archive_inbox_upload_iq(
             }
             // The slot URLs belong to the requesting tenant; a domain no
             // tenant serves gets no slot rather than the default host's URL.
-            let Some(base_url) = state
+            let Some(tenant) = state
                 .deps
                 .app_state
                 .tenant_resolver
                 .tenant_for_account_domain(domain)
                 .filter(|tenant| tenant.xmpp_domain.as_str() == domain)
-                .map(|tenant| tenant.base_url_str())
             else {
                 return vec![build_iq_error_xml_typed(
                     id,
@@ -476,32 +475,51 @@ pub(super) async fn handle_archive_inbox_upload_iq(
                     not_authorized_iq_error("No upload service for this domain."),
                 )];
             };
+            let base_url = tenant.base_url_str();
             let base_url = base_url.trim_end_matches('/');
             let put_url = waddle_xmpp::xep::xep0363::slot_put_url(base_url, &slot_id);
             let get_url =
                 waddle_xmpp::xep::xep0363::slot_get_url(base_url, &slot_id, &safe_filename);
 
-            if let Err(e) = crate::server::routes::websocket::handlers::tenant_stores::db(state, &sender_jid.to_bare())
-                .global_actor()
-                .clone()
-                .ask(DbExecute {
-                    sql: "INSERT INTO upload_slots (id, requester_jid, filename, size_bytes, content_type, status, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)".to_string(),
-                    params: vec![
-                        slot_id.clone().into(),
-                        sender_jid.to_bare().to_string().into(),
-                        safe_filename.clone().into(),
-                        size_bytes.into(),
-                        content_type.clone().into(),
-                        expires_at.into(),
-                    ],
-                })
-                .await
-            {
-                warn!(error = %e, "Failed to create upload slot in database");
-                return vec![iq_to_xml(build_upload_error(
-                    request_iq,
-                    &UploadError::InternalError,
-                ))];
+            // The slot is recorded in the requesting tenant's own database,
+            // against that tenant's `maxStorageBytes` quota.
+            let reservation = crate::server::tenant_quotas::reserve_upload_slot(
+                crate::server::routes::websocket::handlers::tenant_stores::db(
+                    state,
+                    &sender_jid.to_bare(),
+                )
+                .global_actor(),
+                crate::server::tenant_quotas::NewUploadSlot {
+                    id: slot_id.clone(),
+                    requester_jid: sender_jid.to_bare().to_string(),
+                    filename: safe_filename.clone(),
+                    size_bytes,
+                    content_type: content_type.clone(),
+                    expires_at,
+                },
+                tenant.xmpp_domain.as_str(),
+                tenant.quotas.max_storage_bytes,
+            )
+            .await;
+            match reservation {
+                Ok(crate::server::tenant_quotas::UploadSlotReservation::Reserved) => {}
+                Ok(crate::server::tenant_quotas::UploadSlotReservation::QuotaReached) => {
+                    tracing::info!(
+                        tenant = %tenant.tenant_id,
+                        "Refusing upload slot: the tenant's storage quota is reached"
+                    );
+                    return vec![iq_to_xml(build_upload_error(
+                        request_iq,
+                        &UploadError::QuotaReached { retry_at: None },
+                    ))];
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to create upload slot in database");
+                    return vec![iq_to_xml(build_upload_error(
+                        request_iq,
+                        &UploadError::InternalError,
+                    ))];
+                }
             }
 
             debug!(
