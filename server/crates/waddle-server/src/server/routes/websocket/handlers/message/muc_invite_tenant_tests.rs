@@ -52,12 +52,9 @@ fn tenant_id(id: &str) -> TenantId {
 async fn tenant_stores_state() -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
-        crate::db::DatabasePool::try_new(
-            crate::db::DatabaseConfig::default(),
-            crate::db::PoolConfig,
-        )
-        .await
-        .expect("db pool"),
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::default())
+            .await
+            .expect("db pool"),
     );
     let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
     let fallback = crate::server::tenant_routing::ResolvedTenant::from_static_defaults(
@@ -525,10 +522,6 @@ async fn seed_same_named_spaces(state: &WebSocketState) {
     use crate::space_identity::{space_jid_for_node, SpaceNode};
 
     let app = &state.deps.app_state;
-    crate::db::MigrationRunner::global()
-        .run(app.db_pool.global())
-        .await
-        .expect("migrations");
     let node = SpaceNode::from("eng");
     for tenant in ["rawkode.chat", "example.com"] {
         let spaces_jid: jid::BareJid = format!("spaces.{tenant}").parse().expect("spaces jid");
@@ -650,10 +643,6 @@ async fn deleting_a_space_no_tenant_runs_touches_no_store() {
     use crate::admin::spaces::{delete_space, SpaceDeletion, SpaceService};
     let state = tenant_stores_state().await;
     let app = &state.deps.app_state;
-    crate::db::MigrationRunner::global()
-        .run(app.db_pool.global())
-        .await
-        .expect("migrations");
     let spaces_jid: jid::BareJid = "spaces.nowhere.test".parse().expect("spaces jid");
     app.pubsub_storage
         .get_or_create_node(&spaces_jid, "eng")

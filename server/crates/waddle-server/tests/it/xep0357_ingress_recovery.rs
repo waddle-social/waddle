@@ -248,7 +248,7 @@ mod retraction_recovery {
     use super::{IngressDecisionClass, IngressFixture, RecoveryEnvironment};
     use std::sync::Arc;
     use std::time::Duration;
-    use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
+    use waddle_server::db::{DatabaseConfig, DatabasePool};
     use waddle_server::ingress::commit::commit_submission;
     use waddle_server::ingress::effects::delivery::{
         ExternalDeliveryEffect, PreparedOfflineNotification,
@@ -271,10 +271,10 @@ mod retraction_recovery {
 
     async fn settle_retraction_without_candidate(fixture: IngressFixture) {
         let pool = Arc::new(
-            DatabasePool::try_new(
-                DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-                PoolConfig,
-            )
+            DatabasePool::try_new(DatabaseConfig::new(
+                fixture.db.driver(),
+                fixture.db.database_url(),
+            ))
             .await
             .expect("shared database pool"),
         );

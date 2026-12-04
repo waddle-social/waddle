@@ -31,7 +31,7 @@ use waddle_server::config::{
     ServerConfig, ServerMode,
 };
 use waddle_server::db::actor::DbActor;
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::permissions::host_grant::{
     IssuancePolicy, PrincipalPolicy, RestoreEpoch, ServedAccountDomains,
 };
@@ -832,10 +832,6 @@ async fn same_oidc_identity_can_sign_into_multiple_tenants_on_sqlite() {
     let db = Database::in_memory("multi-tenant-identity")
         .await
         .expect("in-memory sqlite");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("run migrations");
     let db_actor = DbActor::spawn(DbActor::new(db));
     let identity_service = IdentityService::new(db_actor);
 

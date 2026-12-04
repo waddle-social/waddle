@@ -36,7 +36,7 @@ use waddle_extensions::runtime::{
 use waddle_extensions::WaddleId;
 use waddle_server::config::BrokerRuntimeConfig;
 use waddle_server::db::actor::{DbActor, DbExecute};
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::server::extension_inference_host::{
     build_broker_runtime_from_config, BrokerCredentialResolver, BrokerExtensionInferenceHost,
     NoopRoomDisclosureEmitter,
@@ -100,10 +100,6 @@ async fn resolver_fixture() -> ResolverFixture {
     let db = Database::in_memory("tenant-inference-isolation")
         .await
         .expect("sqlite control db");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
     let db_actor = <DbActor as kameo::actor::Spawn>::spawn(DbActor::new(db));
     let alice_a = seed_user(&db_actor, "a.test", "alice@a.test").await;
     let alice_b = seed_user(&db_actor, "b.test", "alice@b.test").await;

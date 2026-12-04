@@ -68,12 +68,6 @@ fn ids(result: &waddle_xmpp_core::mam::MamResult) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn a_non_baseline_database_is_refused() {
-    let db = Database::in_memory("mam-sqlite").await.expect("db");
-    assert!(DatabaseMamStorage::from_baseline_database(db).is_err());
-}
-
-#[tokio::test]
 async fn store_allocates_ordinals_and_lookups_find_the_row() {
     let dir = tempfile::tempdir().expect("tempdir");
     let storage = storage(dir.path()).await;

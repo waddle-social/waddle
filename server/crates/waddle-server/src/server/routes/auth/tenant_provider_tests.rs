@@ -21,7 +21,7 @@ use super::{
 };
 use crate::auth::{AuthProviderKind, TenantAuthProviderSpec};
 use crate::config::ServerConfig;
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::server::tenancy_bootstrap::TenantManifestSpec;
 use crate::server::tenant_routing::{
     resolve_tenant_host, ResolvedTenant, TenantHostResolver, TenantRoutingError,
@@ -94,13 +94,9 @@ fn fallback_tenant() -> ResolvedTenant {
 }
 
 async fn multi_tenant_app() -> (Router, Arc<AuthState>, Arc<TenantHostResolver>) {
-    let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+    let db_pool = DatabasePool::try_new(DatabaseConfig::default())
         .await
         .expect("db pool");
-    MigrationRunner::global()
-        .run(db_pool.global())
-        .await
-        .expect("migrations");
     let resolver = Arc::new(
         TenantHostResolver::multi_tenant(fallback_tenant(), &manifests()).expect("resolver"),
     );

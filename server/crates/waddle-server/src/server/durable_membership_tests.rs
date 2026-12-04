@@ -6,7 +6,7 @@ use kameo::actor::{ActorRef, Spawn};
 use waddle_xmpp::muc::affiliation::DurableMembershipSource;
 
 use super::PermissionDurableMembershipSource;
-use crate::db::{Database, MigrationRunner};
+use crate::db::Database;
 use crate::permissions::{
     Object, ObjectType, PermissionActor, Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
@@ -14,10 +14,6 @@ use crate::permissions::{
 async fn spawn_test_permission_actor(label: &str) -> ActorRef<PermissionActor> {
     let db = Database::in_memory(label).await.expect("in-memory db");
     let db = Arc::new(db);
-    MigrationRunner::global()
-        .run(&db)
-        .await
-        .expect("migrations");
     PermissionActor::spawn(PermissionActor::new_for_tests(db))
 }
 
@@ -72,8 +68,8 @@ async fn hung_permission_actor_times_out_instead_of_hanging_hydration() {
         .await
         .expect("enqueue wedge message");
 
-    // Pause only after DB setup (the sqlx pool misbehaves under paused
-    // time); from here virtual time auto-advances past the reply timeout.
+    // Pause only after DB setup (database I/O is not virtual-time friendly);
+    // from here virtual time auto-advances past the reply timeout.
     tokio::time::pause();
 
     let source = PermissionDurableMembershipSource::new(actor);

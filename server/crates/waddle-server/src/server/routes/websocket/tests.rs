@@ -22,7 +22,7 @@ use super::{
     Engine, ExtensionManager, FullJid, InMemorySmSessionRegistry, InboundFrame, NativeUserStore,
     Session, Stanza, WebSocketState, XmppStateMachine,
 };
-use crate::db::{DatabaseConfig, DatabasePool, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::permissions::{Object, ObjectType, Permission, Relation, Subject, Tuple, WriteTuple};
 use crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID;
 use hmac::{Hmac, KeyInit, Mac};
@@ -306,10 +306,10 @@ pub(crate) async fn create_test_websocket_state_with_durable_ingress(
     fixture: &crate::ingress::test_support::IngressFixture,
 ) -> Arc<WebSocketState> {
     let db_pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared ingress pool"),
     );

@@ -145,7 +145,10 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                 (),
             ).await?;
             let Some(row) = rows.next().await? else {
-                return Err(crate::db::DatabaseError::Internal(sqlx::Error::RowNotFound).into());
+                return Err(crate::db::DatabaseError::QueryFailed(
+                    "call_teardown_outbox table is missing".into(),
+                )
+                .into());
             };
             let current: String = row.get(0)?;
             drop(rows);

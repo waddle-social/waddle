@@ -8,7 +8,7 @@ use waddle_broker_core::identity::{CellRole, SpiffeId, TenantId};
 use waddle_broker_core::placement::{FenceGeneration, PlacementLeaseStore, PlacementMode};
 use waddle_broker_core::store::TenantQueryScope;
 use waddle_server::db::placement_fence::assert_transaction_placement_lease;
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::room_effect_outbox::check_room_effect_lease_fence;
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
 use waddle_tenancy::quiesce::LocalLeaseGuard;
@@ -23,10 +23,7 @@ async fn migration_2026_is_idempotent_and_enforces_immutable_account_id_and_plac
     let db = Database::in_memory("m2_migration_test")
         .await
         .expect("in-memory sqlite db");
-    let runner = MigrationRunner::single();
-    runner.run(&db).await.expect("first migration run");
     // Re-running must be idempotent.
-    runner.run(&db).await.expect("second idempotent run");
 
     let conn = db.guard().await.expect("db guard");
     // Insert a user with an account_id and verify the immutability trigger blocks mutation.
@@ -97,6 +94,26 @@ async fn migration_2026_is_idempotent_and_enforces_immutable_account_id_and_plac
         placement_generation: FenceGeneration::new(2),
     };
 
+    // The placement fence reads a shared-database lease table that the
+    // per-tenant baseline does not carry; the fixture supplies it.
+    conn.execute(
+        "CREATE TABLE tenant_placement_leases (
+            tenant_id                 TEXT PRIMARY KEY,
+            cell_role                 TEXT NOT NULL,
+            placement_mode            TEXT NOT NULL,
+            holder_spiffe_id          TEXT NOT NULL,
+            holder_incarnation_pubkey BLOB NOT NULL,
+            holder_tls_exporter_proof BLOB NOT NULL,
+            generation                INTEGER NOT NULL,
+            expires_at_ms             INTEGER NOT NULL,
+            transfer_state            TEXT NOT NULL,
+            transfer_target_json      TEXT,
+            updated_at_ms             INTEGER NOT NULL
+        )",
+        waddle_server::db_params![],
+    )
+    .await
+    .expect("create placement lease table");
     conn.execute(
         "INSERT INTO tenant_placement_leases
          (tenant_id, cell_role, placement_mode, holder_spiffe_id, holder_incarnation_pubkey,

@@ -283,44 +283,6 @@ async fn sqlite_malformed_candidate_settles_valid_identity_and_rejects_invalid_i
     malformed_candidate_disposition(IngressFixture::sqlite().await).await;
 }
 
-async fn foundation_absent_drain(database: waddle_server::db::Database) {
-    let outbox = NotificationOutboxStore::try_new(database.clone())
-        .await
-        .expect("standalone outbox");
-    let query = match database.driver() {
-        DatabaseDriver::Sqlite => "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')",
-    };
-    let mut rows = database
-        .guard()
-        .await
-        .expect("foundation probe")
-        .query(query, ())
-        .await
-        .expect("probe foundation");
-    let absent: bool = rows
-        .next()
-        .await
-        .expect("probe row")
-        .expect("exists")
-        .get(0)
-        .expect("absent");
-    assert!(absent, "control must exercise a Foundation-absent store");
-    drop(rows);
-    let item = candidate("standalone-no-foundation");
-    outbox.insert_candidate(&item).await.expect("candidate");
-    let deps = DrainDependencies::new(&item).await;
-    assert_eq!(deps.drain(&outbox).await.expect("standalone drain"), 1);
-    assert_eq!(outbox.pending_outbox_jobs().await.expect("jobs").len(), 2);
-}
-
-#[tokio::test]
-async fn sqlite_foundation_absent_standalone_drain() {
-    let database = waddle_server::db::Database::in_memory("t1-no-foundation")
-        .await
-        .expect("database");
-    foundation_absent_drain(database).await;
-}
-
 async fn exhausted_policy_settles_candidate(fixture: IngressFixture) {
     let outbox = NotificationOutboxStore::try_new(fixture.db.clone())
         .await

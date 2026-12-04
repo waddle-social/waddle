@@ -695,7 +695,7 @@ mod tests {
     use super::*;
     use crate::auth::Session;
     use crate::config::ServerConfig;
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use crate::server::AppState;
     use axum::body::Body;
     use axum::http::Request;
@@ -722,12 +722,7 @@ mod tests {
 
     async fn test_auth_state() -> (Arc<AuthState>, Arc<AppState>) {
         let config = DatabaseConfig::default();
-        let pool_config = PoolConfig;
-        let db_pool = DatabasePool::try_new(config, pool_config).await.unwrap();
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .unwrap();
+        let db_pool = DatabasePool::try_new(config).await.unwrap();
         let mut server_config = ServerConfig::test_homeserver();
         server_config.base_url = "https://server.example.com".to_string();
         let app_state = Arc::new(AppState::new(Arc::new(db_pool)));

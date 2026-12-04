@@ -47,7 +47,6 @@ async fn collect(mut rows: Rows) -> Result<Vec<MamRow>, MamSqlError> {
 
 fn is_unique_violation(error: &DatabaseError) -> bool {
     match error {
-        DatabaseError::Internal(sqlx::Error::Database(error)) => error.is_unique_violation(),
         DatabaseError::Tenant(waddle_tenancy::TenantDbError::Constraint(message)) => {
             message.contains("UNIQUE")
         }

@@ -9,7 +9,6 @@ use super::{
     MucArchiveContext, NormalizedTarget, OriginId, SemanticDigest, SmIngressId, Transaction, Utc,
     Uuid, WireHandledCount, ALIAS_RETENTION,
 };
-use crate::db::MigrationRunner;
 use crate::ingress_substrate::EnteredTransaction;
 use std::time::Duration as StdDuration;
 
@@ -24,10 +23,6 @@ impl Fixture {
                 .await
                 .expect("open SQLite"),
         };
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrate authority fixture");
         Some(Self { db })
     }
 

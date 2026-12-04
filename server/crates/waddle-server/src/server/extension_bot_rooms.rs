@@ -75,10 +75,6 @@ mod tests {
         let db = Database::in_memory("extension-bot-rooms")
             .await
             .expect("database");
-        crate::db::MigrationRunner::global()
-            .run(&db)
-            .await
-            .expect("migrations");
         let room: BareJid = "lobby@muc.example.com".parse().expect("room");
         let other: BareJid = "other@muc.example.com".parse().expect("room");
         let polls = PluginId::try_new("polls").expect("plugin");

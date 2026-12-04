@@ -3,15 +3,12 @@ use super::{
     TupleStore,
 };
 use crate::db::actor::DbActor;
-use crate::db::{Database, MigrationRunner};
+use crate::db::Database;
 use crate::permissions::tuple::{Relation, Tuple};
 use kameo::actor::Spawn;
 
 async fn setup_test_db() -> (kameo::actor::ActorRef<DbActor>, TupleStore) {
     let db = Database::in_memory("test-check").await.unwrap();
-
-    let runner = MigrationRunner::global();
-    runner.run(&db).await.unwrap();
 
     let actor = DbActor::spawn(DbActor::new(db));
     let store = TupleStore::new(actor.clone(), "tenant.example");

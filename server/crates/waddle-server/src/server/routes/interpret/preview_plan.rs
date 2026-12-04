@@ -361,7 +361,7 @@ mod tests {
         fixture: crate::ingress::test_support::IngressFixture,
         correction: bool,
     ) {
-        use crate::db::{DatabaseConfig, DatabasePool, PoolConfig};
+        use crate::db::{DatabaseConfig, DatabasePool};
         use crate::ingress::commit::commit_submission;
         use crate::ingress::IngressDecisionClass;
         use crate::server::routes::interpret::message_plan::finish_plan;
@@ -371,10 +371,10 @@ mod tests {
         use std::sync::Arc;
 
         let pool = Arc::new(
-            DatabasePool::try_new(
-                DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-                PoolConfig,
-            )
+            DatabasePool::try_new(DatabaseConfig::new(
+                fixture.db.driver(),
+                fixture.db.database_url(),
+            ))
             .await
             .expect("database pool"),
         );

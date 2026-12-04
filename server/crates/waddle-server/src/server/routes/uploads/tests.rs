@@ -2,7 +2,7 @@ use super::{
     get_upload_slot, max_upload_size_from_env_value, router, upload_size_to_i64, AppState, Arc,
     StatusCode, UploadState, DEFAULT_MAX_UPLOAD_SIZE, MAX_DATABASE_UPLOAD_SIZE,
 };
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::permissions::PermissionActor;
 use crate::server::AppStateDeps;
 use axum::body::Body;
@@ -40,12 +40,9 @@ async fn create_test_upload_state_with(
     tenants: Option<Vec<crate::server::tenancy_bootstrap::TenantManifestSpec>>,
 ) -> (Arc<UploadState>, std::path::PathBuf) {
     let config = DatabaseConfig::default();
-    let pool_config = PoolConfig;
-    let db_pool = DatabasePool::try_new(config, pool_config).await.unwrap();
+    let db_pool = DatabasePool::try_new(config).await.unwrap();
 
     // Run migrations
-    let runner = MigrationRunner::global();
-    runner.run(db_pool.global()).await.unwrap();
 
     // Create temp dir for local blob storage
     let upload_dir = std::env::temp_dir().join(format!("waddle-test-{}", uuid::Uuid::new_v4()));

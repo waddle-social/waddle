@@ -285,10 +285,10 @@ async fn forged_room_stamp(
     member_joins_before_retry: bool,
 ) {
     let standalone = create_test_websocket_state().await;
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        crate::db::PoolConfig,
-    )
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+        fixture.db.driver(),
+        fixture.db.database_url(),
+    ))
     .await
     .expect("shared ingress fixture pool");
     // Phase B uses fixture.uow. Retain the unused socket authority separately so

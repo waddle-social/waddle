@@ -17,7 +17,7 @@ use super::{
     bootstrap_fresh_xmpp_topology, provision_new_tenants, start_tenant_provisioning, AppState,
     ProvisionedTenant, ProvisionedTenants, XmppServiceDomains,
 };
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::server::tenancy_bootstrap::{load_tenant_manifests_with_digest, TenantManifestSpec};
 use crate::server::tenant_routing::{reconcile_tenants_dir_once, TenantHostResolver};
 use crate::server::tenant_scope::TenantKey;
@@ -56,13 +56,9 @@ pub(crate) async fn multi_tenant_state(
     manifests: &[TenantManifestSpec],
     default_owners: Vec<BareJid>,
 ) -> Arc<AppState> {
-    let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+    let db_pool = DatabasePool::try_new(DatabaseConfig::default())
         .await
         .expect("db pool");
-    MigrationRunner::global()
-        .run(db_pool.global())
-        .await
-        .expect("migrations");
     let mut state = AppState::new(Arc::new(db_pool));
     state.server_owner_jids = Arc::from(default_owners);
     let resolver =
@@ -219,13 +215,9 @@ async fn each_tenant_is_seeded_with_its_own_rooms_bookmarks_and_owners() {
 
 #[tokio::test]
 async fn a_single_tenant_deployment_seeds_only_the_default_tenant() {
-    let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+    let db_pool = DatabasePool::try_new(DatabaseConfig::default())
         .await
         .expect("db pool");
-    MigrationRunner::global()
-        .run(db_pool.global())
-        .await
-        .expect("migrations");
     let state = Arc::new(AppState::new(Arc::new(db_pool)));
     let provisioned = seed_every_tenant(&state).await;
     assert!(provisioned.is_empty());

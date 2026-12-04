@@ -247,7 +247,7 @@ impl DeliveryProgressRepository {
 mod tests {
     use super::*;
     use crate::config::LineageConfig;
-    use crate::db::{Database, MigrationRunner};
+    use crate::db::Database;
     use crate::ingress::{FrozenRoomManifest, RoomManifestSnapshot};
     use crate::ingress_substrate::MessageEnvelope;
     use crate::ingress_uow::{
@@ -268,7 +268,6 @@ mod tests {
         let db = Database::in_memory("host-room-progress")
             .await
             .expect("database");
-        MigrationRunner::single().run(&db).await.expect("migrate");
         let uow = IngressUnitOfWork::open(
             db,
             LineageConfig {

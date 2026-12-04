@@ -1,20 +1,9 @@
-use super::{Database, DatabaseConfig, DatabaseDriver, DatabaseError};
+use super::Database;
 
 #[tokio::test]
 async fn test_in_memory_database() {
     let db = Database::in_memory("test").await.unwrap();
     assert_eq!(db.name(), "test");
-}
-
-#[tokio::test]
-async fn from_config_rejects_zero_main_pool_size() {
-    let mut config = DatabaseConfig::new(DatabaseDriver::Sqlite, "sqlite::memory:");
-    config.pool_size = 0;
-    match Database::from_config("zero-main-pool", &config).await {
-        Err(DatabaseError::PoolSizeZero { which: "main" }) => {}
-        Err(other) => panic!("expected PoolSizeZero(main), got {other}"),
-        Ok(_) => panic!("zero main pool size must be rejected"),
-    }
 }
 
 // Postgres-gated: the control-plane CAS has no SQLite equivalent, so this

@@ -1,274 +1,17 @@
-use std::str::FromStr;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::marker::PhantomData;
 
-use async_trait::async_trait;
-use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
-};
-use sqlx::Row as SqlxRow;
+use waddle_tenancy::tenant_db::{TenantTxHandle, TxMode};
+use waddle_tenancy::TenantDb;
 
 use super::{DatabaseError, IntoParams, Row, Rows, Value};
 
-/// A logical admission lane over a shared SQLx pool.
+/// The SQL dialect of a database handle.
 ///
-/// The underlying pool may have capacity for several lanes, while each
-/// `Database` handle limits its own callers to the lane's budget. A permit is
-/// held while a transaction or guard operation owns a checkout. This preserves
-/// reserved ingress capacity without creating a second physical pool.
-#[derive(Clone)]
-pub(super) struct PoolAdmission {
-    permits: Arc<tokio::sync::Semaphore>,
-    acquire_timeout: Duration,
-}
-
-impl PoolAdmission {
-    /// Admission is unnecessary when a pool has no reserved logical lanes;
-    /// SQLx remains the single authority for its physical connection cap.
-    pub(super) fn unbounded(acquire_timeout: Duration) -> Self {
-        Self {
-            permits: Arc::new(tokio::sync::Semaphore::new(
-                tokio::sync::Semaphore::MAX_PERMITS,
-            )),
-            acquire_timeout,
-        }
-    }
-
-    pub(super) fn acquisition_deadline(&self) -> tokio::time::Instant {
-        tokio::time::Instant::now() + self.acquire_timeout
-    }
-
-    pub(super) async fn acquire_until(
-        &self,
-        deadline: tokio::time::Instant,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, DatabaseError> {
-        match tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned()).await {
-            Ok(Ok(permit)) => Ok(permit),
-            Ok(Err(_)) => Err(DatabaseError::Internal(sqlx::Error::PoolClosed)),
-            Err(_) => Err(DatabaseError::Internal(sqlx::Error::PoolTimedOut)),
-        }
-    }
-}
-
+/// Every database is a per-tenant Turso file (ADR-0022), which speaks the
+/// SQLite dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseDriver {
     Sqlite,
-}
-
-impl std::str::FromStr for DatabaseDriver {
-    type Err = DatabaseError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.to_ascii_lowercase().as_str() {
-            "sqlite" => Ok(Self::Sqlite),
-            _ => Err(DatabaseError::ConnectionFailed(format!(
-                "unsupported database driver: {}",
-                value
-            ))),
-        }
-    }
-}
-
-/// Default bound on waiting for a main-pool connection before sqlx returns
-/// `PoolTimedOut`: sqlx's own default (30 s), named so it can be overridden
-/// through `DatabaseConfig::acquire_timeout`.
-///
-/// Deliberately not lowered here. A shorter bound changes what clients see:
-/// a main-pool caller fails with `PoolTimedOut`, which ingress classifies as
-/// `IngressUowError::Timeout` (not retryable) — a stream error and close for
-/// a session without stream management, an unhandled (unacked) stanza for a
-/// resumable one. Today stanza handlers are effectively bounded by the 15 s
-/// wedge backstop (`STANZA_HANDLER_WEDGE_TIMEOUT`) and ingress checkouts made
-/// through `begin_with_timeouts` by their own lock budget. A lower default
-/// waits for the W1.8b load numbers (#2046 DEC-4).
-pub const MAIN_POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Retry horizon for a pool's first connection: sqlx's 30 s default, so a pod
-/// booting during a short database failover keeps retrying refused connections
-/// even when the main-pool acquire bound is configured lower. This is not an
-/// outer timeout: the final attempt may overrun it by up to one acquire bound,
-/// including an override longer than 30 s.
-const STARTUP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Wait for a lazily built pool's first connection, retrying acquire
-/// timeouts until [`STARTUP_CONNECT_TIMEOUT`]. Any other error (bad
-/// credentials, unknown host, TLS) fails immediately, exactly as sqlx's
-/// eager `connect` does.
-async fn await_first_connection<DB: sqlx::Database>(
-    pool: &sqlx::Pool<DB>,
-) -> Result<(), DatabaseError> {
-    let deadline = tokio::time::Instant::now() + STARTUP_CONNECT_TIMEOUT;
-    loop {
-        match pool.acquire().await {
-            Ok(connection) => {
-                drop(connection);
-                return Ok(());
-            }
-            Err(sqlx::Error::PoolTimedOut) if tokio::time::Instant::now() < deadline => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
-#[async_trait]
-trait DatabaseAdapter: Send + Sync {
-    async fn connect(
-        &self,
-        database_url: &str,
-        pool_size: u32,
-        acquire_timeout: Duration,
-    ) -> Result<DatabaseBackend, DatabaseError>;
-}
-
-#[derive(Debug, Default)]
-pub struct SqlxSqliteAdapter;
-
-#[async_trait]
-impl DatabaseAdapter for SqlxSqliteAdapter {
-    async fn connect(
-        &self,
-        database_url: &str,
-        pool_size: u32,
-        acquire_timeout: Duration,
-    ) -> Result<DatabaseBackend, DatabaseError> {
-        // WAL mode allows concurrent readers + one writer, but two
-        // pooled connections that both want the writer slot can race —
-        // SQLite returns SQLITE_BUSY/LOCKED. `busy_timeout` lets the
-        // engine block briefly and retry instead of surfacing the error
-        // immediately, which keeps concurrent worker pipelines (e.g.
-        // the publish-job drain that splits claim / dispatch / finalize
-        // across three short transactions) from deadlocking.
-        let connect_options = SqliteConnectOptions::from_str(database_url)
-            .map_err(|e| DatabaseError::ConnectionFailed(e.to_string()))?
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .journal_mode(SqliteJournalMode::Wal);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(pool_size)
-            .acquire_timeout(acquire_timeout)
-            .connect_lazy_with(connect_options);
-        await_first_connection(&pool).await?;
-        Ok(DatabaseBackend::Sqlite(pool))
-    }
-}
-
-/// Connect a backend pool sized by `pool_size` (ADR-0017 element 12:
-/// `DatabaseConfig::pool_size`/`ControlPlanePoolConfig::size` both funnel
-/// through this one connect path — no separate connection-management type
-/// for the control-plane pool).
-pub(super) async fn connect_backend(
-    driver: DatabaseDriver,
-    database_url: &str,
-    pool_size: u32,
-    acquire_timeout: Duration,
-) -> Result<DatabaseBackend, DatabaseError> {
-    match driver {
-        DatabaseDriver::Sqlite => {
-            SqlxSqliteAdapter
-                .connect(database_url, pool_size, acquire_timeout)
-                .await
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(super) enum DatabaseBackend {
-    Sqlite(SqlitePool),
-    /// A per-tenant Turso database served by its owner thread (ADR-0022).
-    /// SQLite dialect; admission is the owner thread's own serialization.
-    Tenant(waddle_tenancy::TenantDb),
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ExecutionResult {
-    rows_affected: u64,
-    last_insert_rowid: Option<i64>,
-}
-
-impl DatabaseBackend {
-    async fn execute(
-        &self,
-        sql: &str,
-        params: Vec<Value>,
-        permit: tokio::sync::OwnedSemaphorePermit,
-        _acquisition_deadline: tokio::time::Instant,
-    ) -> Result<ExecutionResult, DatabaseError> {
-        match self {
-            DatabaseBackend::Sqlite(pool) => {
-                let _permit = permit;
-                let mut query = sqlx::query(sql);
-                for value in params {
-                    query = bind_sqlite(query, value);
-                }
-                let result = query.execute(pool).await?;
-                Ok(ExecutionResult {
-                    rows_affected: result.rows_affected(),
-                    last_insert_rowid: Some(result.last_insert_rowid()),
-                })
-            }
-            DatabaseBackend::Tenant(db) => {
-                let _permit = permit;
-                let rows_affected = db.execute(sql, tenant_params(params)).await?;
-                Ok(ExecutionResult {
-                    rows_affected,
-                    last_insert_rowid: None,
-                })
-            }
-        }
-    }
-
-    async fn execute_batch(
-        &self,
-        sql: &str,
-        permit: tokio::sync::OwnedSemaphorePermit,
-        _acquisition_deadline: tokio::time::Instant,
-    ) -> Result<(), DatabaseError> {
-        match self {
-            DatabaseBackend::Sqlite(pool) => {
-                let _permit = permit;
-                let mut tx = pool.begin().await?;
-                for statement in sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                    sqlx::query(statement).execute(&mut *tx).await?;
-                }
-                tx.commit().await?;
-            }
-            DatabaseBackend::Tenant(db) => {
-                let _permit = permit;
-                let mut tx = db.begin(waddle_tenancy::tenant_db::TxMode::Write).await?;
-                tx.execute_batch(sql).await?;
-                tx.commit().await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn query(
-        &self,
-        sql: &str,
-        params: Vec<Value>,
-        permit: tokio::sync::OwnedSemaphorePermit,
-        _acquisition_deadline: tokio::time::Instant,
-    ) -> Result<Rows, DatabaseError> {
-        match self {
-            DatabaseBackend::Sqlite(pool) => {
-                let _permit = permit;
-                let mut query = sqlx::query(sql);
-                for value in params {
-                    query = bind_sqlite(query, value);
-                }
-                let fetched: Vec<SqliteRow> = query.fetch_all(pool).await?;
-                sqlite_rows_to_rows(fetched)
-            }
-            DatabaseBackend::Tenant(db) => {
-                let _permit = permit;
-                Ok(tenant_rows_to_rows(
-                    db.query(sql, tenant_params(params)).await?,
-                ))
-            }
-        }
-    }
 }
 
 fn tenant_params(params: Vec<Value>) -> Vec<waddle_tenancy::tenant_db::Value> {
@@ -295,8 +38,8 @@ fn tenant_rows_to_rows(rows: Vec<waddle_tenancy::tenant_db::Row>) -> Rows {
                 .into_values()
                 .into_iter()
                 .map(|value| match value {
-                    // Matches the SQLite arm: an untyped NULL decodes as the
-                    // first nullable type it is probed with (integer).
+                    // An untyped NULL decodes as the first nullable type it is
+                    // probed with (integer).
                     T::Null => Value::NullInteger,
                     T::Integer(v) => Value::Integer(v),
                     T::Real(v) => Value::Real(v),
@@ -313,223 +56,62 @@ fn tenant_rows_to_rows(rows: Vec<waddle_tenancy::tenant_db::Row>) -> Rows {
     }
 }
 
-fn bind_sqlite<'q>(
-    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
-    value: Value,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
-    // SQLite parameters are dynamically typed — every NULL binds the
-    // same regardless of declared column type, so we collapse all
-    // null variants onto a single bind.
-    match value {
-        Value::NullInteger | Value::NullReal | Value::NullText | Value::NullBlob => {
-            query.bind(Option::<String>::None)
-        }
-        Value::Integer(v) => query.bind(v),
-        Value::Real(v) => query.bind(v),
-        Value::Text(v) => query.bind(v),
-        Value::Blob(v) => query.bind(v),
-    }
-}
-
-fn sqlite_rows_to_rows(rows: Vec<SqliteRow>) -> Result<Rows, DatabaseError> {
-    let column_count = rows.first().map(SqlxRow::len).unwrap_or(0);
-    let converted = rows
-        .into_iter()
-        .map(|row| {
-            let mut values = Vec::with_capacity(row.len());
-            for idx in 0..row.len() {
-                values.push(sqlite_value_from_row(&row, idx)?);
-            }
-            Ok(Row { values })
-        })
-        .collect::<Result<Vec<_>, DatabaseError>>()?;
-
-    Ok(Rows {
-        rows: converted,
-        cursor: 0,
-        column_count,
-    })
-}
-
-fn sqlite_value_from_row(row: &SqliteRow, idx: usize) -> Result<Value, DatabaseError> {
-    if let Ok(value) = row.try_get::<Option<i64>, _>(idx) {
-        return Ok(value.map_or(Value::NullInteger, Value::Integer));
-    }
-
-    if let Ok(value) = row.try_get::<Option<f64>, _>(idx) {
-        return Ok(value.map_or(Value::NullReal, Value::Real));
-    }
-
-    if let Ok(value) = row.try_get::<Option<String>, _>(idx) {
-        return Ok(value.map_or(Value::NullText, Value::Text));
-    }
-
-    if let Ok(value) = row.try_get::<Option<Vec<u8>>, _>(idx) {
-        return Ok(value.map_or(Value::NullBlob, Value::Blob));
-    }
-
-    Ok(Value::NullText)
-}
-
-/// Connection guard that delegates to the configured SQLx backend.
+/// Connection guard: each statement runs on its own against the tenant
+/// database, outside any transaction.
 #[derive(Clone)]
 pub struct ConnectionGuard {
-    backend: DatabaseBackend,
-    admission: PoolAdmission,
-    last_insert_rowid: Arc<AtomicI64>,
+    db: TenantDb,
 }
 
 impl ConnectionGuard {
-    pub(super) fn new(backend: DatabaseBackend, admission: PoolAdmission) -> Self {
-        Self {
-            backend,
-            admission,
-            last_insert_rowid: Arc::new(AtomicI64::new(0)),
-        }
-    }
-
-    /// Begin through the same admission and transaction path as `Database`.
-    #[cfg(feature = "test-support")]
-    pub async fn begin_for_admission_test(&self) -> Result<Transaction<'_>, DatabaseError> {
-        let deadline = self.admission.acquisition_deadline();
-        let permit = self.admission.acquire_until(deadline).await?;
-        Transaction::begin(&self.backend, permit, deadline).await
+    pub(super) fn new(db: TenantDb) -> Self {
+        Self { db }
     }
 
     pub async fn execute(&self, sql: &str, params: impl IntoParams) -> Result<u64, DatabaseError> {
-        let acquisition_deadline = self.admission.acquisition_deadline();
-        let permit = self.admission.acquire_until(acquisition_deadline).await?;
-        let result = self
-            .backend
-            .execute(sql, params.into_params(), permit, acquisition_deadline)
-            .await?;
-        if let Some(rowid) = result.last_insert_rowid {
-            self.last_insert_rowid.store(rowid, Ordering::Relaxed);
-        }
-        Ok(result.rows_affected)
+        Ok(self
+            .db
+            .execute(sql, tenant_params(params.into_params()))
+            .await?)
     }
 
     pub async fn execute_batch(&self, sql: &str) -> Result<(), DatabaseError> {
-        let acquisition_deadline = self.admission.acquisition_deadline();
-        let permit = self.admission.acquire_until(acquisition_deadline).await?;
-        self.backend
-            .execute_batch(sql, permit, acquisition_deadline)
-            .await
+        let mut tx = self.db.begin(TxMode::Write).await?;
+        tx.execute_batch(sql).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn query(&self, sql: &str, params: impl IntoParams) -> Result<Rows, DatabaseError> {
-        let acquisition_deadline = self.admission.acquisition_deadline();
-        let permit = self.admission.acquire_until(acquisition_deadline).await?;
-        self.backend
-            .query(sql, params.into_params(), permit, acquisition_deadline)
-            .await
+        Ok(tenant_rows_to_rows(
+            self.db
+                .query(sql, tenant_params(params.into_params()))
+                .await?,
+        ))
     }
 }
 
-/// A database transaction obtained from [`Database::begin`].
+/// A database transaction obtained from [`Database::begin`](super::Database::begin).
 ///
-/// Holds a single pooled connection so multiple `execute` calls observe each
-/// other's writes atomically. Drop without calling [`Transaction::commit`] to
-/// roll back.
+/// Statements run on the tenant's owner or read thread in order, so multiple
+/// `execute` calls observe each other's writes atomically. Drop without
+/// calling [`Transaction::commit`] to roll back.
 pub struct Transaction<'a> {
-    inner: TransactionInner<'a>,
-    _sqlite_admission_permit: Option<tokio::sync::OwnedSemaphorePermit>,
-}
-
-enum TransactionInner<'a> {
-    Sqlite(sqlx::Transaction<'a, sqlx::Sqlite>),
-    /// Interactive tenant transaction; dropping the handle rolls it back.
-    /// The lifetime parameter is only used by the SQLite arm.
-    Tenant(
-        waddle_tenancy::tenant_db::TenantTxHandle,
-        std::marker::PhantomData<&'a ()>,
-    ),
-}
-
-/// Take SQLite's write lock on a task of its own, so the caller's timeout
-/// cannot cancel the acquisition part-way.
-///
-/// sqlx issues a custom `BEGIN` in two awaits (the statement, then a handle
-/// check) and builds the `Transaction` only after both. A caller cancelled in
-/// between returns the connection to the pool with the write transaction
-/// still open and nothing left to roll it back: every other connection then
-/// waits out `busy_timeout` and fails with `database is locked`. Run to
-/// completion here, an abandoned acquisition still yields a `Transaction`,
-/// whose drop rolls it back.
-async fn begin_sqlite_immediate(
-    pool: SqlitePool,
-) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, DatabaseError> {
-    use tracing::Instrument;
-    let acquisition = async move { pool.begin_with("BEGIN IMMEDIATE").await };
-    match tokio::spawn(acquisition.in_current_span()).await {
-        Ok(transaction) => Ok(transaction?),
-        Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
-        // The runtime is shutting down and dropped the acquisition.
-        Err(_) => Err(DatabaseError::Internal(sqlx::Error::PoolClosed)),
-    }
+    tx: TenantTxHandle,
+    _database: PhantomData<&'a ()>,
 }
 
 impl<'a> Transaction<'a> {
     /// SQL dialect of the connection held by this transaction.
     pub fn driver(&self) -> DatabaseDriver {
-        match &self.inner {
-            TransactionInner::Sqlite(_) | TransactionInner::Tenant(..) => DatabaseDriver::Sqlite,
-        }
-    }
-
-    pub(super) async fn begin(
-        backend: &'a DatabaseBackend,
-        admission_permit: tokio::sync::OwnedSemaphorePermit,
-        _acquisition_deadline: tokio::time::Instant,
-    ) -> Result<Self, DatabaseError> {
-        match backend {
-            DatabaseBackend::Sqlite(pool) => Ok(Self {
-                inner: TransactionInner::Sqlite(pool.begin().await?),
-                _sqlite_admission_permit: Some(admission_permit),
-            }),
-            // A tenant has a single writer, and a deferred transaction cannot
-            // upgrade on a read connection, so a general-purpose `begin` takes
-            // the write transaction (same as `begin_immediate`).
-            DatabaseBackend::Tenant(db) => {
-                Self::begin_tenant(db, waddle_tenancy::tenant_db::TxMode::Write).await
-            }
-        }
+        DatabaseDriver::Sqlite
     }
 
     /// Begin a tenant transaction in `mode`.
-    pub(super) async fn begin_tenant(
-        db: &waddle_tenancy::TenantDb,
-        mode: waddle_tenancy::tenant_db::TxMode,
-    ) -> Result<Self, DatabaseError> {
+    pub(super) async fn begin(db: &'a TenantDb, mode: TxMode) -> Result<Self, DatabaseError> {
         Ok(Self {
-            inner: TransactionInner::Tenant(db.begin(mode).await?, std::marker::PhantomData),
-            _sqlite_admission_permit: None,
-        })
-    }
-
-    /// Begin a transaction that acquires the database write lock
-    /// immediately. SQLite's default `BEGIN DEFERRED` upgrades from
-    /// reader to writer on the first write, which can deadlock when two
-    /// pooled connections both start as readers and then both try to
-    /// upgrade (SQLITE_LOCKED, not BUSY — `busy_timeout` doesn't help).
-    /// `BEGIN IMMEDIATE` resolves that.
-    pub(super) async fn begin_immediate(
-        backend: &'a DatabaseBackend,
-        admission_permit: tokio::sync::OwnedSemaphorePermit,
-        _acquisition_deadline: tokio::time::Instant,
-    ) -> Result<Self, DatabaseError> {
-        let (inner, sqlite_permit) = match backend {
-            DatabaseBackend::Sqlite(pool) => (
-                TransactionInner::Sqlite(begin_sqlite_immediate(pool.clone()).await?),
-                Some(admission_permit),
-            ),
-            DatabaseBackend::Tenant(db) => {
-                return Self::begin_tenant(db, waddle_tenancy::tenant_db::TxMode::Write).await;
-            }
-        };
-        Ok(Self {
-            inner,
-            _sqlite_admission_permit: sqlite_permit,
+            tx: db.begin(mode).await?,
+            _database: PhantomData,
         })
     }
 
@@ -539,18 +121,10 @@ impl<'a> Transaction<'a> {
         sql: &str,
         params: impl IntoParams,
     ) -> Result<u64, DatabaseError> {
-        let params = params.into_params();
-        match &mut self.inner {
-            TransactionInner::Sqlite(tx) => {
-                let mut q = sqlx::query(sql);
-                for value in params {
-                    q = bind_sqlite(q, value);
-                }
-                let result = q.execute(&mut **tx).await?;
-                Ok(result.rows_affected())
-            }
-            TransactionInner::Tenant(tx, _) => Ok(tx.execute(sql, tenant_params(params)).await?),
-        }
+        Ok(self
+            .tx
+            .execute(sql, tenant_params(params.into_params()))
+            .await?)
     }
 
     /// Query rows inside the transaction.
@@ -559,57 +133,36 @@ impl<'a> Transaction<'a> {
         sql: &str,
         params: impl IntoParams,
     ) -> Result<Rows, DatabaseError> {
-        let params = params.into_params();
-        match &mut self.inner {
-            TransactionInner::Sqlite(tx) => {
-                let mut q = sqlx::query(sql);
-                for value in params {
-                    q = bind_sqlite(q, value);
-                }
-                let fetched: Vec<SqliteRow> = q.fetch_all(&mut **tx).await?;
-                sqlite_rows_to_rows(fetched)
-            }
-            TransactionInner::Tenant(tx, _) => Ok(tenant_rows_to_rows(
-                tx.query(sql, tenant_params(params)).await?,
-            )),
-        }
+        Ok(tenant_rows_to_rows(
+            self.tx
+                .query(sql, tenant_params(params.into_params()))
+                .await?,
+        ))
     }
 
-    /// Execute a batch of SQL statements inside the transaction using the
-    /// already-pinned connection, so the whole batch participates in the
-    /// caller's commit/rollback boundary.
+    /// Execute a batch of SQL statements inside the transaction, so the whole
+    /// batch participates in the caller's commit/rollback boundary.
     pub async fn execute_batch(&mut self, sql: &str) -> Result<(), DatabaseError> {
-        match &mut self.inner {
-            TransactionInner::Sqlite(tx) => {
-                sqlx::raw_sql(sql).execute(&mut **tx).await?;
-            }
-            TransactionInner::Tenant(tx, _) => tx.execute_batch(sql).await?,
-        }
+        self.tx.execute_batch(sql).await?;
         Ok(())
     }
 
     /// Complete rollback before a caller reads state using another connection.
     pub async fn rollback(self) -> Result<(), DatabaseError> {
-        match self.inner {
-            TransactionInner::Sqlite(tx) => tx.rollback().await?,
-            TransactionInner::Tenant(tx, _) => tx.rollback().await?,
-        }
+        self.tx.rollback().await?;
         Ok(())
     }
 
     /// Commit the transaction. Drops without commit roll back automatically.
     pub async fn commit(self) -> Result<(), DatabaseError> {
-        match self.inner {
-            TransactionInner::Sqlite(tx) => tx.commit().await?,
-            TransactionInner::Tenant(tx, _) => tx.commit().await?,
-        }
+        self.tx.commit().await?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::db::{Database, DatabaseConfig};
+    use crate::db::Database;
 
     use super::*;
 
@@ -662,18 +215,13 @@ mod tests {
         values
     }
 
-    async fn assert_execute_batch_commit_atomicity(
-        db: &Database,
-        table: &str,
-        begin_immediate: bool,
-    ) {
-        let mut tx = if begin_immediate {
-            db.begin_immediate()
-                .await
-                .expect("begin immediate execute_batch commit tx")
-        } else {
-            db.begin().await.expect("begin execute_batch commit tx")
-        };
+    #[tokio::test]
+    async fn transaction_execute_batch_commits_atomically() {
+        let db = Database::in_memory("transaction-execute-batch-commit")
+            .await
+            .expect("open test database");
+        let table = "tx_execute_batch_commit";
+        let mut tx = db.begin_immediate().await.expect("begin commit tx");
         tx.execute_batch(&format!(
             "CREATE TABLE {table} (id BIGINT PRIMARY KEY, value TEXT NOT NULL UNIQUE);\
              INSERT INTO {table} (id, value) VALUES (1, 'alpha');\
@@ -688,24 +236,19 @@ mod tests {
         tx.commit().await.expect("commit execute_batch tx");
 
         assert_eq!(
-            read_transaction_batch_rows(db, table).await,
+            read_transaction_batch_rows(&db, table).await,
             vec![(1, "alpha".to_string()), (2, "beta".to_string())]
         );
     }
 
-    async fn assert_execute_batch_rollback_atomicity(
-        db: &Database,
-        table: &str,
-        begin_immediate: bool,
-    ) {
+    #[tokio::test]
+    async fn transaction_execute_batch_rolls_back_atomically() {
+        let db = Database::in_memory("transaction-execute-batch-rollback")
+            .await
+            .expect("open test database");
+        let table = "tx_execute_batch_rollback";
         {
-            let mut tx = if begin_immediate {
-                db.begin_immediate()
-                    .await
-                    .expect("begin immediate execute_batch rollback tx")
-            } else {
-                db.begin().await.expect("begin execute_batch rollback tx")
-            };
+            let mut tx = db.begin_immediate().await.expect("begin rollback tx");
             tx.execute_batch(&format!(
                 "CREATE TABLE {table} (id BIGINT PRIMARY KEY, value TEXT NOT NULL UNIQUE);\
                  INSERT INTO {table} (id, value) VALUES (1, 'alpha');"
@@ -718,80 +261,6 @@ mod tests {
             );
         }
 
-        assert_transaction_batch_table_absent(db, table).await;
-    }
-
-    #[tokio::test]
-    async fn transaction_execute_batch_commits_atomically_on_sqlite() {
-        let db = Database::in_memory("transaction-execute-batch-sqlite-commit")
-            .await
-            .expect("open sqlite test database");
-        assert_execute_batch_commit_atomicity(&db, "tx_execute_batch_commit", true).await;
-    }
-
-    #[tokio::test]
-    async fn transaction_execute_batch_rolls_back_atomically_on_sqlite() {
-        let db = Database::in_memory("transaction-execute-batch-sqlite-rollback")
-            .await
-            .expect("open sqlite test database");
-        assert_execute_batch_rollback_atomicity(&db, "tx_execute_batch_rollback", true).await;
-    }
-
-    fn sqlite_acquire_timeout(db: &Database) -> Duration {
-        db.sqlite_pool()
-            .expect("sqlite pool")
-            .options()
-            .get_acquire_timeout()
-    }
-
-    #[tokio::test]
-    async fn configured_main_pool_acquire_timeout_reaches_the_pool() {
-        let config = DatabaseConfig {
-            acquire_timeout: Duration::from_secs(7),
-            ..DatabaseConfig::default()
-        };
-        let db = Database::from_config("configured-acquire-timeout", &config)
-            .await
-            .expect("open configured database");
-        assert_eq!(sqlite_acquire_timeout(&db), Duration::from_secs(7));
-    }
-
-    /// A saturated main pool fails the caller after the configured acquire
-    /// timeout, and the failure keeps the classification its consumers rely
-    /// on: an ingress `Timeout`.
-    #[tokio::test]
-    async fn saturated_main_pool_times_out_as_a_classified_database_timeout() {
-        let acquire_timeout = Duration::from_secs(1);
-        let config = DatabaseConfig {
-            pool_size: 1,
-            acquire_timeout,
-            ..DatabaseConfig::new(
-                DatabaseDriver::Sqlite,
-                "sqlite:file:saturated-main-pool?mode=memory&cache=shared",
-            )
-        };
-        let db = Database::from_config("saturated-main-pool", &config)
-            .await
-            .expect("open single-connection database");
-        let held = db.begin().await.expect("hold the only connection");
-
-        let started = std::time::Instant::now();
-        let result = db.guard().await.expect("guard").query("SELECT 1", ()).await;
-        let elapsed = started.elapsed();
-        let Err(error) = result else {
-            panic!("no connection can be acquired while the only one is held");
-        };
-
-        assert!(
-            matches!(error, DatabaseError::Internal(sqlx::Error::PoolTimedOut)),
-            "unexpected error: {error:?}"
-        );
-        assert!(crate::ingress_uow::is_database_timeout(&error));
-        assert!(
-            elapsed >= acquire_timeout - Duration::from_millis(250)
-                && elapsed < MAIN_POOL_ACQUIRE_TIMEOUT,
-            "acquire waited {elapsed:?}"
-        );
-        held.rollback().await.expect("release the held connection");
+        assert_transaction_batch_table_absent(&db, table).await;
     }
 }

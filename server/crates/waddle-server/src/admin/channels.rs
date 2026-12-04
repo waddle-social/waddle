@@ -6840,20 +6840,16 @@ mod tests {
 #[cfg(test)]
 mod sfu_eviction_tests {
     use super::*;
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use crate::server::routes::websocket::tests::RecordingSfu;
     use crate::server::AppState;
     use waddle_xmpp::muc::room_actor::{JoinAffiliationGrant, JoinWithAffiliation};
     use waddle_xmpp::muc::RoomConfig;
 
     async fn fresh_state() -> AppState {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         AppState::new(Arc::new(db_pool))
     }
 
@@ -6987,7 +6983,7 @@ mod sfu_eviction_tests {
 #[cfg(test)]
 mod group_dm_durable_reconciliation_tests {
     use super::*;
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use crate::server::AppState;
     use kameo::actor::Spawn;
     use std::collections::HashMap;
@@ -7420,13 +7416,9 @@ mod group_dm_durable_reconciliation_tests {
     async fn fresh_state_with_room_registry(
         mode: DurableMode,
     ) -> (AppState, Arc<TestGroupDmDurableStore>) {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let mut state = AppState::new(Arc::new(db_pool));
         let store = TestGroupDmDurableStore::new(mode);
         let registry = waddle_xmpp::muc::room_registry_actor::RoomRegistryActor::spawn(

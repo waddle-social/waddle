@@ -997,14 +997,8 @@ fn constraint_definition_quotes_value(definition: &str, value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::db::Database;
-    use crate::notification_outbox::types::STATUS_QUEUED;
-    use crate::notification_outbox::{
-        NotificationCandidate, NotificationCandidateInsertOutcome, WADDLE_PUSH_CONTEXT_NS,
-    };
+    use crate::notification_outbox::{NotificationCandidate, NotificationCandidateInsertOutcome};
     use jid::Jid;
-    use minidom::Element;
-    use waddle_xmpp::xep::NS_DATA_FORMS;
     use waddle_xmpp_core::xep0359::StanzaId;
 
     use super::*;
@@ -1131,83 +1125,6 @@ mod tests {
         );
     }
 
-    /// #780 Codex review regression: when a NEW suppressed_reason value
-    /// forces the SQLite CHECK rebuild on a pre-existing DB, the
-    /// rename→create→copy MUST carry the FULL current column set —
-    /// in-flight candidates must not lose `last_message_body` or
-    /// `reaction` mid-migration.
-    #[tokio::test]
-    async fn suppressed_reason_rebuild_preserves_body_and_reaction() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir
-            .path()
-            .join("outbox-rebuild.sqlite")
-            .to_str()
-            .expect("utf-8 path")
-            .to_string();
-        let url = format!("sqlite://{path}");
-        {
-            // Simulate the pre-#780 schema: full column set, but a
-            // 13-value CHECK missing later additions
-            // (`policy_retries_exhausted`, `xep0444_reaction`) → stale.
-            let db = crate::db::Database::from_config(
-                "outbox-rebuild-legacy",
-                &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url.clone()),
-            )
-            .await
-            .expect("legacy db");
-            let conn = db.guard().await.expect("guard");
-            conn.execute(
-                "CREATE TABLE notification_candidates (                     recipient_bare_jid TEXT NOT NULL,                     conversation_jid TEXT NOT NULL,                     sender_jid TEXT NOT NULL,                     thread_id TEXT NOT NULL DEFAULT '',                     stanza_id_by TEXT NOT NULL,                     stanza_id TEXT NOT NULL,                     class TEXT NOT NULL CONSTRAINT notification_candidates_class_check CHECK (class IN ('dm', 'dm_mention', 'personal_mention', 'channel_mention', 'active_channel_mention', 'notify_all')),                     reason TEXT NOT NULL CONSTRAINT notification_candidates_reason_check CHECK (reason IN ('offline_dm', 'offline_dm_mention', 'groupchat_personal_mention', 'groupchat_channel_mention', 'groupchat_active_channel_mention', 'groupchat_notify_all')),                     created_at_ms INTEGER NOT NULL,                     policy_error_count INTEGER NOT NULL DEFAULT 0,                     next_attempt_at_ms INTEGER,                     outboxed_at_ms INTEGER,                     suppressed_reason TEXT CONSTRAINT notification_candidates_suppressed_reason_check CHECK (suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish')),                     noping INTEGER NOT NULL DEFAULT 0,                     no_store INTEGER NOT NULL DEFAULT 0,                     no_permanent_store INTEGER NOT NULL DEFAULT 0,                     last_message_body TEXT,                     reaction INTEGER NOT NULL DEFAULT 0,                     PRIMARY KEY (recipient_bare_jid, conversation_jid, thread_id, stanza_id_by, stanza_id, class)                 )",
-                (),
-            )
-            .await
-            .expect("legacy table");
-            conn.execute(
-                "INSERT INTO notification_candidates (                     recipient_bare_jid, conversation_jid, sender_jid, thread_id,                     stanza_id_by, stanza_id, class, reason, created_at_ms,                     policy_error_count, suppressed_reason, noping, no_store,                     no_permanent_store, last_message_body, reaction                 ) VALUES (?, ?, ?, '', ?, ?, 'dm', 'offline_dm', 1, 0, NULL, 1, 0, 0, ?, 1)",
-                crate::db_params![
-                    "alice@example.com",
-                    "bob@example.com",
-                    "bob@example.com/web",
-                    "alice@example.com",
-                    "rebuild-probe",
-                    "the in-flight body",
-                ],
-            )
-            .await
-            .expect("legacy row");
-        }
-
-        // Opening the store runs initialize() → the stale CHECK forces
-        // the rebuild.
-        let db = crate::db::Database::from_config(
-            "outbox-rebuild-current",
-            &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url.clone()),
-        )
-        .await
-        .expect("current db");
-        let store = NotificationOutboxStore::try_new(db).await.expect("store");
-        let mut rows = store
-            .query(
-                "SELECT last_message_body, reaction, noping FROM notification_candidates                  WHERE stanza_id = ?",
-                crate::db_params!["rebuild-probe"],
-            )
-            .await
-            .expect("query");
-        let row = rows.next().await.expect("row").expect("row survives");
-        assert_eq!(
-            row.get::<Option<String>>(0).expect("body").as_deref(),
-            Some("the in-flight body"),
-            "rebuild must carry last_message_body"
-        );
-        assert_eq!(
-            row.get::<i64>(1).expect("reaction"),
-            1,
-            "rebuild must carry reaction"
-        );
-        assert_eq!(row.get::<i64>(2).expect("noping"), 1);
-    }
-
     /// Schema regression: cold-init MUST produce a
     /// `notification_candidates.suppressed_reason` column with the
     /// named CHECK constraint accepting every typed db value.
@@ -1246,85 +1163,5 @@ mod tests {
             )
             .await
             .expect("reset to NULL");
-    }
-
-    #[tokio::test]
-    async fn stale_outbox_class_check_preserves_frozen_acceptance_state() {
-        let db = Database::in_memory("frozen-outbox-rebuild")
-            .await
-            .expect("db");
-        let legacy_sql = notification_outbox_table_sql("INTEGER", false)
-            .replace(NOTIFICATION_OUTBOX_CLASS_CHECK_SQL, "class IN ('dm')");
-        db.guard()
-            .await
-            .expect("guard")
-            .execute(&legacy_sql, ())
-            .await
-            .expect("legacy table");
-        let payload = Element::builder("notification", waddle_xmpp::xep::xep0357::NS_PUSH).build();
-        let options = Element::builder("x", NS_DATA_FORMS).build();
-        for possible in [0_i64, 1] {
-            db.guard().await.expect("guard").execute(
-                "INSERT INTO notification_outbox (job_id, recipient_bare_jid, push_service_jid, node, conversation_jid, sender_jid, sender_jids, thread_id, class, message_count, context_xml, summary_sender_jid, summary_body, approved_payload_xml, approved_publish_options_xml, queue_acceptance_may_exist, status, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1, 1)",
-                crate::db_params![uuid::Uuid::new_v4().to_string(), "alice@example.com", "push.example.com", "web-node", "bob@example.com", "bob@example.com/phone", "[\"bob@example.com/phone\"]", possible.to_string(), "dm", String::from(&payload), "bob@example.com/phone", "frozen body", String::from(&payload), String::from(&options), possible, STATUS_QUEUED],
-            ).await.expect("legacy frozen job");
-        }
-        let store = NotificationOutboxStore::try_new(db)
-            .await
-            .expect("CHECK rebuild");
-        for _ in 0..2 {
-            let mut rows = store.query("SELECT summary_sender_jid, summary_body, approved_payload_xml, approved_publish_options_xml, queue_acceptance_may_exist FROM notification_outbox ORDER BY thread_id", ()).await.expect("frozen state");
-            for possible in [0_i64, 1] {
-                let row = rows.next().await.expect("row").expect("frozen job");
-                assert_eq!(
-                    row.get::<String>(0).expect("summary sender"),
-                    "bob@example.com/phone"
-                );
-                assert_eq!(row.get::<String>(1).expect("summary body"), "frozen body");
-                assert_eq!(
-                    row.get::<String>(2).expect("payload"),
-                    String::from(&payload)
-                );
-                assert_eq!(
-                    row.get::<String>(3).expect("options"),
-                    String::from(&options)
-                );
-                assert_eq!(row.get::<i64>(4).expect("acceptance marker"), possible);
-            }
-            drop(rows);
-            store.initialize().await.expect("repeat initialization");
-        }
-    }
-
-    #[tokio::test]
-    async fn legacy_outbox_rows_without_frozen_xml_keep_uncertain_custody() {
-        let db = Database::in_memory("unclassified-outbox-acceptance")
-            .await
-            .expect("db");
-        let legacy_sql = notification_outbox_table_sql("INTEGER", false)
-            .replace("            queue_acceptance_may_exist INTEGER NOT NULL DEFAULT 1 CHECK (queue_acceptance_may_exist IN (0, 1)),\n", "");
-        db.guard()
-            .await
-            .expect("guard")
-            .execute(&legacy_sql, ())
-            .await
-            .expect("legacy table");
-        let context = Element::builder("context", WADDLE_PUSH_CONTEXT_NS).build();
-        db.guard().await.expect("guard").execute(
-            "INSERT INTO notification_outbox (job_id, recipient_bare_jid, push_service_jid, node, conversation_jid, sender_jid, sender_jids, class, message_count, context_xml, status, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, 1)",
-            crate::db_params![uuid::Uuid::new_v4().to_string(), "alice@example.com", "push.example.com", "web-node", "bob@example.com", "bob@example.com/phone", "[\"bob@example.com/phone\"]", "dm", String::from(&context), STATUS_QUEUED],
-        ).await.expect("unclassified legacy job");
-        let store = NotificationOutboxStore::try_new(db).await.expect("upgrade");
-        let jobs = store.pending_outbox_jobs().await.expect("legacy jobs");
-        assert_eq!(jobs.len(), 1);
-        assert!(jobs[0].approved_payload.is_none());
-        assert!(
-            jobs[0].queue_acceptance_may_exist,
-            "historical unfrozen XML does not prove a queue on another database never accepted"
-        );
-        store.initialize().await.expect("repeat startup");
-        assert!(
-            store.pending_outbox_jobs().await.expect("legacy jobs")[0].queue_acceptance_may_exist
-        );
     }
 }

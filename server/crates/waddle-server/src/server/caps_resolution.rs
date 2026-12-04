@@ -611,10 +611,6 @@ mod tests {
         let db = crate::db::Database::in_memory(&format!("caps-shared-{}", uuid::Uuid::new_v4()))
             .await
             .expect("in-memory database");
-        crate::db::MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         EntityCapsStore::new(db)
     }
 

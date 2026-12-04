@@ -6,7 +6,7 @@ use tracing::info;
 use crate::config::LineageConfig;
 
 use super::lineage::{self, LineageAction, LineageError, LineageUuid};
-use super::{Database, DatabaseError, MigrationRunner};
+use super::{Database, DatabaseError};
 
 #[derive(Debug, Error)]
 pub enum OwnerBootstrapError {
@@ -17,13 +17,11 @@ pub enum OwnerBootstrapError {
     #[error("failed to apply global database lineage adoption")]
     Adoption(#[source] DatabaseError),
     #[error(
-        "refusing to run migrations: the global database's lineage does not \
+        "refusing to serve: the global database's lineage does not \
          describe this deployment (mis-pointed DSN, unadopted restore, or \
          missing WADDLE_DEPLOYMENT_UUID)"
     )]
     PreMigrationLineage(#[source] DatabaseError),
-    #[error("failed to run migrations")]
-    Migrations(#[source] DatabaseError),
 }
 
 #[derive(Debug, Error)]
@@ -73,15 +71,11 @@ pub async fn bootstrap_global_owner(
     match lineage::verify(db, config).await {
         Ok(_) => {}
         Err(DatabaseError::Lineage(LineageError::MissingRow)) => {
-            info!("global database has no lineage row yet; proceeding to migrations un-enrolled");
+            info!("global database has no lineage row yet; proceeding un-enrolled");
         }
         Err(error) => return Err(OwnerBootstrapError::PreMigrationLineage(error)),
     }
 
-    MigrationRunner::single()
-        .run(db)
-        .await
-        .map_err(OwnerBootstrapError::Migrations)?;
     Ok(global_adopt_matched)
 }
 

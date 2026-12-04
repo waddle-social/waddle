@@ -767,7 +767,6 @@ pub struct ServerConfig {
 /// Dedicated ingress authority transaction limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IngressConfig {
-    pub pool_size: u32,
     pub retry_attempts: usize,
 }
 
@@ -794,18 +793,13 @@ pub fn warn_if_removed_remote_room_acceptance_set() {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum IngressConfigError {
-    #[error("WADDLE_INGRESS_DB_POOL_SIZE must be an integer between 1 and 32")]
-    PoolSize,
     #[error("WADDLE_INGRESS_RETRY_ATTEMPTS must be an integer between 1 and 32")]
     RetryAttempts,
 }
 
 impl Default for IngressConfig {
     fn default() -> Self {
-        Self {
-            pool_size: 4,
-            retry_attempts: 5,
-        }
+        Self { retry_attempts: 5 }
     }
 }
 
@@ -822,20 +816,11 @@ impl IngressConfig {
     {
         let mut config = Self::default();
         for (key, value) in vars {
-            match key.as_ref() {
-                "WADDLE_INGRESS_DB_POOL_SIZE" => {
-                    config.pool_size = value
-                        .as_ref()
-                        .parse()
-                        .map_err(|_| IngressConfigError::PoolSize)?;
-                }
-                "WADDLE_INGRESS_RETRY_ATTEMPTS" => {
-                    config.retry_attempts = value
-                        .as_ref()
-                        .parse()
-                        .map_err(|_| IngressConfigError::RetryAttempts)?;
-                }
-                _ => {}
+            if key.as_ref() == "WADDLE_INGRESS_RETRY_ATTEMPTS" {
+                config.retry_attempts = value
+                    .as_ref()
+                    .parse()
+                    .map_err(|_| IngressConfigError::RetryAttempts)?;
             }
         }
         config.validate()?;
@@ -843,9 +828,6 @@ impl IngressConfig {
     }
 
     pub fn validate(&self) -> Result<(), IngressConfigError> {
-        if !(1..=32).contains(&self.pool_size) {
-            return Err(IngressConfigError::PoolSize);
-        }
         if !(1..=32).contains(&self.retry_attempts) {
             return Err(IngressConfigError::RetryAttempts);
         }
@@ -1926,21 +1908,11 @@ mod ingress_authority_config_tests {
     fn ingress_authority_config_defaults_and_overrides() {
         assert_eq!(
             IngressConfig::from_vars(std::iter::empty::<(&str, &str)>()).expect("defaults"),
-            IngressConfig {
-                pool_size: 4,
-                retry_attempts: 5,
-            }
+            IngressConfig { retry_attempts: 5 }
         );
         assert_eq!(
-            IngressConfig::from_vars([
-                ("WADDLE_INGRESS_DB_POOL_SIZE", "16"),
-                ("WADDLE_INGRESS_RETRY_ATTEMPTS", "7")
-            ])
-            .expect("overrides"),
-            IngressConfig {
-                pool_size: 16,
-                retry_attempts: 7,
-            }
+            IngressConfig::from_vars([("WADDLE_INGRESS_RETRY_ATTEMPTS", "7")]).expect("overrides"),
+            IngressConfig { retry_attempts: 7 }
         );
     }
 
@@ -1957,10 +1929,6 @@ mod ingress_authority_config_tests {
     #[test]
     fn ingress_authority_config_rejects_invalid_limits() {
         for value in ["0", "33", "-1", "not-a-number"] {
-            assert_eq!(
-                IngressConfig::from_vars([("WADDLE_INGRESS_DB_POOL_SIZE", value)]),
-                Err(IngressConfigError::PoolSize)
-            );
             assert_eq!(
                 IngressConfig::from_vars([("WADDLE_INGRESS_RETRY_ATTEMPTS", value)]),
                 Err(IngressConfigError::RetryAttempts)

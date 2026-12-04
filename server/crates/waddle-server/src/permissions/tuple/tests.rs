@@ -80,9 +80,6 @@ async fn test_tuple_store_write_and_exists() {
     let db = Database::in_memory("test-tuple-store").await.unwrap();
     let db = Arc::new(db);
 
-    let runner = crate::db::MigrationRunner::global();
-    runner.run(&db).await.unwrap();
-
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
     let store = TupleStore::new(actor, "tenant.example");
 
@@ -104,9 +101,6 @@ async fn test_tuple_store_delete() {
         .unwrap();
     let db = Arc::new(db);
 
-    let runner = crate::db::MigrationRunner::global();
-    runner.run(&db).await.unwrap();
-
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
     let store = TupleStore::new(actor, "tenant.example");
 
@@ -127,9 +121,6 @@ async fn test_tuple_store_delete() {
 async fn test_tuple_store_list_subjects() {
     let db = Database::in_memory("test-tuple-store-list").await.unwrap();
     let db = Arc::new(db);
-
-    let runner = crate::db::MigrationRunner::global();
-    runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
     let store = TupleStore::new(actor, "tenant.example");
@@ -171,9 +162,6 @@ async fn test_tuple_store_write_and_exists_file_backed() {
         .unwrap();
     let db = Arc::new(db);
 
-    let runner = crate::db::MigrationRunner::global();
-    runner.run(&db).await.unwrap();
-
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
     let store = TupleStore::new(actor, "tenant.example");
     let object = Object::new(ObjectType::Space, "test-space");
@@ -195,7 +183,6 @@ async fn test_tuple_store_tenants_keep_same_named_objects_apart() {
             .await
             .unwrap(),
     );
-    crate::db::MigrationRunner::global().run(&db).await.unwrap();
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
     let first = TupleStore::new(actor.clone(), "first.example");
     let second = TupleStore::new(actor, "second.example");

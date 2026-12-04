@@ -270,12 +270,10 @@ canonical groupchat envelope cannot prove their distinct payload. A completed MU
 those siblings. Consult "What recovery handles" before diagnosing the backlog
 as failed maintenance.
 
-The dedicated ingress authority pool defaults to 4 connections per pod;
-`WADDLE_INGRESS_DB_POOL_SIZE` overrides it. Transactions and retries are
-bounded (the soak measured 23 ms p99 transaction time). The connection
-budget is approximately 77 at a 3-pod rollout peak against 100 PostgreSQL
-connections, below the 80% alert threshold; re-derive it before raising
-the pool override.
+Ingress transactions run on the tenant database's owner thread, so there is
+no connection pool to size. Transactions and retries are bounded (the soak
+measured 23 ms p99 transaction time); `WADDLE_INGRESS_RETRY_ATTEMPTS` sets the
+retry budget.
 
 ## Periodic maintenance
 
@@ -297,7 +295,7 @@ Terminalization has a 2 s budget; recovery has a 4 s phase budget and a 1 s
 absolute per-row deadline covering freeze, execute, delegate and recount.
 Recovery scans pages of 64 keys and attempts at most 64 rows per pass.
 Each phase has a timeout inside a hard 19 s pass deadline. Maintenance shares
-the bounded ingress pool and holds at most one connection at a time.
+the tenant database's owner thread with the ingress transactions.
 
 Recovery is skipped and not recorded until the websocket state binds its
 `RecoveryEnvironment` after boot, so the startup pass may run without a
@@ -1204,8 +1202,8 @@ in future.
 
 Rollback is fail-closed **only back to the ledger itself**. The migration ledger
 guard makes a binary whose catalog lacks a version recorded in `_migrations`
-refuse to start (`pre_v1010_catalog_refuses_a_v1010_ledger_until_roll_forward`,
-`server/crates/waddle-server/src/db/migrations/tests.rs`), so an image between
+refuse to start (`pre_v1010_catalog_refuses_a_v1010_ledger_until_roll_forward`, removed with
+the migration runner when per-tenant Turso storage replaced the shared database), so an image between
 `43860571` (#1671, the ledger) and #1758 cannot come up against this database.
 The guard fires at startup only, which is exactly why `Recreate` was needed at
 cutover and not at the flip-back (#1765): it does nothing about an old pod that

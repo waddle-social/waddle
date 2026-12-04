@@ -2631,14 +2631,9 @@ mod tests {
             .expect("connection");
         connection
             .execute(
-                "CREATE TABLE IF NOT EXISTS clustering_muc_room_lifecycles (lifecycle_id TEXT NOT NULL, room_jid TEXT NOT NULL, revision BIGINT NOT NULL, state TEXT NOT NULL)",
-                (),
-            )
-            .await
-            .expect("create lifecycle table");
-        connection
-            .execute(
-                "INSERT INTO clustering_muc_room_lifecycles (lifecycle_id, room_jid, revision, state) VALUES (?, ?, ?, ?)",
+                "INSERT INTO clustering_muc_room_lifecycles (lifecycle_id, room_jid, revision, state) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT(lifecycle_id) DO UPDATE SET room_jid = excluded.room_jid, \
+                 revision = excluded.revision, state = excluded.state",
                 crate::db_params![
                     coordinates.lifecycle.to_string(),
                     room_jid.to_string(),

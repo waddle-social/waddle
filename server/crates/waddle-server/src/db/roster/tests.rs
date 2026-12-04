@@ -11,8 +11,6 @@ use crate::db::Database;
 async fn setup_test_db() -> Database {
     let db = Database::in_memory("test-roster").await.unwrap();
     // Run migrations
-    let runner = crate::db::MigrationRunner::global();
-    runner.run(&db).await.unwrap();
     db
 }
 

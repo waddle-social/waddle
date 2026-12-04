@@ -5,18 +5,14 @@ use super::{
     CreateRoomWithInitialAffiliations, ListRooms, PinPermission, Role, RoomConfig, SpaceNode,
     XmppChannelUpsert,
 };
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use waddle_xmpp::muc::durable::{ChannelId, WaddleId};
 use waddle_xmpp::muc::room_actor::{Join, OccupancySessionGeneration};
 
 async fn fresh_state() -> AppState {
-    let pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+    let pool = DatabasePool::try_new(DatabaseConfig::default())
         .await
         .expect("database pool");
-    MigrationRunner::global()
-        .run(pool.global())
-        .await
-        .expect("migrations");
     AppState::new(Arc::new(pool))
 }
 

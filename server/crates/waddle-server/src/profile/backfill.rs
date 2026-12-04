@@ -815,10 +815,6 @@ mod tests {
             .await
             .expect("create test database");
         let db = std::sync::Arc::new(db);
-        crate::db::MigrationRunner::global()
-            .run(&db)
-            .await
-            .expect("run migrations");
         DbActor::spawn(DbActor::new((*db).clone()))
     }
 

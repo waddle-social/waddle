@@ -1,9 +1,7 @@
 use jid::{BareJid, Jid};
 use uuid::Uuid;
 use waddle_server::config::LineageConfig;
-use waddle_server::db::{
-    lineage, Database, DatabaseConfig, DatabaseDriver, IntoParams, MigrationRunner,
-};
+use waddle_server::db::{lineage, Database, DatabaseConfig, DatabaseDriver, IntoParams};
 use waddle_server::ingress::{IngressStreamIdentity, IngressSubmission};
 use waddle_server::ingress_uow::IngressUnitOfWork;
 use waddle_xmpp::auth::{
@@ -74,10 +72,6 @@ impl IngressFixture {
     /// constructors check their own tables. The baseline expects an empty
     /// schema, so it runs first.
     async fn initialize(db: Database) -> Self {
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("ingress migrations");
         waddle_server::inbox::DatabaseInboxStorage::open(Some(db.database_url()))
             .await
             .expect("inbox schema");

@@ -80,7 +80,7 @@ mod tests {
 
     use super::*;
     use crate::db::actor::DbExecute;
-    use crate::db::{Database, MigrationRunner};
+    use crate::db::Database;
 
     /// `alice@b.test` never shows the avatar of `alice@a.test`: the URL is
     /// read from the requested account's own row.
@@ -89,10 +89,6 @@ mod tests {
         let db = Database::in_memory("avatar-url-tenants")
             .await
             .expect("in-memory database");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("run migrations");
         let actor = DbActor::spawn(DbActor::new(db));
         actor
             .ask(DbExecute {

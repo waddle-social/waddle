@@ -484,7 +484,7 @@ pub async fn websocket_state_with_federation(
     config: &crate::s2s::config::S2sConfig,
 ) -> Arc<WebSocketState> {
     let db_pool = Arc::new(
-        DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
+        DatabasePool::try_new(crate::db::DatabaseConfig::default())
             .await
             .expect("db pool"),
     );
@@ -741,7 +741,7 @@ async fn multi_tenant_websocket_state_with(
 ) -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
-        DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
+        DatabasePool::try_new(crate::db::DatabaseConfig::default())
             .await
             .expect("db pool"),
     );
@@ -828,7 +828,7 @@ pub async fn websocket_state_with_federation_and_database_pubsub(
     config: &crate::s2s::config::S2sConfig,
 ) -> Arc<WebSocketState> {
     let db_pool = Arc::new(
-        DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
+        DatabasePool::try_new(crate::db::DatabaseConfig::default())
             .await
             .expect("db pool"),
     );
@@ -872,7 +872,7 @@ pub async fn websocket_state_with_federation_and_database_pubsub(
 /// Panics if database schema or WebSocket fixture construction fails.
 pub async fn websocket_state_with_test_spaces_service() -> Arc<WebSocketState> {
     let db_pool = Arc::new(
-        DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
+        DatabasePool::try_new(crate::db::DatabaseConfig::default())
             .await
             .expect("db pool"),
     );

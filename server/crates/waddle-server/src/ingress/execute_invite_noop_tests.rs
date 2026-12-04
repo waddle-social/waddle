@@ -21,10 +21,10 @@ use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, PendingRowId};
 
 async fn outstanding_invite_discharges_delivery(fixture: IngressFixture) {
     let standalone = socket_tests::create_test_websocket_state().await;
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        crate::db::PoolConfig,
-    )
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+        fixture.db.driver(),
+        fixture.db.database_url(),
+    ))
     .await
     .expect("shared database");
     let state = socket_tests::create_test_websocket_state_with_db_pool_and_ingress(

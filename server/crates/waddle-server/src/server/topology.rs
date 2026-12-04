@@ -585,7 +585,7 @@ async fn seed_spaces_admin_affiliations(
 #[cfg(test)]
 mod tests {
     use super::{bootstrap_fresh_xmpp_topology, AppState, XmppServiceDomains};
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use std::sync::Arc;
     use waddle_xmpp::muc::room_registry_actor::WireClusteringClaims;
     use waddle_xmpp::ownership::{
@@ -611,13 +611,9 @@ mod tests {
     /// bookmarks backfill) must still complete.
     #[tokio::test]
     async fn bootstrap_completes_the_rest_of_the_seed_when_one_room_is_claimed_elsewhere() {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let state = Arc::new(AppState::new(Arc::new(db_pool)));
         let services = test_services();
 

@@ -8,16 +8,13 @@ use super::{
     Subject, SwapExclusiveRelation, Tuple, WriteTuple,
 };
 use crate::config::ServerConfig;
-use crate::db::{Database, MigrationRunner};
+use crate::db::Database;
 
 async fn spawn_test_actor() -> ActorRef<PermissionActor> {
     let db = Database::in_memory("test-permission-actor")
         .await
         .expect("db");
     let db = Arc::new(db);
-
-    let runner = MigrationRunner::global();
-    runner.run(&db).await.expect("migrations");
 
     PermissionActor::spawn(PermissionActor::new_for_tests(db))
 }
@@ -308,10 +305,6 @@ async fn replacement_repairs_the_family_and_preserves_unrelated_relations() {
 #[tokio::test]
 async fn failed_replacement_preserves_the_previous_affiliation() {
     let db = Arc::new(Database::in_memory("failed-replacement").await.expect("db"));
-    MigrationRunner::global()
-        .run(&db)
-        .await
-        .expect("migrations");
     let actor = PermissionActor::spawn(PermissionActor::new_for_tests(db.clone()));
     let object = Object::new(ObjectType::Channel, "replace-channel");
     let subject = Subject::user("alice@example.com");
@@ -403,9 +396,5 @@ async fn replacement_serializes_with_rollback_across_sqlite_actors() {
             .await
             .expect("db"),
     );
-    MigrationRunner::global()
-        .run(&db)
-        .await
-        .expect("migrations");
     concurrent_replacement_and_rollback(db).await;
 }
