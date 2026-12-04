@@ -28,6 +28,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use url::Url;
+use waddle_tenancy::reentrancy_scope;
 
 use super::fetch::fetch_policy_digest;
 use super::publish::{ensure_pep_profile_published, ProfilePublishDeps};
@@ -173,15 +174,20 @@ pub async fn run_startup_backfill(
 
     let now = Utc::now();
     let cancel_for_workers = cancel.clone();
+    // `buffer_unordered` polls every in-flight row from this one task, but
+    // `TenantDb` names a write transaction's holder by task: without an
+    // identity of its own, a row that opens its pubsub write transaction makes
+    // every sibling row's write fail as re-entrant instead of queueing. Each
+    // row therefore runs in its own re-entrancy scope.
     let outcomes = stream::iter(rows)
         .map(|row| {
             let cancel = cancel_for_workers.clone();
-            async move {
+            reentrancy_scope(async move {
                 if cancel.is_cancelled() {
                     return ProcessOutcome::Cancelled;
                 }
                 process_row(deps, row, now).await
-            }
+            })
         })
         .buffer_unordered(MAX_INFLIGHT)
         .collect::<Vec<_>>()
