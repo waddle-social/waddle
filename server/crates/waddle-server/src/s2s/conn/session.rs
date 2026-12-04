@@ -786,7 +786,7 @@ impl Session {
         }
         let remote = request.source.clone();
         let local = request.destination.clone();
-        if &remote != verified.domain() || !self.shared.config.is_local(&local) {
+        if &remote != verified.domain() || !self.shared.local.is_local(&local) {
             return self
                 .stream
                 .authorization(request.exchange, AuthorizationDecision::Denied);
@@ -893,7 +893,7 @@ impl Session {
         remote: &CanonicalDomain,
     ) -> Result<(), DialbackError> {
         let config = Arc::clone(&self.shared.config);
-        if !config.is_local(local) {
+        if !self.shared.local.is_local(local) {
             return Err(DialbackError::ItemNotFound);
         }
         if config.admission().decide(remote).is_err() || !config.permits_inbound_dialback(remote) {
@@ -1478,7 +1478,7 @@ pub(super) async fn establish_tls(
     .map(Arc::new)
     .map_err(|_| TlsFailure::of(S2sOutcome::Admission))?;
     let credentials = shared
-        .config
+        .local
         .credentials(&request.local)
         .ok_or(TlsFailure::of(S2sOutcome::Protocol))?;
     let tls: Connection = match request.direction {

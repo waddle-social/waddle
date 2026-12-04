@@ -511,6 +511,7 @@ pub async fn start_with_config(
         let drain = crate::s2s::route::S2sRouter::service_stop(s2s_router.as_ref(), &stop_token);
         let mut options = crate::s2s::conn::ServiceOptions {
             stop: Some(drain),
+            served: Some(served_tenants.clone()),
             resolver: s2s_resolver.map(|resolver| {
                 std::sync::Arc::new(resolver)
                     as std::sync::Arc<dyn crate::s2s::conn::EndpointResolver>

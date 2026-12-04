@@ -29,13 +29,15 @@ pub(super) enum Claim {
 /// Admission for one inbound connection.
 #[derive(Debug)]
 pub(super) struct ConnectionAdmission {
+    local: LocalDomains,
     config: Arc<S2sConfig>,
     claim: Mutex<Claim>,
 }
 
 impl ConnectionAdmission {
-    pub(super) fn new(config: Arc<S2sConfig>) -> Arc<Self> {
+    pub(super) fn new(local: LocalDomains, config: Arc<S2sConfig>) -> Arc<Self> {
         Arc::new(Self {
+            local,
             config,
             claim: Mutex::new(Claim::None),
         })
@@ -66,7 +68,7 @@ impl ConnectionAdmission {
 
 impl InboundAdmission for ConnectionAdmission {
     fn destination(&self, destination: &CanonicalDomain) -> DestinationStatus {
-        if self.config.is_local(destination) {
+        if self.local.is_local(destination) {
             DestinationStatus::Served
         } else {
             DestinationStatus::Unknown
@@ -74,7 +76,7 @@ impl InboundAdmission for ConnectionAdmission {
     }
 
     fn admits(&self, source: &CanonicalDomain, destination: &CanonicalDomain) -> bool {
-        if !self.config.is_local(destination) {
+        if !self.local.is_local(destination) {
             self.record(Claim::Refused);
             return false;
         }
@@ -98,6 +100,6 @@ impl InboundAdmission for ConnectionAdmission {
     /// destination is local, and the source is on the dialback list and
     /// admitted (ADR-0020 D2).
     fn permits_dialback(&self, source: &CanonicalDomain, destination: &CanonicalDomain) -> bool {
-        self.config.is_local(destination) && self.config.permits_inbound_dialback(source)
+        self.local.is_local(destination) && self.config.permits_inbound_dialback(source)
     }
 }

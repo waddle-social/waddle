@@ -34,6 +34,7 @@
 mod admission;
 mod capacity;
 mod endpoints;
+mod local;
 mod outbox;
 mod peer_stream;
 mod registry;

@@ -290,7 +290,7 @@ pub async fn start_routed_serving(
     let served = served(spec.local[0]);
     let router = S2sRouter::new(RouterOptions {
         config: Arc::clone(&config),
-        served: tenants,
+        served: tenants.clone(),
         correlations: Arc::new(SqlIqCorrelations::new(database.clone())),
         rooms: Arc::new(SqlRemoteRoomStore::new(database.clone())),
         limits,
@@ -304,6 +304,7 @@ pub async fn start_routed_serving(
         ServiceOptions {
             sink: Arc::new(router.clone()),
             stop: stop.map(|stop| S2sRouter::service_stop(Some(&router), &stop)),
+            served: Some(tenants.clone()),
             ..Default::default()
         },
     );

@@ -28,6 +28,7 @@ use waddle_xmpp::telemetry::attributes::{S2sOutcome, S2sResource, S2sTransport};
 use super::admission::ConnectionAdmission;
 use super::capacity::{Capacity, InboundSlot, OutboundSlot};
 use super::endpoints::{ConfiguredEndpoints, EndpointResolver, Endpoints, ResolveError};
+use super::local::LocalDomains;
 use super::outbox::{self, SpaceTransmission, TransmitError};
 use super::peer_stream::{StreamDirection, VerifiedPeerStream};
 use super::registry::{Activity, DialRefusal, DialSlot, DialStart, Registry};
@@ -37,6 +38,7 @@ use super::telemetry;
 use super::transport::Transport;
 use crate::permissions::host_grant::{ManagedSpaceGrant, RemoteSpaceDeletionGrant};
 use crate::s2s::config::{AdmissionRefusal, S2sConfig, STREAM_CODEC_LIMITS};
+use crate::s2s::route::ServedTenants;
 use crate::s2s::verify::{OutboundTransport, VerifierWorkers};
 
 /// Pause after a failed `accept`, such as when the process is out of file
@@ -60,6 +62,11 @@ pub struct ServiceOptions {
     /// Cancelled when the process starts to shut down; the service then
     /// stops accepting and drains its streams.
     pub stop: Option<CancellationToken>,
+    /// The tenants whose domains are local, read at every use: a domain of
+    /// the snapshot whose tenant is removed stops being served, and one
+    /// whose tenant is added starts. `None` serves every domain of the
+    /// snapshot, for a transport run without tenants.
+    pub served: Option<ServedTenants>,
 }
 
 impl Default for ServiceOptions {
@@ -70,6 +77,7 @@ impl Default for ServiceOptions {
             inbound_workers: None,
             outbound_workers: None,
             stop: None,
+            served: None,
         }
     }
 }
@@ -84,6 +92,9 @@ fn workers_for(handshakes: usize) -> VerifierWorkers {
 /// State shared by the listener, the dialer and every connection task.
 pub(super) struct Shared {
     pub(super) config: Arc<S2sConfig>,
+    /// The local domains now: the snapshot's, narrowed to the active
+    /// tenants'.
+    pub(super) local: LocalDomains,
     pub(super) capacity: Arc<Capacity>,
     pub(super) registry: Arc<Registry>,
     pub(super) inbound_workers: VerifierWorkers,
@@ -255,6 +266,7 @@ impl S2sService {
         let shared = Arc::new(Shared {
             capacity: Capacity::new(*config.limits()),
             registry: Registry::new(*config.limits(), *config.deadlines()),
+            local: LocalDomains::new(Arc::clone(&config), options.served),
             config,
             inbound_workers,
             outbound_workers,
@@ -335,7 +347,7 @@ impl S2sHandle {
         if shared.shutdown.is_cancelled() {
             return Err(ConnectError::ShuttingDown);
         }
-        if !shared.config.is_local(local) {
+        if !shared.local.is_local(local) {
             return Err(ConnectError::NotLocal);
         }
         shared
@@ -537,8 +549,8 @@ async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
 /// The codec of a new inbound connection, which hands stanzas from the
 /// established stream to the sink.
 fn receiving_stream(shared: &Arc<Shared>) -> Option<(S2sStream, Arc<ConnectionAdmission>)> {
-    let default_domain = shared.config.default_domain()?.clone();
-    let admission = ConnectionAdmission::new(Arc::clone(&shared.config));
+    let default_domain = shared.local.default_domain()?;
+    let admission = ConnectionAdmission::new(shared.local.clone(), Arc::clone(&shared.config));
     let mut stream = S2sStream::accept(
         ReceivingConfig {
             admission: admission.clone(),

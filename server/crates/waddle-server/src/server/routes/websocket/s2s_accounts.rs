@@ -769,9 +769,11 @@ async fn receive_message(
     }
     let sender = principal.account().as_bare_jid().clone();
     let full = to.clone().try_into_full().ok();
-    // The recipient's own tenant's domains.
-    let tenant = state.tenant_of(&account);
-    let served = tenant.served_domains().cloned();
+    // The domains of every tenant of this process: a `<stanza-id/>` in the
+    // name of any of them is one this deployment could have assigned,
+    // whichever tenant the recipient is at.
+    let hosted = state.hosted();
+    let served = Some(hosted.served());
     // An event notification passes its gate before anything else; one
     // carried by an error is never a notification the account asked for.
     if let Some(nodes) = event_nodes(&message) {
@@ -782,9 +784,7 @@ async fn receive_message(
         }
         sanitize_message(
             &mut message,
-            served
-                .as_ref()
-                .map(|served| served as &dyn crate::s2s::remote_content::ServedAddresses),
+            served.map(|served| served as &dyn crate::s2s::remote_content::ServedAddresses),
             RemoteSource::Account,
         );
         deliver_headline(
@@ -801,9 +801,7 @@ async fn receive_message(
     }
     sanitize_message(
         &mut message,
-        served
-            .as_ref()
-            .map(|served| served as &dyn crate::s2s::remote_content::ServedAddresses),
+        served.map(|served| served as &dyn crate::s2s::remote_content::ServedAddresses),
         RemoteSource::Account,
     );
     match message.type_ {

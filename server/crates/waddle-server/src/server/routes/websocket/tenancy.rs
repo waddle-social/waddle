@@ -27,6 +27,7 @@ use waddle_xmpp::protocol::handlers::jingle::MIXER_LOCALPART;
 use super::state::XmppServiceDomains;
 use super::WebSocketState;
 use crate::destination::{Destination, InvalidDestination, ServedDomains};
+use crate::s2s::route::ServedTenants;
 use crate::server::tenant_routing::{ResolvedTenant, TenantRoutingTable};
 
 /// One tenant's identity and the domains it serves: its account domain and
@@ -140,6 +141,9 @@ struct TenantIndex {
     table: Option<Arc<TenantRoutingTable>>,
     default: TenantContext,
     by_domain: HashMap<String, TenantContext>,
+    /// The domains of every tenant of the table, as destinations classify
+    /// them.
+    served: ServedTenants,
 }
 
 impl TenantContexts {
@@ -184,10 +188,25 @@ impl TenantIndex {
         for domain in default.domains() {
             by_domain.insert(domain, default.clone());
         }
+        let mut tenants: Vec<&TenantContext> = Vec::new();
+        for context in by_domain.values() {
+            if !tenants
+                .iter()
+                .any(|seen| seen.tenant_id() == context.tenant_id())
+            {
+                tenants.push(context);
+            }
+        }
+        let served = ServedTenants::fixed(
+            tenants
+                .into_iter()
+                .filter_map(|context| context.served_domains().cloned()),
+        );
         Self {
             table,
             default,
             by_domain,
+            served,
         }
     }
 }
@@ -219,6 +238,13 @@ impl HostedDomains {
     /// The default tenant.
     pub(crate) fn default_tenant(&self) -> &TenantContext {
         &self.index.default
+    }
+
+    /// The domains of every tenant of this process, which tell an address
+    /// of this deployment from a remote one whichever tenant a stanza is
+    /// for.
+    pub(crate) fn served(&self) -> &ServedTenants {
+        &self.index.served
     }
 }
 
@@ -596,5 +622,158 @@ mod own_services_tests {
         // An address at no tenant is the default tenant's, explicitly.
         let stranger = BareJid::new("bob@elsewhere.example").expect("stranger");
         assert!(Arc::ptr_eq(&state.db_of(&stranger), &own.db));
+    }
+}
+
+#[cfg(test)]
+mod live_served_tests {
+    use std::sync::Arc;
+
+    use jid::DomainRef;
+    use minidom::Element;
+    use xmpp_parsers::message::Message;
+
+    use crate::s2s::remote_content::{sanitize_message, RemoteSource, ServedAddresses};
+    use crate::server::routes::websocket::test_state::{
+        create_test_websocket_state_with_ingress_factory, empty_extension_manager,
+        TestStateOverrides,
+    };
+    use crate::server::routes::websocket::WebSocketState;
+    use crate::server::tenancy_bootstrap::TenantManifestSpec;
+    use crate::server::topology::tenant_tests::multi_tenant_state;
+
+    const NS_SID: &str = "urn:xmpp:sid:0";
+
+    fn manifest(tenant_id: &str) -> TenantManifestSpec {
+        serde_json::from_value(serde_json::json!({
+            "tenantId": tenant_id,
+            "hostnames": [tenant_id],
+        }))
+        .expect("manifest")
+    }
+
+    async fn state(manifests: &[TenantManifestSpec]) -> Arc<WebSocketState> {
+        let app_state = multi_tenant_state(manifests, Vec::new()).await;
+        create_test_websocket_state_with_ingress_factory(
+            empty_extension_manager().await,
+            TestStateOverrides {
+                app_state: Some(app_state),
+                ..TestStateOverrides::default()
+            },
+            || std::future::ready(None),
+        )
+        .await
+    }
+
+    /// Reload the routing table to serve exactly `manifests`.
+    fn reload(state: &WebSocketState, manifests: &[TenantManifestSpec]) {
+        let resolver = &state.deps.app_state.tenant_resolver;
+        let table = resolver.build_table(manifests).expect("routing table");
+        resolver.replace_table(table);
+    }
+
+    fn domain(text: &str) -> &DomainRef {
+        DomainRef::from_str(text).expect("a domain")
+    }
+
+    /// The `by` of each `<stanza-id/>` `by` names in a remote message after
+    /// the account side's sanitising.
+    fn kept(state: &WebSocketState, bys: &[&str]) -> Vec<String> {
+        let mut message = Message::new(None);
+        for by in bys {
+            message.payloads.push(
+                Element::builder("stanza-id", NS_SID)
+                    .attr(minidom::rxml::xml_ncname!("by").to_owned(), *by)
+                    .attr(minidom::rxml::xml_ncname!("id").to_owned(), "forged")
+                    .build(),
+            );
+        }
+        let hosted = state.hosted();
+        sanitize_message(
+            &mut message,
+            Some(hosted.served() as &dyn ServedAddresses),
+            RemoteSource::Account,
+        );
+        message
+            .payloads
+            .iter()
+            .filter_map(|payload| payload.attr("by").map(ToOwned::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn served_domains_follow_the_routing_table_without_a_restart() {
+        let state = state(&[manifest("tenant-b.test")]).await;
+        assert!(state.hosted().served().serves(domain("tenant-b.test")));
+        assert!(!state.hosted().served().serves(domain("tenant-c.test")));
+
+        // A tenant added at runtime is served from the next read.
+        reload(
+            &state,
+            &[manifest("tenant-b.test"), manifest("tenant-c.test")],
+        );
+        assert!(state.hosted().served().serves(domain("tenant-c.test")));
+        assert!(state.hosted().served().serves(domain("muc.tenant-c.test")));
+
+        // A tenant removed at runtime is no longer served.
+        reload(&state, &[manifest("tenant-c.test")]);
+        assert!(!state.hosted().served().serves(domain("tenant-b.test")));
+        assert!(!state.hosted().served().serves(domain("muc.tenant-b.test")));
+        assert!(state.hosted().served().serves(domain("tenant-c.test")));
+    }
+
+    #[tokio::test]
+    async fn a_stanza_id_in_any_tenants_name_is_removed_and_follows_the_table() {
+        let state = state(&[manifest("tenant-b.test")]).await;
+        let default = state.default_tenant().domain().to_owned();
+        let own = format!("alice@{default}");
+        let bys = [
+            own.as_str(),
+            "alice@tenant-b.test",
+            "room@muc.tenant-b.test",
+            "alice@tenant-c.test",
+            "alice@remote.example",
+        ];
+        // Of the domains of this process, those of every tenant are
+        // stripped, whichever tenant the recipient is at; another server's
+        // is left, as a routing entity leaves it (XEP-0359 §3).
+        assert_eq!(
+            kept(&state, &bys),
+            ["alice@tenant-c.test", "alice@remote.example"]
+        );
+
+        reload(
+            &state,
+            &[manifest("tenant-b.test"), manifest("tenant-c.test")],
+        );
+        assert_eq!(kept(&state, &bys), ["alice@remote.example"]);
+
+        // A removed tenant's name is another server's again.
+        reload(&state, &[manifest("tenant-c.test")]);
+        assert_eq!(
+            kept(&state, &bys),
+            [
+                "alice@tenant-b.test",
+                "room@muc.tenant-b.test",
+                "alice@remote.example"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn one_tenants_domains_are_not_another_tenants() {
+        let state = state(&[manifest("tenant-b.test"), manifest("tenant-c.test")]).await;
+        let hosted = state.hosted();
+        let b = hosted
+            .tenant_for_domain(domain("muc.tenant-b.test"))
+            .expect("tenant b");
+        let c = hosted
+            .tenant_for_domain(domain("muc.tenant-c.test"))
+            .expect("tenant c");
+        assert_ne!(b.tenant_id(), c.tenant_id());
+        assert!(b.serves_domain(domain("muc.tenant-b.test")));
+        assert!(!b.serves_domain(domain("tenant-c.test")));
+        assert!(!b.serves_domain(domain("muc.tenant-c.test")));
+        assert!(!c.serves_domain(domain("tenant-b.test")));
     }
 }
