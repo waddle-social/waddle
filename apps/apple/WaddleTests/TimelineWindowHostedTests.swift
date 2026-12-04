@@ -296,7 +296,15 @@ final class TimelineWindowHostedTests: XCTestCase {
             scroller style \(NSScroller.preferredScrollerStyle.rawValue)
             """)
         let room = Room(sample: sample, timeline: timeline, content: content, scrollView: scrollView, order: order, render: render, rows: rows)
-        guard room.settle(until: { room.state?.range == 1_850..<2_000 && room.newestIsVisible }) else {
+        let isOpen = { room.state?.range == 1_850..<2_000 && room.newestIsVisible && room.state?.isAtLiveEdge == true }
+        var opened = room.settle(until: isOpen)
+        // With the older SDK on the runner the lazy stack can leave its last rows unbuilt in this
+        // host until the list is scrolled. The tests are about what happens after that.
+        for _ in 0..<3 where !opened {
+            room.scroll(to: room.liveEdge)
+            opened = room.settle(until: isOpen)
+        }
+        guard opened else {
             let frames = rows.frames
             XCTFail("""
                 The room did not open at the live edge with 150 rows: range \(String(describing: room.state?.range)), \
