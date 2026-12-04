@@ -165,6 +165,21 @@ pub fn add_tenant_manifest_rejected(reason: super::attributes::TenantManifestRej
     add_tenant_manifest_rejected_inner(1, reason);
 }
 
+fn add_tenant_purge_requests_inner(count: u64, outcome: super::attributes::TenantPurgeOutcome) {
+    crate::counter_add!(
+        "xmpp.tenancy.purge.requests",
+        "{request}",
+        "Tenant data purge requests handled, by outcome; a purge only runs for a tenant the operator marked for purge.",
+        count,
+        outcome,
+    );
+}
+
+/// Count one tenant purge request handled.
+pub fn add_tenant_purge_request(outcome: super::attributes::TenantPurgeOutcome) {
+    add_tenant_purge_requests_inner(1, outcome);
+}
+
 fn add_tenant_extensions_disabled_inner(
     count: u64,
     reason: super::attributes::TenantExtensionsFault,
@@ -434,6 +449,9 @@ pub fn register_reliability_counters() {
     }
     for reason in super::attributes::TenantExtensionsFault::ALL {
         add_tenant_extensions_disabled_inner(0, reason);
+    }
+    for outcome in super::attributes::TenantPurgeOutcome::ALL {
+        add_tenant_purge_requests_inner(0, outcome);
     }
     for stage in super::attributes::PushTenantStage::ALL {
         add_push_tenant_unresolved(0, stage);

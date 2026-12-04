@@ -32,6 +32,7 @@ pub(crate) mod tenant_background;
 pub mod tenant_extensions;
 pub mod tenant_inference_policy;
 pub(crate) mod tenant_outboxes;
+pub mod tenant_purge;
 pub mod tenant_quotas;
 pub mod tenant_routing;
 pub mod tenant_runtime;

@@ -21,6 +21,9 @@ use crate::config::{LineageConfig, StorageConfig};
 use crate::db::lineage::{self, LineageError, LineageUuid};
 use crate::db::DatabaseError;
 use crate::server::state::AppState;
+use crate::server::tenant_purge::{
+    TenantDataPurger, TenantPurgeRequest, TenantPurgeResult,
+};
 use crate::server::tenant_routing::TenantStorageProvisioner;
 use crate::server::tenant_services::{TenantServices, TenantServicesFactory};
 
@@ -167,9 +170,14 @@ impl TenantStorage {
     /// that appears after startup, and to release one that goes away.
     pub(crate) fn provisioner(&self, state: Arc<AppState>) -> Arc<dyn TenantStorageProvisioner> {
         Arc::new(TenantServicesProvisioner {
-            state,
             factory: self.factory.clone(),
             lineage_config: self.lineage_config.clone(),
+            purger: TenantDataPurger::new(
+                self.factory.data_dir().to_path_buf(),
+                Arc::clone(&state.blob_storage),
+                self.default_tenant.clone(),
+            ),
+            state,
             default_tenant: self.default_tenant.clone(),
         })
     }
@@ -181,6 +189,7 @@ struct TenantServicesProvisioner {
     factory: TenantServicesFactory,
     lineage_config: LineageConfig,
     default_tenant: TenantId,
+    purger: TenantDataPurger,
 }
 
 #[async_trait]
@@ -205,5 +214,24 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
             self.state.reconcile_tenant_runtimes();
         }
         Ok(())
+    }
+
+    async fn purge_tenant(
+        &self,
+        request: &TenantPurgeRequest,
+    ) -> anyhow::Result<TenantPurgeResult> {
+        // Stop the tenant first: drop its services and runtime, then the
+        // purger closes the database so nothing can write the file back.
+        let held = if request.tenant_id == self.default_tenant {
+            None
+        } else {
+            let held = self.state.take_tenant_services(&request.tenant_id);
+            self.state.reconcile_tenant_runtimes();
+            held
+        };
+        Ok(self
+            .purger
+            .purge(request, held.as_ref().map(|services| services.db.global()))
+            .await?)
     }
 }
