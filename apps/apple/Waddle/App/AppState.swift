@@ -317,11 +317,13 @@ final class AppState {
     /// while the shown account has a call of its own.
     private func followCalls(of active: ActiveSession) {
         let coordinator = active.coordinator
-        let (state, isDoNotDisturb, isMediaConnected, isMuted, isShown, _) = withObservationTracking {
+        // The shown account's call is read here too: a ring on an account
+        // that is not shown gives way the moment the shown one gets a call.
+        let (state, isDoNotDisturb, isMediaConnected, isMuted, isShown, isShownAccountBusy, _) = withObservationTracking {
             (
                 coordinator.calls.state, coordinator.status.availability == .doNotDisturb,
                 active.callMedia.phase == .connected, active.callMedia.isMicrophoneMutedByChoice,
-                session === active, coordinator.directory.channels
+                session === active, session?.coordinator.calls.state.isLive == true, coordinator.directory.channels
             )
         } onChange: { [weak self, weak active] in
             Task { @MainActor in
@@ -335,7 +337,8 @@ final class AppState {
             return
         }
         guard isShown else {
-            followBackgroundCall(of: active, state: state, isDoNotDisturb: isDoNotDisturb)
+            followBackgroundCall(
+                of: active, state: state, isDoNotDisturb: isDoNotDisturb, isShownAccountBusy: isShownAccountBusy)
             return
         }
         backgroundCalls.show(nil, for: active.account)
@@ -363,11 +366,13 @@ final class AppState {
         })
     }
 
-    private func followBackgroundCall(of active: ActiveSession, state: CallState, isDoNotDisturb: Bool) {
+    private func followBackgroundCall(
+        of active: ActiveSession, state: CallState, isDoNotDisturb: Bool, isShownAccountBusy: Bool
+    ) {
         let coordinator = active.coordinator
         backgroundCalls.follow(
             state, isDoNotDisturb: isDoNotDisturb, for: active.account,
-            isShownAccountBusy: session?.coordinator.calls.state.isLive == true,
+            isShownAccountBusy: isShownAccountBusy,
             callerName: { coordinator.directory.title(for: .direct($0)) },
             decline: { sid in await coordinator.calls.end(sid: sid) })
     }
@@ -1055,6 +1060,14 @@ final class AppState {
         guard let jid = ActiveSession.jid(of: auth) else { return failSignIn() }
         var account = accounts[AccountKey(origin: origin, jid: jid)] ?? Account(origin: origin, jid: jid)
         account.needsSignIn = false
+        if runtimes.sessions[account.key]?.coordinator.calls.state.isLive == true {
+            // Its session would be replaced, and the call would end with it.
+            // The session just made is not kept: its server forgets it.
+            Task { try? await AuthClient(baseURL: origin).logout(auth.sessionID) }
+            errorMessage = "\(jid) is on a call. End the call to sign in to it again."
+            phase = .signedOut
+            return false
+        }
         guard let active = ActiveSession(auth: auth, account: account, preferences: preferences) else {
             return failSignIn()
         }
@@ -1223,8 +1236,6 @@ final class AppState {
             await session.coordinator.signOut()
         }
         restorer.forget(account.key)
-        // To the account's own server, whatever the sign-in screen is on.
-        try? await AuthClient(baseURL: account.origin).logout(sessionID)
         CredentialStore.remove(for: account.key)
         updateVoIPPush()
         if let next = accounts.active {
@@ -1233,6 +1244,10 @@ final class AppState {
             notifications.clearAll()
             await showSignIn(on: account.origin)
         }
+        // Last, and to the account's own server whatever the sign-in screen
+        // is on: by the time it answers the person may have started a
+        // sign-in on the account now shown, which nothing here may undo.
+        try? await AuthClient(baseURL: account.origin).logout(sessionID)
     }
 
     /// The server rejected the account's credential: forget it and ask
