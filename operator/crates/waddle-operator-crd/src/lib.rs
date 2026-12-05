@@ -49,10 +49,10 @@ pub use waddle_server::{
 pub use waddle_tenant::{
     first_shared_claim, tenant_claims, validate_tenant_ingress_against_server,
     validate_tenant_spec, ResolvedIngressMode, ResolvedTenantIngress, TenantAuthProvider,
-    TenantAuthProviderKind, TenantAuthSpec, TenantDeletionPolicy, TenantDnsRecord,
+    TenantAuthProviderKind, TenantAuthSpec, TenantCallsSpec, TenantDeletionPolicy, TenantDnsRecord,
     TenantDnsRecordManagement, TenantExtensionModuleSpec, TenantExtensionsSpec,
     TenantFederationSpec, TenantIngressError, TenantIngressMode, TenantIngressSpec,
     TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting,
-    TenantRoomSpec, TenantValidationReport, TenantValidationViolation, WaddleTenant,
+    TenantRoomSpec, TenantSfuSpec, TenantValidationReport, TenantValidationViolation, WaddleTenant,
     WaddleTenantPhase, WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
 };

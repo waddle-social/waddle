@@ -292,6 +292,147 @@ impl TenantPushSpec {
     }
 }
 
+fn calls_enabled_by_default() -> bool {
+    true
+}
+
+/// A tenant's calls policy, projected into its manifest as `calls`: whether it may use
+/// audio and video calls, how much of the SFU it may hold, and an optional dedicated SFU.
+/// Enforced by the server where it mints LiveKit join tokens
+/// (`docs/operations/tenant-calls.md`). A tenant without `calls` has calls on with no limit
+/// of its own, on the deployment's shared SFU.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantCallsSpec {
+    /// Calls on for this tenant. `false` refuses every call join of the tenant.
+    #[serde(default = "calls_enabled_by_default")]
+    #[schemars(default = "calls_enabled_by_default")]
+    pub enabled: bool,
+    /// Most rooms of this tenant with a participant at once. At least 1; set `enabled` to
+    /// `false` to refuse every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[x_kube(validation = "self >= 1")]
+    pub max_concurrent_rooms: Option<u32>,
+    /// Most participants in one room. At least 2: a call has two parties.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 2))]
+    #[x_kube(validation = "self >= 2")]
+    pub max_participants_per_room: Option<u32>,
+    /// Join-token lifetime in seconds, 30 to 3600. It only shortens the SFU's own lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 30, max = 3600))]
+    #[x_kube(validation = "self >= 30 && self <= 3600")]
+    pub token_ttl_seconds: Option<u32>,
+    /// A LiveKit SFU of this tenant's own. Without it the tenant's calls run on the
+    /// deployment's shared SFU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfu: Option<TenantSfuSpec>,
+}
+
+impl Default for TenantCallsSpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_concurrent_rooms: None,
+            max_participants_per_room: None,
+            token_ttl_seconds: None,
+            sfu: None,
+        }
+    }
+}
+
+/// A tenant's dedicated LiveKit SFU. Secrets are never carried here: each `*File` is a plain
+/// file name the server reads from this tenant's directory of its
+/// `WADDLE_TENANT_SECRETS_DIR`, exactly as for `push` credentials.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantSfuSpec {
+    /// Client-facing LiveKit URL: `wss://` with a host.
+    #[schemars(length(min = 7, max = 2048))]
+    #[x_kube(validation = r#"self.startsWith('wss://')"#)]
+    pub ws_url: String,
+    /// The LiveKit API key: the public id, the `iss` of join tokens. Not a secret.
+    #[schemars(length(min = 1, max = 256))]
+    #[x_kube(validation = r#"self.matches('\\S')"#)]
+    pub api_key: String,
+    /// File name of the API secret (at least 32 bytes) under this tenant's secrets directory.
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(
+        validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
+    )]
+    pub api_secret_file: String,
+    /// File name of the secret LiveKit signs webhooks with (at least 32 bytes). Defaults to
+    /// the API secret, as LiveKit signs webhooks with the API key pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(
+        validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
+    )]
+    pub webhook_secret_file: Option<String>,
+    /// TURN host advertised through XEP-0215 to this tenant's clients.
+    #[schemars(length(min = 1, max = 253))]
+    #[x_kube(validation = r#"self.matches('\\S')"#)]
+    pub turn_host: String,
+    /// TURN over TLS port advertised (server default 443).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    #[x_kube(validation = "self >= 1")]
+    pub turn_tls_port: Option<u16>,
+    /// TURN over UDP port advertised (server default 3478).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    #[x_kube(validation = "self >= 1")]
+    pub turn_udp_port: Option<u16>,
+    /// File name of the TURN REST shared secret (coturn `static-auth-secret`).
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(
+        validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
+    )]
+    pub turn_shared_secret_file: String,
+}
+
+fn is_plain_secret_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+}
+
+impl TenantCallsSpec {
+    /// Whether every value satisfies the server's rules for the `calls` block.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.max_concurrent_rooms.is_none_or(|n| n >= 1)
+            && self.max_participants_per_room.is_none_or(|n| n >= 2)
+            && self
+                .token_ttl_seconds
+                .is_none_or(|s| (30..=3600).contains(&s))
+            && self.sfu.as_ref().is_none_or(TenantSfuSpec::is_valid)
+    }
+}
+
+impl TenantSfuSpec {
+    /// Whether the URL, identifiers, ports and secret file names satisfy the server's rules.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let url_ok = url::Url::parse(&self.ws_url)
+            .is_ok_and(|u| u.scheme() == "wss" && u.host_str().is_some());
+        url_ok
+            && !self.api_key.trim().is_empty()
+            && !self.turn_host.trim().is_empty()
+            && is_plain_secret_file_name(&self.api_secret_file)
+            && self
+                .webhook_secret_file
+                .as_deref()
+                .is_none_or(is_plain_secret_file_name)
+            && is_plain_secret_file_name(&self.turn_shared_secret_file)
+            && self.turn_tls_port != Some(0)
+            && self.turn_udp_port != Some(0)
+    }
+}
+
 /// Extension and inference egress policy settings for a `WaddleTenant`. The server does
 /// not enforce them yet; the tenant reports `ExtensionPolicyEnforced=False` while they are set.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -476,6 +617,13 @@ pub struct WaddleTenantSpec {
     /// the server. A tenant without them has no APNs or FCM delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<TenantPushSpec>,
+
+    /// Optional per-tenant calls policy (enabled, room and participant limits, join-token
+    /// lifetime) and dedicated LiveKit SFU, projected to the server. Secrets are file names
+    /// under the tenant's secrets directory, never values. Omitted: calls on, no limit, on
+    /// the shared SFU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<TenantCallsSpec>,
 
     /// Optional per-tenant extension and inference provider allowlists. Projected but not
     /// enforced by the server yet (`ExtensionPolicyEnforced=False`).
@@ -830,6 +978,9 @@ pub enum TenantValidationViolation {
     DuplicateIngressHostname,
     /// `push` holds an identifier or secret file path the server refuses.
     InvalidPush,
+    /// `calls` holds a limit, token lifetime, URL, identifier or secret file name the server
+    /// refuses.
+    InvalidCalls,
 }
 
 impl fmt::Display for TenantValidationViolation {
@@ -910,6 +1061,12 @@ impl fmt::Display for TenantValidationViolation {
                  10-character alphanumeric APNs teamId and keyId, and bundleId, projectId and \
                  appId within the server's identifier alphabets"
             ),
+            Self::InvalidCalls => write!(
+                f,
+                "spec.calls needs maxConcurrentRooms of at least 1, maxParticipantsPerRoom of at \
+                 least 2, tokenTtlSeconds from 30 to 3600, and an sfu with a wss:// wsUrl, \
+                 non-empty apiKey and turnHost, and plain secret file names"
+            ),
         }
     }
 }
@@ -970,6 +1127,10 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
 
     if spec.push.as_ref().is_some_and(|push| !push.is_valid()) {
         violations.push(TenantValidationViolation::InvalidPush);
+    }
+
+    if spec.calls.as_ref().is_some_and(|calls| !calls.is_valid()) {
+        violations.push(TenantValidationViolation::InvalidCalls);
     }
 
     if spec
@@ -1315,6 +1476,7 @@ mod tests {
                 max_inference_spend_microcents: Some(50_000_000),
             }),
             push: None,
+            calls: None,
             extensions: Some(TenantExtensionsSpec {
                 enabled_plugins: vec!["ai".to_owned()],
                 approved_providers: vec!["openrouter".to_owned()],
@@ -1627,6 +1789,46 @@ mod tests {
                 "{bad} must be rejected by CEL"
             );
         }
+    }
+
+    #[test]
+    fn calls_block_round_trips_validates_and_is_checked_by_cel() {
+        let calls: TenantCallsSpec = serde_json::from_value(serde_json::json!({
+            "maxConcurrentRooms": 4,
+            "sfu": {
+                "wsUrl": "wss://livekit.waddle.social",
+                "apiKey": "APIa1b2c3",
+                "apiSecretFile": "livekit-api-secret",
+                "turnHost": "turn.waddle.social",
+                "turnSharedSecretFile": "livekit-turn-secret"
+            }
+        }))
+        .expect("calls");
+        assert!(calls.enabled, "calls default to enabled");
+        let mut spec = sample_tenant_spec();
+        assert!(spec.calls.is_none());
+        spec.calls = Some(calls);
+        assert!(validate_tenant_spec(&spec).is_ok());
+        let wt = WaddleTenant::new("t", spec.clone());
+        wt.validate_cel().expect("CEL accepts a valid calls block");
+
+        let mut bad = spec.clone();
+        bad.calls
+            .as_mut()
+            .expect("calls")
+            .sfu
+            .as_mut()
+            .expect("sfu")
+            .ws_url = "https://livekit.waddle.social".to_owned();
+        let report = validate_tenant_spec(&bad).expect_err("https wsUrl must fail");
+        assert!(report
+            .violations()
+            .contains(&TenantValidationViolation::InvalidCalls));
+
+        let mut bad = spec;
+        bad.calls.as_mut().expect("calls").max_participants_per_room = Some(1);
+        assert!(validate_tenant_spec(&bad).is_err());
+        assert!(WaddleTenant::new("t", bad).validate_cel().is_err());
     }
 
     #[test]

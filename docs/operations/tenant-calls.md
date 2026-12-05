@@ -114,6 +114,45 @@ TURN is required because the SFU configuration mints XEP-0215 credentials from
 it; there is no fallback to the shared TURN service, which would hand the tenant
 credentials for another tenant's relay.
 
+### Operator-managed tenants (`WaddleTenant.spec.calls`)
+
+On a cluster the manifest is rendered by the operator from the `WaddleTenant`.
+`spec.calls` has the same shape as the manifest `calls` block (including
+`sfu`) and is projected into it unchanged; a tenant without `spec.calls` gets no
+`calls` block, so calls stay on with no limit of its own, on the shared SFU.
+
+```yaml
+apiVersion: waddle.social/v1alpha1
+kind: WaddleTenant
+spec:
+  tenantId: a.example
+  calls:
+    maxConcurrentRooms: 10
+    tokenTtlSeconds: 300
+    sfu:
+      wsUrl: wss://livekit.a.example
+      apiKey: APIa1b2c3
+      apiSecretFile: livekit-api-secret
+      turnHost: turn.a.example
+      turnSharedSecretFile: livekit-turn-secret
+```
+
+The CRD rejects, in the API server and again in the operator, every value the
+server would refuse: `maxConcurrentRooms` below 1, `maxParticipantsPerRoom`
+below 2, `tokenTtlSeconds` outside 30 to 3600, a `wsUrl` that is not `wss://`,
+a blank `apiKey` or `turnHost`, and a `*File` that is not a plain file name. A
+CRD value the operator refuses is reported as the tenant spec being invalid
+(`InvalidCalls`) and is never written to the manifest, so one bad tenant cannot
+make the server refuse the whole tenants reload. `turnTlsPort` and
+`turnUdpPort` must be 1 to 65535.
+
+As for `spec.push`, the operator projects file references only. It does not
+create, mount or read the secret files: put `livekit-api-secret`, and the other
+files `spec.calls.sfu` names, in the tenant's directory of the server's
+`WADDLE_TENANT_SECRETS_DIR` (for example from a Kubernetes Secret mounted by the
+server's `WaddleServer` pod spec or an External Secrets projection), as
+described in [tenant-push-credentials.md](tenant-push-credentials.md).
+
 ### What runs on the dedicated SFU
 
 For a tenant with `calls.sfu`, everything about a call is on its SFU: the join
