@@ -1,0 +1,19 @@
+# TLS for XMPP S2S (STARTTLS on 5269). The certificate the legacy `waddle`
+# namespace presented moves here; the server mounts the secret through
+# `xmpp.tlsSecretName`. Copy the live Secret across before the first sync
+# (docs/runbooks/waddle-next-cutover.md, section 4.1).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: waddle-xmpp-tls
+  namespace: waddle-next
+spec:
+  secretName: waddle-xmpp-tls
+  issuerRef:
+    name: letsencrypt-production
+    kind: ClusterIssuer
+  dnsNames:
+    - xmpp.waddle.social
+    - waddle.social
+    - muc.waddle.social
+    - spaces.waddle.social
