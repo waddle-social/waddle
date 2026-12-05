@@ -45,6 +45,86 @@ struct ServerManifest {
     cors_origins: Vec<String>,
     #[serde(default)]
     federation: ServerFederation,
+    #[serde(default)]
+    push: Option<ServerPush>,
+}
+
+/// Mirror of the server's `TenantPushSpec` (`tenancy_bootstrap.rs`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerPush {
+    #[serde(default)]
+    apns: Option<ServerApns>,
+    #[serde(default)]
+    fcm: Option<ServerFcm>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerApns {
+    #[serde(default)]
+    key_file: String,
+    #[serde(default)]
+    team_id: String,
+    #[serde(default)]
+    key_id: String,
+    #[serde(default)]
+    bundle_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerFcm {
+    #[serde(default)]
+    service_account_file: String,
+    #[serde(default)]
+    project_id: String,
+    #[serde(default)]
+    app_id: String,
+}
+
+/// The server's `resolve_tenant_secret_path` lexical rule: absolute, no `..` (`std::path` drops interior `.`).
+fn server_secret_path_ok(raw: &str) -> bool {
+    let path = Path::new(raw);
+    path.is_absolute()
+        && !path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+}
+
+/// The server's `ApnsTeamId` / `ApnsKeyId`: exactly ten ASCII alphanumerics.
+fn server_apple_id_ok(raw: &str) -> bool {
+    raw.len() == 10 && raw.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The server's `ApnsTopic`.
+fn server_apns_topic_ok(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 255
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// The server's `FcmProjectId`.
+fn server_fcm_project_ok(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 100
+        && raw.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b':')
+        })
+}
+
+/// The server's `FcmAppId`.
+fn server_fcm_app_ok(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 255
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
 }
 
 /// Mirror of the server's `TenantFederationSpec`, which denies unknown fields.
@@ -239,6 +319,24 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push(format!("federation trusted home {home}"));
         }
     }
+    // `tenant_providers`: an invalid push value leaves a platform without delivery.
+    if let Some(apns) = manifest.push.as_ref().and_then(|push| push.apns.as_ref()) {
+        if !server_secret_path_ok(&apns.key_file)
+            || !server_apple_id_ok(&apns.team_id)
+            || !server_apple_id_ok(&apns.key_id)
+            || !server_apns_topic_ok(&apns.bundle_id)
+        {
+            errors.push("push apns".to_owned());
+        }
+    }
+    if let Some(fcm) = manifest.push.as_ref().and_then(|push| push.fcm.as_ref()) {
+        if !server_secret_path_ok(&fcm.service_account_file)
+            || !server_fcm_project_ok(&fcm.project_id)
+            || !server_fcm_app_ok(&fcm.app_id)
+        {
+            errors.push("push fcm".to_owned());
+        }
+    }
     let mut ids = HashSet::new();
     for provider in &manifest.auth_providers {
         for err in server_provider_errors(provider) {
@@ -375,6 +473,26 @@ fn production_gitops_tenants_match_the_fixtures() {
     }
 }
 
+fn set_push(wt: &mut WaddleTenant, push: serde_json::Value) {
+    wt.spec.push = Some(serde_json::from_value(push).expect("push spec"));
+}
+
+fn valid_push() -> serde_json::Value {
+    serde_json::json!({
+        "apns": {
+            "keyFile": "/var/run/tenant-secrets/rawkode.chat/apns.p8",
+            "teamId": "TEAMA00000",
+            "keyId": "KEYA000000",
+            "bundleId": "chat.rawkode.app"
+        },
+        "fcm": {
+            "serviceAccountFile": "/var/run/tenant-secrets/rawkode.chat/fcm.json",
+            "projectId": "rawkode-chat",
+            "appId": "chat.rawkode.app.android"
+        }
+    })
+}
+
 fn set_trusted_homes(wt: &mut WaddleTenant, homes: &[&str]) {
     let federation = wt.spec.federation.get_or_insert_with(Default::default);
     federation.trusted_homes = homes.iter().map(|home| (*home).to_owned()).collect();
@@ -398,6 +516,89 @@ fn trusted_homes_are_projected_into_a_manifest_the_server_accepts() {
         serde_json::json!(["home.example", "xn--bcher-kva.example"]),
         "the manifest must carry federation.trustedHomes: {manifest}"
     );
+}
+
+#[test]
+fn push_credentials_are_projected_into_a_manifest_the_server_accepts() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    set_push(&mut wt, valid_push());
+    wt.validate_cel().expect("CEL accepts the push block");
+    validate_tenant_spec(&wt.spec).expect("operator validation accepts the push block");
+    let manifest = projected_manifest(&wt);
+    let errors = server_manifest_errors(&manifest);
+    assert!(errors.is_empty(), "server would reject: {errors:?}");
+    let value: serde_json::Value = serde_json::from_str(&manifest).expect("manifest json");
+    assert_eq!(
+        value["push"],
+        valid_push(),
+        "the manifest must carry push: {manifest}"
+    );
+}
+
+#[test]
+fn push_values_the_server_refuses_fail_cel_and_operator_validation() {
+    let (_, base) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    let edits: [(&str, &str, &str, serde_json::Value); 9] = [
+        ("relative key file", "apns", "keyFile", "apns.p8".into()),
+        (
+            "dot-dot key file",
+            "apns",
+            "keyFile",
+            "/secrets/../x/apns.p8".into(),
+        ),
+        ("short team id", "apns", "teamId", "TEAM".into()),
+        ("punctuated key id", "apns", "keyId", "KEY-000000".into()),
+        ("bundle id with a slash", "apns", "bundleId", "a/b".into()),
+        (
+            "relative service account",
+            "fcm",
+            "serviceAccountFile",
+            "fcm.json".into(),
+        ),
+        ("uppercase project id", "fcm", "projectId", "Rawkode".into()),
+        (
+            "app id with a hyphen",
+            "fcm",
+            "appId",
+            "chat-rawkode".into(),
+        ),
+        ("empty project id", "fcm", "projectId", "".into()),
+    ];
+    for (name, platform, field, bad) in edits {
+        let mut push = valid_push();
+        push[platform][field] = bad;
+        let mut wt = base.clone();
+        set_push(&mut wt, push);
+        let manifest = projected_manifest_unresolved(&wt);
+        assert!(
+            !server_manifest_errors(&manifest).is_empty(),
+            "{name}: the server mirror must reject it"
+        );
+        assert!(
+            validate_tenant_spec(&wt.spec).is_err(),
+            "{name}: the operator must reject what the server rejects"
+        );
+        assert!(
+            wt.validate_cel().is_err(),
+            "{name}: the CRD's CEL rules must reject what the server rejects"
+        );
+    }
+}
+
+fn projected_manifest_unresolved(wt: &WaddleTenant) -> String {
+    serde_json::to_string(&TenantProjectionSpec::for_tenant(
+        wt,
+        None,
+        None,
+        wt.spec.effective_hostnames(),
+    ))
+    .expect("serialize")
 }
 
 #[test]

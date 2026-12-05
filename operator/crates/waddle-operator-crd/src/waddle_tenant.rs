@@ -205,6 +205,93 @@ pub struct TenantQuotasSpec {
     pub max_inference_spend_microcents: Option<u64>,
 }
 
+/// A tenant's push provider credentials, projected into its manifest. Secrets are never
+/// carried here: each key is a file the server reads from this tenant's directory of its
+/// `WADDLE_TENANT_SECRETS_DIR`. A tenant without credentials for a platform has no delivery
+/// on it; only the default tenant falls back to the server's own `WADDLE_APNS_*` and
+/// `WADDLE_FCM_*` environment.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantPushSpec {
+    /// APNs token-based credentials of this tenant's iOS app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apns: Option<TenantApnsSpec>,
+    /// FCM credentials of this tenant's Android app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fcm: Option<TenantFcmSpec>,
+}
+
+/// One tenant's APNs credentials.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantApnsSpec {
+    /// The `.p8` token-signing key file: an absolute path under this tenant's directory of
+    /// `WADDLE_TENANT_SECRETS_DIR`, without `..` components.
+    #[schemars(length(min = 1, max = 4096))]
+    #[x_kube(validation = r#"self.startsWith('/') && !self.matches('(^|/)\\.\\.(/|$)')"#)]
+    pub key_file: String,
+    /// Apple Developer team id: exactly 10 ASCII alphanumerics.
+    #[x_kube(validation = r#"self.matches('^[A-Za-z0-9]{10}$')"#)]
+    pub team_id: String,
+    /// Id of the key in `keyFile`: exactly 10 ASCII alphanumerics.
+    #[x_kube(validation = r#"self.matches('^[A-Za-z0-9]{10}$')"#)]
+    pub key_id: String,
+    /// The app's bundle id, used as the APNs topic: 1 to 255 characters of `[A-Za-z0-9._-]`.
+    #[x_kube(validation = r#"self.matches('^[A-Za-z0-9._-]{1,255}$')"#)]
+    pub bundle_id: String,
+}
+
+/// One tenant's FCM credentials.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantFcmSpec {
+    /// The service-account JSON key file: an absolute path under this tenant's directory of
+    /// `WADDLE_TENANT_SECRETS_DIR`, without `..` components.
+    #[schemars(length(min = 1, max = 4096))]
+    #[x_kube(validation = r#"self.startsWith('/') && !self.matches('(^|/)\\.\\.(/|$)')"#)]
+    pub service_account_file: String,
+    /// The tenant's Firebase / Google Cloud project id: 1 to 100 characters of `[a-z0-9.:-]`.
+    #[x_kube(validation = r#"self.matches('^[a-z0-9.:-]{1,100}$')"#)]
+    pub project_id: String,
+    /// The app's Android application id: 1 to 255 characters of `[A-Za-z0-9._]`.
+    #[x_kube(validation = r#"self.matches('^[A-Za-z0-9._]{1,255}$')"#)]
+    pub app_id: String,
+}
+
+fn is_tenant_secret_file(path: &str) -> bool {
+    path.starts_with('/') && path.len() <= 4096 && !path.split('/').any(|part| part == "..")
+}
+
+fn is_ascii_id(value: &str, max: usize, extra: &[char], lowercase: bool) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value.chars().all(|c| {
+            (if lowercase {
+                c.is_ascii_lowercase() || c.is_ascii_digit()
+            } else {
+                c.is_ascii_alphanumeric()
+            }) || extra.contains(&c)
+        })
+}
+
+impl TenantPushSpec {
+    /// Whether every identifier and secret path satisfies the server's rules for them.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let ten = |v: &str| v.len() == 10 && v.bytes().all(|b| b.is_ascii_alphanumeric());
+        self.apns.as_ref().is_none_or(|a| {
+            is_tenant_secret_file(&a.key_file)
+                && ten(&a.team_id)
+                && ten(&a.key_id)
+                && is_ascii_id(&a.bundle_id, 255, &['.', '-', '_'], false)
+        }) && self.fcm.as_ref().is_none_or(|f| {
+            is_tenant_secret_file(&f.service_account_file)
+                && is_ascii_id(&f.project_id, 100, &['.', '-', ':'], true)
+                && is_ascii_id(&f.app_id, 255, &['.', '_'], false)
+        })
+    }
+}
+
 /// Extension and inference egress policy settings for a `WaddleTenant`. The server does
 /// not enforce them yet; the tenant reports `ExtensionPolicyEnforced=False` while they are set.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -384,6 +471,11 @@ pub struct WaddleTenantSpec {
     /// available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
+
+    /// Optional per-tenant APNs and FCM credentials (file references only), projected to
+    /// the server. A tenant without them has no APNs or FCM delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<TenantPushSpec>,
 
     /// Optional per-tenant extension and inference provider allowlists. Projected but not
     /// enforced by the server yet (`ExtensionPolicyEnforced=False`).
@@ -736,6 +828,8 @@ pub enum TenantValidationViolation {
     InvalidIngressHostname,
     /// `ingress.hostnames` contains duplicate entries.
     DuplicateIngressHostname,
+    /// `push` holds an identifier or secret file path the server refuses.
+    InvalidPush,
 }
 
 impl fmt::Display for TenantValidationViolation {
@@ -810,6 +904,12 @@ impl fmt::Display for TenantValidationViolation {
                     "spec.ingress.hostnames must not contain duplicate entries"
                 )
             }
+            Self::InvalidPush => write!(
+                f,
+                "spec.push needs absolute secret file paths without '..' components, \
+                 10-character alphanumeric APNs teamId and keyId, and bundleId, projectId and \
+                 appId within the server's identifier alphabets"
+            ),
         }
     }
 }
@@ -866,6 +966,10 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         if !auth.providers.iter().all(|p| ids.insert(p.id.as_str())) {
             violations.push(TenantValidationViolation::DuplicateAuthProviderId);
         }
+    }
+
+    if spec.push.as_ref().is_some_and(|push| !push.is_valid()) {
+        violations.push(TenantValidationViolation::InvalidPush);
     }
 
     if spec
@@ -1210,6 +1314,7 @@ mod tests {
                 max_storage_bytes: Some(10 * 1024 * 1024 * 1024),
                 max_inference_spend_microcents: Some(50_000_000),
             }),
+            push: None,
             extensions: Some(TenantExtensionsSpec {
                 enabled_plugins: vec!["ai".to_owned()],
                 approved_providers: vec!["openrouter".to_owned()],

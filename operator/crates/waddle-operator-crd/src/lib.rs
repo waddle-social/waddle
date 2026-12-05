@@ -52,7 +52,7 @@ pub use waddle_tenant::{
     TenantAuthProviderKind, TenantAuthSpec, TenantDeletionPolicy, TenantDnsRecord,
     TenantDnsRecordManagement, TenantExtensionModuleSpec, TenantExtensionsSpec,
     TenantFederationSpec, TenantIngressError, TenantIngressMode, TenantIngressSpec,
-    TenantPlacementMode, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting, TenantRoomSpec,
-    TenantValidationReport, TenantValidationViolation, WaddleTenant, WaddleTenantPhase,
-    WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
+    TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting,
+    TenantRoomSpec, TenantValidationReport, TenantValidationViolation, WaddleTenant,
+    WaddleTenantPhase, WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
 };
