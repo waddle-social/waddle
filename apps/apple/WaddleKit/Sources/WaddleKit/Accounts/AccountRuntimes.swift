@@ -1,0 +1,201 @@
+import Foundation
+import Observation
+
+/// What restoring an account's session came to.
+public enum AccountRestoration<Session> {
+    case live(Session)
+    /// The server refused the stored credential, or there is none.
+    case needsSignIn
+    /// Nothing is known yet (offline, the keychain is locked): ask again.
+    case unavailable
+}
+
+/// One session per account on this device (the web's `createAccountRuntimes`,
+/// Android's `AppGraph` runtimes): the accounts `LiveAccountPlan` keeps live
+/// each have one, whichever is shown.
+@MainActor
+@Observable
+public final class AccountRuntimes<Session: AnyObject> {
+    public struct Hooks {
+        /// The accounts on the device now, and which is shown.
+        public var registry: @MainActor () -> AccountRegistry
+        public var restore: @MainActor (Account) async -> AccountRestoration<Session>
+        public var started: @MainActor (Session, Account) -> Void
+        public var stop: @MainActor (Session) async -> Void
+        public var needsSignIn: @MainActor (AccountKey) -> Void
+        public var isPinned: @MainActor (Session) -> Bool
+
+        public init(
+            registry: @escaping @MainActor () -> AccountRegistry,
+            restore: @escaping @MainActor (Account) async -> AccountRestoration<Session>,
+            started: @escaping @MainActor (Session, Account) -> Void,
+            stop: @escaping @MainActor (Session) async -> Void,
+            needsSignIn: @escaping @MainActor (AccountKey) -> Void,
+            isPinned: @escaping @MainActor (Session) -> Bool
+        ) {
+            self.registry = registry
+            self.restore = restore
+            self.started = started
+            self.stop = stop
+            self.needsSignIn = needsSignIn
+            self.isPinned = isPinned
+        }
+    }
+
+    public private(set) var sessions: [AccountKey: Session] = [:]
+    /// Signed in but over the cap: no session until shown.
+    public private(set) var paused: Set<AccountKey> = []
+    /// Accounts whose restoration could not be answered; `sync()` asks again.
+    public private(set) var unavailable: Set<AccountKey> = []
+
+    @ObservationIgnored private let cap: Int
+    @ObservationIgnored private let hooks: Hooks
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private var lastUsed: [AccountKey: Date] = [:]
+    @ObservationIgnored private var lastShown: AccountKey?
+    /// Refused since the registry last heard of it, so a registry that has
+    /// not recorded the refusal yet cannot ask for the same answer forever.
+    @ObservationIgnored private var refused: Set<AccountKey> = []
+    @ObservationIgnored private var restoring: Set<AccountKey> = []
+    /// Bumped whenever what an account should have changes: a restoration
+    /// that finishes under an older number is thrown away.
+    @ObservationIgnored private var generation: [AccountKey: Int] = [:]
+    /// Per account, everything that starts or stops its session runs one
+    /// after another: two sessions of one account would share its unsent
+    /// messages and its XMPP resource.
+    @ObservationIgnored private var chains: [AccountKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var enqueued = 0
+
+    public init(cap: Int = LiveAccountPlan.cap, hooks: Hooks, now: @escaping @MainActor () -> Date = { .now }) {
+        self.cap = cap
+        self.hooks = hooks
+        self.now = now
+    }
+
+    /// Brings the sessions in line with the registry and returns once
+    /// nothing is starting or stopping: accounts the plan keeps live are
+    /// restored, the others' sessions stopped. Safe to call at any time.
+    public func sync() async {
+        reconcile()
+        await settle()
+    }
+
+    /// A sign-in produced `session`: it replaces whatever the account had.
+    public func install(_ session: Session, for account: Account) async {
+        let key = account.key
+        let mine = fence(key)
+        refused.remove(key)
+        unavailable.remove(key)
+        lastUsed[key] = now()
+        if let old = sessions.removeValue(forKey: key) {
+            enqueue(key) { [hooks] in await hooks.stop(old) }
+        }
+        await enqueue(key) { [self] in
+            guard generation[key] == mine else {
+                await hooks.stop(session)
+                return
+            }
+            sessions[key] = session
+            hooks.started(session, account)
+        }.value
+        await sync()
+    }
+
+    /// Ends the account's session, with `stop` in place of the usual stop
+    /// (a sign-out does more). The caller takes the account off the registry.
+    public func remove(_ key: AccountKey, stop: (@MainActor (Session) async -> Void)? = nil) async {
+        fence(key)
+        refused.remove(key)
+        unavailable.remove(key)
+        lastUsed[key] = nil
+        guard let session = sessions.removeValue(forKey: key) else { return }
+        await enqueue(key) { [hooks] in await (stop ?? hooks.stop)(session) }.value
+    }
+
+    private func reconcile() {
+        let registry = hooks.registry()
+        if registry.activeKey != lastShown {
+            lastShown = registry.activeKey
+            if let shown = registry.activeKey { lastUsed[shown] = now() }
+        }
+        let known = Set(registry.accounts.map(\.key))
+        refused.formIntersection(known)
+        let accounts = registry.accounts.map { account in
+            var account = account
+            if refused.contains(account.key) { account.needsSignIn = true }
+            return account
+        }
+        let plan = LiveAccountPlan(
+            accounts: accounts, shown: registry.activeKey,
+            pinned: Set(sessions.filter { hooks.isPinned($0.value) }.keys), lastUsed: lastUsed, cap: cap)
+        if paused != plan.paused { paused = plan.paused }
+        unavailable.formIntersection(plan.live)
+
+        for (key, session) in sessions where !plan.live.contains(key) {
+            fence(key)
+            sessions[key] = nil
+            enqueue(key) { [hooks] in await hooks.stop(session) }
+        }
+        for key in restoring where !plan.live.contains(key) { fence(key) }
+        for account in accounts where plan.live.contains(account.key) {
+            let key = account.key
+            guard sessions[key] == nil, !restoring.contains(key) else { continue }
+            let mine = fence(key)
+            restoring.insert(key)
+            enqueue(key) { [self] in await restore(account, generation: mine) }
+        }
+    }
+
+    private func restore(_ account: Account, generation mine: Int) async {
+        let key = account.key
+        guard generation[key] == mine else { return }
+        let result = await hooks.restore(account)
+        guard generation[key] == mine else {
+            if case let .live(session) = result { await hooks.stop(session) }
+            return
+        }
+        restoring.remove(key)
+        switch result {
+        case let .live(session):
+            unavailable.remove(key)
+            sessions[key] = session
+            hooks.started(session, account)
+        case .needsSignIn:
+            unavailable.remove(key)
+            refused.insert(key)
+            hooks.needsSignIn(key)
+            // Its place goes to a paused account.
+            reconcile()
+        case .unavailable:
+            unavailable.insert(key)
+        }
+    }
+
+    /// Makes anything in flight for `key` stale.
+    @discardableResult
+    private func fence(_ key: AccountKey) -> Int {
+        restoring.remove(key)
+        generation[key, default: 0] += 1
+        return generation[key, default: 0]
+    }
+
+    @discardableResult
+    private func enqueue(_ key: AccountKey, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = chains[key]
+        enqueued += 1
+        let task = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+        chains[key] = task
+        return task
+    }
+
+    private func settle() async {
+        var seen = -1
+        while seen != enqueued {
+            seen = enqueued
+            for task in Array(chains.values) { await task.value }
+        }
+    }
+}

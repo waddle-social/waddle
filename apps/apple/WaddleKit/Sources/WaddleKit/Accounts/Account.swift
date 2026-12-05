@@ -52,6 +52,10 @@ public struct Account: Hashable, Sendable, Codable, Identifiable {
 
     public var id: AccountKey { key }
 
+    /// What the account is called in a list: its tenant, the JID's domain.
+    /// Never the server's host, which every tenant of one deployment shares.
+    public var tenant: String { jid.domain }
+
     /// The server's host (and port), for telling accounts apart.
     public var serverName: String {
         guard let host = origin.host else { return origin.absoluteString }
