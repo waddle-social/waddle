@@ -14,7 +14,7 @@ use minidom::Element;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
-use waddle_sfu::{Identity, SfuService, TurnCredential};
+use waddle_sfu::{Identity, SfuService, TurnCredential, TurnEndpoint};
 
 use crate::protocol::event::{OutboundEvent, StanzaContext};
 use crate::protocol::handlers::session_initiate_rate_limit::TurnCredentialRateLimit;
@@ -119,6 +119,20 @@ impl ExtDiscoHandler {
         }
     }
 
+    /// Where this requester reaches TURN: its tenant's SFU when the SFU knows
+    /// (a tenant with a dedicated SFU has its own host and ports), else the
+    /// host of the SFU and the ports this handler was built with.
+    fn turn_endpoint(&self, ctx: &StanzaContext<'_>) -> TurnEndpoint {
+        let identity = Identity::from_jid(ctx.full_jid.clone());
+        self.sfu
+            .turn_endpoint(&identity)
+            .unwrap_or_else(|| TurnEndpoint {
+                host: self.sfu.turn_host().clone(),
+                tls_port: self.turn_tls_port,
+                udp_port: self.turn_udp_port,
+            })
+    }
+
     fn handle_services(
         &self,
         iq: &Iq,
@@ -154,18 +168,19 @@ impl ExtDiscoHandler {
             None
         };
 
-        let host = self.sfu.turn_host();
+        let endpoint = self.turn_endpoint(ctx);
+        let host = &endpoint.host;
         let mut services: Vec<Element> = Vec::with_capacity(3);
         if let Some(cred) = &cred {
             if wants(ServiceKind::Turn) {
-                services.push(build_turn_service(host, self.turn_udp_port, cred));
+                services.push(build_turn_service(host, endpoint.udp_port, cred));
             }
             if wants(ServiceKind::Turns) {
-                services.push(build_turns_service(host, self.turn_tls_port, cred));
+                services.push(build_turns_service(host, endpoint.tls_port, cred));
             }
         }
         if wants(ServiceKind::Stun) {
-            services.push(build_stun_service_element(host, self.turn_udp_port));
+            services.push(build_stun_service_element(host, endpoint.udp_port));
         }
         let result = build_services_result_element(type_filter.map(ServiceKind::as_str), services);
         result_reply(iq, result)
@@ -221,10 +236,11 @@ impl ExtDiscoHandler {
             );
         }
 
-        let host = self.sfu.turn_host();
+        let endpoint = self.turn_endpoint(ctx);
+        let host = &endpoint.host;
         let offered = [
-            (ServiceKind::Turn, self.turn_udp_port),
-            (ServiceKind::Turns, self.turn_tls_port),
+            (ServiceKind::Turn, endpoint.udp_port),
+            (ServiceKind::Turns, endpoint.tls_port),
         ];
         let matched: Vec<(ServiceKind, u16)> = offered
             .into_iter()
