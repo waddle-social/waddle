@@ -958,6 +958,11 @@ final class AppState {
             // The shown account may be reachable again. The server on the
             // sign-in screen stays whichever the person picked.
             await ensureSession()
+            // Still not: loading the providers must not hide why.
+            if session == nil, !isAddingAccount, let shown = accounts.activeKey,
+               case let .unreachable(message) = restorer.failures[shown] {
+                errorMessage = message
+            }
         }
     }
 
