@@ -138,11 +138,23 @@ schema.#Project & {
 					image_config="$(mktemp)"
 					next_render="$(mktemp)"
 					kubectl kustomize gitops/waddle-next-server-image > "${image_config}"
-					yq -e 'select(.kind == "ConfigMap" and .metadata.name == "waddle-next-server-image" and .metadata.namespace == "flux-system") | (.data | keys | join(",")) == "WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST,WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST,WADDLE_NEXT_SERVER_GIT_SHA,WADDLE_NEXT_SERVER_IMAGE_DIGEST"' "${image_config}" > /dev/null
+					# Each check extracts a value and compares it in the shell, so a
+					# failure names what differed instead of yq's bare "no matches".
+					expect() {
+					  if [ "$2" != "$3" ]; then
+					    echo "gitopsRender: $1 is '$2', expected '$3'" >&2
+					    exit 1
+					  fi
+					}
+					image_keys="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "waddle-next-server-image" and .metadata.namespace == "flux-system") | .data | keys | sort | join(",")' "${image_config}")"
+					expect "the waddle-next-server-image ConfigMap keys" "${image_keys}" "WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST,WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST,WADDLE_NEXT_SERVER_GIT_SHA,WADDLE_NEXT_SERVER_IMAGE_DIGEST"
 					kubectl kustomize gitops/waddle-next \
 					  | env -i PATH="${PATH}" WADDLE_NEXT_SERVER_IMAGE_DIGEST="${sample_digest}" WADDLE_NEXT_SERVER_GIT_SHA="${sample_git_sha}" WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST="${sample_ai_digest}" WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST="${sample_jev_digest}" flux envsubst --strict \
 					  > "${next_render}"
-					yq -e "select(.kind == \"WaddleServer\" and .metadata.name == \"waddle\") | .spec.image.digest == \"${sample_digest}\" and ([.spec.extensions.modules[] | select(.name == \"ai-chatbot\") | .digest] == [\"${sample_ai_digest}\"]) and ([.spec.extensions.modules[] | select(.name == \"jev-judgments\") | .digest] == [\"${sample_jev_digest}\"])" "${next_render}" > /dev/null
+					server='select(.kind == "WaddleServer" and .metadata.name == "waddle")'
+					expect "the WaddleServer image digest" "$(yq "${server} | .spec.image.digest" "${next_render}")" "${sample_digest}"
+					expect "the ai-chatbot module digest" "$(yq "${server} | .spec.extensions.modules[] | select(.name == \"ai-chatbot\") | .digest" "${next_render}")" "${sample_ai_digest}"
+					expect "the jev-judgments module digest" "$(yq "${server} | .spec.extensions.modules[] | select(.name == \"jev-judgments\") | .digest" "${next_render}")" "${sample_jev_digest}"
 					echo "GitOps directories render."
 				"""#]
 			inputs: ["gitops/**", "env.cue"]
