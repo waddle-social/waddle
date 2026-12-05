@@ -492,7 +492,7 @@ Prepare a PR with the following targeted changes:
    kubectl -n waddle delete dnsendpoint waddle-xmpp-s2s-srv --ignore-not-found
    ```
 
-6. Verify LiveKit webhook delivery (`https://xmpp.waddle.social/api/v1/livekit/webhook`)
+6. Verify LiveKit webhook delivery (`http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook`, in-cluster)
    by placing a test MUC call and confirming Jingle + LiveKit room join succeed.
 
 ### 4.4 Instant rollback (before decommission)
