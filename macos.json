@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29941047,
+    "build": 29941672,
     "version": "0.1.0",
-    "length": 53871633,
-    "edSignature": "c/RLUKXlR1DXoaTPmNWArma5YP8DMdf5BA9eeRoWUaBGyY8X+kOOhqCudN6mSOxX2dDrDef3b27UGDEmRWGeBQ==",
+    "length": 54249429,
+    "edSignature": "/YZvmkjl0L+sPxC16vJs8SbHOjYpPL8ehwwHLHOx9T6QMldNRlLCXKRrDGcAkfms/SrEkUAhN4v/ziocGnp8Aw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29941047-fcb62ae/waddle-macos.dmg",
-    "notes": "test(apple): measure scrolling the conversation's message list (#3182)",
-    "publishedAt": "2026-12-05T09:35:42.911Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29941672-243cae1/waddle-macos.dmg",
+    "notes": "perf(apple): keep the newest window's message rows alive behind a switch (#3188)",
+    "publishedAt": "2026-12-05T20:01:19.159Z"
   }
 }
