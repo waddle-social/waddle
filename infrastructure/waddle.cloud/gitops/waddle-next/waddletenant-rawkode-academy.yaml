@@ -14,8 +14,8 @@ spec:
   tenantId: rawkode.academy
   placementMode: SharedPool
   deletionPolicy: Retain
-  owners:
-    - david
+  admins:
+    - david@rawkode.academy
   corsOrigins:
     - https://waddle.chat
   gifProxyOrigin: https://waddle.chat
