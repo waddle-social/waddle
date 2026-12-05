@@ -181,7 +181,10 @@ impl RoomObservationActors {
             .map(|runtime| (runtime.tenant_id().clone(), runtime))
             .collect();
         let stale: Vec<TenantObservers> = {
-            let mut tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tenants = self
+                .tenants
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             let gone: Vec<TenantId> = tenants
                 .iter()
                 .filter(|(tenant_id, observers)| {
@@ -199,7 +202,10 @@ impl RoomObservationActors {
             observers.stop().await;
         }
         let missing: Vec<_> = {
-            let tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+            let tenants = self
+                .tenants
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             serving
                 .into_iter()
                 .filter(|(tenant_id, _)| !tenants.contains_key(tenant_id))
@@ -211,7 +217,7 @@ impl RoomObservationActors {
                 Ok(observers) => {
                     self.tenants
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
+                        .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
                         .insert(tenant_id, observers);
                 }
                 Err(error) => failures.push((tenant_id, error)),
@@ -278,7 +284,10 @@ impl RoomObservationActors {
             return;
         };
         let (observer, sender) = {
-            let tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+            let tenants = self
+                .tenants
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             // Observers of a runtime that is being replaced take no wake-up;
             // durable recovery reaches the rooms through its successor.
             let Some(observers) = tenants
@@ -336,7 +345,7 @@ impl RoomObservationActors {
         let tenants: Vec<_> = self
             .tenants
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
             .drain()
             .map(|(_, observers)| observers)
             .collect();
@@ -349,7 +358,10 @@ impl RoomObservationActors {
     /// runs any.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn running_observers(&self) -> std::collections::BTreeMap<TenantId, Vec<u64>> {
-        let tenants = self.tenants.lock().unwrap_or_else(|e| e.into_inner());
+        let tenants = self
+            .tenants
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         tenants
             .iter()
             .filter_map(|(tenant_id, observers)| {
