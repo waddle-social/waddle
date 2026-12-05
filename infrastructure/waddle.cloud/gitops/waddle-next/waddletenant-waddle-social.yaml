@@ -80,4 +80,20 @@ spec:
       - anthropic/claude-sonnet-4
       - anthropic/claude-haiku-4.5
       - openai/gpt-4o-mini
+      - typesafe/jev-1.13
     zdrRequired: true
+    # Each tenant configures its own plugin instances; the server's catalog
+    # supplies only the artifacts and grants. Without a model the ai-chatbot
+    # guest refuses to initialize and the tenant's whole runtime is disabled.
+    modules:
+      ai-chatbot:
+        config:
+          provider: openrouter
+          deployment: default
+          model: anthropic/claude-haiku-4.5
+      jev-judgments:
+        config:
+          provider: openrouter
+          deployment: default
+          model: typesafe/jev-1.13
+          credential_name: default
