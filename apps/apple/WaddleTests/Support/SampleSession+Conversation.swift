@@ -90,7 +90,7 @@ extension SampleSession {
     static let performanceRooms = [bare("general@muc.waddle.test"), bare("design@muc.waddle.test")]
 
     /// Loads the room histories in batches, as settled archive pages.
-    func seedPerformanceRooms(image: SharedFile) {
+    func seedPerformanceRooms(image: SharedFile, count: Int = 2_000) {
         coordinator.directory.apply(Topology(
             spaces: [Space(id: "hq", serviceJID: nil, name: "Waddle HQ", summary: nil)],
             channels: [
@@ -100,7 +100,7 @@ extension SampleSession {
         ))
         for room in Self.performanceRooms {
             join(room, as: .member, role: .participant)
-            coordinator.timelines.ingest(contentsOf: Self.performanceMessages(in: room, indices: 0..<2_000, image: image))
+            coordinator.timelines.ingest(contentsOf: Self.performanceMessages(in: room, indices: 0..<count, image: image))
         }
     }
 

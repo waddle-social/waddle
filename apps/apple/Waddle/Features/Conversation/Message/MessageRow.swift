@@ -4,15 +4,28 @@ import WaddleKit
 /// A feed row: optional day separator and unread divider, then the
 /// message itself.
 ///
-/// `openImage` has to do the same thing each time the row is made: a
-/// message whose feed entry did not change keeps the one it was first
-/// given.
+/// The conversation supplies its gallery in the environment. Other
+/// callers may provide a stable gallery action when constructing the row.
 struct MessageRow: View {
     let entry: TimelineFeedEntry
     var showsThreadChip = true
-    let openImage: (MediaGallery.Image.ID) -> Void
+    private let openImage: ((MediaGallery.Image.ID) -> Void)?
+
+    init(entry: TimelineFeedEntry, showsThreadChip: Bool = true, openImage: ((MediaGallery.Image.ID) -> Void)? = nil) {
+        self.entry = entry
+        self.showsThreadChip = showsThreadChip
+        self.openImage = openImage
+    }
 
     var body: some View {
+        if let openImage {
+            content.modifier(MessageRowImageOpening(action: openImage))
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             separators
             message
@@ -35,9 +48,7 @@ struct MessageRow: View {
             // The room's announcement of a call is a card, not a message from anyone.
             CallAnchorRow(item: entry.item)
         } else {
-            MessageRowFocusReader(entry: entry, showsThreadChip: showsThreadChip) { source in
-                openImage(.init(row: entry.id, source: source))
-            }
+            MessageRowFocusReader(entry: entry, showsThreadChip: showsThreadChip)
         }
     }
 }
@@ -52,12 +63,10 @@ private struct MessageRowFocusReader: View {
 
     let entry: TimelineFeedEntry
     let showsThreadChip: Bool
-    let openImage: (MediaGallery.Source) -> Void
 
     var body: some View {
         MessageRowResolver(
-            entry: entry, showsThreadChip: showsThreadChip, focus: MessageRowFocus(of: entry, in: actions),
-            openImage: openImage
+            entry: entry, showsThreadChip: showsThreadChip, focus: MessageRowFocus(of: entry, in: actions)
         )
         .equatable()
     }
@@ -74,18 +83,13 @@ private struct MessageRowResolver: View, Equatable {
     let entry: TimelineFeedEntry
     let showsThreadChip: Bool
     let focus: MessageRowFocus
-    let openImage: (MediaGallery.Source) -> Void
 
     // Spelled out: the private environment above would make the synthesized
     // memberwise initializer private.
-    init(
-        entry: TimelineFeedEntry, showsThreadChip: Bool, focus: MessageRowFocus,
-        openImage: @escaping (MediaGallery.Source) -> Void
-    ) {
+    init(entry: TimelineFeedEntry, showsThreadChip: Bool, focus: MessageRowFocus) {
         self.entry = entry
         self.showsThreadChip = showsThreadChip
         self.focus = focus
-        self.openImage = openImage
     }
 
     nonisolated static func == (lhs: MessageRowResolver, rhs: MessageRowResolver) -> Bool {
@@ -98,8 +102,7 @@ private struct MessageRowResolver: View, Equatable {
             inputs: .resolve(
                 entry, showsThreadChip: showsThreadChip, focus: focus, session: session, actions: actions,
                 isCompact: app.preferences.compactMessages
-            ),
-            openImage: openImage
+            )
         )
         .equatable()
     }
@@ -113,6 +116,7 @@ private struct MessageRowContent: View, Equatable {
     @Environment(NavigationModel.self) private var navigation
     @Environment(MessageActionModel.self) private var actions
     @Environment(\.openURL) private var openURL
+    @Environment(\.timelineOpenImage) private var imageOpening
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The pointer is over the row (iPad with a pointer too; touch never
     /// hovers). The row's only hover state.
@@ -122,13 +126,11 @@ private struct MessageRowContent: View, Equatable {
     private var placement = ConversationInspectorPlacement()
 
     let inputs: MessageRowInputs
-    let openImage: (MediaGallery.Source) -> Void
 
     // Spelled out: the private stored state above would make the synthesized
     // memberwise initializer private, out of reach of `MessageRowResolver`.
-    init(inputs: MessageRowInputs, openImage: @escaping (MediaGallery.Source) -> Void) {
+    init(inputs: MessageRowInputs) {
         self.inputs = inputs
-        self.openImage = openImage
     }
 
     nonisolated static func == (lhs: MessageRowContent, rhs: MessageRowContent) -> Bool {
@@ -224,6 +226,10 @@ private struct MessageRowContent: View, Equatable {
             media: media, loadMedia: loadMedia, isKeyboardFocused: isKeyboardFocused,
             hasInlineControls: media.attachments.contains { $0.presentation.hasInlineControls }
         ))
+    }
+
+    private func openImage(_ source: MediaGallery.Source) {
+        imageOpening?.open(.init(row: entry.id, source: source))
     }
 
     private func openEncryptedAttachment(_ id: MessageMedia.Attachment.ID) {
