@@ -75,6 +75,9 @@ final class TimelineWindowModel {
     private static let maxLandingAttempts = 5
     /// Follows repeated because the last one came to rest just short of the end.
     @ObservationIgnored private var shortFollows = 0
+    /// The keyboard-selected row as of the last update. Live mode starts over with the newest
+    /// rows only, which would drop an older selection and make the keyboard pick another row.
+    @ObservationIgnored private var keyboardSelection: String?
     // Effects and end markers observe this, not the feed's invalidation.
     private(set) var scrollUpdate = 0
     private let sizes: TimelineWindow.Sizes
@@ -109,6 +112,8 @@ final class TimelineWindowModel {
         resolving = true
         defer { resolving = false }
         enabled = keepsNewestRowsLive
+        let selectionCleared = keyboardSelection != nil && focus == nil
+        keyboardSelection = focus
         let index = timeline.feedIndex
         let reveal = request != revealRequest ? request.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
         // A reveal is where the reader asked to be; an anchor that turns up later must not move them.
@@ -168,7 +173,7 @@ final class TimelineWindowModel {
         } else if let unread, includeTarget(unread, in: index) {
             schedule(.unread(unread))
         }
-        if published { reenterIfPossible() }
+        if published || selectionCleared { reenterIfPossible() }
     }
 
     private func includeTarget(_ id: String, in index: TimelineFeedIndex) -> Bool {
@@ -192,7 +197,7 @@ final class TimelineWindowModel {
     }
 
     private func reenterIfPossible() {
-        guard mode == .lazy, !awaitsLazyStack, !hasDeferredTarget, !historyLoadWaits,
+        guard mode == .lazy, keyboardSelection == nil, !awaitsLazyStack, !hasDeferredTarget, !historyLoadWaits,
               !deferredHistoryLoadInProgress, !(window.reachesOldest && historyHeaderBlocksReentry),
               let index = previousIndex, !index.isEmpty,
               TimelineListMode.canReenter(eligible: eligible, isAtLiveEdge: isAtLiveEdge,

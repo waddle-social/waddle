@@ -106,6 +106,25 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertFalse(model.showsJump)
     }
 
+    /// Live mode starts over with the newest rows; a selection older than those would be lost
+    /// and the keyboard would pick another message for copy, delete and reactions.
+    func testReentryWaitsWhileAMessageIsKeyboardSelected() async throws {
+        let (timeline, model) = makeTimeline()
+        try await growLazyWindow(model, in: timeline)
+        let selected = timeline.feedIndex.id(at: model.window.range.lowerBound + 10)
+        model.synchronize(with: timeline, protecting: selected, keepsNewestRowsLive: true)
+
+        model.jumpToLatest(in: timeline.feedIndex)
+        let jump = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(jump))
+        reportLazyMarker(model)
+        model.endScrolling(jump, focused: selected)
+        XCTAssertEqual(model.mode, .lazy, "The selected row is older than what live mode would render")
+
+        model.synchronize(with: timeline, protecting: nil, keepsNewestRowsLive: true)
+        XCTAssertEqual(model.mode, .live)
+    }
+
     func testReentryFillStartsWithEitherMarkerOrdering() async throws {
         for trigger in ["arrival", "jump", "own send", "own send at edge"] {
             for markerBeforeSettlement in [false, true] {
