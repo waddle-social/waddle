@@ -25,7 +25,8 @@ use crate::db::{Database, IntoParams};
 use super::apns_dispatch::ApnsProvider;
 use super::fcm_dispatch::FcmProvider;
 use super::secrets::PushSecretCipher;
-use super::tenancy::{PushServices, PushTenantIdentities};
+use super::tenancy::{PushCredentials, PushServices, PushTenantIdentities};
+use super::tenant_providers::{PushCredentialSource, PushProviders, TenantPushDelivery};
 
 #[derive(Clone)]
 pub struct DatabasePushServiceStore {
@@ -54,6 +55,9 @@ pub struct DatabasePushServiceStore {
     /// FCM provider (#530). `None` when `WADDLE_FCM_*` is unset:
     /// Android devices then record `fcm-not-configured`.
     pub(super) fcm: Option<FcmProvider>,
+    /// Resolves each non-deployment tenant's own APNs and FCM credentials.
+    /// Without it a tenant that names credentials still has none.
+    pub(super) tenant_push: Option<Arc<TenantPushDelivery>>,
 }
 
 #[derive(Clone)]
@@ -168,6 +172,7 @@ impl DatabasePushServiceStore {
             apns: None,
             apns_voip_topic: None,
             fcm: None,
+            tenant_push: None,
         }
     }
 
@@ -276,6 +281,43 @@ impl DatabasePushServiceStore {
     ) -> Self {
         self.fcm = Some(FcmProvider::new(tokens, sender, project_id, app_id));
         self
+    }
+
+    /// Deliver to tenants that have their own APNs and FCM credentials
+    /// (manifest `push`) through `delivery`. The providers installed with
+    /// [`Self::with_apns_provider`] and [`Self::with_fcm_provider`] serve the
+    /// deployment's default tenant only.
+    pub fn with_tenant_push_delivery(mut self, delivery: TenantPushDelivery) -> Self {
+        self.tenant_push = Some(Arc::new(delivery));
+        self
+    }
+
+    /// The APNs and FCM providers a delivery to `owner`'s devices is sent
+    /// through: the credentials of the tenant `owner` is an account of,
+    /// never another tenant's. A tenant without credentials, or one that
+    /// cannot be resolved, gets none. A store without the PubSub boundary
+    /// serves one tenant with the deployment's credentials.
+    pub(super) async fn push_providers_for(&self, owner: &BareJid) -> PushProviders {
+        let deployment = || PushProviders {
+            apns: self.apns.clone(),
+            apns_voip_topic: self.apns_voip_topic.clone(),
+            fcm: self.fcm.clone(),
+            source: PushCredentialSource::Deployment,
+        };
+        let Some(boundary) = &self.pubsub_boundary else {
+            return deployment();
+        };
+        let identities = boundary.services.identities();
+        let Some(identity) = identities.for_account(owner) else {
+            return PushProviders::none();
+        };
+        match identity.credentials() {
+            PushCredentials::Deployment => deployment(),
+            PushCredentials::Tenant { tenant_id, spec } => match &self.tenant_push {
+                Some(delivery) => delivery.resolve(tenant_id, spec.as_ref()).await,
+                None => PushProviders::none(),
+            },
+        }
     }
 
     pub fn database(&self) -> Database {
@@ -601,11 +643,11 @@ impl DatabasePushServiceStore {
         self.vapid_signer.is_some() && self.web_push_sender.is_some()
     }
 
-    /// `true` when any real provider (Web Push, APNs or FCM) is wired,
-    /// i.e. when the worker needs the parsed XEP-0357 payload to build a
-    /// provider request.
-    pub(super) fn any_provider_ready(&self) -> bool {
-        self.web_push_provider_ready() || self.apns.is_some() || self.fcm.is_some()
+    /// `true` when any real provider (Web Push, or the APNs or FCM of
+    /// `providers`) is wired, i.e. when the worker needs the parsed
+    /// XEP-0357 payload to build a provider request.
+    pub(super) fn any_provider_ready(&self, providers: &PushProviders) -> bool {
+        self.web_push_provider_ready() || providers.any_ready()
     }
 
     /// Public snapshot of the Web Push capability — `Ready` when the

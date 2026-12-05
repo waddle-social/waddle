@@ -61,6 +61,59 @@ pub struct TenantManifestSpec {
     /// Resource limits the operator sets for this tenant.
     #[serde(default)]
     pub quotas: Option<TenantQuotasSpec>,
+    /// The APNs and FCM credentials this tenant's branded apps are notified
+    /// through. A tenant without them has no APNs or FCM delivery; only the
+    /// default tenant falls back to the deployment's `WADDLE_APNS_*` and
+    /// `WADDLE_FCM_*` environment.
+    #[serde(default)]
+    pub push: Option<TenantPushSpec>,
+}
+
+/// The `push` block of a tenant manifest (`WaddleTenant.spec.push`): one
+/// tenant's own provider credentials. Each secret file must lie under this
+/// tenant's directory of `WADDLE_TENANT_SECRETS_DIR`. A value that is
+/// missing or malformed leaves the tenant without that provider, never the
+/// deployment's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantPushSpec {
+    #[serde(default)]
+    pub apns: Option<TenantApnsSpec>,
+    #[serde(default)]
+    pub fcm: Option<TenantFcmSpec>,
+}
+
+/// A tenant's APNs token-based credentials (the tenant's `WADDLE_APNS_*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantApnsSpec {
+    /// The `.p8` token-signing key file.
+    #[serde(default)]
+    pub key_file: String,
+    /// Apple Developer team id (`iss` claim).
+    #[serde(default)]
+    pub team_id: String,
+    /// Id of the key in `keyFile` (`kid` header).
+    #[serde(default)]
+    pub key_id: String,
+    /// The tenant app's bundle id (`apns-topic`).
+    #[serde(default)]
+    pub bundle_id: String,
+}
+
+/// A tenant's FCM credentials (the tenant's `WADDLE_FCM_*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantFcmSpec {
+    /// The service-account JSON key file.
+    #[serde(default)]
+    pub service_account_file: String,
+    /// The tenant's Firebase / Google Cloud project id.
+    #[serde(default)]
+    pub project_id: String,
+    /// The tenant app's Android application id.
+    #[serde(default)]
+    pub app_id: String,
 }
 
 /// The `extensions` block of a tenant manifest (`WaddleTenant.spec.extensions`).

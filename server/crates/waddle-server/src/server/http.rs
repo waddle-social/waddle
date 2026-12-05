@@ -1673,6 +1673,24 @@ async fn create_websocket_state(
     .map_err(|error| anyhow::anyhow!("failed to initialize XMPP Push Service: {error}"))?
     .with_web_push_provider(vapid_signer, web_push_sender)
     .with_inbox_storage(Arc::clone(&state.inbox_storage));
+    // One HTTP transport per provider serves every tenant: credentials ride in
+    // each request. The default tenant uses the deployment environment below;
+    // every other tenant resolves its own manifest credentials per delivery.
+    let apns_sender: Arc<dyn waddle_xmpp::push::apns::ApnsSender> = Arc::new(
+        waddle_xmpp::push::apns::HttpApnsSender::try_new()
+            .map_err(|error| anyhow::anyhow!("failed to build APNs sender: {error}"))?,
+    );
+    let fcm_sender: Arc<dyn waddle_xmpp::push::fcm::FcmSender> = Arc::new(
+        waddle_xmpp::push::fcm::HttpFcmSender::try_new()
+            .map_err(|error| anyhow::anyhow!("failed to build FCM sender: {error}"))?,
+    );
+    let push_service =
+        push_service.with_tenant_push_delivery(crate::push_service::TenantPushDelivery::new(
+            Arc::clone(&apns_sender),
+            Arc::clone(&fcm_sender),
+            Arc::new(crate::push_service::FilePushCredentialLoader),
+            server_config.tenancy.tenant_secrets_dir.clone(),
+        ));
     // APNs (#529): the `.p8` provider key is read once here. A
     // configured-but-unusable key fails boot rather than leaving Apple
     // devices silently undeliverable; no `WADDLE_APNS_*` at all leaves
@@ -1683,8 +1701,6 @@ async fn create_websocket_state(
                 .load_token_signer()
                 .await
                 .map_err(|error| anyhow::anyhow!("failed to load APNs provider key: {error}"))?;
-            let sender = waddle_xmpp::push::apns::HttpApnsSender::try_new()
-                .map_err(|error| anyhow::anyhow!("failed to build APNs sender: {error}"))?;
             info!(
                 apns_topic = apns_config.topic.as_str(),
                 "APNs delivery enabled for the XMPP Push Service"
@@ -1692,7 +1708,7 @@ async fn create_websocket_state(
             push_service
                 .with_apns_provider(
                     Arc::new(tokens),
-                    Arc::new(sender),
+                    Arc::clone(&apns_sender),
                     apns_config.topic.clone(),
                 )
                 .map_err(|error| anyhow::anyhow!("invalid APNs VoIP topic: {error}"))?
@@ -1711,8 +1727,6 @@ async fn create_websocket_state(
             let tokens = fcm_config.load_token_source().await.map_err(|error| {
                 anyhow::anyhow!("failed to load FCM service-account key: {error}")
             })?;
-            let sender = waddle_xmpp::push::fcm::HttpFcmSender::try_new()
-                .map_err(|error| anyhow::anyhow!("failed to build FCM sender: {error}"))?;
             info!(
                 fcm_project_id = fcm_config.project_id.as_str(),
                 fcm_app_id = fcm_config.app_id.as_str(),
@@ -1720,7 +1734,7 @@ async fn create_websocket_state(
             );
             push_service.with_fcm_provider(
                 Arc::new(tokens),
-                Arc::new(sender),
+                Arc::clone(&fcm_sender),
                 fcm_config.project_id.clone(),
                 fcm_config.app_id.clone(),
             )

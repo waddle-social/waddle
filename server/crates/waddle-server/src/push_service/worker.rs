@@ -35,6 +35,7 @@ use super::publish_jobs::{
 use super::registration::ensure_active_registration_tx;
 use super::secrets::PushSecretCipher;
 use super::store::{lock_node_tx, lock_owner_tx, DatabasePushServiceStore};
+use super::tenant_providers::PushProviders;
 use super::types::{PushDevicePlatform, PushFanoutResult, PushNodeStatus, PushPublishJob};
 
 /// Capability-degraded marker: the publish-job worker fired but the
@@ -537,7 +538,8 @@ impl DatabasePushServiceStore {
         // ---- Phase 2: outside any tx — validate dispatch policy, then send.
         // Valid call contexts are checked even without a provider. Historical
         // provider-less fixtures may omit Waddle context entirely.
-        let any_provider_ready = self.any_provider_ready();
+        let providers = self.push_providers_for(job.owner_bare_jid()).await;
+        let any_provider_ready = self.any_provider_ready(&providers);
         let parsed = match dispatch::parse_publish_payload(&payload_xml) {
             Ok(parsed) => Some(parsed),
             Err(error) if any_provider_ready || dispatch::has_call_context(&payload_xml) => {
@@ -562,7 +564,7 @@ impl DatabasePushServiceStore {
         };
         if let Some(parsed) = parsed.as_ref() {
             let is_call = parsed.class == NotificationClass::Call;
-            let is_voip_node = self
+            let is_voip_node = providers
                 .apns_voip_topic
                 .as_ref()
                 .is_some_and(|topic| topic.as_str() == app_id);
@@ -608,6 +610,7 @@ impl DatabasePushServiceStore {
                 &sealed_devices,
                 job.owner_bare_jid(),
                 parsed.as_ref(),
+                &providers,
                 apns_dispatch::ApnsJobContext {
                     item_id: job.item_id(),
                     node: job.node(),
@@ -937,6 +940,7 @@ impl DatabasePushServiceStore {
         sealed_devices: &[dispatch::SealedActiveDevice],
         recipient: &BareJid,
         parsed: Option<&dispatch::ParsedPushPayload>,
+        providers: &PushProviders,
         job: apns_dispatch::ApnsJobContext<'_>,
     ) -> Vec<DispatchedAttempt> {
         use futures::stream::{self, StreamExt};
@@ -983,7 +987,7 @@ impl DatabasePushServiceStore {
         let has_apns_device = sealed_devices
             .iter()
             .any(|device| device.platform == PushDevicePlatform::Apns);
-        let badge_count = if self.apns.is_some()
+        let badge_count = if providers.apns.is_some()
             && parsed.is_some_and(|parsed| parsed.class != NotificationClass::Call)
             && has_apns_device
         {
@@ -991,7 +995,7 @@ impl DatabasePushServiceStore {
         } else {
             None
         };
-        let apns_provider = match (self.apns.as_ref(), parsed) {
+        let apns_provider = match (providers.apns.as_ref(), parsed) {
             (Some(provider), Some(parsed)) => Some((provider.clone(), parsed.clone(), badge_count)),
             _ => None,
         };
@@ -1002,7 +1006,7 @@ impl DatabasePushServiceStore {
         let has_fcm_device = sealed_devices
             .iter()
             .any(|device| device.platform == PushDevicePlatform::Fcm);
-        let fcm_provider = match (self.fcm.as_ref(), parsed) {
+        let fcm_provider = match (providers.fcm.as_ref(), parsed) {
             (Some(provider), Some(parsed)) => {
                 let access_token = if has_fcm_device
                     && !matches!(
@@ -1019,6 +1023,7 @@ impl DatabasePushServiceStore {
             }
             _ => None,
         };
+        let credential_source = providers.source;
         let item_id_arc: Arc<str> = Arc::from(job.item_id);
         let node_arc: Arc<str> = Arc::from(job.node);
         let app_id_arc: Arc<str> = Arc::from(job.app_id);
@@ -1152,6 +1157,7 @@ impl DatabasePushServiceStore {
                                     tracing::warn!(
                                         notification_class = parsed.class.as_db_value(),
                                         provider = "apns",
+                                        credential_source = credential_source.as_str(),
                                         push_stage = "provider_not_configured",
                                         provider_outcome =
                                             apns_dispatch::ATTEMPT_STATUS_APNS_NOT_CONFIGURED,
@@ -1162,7 +1168,9 @@ impl DatabasePushServiceStore {
                                     device_id: device.device_id.clone(),
                                     platform: device.platform,
                                     status: apns_dispatch::ATTEMPT_STATUS_APNS_NOT_CONFIGURED,
-                                    last_error: Some("APNs provider not configured".to_string()),
+                                    last_error: Some(
+                                        credential_source.not_configured_diagnostic("APNs"),
+                                    ),
                                     retry_after: None,
                                     retry: None,
                                 }
@@ -1201,6 +1209,7 @@ impl DatabasePushServiceStore {
                                     tracing::warn!(
                                         notification_class = parsed.class.as_db_value(),
                                         provider = "fcm",
+                                        credential_source = credential_source.as_str(),
                                         push_stage = "provider_not_configured",
                                         provider_outcome =
                                             fcm_dispatch::ATTEMPT_STATUS_FCM_NOT_CONFIGURED,
@@ -1211,7 +1220,9 @@ impl DatabasePushServiceStore {
                                     device_id: device.device_id.clone(),
                                     platform: device.platform,
                                     status: fcm_dispatch::ATTEMPT_STATUS_FCM_NOT_CONFIGURED,
-                                    last_error: Some("FCM provider not configured".to_string()),
+                                    last_error: Some(
+                                        credential_source.not_configured_diagnostic("FCM"),
+                                    ),
                                     retry_after: None,
                                     retry: None,
                                 }
