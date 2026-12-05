@@ -464,14 +464,15 @@ spec:
                             type: string
                           maxItems: 16
                           type: array
-                          x-kubernetes-validations:
-                          - rule: self.all(g, self.exists_one(o, o == g))
+                          x-kubernetes-list-type: set
                         config:
                           description: Guest configuration passed to module initialization. Secrets do not belong here.
                           type: object
                           x-kubernetes-preserve-unknown-fields: true
                         digest:
                           description: Immutable artifact digest, `sha256:` followed by 64 lowercase hex characters.
+                          maxLength: 71
+                          minLength: 71
                           type: string
                           x-kubernetes-validations:
                           - rule: self.matches('^sha256:[a-f0-9]{64}$') && self != 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
@@ -544,12 +545,12 @@ spec:
                                   maxItems: 256
                                   nullable: true
                                   type: array
+                                  x-kubernetes-list-type: set
                               required:
                               - kind
                               type: object
                               x-kubernetes-validations:
                               - rule: (self.kind == 'rooms') == has(self.rooms)
-                              - rule: '!has(self.rooms) || self.rooms.all(r, self.rooms.exists_one(o, o == r))'
                           required:
                           - generation
                           - scope
@@ -622,9 +623,10 @@ spec:
                       - rule: '!has(self.capabilityGrants) || !self.capabilityGrants.exists(g, g == ''outbound.http.request'') || (has(self.allowedHttpOrigins) && size(self.allowedHttpOrigins) > 0)'
                     maxItems: 32
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                 type: object
-                x-kubernetes-validations:
-                - rule: '!has(self.modules) || self.modules.all(m, self.modules.exists_one(o, o.name == m.name))'
               extraEnv:
                 additionalProperties:
                   type: string
