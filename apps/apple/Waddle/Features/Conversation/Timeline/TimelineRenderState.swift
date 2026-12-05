@@ -15,6 +15,8 @@ struct TimelineRenderState: Equatable {
     let unseenCount: Int
     let showsJump: Bool
     let isScrollPending: Bool
+    /// Live mode only: the live-edge marker is on screen, so the fill may run.
+    var isPinnedAtLiveEdge = false
 
     var entryCount: Int { rowIDs.count }
 }

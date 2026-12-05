@@ -47,7 +47,8 @@ struct TimelineScrollerEffects: ViewModifier {
                 range: model.window.range, mode: mode, renderedRange: renderedRange,
                 rowIDs: feed.entries.map(\.id), revision: revision,
                 reachesOldest: model.window.reachesOldest, isAtLiveEdge: model.isAtLiveEdge,
-                unseenCount: model.unseenCount, showsJump: model.showsJump, isScrollPending: model.isScrollPending
+                unseenCount: model.unseenCount, showsJump: model.showsJump, isScrollPending: model.isScrollPending,
+                isPinnedAtLiveEdge: model.fillHoldsEdge
             )
         } : nil
         content

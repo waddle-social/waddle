@@ -198,7 +198,7 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
             room.rest()
             XCTAssertTrue(room.settle {
                 room.state?.mode == .live && room.state?.renderedRange == 1_910..<2_061 && room.newestIsVisible
-            }, "After the qualifying arrival: mode \(String(describing: room.state?.mode)), window \(String(describing: room.state?.range)), rendered \(String(describing: room.state?.renderedRange)), at live edge \(String(describing: room.state?.isAtLiveEdge)), pending \(String(describing: room.state?.isScrollPending)), newest on screen \(room.newestIsVisible)")
+            }, "After the qualifying arrival: mode \(String(describing: room.state?.mode)), window \(String(describing: room.state?.range)), rendered \(String(describing: room.state?.renderedRange)), at live edge \(String(describing: room.state?.isAtLiveEdge)), pending \(String(describing: room.state?.isScrollPending)), pinned \(String(describing: room.state?.isPinnedAtLiveEdge)), newest on screen \(room.newestIsVisible), offset \(room.offset) of document \(room.scrollView.documentView?.frame.height ?? -1)")
         }
     }
 
