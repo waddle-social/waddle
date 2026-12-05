@@ -1,0 +1,48 @@
+# Server-to-server configuration for the waddle.social tenant. Other tenants
+# join the served domains (and need a certificate each) when they federate
+# over S2S.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: waddle-s2s-config
+  namespace: waddle-next
+data:
+  s2s.toml: |
+    generation = "6f1d3a52-8b0e-4c47-9a1e-2d5b7c9e4f10"
+    listen = "0.0.0.0:5269"
+    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social"]
+    peer_scope = "public"
+
+    # One certificate covers every served domain (RFC 6120 section 13.7.2:
+    # peers verify the domain they dialled).
+    [[credentials]]
+    domain = "waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "muc.waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "spaces.waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [admission]
+    mode = "open"
+
+    [discovery]
+    enabled = true
+
+    # Peers authenticate with SASL EXTERNAL over a verified PKIX certificate.
+    # Dialback (XEP-0220) stays off: it needs a deployment secret that is not
+    # provisioned here, and a dialback stream is weaker than PKIX anyway.
+    [dialback]
+    outbound = false
+    inbound = false
+
+    [host_policy]
+    require_pkix = true
+    federate_new_rooms = false

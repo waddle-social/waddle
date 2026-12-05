@@ -8,7 +8,7 @@ metadata:
 spec:
   replicas: 1
   mode: HomeServer
-  baseUrl: https://next.apps.waddle.chat
+  baseUrl: https://xmpp.waddle.social
   image:
     repository: ghcr.io/waddle-social/waddle
     # The digest of the image the server pipeline last built on main,
@@ -20,9 +20,18 @@ spec:
   xmpp:
     enabled: true
     domain: waddle.social
-    publicWebsocketUrl: wss://next.apps.waddle.chat/ws
+    publicWebsocketUrl: wss://xmpp.waddle.social/ws
+    tlsSecretName: waddle-xmpp-tls
     nativeAuthEnabled: true
     registrationEnabled: false
+  s2s:
+    enabled: true
+    configMapName: waddle-s2s-config
+    port: 5269
+    serviceType: NodePort
+    nodePort: 30269
+    externalIps:
+      - 51.159.109.202
   storage:
     backend: Turso
     turso:
@@ -127,7 +136,7 @@ spec:
     otlpEndpoint: http://grafana-alloy.grafana-alloy.svc.cluster.local:4317
     otlpProtocol: grpc
     serviceName: waddle-server
-    deploymentEnvironment: preview-next
+    deploymentEnvironment: production
     tracesSampler: parentbased_traceidratio
     tracesSamplerArg: "1.0"
   ingress:
