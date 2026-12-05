@@ -124,3 +124,12 @@ nix develop .. -c bash -c "
   diff -u config/crd/waddleservers.waddle.social.yaml <(cargo run -p waddle-operator --locked -- crd)
 "
 ```
+
+The API server rejects a CRD whose CEL rules exceed the cost budget, and Flux then refuses to apply the operator. Check the generated CRDs against the same validation (needs Go; runs in CI as `Operator CRD Cost Budget`):
+
+```sh
+cd operator/tools/crd-cost-check
+go run . ../../config/crd/*.yaml
+```
+
+When a rule is over budget, bound the strings and arrays it touches with `maxLength`/`maxItems`, or use `x-kubernetes-list-type: set|map` instead of a quadratic uniqueness rule.

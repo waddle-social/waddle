@@ -1,0 +1,40 @@
+name: Operator CRD Cost Budget
+on:
+  pull_request:
+    paths:
+      - operator/crates/waddle-operator-crd/**
+      - operator/config/crd/**
+      - operator/tools/crd-cost-check/**
+      - infrastructure/waddle.cloud/gitops/waddle-operator/crds/**
+      - .github/workflows/operator-crd-cost.yml
+  push:
+    branches: [main]
+    paths:
+      - operator/crates/waddle-operator-crd/**
+      - operator/config/crd/**
+      - operator/tools/crd-cost-check/**
+      - infrastructure/waddle.cloud/gitops/waddle-operator/crds/**
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: operator-crd-cost-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cost:
+    name: CEL rule cost budget
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The API server rejects a CRD whose x-kubernetes-validations exceed the
+      # CEL cost budget, which fails Flux's server-side dry-run and blocks every
+      # kustomization that depends on the operator. Run the same validation here.
+      - name: Validate CRDs with apiextensions-apiserver
+        working-directory: operator/tools/crd-cost-check
+        run: >
+          go run .
+          ../../config/crd/waddleservers.waddle.social.yaml
+          ../../config/crd/waddletenants.waddle.social.yaml
+          ../../../infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddleservers.waddle.social.yaml
+          ../../../infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddletenants.waddle.social.yaml

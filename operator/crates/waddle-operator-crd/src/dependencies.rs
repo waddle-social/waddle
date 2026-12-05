@@ -262,9 +262,6 @@ pub struct BrokerSpec {
 /// the server's persistence mount (a PVC or an `emptyDir`), which is always writable.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[x_kube(
-    validation = "!has(self.modules) || self.modules.all(m, self.modules.exists_one(o, o.name == m.name))"
-)]
 pub struct ExtensionsSpec {
     /// Enable the server extensions runtime (`enabled` in `WADDLE_EXTENSIONS_JSON`).
     #[serde(default = "default_true")]
@@ -277,7 +274,10 @@ pub struct ExtensionsSpec {
     pub cache_dir: Option<String>,
     /// Extension modules loaded at server startup, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 32))]
+    #[schemars(
+        length(max = 32),
+        extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"])
+    )]
     pub modules: Vec<ExtensionModuleSpec>,
 }
 
@@ -383,6 +383,7 @@ pub struct ExtensionModuleSpec {
     )]
     pub registry: String,
     /// Immutable artifact digest, `sha256:` followed by 64 lowercase hex characters.
+    #[schemars(length(min = 71, max = 71))]
     #[x_kube(
         validation = r#"self.matches('^sha256:[a-f0-9]{64}$') && self != 'sha256:0000000000000000000000000000000000000000000000000000000000000000'"#
     )]
@@ -400,8 +401,7 @@ pub struct ExtensionModuleSpec {
     pub config: Option<serde_json::Value>,
     /// Host capabilities granted to the module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 16))]
-    #[x_kube(validation = "self.all(g, self.exists_one(o, o == g))")]
+    #[schemars(length(max = 16), extend("x-kubernetes-list-type" = "set"))]
     pub capability_grants: Vec<ExtensionCapabilityGrant>,
     /// HTTPS origins (`https://host[:port]`) the module may reach with `outbound.http.request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -435,16 +435,17 @@ pub enum ExtensionObservationScopeKind {
 /// Rooms selected for observation.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[x_kube(
-    validation = "(self.kind == 'rooms') == has(self.rooms)",
-    validation = "!has(self.rooms) || self.rooms.all(r, self.rooms.exists_one(o, o == r))"
-)]
+#[x_kube(validation = "(self.kind == 'rooms') == has(self.rooms)")]
 pub struct ExtensionObservationScopeSpec {
     /// Scope selector.
     pub kind: ExtensionObservationScopeKind,
     /// Bare room JIDs; required for `rooms`, forbidden for `all-hosted-rooms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(max = 256), inner(length(max = 1023)))]
+    #[schemars(
+        length(max = 256),
+        inner(length(max = 1023)),
+        extend("x-kubernetes-list-type" = "set")
+    )]
     pub rooms: Option<Vec<String>>,
 }
 
