@@ -13,7 +13,7 @@ struct RootView: View {
                 // signs in: sign-in is a sheet over it, as on the web.
                 SignedInRoot(session: session)
                     .id(ObjectIdentifier(session))
-                    .sheet(isPresented: isSigningInOverShell) {
+                    .sheet(isPresented: signInSheet) {
                         SignInView()
                             .environment(app)
                             .preferredColorScheme(app.preferences.appearance.colorScheme)
@@ -47,12 +47,9 @@ struct RootView: View {
 
 private extension RootView {
     /// Closing the sheet cancels the sign-in; the shell was never left.
-    var isSigningInOverShell: Binding<Bool> {
+    var signInSheet: Binding<Bool> {
         Binding {
-            switch app.phase {
-            case .signedOut, .authorizing: true
-            case .launching, .signedIn: false
-            }
+            app.isSigningInOverShell
         } set: { isPresented in
             if !isPresented { Task { await app.cancelAddAccount() } }
         }
@@ -99,7 +96,7 @@ private struct SignedInRoot: View {
         .environment(session.navigation)
         .environment(session.callStage)
         .environment(callLayout)
-        .environment(\.sidebarAccountKey, session.account.key)
+        .environment(\.accountKey, session.account.key)
         .environment(\.callMediaControls, session.callMedia)
         .environment(\.gifProxyOrigin, session.gifProxyOrigin)
         .advertisingSelfMute(
@@ -111,7 +108,7 @@ private struct SignedInRoot: View {
                 .environment(app)
                 .environment(session.coordinator)
                 .environment(session.navigation)
-                .environment(\.sidebarAccountKey, session.account.key)
+                .environment(\.accountKey, session.account.key)
                 .environment(\.callMediaControls, session.callMedia)
                 .environment(\.gifProxyOrigin, session.gifProxyOrigin)
         }
@@ -123,13 +120,8 @@ private struct SignedInRoot: View {
             // Also a room deleted on another device while it is open here.
             session.navigation.closeRooms(deleted)
         }
-        // Privacy settings are the device's, for every account on it.
-        .onChange(of: app.preferences.sendsReadReceipts) { _, sends in
-            for active in app.runtimes.sessions.values { active.coordinator.sendsReadReceipts = sends }
-        }
-        .onChange(of: app.preferences.sendsChatStates) { _, sends in
-            for active in app.runtimes.sessions.values { active.coordinator.sendsChatStates = sends }
-        }
+        .onChange(of: app.preferences.sendsReadReceipts) { app.applyPrivacyPreferences() }
+        .onChange(of: app.preferences.sendsChatStates) { app.applyPrivacyPreferences() }
         .onChange(of: session.coordinator.connection == .online, initial: true) { _, isOnline in
             if isOnline, app.preferences.notificationsEnabled {
                 AppDelegate.registerForRemoteNotifications()

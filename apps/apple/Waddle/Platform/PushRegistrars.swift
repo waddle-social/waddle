@@ -29,6 +29,7 @@ final class PushRegistrars {
     private let kind: PushTokenKind
     private let status: @MainActor (AccountKey, AppState.PushRegistrationStatus) -> Void
     private var source: Source?
+    /// A registrar holds its host weakly, so each is kept here with it.
     private var registrars: [AccountKey: (host: Host, registrar: PushTokenRegistrar)] = [:]
     private var isEnabled = true
     /// The device's token for this topic, for an account that connects later.
@@ -51,25 +52,26 @@ final class PushRegistrars {
     func attach(_ appState: AppState) {
         attach(Source(
             accounts: { [weak appState] in appState?.accounts.accounts ?? [] },
-            coordinator: { [weak appState] in appState?.runtimes.sessions[$0]?.coordinator }
+            coordinator: { [weak appState] in appState?.coordinator(for: $0) }
         ))
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
-        if !enabled {
-            token = nil
-            awaitingToken = []
-        }
+        if !enabled { forgetToken() }
         for registrar in all() { registrar.setEnabled(enabled) }
+    }
+
+    private func forgetToken() {
+        token = nil
+        awaitingToken = []
     }
 
     /// Turns push off for this install: every account's registration of
     /// this topic is retired.
     func turnOff() {
         isEnabled = false
-        token = nil
-        awaitingToken = []
+        forgetToken()
         for registrar in all() { registrar.turnOff() }
     }
 
@@ -101,8 +103,7 @@ final class PushRegistrars {
     }
 
     func invalidate() {
-        token = nil
-        awaitingToken = []
+        forgetToken()
         for registrar in all() { registrar.invalidate() }
     }
 

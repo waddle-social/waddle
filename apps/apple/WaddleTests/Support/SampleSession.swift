@@ -20,7 +20,7 @@ final class SampleSession {
 
     let port = FakePort()
     let coordinator: SessionCoordinator
-    var sidebarAccountKey: AccountKey {
+    var accountKey: AccountKey {
         AccountKey(origin: URL(string: "https://waddle.test")!, jid: coordinator.account.jid)
     }
     let navigation = NavigationModel()
@@ -193,7 +193,7 @@ final class SampleSession {
             .environment(navigation)
             .environment(callStage)
             .environment(callLayout)
-            .environment(\.sidebarAccountKey, sidebarAccountKey)
+            .environment(\.accountKey, accountKey)
             .environment(\.timelineKeepsNewestRowsLive, timelineKeepsNewestRowsLive)
     }
 }

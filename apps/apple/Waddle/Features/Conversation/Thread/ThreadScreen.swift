@@ -7,7 +7,7 @@ import WaddleKit
 /// that reply, with a way back to the thread it hangs off.
 struct ThreadScreen: View {
     @Environment(SessionCoordinator.self) private var session
-    @Environment(\.sidebarAccountKey) private var accountKey
+    @Environment(\.accountKey) private var accountKey
     let conversation: ConversationID
     let rootID: String
     /// A fixed clock, for snapshots; the app follows the real one.

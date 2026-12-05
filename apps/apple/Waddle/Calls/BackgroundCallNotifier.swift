@@ -20,6 +20,25 @@ final class BackgroundCallNotifier {
         self.notifications = notifications
     }
 
+    /// Follows the call slot of an account that is not shown. One call at
+    /// a time on this device: while the shown account has one, another
+    /// account's caller hears busy.
+    func follow(
+        _ state: CallState, isDoNotDisturb: Bool, for account: Account, isShownAccountBusy: Bool,
+        callerName: (BareJID) -> String, decline: @escaping @MainActor (String) async -> Void
+    ) {
+        guard case .incoming = state, let sid = state.sid else { return show(nil, for: account) }
+        if isShownAccountBusy {
+            show(nil, for: account)
+            Task { await decline(sid) }
+            return
+        }
+        guard case .ring(let ring) = CallAlert(state: state, isDoNotDisturb: isDoNotDisturb) else {
+            return show(nil, for: account)
+        }
+        show(Ring(sid: ring.sid, callerName: callerName(ring.from), isVideo: ring.isVideo), for: account)
+    }
+
     /// What `account`'s call slot asks for now; nil once the call is
     /// answered, declined, gone, or the account is shown.
     func show(_ ring: Ring?, for account: Account) {

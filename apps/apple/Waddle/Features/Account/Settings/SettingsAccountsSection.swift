@@ -63,7 +63,7 @@ struct AccountTileRow: View {
                     Text(tile.jid.description)
                         .huddleText(Theme.Typography.label)
                         .foregroundStyle(Theme.Colors.fg)
-                    Text("\(tile.label) · \(tile.status.title)")
+                    Text(([tile.label] + (tile.server.map { [$0] } ?? []) + [tile.status.title]).joined(separator: " · "))
                         .huddleText(Theme.Typography.caption)
                         .foregroundStyle(tile.status == .needsSignIn ? Theme.Colors.warningText : Theme.Colors.fgMuted)
                 }

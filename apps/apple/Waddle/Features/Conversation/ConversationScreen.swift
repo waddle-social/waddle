@@ -5,7 +5,7 @@ import WaddleKit
 /// and composer.
 struct ConversationScreen: View {
     @Environment(SessionCoordinator.self) private var session
-    @Environment(\.sidebarAccountKey) private var accountKey
+    @Environment(\.accountKey) private var accountKey
     let conversation: ConversationID
 
     init(conversation: ConversationID) {

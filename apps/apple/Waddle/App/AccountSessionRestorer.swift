@@ -25,11 +25,14 @@ final class AccountSessionRestorer {
 
     func restore(_ account: Account) async -> AccountRestoration<ActiveSession> {
         let key = account.key
-        guard case let .stored(stored) = CredentialStore.readSessionID(for: key) else {
-            if CredentialStore.readSessionID(for: key) == .unavailable {
-                failures[key] = .keychainUnavailable
-                return .unavailable
-            }
+        let stored: String
+        switch credential(of: account) {
+        case .stored(let value):
+            stored = value
+        case .unavailable:
+            failures[key] = .keychainUnavailable
+            return .unavailable
+        case .missing:
             failures[key] = nil
             return .needsSignIn
         }
@@ -42,11 +45,12 @@ final class AccountSessionRestorer {
             return .unavailable
         }
         // A sign-in or sign-out meanwhile made this answer about an old credential.
-        guard CredentialStore.readSessionID(for: key) == .stored(stored) else { return .unavailable }
+        guard credential(of: account) == .stored(stored) else { return .unavailable }
         failures[key] = nil
         guard let auth else {
             // The server refused it.
             CredentialStore.remove(for: key)
+            CredentialStore.removeLegacy(for: account.origin)
             return .needsSignIn
         }
         // An answer for someone else, or with no usable connection address:
@@ -54,7 +58,24 @@ final class AccountSessionRestorer {
         guard let session = ActiveSession(auth: auth, account: account, preferences: preferences) else {
             return .needsSignIn
         }
+        adoptLegacyCredential(stored, for: account)
         return .live(session)
+    }
+
+    /// The account's credential. An account registered from a build without
+    /// accounts whose credential could not be moved under its key then
+    /// still has it under its server, and keeps it until the move works.
+    private func credential(of account: Account) -> CredentialStore.SessionIDRead {
+        let own = CredentialStore.readSessionID(for: account.key)
+        guard own == .missing else { return own }
+        return CredentialStore.readLegacySessionID(for: account.origin)
+    }
+
+    private func adoptLegacyCredential(_ stored: String, for account: Account) {
+        guard CredentialStore.readSessionID(for: account.key) == .missing,
+              CredentialStore.save(stored, for: account)
+        else { return }
+        CredentialStore.removeLegacy(for: account.origin)
     }
 
     func forget(_ key: AccountKey) {

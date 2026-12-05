@@ -47,6 +47,9 @@ public final class AccountRuntimes<Session: AnyObject> {
     public private(set) var paused: Set<AccountKey> = []
     /// Accounts whose restoration could not be answered; `sync()` asks again.
     public private(set) var unavailable: Set<AccountKey> = []
+    /// Accounts whose session is on its way: being restored, or signed in
+    /// and waiting for the last session to stop.
+    public private(set) var restoring: Set<AccountKey> = []
 
     @ObservationIgnored private let cap: Int
     @ObservationIgnored private let hooks: Hooks
@@ -56,7 +59,6 @@ public final class AccountRuntimes<Session: AnyObject> {
     /// Refused since the registry last heard of it, so a registry that has
     /// not recorded the refusal yet cannot ask for the same answer forever.
     @ObservationIgnored private var refused: Set<AccountKey> = []
-    @ObservationIgnored private var restoring: Set<AccountKey> = []
     /// Bumped whenever what an account should have changes: a restoration
     /// that finishes under an older number is thrown away.
     @ObservationIgnored private var generation: [AccountKey: Int] = [:]
@@ -80,6 +82,17 @@ public final class AccountRuntimes<Session: AnyObject> {
         await settle()
     }
 
+    /// As `sync()`, returning as soon as `key`'s account has settled: the
+    /// others carry on in the background.
+    public func sync(awaiting key: AccountKey) async {
+        reconcile()
+        var seen: Task<Void, Never>?
+        while let task = chains[key], task != seen {
+            seen = task
+            await task.value
+        }
+    }
+
     /// A sign-in produced `session`: it replaces whatever the account had.
     public func install(_ session: Session, for account: Account) async {
         let key = account.key
@@ -90,11 +103,14 @@ public final class AccountRuntimes<Session: AnyObject> {
         if let old = sessions.removeValue(forKey: key) {
             enqueue(key) { [hooks] in await hooks.stop(old) }
         }
+        // Spoken for until it is in place: a sync meanwhile restores nothing.
+        restoring.insert(key)
         await enqueue(key) { [self] in
             guard generation[key] == mine else {
                 await hooks.stop(session)
                 return
             }
+            restoring.remove(key)
             sessions[key] = session
             hooks.started(session, account)
         }.value

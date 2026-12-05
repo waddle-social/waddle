@@ -64,3 +64,41 @@ struct AccountTileStatusTests {
         #expect(tile.isSelected)
     }
 }
+
+@Suite("Account tiles")
+struct AccountTilesTests {
+    private let waddle = URL(string: "https://xmpp.waddle.social")!
+    private let other = URL(string: "https://other.example:8443")!
+
+    private func tiles(_ registry: AccountRegistry, _ runtime: AccountTile.Runtime = .init()) -> [AccountTile] {
+        AccountTile.tiles(in: registry) { _ in runtime }
+    }
+
+    @Test func oneTilePerAccountInTheOrderAddedWithTheShownOneSelected() {
+        var registry = AccountRegistry()
+        let a = registry.upsertAndSelect(Account(origin: waddle, jid: bare("ann@a.example")))
+        let b = registry.upsertAndSelect(Account(origin: waddle, jid: bare("ann@b.example")))
+        let all = tiles(registry, .init(connection: .online, unread: 3))
+        #expect(all.map(\.id) == [a.key, b.key])
+        #expect(all.map(\.isSelected) == [false, true])
+        #expect(all.map(\.unread) == [3, 3])
+        #expect(all.map(\.server) == [nil, nil])
+    }
+
+    /// The web shows "connecting" from the moment an account's client starts.
+    @Test func anAccountBeingRestoredIsConnecting() {
+        var registry = AccountRegistry()
+        registry.upsertAndSelect(Account(origin: waddle, jid: bare("ann@a.example")))
+        #expect(tiles(registry, .init(isRestoring: true)).first?.status == .connecting)
+        #expect(tiles(registry).first?.status == .offline)
+    }
+
+    /// The tenant cannot tell these apart, so their servers are named too.
+    @Test func theSameJIDOnTwoServersAlsoNamesEachServer() {
+        var registry = AccountRegistry()
+        registry.upsertAndSelect(Account(origin: waddle, jid: bare("ann@a.example")))
+        registry.upsertAndSelect(Account(origin: other, jid: bare("ann@a.example")))
+        registry.upsertAndSelect(Account(origin: waddle, jid: bare("bob@a.example")))
+        #expect(tiles(registry).map(\.server) == ["xmpp.waddle.social", "other.example:8443", nil])
+    }
+}

@@ -257,4 +257,43 @@ struct AccountRuntimesTests {
         #expect(device.runtimes.sessions.isEmpty)
         #expect(device.log == ["sign out a"])
     }
+
+    /// A call push for the shown account cannot wait on another account's
+    /// unreachable server.
+    @Test func waitingForOneAccountDoesNotWaitForAnother() async {
+        let device = Device()
+        let a = device.add("a"), b = device.add("b")
+        let gate = Gate()
+        device.restoreGates[b.key] = gate
+        await device.runtimes.sync(awaiting: a.key)
+        #expect(device.runtimes.sessions[a.key] != nil)
+        #expect(device.runtimes.sessions[b.key] == nil)
+        #expect(device.runtimes.restoring == [b.key])
+
+        gate.open()
+        await device.runtimes.sync()
+        #expect(device.live == ["a", "b"])
+        #expect(device.runtimes.restoring.isEmpty)
+    }
+
+    /// A sign-in waits for the account's last session to stop. Anything
+    /// that looks at the accounts meanwhile must leave the new one alone.
+    @Test func aSessionBeingInstalledSurvivesASyncThatRunsFirst() async {
+        let device = Device()
+        let a = device.add("a")
+        await device.runtimes.sync()
+        let gate = Gate()
+        device.stopGates["a"] = gate
+        device.log = []
+
+        let fresh = FakeSession("a2")
+        let installing = Task { await device.runtimes.install(fresh, for: a) }
+        await Task.yield()
+        device.runtimes.reconcile()
+        gate.open()
+        await installing.value
+        await device.runtimes.sync()
+        #expect(device.runtimes.sessions[a.key] === fresh)
+        #expect(device.log == ["stop a", "start a2"])
+    }
 }

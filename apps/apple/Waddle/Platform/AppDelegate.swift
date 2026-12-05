@@ -75,7 +75,7 @@ final class AppDelegate: NSObject {
             #if os(iOS)
             appState.setVoIPPushEnabled?(appState.hasSignedInAccount)
             #endif
-            for account in appState.runtimes.sessions.keys { appState.restartPushRegistration?(account) }
+            for account in appState.connectedAccounts { appState.restartPushRegistration?(account) }
         } else {
             alertRegistrar.turnOff()
             Self.unregisterForRemoteNotifications()
@@ -299,7 +299,7 @@ extension AppDelegate: NSApplicationDelegate {
         if !AppState.isHostingTests {
             AppUpdater.shared.start(
                 channel: { AppState.shared.preferences.updateChannel },
-                isCallLive: { AppState.shared.runtimes.sessions.values.contains { $0.coordinator.calls.state.isLive } }
+                isCallLive: { AppState.shared.hasLiveCall }
             )
         }
         #endif

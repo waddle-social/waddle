@@ -97,13 +97,32 @@ final class AppState {
 
     /// Every account as a switcher shows it.
     var accountTiles: [AccountTile] {
-        let shown = accounts.activeKey
-        return accounts.accounts.map { account in
-            let coordinator = runtimes.sessions[account.key]?.coordinator
-            return AccountTile(
-                account: account, connection: coordinator?.connection,
-                isPaused: runtimes.paused.contains(account.key),
-                unread: coordinator?.unread.total ?? 0, isSelected: account.key == shown)
+        AccountTile.tiles(in: accounts) { key in
+            let coordinator = coordinator(for: key)
+            return .init(
+                connection: coordinator?.connection, isRestoring: runtimes.restoring.contains(key),
+                isPaused: runtimes.paused.contains(key), unread: coordinator?.unread.total ?? 0)
+        }
+    }
+
+    /// The coordinator of `key`'s account, while it has a session.
+    func coordinator(for key: AccountKey) -> SessionCoordinator? {
+        runtimes.sessions[key]?.coordinator
+    }
+
+    /// The accounts with a session now.
+    var connectedAccounts: [AccountKey] { Array(runtimes.sessions.keys) }
+
+    /// Whether any account has a call ringing, being placed or on.
+    var hasLiveCall: Bool {
+        runtimes.sessions.values.contains { $0.coordinator.calls.state.isLive }
+    }
+
+    /// Privacy settings are the device's, for every account on it.
+    func applyPrivacyPreferences() {
+        for active in runtimes.sessions.values {
+            active.coordinator.sendsReadReceipts = preferences.sendsReadReceipts
+            active.coordinator.sendsChatStates = preferences.sendsChatStates
         }
     }
 
@@ -193,7 +212,10 @@ final class AppState {
         notifications.onShowCall = { [weak self] account in
             await self?.perform(.showCall, for: account)
         }
-        if !Self.isHostingTests { followBadge() }
+        if !Self.isHostingTests {
+            followBadge()
+            followUnavailableAccounts()
+        }
     }
 
     /// The live session of the account `target` names, shown or not.
@@ -342,23 +364,11 @@ final class AppState {
 
     private func followBackgroundCall(of active: ActiveSession, state: CallState, isDoNotDisturb: Bool) {
         let coordinator = active.coordinator
-        guard case .incoming = state, let sid = state.sid else {
-            backgroundCalls.show(nil, for: active.account)
-            return
-        }
-        if session?.coordinator.calls.state.isLive == true {
-            // One call at a time on this device: the caller hears busy.
-            backgroundCalls.show(nil, for: active.account)
-            Task { await coordinator.calls.end(sid: sid) }
-            return
-        }
-        guard case .ring(let ring) = CallAlert(state: state, isDoNotDisturb: isDoNotDisturb) else {
-            backgroundCalls.show(nil, for: active.account)
-            return
-        }
-        backgroundCalls.show(
-            .init(sid: ring.sid, callerName: coordinator.directory.title(for: .direct(ring.from)), isVideo: ring.isVideo),
-            for: active.account)
+        backgroundCalls.follow(
+            state, isDoNotDisturb: isDoNotDisturb, for: active.account,
+            isShownAccountBusy: session?.coordinator.calls.state.isLive == true,
+            callerName: { coordinator.directory.title(for: .direct($0)) },
+            decline: { sid in await coordinator.calls.end(sid: sid) })
     }
 
     /// Registration follows each account's connection, even on a launch
@@ -379,6 +389,17 @@ final class AppState {
         if isOnline {
             restartPushRegistration?(active.account.key)
         }
+    }
+
+    /// An account that could not be asked about is asked again, whoever
+    /// started its restoration.
+    private func followUnavailableAccounts() {
+        let isEmpty = withObservationTracking {
+            runtimes.unavailable.isEmpty
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followUnavailableAccounts() }
+        }
+        if !isEmpty { retryUnavailableAccounts() }
     }
 
     /// The app's badge counts every connected account, shown or not.
@@ -484,7 +505,11 @@ final class AppState {
                     continue
                 }
                 guard self.owns(push, in: active) else {
-                    self.rememberFinished(push)
+                    // Another account's call: the system's call screen is
+                    // the shown account's, so it is put down, and the call
+                    // rings as that account's notification. Its session may
+                    // sit on a socket that died while the app was suspended.
+                    self.runtimes.sessions.values.first { self.owns(push, in: $0) }?.coordinator.resume()
                     self.expireCallPush(push, cancellingAnswer: true)
                     return
                 }
@@ -600,15 +625,22 @@ final class AppState {
     @discardableResult
     func ensureSession() async -> ActiveSession? {
         guard !Self.isHostingTests else { return nil }
-        if accounts.isEmpty {
-            await restoreLegacySession()
-        } else {
-            await runtimes.sync()
-        }
-        await settleShownAccount()
+        await restoreSessions()
         updateVoIPPush()
         retryUnavailableAccounts()
         return session
+    }
+
+    /// Returns once the shown account has settled. The others carry on in
+    /// the background: one account's unreachable server never holds up the
+    /// shown account's shell, sign-in or call push.
+    private func restoreSessions() async {
+        if let shown = accounts.activeKey {
+            await runtimes.sync(awaiting: shown)
+        } else {
+            await restoreLegacySession()
+        }
+        await settleShownAccount()
     }
 
     /// Moves between the launch screen, the shell and sign-in as the shown
@@ -651,12 +683,7 @@ final class AppState {
             while let self, self.needsRetry {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { break }
                 delay = min(delay * 2, 30)
-                if self.accounts.isEmpty {
-                    await self.restoreLegacySession()
-                } else {
-                    await self.runtimes.sync()
-                }
-                await self.settleShownAccount()
+                await self.restoreSessions()
             }
             self?.retryTask = nil
         }
@@ -833,8 +860,17 @@ final class AppState {
         await showSignIn(on: ServerSettings.current)
     }
 
+    /// Whether sign-in is offered over the shown account's shell.
+    var isSigningInOverShell: Bool {
+        guard session != nil else { return false }
+        switch phase {
+        case .signedOut, .authorizing: return true
+        case .launching, .signedIn: return false
+        }
+    }
+
     func cancelAddAccount() async {
-        guard isAddingAccount else { return }
+        guard isAddingAccount || isSigningInOverShell else { return }
         fenceSessionRestore()
         cancelSignIn()
         isAddingAccount = false
@@ -919,8 +955,8 @@ final class AppState {
     func retryProviders() async {
         await loadProviders()
         if case .signedOut = phase {
-            // The shown account may be reachable again.
-            if !isAddingAccount, accounts.active?.needsSignIn == false { phase = .launching }
+            // The shown account may be reachable again. The server on the
+            // sign-in screen stays whichever the person picked.
             await ensureSession()
         }
     }
@@ -1014,7 +1050,9 @@ final class AppState {
         let saved = CredentialStore.save(auth.sessionID, for: account)
         let previous = session
         if canSwitchAccounts {
-            fenceSessionRestore()
+            // The shown account changes, unless this is the first: a call
+            // push that woke the app for it keeps waiting for its session.
+            if previous != nil { fenceSessionRestore() }
             accounts.upsertAndSelect(account)
         } else {
             accounts.upsert(account)
@@ -1023,6 +1061,8 @@ final class AppState {
         ServerSettings.save(origin)
         pollTask = nil
         isAddingAccount = false
+        // The sign-in is over; what shows next follows the shown account.
+        phase = .launching
         await runtimes.install(active, for: account)
         if session !== previous { shownAccountChanged(from: previous) }
         if session != nil {
@@ -1061,10 +1101,20 @@ final class AppState {
         followCalls(of: active)
         followConnection(of: active)
         active.coordinator.start()
-        if session === active, !isAddingAccount, phase == .launching {
-            // The shell does not wait for the other accounts.
-            errorMessage = nil
-            phase = .signedIn
+        if session === active, !isAddingAccount {
+            switch phase {
+            case .launching, .signedOut:
+                // The shell does not wait for the other accounts.
+                errorMessage = nil
+                phase = .signedIn
+            case .authorizing:
+                // The shown account came back while the person was signing
+                // in: that sign-in carries on over the shell, as one more
+                // account, and can be cancelled.
+                isAddingAccount = true
+            case .signedIn:
+                break
+            }
         }
         if session !== active {
             // Nobody is looking at it.
@@ -1176,7 +1226,10 @@ final class AppState {
         runtimes.reconcile()
         await clearNotifications(of: account)
         updateVoIPPush()
-        guard wasShown, accounts.activeKey == account.key, !isAddingAccount else { return }
+        // Signed in again meanwhile: nothing has expired any more.
+        guard wasShown, accounts.activeKey == account.key, !isAddingAccount,
+              accounts[account.key]?.needsSignIn == true, session == nil
+        else { return }
         cancelSignIn()
         await showSignIn(on: account.origin)
         errorMessage = "Your session expired. Sign in again."
