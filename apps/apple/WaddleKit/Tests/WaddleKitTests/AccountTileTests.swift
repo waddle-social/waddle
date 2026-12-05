@@ -102,3 +102,30 @@ struct AccountTilesTests {
         #expect(tiles(registry).map(\.server) == ["xmpp.waddle.social", "other.example:8443", nil])
     }
 }
+
+@Suite("Alert identity across accounts")
+struct AlertIdentityTests {
+    private let first = AccountKey(origin: URL(string: "https://a.example")!, jid: bare("ann@a.example"))
+    private let second = AccountKey(origin: URL(string: "https://b.example")!, jid: bare("ann@b.example"))
+
+    private func alert(id: String) -> IncomingAlert {
+        IncomingAlert(
+            conversation: .room(bare("ice@rooms.a.example")), conversationTitle: "ice", senderName: "Bob",
+            body: "hi", messageID: "row", notificationID: id, mentionsMe: false)
+    }
+
+    /// The server's push for the message collapses on the same id, so the
+    /// push and the app's own alert replace each other.
+    @Test func anAlertKeepsTheIdItsPushCollapsesOn() {
+        #expect(alert(id: "stanza-1").requestIdentifier(for: first, sharedWithAnotherAccount: false) == "stanza-1")
+    }
+
+    /// Two accounts in one room are told of the same message: each keeps
+    /// its own notification, so Reply and Mark as Read act as the right one.
+    @Test func twoAccountsInOneRoomDoNotReplaceEachOthersAlert() {
+        let one = alert(id: "stanza-1").requestIdentifier(for: first, sharedWithAnotherAccount: true)
+        let other = alert(id: "stanza-1").requestIdentifier(for: second, sharedWithAnotherAccount: true)
+        #expect(one != other)
+        #expect(one == "\(first.rawValue):stanza-1")
+    }
+}

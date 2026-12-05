@@ -1100,7 +1100,9 @@ final class AppState {
     private func wire(_ active: ActiveSession, as account: Account) {
         active.coordinator.onAlert = { [weak self, weak active] alert in
             guard let self, let active else { return }
-            self.notifications.post(alert, for: account, isVisible: self.isOnScreen(alert.conversation, in: active))
+            self.notifications.post(
+                alert, for: account, isVisible: self.isOnScreen(alert.conversation, in: active),
+                sharedWithAnotherAccount: self.isSharedRoom(alert.conversation, besides: active))
         }
         active.coordinator.onAuthenticationFailed = { [weak self, weak active] in
             // Only that account's own session may expire it; a late callback
@@ -1163,6 +1165,18 @@ final class AppState {
         #endif
         backgroundCalls.show(nil, for: active.account)
         pushRegistrationStatuses[active.account.key] = nil
+    }
+
+    /// Whether another connected account is in the same room, and so is
+    /// told of the same messages.
+    private func isSharedRoom(_ conversation: ConversationID, besides active: ActiveSession) -> Bool {
+        guard conversation.isRoom else { return false }
+        return runtimes.sessions.values.contains { other in
+            guard other !== active else { return false }
+            let directory = other.coordinator.directory
+            return directory.channels.contains { $0.conversation == conversation }
+                || directory.groupDMs.contains { $0.conversation == conversation }
+        }
     }
 
     private func isOnScreen(_ conversation: ConversationID, in active: ActiveSession) -> Bool {

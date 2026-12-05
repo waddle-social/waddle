@@ -159,7 +159,9 @@ final class NotificationController: NSObject {
     }
 
     /// Posts `alert` for `account` unless the user is already looking at it.
-    func post(_ alert: IncomingAlert, for account: Account, isVisible: Bool) {
+    /// `sharedWithAnotherAccount`: another connected account is in the
+    /// same room and posts the same message.
+    func post(_ alert: IncomingAlert, for account: Account, isVisible: Bool, sharedWithAnotherAccount: Bool = false) {
         guard !isVisible else { return }
         let policy = policy(for: .message, account: .key(account.key))
         guard policy.showAlert else { return }
@@ -184,8 +186,10 @@ final class NotificationController: NSObject {
             content.interruptionLevel = alert.mentionsMe ? .timeSensitive : .active
         }
         // The same identifier as the push for this message, so whichever
-        // arrives second replaces the first instead of adding a banner.
-        let request = UNNotificationRequest(identifier: alert.notificationID, content: content, trigger: nil)
+        // arrives second replaces the first instead of adding a banner;
+        // per account where two accounts would otherwise replace each other.
+        let identifier = alert.requestIdentifier(for: account.key, sharedWithAnotherAccount: sharedWithAnotherAccount)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         center.add(request)
     }
 
