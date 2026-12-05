@@ -73,6 +73,8 @@ final class TimelineWindowModel {
     @ObservationIgnored private(set) var awaitsLazyStack = false
     @ObservationIgnored private var hasDeferredTarget = false
     private static let maxLandingAttempts = 5
+    /// Follows repeated because the last one came to rest just short of the end.
+    @ObservationIgnored private var shortFollows = 0
     // Effects and end markers observe this, not the feed's invalidation.
     private(set) var scrollUpdate = 0
     private let sizes: TimelineWindow.Sizes
@@ -258,6 +260,7 @@ final class TimelineWindowModel {
     func liveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String? = nil) {
         guard mode == .live else { return }
         liveMarkerSample = (onScreen, near)
+        if onScreen || !near { shortFollows = 0 }
         // Acted on now if nothing is moving the list, else when that scroll ends.
         guard !isScrollPending else { return }
         applyLiveMarker(onScreen: onScreen, near: near, generation: completedScrollGeneration, focused: focused)
@@ -532,6 +535,13 @@ final class TimelineWindowModel {
         // to a message the last position may be from before it, and acting on it could trim the
         // target away; the marker reports again for the new generation.
         if !finished.destination.isLiveEdge { liveMarkerSample = nil }
+        // With the Xcode 26.1 SDK a follow made right after rows were added above can rest a
+        // little short of the end. The fill needs the end itself on screen, so follow again.
+        if mode == .live, finished.destination == .follow(animated: false), !isScrollPending, landingAttempts == nil,
+           let sample = liveMarkerSample, sample.near, !sample.onScreen, shortFollows < Self.maxLandingAttempts {
+            shortFollows += 1
+            schedule(.follow(animated: false))
+        }
         if mode == .live, !isScrollPending, let sample = liveMarkerSample {
             applyLiveMarker(
                 onScreen: sample.onScreen, near: sample.near, generation: completedScrollGeneration, focused: focused
