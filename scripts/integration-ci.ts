@@ -33,6 +33,7 @@ export type Lane = { id: string; file: string; workflow: Workflow; paths?: strin
 // trigger paths are read from default workflows; publishing jobs stay on main.
 const queueScopes: Record<string, string[]> = {
   "operational-qualification": ["operational-qualification"],
+  "operator-crd-cost": ["operator-crd-cost"],
   "waddle-server-xmppcompliance": ["waddle-server-xmppcompliance"],
   "waddle-server-authzidcodec": ["waddle-server-authzidcodec"],
   "waddle-server-rootsync": ["waddle-server-rootsync"],

@@ -1,12 +1,5 @@
 name: Operator CRD Cost Budget
 on:
-  pull_request:
-    paths:
-      - operator/crates/waddle-operator-crd/**
-      - operator/config/crd/**
-      - operator/tools/crd-cost-check/**
-      - infrastructure/waddle.cloud/gitops/waddle-operator/crds/**
-      - .github/workflows/operator-crd-cost.yml
   push:
     branches: [main]
     paths:
@@ -14,6 +7,7 @@ on:
       - operator/config/crd/**
       - operator/tools/crd-cost-check/**
       - infrastructure/waddle.cloud/gitops/waddle-operator/crds/**
+      - .github/workflows/operator-crd-cost.yml
   workflow_dispatch:
 permissions:
   contents: read
