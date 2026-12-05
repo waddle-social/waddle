@@ -1776,6 +1776,9 @@ pub enum WebhookOutcome {
     RetryableFailure,
     /// A valid delivery contained an unrecoverable value and was acknowledged after warning.
     PermanentFailure,
+    /// A valid delivery named a room of no tenant this deployment serves, and
+    /// was acknowledged without effects.
+    UnknownTenant,
 }
 
 impl sealed::Sealed for WebhookOutcome {}
@@ -1791,6 +1794,7 @@ impl MetricAttribute for WebhookOutcome {
             Self::DecodeFailed => "decode_failed",
             Self::RetryableFailure => "retryable_failure",
             Self::PermanentFailure => "permanent_failure",
+            Self::UnknownTenant => "unknown_tenant",
         }
     }
 }

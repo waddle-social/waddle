@@ -17,6 +17,15 @@ handler ran. `xmpp.waddle.social` currently has no HTTPRoute at all. The server
 authenticates the delivery itself (signature check, 401 on a bad signature), so
 plain HTTP inside the cluster is acceptable. See issue #1616.
 
+## Tenants
+
+One SFU and one webhook key serve every tenant, so this endpoint receives all
+of their webhooks. The server routes each delivery to its tenant by room name
+and deduplicates it in that tenant's own ledger; a room of no served tenant is
+acknowledged with 200 and counted as
+`waddle_call_webhook_events_total{outcome="unknown_tenant"}`. See
+`docs/operations/tenant-calls.md` ("Webhook routing").
+
 ## Network policy
 
 The SFU is default-deny (`gitops/livekit-sfu/networkpolicy.yaml`). Egress allows
