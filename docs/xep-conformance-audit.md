@@ -223,7 +223,7 @@ applies and what the wire commitment is.
   `urn:waddle:inference:credential:*` elements so `sm_unacked` stays secret-free.
 - **ACL & Proof Enforcement**: Cell-local `native_users` SCRAM accounts are
   explicitly rejected (`forbidden`), and cell-asserted admin flags
-  (`serverOwnerLocalparts`, `pubsub_affiliations`) are rejected without
+  (`is_tenant_admin`, `pubsub_affiliations`) are rejected without
   broker-verified IdP admin proof.
 - **Advert**: `Feature::waddle_credential()` in `waddle-xmpp-core`, advertised
   only when broker custody is configured.
@@ -250,7 +250,7 @@ applies and what the wire commitment is.
   carries no `FORM_TYPE`; when more results exist the `<command/>` carries
   an XEP-0059 `<set/>` whose `<last/>` is the cursor to send back as
   `after_cursor` (#2745).
-- **ACL**: server refuses non-owners (`server_owner_jids`) with
+- **ACL**: server refuses callers that are not a configured tenant admin (`TenantScope::admits_admin`) or a Spaces owner with
   `<forbidden/>`.
 - **Advert**: `Feature::new("urn:waddle:admin:users:list:0")` on
   `server_features()` so clients can detect support without enumerating

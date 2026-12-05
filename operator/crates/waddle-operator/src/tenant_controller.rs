@@ -1184,7 +1184,7 @@ mod tests {
         let mut spec = serde_json::json!({
             "serverRef": { "name": "waddle" },
             "tenantId": "waddle.social",
-            "owners": ["rawkode"],
+            "admins": ["rawkode@waddle.social"],
         });
         spec.as_object_mut()
             .expect("spec object")

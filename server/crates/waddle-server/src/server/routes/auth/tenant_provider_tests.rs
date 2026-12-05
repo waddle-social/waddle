@@ -57,7 +57,7 @@ fn manifest(tenant_id: &str, providers: Vec<TenantAuthProviderSpec>) -> TenantMa
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
         openfga_model_id: None,
-        owners: Vec::new(),
+        admins: vec![format!("admin@{tenant_id}")],
         placement_mode: None,
         hostnames: vec![tenant_id.to_owned()],
         auth_providers: providers,
@@ -88,7 +88,9 @@ fn fallback_tenant() -> ResolvedTenant {
         DomainPart::from_str(RKA).expect("domain"),
         DomainPart::from_str("muc.rka.example").expect("muc domain"),
         BareJid::from_str("spaces.rka.example").expect("spaces jid"),
-        Vec::new(),
+        crate::server::tenant_admins::TenantAdmins::none(
+            &DomainPart::from_str(RKA).expect("domain"),
+        ),
     )
     .expect("fallback tenant")
 }
@@ -323,6 +325,7 @@ fn invalid_manifest_providers_are_rejected_by_the_routing_table() {
 fn manifest_providers_parse_from_camel_case_json_and_reject_secrets() {
     let parsed: TenantManifestSpec = serde_json::from_value(serde_json::json!({
         "tenantId": RKA,
+        "admins": [format!("admin@{RKA}")],
         "authProviders": [{
             "id": "rka",
             "displayName": "Rawkode Academy",
@@ -345,6 +348,7 @@ fn manifest_providers_parse_from_camel_case_json_and_reject_secrets() {
 
     let with_secret = serde_json::from_value::<TenantManifestSpec>(serde_json::json!({
         "tenantId": RKA,
+        "admins": [format!("admin@{RKA}")],
         "authProviders": [{
             "id": "rka",
             "displayName": "Rawkode Academy",
@@ -417,14 +421,8 @@ async fn discovery_documents_name_the_requesting_tenant() {
 }
 
 #[tokio::test]
-async fn server_owner_localparts_own_only_the_default_tenant() {
-    use crate::server::bootstrap_membership::BootstrapMembershipConfig;
-
+async fn each_tenant_administers_only_itself_and_the_default_reads_its_manifest() {
     let (_, auth_state, resolver) = multi_tenant_app().await;
-    let mut auth_state = Arc::try_unwrap(auth_state)
-        .ok()
-        .expect("sole owner of the auth state");
-    auth_state.bootstrap_membership = BootstrapMembershipConfig::with_owners(vec!["root".into()]);
 
     let table = resolver.snapshot().expect("snapshot");
     let resolve = |host: &str| {
@@ -433,14 +431,20 @@ async fn server_owner_localparts_own_only_the_default_tenant() {
             .cloned()
             .unwrap_or_else(|| panic!("tenant at {host}"))
     };
+    let admin = |text: &str| BareJid::from_str(text).expect("jid");
 
+    // The default tenant's fallback names no administrator; its manifest does.
+    assert!(resolver.fallback_tenant().admins.is_empty());
     let default = auth_state.membership_config_for(&resolve(RKA));
-    assert!(default.is_owner("root"), "the default tenant keeps them");
+    assert!(
+        default.admins().admits(&admin("admin@rka.example")),
+        "the default tenant's administrators come from its manifest"
+    );
 
     let other = auth_state.membership_config_for(&resolve(COLONY));
+    assert!(other.admins().admits(&admin("admin@colony.example")));
     assert!(
-        !other.is_owner("root"),
-        "a deployment owner is not an owner of another tenant"
+        !other.admins().admits(&admin("admin@rka.example")),
+        "an administrator of one tenant is not one of another"
     );
-    assert!(other.owner_localparts().is_empty());
 }

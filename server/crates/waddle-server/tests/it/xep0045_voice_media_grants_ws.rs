@@ -50,7 +50,7 @@ fn livekit_envs(ws_url: &'static str) -> Vec<(&'static str, &'static str)> {
         ("LIVEKIT_WEBHOOK_SECRET", LIVEKIT_WEBHOOK_SECRET),
         // Instant-room creation is owner-gated; the fixture account
         // must be allowed to create the room it joins.
-        ("WADDLE_SERVER_OWNER_LOCALPARTS", ALICE),
+        ("WADDLE_SERVER_ADMINS", "alice@localhost"),
     ]
 }
 

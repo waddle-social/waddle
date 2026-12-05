@@ -52,7 +52,7 @@ two replicas. Expect an XMPP connection interruption.
 
 Emptying the store deletes every grant. After the cutover the server's startup
 reconciliation re-creates only the deployment-level `server` owner and member
-grants of existing accounts, from `WADDLE_SERVER_OWNER_LOCALPARTS` and the
+grants of existing accounts, from each tenant's `admins` (`WADDLE_SERVER_ADMINS` for a deployment without a manifest) and the
 account tables. A user subject must be the account's canonical bare JID under
 the identity profile shipped in the same rollout, so an account whose stored
 name or domain is not canonical gets no grant from that reconciliation and is

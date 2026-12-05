@@ -372,7 +372,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     // Write a WaddleTenant-style JSON manifest into WADDLE_TENANTS_DIR.
     let manifest_json = json!({
         "tenantId": "acme.waddle.social",
-        "owners": ["rawkode"],
+        "admins": ["rawkode@acme.waddle.social"],
         "placementMode": "SharedPool"
     });
     tokio::fs::write(

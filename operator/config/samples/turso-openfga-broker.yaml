@@ -71,10 +71,10 @@ spec:
     name: waddle
   tenantId: waddle.social
   placementMode: SharedPool
-  owners:
-    - rawkode
-    - icepuma
-    - randax
+  admins:
+    - rawkode@waddle.social
+    - icepuma@waddle.social
+    - randax@waddle.social
   extensions:
     enabledPlugins:
       - ai

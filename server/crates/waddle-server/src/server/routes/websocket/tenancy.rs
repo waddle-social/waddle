@@ -652,6 +652,7 @@ mod live_served_tests {
     fn manifest(tenant_id: &str) -> TenantManifestSpec {
         serde_json::from_value(serde_json::json!({
             "tenantId": tenant_id,
+            "admins": [format!("admin@{tenant_id}")],
             "hostnames": [tenant_id],
         }))
         .expect("manifest")

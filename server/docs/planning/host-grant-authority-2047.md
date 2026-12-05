@@ -3006,7 +3006,7 @@ A home never issues the JID of a retired account to a new holder
   | Session creation (`CreateAuthSession`), which inserts an account row for a JID that has none | The ledger is read in the transaction, after the insert; neither the row nor the session is created. This covers a login whose credentials were checked before the retirement. |
   | Fixed-account bootstrap | Goes through native registration and fails. |
 
-  The owner localparts of the deployment configuration name JIDs, not
+  The administrator JIDs of the deployment configuration name JIDs, not
   accounts, and create no account; a retired JID named there holds what it
   is given and nobody can authenticate as it.
 - **Exclusion.** On PostgreSQL the retirement takes `SHARE ROW EXCLUSIVE`

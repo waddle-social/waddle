@@ -160,7 +160,10 @@ config:
   # search (e.g. https://waddle.chat). Advertised to clients as the session's
   # gif_proxy_origin; when empty, clients use this server's own origin.
   gifProxyOrigin: ""
-  serverOwnerLocalparts: []
+  # Administrators of a single-tenant deployment that runs without a tenant
+  # manifest: canonical bare JIDs (local@domain, no resource) of accounts of the
+  # server's XMPP domain. A tenant manifest's `admins` supersede this.
+  serverAdmins: []
   # Optional non-sensitive provider JSON (usually keep this empty and use secret.authProvidersJson).
   authProvidersJson: ""
   drainTimeoutSeconds: 30

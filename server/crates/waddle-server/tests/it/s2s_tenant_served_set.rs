@@ -267,7 +267,7 @@ fn resolver(
         HOME_A.parse().expect("domain"),
         "muc.home-a.test".parse().expect("muc domain"),
         "spaces.home-a.test".parse().expect("spaces jid"),
-        Vec::new(),
+        waddle_server::server::tenant_admins::TenantAdmins::none(&HOME_A.parse().expect("domain")),
     )
     .expect("fallback tenant");
     TenantHostResolver::multi_tenant(fallback, manifests)

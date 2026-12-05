@@ -449,7 +449,7 @@ async fn credential_iq_full_contract_subkey_device_enroll_status_rotate_revoke_p
     };
     let cell_admin_ctx = CredentialIqContext {
         cell_admin_flags: CellAssertedAdminFlags {
-            in_server_owner_localparts: true,
+            is_tenant_admin: true,
             pubsub_owner_affiliation: true,
         },
         ..ctx.clone()
@@ -1028,7 +1028,7 @@ async fn tenant_inference_enroll_and_rotate_enforce_admin_proof_and_purpose_acco
         caller_account_id: member,
         provenance: AuthProvenance::ExternalIdp,
         cell_admin_flags: CellAssertedAdminFlags {
-            in_server_owner_localparts: true,
+            is_tenant_admin: true,
             pubsub_owner_affiliation: true,
         },
         expected_challenge: "chal-f6".to_owned(),

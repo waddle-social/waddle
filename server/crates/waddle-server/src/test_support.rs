@@ -757,7 +757,9 @@ async fn multi_tenant_websocket_state_with(
         jid::DomainPart::from_str("example.com").expect("domain"),
         jid::DomainPart::from_str("muc.example.com").expect("muc domain"),
         jid::BareJid::from_str("spaces.example.com").expect("spaces jid"),
-        Vec::new(),
+        crate::server::tenant_admins::TenantAdmins::none(
+            &jid::DomainPart::from_str("example.com").expect("domain"),
+        ),
     )
     .expect("fallback tenant");
     app_state.tenant_resolver = Arc::new(
@@ -1332,7 +1334,9 @@ fn fence_tenant_resolver(tenants: &[&str]) -> crate::server::tenant_routing::Ten
         "spaces.example.com"
             .parse()
             .expect("default Spaces service"),
-        Vec::new(),
+        crate::server::tenant_admins::TenantAdmins::none(
+            &"example.com".parse().expect("default account domain"),
+        ),
     )
     .expect("default tenant");
     if tenants.is_empty() {
@@ -1343,7 +1347,7 @@ fn fence_tenant_resolver(tenants: &[&str]) -> crate::server::tenant_routing::Ten
         .map(|tenant| {
             serde_json::from_value(serde_json::json!({
                 "tenantId": tenant,
-                "owners": ["owner"],
+                "admins": [format!("owner@{tenant}")],
             }))
             .expect("tenant manifest")
         })

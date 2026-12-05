@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical::{
     is_canonical_dns_name, is_canonical_federation_domain, is_canonical_localpart,
-    TENANT_COMPONENT_PREFIXES,
+    split_canonical_bare_jid, TENANT_COMPONENT_PREFIXES,
 };
 use crate::dependencies::LocalObjectRef;
 use crate::identifiers::{ResourceName, XmppDomain};
@@ -401,6 +401,8 @@ fn free_form_object_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schem
     json_path = ".metadata.creationTimestamp"
 ))]
 #[serde(rename_all = "camelCase")]
+#[x_kube(validation = Rule::new("self.admins.all(admin, admin.endsWith('@' + self.tenantId))")
+    .message("spec.admins entries must be accounts of the tenant's own domain (spec.tenantId)"))]
 pub struct WaddleTenantSpec {
     /// Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
     #[x_kube(validation = Rule::new("self == oldSelf").message("spec.serverRef is immutable"))]
@@ -419,9 +421,12 @@ pub struct WaddleTenantSpec {
     #[serde(default)]
     pub placement_mode: TenantPlacementMode,
 
-    /// Canonical XMPP localparts granted initial tenant owner privileges (at least one).
-    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 1023)))]
-    pub owners: Vec<String>,
+    /// Canonical bare JIDs (`local@domain`, no resource) of the tenant's administrators
+    /// (at least one). Each is an account of the tenant's own domain, written exactly as
+    /// the account's address: lowercase, no trailing dot, nothing the server's identity
+    /// profile would rewrite. An administrator holds deployment ownership of this tenant.
+    #[schemars(length(min = 1, max = 64), inner(length(min = 3, max = 1277)))]
+    pub admins: Vec<String>,
 
     /// Data handling when this `WaddleTenant` is deleted (`Retain` or `Purge`).
     #[serde(default)]
@@ -820,10 +825,11 @@ pub enum TenantValidationViolation {
     DuplicateRoomId,
     /// More than one `rooms` entry is the `default` room.
     MultipleDefaultRooms,
-    /// `owners` is empty: every tenant needs at least one owner.
-    MissingOwners,
-    /// One or more `owners` entries are not canonical XMPP localparts.
-    InvalidOwnerLocalpart,
+    /// `admins` is empty: every tenant needs at least one administrator.
+    MissingAdmins,
+    /// One or more `admins` entries are not canonical bare JIDs of the
+    /// tenant's own domain, or an entry is listed twice.
+    InvalidAdminJid,
     /// One or more `ingress.hostnames` entries failed canonical lower-case FQDN validation.
     InvalidIngressHostname,
     /// `ingress.hostnames` contains duplicate entries.
@@ -885,11 +891,12 @@ impl fmt::Display for TenantValidationViolation {
             Self::MultipleDefaultRooms => {
                 write!(f, "at most one spec.rooms entry may be the default room")
             }
-            Self::MissingOwners => write!(f, "spec.owners must name at least one owner"),
-            Self::InvalidOwnerLocalpart => write!(
+            Self::MissingAdmins => write!(f, "spec.admins must name at least one administrator"),
+            Self::InvalidAdminJid => write!(
                 f,
-                "spec.owners entries must be canonical XMPP localparts (the exact account \
-                 name: lowercase, no domain, no characters Nodeprep would change)"
+                "spec.admins entries must be unique canonical bare JIDs (`local@domain`, no \
+                 resource: lowercase, no trailing dot, nothing the identity profile would \
+                 change) at the tenant's own domain"
             ),
             Self::InvalidIngressHostname => {
                 write!(
@@ -1030,15 +1037,11 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         }
     }
 
-    if spec.owners.is_empty() {
-        violations.push(TenantValidationViolation::MissingOwners);
+    if spec.admins.is_empty() {
+        violations.push(TenantValidationViolation::MissingAdmins);
     }
-    if spec
-        .owners
-        .iter()
-        .any(|owner| !is_canonical_localpart(owner))
-    {
-        violations.push(TenantValidationViolation::InvalidOwnerLocalpart);
+    if !admins_are_valid(&spec.tenant_id, &spec.admins) {
+        violations.push(TenantValidationViolation::InvalidAdminJid);
     }
 
     if let Some(ingress) = &spec.ingress {
@@ -1074,6 +1077,20 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
 
 /// Whether `tenant_id` is a domain the server accepts as a tenant: a canonical DNS name
 /// whose derived component domains (`muc.<tenantId>`, ...) are canonical too.
+/// Whether `admins` are all canonical bare JIDs at the tenant's own domain,
+/// each listed once. Only accounts of the tenant's own domain administer it:
+/// that is the sole class of administrator the server resolves, so a JID at
+/// another domain (a `muc.<tenantId>` or `spaces.<tenantId>` service domain
+/// included) is refused here rather than rejected later by the server's
+/// whole-manifest parse.
+fn admins_are_valid(tenant_id: &str, admins: &[String]) -> bool {
+    let mut seen = BTreeSet::new();
+    admins.iter().all(|admin| {
+        split_canonical_bare_jid(admin).is_some_and(|(_, domain)| domain == tenant_id)
+            && seen.insert(admin.as_str())
+    })
+}
+
 fn is_canonical_tenant_id(tenant_id: &str) -> bool {
     is_canonical_dns_name(tenant_id)
         && TENANT_COMPONENT_PREFIXES
@@ -1295,10 +1312,10 @@ mod tests {
             },
             tenant_id: "waddle.social".to_owned(),
             placement_mode: TenantPlacementMode::SharedPool,
-            owners: vec![
-                "rawkode".to_owned(),
-                "icepuma".to_owned(),
-                "randax".to_owned(),
+            admins: vec![
+                "rawkode@waddle.social".to_owned(),
+                "icepuma@waddle.social".to_owned(),
+                "randax@waddle.social".to_owned(),
             ],
             deletion_policy: TenantDeletionPolicy::Retain,
             auth: Some(TenantAuthSpec {
@@ -1630,13 +1647,13 @@ mod tests {
     }
 
     #[test]
-    fn pure_tenant_validation_catches_invalid_refs_and_empty_owners() {
+    fn pure_tenant_validation_catches_invalid_refs_and_bad_admins() {
         assert!(validate_tenant_spec(&sample_tenant_spec()).is_ok());
 
         let mut bad = sample_tenant_spec();
         bad.server_ref.name = "INVALID_NAME".to_owned();
         bad.tenant_id = "https://waddle.social".to_owned();
-        bad.owners.push("   ".to_owned());
+        bad.admins.push("   ".to_owned());
         let mut no_openid = rka_provider();
         no_openid.id = "no-openid".to_owned();
         no_openid.scopes = vec!["profile".to_owned()];
@@ -1653,7 +1670,7 @@ mod tests {
             .contains(&TenantValidationViolation::InvalidTenantId));
         assert!(report
             .violations()
-            .contains(&TenantValidationViolation::InvalidOwnerLocalpart));
+            .contains(&TenantValidationViolation::InvalidAdminJid));
         assert!(report
             .violations()
             .contains(&TenantValidationViolation::InvalidAuthProvider));
@@ -1905,48 +1922,100 @@ mod tests {
         );
 
         let mut edited = sample_tenant_spec();
-        edited.owners.push("newowner".to_owned());
+        edited.admins.push("newadmin@waddle.social".to_owned());
         edited.deletion_policy = TenantDeletionPolicy::Purge;
         assert!(
             WaddleTenant::new("waddle-social", edited)
                 .validate_cel_update(&old)
                 .is_ok(),
-            "owners and deletionPolicy stay mutable"
+            "admins and deletionPolicy stay mutable"
         );
     }
 
     #[test]
-    fn owners_are_required_and_must_be_canonical_localparts() {
+    fn admins_are_required_and_must_be_canonical_bare_jids() {
         let crd = serde_json::to_value(WaddleTenant::crd()).expect("serialize CRD");
         let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"];
         assert!(spec["required"]
             .as_array()
             .expect("required list")
-            .contains(&Value::from("owners")));
-        assert_eq!(spec["properties"]["owners"]["minItems"], 1);
-        assert_eq!(spec["properties"]["owners"]["maxItems"], 64);
-        assert_eq!(spec["properties"]["owners"]["items"]["minLength"], 1);
+            .contains(&Value::from("admins")));
+        assert!(spec["properties"].get("owners").is_none());
+        assert_eq!(spec["properties"]["admins"]["minItems"], 1);
+        assert_eq!(spec["properties"]["admins"]["maxItems"], 64);
+        assert_eq!(spec["properties"]["admins"]["items"]["minLength"], 3);
         assert_eq!(
             spec["properties"]["deletionPolicy"]["default"],
             Value::from("Retain")
         );
 
         let mut none = sample_tenant_spec();
-        none.owners.clear();
-        let report = validate_tenant_spec(&none).expect_err("no owners must fail");
+        none.admins.clear();
+        let report = validate_tenant_spec(&none).expect_err("no admins must fail");
         assert!(report
             .violations()
-            .contains(&TenantValidationViolation::MissingOwners));
+            .contains(&TenantValidationViolation::MissingAdmins));
 
-        for bad in ["Rawkode", "rawkode@waddle.social", "straße", ""] {
+        for bad in [
+            "rawkode",
+            "Rawkode@waddle.social",
+            "rawkode@Waddle.Social",
+            "rawkode@waddle.social.",
+            "rawkode@waddle.social/phone",
+            "@waddle.social",
+            "straße@waddle.social",
+            "",
+            // A service domain of the tenant, another tenant's domain and a
+            // domain that merely ends like the tenant's are not the tenant's
+            // own accounts.
+            "rawkode@muc.waddle.social",
+            "rawkode@spaces.waddle.social",
+            "rawkode@example.com",
+            "rawkode@notwaddle.social",
+        ] {
             let mut spec = sample_tenant_spec();
-            spec.owners = vec![bad.to_owned()];
-            let report = validate_tenant_spec(&spec).expect_err("bad owner must fail");
+            spec.admins = vec![bad.to_owned()];
+            let report = validate_tenant_spec(&spec).expect_err("bad admin must fail");
             assert!(
                 report
                     .violations()
-                    .contains(&TenantValidationViolation::InvalidOwnerLocalpart),
+                    .contains(&TenantValidationViolation::InvalidAdminJid),
                 "{bad:?} must be rejected"
+            );
+        }
+
+        let mut duplicate = sample_tenant_spec();
+        duplicate.admins = vec![
+            "rawkode@waddle.social".to_owned(),
+            "rawkode@waddle.social".to_owned(),
+        ];
+        let report = validate_tenant_spec(&duplicate).expect_err("duplicate admin must fail");
+        assert!(report
+            .violations()
+            .contains(&TenantValidationViolation::InvalidAdminJid));
+    }
+
+    #[test]
+    fn admins_cel_rule_requires_the_tenants_own_domain() {
+        assert!(
+            WaddleTenant::new("waddle-social", sample_tenant_spec())
+                .validate_cel()
+                .is_ok(),
+            "{:?}",
+            WaddleTenant::new("waddle-social", sample_tenant_spec()).validate_cel()
+        );
+        for bad in [
+            "rawkode@example.com",
+            "rawkode@muc.waddle.social",
+            "rawkode",
+        ] {
+            let mut spec = sample_tenant_spec();
+            spec.admins = vec![bad.to_owned()];
+            assert!(
+                WaddleTenant::new("waddle-social", spec)
+                    .validate_cel()
+                    .is_err(),
+                "{bad} must be rejected by CEL"
             );
         }
     }

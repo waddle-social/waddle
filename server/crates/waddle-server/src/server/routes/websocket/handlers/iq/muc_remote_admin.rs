@@ -133,7 +133,7 @@ mod tests {
             tenant_id: tenant_id.to_owned(),
             openfga_store_id: None,
             openfga_model_id: None,
-            owners: Vec::new(),
+            admins: vec![format!("admin@{tenant_id}")],
             placement_mode: None,
             hostnames: vec![tenant_id.to_owned()],
             auth_providers: Vec::new(),

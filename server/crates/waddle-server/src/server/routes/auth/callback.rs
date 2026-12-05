@@ -340,7 +340,6 @@ pub(super) async fn callback_handler(
         &tenant.tenant_id,
         &membership_config,
         &linked.user.jid,
-        &linked.user.xmpp_localpart,
     )
     .await
     {

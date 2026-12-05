@@ -2318,6 +2318,9 @@ pub enum TenantManifestRejection {
     InvalidTrustedHome,
     InvalidRooms,
     InvalidCalls,
+    /// `admins` lists no account, or an entry is not a canonical bare JID of
+    /// the tenant's own domain.
+    InvalidAdmins,
     /// More than one manifest declares the same tenant.
     DuplicateTenant,
     /// Several tenants claim a hostname that none of them owns.
@@ -2330,7 +2333,7 @@ pub enum TenantManifestRejection {
 }
 
 impl TenantManifestRejection {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Unreadable,
         Self::Malformed,
         Self::InvalidTenantId,
@@ -2342,6 +2345,7 @@ impl TenantManifestRejection {
         Self::InvalidTrustedHome,
         Self::InvalidRooms,
         Self::InvalidCalls,
+        Self::InvalidAdmins,
         Self::DuplicateTenant,
         Self::DuplicateHostname,
         Self::HostnameOfOtherTenant,
@@ -2367,6 +2371,7 @@ impl MetricAttribute for TenantManifestRejection {
             Self::InvalidTrustedHome => "invalid_trusted_home",
             Self::InvalidRooms => "invalid_rooms",
             Self::InvalidCalls => "invalid_calls",
+            Self::InvalidAdmins => "invalid_admins",
             Self::DuplicateTenant => "duplicate_tenant",
             Self::DuplicateHostname => "duplicate_hostname",
             Self::HostnameOfOtherTenant => "hostname_of_other_tenant",

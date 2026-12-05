@@ -49,10 +49,11 @@ const NS_UPLOAD: &str = "urn:xmpp:http:upload:0";
 /// block is JSON, exactly as a `WaddleTenant` projects it.
 fn manifests(quotas: &str) -> Vec<TenantManifestSpec> {
     let limited = format!(
-        r#"{{"tenantId":"{LIMITED_DOMAIN}","hostnames":["{LIMITED_HOST}"],"owners":["alice"],"quotas":{quotas}}}"#
+        r#"{{"tenantId":"{LIMITED_DOMAIN}","hostnames":["{LIMITED_HOST}"],"admins":["alice@{LIMITED_DOMAIN}"],"quotas":{quotas}}}"#
     );
-    let open =
-        format!(r#"{{"tenantId":"{OPEN_DOMAIN}","hostnames":["{OPEN_HOST}"],"owners":["bob"]}}"#);
+    let open = format!(
+        r#"{{"tenantId":"{OPEN_DOMAIN}","hostnames":["{OPEN_HOST}"],"admins":["bob@{OPEN_DOMAIN}"]}}"#
+    );
     [limited, open]
         .iter()
         .map(|manifest| serde_json::from_str(manifest).expect("tenant manifest"))

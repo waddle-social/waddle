@@ -1549,8 +1549,27 @@ async fn create_websocket_state(
                 "Assigned unscoped channel catalog rows to the default tenant"
             );
         }
+        // The default tenant's administrators are its manifest's, or
+        // `WADDLE_SERVER_ADMINS` when it has none. Their authority is made to
+        // match before any account is reconciled, so an administrator removed
+        // from the manifest is a plain member by then.
+        let default_topology = crate::server::topology::TenantTopology {
+            scope: state.default_tenant_scope(),
+            services: service_domains.clone(),
+            account_domain: account_domain.clone(),
+        };
+        if let Err(error) = crate::server::topology::provision_admin_authority(
+            &state,
+            &pubsub_storage,
+            &default_topology,
+            &[],
+        )
+        .await
+        {
+            warn!(error = %error, "Failed to provision the default tenant's administrators");
+        }
         let default_membership =
-            BootstrapMembershipConfig::from_env().serving(account_domain.as_str());
+            BootstrapMembershipConfig::for_admins(default_topology.scope.admins.clone());
         if state.tenant_resolver.is_multi_tenant() {
             // Each tenant reconciles its own accounts in its own store; the
             // default tenant's are those of its account domain. The other

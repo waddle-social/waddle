@@ -5,7 +5,7 @@
 //! would reject. These helpers apply the same rules the server applies:
 //! `CanonicalDomain::parse_canonical` (IDNA2008 / UTS #46 with STD3 rules,
 //! hyphen checks and DNS length limits) for domains, and `parse_localpart`
-//! (Nodeprep must leave the text unchanged) for owner localparts.
+//! (Nodeprep must leave the text unchanged) for the localparts of admin JIDs.
 
 use std::net::IpAddr;
 
@@ -77,9 +77,43 @@ pub fn is_canonical_localpart(text: &str) -> bool {
     jid::NodePart::new(text).is_ok_and(|part| part.as_str() == text)
 }
 
+/// Split `text` into the localpart and domain of a canonical bare JID
+/// (`local@domain`): a canonical localpart ([`is_canonical_localpart`]) and a
+/// canonical DNS domain ([`is_canonical_dns_name`]), nothing else. A resource
+/// (`/res`), a missing localpart, a trailing dot or any text the server's
+/// identity profile would rewrite yields `None`, so the text is the account's
+/// exact identity.
+#[must_use]
+pub fn split_canonical_bare_jid(text: &str) -> Option<(&str, &str)> {
+    let (local, domain) = text.split_once('@')?;
+    (!text.contains('/') && is_canonical_localpart(local) && is_canonical_dns_name(domain))
+        .then_some((local, domain))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_bare_jids_are_exact_local_at_domain() {
+        for good in ["rawkode@waddle.social", "a1@example.waddle.social"] {
+            assert!(split_canonical_bare_jid(good).is_some(), "{good}");
+        }
+        for bad in [
+            "",
+            "rawkode",
+            "@waddle.social",
+            "Rawkode@waddle.social",
+            "rawkode@Waddle.Social",
+            "rawkode@waddle.social.",
+            "rawkode@waddle.social/res",
+            "rawkode/res@waddle.social",
+            "a@b@waddle.social",
+            "rawkode@127.0.0.1",
+        ] {
+            assert!(split_canonical_bare_jid(bad).is_none(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn canonical_dns_names_match_the_server_rules() {

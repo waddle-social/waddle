@@ -24,7 +24,7 @@ fn jid(raw: &str) -> BareJid {
 async fn tenant_declaring_rooms() -> Arc<AppState> {
     let manifest = serde_json::from_value(serde_json::json!({
         "tenantId": "rawkode.chat",
-        "owners": ["rawkode"],
+        "admins": ["rawkode@rawkode.chat"],
         "rooms": [
             { "id": "chat", "name": "Chat", "default": true },
             { "id": "news", "name": "News", "kind": "announcement" },
@@ -204,7 +204,7 @@ async fn a_room_removed_from_the_declaration_is_kept_and_becomes_ordinary() {
     let state = tenant_declaring_rooms().await;
     let manifest = serde_json::from_value(serde_json::json!({
         "tenantId": "rawkode.chat",
-        "owners": ["rawkode"],
+        "admins": ["rawkode@rawkode.chat"],
         "rooms": [{ "id": "chat", "default": true }]
     }))
     .expect("manifest");

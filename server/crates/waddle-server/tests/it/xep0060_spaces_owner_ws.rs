@@ -1,6 +1,6 @@
 //! XEP-0060 §8 owner-namespace operations against the Spaces service.
 //!
-//! Verifies that server owners (configured via `WADDLE_SERVER_OWNER_LOCALPARTS`)
+//! Verifies that tenant admins (configured via `WADDLE_SERVER_ADMINS`)
 //! can `<configure/>` get/set, `<purge/>`, and `<affiliations/>` set against
 //! Spaces nodes after the seeding wired in for issue #241.
 

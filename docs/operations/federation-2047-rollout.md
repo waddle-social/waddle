@@ -113,9 +113,9 @@ of the window.
    does not do, and the fence's skew gauge is not recorded until then.
 9. **Canonical configuration.** `WADDLE_XMPP_DOMAIN`, `WADDLE_MUC_DOMAIN`
    and `WADDLE_SPACES_JID` are lowercase, A-label, without a trailing dot;
-   each `WADDLE_SERVER_OWNER_LOCALPARTS` entry (`config.serverOwnerLocalparts`
-   in the HelmRelease) is a bare canonical localpart, exactly as the account
-   is named. A replica refuses to start otherwise
+   each `WADDLE_SERVER_ADMINS` entry (`config.serverAdmins` in the HelmRelease)
+   and each tenant manifest `admins` entry is a canonical bare JID, exactly as
+   the account is named. A replica refuses to start otherwise
    ([identity profile rollout, Procedure](identity-profile-rollout.md#procedure)).
 10. **S2S configuration absent.** Nothing in the HelmRelease values, the
     chart's ConfigMap or the Secrets the Deployment reads sets

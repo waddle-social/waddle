@@ -141,10 +141,6 @@ pub struct WaddleServerSpec {
     #[serde(default)]
     pub ingress: IngressSpec,
 
-    /// Localparts granted initial server owner privileges (`WADDLE_SERVER_OWNER_LOCALPARTS`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub server_owner_localparts: Vec<String>,
-
     /// Rust `tracing` log filter (`RUST_LOG`).
     #[serde(default = "default_rust_log")]
     pub rust_log: String,

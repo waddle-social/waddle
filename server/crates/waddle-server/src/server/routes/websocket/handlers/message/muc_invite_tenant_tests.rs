@@ -29,7 +29,7 @@ fn manifest(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
         openfga_model_id: None,
-        owners: Vec::new(),
+        admins: vec![format!("admin@{tenant_id}")],
         placement_mode: None,
         hostnames: vec![host.to_owned()],
         auth_providers: Vec::new(),
@@ -65,7 +65,9 @@ async fn tenant_stores_state() -> Arc<WebSocketState> {
         jid::DomainPart::from_str("example.com").expect("domain"),
         jid::DomainPart::from_str("muc.example.com").expect("muc domain"),
         jid::BareJid::from_str("spaces.example.com").expect("spaces jid"),
-        Vec::new(),
+        crate::server::tenant_admins::TenantAdmins::none(
+            &jid::DomainPart::from_str("example.com").expect("domain"),
+        ),
     )
     .expect("fallback tenant");
     let resolver = Arc::new(

@@ -1,150 +1,62 @@
 use kameo::actor::ActorRef;
 use kameo::error::SendError;
 use tracing::{debug, info, warn};
-use waddle_xmpp::identity::{parse_localpart, IdentityError};
 
 use crate::db::actor::{DbActor, DbQuery};
 use crate::db::{row_value, ValueExt};
 use crate::permissions::{
-    AuthzIdError, AuthzUserJid, CheckPermission, ForTenant, Object, ObjectType, Permission,
-    PermissionActor, PermissionError, Relation, Subject, Tuple, WriteTuple,
+    AuthzIdError, AuthzUserJid, CheckPermission, DeleteTuple, ForTenant, ListSubjects, Object,
+    ObjectType, Permission, PermissionActor, PermissionError, Relation, Subject, SubjectType,
+    Tuple, WriteTuple,
 };
+use crate::server::tenant_admins::TenantAdmins;
 use waddle_broker_core::identity::TenantId;
 
 pub const DEPLOYMENT_SERVER_ID: &str = "deployment";
-const OWNER_ENV: &str = "WADDLE_SERVER_OWNER_LOCALPARTS";
 
+/// How a deployment's authorization store is seeded: the deployment object
+/// and the tenant's resolved administrators, who hold its `owner` relation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootstrapMembershipConfig {
     pub server_id: String,
-    owner_localparts: Vec<String>,
-    /// The account domain the deployment serves. Deployment ownership is a
-    /// privileged grant, so it is provisioned only for an account of this
-    /// domain (ADR-0020 D8): owners are configured by localpart, and no
-    /// account of another home, a trusted home included, is provisioned.
-    account_domain: Option<String>,
+    admins: TenantAdmins,
 }
 
 impl BootstrapMembershipConfig {
-    /// Load `WADDLE_SERVER_OWNER_LOCALPARTS` at startup. Every entry must be
-    /// a localpart already in the identity profile's canonical form
-    /// ([`parse_localpart`]); any other entry fails configuration load
-    /// instead of being folded onto another account.
-    pub fn try_from_env() -> Result<Self, OwnerLocalpartError> {
-        Ok(Self {
-            server_id: DEPLOYMENT_SERVER_ID.to_string(),
-            owner_localparts: parse_owner_localparts(
-                std::env::var(OWNER_ENV).unwrap_or_default().as_str(),
-            )?,
-            account_domain: None,
-        })
-    }
-
-    /// The same configuration after startup has validated it with
-    /// [`BootstrapMembershipConfig::try_from_env`]. A list with an entry
-    /// outside the profile cannot reach a running server; were one present,
-    /// it would name no owner at all rather than fold an entry onto an
-    /// account.
-    pub fn from_env() -> Self {
-        Self::try_from_env().unwrap_or_else(|error| {
-            warn!(%error, "ignoring server-owner configuration outside the identity profile");
-            Self {
-                server_id: DEPLOYMENT_SERVER_ID.to_string(),
-                owner_localparts: Vec::new(),
-                account_domain: None,
-            }
-        })
-    }
-
-    /// The same configuration for a deployment whose accounts live at
-    /// `account_domain`. Every path that provisions membership passes it.
-    pub fn serving(mut self, account_domain: &str) -> Self {
-        self.account_domain = Some(account_domain.to_owned());
-        self
-    }
-
-    /// Construct a deployment membership configuration with an explicit list
-    /// of canonical owner localparts (e.g. from a per-tenant manifest).
-    pub fn with_owners(owner_localparts: Vec<String>) -> Self {
+    /// The deployment membership of a tenant whose administrators are
+    /// `admins`: each is provisioned as the deployment's owner, every other
+    /// account as a member.
+    pub fn for_admins(admins: TenantAdmins) -> Self {
         Self {
             server_id: DEPLOYMENT_SERVER_ID.to_string(),
-            owner_localparts,
-            account_domain: None,
+            admins,
         }
     }
 
     #[cfg(test)]
-    pub fn new(owner_localparts: Vec<String>) -> Self {
-        Self::with_owners(owner_localparts)
+    pub fn new(admins: TenantAdmins) -> Self {
+        Self::for_admins(admins)
     }
 
-    /// Whether the account with exactly this stored localpart is a
-    /// configured owner. The localpart is compared exactly: an account whose
-    /// name differs from an entry only in case is not an owner.
-    pub fn is_owner(&self, localpart: &str) -> bool {
-        self.owner_localparts.iter().any(|owner| owner == localpart)
+    /// The administrators this configuration provisions as owners.
+    pub fn admins(&self) -> &TenantAdmins {
+        &self.admins
     }
 
-    /// Whether `user_jid` may be provisioned as a deployment owner: its
-    /// stored localpart is a configured owner, the JID is that account's
-    /// bare JID, and its domain is the served account domain when one was
-    /// given. Any other subject, a remote account in particular, gets no
-    /// privileged grant from bootstrap.
-    fn owner_subject(&self, user_jid: &str, localpart: &str) -> bool {
-        if !self.is_owner(localpart) {
-            return false;
-        }
-        let Ok(jid) = AuthzUserJid::parse_exact(user_jid) else {
-            return false;
-        };
-        let jid = jid.jid();
-        jid.node().is_some_and(|node| node.as_str() == localpart)
-            && self
-                .account_domain
-                .as_deref()
-                .is_none_or(|domain| jid.domain().as_str() == domain)
+    /// The domain of the accounts this configuration is for.
+    fn account_domain(&self) -> &str {
+        self.admins.domain().as_str()
     }
 
-    /// All server-owner localparts, canonical and deduplicated.
-    pub fn owner_localparts(&self) -> &[String] {
-        &self.owner_localparts
+    /// Whether `user_jid` is exactly the bare JID of a configured
+    /// administrator. The comparison is the canonical text's equality: an
+    /// account whose name differs from an administrator's only in case, or
+    /// that is at another domain, is not one.
+    fn owner_subject(&self, user_jid: &str) -> bool {
+        AuthzUserJid::parse_exact(user_jid)
+            .ok()
+            .is_some_and(|jid| self.admins.admits(jid.jid()))
     }
-}
-
-/// A `WADDLE_SERVER_OWNER_LOCALPARTS` entry outside the identity profile.
-/// The entry is named, since it is operator configuration, not account data
-/// read from a store.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "WADDLE_SERVER_OWNER_LOCALPARTS entry {entry:?} is not a localpart in canonical form \
-     (write the exact account name, without a domain): {reason}"
-)]
-pub struct OwnerLocalpartError {
-    pub entry: String,
-    pub reason: IdentityError,
-}
-
-/// Parse an owner list separated by commas, spaces, tabs or line breaks (LF
-/// or CRLF). Each entry must be a canonical localpart exactly as written;
-/// duplicates are removed.
-pub fn parse_owner_localparts(value: &str) -> Result<Vec<String>, OwnerLocalpartError> {
-    let mut localparts: Vec<String> = Vec::new();
-    for entry in owner_entries(value) {
-        parse_localpart(entry).map_err(|reason| OwnerLocalpartError {
-            entry: entry.to_owned(),
-            reason,
-        })?;
-        if !localparts.iter().any(|existing| existing == entry) {
-            localparts.push(entry.to_owned());
-        }
-    }
-    Ok(localparts)
-}
-
-fn owner_entries(value: &str) -> impl Iterator<Item = &str> {
-    value
-        .split([',', ' ', '\n', '\r', '\t'])
-        .filter(|entry| !entry.is_empty())
 }
 
 pub async fn provision_user_membership_for_tenant(
@@ -152,23 +64,15 @@ pub async fn provision_user_membership_for_tenant(
     tenant_id: Option<&TenantId>,
     config: &BootstrapMembershipConfig,
     user_jid: &str,
-    xmpp_localpart: &str,
 ) -> Result<(), String> {
     let subject = Subject::user(user_jid);
-    if config.is_owner(xmpp_localpart) && !config.owner_subject(user_jid, xmpp_localpart) {
-        warn!(
-            "Refused to provision deployment ownership for an account outside the served \
-             account domain"
-        );
-    }
-    if config.owner_subject(user_jid, xmpp_localpart) {
+    if config.owner_subject(user_jid) {
         let object = Object::new(ObjectType::Server, config.server_id.as_str());
         let tuple = Tuple::new(object, Relation::new("owner"), subject);
         write_tuple_if_absent_for_tenant(permission_actor, tenant_id, tuple).await?;
 
         debug!(
             user_jid = %user_jid,
-            xmpp_localpart = %xmpp_localpart,
             relation = "owner",
             "Provisioned deployment owner membership"
         );
@@ -181,7 +85,6 @@ pub async fn provision_user_membership_for_tenant(
 
     debug!(
         user_jid = %user_jid,
-        xmpp_localpart = %xmpp_localpart,
         relation = "member",
         "Provisioned bootstrap membership"
     );
@@ -192,10 +95,8 @@ pub async fn provision_user_membership(
     permission_actor: &ActorRef<PermissionActor>,
     config: &BootstrapMembershipConfig,
     user_jid: &str,
-    xmpp_localpart: &str,
 ) -> Result<(), String> {
-    provision_user_membership_for_tenant(permission_actor, None, config, user_jid, xmpp_localpart)
-        .await
+    provision_user_membership_for_tenant(permission_actor, None, config, user_jid).await
 }
 
 pub async fn reconcile_user_membership_for_tenant(
@@ -203,15 +104,13 @@ pub async fn reconcile_user_membership_for_tenant(
     tenant_id: &TenantId,
     config: &BootstrapMembershipConfig,
     user_jid: &str,
-    xmpp_localpart: &str,
 ) -> Result<(), String> {
-    if config.owner_subject(user_jid, xmpp_localpart) {
+    if config.owner_subject(user_jid) {
         return provision_user_membership_for_tenant(
             permission_actor,
             Some(tenant_id),
             config,
             user_jid,
-            xmpp_localpart,
         )
         .await;
     }
@@ -235,24 +134,16 @@ pub async fn reconcile_user_membership_for_tenant(
         }
     }
 
-    provision_user_membership_for_tenant(
-        permission_actor,
-        Some(tenant_id),
-        config,
-        user_jid,
-        xmpp_localpart,
-    )
-    .await
+    provision_user_membership_for_tenant(permission_actor, Some(tenant_id), config, user_jid).await
 }
 
 pub async fn reconcile_user_membership(
     permission_actor: &ActorRef<PermissionActor>,
     config: &BootstrapMembershipConfig,
     user_jid: &str,
-    xmpp_localpart: &str,
 ) -> Result<(), String> {
-    if config.owner_subject(user_jid, xmpp_localpart) {
-        return provision_user_membership(permission_actor, config, user_jid, xmpp_localpart).await;
+    if config.owner_subject(user_jid) {
+        return provision_user_membership(permission_actor, config, user_jid).await;
     }
 
     let subject = Subject::user(user_jid);
@@ -271,7 +162,7 @@ pub async fn reconcile_user_membership(
         }
     }
 
-    provision_user_membership(permission_actor, config, user_jid, xmpp_localpart).await
+    provision_user_membership(permission_actor, config, user_jid).await
 }
 
 fn map_write_tuple_result<M>(
@@ -315,7 +206,7 @@ pub async fn reconcile_existing_accounts(
 ) -> Result<(), String> {
     let users = db_actor
         .ask(DbQuery {
-            sql: "SELECT jid, xmpp_localpart FROM users".to_string(),
+            sql: "SELECT jid FROM users".to_string(),
             params: vec![],
         })
         .await
@@ -326,9 +217,6 @@ pub async fn reconcile_existing_accounts(
         let user_jid = row_value(&row, 0)
             .and_then(ValueExt::as_string)
             .map_err(|err| format!("failed decoding user jid: {err}"))?;
-        let localpart = row_value(&row, 1)
-            .and_then(ValueExt::as_string)
-            .map_err(|err| format!("failed decoding user localpart: {err}"))?;
         let subject = match AuthzUserJid::parse_exact(&user_jid) {
             Ok(subject) => subject,
             Err(error) => {
@@ -337,8 +225,7 @@ pub async fn reconcile_existing_accounts(
                 continue;
             }
         };
-        reconcile_user_membership(permission_actor, config, subject.jid().as_str(), &localpart)
-            .await?;
+        reconcile_user_membership(permission_actor, config, subject.jid().as_str()).await?;
     }
 
     let native_users = db_actor
@@ -364,8 +251,7 @@ pub async fn reconcile_existing_accounts(
                 continue;
             }
         };
-        reconcile_user_membership(permission_actor, config, subject.jid().as_str(), &username)
-            .await?;
+        reconcile_user_membership(permission_actor, config, subject.jid().as_str()).await?;
     }
 
     info!(
@@ -386,12 +272,10 @@ pub async fn reconcile_tenant_accounts(
     tenant_id: &TenantId,
     config: &BootstrapMembershipConfig,
 ) -> Result<(), String> {
-    let Some(account_domain) = config.account_domain.as_deref() else {
-        return Err("a tenant's membership reconciliation needs its account domain".to_string());
-    };
+    let account_domain = config.account_domain();
     let users = db_actor
         .ask(DbQuery {
-            sql: "SELECT jid, xmpp_localpart FROM users".to_string(),
+            sql: "SELECT jid FROM users".to_string(),
             params: vec![],
         })
         .await
@@ -402,11 +286,8 @@ pub async fn reconcile_tenant_accounts(
         let user_jid = row_value(&row, 0)
             .and_then(ValueExt::as_string)
             .map_err(|err| format!("failed decoding user jid: {err}"))?;
-        let localpart = row_value(&row, 1)
-            .and_then(ValueExt::as_string)
-            .map_err(|err| format!("failed decoding user localpart: {err}"))?;
         match AuthzUserJid::parse_exact(&user_jid) {
-            Ok(subject) => accounts.push((subject, localpart)),
+            Ok(subject) => accounts.push(subject),
             Err(error) => {
                 skipped += 1;
                 warn_unrepresentable_account("users", error);
@@ -428,7 +309,7 @@ pub async fn reconcile_tenant_accounts(
             .and_then(ValueExt::as_string)
             .map_err(|err| format!("failed decoding native domain: {err}"))?;
         match AuthzUserJid::from_account_parts(&username, &domain) {
-            Ok(subject) => accounts.push((subject, username)),
+            Ok(subject) => accounts.push(subject),
             Err(error) => {
                 skipped += 1;
                 warn_unrepresentable_account("native_users", error);
@@ -436,16 +317,15 @@ pub async fn reconcile_tenant_accounts(
         }
     }
 
-    for (subject, localpart) in accounts
+    for subject in accounts
         .iter()
-        .filter(|(subject, _)| subject.jid().domain().as_str() == account_domain)
+        .filter(|subject| subject.jid().domain().as_str() == account_domain)
     {
         reconcile_user_membership_for_tenant(
             permission_actor,
             tenant_id,
             config,
             subject.jid().as_str(),
-            localpart,
         )
         .await?;
     }
@@ -456,6 +336,69 @@ pub async fn reconcile_tenant_accounts(
         "Reconciled bootstrap memberships for a tenant's existing accounts"
     );
     Ok(())
+}
+
+/// Write the deployment `owner` tuple of every administrator `config` names
+/// into the authorization store of the tenant `tenant_id`, whether or not the
+/// administrator's account exists yet. Idempotent.
+pub async fn provision_admin_owners(
+    permission_actor: &ActorRef<PermissionActor>,
+    tenant_id: &TenantId,
+    config: &BootstrapMembershipConfig,
+) -> Result<(), String> {
+    for admin in config.admins().jids() {
+        provision_user_membership_for_tenant(
+            permission_actor,
+            Some(tenant_id),
+            config,
+            admin.as_str(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Delete, from the authorization store of the tenant `tenant_id`, the
+/// deployment `owner` tuple of every user subject that is not one of the
+/// administrators `config` names, and return the accounts whose tuple was
+/// deleted. The configured administrators are the tenant's only owners: an
+/// administrator removed from the manifest loses the relation here.
+pub async fn revoke_removed_admin_owners(
+    permission_actor: &ActorRef<PermissionActor>,
+    tenant_id: &TenantId,
+    config: &BootstrapMembershipConfig,
+) -> Result<Vec<jid::BareJid>, String> {
+    let object = Object::new(ObjectType::Server, config.server_id.as_str());
+    let owner = Relation::new("owner");
+    let subjects = permission_actor
+        .ask(ForTenant::new(
+            tenant_id.clone(),
+            ListSubjects {
+                object: object.clone(),
+                relation: owner.clone(),
+            },
+        ))
+        .await
+        .map_err(|err| format!("failed listing deployment owners: {err}"))?;
+    let mut removed = Vec::new();
+    for subject in subjects {
+        if subject.subject_type != SubjectType::User || config.owner_subject(&subject.id) {
+            continue;
+        }
+        permission_actor
+            .ask(ForTenant::new(
+                tenant_id.clone(),
+                DeleteTuple {
+                    tuple: Tuple::new(object.clone(), owner.clone(), subject.clone()),
+                },
+            ))
+            .await
+            .map_err(|err| format!("failed revoking deployment ownership: {err}"))?;
+        if let Ok(jid) = subject.id.parse::<jid::BareJid>() {
+            removed.push(jid);
+        }
+    }
+    Ok(removed)
 }
 
 /// An account whose address cannot be an authorization subject (for example
@@ -486,32 +429,12 @@ mod tests {
     use crate::db::Database;
     use crate::permissions::{CheckPermission, Permission};
     use kameo::actor::Spawn;
+    use std::str::FromStr;
     use std::sync::Arc;
 
-    #[test]
-    fn parses_owner_localparts_from_env_style_list() {
-        assert_eq!(
-            parse_owner_localparts(" rawkode,icepuma\nrandax rawkode "),
-            Ok(vec![
-                "rawkode".to_owned(),
-                "icepuma".to_owned(),
-                "randax".to_owned()
-            ])
-        );
-        // A list written with CRLF line endings, as a Windows-edited env
-        // file or secret produces.
-        assert_eq!(
-            parse_owner_localparts("rawkode\r\nicepuma\r\n"),
-            Ok(vec!["rawkode".to_owned(), "icepuma".to_owned()])
-        );
-        for refused in [
-            "Rawkode",
-            "rawkode@waddle.social",
-            "@rawkode",
-            "stra\u{df}e",
-        ] {
-            assert!(parse_owner_localparts(refused).is_err(), "{refused}");
-        }
+    fn config_for(admins: &[&str]) -> BootstrapMembershipConfig {
+        let domain = jid::DomainPart::from_str("example.com").expect("domain");
+        BootstrapMembershipConfig::new(TenantAdmins::parse(&domain, admins).expect("admins"))
     }
 
     #[tokio::test]
@@ -522,14 +445,18 @@ mod tests {
                 .expect("database"),
         );
         let actor = PermissionActor::spawn(PermissionActor::new_for_tests(db));
-        let config = BootstrapMembershipConfig::new(vec!["rawkode".to_string()]);
+        let config = config_for(&["rawkode@example.com"]);
 
-        // Bootstrap provisions deployment ownership only for the account's
-        // own bare JID, so the subjects are account JIDs.
-        provision_user_membership(&actor, &config, "rawkode@example.com", "rawkode")
+        // Bootstrap provisions deployment ownership only for an
+        // administrator's exact bare JID, so the subjects are account JIDs.
+        provision_user_membership(&actor, &config, "rawkode@example.com")
             .await
             .expect("owner");
-        provision_user_membership(&actor, &config, "alice@example.com", "alice")
+        provision_user_membership(&actor, &config, "alice@example.com")
+            .await
+            .expect("member");
+        // The same localpart at another domain is not the administrator.
+        provision_user_membership(&actor, &config, "rawkode@other.example")
             .await
             .expect("member");
 
@@ -549,8 +476,17 @@ mod tests {
             })
             .await
             .expect("member check");
+        let impostor = actor
+            .ask(CheckPermission {
+                subject: Subject::user("rawkode@other.example"),
+                permission: Permission::Owner,
+                object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+            })
+            .await
+            .expect("impostor check");
         assert!(owner.allowed);
         assert!(member.allowed);
+        assert!(!impostor.allowed);
     }
 
     #[tokio::test]
@@ -561,7 +497,7 @@ mod tests {
                 .expect("database"),
         );
         let actor = PermissionActor::spawn(PermissionActor::new_for_tests(db));
-        let config = BootstrapMembershipConfig::new(vec!["rawkode".to_string()]);
+        let config = config_for(&["rawkode@example.com"]);
 
         actor
             .ask(WriteTuple {
@@ -574,7 +510,7 @@ mod tests {
             .await
             .expect("write admin");
 
-        reconcile_user_membership(&actor, &config, "user-admin", "alice")
+        reconcile_user_membership(&actor, &config, "user-admin")
             .await
             .expect("reconcile");
 
