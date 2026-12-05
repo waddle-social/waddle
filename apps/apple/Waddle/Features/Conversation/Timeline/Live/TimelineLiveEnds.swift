@@ -32,9 +32,7 @@ struct TimelineLiveMarker: View {
                     let sample = geometry.bounds(of: .scrollView).flatMap { viewport -> Sample? in
                         guard !viewport.isEmpty else { return nil }
                         return Sample(
-                            // "Pinned" allows two points: with the Xcode 26.1 SDK a scroll to the
-                            // marker can rest a point short of it, and the fill then never ran.
-                            generation: generation, onScreen: viewport.insetBy(dx: 0, dy: -2).intersects(frame),
+generation: generation, onScreen: viewport.intersects(frame),
                             near: viewport.insetBy(dx: 0, dy: -48).intersects(frame), focused: focused
                         )
                     }

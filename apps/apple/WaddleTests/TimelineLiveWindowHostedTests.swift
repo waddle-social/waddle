@@ -262,6 +262,7 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
         // The lazy stack is not held to a figure: it was seen to hold the reader, to move them
         // by the row's height, and to move them by more, depending on which rows it had built.
         XCTAssertGreaterThanOrEqual(lazy.displacement, -1, "The lazy list moved the reader up")
+        XCTAssertLessThanOrEqual(lazy.displacement, 100, "The lazy list moved the reader further than seen before (90.5 pt)")
     }
 
     func testDisappearingRowCannotEraseItsReplacementsRecordedEntry() {
@@ -308,12 +309,14 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
                 XCTAssertTrue(room.settle {
                     room.state?.revision == room.timeline.revision && room.rows.entries[id]?.item == replacement
                         && room.frame(of: id) == nil
-                })
-                try room.reveal(position: position)
-                XCTAssertEqual(room.rows.entries[id]?.item, room.timeline.feedItem(at: position))
-                XCTAssertEqual(room.state?.mode, .live)
-                room.returnToLiveEdge()
+                }, "revision \(String(describing: room.state?.revision)) of \(room.timeline.revision), entry current \(room.rows.entries[id]?.item == replacement), frame \(String(describing: room.frame(of: id))), mode \(String(describing: room.state?.mode)), rendered \(String(describing: room.state?.renderedRange)), pending \(String(describing: room.state?.isScrollPending)), at edge \(String(describing: room.state?.isAtLiveEdge))")
             }
+            // Revealed once, at the end. After a reveal SwiftUI was seen to bring the row back to
+            // the centre when it next changed size, although this host had scrolled away, so
+            // revealing between the changes left the row on screen for the next one.
+            try room.reveal(position: position)
+            XCTAssertEqual(room.rows.entries[id]?.item, room.timeline.feedItem(at: position))
+            XCTAssertEqual(room.state?.mode, .live)
         }
     }
 

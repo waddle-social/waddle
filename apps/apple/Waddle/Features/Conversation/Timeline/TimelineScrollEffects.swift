@@ -43,7 +43,12 @@ struct TimelineScrollEffects: ViewModifier {
 
     private func redeliver() {
         guard redelivers, let pending else { return }
-        DispatchQueue.main.async { start(pending) }
+        DispatchQueue.main.async {
+            // Not across a hand-over to the lazy list: its rows are not laid out yet, and that
+            // list starts its own scrolls.
+            guard model.mode == .live, !model.awaitsLazyStack else { return }
+            start(pending)
+        }
     }
 
     /// Starts a queued scroll once: a second delivery finds it no longer queued.

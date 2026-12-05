@@ -14,6 +14,13 @@ final class TimelineWindowModel {
             case reveal(String)
             case unread(String)
             case keyboard(String)
+
+            var isLiveEdge: Bool {
+                switch self {
+                case .latest, .follow: true
+                case .keepPlace, .reveal, .unread, .keyboard: false
+                }
+            }
         }
 
         let generation: Int
@@ -521,6 +528,10 @@ final class TimelineWindowModel {
             }
         }
         reenterIfPossible()
+        // Only a scroll to the live edge leaves the marker where it was last seen. After a scroll
+        // to a message the last position may be from before it, and acting on it could trim the
+        // target away; the marker reports again for the new generation.
+        if !finished.destination.isLiveEdge { liveMarkerSample = nil }
         if mode == .live, !isScrollPending, let sample = liveMarkerSample {
             applyLiveMarker(
                 onScreen: sample.onScreen, near: sample.near, generation: completedScrollGeneration, focused: focused
