@@ -57,6 +57,10 @@ struct TimelineScroller: View {
                     TimelineLiveStack(chunks: model.chunks, entries: feed.entries) {
                         TimelineLiveOlderEnd(model: model, timeline: timeline, header: header, range: range, revision: revision)
                     } liveEdge: {
+                        // The marker is the very end of the content, below the bottom spacing, so
+                        // a scroll to it rests where the list rests by itself. With the spacing
+                        // after it, every follow and trim moved the list by that much.
+                        Color.clear.frame(height: Theme.Spacing.s)
                         TimelineLiveMarker(model: model, id: Self.liveEdgeID, enabled: !range.isEmpty)
                     }
                     .onGeometryChange(for: TimelineLiveLayoutSample.self) { geometry in
@@ -67,7 +71,6 @@ struct TimelineScroller: View {
                     } action: { sample in
                         model.estimateFirstPaint(viewport: Double(sample.viewport), height: Double(sample.height), count: sample.count)
                     }
-                    .padding(.bottom, Theme.Spacing.s)
                 } else {
                     lazyStack(feed: feed, timeline: timeline)
                 }
@@ -150,10 +153,14 @@ struct TimelineScroller: View {
         if model.window.reachesOldest {
             // The last grow shows the header for a moment before the list is put back in place.
             let state = session.history.state(of: conversation)
-            TimelineHistoryHeader(state: state, header: header, onLoadOlder: loadOlder)
+            let canReenterLive = keepsNewestRowsLive && !newestFirst
+            TimelineHistoryHeader(
+                state: state, header: header, loadsOnAppear: !canReenterLive || !state.failed, onLoadOlder: loadOlder
+            )
+                .modifier(TimelineLazyHistoryVisibility(model: model, state: state, enabled: canReenterLive))
                 .onChange(of: state) { _, state in model.historyStateChanged(state) }
                 .onDisappear { model.historyHeaderDisappeared() }
-                .onChange(of: model.isScrollPending) {
+                .onChange(of: model.isScrollPending, initial: canReenterLive && state.failed) {
                     if model.takeWaitingHistoryLoad() { loadOlder() }
                 }
         } else {

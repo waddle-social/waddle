@@ -42,6 +42,8 @@ final class TimelineWindowModel {
     @ObservationIgnored private var deferredKeyboardTarget: String?
     @ObservationIgnored private var hasRevealed = false
     @ObservationIgnored private var historyLoadWaits = false
+    @ObservationIgnored private var historyHeaderBlocksReentry = false
+    @ObservationIgnored private var historyHeaderVisible: Bool?
     @ObservationIgnored private var deferredHistoryLoadInProgress = false
 
     @ObservationIgnored private(set) var mode = TimelineListMode.lazy
@@ -52,6 +54,10 @@ final class TimelineWindowModel {
     @ObservationIgnored private var resolving = false
     @ObservationIgnored private var awaitsLazyMarker = false
     @ObservationIgnored private var liveMarkerGeneration: Int?
+    /// The latest geometry of the live-edge marker in live mode, taken whenever it changes,
+    /// also during a scroll. A marker that does not move reports nothing, so whatever needs
+    /// to know where it is after a scroll reads this instead of waiting for a report.
+    @ObservationIgnored private var liveMarkerSample: (onScreen: Bool, near: Bool)?
     /// Set on entering live mode until the list has come to rest at the live edge. A plain
     /// stack is first laid out from its top, where the older end would look "reached".
     @ObservationIgnored private var landingAttempts: Int?
@@ -75,13 +81,12 @@ final class TimelineWindowModel {
     var renderedRange: Range<Int> { mode == .live ? projection.range : window.range }
     var chunks: [TimelineChunks.Chunk] { projection.partition.chunks }
     var canFillLive: Bool {
-        mode == .live && isMarkerOnScreen && !isScrollPending && liveMarkerGeneration == completedScrollGeneration
+        mode == .live && liveEndsReady && liveMarkerSample?.onScreen == true
             && projection.range.lowerBound > window.range.lowerBound
     }
+    var liveEndsReady: Bool { landingAttempts == nil && !isScrollPending }
     /// Before a new geometry sample, the last near-edge report still describes the landing.
-    var fillHoldsEdge: Bool {
-        isMarkerOnScreen || (isAtLiveEdge && liveMarkerGeneration != completedScrollGeneration)
-    }
+    var fillHoldsEdge: Bool { liveMarkerSample?.onScreen == true }
     /// Read by views that must be re-evaluated with the list, whatever SwiftUI makes of their inputs.
     var listUpdate: Int { invalidation }
     var isScrollPending: Bool { scroll != nil || !inFlight.isEmpty }
@@ -179,13 +184,17 @@ final class TimelineWindowModel {
 
     private func reenterIfPossible() {
         guard mode == .lazy, !awaitsLazyStack, !hasDeferredTarget, !historyLoadWaits,
-              !deferredHistoryLoadInProgress, let index = previousIndex, !index.isEmpty,
+              !deferredHistoryLoadInProgress, !(window.reachesOldest && historyHeaderBlocksReentry),
+              let index = previousIndex, !index.isEmpty,
               TimelineListMode.canReenter(eligible: eligible, isAtLiveEdge: isAtLiveEdge,
                                          isScrollPending: isScrollPending) else { return }
         mode = .live
+        historyHeaderBlocksReentry = false
+        historyHeaderVisible = nil
         landingAttempts = 0
         awaitsLazyMarker = false
         liveMarkerGeneration = nil
+        liveMarkerSample = nil
         projection.reset(in: window.range, index: index, count: firstPaintCount)
         schedule(.follow(animated: false))
         if !resolving { invalidation += 1 }
@@ -216,7 +225,7 @@ final class TimelineWindowModel {
 
     func reachedLiveOlderEnd(
         range: Range<Int>, revision: UInt64, generation: Int,
-        controlVisible: Bool, historyActionable: Bool, explicit: Bool
+        controlVisible: Bool, historyActionable: Bool, explicit: Bool, historyFailed: Bool = false
     ) {
         guard mode == .live, landingAttempts == nil || explicit, !range.isEmpty, range == renderedRange,
               revision == self.revision,
@@ -230,12 +239,25 @@ final class TimelineWindowModel {
               ) else { return }
         // If both ends fit, the lazy header must still get its deferred load
         // before the marker can bring the list back into live mode.
-        if !controlVisible, historyActionable { historyLoadWaits = true }
+        if !controlVisible, historyActionable {
+            historyHeaderVisible = true
+            historyHeaderBlocksReentry = true
+            // Merely exposing a retry control must not retry a failed page.
+            historyLoadWaits = !historyFailed || explicit
+        }
         leaveLive(keeping: projection.partition.chunks.first?.rowIDs.first)
     }
 
-    func liveMarker(onScreen: Bool, near: Bool, generation: Int) {
-        guard mode == .live, generation == completedScrollGeneration, !isScrollPending else { return }
+    func liveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String? = nil) {
+        guard mode == .live else { return }
+        liveMarkerSample = (onScreen, near)
+        // Acted on now if nothing is moving the list, else when that scroll ends.
+        guard !isScrollPending else { return }
+        applyLiveMarker(onScreen: onScreen, near: near, generation: completedScrollGeneration, focused: focused)
+    }
+
+    private func applyLiveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String?) {
+        let wasLanding = landingAttempts != nil
         if let attempts = landingAttempts {
             if near {
                 landingAttempts = nil
@@ -256,7 +278,16 @@ final class TimelineWindowModel {
         isMarkerOnScreen = onScreen
         // A fill may resume only after geometry has described the completed scroll.
         // Moving within the near-edge band can also pause or resume it.
-        if fresh || markerChanged { scrollUpdate += 1 }
+        if fresh || markerChanged || wasLanding { scrollUpdate += 1 }
+        if onScreen, focused == nil, window.range.count > sizes.size + sizes.step,
+           let index = previousIndex {
+            // Traffic may have stopped while the reader was away. Drop the excess only
+            // after exact geometry confirms their return, keeping the newest rows mounted.
+            window.trimToLatest(in: index)
+            projection.resolve(in: window.range, index: index, firstPaintCount: firstPaintCount)
+            schedule(.follow(animated: false))
+            invalidation += 1
+        }
     }
 
     func estimateFirstPaint(viewport: Double, height: Double, count: Int) {
@@ -395,9 +426,33 @@ final class TimelineWindowModel {
         return historyLoadWaits
     }
 
+    func lazyHistoryHeaderAppeared(_ state: HistoryState) {
+        guard enabled, !newestFirst, mode == .lazy, window.reachesOldest, historyHeaderVisible == nil else { return }
+        // A short list can report its newest marker before the header's first geometry.
+        // Keep the mounted header until a settled sample tells us whether it is visible.
+        historyHeaderVisible = true
+        historyHeaderBlocksReentry = historyKeepsHeader(state)
+    }
+
+    private func historyKeepsHeader(_ state: HistoryState) -> Bool {
+        state.isLoading || state.failed || (state.hasLoadedLatest && state.hasMoreOlder)
+    }
+
+    func lazyHistoryHeaderVisibility(_ visible: Bool, state: HistoryState, generation: Int) {
+        guard enabled, !newestFirst, mode == .lazy, window.reachesOldest,
+              generation == completedScrollGeneration else { return }
+        // A transient layout during handoff or scrolling must not release the block.
+        guard visible || (!isScrollPending && !awaitsLazyStack) else { return }
+        historyHeaderVisible = visible
+        historyHeaderBlocksReentry = visible && historyKeepsHeader(state)
+        reenterIfPossible()
+    }
+
     func historyHeaderDisappeared() {
-        guard historyLoadWaits else { return }
+        historyHeaderVisible = nil
+        guard historyLoadWaits || historyHeaderBlocksReentry else { return }
         historyLoadWaits = false
+        historyHeaderBlocksReentry = false
         reenterIfPossible()
     }
 
@@ -416,7 +471,11 @@ final class TimelineWindowModel {
     }
 
     func historyStateChanged(_ state: HistoryState) {
-        // Do not bounce back into a visible retry header and start the failed load again.
+        // Empty nonterminal pages do not change the viewport. Keep the visible
+        // header in lazy mode through loading, failure and further publications.
+        if enabled, !newestFirst, mode == .lazy {
+            historyHeaderBlocksReentry = historyHeaderVisible == true && historyKeepsHeader(state)
+        }
         guard !state.isLoading, !state.failed else { return }
         reenterIfPossible()
     }
@@ -456,6 +515,11 @@ final class TimelineWindowModel {
             }
         }
         reenterIfPossible()
+        if mode == .live, !isScrollPending, let sample = liveMarkerSample {
+            applyLiveMarker(
+                onScreen: sample.onScreen, near: sample.near, generation: completedScrollGeneration, focused: focused
+            )
+        }
         if mode == .live { scrollUpdate += 1 } else { invalidation += 1 }
     }
 

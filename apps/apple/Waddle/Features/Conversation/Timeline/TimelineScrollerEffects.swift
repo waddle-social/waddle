@@ -27,10 +27,12 @@ struct TimelineScrollerEffects: ViewModifier {
         let range: Range<Int>
         let revision: UInt64
         let generation: Int
+        // A pause and resume can coalesce without the view ever seeing a nil request.
+        let update: Int
     }
 
     func body(content: Content) -> some View {
-        let _ = model.scrollUpdate
+        let update = model.scrollUpdate
         // A scroll that ends in lazy mode invalidates the list, not `scrollUpdate`; without
         // this the settled state never reaches the controls or the test observer.
         let _ = model.listUpdate
@@ -39,7 +41,7 @@ struct TimelineScrollerEffects: ViewModifier {
         let current = mode == model.mode && renderedRange == model.renderedRange && revision == timeline.revision
             && !model.awaitsLazyStack
         let fill = current && model.canFillLive
-            ? FillRequest(range: renderedRange, revision: revision, generation: model.completedScrollGeneration) : nil
+            ? FillRequest(range: renderedRange, revision: revision, generation: model.completedScrollGeneration, update: update) : nil
         let renderState = current ? didRender.map { _ in
             TimelineRenderState(
                 range: model.window.range, mode: mode, renderedRange: renderedRange,

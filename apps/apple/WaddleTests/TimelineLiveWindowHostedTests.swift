@@ -43,6 +43,35 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
         }
     }
 
+    func testReturningToLiveEdgeTrimsFiveHundredArrivalsWithoutMovingNewestRow() throws {
+        try withTimelineHostedRoom(keepsRowsLive: true) { room in
+            room.scroll(to: .bottom, inset: room.viewportHeight * 2)
+            XCTAssertTrue(room.settle { room.state?.isAtLiveEdge == false })
+            publishArrivals(500, in: room)
+            XCTAssertTrue(room.settle { room.state?.renderedRange == 1_850..<2_500 })
+            XCTAssertEqual(room.state?.mode, .live)
+            let newest = room.timeline.feedIndex.id(at: 2_499)
+            let revision = room.timeline.revision
+            // Observe the newest row before the marker is visible. The clip scrolls
+            // synchronously, so its offset delta gives the row's position at the edge
+            // before SwiftUI can trim, independent of row/marker callback ordering.
+            room.scroll(to: .bottom, inset: 20)
+            XCTAssertTrue(room.settle { room.state?.range.count == 650 && room.newestIsVisible })
+            let before = try XCTUnwrap(room.frame(of: newest))
+            let beforeOffset = room.offset
+            room.scroll(to: .bottom)
+            let direction: CGFloat = room.scrollView.contentView.isFlipped ? 1 : -1
+            let topAtEdge = before.top - direction * (room.offset - beforeOffset)
+            XCTAssertTrue(room.settle {
+                room.state?.mode == .live && room.state?.range == 2_350..<2_500
+                    && room.state?.renderedRange == 2_350..<2_500 && room.newestIsVisible
+            })
+            let after = try XCTUnwrap(room.frame(of: newest))
+            XCTAssertEqual(after.top, topAtEdge, accuracy: 1)
+            XCTAssertEqual(room.timeline.revision, revision)
+        }
+    }
+
     func testReachingTheOlderEndSwitchesAtOldestRenderedRowThenGrows() throws {
         try withTimelineHostedRoom(keepsRowsLive: true) { room in
             let before = try XCTUnwrap(room.state)

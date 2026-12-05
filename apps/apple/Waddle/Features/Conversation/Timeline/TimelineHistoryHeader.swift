@@ -67,6 +67,46 @@ struct TimelineHistoryHeader: View {
     }
 }
 
+/// Lazy rows may stay mounted outside the viewport. Only a visible, nonterminal
+/// header should prevent re-entry into the live stack.
+struct TimelineLazyHistoryVisibility: ViewModifier {
+    let model: TimelineWindowModel
+    let state: HistoryState
+    let enabled: Bool
+
+    private struct Sample: Equatable, Sendable {
+        let generation: Int
+        let visible: Bool
+        let state: HistoryState
+        let settled: Bool
+    }
+
+    func body(content: Content) -> some View {
+        if enabled {
+            let _ = model.listUpdate
+            let generation = model.completedScrollGeneration
+            let settled = !model.isScrollPending && !model.awaitsLazyStack
+            content.background {
+                GeometryReader { geometry in
+                    let frame = CGRect(origin: .zero, size: geometry.size)
+                    let sample = geometry.bounds(of: .scrollView).flatMap { viewport -> Sample? in
+                        guard !viewport.isEmpty else { return nil }
+                        return Sample(generation: generation, visible: viewport.intersects(frame), state: state, settled: settled)
+                    }
+                    Color.clear.onChange(of: sample, initial: true) { _, sample in
+                        guard let sample else { return }
+                        model.lazyHistoryHeaderVisibility(sample.visible, state: sample.state, generation: sample.generation)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .onAppear { model.lazyHistoryHeaderAppeared(state) }
+        } else {
+            content
+        }
+    }
+}
+
 /// "Today", "Yesterday", weekday or date between days (web `wd-divider`).
 struct TimelineDaySeparator: View {
     let day: Date

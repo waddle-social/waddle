@@ -95,17 +95,104 @@ final class TimelineLiveWindowModelTests: XCTestCase {
             XCTAssertTrue(model.beginScrolling(pending))
             advance(model, in: timeline)
             XCTAssertEqual(model.renderedRange, next)
+            // The marker did not move, so it reports nothing: the fill goes on from where
+            // it last was, without waiting for a sample that would never come.
             model.endScrolling(pending)
-            // Until a fresh marker sample, the completed scroll may have landed away.
-            advance(model, in: timeline)
-            XCTAssertEqual(model.renderedRange, next)
-            reportLiveMarker(model, near: true)
         }
 
         advance(model, in: timeline)
         XCTAssertEqual(model.renderedRange, model.window.range)
         XCTAssertNil(model.scroll)
         XCTAssertFalse(model.showsJump)
+    }
+
+    func testReentryFillStartsWithEitherMarkerOrdering() async throws {
+        for trigger in ["arrival", "jump", "own send", "own send at edge"] {
+            for markerBeforeSettlement in [false, true] {
+                let (timeline, model) = makeTimeline()
+                try await growLazyWindow(model, in: timeline)
+                if trigger == "jump" {
+                    model.jumpToLatest(in: timeline.feedIndex)
+                    let jump = try XCTUnwrap(model.scroll)
+                    XCTAssertTrue(model.beginScrolling(jump))
+                    reportLazyMarker(model)
+                    model.endScrolling(jump)
+                } else {
+                    if trigger != "own send" { reportLazyMarker(model) }
+                    timeline.publish(timeline.items + [row(2_000, live: true, mine: trigger != "arrival")])
+                    synchronize(model, with: timeline)
+                    if trigger == "own send" {
+                        let jump = try XCTUnwrap(model.scroll)
+                        XCTAssertEqual(jump.destination, .latest)
+                        XCTAssertTrue(model.beginScrolling(jump))
+                        reportLazyMarker(model)
+                        model.endScrolling(jump)
+                    } else {
+                        try finishScroll(model)
+                    }
+                }
+                XCTAssertEqual(model.mode, .live, trigger)
+                let landing = try XCTUnwrap(model.scroll)
+                XCTAssertTrue(model.beginScrolling(landing))
+                if markerBeforeSettlement {
+                    // Taken as the marker's position, acted on when the scroll ends.
+                    reportLiveMarker(model, near: true)
+                    XCTAssertFalse(model.canFillLive)
+                }
+                let update = model.scrollUpdate
+                model.endScrolling(landing)
+                XCTAssertGreaterThan(model.scrollUpdate, update)
+                if !markerBeforeSettlement {
+                    XCTAssertFalse(model.canFillLive, "Nothing is known about the marker yet")
+                    reportLiveMarker(model, near: true)
+                }
+                // Either order starts the fill; a marker that does not move reports only once.
+                XCTAssertTrue(model.canFillLive, trigger)
+                let before = model.renderedRange
+                advance(model, in: timeline)
+                XCTAssertEqual(model.renderedRange.lowerBound, before.lowerBound - 5)
+            }
+        }
+    }
+
+    func testReturningToExactMarkerTrimsOversizedLiveWindowWithoutPublication() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        for _ in 0..<25 {
+            advance(model, in: timeline)
+            try finishScroll(model)
+        }
+        reportLiveMarker(model, near: false)
+        timeline.publish(timeline.items + (2_000..<2_500).map { row($0, live: true) })
+        synchronize(model, with: timeline)
+        XCTAssertEqual(model.window.range, 1_850..<2_500)
+        let revision = timeline.revision
+        let retained = Array(model.chunks.suffix(30))
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        XCTAssertEqual(model.window.range.count, 650)
+        model.liveMarker(onScreen: true, near: true, generation: model.completedScrollGeneration,
+                         focused: timeline.feedIndex.id(at: 2_499))
+        XCTAssertEqual(model.window.range.count, 650)
+        let focused = timeline.feedIndex.id(at: 2_499)
+        model.focus(focused, in: timeline.feedIndex)
+        let keyboard = try XCTUnwrap(model.scroll)
+        reportLiveMarker(model, near: true)
+        XCTAssertEqual(model.window.range.count, 650)
+        XCTAssertTrue(model.beginScrolling(keyboard))
+        reportLiveMarker(model, near: true)
+        XCTAssertEqual(model.window.range.count, 650)
+        model.endScrolling(keyboard, focused: focused)
+        model.liveMarker(onScreen: true, near: true, generation: model.completedScrollGeneration, focused: focused)
+        XCTAssertEqual(model.window.range.count, 650)
+        reportLiveMarker(model, near: true)
+        XCTAssertEqual(model.mode, .live)
+        XCTAssertEqual(model.window.range, 2_350..<2_500)
+        XCTAssertEqual(model.renderedRange, model.window.range)
+        XCTAssertEqual(model.chunks, retained)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+        XCTAssertEqual(timeline.revision, revision)
+        try finishScroll(model)
+        XCTAssertNil(model.scroll)
     }
 
     func testLiveFollowSettlementDoesNotInvalidateTheFeedObservation() throws {
@@ -204,7 +291,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         synchronize(model, with: timeline)
         try finishScroll(model)
         XCTAssertEqual(model.mode, .live)
-        // A single live arrival now trims the oversized live window.
+        // An oversized live window is bounded again after the follow settles.
         timeline.publish(timeline.items + [row(2_191, live: true)])
         synchronize(model, with: timeline)
         try finishScroll(model)
@@ -455,6 +542,110 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(timeline.revision, revision)
         XCTAssertEqual(model.mode, .live)
         XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+    }
+
+    func testVisibleHistoryHeaderBlocksReentryAcrossEmptyNonterminalPagesAndFailure() async throws {
+        let (timeline, model) = makeTimeline(count: 3)
+        try finishScroll(model)
+        model.reachedLiveOlderEnd(
+            range: model.renderedRange, revision: timeline.revision, generation: model.completedScrollGeneration,
+            controlVisible: false, historyActionable: true, explicit: false
+        )
+        await appearLazyStack(model)
+        XCTAssertTrue(model.historyLoadMustWait())
+        try finishScroll(model)
+        reportLazyMarker(model)
+        XCTAssertTrue(model.takeWaitingHistoryLoad())
+        var history = HistoryState()
+        history.hasLoadedLatest = true
+        history.hasMoreOlder = true
+        model.lazyHistoryHeaderVisibility(true, state: history, generation: model.completedScrollGeneration)
+        let revision = timeline.revision
+        for page in 0..<3 {
+            history.isLoading = true
+            model.historyStateChanged(history)
+            history.isLoading = false
+            history.olderCursor = "before-\(page)"
+            model.historyStateChanged(history)
+            model.historyLoadFinished(history)
+            XCTAssertEqual(model.mode, .lazy)
+            model.lazyHistoryHeaderVisibility(true, state: history, generation: model.completedScrollGeneration)
+            XCTAssertEqual(model.mode, .lazy)
+            XCTAssertEqual(timeline.revision, revision)
+            XCTAssertFalse(model.takeWaitingHistoryLoad(), "No automatic next page")
+        }
+        history.failed = true
+        model.historyStateChanged(history)
+        model.historyLoadFinished(history)
+        var reacted = timeline.items
+        reacted[2].reactions = [ReactionGroup(emoji: "👍", count: 1, includesMine: false, reactors: ["bob"])]
+        timeline.publish(reacted)
+        synchronize(model, with: timeline)
+        XCTAssertEqual(model.mode, .lazy)
+        XCTAssertFalse(model.takeWaitingHistoryLoad(), "A failed load needs an explicit retry")
+        model.lazyHistoryHeaderVisibility(false, state: history, generation: model.completedScrollGeneration)
+        XCTAssertEqual(model.mode, .live)
+    }
+
+    func testInitialLazyHeaderAppearanceBlocksReentryUntilItsVisibilityIsKnown() throws {
+        let timeline = ConversationTimeline(conversation: roomConversation)
+        timeline.publish((0..<3).map { row($0) })
+        let model = TimelineWindowModel()
+        model.synchronize(with: timeline, reveal: timeline.feedIndex.id(at: 1), keepsNewestRowsLive: true)
+        var history = HistoryState()
+        history.hasLoadedLatest = true
+        model.lazyHistoryHeaderAppeared(history)
+        try finishScroll(model)
+        reportLazyMarker(model)
+        XCTAssertEqual(model.mode, .lazy)
+        model.lazyHistoryHeaderVisibility(true, state: history, generation: model.completedScrollGeneration)
+        XCTAssertEqual(model.mode, .lazy)
+        model.lazyHistoryHeaderVisibility(false, state: history, generation: model.completedScrollGeneration)
+        XCTAssertEqual(model.mode, .live)
+    }
+
+    func testFailedLiveHistoryHeaderDefersRetryOnlyOnExplicitActivation() async throws {
+        for explicit in [false, true] {
+            let (timeline, model) = makeTimeline(count: 3)
+            try finishScroll(model)
+            model.reachedLiveOlderEnd(
+                range: model.renderedRange, revision: timeline.revision, generation: model.completedScrollGeneration,
+                controlVisible: false, historyActionable: true, explicit: explicit, historyFailed: true
+            )
+            XCTAssertEqual(model.mode, .lazy)
+            await appearLazyStack(model)
+            try finishScroll(model)
+            reportLazyMarker(model)
+            XCTAssertEqual(model.mode, .lazy)
+            XCTAssertEqual(model.takeWaitingHistoryLoad(), explicit)
+        }
+    }
+
+    func testShortRoomHeaderReevaluatesWhenLandingReadinessChanges() throws {
+        for headerFirst in [false, true] {
+            let (timeline, model) = makeTimeline(count: 3)
+            let opening = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(opening))
+            model.endScrolling(opening)
+            func reportHeader() {
+                model.reachedLiveOlderEnd(
+                    range: model.renderedRange, revision: timeline.revision, generation: model.completedScrollGeneration,
+                    controlVisible: false, historyActionable: true, explicit: false
+                )
+            }
+            XCTAssertFalse(model.liveEndsReady)
+            if headerFirst {
+                reportHeader()
+                XCTAssertEqual(model.mode, .live)
+            }
+            let update = model.scrollUpdate
+            reportLiveMarker(model, near: true)
+            XCTAssertTrue(model.liveEndsReady)
+            XCTAssertGreaterThan(model.scrollUpdate, update)
+            // Readiness is part of the header sample, even when its geometry did not change.
+            reportHeader()
+            XCTAssertEqual(model.mode, .lazy)
+        }
     }
 
     func testClearingHistoryWaitWhenHeaderDisappearsAllowsReentry() async throws {
