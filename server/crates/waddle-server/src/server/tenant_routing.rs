@@ -41,6 +41,7 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
     RejectedManifestFile, TenantManifestSpec,
 };
+use crate::server::tenant_admins::{TenantAdmins, TenantAdminsError};
 use crate::server::tenant_calls::{calls_policy_from_spec, InvalidTenantCalls};
 use crate::server::tenant_purge::{TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_quotas::TenantQuotas;
@@ -69,8 +70,10 @@ pub struct ResolvedTenant {
     pub muc_domain: DomainPart,
     /// Canonical Spaces component bare JID for this tenant (`spaces.<xmpp_domain>`).
     pub spaces_jid: BareJid,
-    /// Configured owner localparts for this tenant.
-    pub owners: Vec<String>,
+    /// The tenant's administrators, resolved from its manifest `admins` (for
+    /// the default tenant of a manifest-less deployment,
+    /// `WADDLE_SERVER_ADMINS`).
+    pub admins: TenantAdmins,
     /// Extra browser origins trusted for this tenant (manifest `corsOrigins`).
     pub cors_origins: Vec<Origin>,
     /// Origin of the web app whose `/api/giphy` proxy serves this tenant's
@@ -94,7 +97,7 @@ impl ResolvedTenant {
         xmpp_domain: DomainPart,
         muc_domain: DomainPart,
         spaces_jid: BareJid,
-        owners: Vec<String>,
+        admins: TenantAdmins,
     ) -> anyhow::Result<Self> {
         let parsed_base = Url::parse(base_url.trim_end_matches('/'))
             .map_err(|err| anyhow::anyhow!("invalid base_url {base_url:?}: {err}"))?;
@@ -111,7 +114,7 @@ impl ResolvedTenant {
             xmpp_domain,
             muc_domain,
             spaces_jid,
-            owners,
+            admins,
             cors_origins: Vec::new(),
             gif_proxy_origin: None,
             quotas: TenantQuotas::default(),
@@ -255,6 +258,11 @@ pub enum TenantRoutingError {
         tenant_id: String,
         source: InvalidTenantCalls,
     },
+    #[error("invalid admins for tenant '{tenant_id}': {source}")]
+    InvalidAdmins {
+        tenant_id: String,
+        source: TenantAdminsError,
+    },
     #[error("invalid gif proxy origin for tenant '{tenant_id}': {reason}")]
     InvalidGifProxyOrigin { tenant_id: String, reason: String },
     #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
@@ -297,6 +305,7 @@ impl TenantRoutingError {
             Self::InvalidCorsOrigin { .. } => TenantManifestRejection::InvalidCorsOrigin,
             Self::InvalidRooms { .. } => TenantManifestRejection::InvalidRooms,
             Self::InvalidCalls { .. } => TenantManifestRejection::InvalidCalls,
+            Self::InvalidAdmins { .. } => TenantManifestRejection::InvalidAdmins,
             Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
             Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
             Self::InvalidTrustedHome { .. } => TenantManifestRejection::InvalidTrustedHome,
@@ -417,12 +426,17 @@ impl TenantRoutingTable {
             .is_some_and(|peers| peers.contains(to))
     }
 
-    /// `fallback`, the default tenant, with the quotas and calls policy a
-    /// manifest naming it sets: the fallback is built before any manifest is
-    /// read. Its manifest was validated when the table was built.
-    fn fallback_with_quotas(&self, fallback: &ResolvedTenant) -> ResolvedTenant {
+    /// `fallback`, the default tenant, with the administrators, quotas and
+    /// calls policy a manifest naming it sets: the fallback is built before
+    /// any manifest is read. Its manifest was validated when the table was
+    /// built; a default tenant with no manifest keeps the administrators the
+    /// deployment is configured with (`WADDLE_SERVER_ADMINS`).
+    fn fallback_with_manifest(&self, fallback: &ResolvedTenant) -> ResolvedTenant {
         let mut tenant = fallback.clone();
         if let Some(spec) = self.spec_of(&fallback.tenant_id) {
+            if let Ok(admins) = TenantAdmins::parse(&fallback.xmpp_domain, &spec.admins) {
+                tenant.admins = admins;
+            }
             tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
             tenant.calls = calls_policy_from_spec(spec.calls.as_ref()).unwrap_or_default();
         }
@@ -442,7 +456,7 @@ impl TenantRoutingTable {
             .cloned()
             .collect();
         if seen.insert(fallback.tenant_id.clone()) {
-            tenants.push(self.fallback_with_quotas(fallback));
+            tenants.push(self.fallback_with_manifest(fallback));
         }
         tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
         tenants
@@ -658,6 +672,16 @@ impl TenantHostResolver {
         self.fallback.clone()
     }
 
+    /// The deployment's default tenant as the current routing table
+    /// describes it: [`Self::fallback_tenant`] with the administrators,
+    /// quotas and calls policy of the manifest that names it, when one does.
+    pub fn default_tenant(&self) -> ResolvedTenant {
+        match self.snapshot() {
+            Ok(table) => table.fallback_with_manifest(&self.fallback),
+            Err(_) => self.fallback.clone(),
+        }
+    }
+
     /// Return the current immutable routing snapshot.
     pub fn snapshot(&self) -> Result<Arc<TenantRoutingTable>, TenantHostError> {
         self.table
@@ -755,7 +779,7 @@ impl TenantHostResolver {
         }
         if matches(&self.fallback) {
             return Some(match self.snapshot() {
-                Ok(table) => table.fallback_with_quotas(&self.fallback),
+                Ok(table) => table.fallback_with_manifest(&self.fallback),
                 Err(_) => self.fallback.clone(),
             });
         }
@@ -1066,6 +1090,13 @@ impl TenantHostResolver {
                 (muc, spaces)
             };
 
+        let admins = TenantAdmins::parse(&xmpp_domain, &spec.admins).map_err(|source| {
+            TenantRoutingError::InvalidAdmins {
+                tenant_id: spec.tenant_id.clone(),
+                source,
+            }
+        })?;
+
         let raw_hosts: Vec<&str> = if spec.hostnames.is_empty() {
             vec![tenant_id.as_str()]
         } else {
@@ -1161,7 +1192,7 @@ impl TenantHostResolver {
                     xmpp_domain: xmpp_domain.clone(),
                     muc_domain: muc_domain.clone(),
                     spaces_jid: spaces_jid.clone(),
-                    owners: spec.owners.clone(),
+                    admins: admins.clone(),
                     cors_origins: cors_origins.clone(),
                     gif_proxy_origin: gif_proxy_origin.clone(),
                     quotas,

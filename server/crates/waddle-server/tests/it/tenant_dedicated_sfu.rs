@@ -37,7 +37,9 @@ fn default_tenant() -> ResolvedTenant {
         DomainPart::from_str("waddle.social").expect("domain"),
         DomainPart::from_str("muc.waddle.social").expect("muc domain"),
         BareJid::from_str("spaces.waddle.social").expect("spaces jid"),
-        Vec::new(),
+        waddle_server::server::tenant_admins::TenantAdmins::none(
+            &DomainPart::from_str("waddle.social").expect("domain"),
+        ),
     )
     .expect("default tenant")
 }
@@ -55,7 +57,7 @@ fn sfu_block() -> serde_json::Value {
 }
 
 fn manifest(tenant_id: &str, sfu: Option<serde_json::Value>) -> TenantManifestSpec {
-    let mut body = json!({"tenantId": tenant_id, "hostnames": [format!("chat.{tenant_id}")]});
+    let mut body = json!({"tenantId": tenant_id, "admins": [], "hostnames": [format!("chat.{tenant_id}")]});
     if let Some(sfu) = sfu {
         body["calls"] = json!({ "sfu": sfu });
     }

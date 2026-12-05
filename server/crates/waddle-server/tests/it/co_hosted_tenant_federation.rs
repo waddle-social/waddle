@@ -63,7 +63,7 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
         openfga_model_id: None,
-        owners: Vec::new(),
+        admins: vec![format!("admin@{tenant_id}")],
         placement_mode: None,
         hostnames: vec![host.to_owned()],
         auth_providers: Vec::new(),
@@ -926,7 +926,9 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
         "example.com".parse().expect("domain"),
         "muc.example.com".parse().expect("muc domain"),
         "spaces.example.com".parse().expect("spaces jid"),
-        Vec::new(),
+        waddle_server::server::tenant_admins::TenantAdmins::none(
+            &"example.com".parse().expect("domain"),
+        ),
     )
     .expect("fallback tenant");
     let id = |raw: &str| waddle_broker_core::identity::TenantId::parse(raw).expect("tenant id");

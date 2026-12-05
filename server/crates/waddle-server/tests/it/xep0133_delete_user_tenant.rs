@@ -43,7 +43,7 @@ impl Fixture {
         let manifest = TenantManifestSpec {
             tenant_id: TENANT.to_owned(),
             hostnames: vec!["waddle.rawkode.chat".to_owned()],
-            owners: vec!["rawkode".to_owned()],
+            admins: vec![format!("rawkode@{TENANT}")],
             ..Default::default()
         };
         let state = websocket_state_with_tenants(&[manifest]).await;

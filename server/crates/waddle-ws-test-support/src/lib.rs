@@ -307,10 +307,10 @@ impl TestServer {
                 &test_profile_publish_token,
             )
             // The fixed test account ("admin") is always provisioned as a
-            // server owner so integration tests can exercise owner-gated
+            // tenant admin so integration tests can exercise owner-gated
             // operations (MUC creation, Space node creation, etc.)
             .env("WADDLE_TEST_SQL_TOKEN", &test_sql_token)
-            .env("WADDLE_SERVER_OWNER_LOCALPARTS", "admin")
+            .env("WADDLE_SERVER_ADMINS", "admin@localhost")
             .env("WADDLE_HTTP_ADDR", "127.0.0.1:0")
             .env("WADDLE_XMPP_DOMAIN", "localhost")
             .env("WADDLE_STORAGE", "tenant-turso")

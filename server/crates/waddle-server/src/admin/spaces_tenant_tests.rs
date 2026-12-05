@@ -23,7 +23,7 @@ fn jid(raw: &str) -> BareJid {
 async fn two_tenants() -> Arc<AppState> {
     let manifest = serde_json::from_value(serde_json::json!({
         "tenantId": "rawkode.chat",
-        "owners": ["rawkode"],
+        "admins": ["rawkode@rawkode.chat"],
     }))
     .expect("manifest");
     let state = multi_tenant_state(&[manifest], vec![jid(DEFAULT_OWNER)]).await;

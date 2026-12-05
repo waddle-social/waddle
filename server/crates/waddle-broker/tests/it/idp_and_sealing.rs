@@ -283,7 +283,7 @@ fn reject_scram_native_users_for_credentials_and_policy() {
     ));
 
     let flags = CellAssertedAdminFlags {
-        in_server_owner_localparts: true,
+        is_tenant_admin: true,
         pubsub_owner_affiliation: true,
     };
     assert!(matches!(
@@ -295,7 +295,7 @@ fn reject_scram_native_users_for_credentials_and_policy() {
 #[test]
 fn reject_cell_admin_flags_without_idp_admin_proof() {
     let cell_flags = CellAssertedAdminFlags {
-        in_server_owner_localparts: true,
+        is_tenant_admin: true,
         pubsub_owner_affiliation: true,
     };
     // No IdP proof at all -> rejected even though both cell admin flags are true.
@@ -304,7 +304,7 @@ fn reject_cell_admin_flags_without_idp_admin_proof() {
         Err(AuthError::AdminProofRequired)
     ));
 
-    // Non-admin IdP proof -> rejected even though cell claims serverOwnerLocalparts & pubsub Owner.
+    // Non-admin IdP proof -> rejected even though cell claims tenant admins & pubsub Owner.
     let non_admin_intent = waddle_broker::VerifiedIdpIntent {
         account_id: AccountId::new_v4(),
         tenant_id: tenant("alpha.waddle.social"),

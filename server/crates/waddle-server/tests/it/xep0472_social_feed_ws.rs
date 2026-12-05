@@ -36,7 +36,7 @@ async fn setup() -> (TestServer, WsXmppClient) {
 
 /// Start a server with a regular (non-owner) member account seeded and
 /// connect as that member. Only `admin` is a server owner
-/// (`WADDLE_SERVER_OWNER_LOCALPARTS`), so `member` exercises the
+/// (`WADDLE_SERVER_ADMINS`), so `member` exercises the
 /// member-write path on the social feed.
 async fn setup_member() -> (TestServer, WsXmppClient) {
     let server = TestServer::start_with_extra_accounts(&[(MEMBER_USERNAME, MEMBER_PASSWORD)]);

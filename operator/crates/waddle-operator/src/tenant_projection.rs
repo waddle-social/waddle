@@ -45,8 +45,8 @@ pub struct TenantProjectionSpec {
     pub server_name: String,
     /// Tenant placement mode.
     pub placement_mode: TenantPlacementMode,
-    /// Tenant owner localparts.
-    pub owners: Vec<String>,
+    /// Tenant administrators: canonical bare JIDs at the tenant's own domain.
+    pub admins: Vec<String>,
     /// Provisioned OpenFGA store ID (when OpenFGA backend is active).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openfga_store_id: Option<String>,
@@ -100,7 +100,7 @@ impl TenantProjectionSpec {
             tenant_id: wt.spec.tenant_id.clone(),
             server_name: wt.spec.server_ref.name.clone(),
             placement_mode: wt.spec.placement_mode,
-            owners: wt.spec.owners.clone(),
+            admins: wt.spec.admins.clone(),
             openfga_store_id,
             openfga_model_id,
             auth_providers: wt
@@ -744,7 +744,7 @@ mod tests {
         json!({
             "serverRef": { "name": "waddle" },
             "tenantId": tenant_id,
-            "owners": ["rawkode"],
+            "admins": [format!("rawkode@{tenant_id}")],
             "ingress": { "mode": "Disabled", "hostnames": hostnames }
         })
     }
@@ -842,7 +842,7 @@ mod tests {
             "invalid",
             "uid-c",
             "2026-01-02T00:00:00Z",
-            json!({ "serverRef": { "name": "waddle" }, "tenantId": "waddle.social", "owners": [] }),
+            json!({ "serverRef": { "name": "waddle" }, "tenantId": "waddle.social", "admins": [] }),
         );
         let newcomer = tenant(
             "newcomer",

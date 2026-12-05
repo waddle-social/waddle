@@ -139,7 +139,7 @@ async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult 
     };
     let page = match run_users_list_query(
         runtime.db.global_actor(),
-        &scope.owners,
+        scope.admins.jids(),
         tenant_domain.as_str(),
         &args,
     )
@@ -223,8 +223,8 @@ impl Default for UsersListArgs {
 /// localpart of the last entry on the previous page; the next page
 /// starts strictly after it. The cursor is opaque to the client.
 ///
-/// `owners` is the configured server-owner JID set; entries whose
-/// JID matches an owner flip `has_owner_hat = true`. The flag is
+/// `owners` is the tenant's configured administrator JID set; entries whose
+/// JID matches an administrator flip `has_owner_hat = true`. The flag is
 /// derived per-row rather than via a SQL join so the helper has a
 /// single canonical source of truth (the same set
 /// [`is_tenant_community_owner`] consults).

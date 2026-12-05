@@ -25,7 +25,7 @@ fn id(raw: &str) -> TenantId {
 }
 
 fn manifest(tenant_id: &str) -> TenantManifestSpec {
-    serde_json::from_value(json!({ "tenantId": tenant_id, "hostnames": [tenant_id] }))
+    serde_json::from_value(json!({ "tenantId": tenant_id, "admins": [], "hostnames": [tenant_id] }))
         .expect("manifest")
 }
 

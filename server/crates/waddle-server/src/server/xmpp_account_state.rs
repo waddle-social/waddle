@@ -1,3 +1,6 @@
+use std::str::FromStr;
+
+use jid::DomainPart;
 use kameo::actor::ActorRef;
 use tracing::{debug, warn};
 use waddle_xmpp::XmppError;
@@ -5,6 +8,7 @@ use waddle_xmpp::XmppError;
 use crate::auth::{AuthError, NativeUserStore, RegisterRequest};
 use crate::permissions::{AuthzUserJid, PermissionActor};
 use crate::server::bootstrap_membership::{provision_user_membership, BootstrapMembershipConfig};
+use crate::server::tenant_admins::TenantAdmins;
 
 pub(crate) async fn lookup_scram_credentials(
     native_user_store: &NativeUserStore,
@@ -64,6 +68,14 @@ pub(crate) async fn register_native_user(
         }
     };
 
+    // In-band registration provisions members: a tenant's administrators are
+    // its manifest's, provisioned when the tenant is, never by registering.
+    let account_domain_admins = DomainPart::from_str(domain)
+        .map(|domain| TenantAdmins::none(&domain))
+        .map_err(|_| {
+            XmppError::not_acceptable(Some("Registration domain is not valid".to_string()))
+        })?;
+
     let request = RegisterRequest {
         username: username.to_string(),
         domain: domain.to_string(),
@@ -75,9 +87,8 @@ pub(crate) async fn register_native_user(
         Ok(user_id) => {
             provision_user_membership(
                 permission_actor,
-                &BootstrapMembershipConfig::from_env().serving(domain),
+                &BootstrapMembershipConfig::for_admins(account_domain_admins),
                 subject.jid().as_str(),
-                username,
             )
             .await
             .map_err(|err| {

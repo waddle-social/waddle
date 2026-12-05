@@ -100,9 +100,9 @@ It does not:
    enrolls through those rooms' own administration.
 
 2. **Retire the account** through the running server, with the XEP-0133
-   "Delete User" ad-hoc command (XEP-0050) as a configured owner of the
-   account's tenant (the server owners of the default tenant, the manifest
-   `owners` of another). An owner of a Space is not one. There is no offline command: Turso takes an exclusive lock on a
+   "Delete User" ad-hoc command (XEP-0050) as a configured admin of the
+   account's tenant (its manifest `admins`, exact bare JIDs; for a default
+   tenant without a manifest, `WADDLE_SERVER_ADMINS`). An owner of a Space is not one. There is no offline command: Turso takes an exclusive lock on a
    tenant's database file, so a second process cannot open it while the
    server runs, and the retirement needs the servers running to end the
    account's sessions.

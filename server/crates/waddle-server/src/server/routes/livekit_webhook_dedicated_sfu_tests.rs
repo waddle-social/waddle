@@ -32,7 +32,7 @@ const A_SECRET: &str = "tenant-a-api-secret-0123456789-abcd";
 const C_SECRET: &str = "tenant-c-api-secret-0123456789-abcd";
 
 fn manifest(tenant_id: &str, dedicated: bool) -> TenantManifestSpec {
-    let mut body = json!({ "tenantId": tenant_id, "hostnames": [tenant_id] });
+    let mut body = json!({ "tenantId": tenant_id, "admins": [], "hostnames": [tenant_id] });
     if dedicated {
         body["calls"] = json!({"sfu": {
             "wsUrl": format!("wss://livekit.{tenant_id}"),

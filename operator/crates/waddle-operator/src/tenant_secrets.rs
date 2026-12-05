@@ -202,7 +202,7 @@ mod tests {
         let mut spec = serde_json::json!({
             "serverRef": {"name": "waddle"},
             "tenantId": tenant_id,
-            "owners": ["owner"],
+            "admins": [format!("owner@{tenant_id}")],
         });
         if let Some(secret) = secret {
             spec["secretRef"] = serde_json::json!({"name": secret});

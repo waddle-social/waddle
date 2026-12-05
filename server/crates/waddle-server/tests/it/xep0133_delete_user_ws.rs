@@ -395,7 +395,7 @@ async fn xep0133_delete_user_does_not_retire_a_configured_owner_or_the_requester
             ("boss", "boss-delete-password"),
             ("alice", "alice-delete-password"),
         ],
-        &[("WADDLE_SERVER_OWNER_LOCALPARTS", "admin,boss")],
+        &[("WADDLE_SERVER_ADMINS", "admin@localhost,boss@localhost")],
     );
     let mut admin = connect(&server, "admin", server.fixed_account_password()).await;
 

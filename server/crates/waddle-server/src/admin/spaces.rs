@@ -1163,13 +1163,13 @@ async fn run_create(
         )));
     }
 
-    // Seed server-owners as PubSub owners on the new node so they can
+    // Seed the tenant's administrators as PubSub owners on the new node so they can
     // administer it. Mirrors `spaces_pubsub_seed::seed_owners_on_node`.
     crate::spaces_pubsub_seed::seed_owners_on_node(
         &runtime.pubsub_storage,
         &scope.spaces_jid,
         &localpart,
-        &scope.owners,
+        scope.admins.jids(),
         crate::spaces_pubsub_seed::OwnerSeedPolicy {
             issuance: &issuance,
             host_grants: &state.host_grants,

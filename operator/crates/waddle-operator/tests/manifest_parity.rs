@@ -33,8 +33,7 @@ struct ServerManifest {
     openfga_store_id: Option<String>,
     #[serde(default)]
     openfga_model_id: Option<String>,
-    #[serde(default)]
-    owners: Vec<String>,
+    admins: Vec<String>,
     #[serde(default)]
     placement_mode: Option<String>,
     #[serde(default)]
@@ -345,9 +344,18 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push(format!("cors origin {origin}"));
         }
     }
-    for owner in &manifest.owners {
-        if !is_canonical_localpart(owner) {
-            errors.push(format!("owner {owner}"));
+    // `TenantAdmins::parse`: at least one admin, each an exact canonical bare
+    // JID at the tenant's own domain, each listed once.
+    if manifest.admins.is_empty() {
+        errors.push("no admins".to_owned());
+    }
+    let mut seen_admins = std::collections::BTreeSet::new();
+    for admin in &manifest.admins {
+        let at_own_domain = admin.split_once('@').is_some_and(|(local, domain)| {
+            !admin.contains('/') && is_canonical_localpart(local) && domain == manifest.tenant_id
+        });
+        if !at_own_domain || !seen_admins.insert(admin.as_str()) {
+            errors.push(format!("admin {admin}"));
         }
     }
     // `federation_peers_of`: each peer a canonical tenant id other than the tenant's own.
@@ -826,8 +834,20 @@ fn values_the_server_rejects_never_pass_operator_validation() {
                 ingress.hostnames = vec!["ab--cd.rawkode.chat".to_owned()];
             }
         }),
-        ("owner that is not a canonical localpart", |wt| {
-            wt.spec.owners = vec!["Rawkode".to_owned()];
+        ("admin that is not a canonical localpart", |wt| {
+            wt.spec.admins = vec!["Rawkode@rawkode.chat".to_owned()];
+        }),
+        ("admin at another domain", |wt| {
+            wt.spec.admins = vec!["rawkode@waddle.social".to_owned()];
+        }),
+        ("admin with a resource", |wt| {
+            wt.spec.admins = vec!["rawkode@rawkode.chat/phone".to_owned()];
+        }),
+        ("duplicate admin", |wt| {
+            wt.spec.admins = vec![
+                "rawkode@rawkode.chat".to_owned(),
+                "rawkode@rawkode.chat".to_owned(),
+            ];
         }),
         ("federation peer naming the tenant itself", |wt| {
             if let Some(federation) = wt.spec.federation.as_mut() {

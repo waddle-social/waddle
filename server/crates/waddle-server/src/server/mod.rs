@@ -29,6 +29,7 @@ pub(crate) mod state_inventory;
 pub(crate) mod state_inventory_metrics;
 pub(crate) mod state_inventory_route;
 pub mod tenancy_bootstrap;
+pub mod tenant_admins;
 pub(crate) mod tenant_background;
 pub mod tenant_calls;
 pub mod tenant_extensions;
@@ -83,7 +84,7 @@ pub use routes::websocket::{spawn_decoupled_streaming_inference, StreamingInfere
 pub mod xmpp_state;
 
 pub use config::{ResolvedXmppDatabaseUrl, XmppAcmeConfig};
-pub use state::{resolve_server_owner_jids, AppState, AppStateDeps};
+pub use state::{AppState, AppStateDeps};
 
 use crate::config::ServerConfig;
 use crate::permissions::PermissionActor;

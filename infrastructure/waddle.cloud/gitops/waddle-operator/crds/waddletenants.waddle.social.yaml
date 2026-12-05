@@ -44,6 +44,19 @@ spec:
           spec:
             description: Declarative specification for a `WaddleTenant` resource.
             properties:
+              admins:
+                description: |-
+                  Canonical bare JIDs (`local@domain`, no resource) of the tenant's administrators
+                  (at least one). Each is an account of the tenant's own domain, written exactly as
+                  the account's address: lowercase, no trailing dot, nothing the server's identity
+                  profile would rewrite. An administrator holds deployment ownership of this tenant.
+                items:
+                  maxLength: 1277
+                  minLength: 3
+                  type: string
+                maxItems: 64
+                minItems: 1
+                type: array
               auth:
                 description: |-
                   Sign-in providers for this tenant. A tenant without providers has
@@ -433,15 +446,6 @@ spec:
                     - Disabled
                     type: string
                 type: object
-              owners:
-                description: Canonical XMPP localparts granted initial tenant owner privileges (at least one).
-                items:
-                  maxLength: 1023
-                  minLength: 1
-                  type: string
-                maxItems: 64
-                minItems: 1
-                type: array
               placementMode:
                 default: SharedPool
                 description: Tenant placement mode (`SharedPool` or `DedicatedCell`).
@@ -657,10 +661,13 @@ spec:
                 - message: spec.tenantId is immutable
                   rule: self == oldSelf
             required:
-            - owners
+            - admins
             - serverRef
             - tenantId
             type: object
+            x-kubernetes-validations:
+            - message: spec.admins entries must be accounts of the tenant's own domain (spec.tenantId)
+              rule: self.admins.all(admin, admin.endsWith('@' + self.tenantId))
           status:
             description: Observed status subresource for `WaddleTenant`.
             nullable: true

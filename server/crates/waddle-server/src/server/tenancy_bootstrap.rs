@@ -25,8 +25,11 @@ pub struct TenantManifestSpec {
     pub openfga_store_id: Option<String>,
     #[serde(default, alias = "openfga_model_id")]
     pub openfga_model_id: Option<String>,
-    #[serde(default)]
-    pub owners: Vec<String>,
+    /// The tenant's administrators: canonical bare JIDs (`local@domain`, no
+    /// resource) of accounts of the tenant's own domain. Required: a manifest
+    /// without `admins` is rejected (the operator always projects at least
+    /// one); an empty list names no administrator.
+    pub admins: Vec<String>,
     #[serde(default, alias = "placement_mode")]
     pub placement_mode: Option<String>,
     #[serde(default)]

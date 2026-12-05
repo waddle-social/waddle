@@ -1162,7 +1162,9 @@ mod tests {
             "other.test".parse().expect("domain"),
             "muc.other.test".parse().expect("MUC domain"),
             "spaces.other.test".parse().expect("Spaces JID"),
-            Vec::new(),
+            crate::server::tenant_admins::TenantAdmins::none(
+                &"other.test".parse().expect("domain"),
+            ),
         )
         .expect("other tenant");
 
