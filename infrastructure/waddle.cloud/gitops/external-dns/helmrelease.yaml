@@ -27,6 +27,8 @@ spec:
       - apps.waddle.chat
       - waddle.chat
       - waddle.social
+      - rawkode.chat
+      - rawkode.academy
     managedRecordTypes:
       - A
       - AAAA

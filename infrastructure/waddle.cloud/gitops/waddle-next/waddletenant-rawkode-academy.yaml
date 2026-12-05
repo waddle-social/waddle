@@ -1,0 +1,52 @@
+apiVersion: waddle.social/v1alpha1
+kind: WaddleTenant
+metadata:
+  name: rawkode-academy
+  namespace: waddle-next
+  labels:
+    app.kubernetes.io/part-of: waddle-next
+spec:
+  serverRef:
+    name: waddle
+  # David's personal server. XMPP domain: users are user@rawkode.academy;
+  # the server is reached at xmpp.rawkode.academy and the web client is
+  # waddle.chat.
+  tenantId: rawkode.academy
+  placementMode: SharedPool
+  deletionPolicy: Retain
+  admins:
+    - david@rawkode.academy
+  corsOrigins:
+    - https://waddle.chat
+  gifProxyOrigin: https://waddle.chat
+  rooms:
+    - id: chat
+      name: Chat
+      description: General member chat
+      default: true
+    - id: announcements
+      name: Announcements
+      description: Owner-posted announcements
+      kind: announcement
+  auth:
+    providers:
+      - id: rawkode-academy
+        displayName: Rawkode Academy
+        kind: oidc
+        clientId: waddle-rawkode-academy
+        issuer: https://id.rawkode.academy
+        scopes:
+          - openid
+          - profile
+          - email
+        usernameClaim: preferred_username
+        emailClaim: email
+  ingress:
+    mode: CustomDomain
+    hostnames:
+      - xmpp.rawkode.academy
+  quotas:
+    maxConcurrentConnections: 500
+    maxRooms: 500
+    maxStorageBytes: 5368709120
+    maxInferenceSpendMicrocents: 0
