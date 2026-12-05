@@ -308,4 +308,7 @@ pub struct StanzaContext<'a> {
     /// it may use calls, its room and participant limits and its join-token
     /// lifetime. Consulted at every join-token mint.
     pub calls: &'a waddle_sfu::TenantCallsPolicy,
+    /// The bounded `tenant` metric label of the tenant this connection belongs
+    /// to, stamped on its call-setup counters.
+    pub tenant: crate::telemetry::attributes::TenantLabel,
 }

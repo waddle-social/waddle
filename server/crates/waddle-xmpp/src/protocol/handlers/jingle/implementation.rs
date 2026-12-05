@@ -13,6 +13,7 @@ use super::{Arc, Mutex, MutexGuard};
 use super::{BareJid, Jid};
 use super::{
     CallControlRateLimitedSurface, CallSetupFailureReason, MetricAttribute, SfuDenialReason,
+    TenantLabel,
 };
 use super::{
     CallCorrelationId, CallId, Identity, MediaCapabilities, SessionBinding, SessionScopedTeardown,
@@ -57,23 +58,28 @@ pub const MIXER_LOCALPART: &str = "calls";
 #[derive(Clone, Copy)]
 pub(in crate::protocol::handlers::jingle) struct CallSetupAttempt {
     pub(in crate::protocol::handlers::jingle) live: bool,
+    tenant: TenantLabel,
 }
 
 impl CallSetupAttempt {
     /// Open an attempt, counting `attempted` when this really is a
     /// `session-initiate`.
-    pub(in crate::protocol::handlers::jingle) fn open(is_session_initiate: bool) -> Self {
+    pub(in crate::protocol::handlers::jingle) fn open(
+        is_session_initiate: bool,
+        tenant: TenantLabel,
+    ) -> Self {
         if is_session_initiate {
-            crate::telemetry::call::increment_call_setup_attempted();
+            crate::telemetry::call::increment_call_setup_attempted(tenant);
         }
         Self {
             live: is_session_initiate,
+            tenant,
         }
     }
 
     pub(in crate::protocol::handlers::jingle) fn ok(self) {
         if self.live {
-            crate::telemetry::call::increment_call_setup_ok();
+            crate::telemetry::call::increment_call_setup_ok(self.tenant);
         }
     }
 
@@ -84,12 +90,12 @@ impl CallSetupAttempt {
     pub(in crate::protocol::handlers::jingle) fn handed_to_router(
         self,
     ) -> Option<PendingCallSetupRoute> {
-        self.live.then(PendingCallSetupRoute::open)
+        self.live.then(|| PendingCallSetupRoute::open(self.tenant))
     }
 
     pub(in crate::protocol::handlers::jingle) fn failed(self, reason: CallSetupFailureReason) {
         if self.live {
-            crate::telemetry::call::increment_call_setup_failed(reason);
+            crate::telemetry::call::increment_call_setup_failed(reason, self.tenant);
         }
     }
 }
@@ -298,6 +304,7 @@ impl IqHandler for JingleHandler {
             if is_setup {
                 crate::telemetry::call::record_call_setup_rejected(
                     CallSetupFailureReason::BadRequest,
+                    ctx.tenant,
                 );
             }
             return error_reply(
@@ -325,6 +332,7 @@ impl IqHandler for JingleHandler {
             if is_setup {
                 crate::telemetry::call::record_call_setup_rejected(
                     CallSetupFailureReason::FederationUnsupported,
+                    ctx.tenant,
                 );
             }
             return error_reply(
@@ -350,6 +358,7 @@ impl IqHandler for JingleHandler {
                     if is_setup {
                         crate::telemetry::call::record_call_setup_rejected(
                             CallSetupFailureReason::BadRequest,
+                            ctx.tenant,
                         );
                     }
                     return error_reply(
@@ -385,6 +394,7 @@ impl IqHandler for JingleHandler {
                     tracing::warn!(jid = %initiator_bare, %exceeded, "rate-limit dropped session-initiate");
                     crate::telemetry::call::record_call_setup_rejected(
                         CallSetupFailureReason::RateLimited,
+                        ctx.tenant,
                     );
                     return error_reply(
                         iq,
@@ -431,7 +441,8 @@ impl JingleHandler {
         peer: Jid,
         ctx: &StanzaContext<'_>,
     ) -> Vec<OutboundEvent> {
-        let attempt = CallSetupAttempt::open(matches!(jingle.action, Action::SessionInitiate));
+        let attempt =
+            CallSetupAttempt::open(matches!(jingle.action, Action::SessionInitiate), ctx.tenant);
         let peer_full = match peer.clone().try_into_full() {
             Ok(full) => full,
             Err(_) => {
@@ -623,7 +634,8 @@ impl JingleHandler {
         // sessions addressed elsewhere so a malicious client can't
         // route a Muji session-initiate through a different
         // server-side component and pick up tokens.
-        let attempt = CallSetupAttempt::open(matches!(jingle.action, Action::SessionInitiate));
+        let attempt =
+            CallSetupAttempt::open(matches!(jingle.action, Action::SessionInitiate), ctx.tenant);
         let expected_mixer = calls_mixer_jid(ctx.domain);
         if peer.to_bare() != expected_mixer {
             attempt.failed(CallSetupFailureReason::BadRequest);
@@ -714,7 +726,13 @@ impl JingleHandler {
         let Some(room_jid) = self.resolve_mixer_session(ctx.full_jid, &jingle.sid.0) else {
             return unknown_session_reply(iq);
         };
-        self.dispatch_muji_action(iq, jingle, room_jid, ctx, CallSetupAttempt::open(false))
+        self.dispatch_muji_action(
+            iq,
+            jingle,
+            room_jid,
+            ctx,
+            CallSetupAttempt::open(false, ctx.tenant),
+        )
     }
 
     /// The room of the live mixer session `(full_jid, sid)`, or `None`

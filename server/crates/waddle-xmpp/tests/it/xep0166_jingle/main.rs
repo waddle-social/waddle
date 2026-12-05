@@ -106,6 +106,7 @@ fn ctx<'a>(jid: &'a FullJid) -> StanzaContext<'a> {
         full_jid: jid,
         occupant_session: None,
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+        tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: None,
     }
 }
@@ -1618,6 +1619,7 @@ fn dm_initiate_under(
         &iq,
         &StanzaContext {
             calls: policy,
+            tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
             domain: tenant_domain,
             ..ctx(&alice)
         },
