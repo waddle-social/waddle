@@ -44,15 +44,19 @@ enum HostedSplitShell {
         let deadline = ContinuousClock.now + .seconds(30)
         var wasSettled = false
         repeat {
-            view.layoutSubtreeIfNeeded()
-            view.displayIfNeeded()
-            CATransaction.flush()
-            _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
+            flushLayout(of: view)
             let isSettled = didRender() && !hasPendingLayout(view)
             if isSettled && wasSettled { return true }
             wasSettled = isSettled
         } while ContinuousClock.now < deadline
         return false
+    }
+
+    static func flushLayout(of view: NSView) {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        CATransaction.flush()
+        _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
     }
 
     /// A loaded timeline extends farther than the sidebar or composer.
@@ -66,15 +70,27 @@ enum HostedSplitShell {
     }
 
     static func scrollTimeline(_ scrollView: NSScrollView, to edge: VerticalEdge, inset: CGFloat = 0) {
+        let limits = timelineScrollLimits(in: scrollView)
+        let towardMinimum = (edge == .top) == scrollView.contentView.isFlipped
+        let target = towardMinimum
+            ? min(limits.lowerBound + inset, limits.upperBound)
+            : max(limits.upperBound - inset, limits.lowerBound)
+        scrollTimeline(scrollView, toOffset: target)
+    }
+
+    static func timelineScrollLimits(in scrollView: NSScrollView) -> ClosedRange<CGFloat> {
         let clip = scrollView.contentView
         let document = clip.documentRect
         // The ends lie beyond the document by the insets: the toolbar and the composer cover them.
         let insets = scrollView.contentInsets
         let minimum = document.minY - (clip.isFlipped ? insets.top : insets.bottom)
         let maximum = max(minimum, document.maxY + (clip.isFlipped ? insets.bottom : insets.top) - clip.bounds.height)
-        let towardMinimum = (edge == .top) == clip.isFlipped
-        let target = towardMinimum ? min(minimum + inset, maximum) : max(maximum - inset, minimum)
-        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
+        return minimum...maximum
+    }
+
+    static func scrollTimeline(_ scrollView: NSScrollView, toOffset offset: CGFloat) {
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: offset))
         scrollView.reflectScrolledClipView(clip)
     }
 
