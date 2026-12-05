@@ -16,8 +16,8 @@ use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use waddle_operator_crd::{
     tenant_claims, validate_tenant_spec, TenantAuthProvider, TenantDeletionPolicy,
-    TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode, TenantQuotasSpec,
-    TenantRoomSpec, WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
+    TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode, TenantPushSpec,
+    TenantQuotasSpec, TenantRoomSpec, WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
 };
 
 use crate::error::OperatorError;
@@ -73,6 +73,9 @@ pub struct TenantProjectionSpec {
     /// Optional tenant quotas (connections, rooms, storage and inference spend), enforced by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
+    /// The tenant's own APNs and FCM credentials (file references, never secrets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<TenantPushSpec>,
     /// Optional tenant extension policy (not enforced by the server yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<TenantExtensionsSpec>,
@@ -108,6 +111,7 @@ impl TenantProjectionSpec {
             federation: wt.spec.federation.clone(),
             rooms: wt.spec.rooms.clone(),
             quotas: wt.spec.quotas.clone(),
+            push: wt.spec.push.clone(),
             extensions: wt.spec.extensions.clone(),
             hostnames,
         }
@@ -1041,6 +1045,60 @@ mod tests {
         ))
         .expect("manifest");
         assert!(manifest.get("rooms").is_none());
+    }
+
+    #[test]
+    fn push_credentials_are_projected_into_the_manifest() {
+        let mut waddle = spec("waddle.social", &[]);
+        waddle["push"] = json!({
+            "apns": {
+                "keyFile": "/var/run/tenant-secrets/waddle.social/apns.p8",
+                "teamId": "TEAMA00000",
+                "keyId": "KEYA000000",
+                "bundleId": "social.waddle.app"
+            },
+            "fcm": {
+                "serviceAccountFile": "/var/run/tenant-secrets/waddle.social/fcm.json",
+                "projectId": "waddle-social",
+                "appId": "social.waddle.app.android"
+            }
+        });
+        let wt = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &wt,
+            None,
+            None,
+            wt.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert_eq!(
+            manifest["push"],
+            wt.spec
+                .push
+                .as_ref()
+                .map_or(json!(null), |p| serde_json::to_value(p).expect("push"))
+        );
+        assert_eq!(manifest["push"]["apns"]["teamId"], json!("TEAMA00000"));
+        assert_eq!(
+            manifest["push"]["fcm"]["serviceAccountFile"],
+            json!("/var/run/tenant-secrets/waddle.social/fcm.json")
+        );
+
+        // A tenant without credentials projects no push block.
+        let plain = tenant(
+            "rawkode-chat",
+            "uid-b",
+            "2026-01-01T00:00:00Z",
+            spec("rawkode.chat", &[]),
+        );
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &plain,
+            None,
+            None,
+            plain.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert!(manifest.get("push").is_none());
     }
 
     #[test]

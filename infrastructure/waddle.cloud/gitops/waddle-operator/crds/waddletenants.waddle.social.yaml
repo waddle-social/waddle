@@ -333,6 +333,75 @@ spec:
                 - SharedPool
                 - DedicatedCell
                 type: string
+              push:
+                description: |-
+                  Optional per-tenant APNs and FCM credentials (file references only), projected to
+                  the server. A tenant without them has no APNs or FCM delivery.
+                nullable: true
+                properties:
+                  apns:
+                    description: APNs token-based credentials of this tenant's iOS app.
+                    nullable: true
+                    properties:
+                      bundleId:
+                        description: 'The app''s bundle id, used as the APNs topic: 1 to 255 characters of `[A-Za-z0-9._-]`.'
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('^[A-Za-z0-9._-]{1,255}$')
+                      keyFile:
+                        description: |-
+                          The `.p8` token-signing key file: an absolute path under this tenant's directory of
+                          `WADDLE_TENANT_SECRETS_DIR`, without `..` components.
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.startsWith('/') && !self.matches('(^|/)\\.\\.(/|$)')
+                      keyId:
+                        description: 'Id of the key in `keyFile`: exactly 10 ASCII alphanumerics.'
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('^[A-Za-z0-9]{10}$')
+                      teamId:
+                        description: 'Apple Developer team id: exactly 10 ASCII alphanumerics.'
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('^[A-Za-z0-9]{10}$')
+                    required:
+                    - bundleId
+                    - keyFile
+                    - keyId
+                    - teamId
+                    type: object
+                  fcm:
+                    description: FCM credentials of this tenant's Android app.
+                    nullable: true
+                    properties:
+                      appId:
+                        description: 'The app''s Android application id: 1 to 255 characters of `[A-Za-z0-9._]`.'
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('^[A-Za-z0-9._]{1,255}$')
+                      projectId:
+                        description: 'The tenant''s Firebase / Google Cloud project id: 1 to 100 characters of `[a-z0-9.:-]`.'
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('^[a-z0-9.:-]{1,100}$')
+                      serviceAccountFile:
+                        description: |-
+                          The service-account JSON key file: an absolute path under this tenant's directory of
+                          `WADDLE_TENANT_SECRETS_DIR`, without `..` components.
+                        maxLength: 4096
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.startsWith('/') && !self.matches('(^|/)\\.\\.(/|$)')
+                    required:
+                    - appId
+                    - projectId
+                    - serviceAccountFile
+                    type: object
+                type: object
               quotas:
                 description: |-
                   Optional per-tenant connection, room, storage, and inference spend quotas, projected
