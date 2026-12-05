@@ -73,9 +73,27 @@
     "approvedModels": [
       "anthropic/claude-sonnet-4",
       "anthropic/claude-haiku-4.5",
-      "openai/gpt-4o-mini"
+      "openai/gpt-4o-mini",
+      "typesafe/jev-1.13"
     ],
-    "zdrRequired": true
+    "zdrRequired": true,
+    "modules": {
+      "ai-chatbot": {
+        "config": {
+          "deployment": "default",
+          "model": "anthropic/claude-haiku-4.5",
+          "provider": "openrouter"
+        }
+      },
+      "jev-judgments": {
+        "config": {
+          "credential_name": "default",
+          "deployment": "default",
+          "model": "typesafe/jev-1.13",
+          "provider": "openrouter"
+        }
+      }
+    }
   },
   "hostnames": [
     "next.apps.waddle.chat"
