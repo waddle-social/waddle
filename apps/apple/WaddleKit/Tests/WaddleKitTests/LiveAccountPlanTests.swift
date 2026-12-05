@@ -41,7 +41,9 @@ struct LiveAccountPlanTests {
 
     /// An account not used since launch ranks by when it was added.
     @Test func anAccountNeverUsedRanksByWhenItWasAdded() {
-        let old = account("a", at: 10), new = account("b", at: 20), shown = account("c", at: 0)
+        let old = account("a", at: 10)
+        let new = account("b", at: 20)
+        let shown = account("c", at: 0)
         let plan = LiveAccountPlan(accounts: [old, new, shown], shown: shown.key, lastUsed: [:], cap: 2)
         #expect(plan.live == [shown.key, new.key])
         #expect(plan.paused == [old.key])

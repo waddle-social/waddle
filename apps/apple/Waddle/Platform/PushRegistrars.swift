@@ -27,7 +27,7 @@ final class PushRegistrars {
     }
 
     private let kind: PushTokenKind
-    private let status: @MainActor (AccountKey, AppState.PushRegistrationStatus) -> Void
+    private let status: (@MainActor (AccountKey, AppState.PushRegistrationStatus) -> Void)?
     private var source: Source?
     /// A registrar holds its host weakly, so each is kept here with it.
     private var registrars: [AccountKey: (host: Host, registrar: PushTokenRegistrar)] = [:]
@@ -39,7 +39,7 @@ final class PushRegistrars {
 
     init(
         kind: PushTokenKind,
-        status: @escaping @MainActor (AccountKey, AppState.PushRegistrationStatus) -> Void = { _, _ in }
+        status: (@MainActor (AccountKey, AppState.PushRegistrationStatus) -> Void)? = nil
     ) {
         self.kind = kind
         self.status = status
@@ -124,7 +124,7 @@ final class PushRegistrars {
         for key in registrars.keys where !keys.contains(key) { registrars[key] = nil }
         for account in accounts where registrars[account.key] == nil {
             let key = account.key
-            let registrar = PushTokenRegistrar(kind: kind) { [status] in status(key, $0) }
+            let registrar = PushTokenRegistrar(kind: kind) { [status] in status?(key, $0) }
             let host = Host(account: account, coordinator: source.coordinator)
             if !isEnabled { registrar.setEnabled(false) }
             registrar.attach(host)

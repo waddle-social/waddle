@@ -46,7 +46,8 @@ final class PushRegistrarsTests: XCTestCase {
     }
 
     func testANewTokenRegistersEveryAccountWithItsOwnService() async throws {
-        let a = signIn("a"), b = signIn("b")
+        let a = signIn("a")
+        let b = signIn("b")
         registrars.didRegister(deviceToken: token)
         try await eventually { a.port.pushRegistrationRequests == ["abcd"] && b.port.pushRegistrationRequests == ["abcd"] }
         try await eventually {
@@ -58,7 +59,8 @@ final class PushRegistrarsTests: XCTestCase {
     /// The device repeats its token each time it is asked. An account that
     /// reconnected renews its registration; the others are left alone.
     func testARepeatedTokenRenewsOnlyTheAccountThatCameOnline() async throws {
-        let a = signIn("a"), b = signIn("b")
+        let a = signIn("a")
+        let b = signIn("b")
         registrars.didRegister(deviceToken: token)
         try await eventually {
             PushRegistrationStore.registration(for: a.owner) != nil && PushRegistrationStore.registration(for: b.owner) != nil
@@ -85,7 +87,8 @@ final class PushRegistrarsTests: XCTestCase {
     }
 
     func testTurningPushOffRetiresEveryAccountsRegistration() async throws {
-        let a = signIn("a"), b = signIn("b")
+        let a = signIn("a")
+        let b = signIn("b")
         registrars.didRegister(deviceToken: token)
         try await eventually {
             PushRegistrationStore.registration(for: a.owner) != nil && PushRegistrationStore.registration(for: b.owner) != nil

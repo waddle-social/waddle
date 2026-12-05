@@ -3,8 +3,8 @@ import WaddleKit
 
 /// Rings for an account that is not shown. The ringer and the system's
 /// call screen belong to the shown account, so such a call is a
-/// notification with Accept and Decline, wherever the app is; accepting it
-/// shows its account.
+/// notification with Accept and Decline and the notification sound,
+/// wherever the app is; accepting it shows its account.
 @MainActor
 final class BackgroundCallNotifier {
     struct Ring: Equatable {
@@ -47,7 +47,8 @@ final class BackgroundCallNotifier {
             posted[account.key] = nil
         }
         guard let ring, posted[account.key] == nil else { return }
-        notifications.postIncomingCall(sid: ring.sid, callerName: ring.callerName, isVideo: ring.isVideo, for: account)
+        notifications.postIncomingCall(
+            sid: ring.sid, callerName: ring.callerName, isVideo: ring.isVideo, for: account, isAudible: true)
         posted[account.key] = ring.sid
     }
 }

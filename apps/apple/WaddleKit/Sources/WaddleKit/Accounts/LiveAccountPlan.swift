@@ -16,7 +16,8 @@ public struct LiveAccountPlan: Equatable, Sendable {
         // The shown account first, then any that must not be paused (a call
         // is on), then the most recently used.
         func rank(_ account: Account) -> Int {
-            account.key == shown ? 0 : pinned.contains(account.key) ? 1 : 2
+            if account.key == shown { return 0 }
+            return pinned.contains(account.key) ? 1 : 2
         }
         let ranked = accounts.filter { !$0.needsSignIn }.sorted { a, b in
             if rank(a) != rank(b) { return rank(a) < rank(b) }

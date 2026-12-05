@@ -82,6 +82,7 @@ final class AppState {
     @ObservationIgnored private var hasBootstrapped = false
     @ObservationIgnored private var legacyRestoreTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var appActivityUpdate: Task<Void, Never>?
     /// Bumped whenever the shown account or the sign-in in progress changes.
     @ObservationIgnored private var sessionGeneration = 0
     @ObservationIgnored private var pendingNotificationActions: [(owner: AccountTarget, action: NotificationAction)] = []
@@ -750,10 +751,7 @@ final class AppState {
             for active in runtimes.sessions.values { active.coordinator.resume() }
             if hasBootstrapped { Task { await ensureSession() } }
         }
-        // Only the shown account is being looked at: another account's
-        // open conversation must not count as read.
-        guard let coordinator = session?.coordinator else { return }
-        Task { await coordinator.setAppActive(isActive) }
+        tellSessionsWhoIsLookedAt()
     }
 
     func performNotificationAction(_ action: NotificationControl.Action) {
@@ -837,14 +835,24 @@ final class AppState {
             #endif
             ringer.show(nil)
             DecryptedFileStore.purge()
-            Task {
-                await pdfAttachments.purge()
-                await previous.coordinator.setAppActive(false)
-            }
+            Task { await pdfAttachments.purge() }
         }
-        if let shown = session {
-            let isActive = notifications.isAppActive
-            Task { await shown.coordinator.setAppActive(isActive) }
+        tellSessionsWhoIsLookedAt()
+    }
+
+    /// Only the shown account is being looked at, and only while the app is
+    /// in front: another account's open conversation must not count as
+    /// read. One update runs after another and each reads who is shown when
+    /// it runs, so quick switches back and forth end on the truth.
+    private func tellSessionsWhoIsLookedAt() {
+        let previous = appActivityUpdate
+        appActivityUpdate = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            for active in Array(self.runtimes.sessions.values) {
+                let isLookedAt = self.session === active && self.notifications.isAppActive
+                await active.coordinator.setAppActive(isLookedAt)
+            }
         }
     }
 
@@ -1121,10 +1129,7 @@ final class AppState {
                 break
             }
         }
-        if session !== active {
-            // Nobody is looking at it.
-            Task { await active.coordinator.setAppActive(false) }
-        }
+        if session !== active { tellSessionsWhoIsLookedAt() }
         updateVoIPPush()
         if preferences.notificationsEnabled {
             Task { await notifications.requestAuthorization() }

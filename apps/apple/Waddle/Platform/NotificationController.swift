@@ -76,9 +76,19 @@ final class NotificationController: NSObject {
         ])
     }
 
-    /// Posts the ring for a call on a Mac, which plays its own ring. An
-    /// iPhone or iPad rings through the system's call screen instead.
-    func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: Account) {
+    /// Posts the ring for a call. The shown account's is silent: a Mac
+    /// plays its own ring, and an iPhone or iPad rings through the
+    /// system's call screen. A call on an account that is not shown has
+    /// neither, so its notification is `isAudible`.
+    func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: Account, isAudible: Bool = false) {
+        let content = Self.incomingCallContent(
+            sid: sid, callerName: callerName, isVideo: isVideo, account: account, isAudible: isAudible)
+        center.add(UNNotificationRequest(identifier: Self.callIdentifier(sid), content: content, trigger: nil))
+    }
+
+    nonisolated static func incomingCallContent(
+        sid: String, callerName: String, isVideo: Bool, account: Account, isAudible: Bool
+    ) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = callerName
         content.body = isVideo ? "Incoming video call" : "Incoming voice call"
@@ -89,7 +99,10 @@ final class NotificationController: NSObject {
             Identifier.callKey: sid,
         ]
         content.interruptionLevel = .timeSensitive
-        center.add(UNNotificationRequest(identifier: Self.callIdentifier(sid), content: content, trigger: nil))
+        // Whether it is heard is still the notification policy's call
+        // (Do Not Disturb, notifications off) when it is presented.
+        if isAudible { content.sound = .default }
+        return content
     }
 
     /// The call was answered, declined or is gone: its ring goes with it.

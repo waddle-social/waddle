@@ -88,7 +88,8 @@ private final class Device {
 struct AccountRuntimesTests {
     @Test func everyAccountOnTheDeviceGetsASession() async {
         let device = Device()
-        let a = device.add("a"), b = device.add("b")
+        let a = device.add("a")
+        let b = device.add("b")
         await device.runtimes.sync()
         #expect(device.runtimes.sessions[a.key]?.name == "a")
         #expect(device.runtimes.sessions[b.key]?.name == "b")
@@ -97,7 +98,9 @@ struct AccountRuntimesTests {
 
     @Test func accountsOverTheCapArePausedNotConnected() async {
         let device = Device(cap: 2)
-        let a = device.add("a"), b = device.add("b"), c = device.add("c")
+        let a = device.add("a")
+        let b = device.add("b")
+        let c = device.add("c")
         await device.runtimes.sync()
         // `a` is shown; of the others the one added last was used last.
         #expect(device.live == ["a", "c"])
@@ -107,7 +110,9 @@ struct AccountRuntimesTests {
 
     @Test func showingAPausedAccountConnectsItAndPausesTheLeastRecentlyUsed() async {
         let device = Device(cap: 2)
-        let a = device.add("a"), b = device.add("b"), c = device.add("c")
+        let a = device.add("a")
+        let b = device.add("b")
+        let c = device.add("c")
         await device.runtimes.sync()
         device.registry.select(b.key)
         await device.runtimes.sync()
@@ -131,7 +136,9 @@ struct AccountRuntimesTests {
 
     @Test func anAccountWithACallOnIsNotPaused() async {
         let device = Device(cap: 2)
-        let a = device.add("a"), b = device.add("b"), c = device.add("c")
+        let a = device.add("a")
+        let b = device.add("b")
+        let c = device.add("c")
         await device.runtimes.sync()
         device.registry.select(c.key)
         await device.runtimes.sync()
@@ -145,7 +152,9 @@ struct AccountRuntimesTests {
 
     @Test func aRefusedAccountIsMarkedAndItsPlaceGoesToAPausedOne() async {
         let device = Device(cap: 2)
-        let a = device.add("a"), b = device.add("b"), c = device.add("c")
+        let a = device.add("a")
+        let b = device.add("b")
+        let c = device.add("c")
         device.answers[c.key] = .needsSignIn
         await device.runtimes.sync()
         #expect(device.registry[c.key]?.needsSignIn == true)
@@ -198,7 +207,8 @@ struct AccountRuntimesTests {
     /// The two would share the account's unsent messages and its resource.
     @Test func anAccountIsNotRestoredBeforeItsLastSessionHasStopped() async {
         let device = Device(cap: 1)
-        let a = device.add("a"), b = device.add("b")
+        let a = device.add("a")
+        let b = device.add("b")
         await device.runtimes.sync()
         let gate = Gate()
         device.stopGates["a"] = gate
@@ -262,7 +272,8 @@ struct AccountRuntimesTests {
     /// unreachable server.
     @Test func waitingForOneAccountDoesNotWaitForAnother() async {
         let device = Device()
-        let a = device.add("a"), b = device.add("b")
+        let a = device.add("a")
+        let b = device.add("b")
         let gate = Gate()
         device.restoreGates[b.key] = gate
         await device.runtimes.sync(awaiting: a.key)
