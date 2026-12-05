@@ -371,6 +371,105 @@ fn issue_join_token_returns_room_scoped_jwt() {
 }
 
 #[test]
+fn tenant_ttl_cap_shortens_but_never_extends_the_join_token_lifetime() {
+    let sfu = LiveKitSfu::try_new(SfuConfig {
+        token_ttl: Duration::seconds(600),
+        ..fixture_config()
+    })
+    .expect("test SFU");
+    let call = CallId::try_new("c-ttl").unwrap();
+    let alice = fixture_identity("alice");
+    let lifetime = |cap: Option<Duration>| {
+        let before = Utc::now();
+        let token = sfu
+            .issue_join_token_with_ttl(&call, &alice, MediaCapabilities::direct_call_peer(), cap)
+            .expect("token issued");
+        token.expires_at - before
+    };
+    let slack = Duration::seconds(5);
+
+    assert!(lifetime(None) > Duration::seconds(600) - slack);
+    let shorter = lifetime(Some(Duration::seconds(60)));
+    assert!(shorter <= Duration::seconds(60) + slack, "{shorter}");
+    let longer = lifetime(Some(Duration::seconds(3600)));
+    assert!(longer <= Duration::seconds(600) + slack, "{longer}");
+}
+
+#[test]
+fn active_calls_lists_only_calls_with_participants() {
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let busy = CallId::try_new("busy@muc.a.example").unwrap();
+    let alice = fixture_identity("alice");
+    assert!(sfu.active_calls().is_empty());
+    sfu.register_call_participant(&busy, &alice);
+    assert_eq!(sfu.active_calls(), vec![busy.clone()]);
+    sfu.unregister_call_participant(&busy, &alice, None);
+    assert!(sfu.active_calls().is_empty());
+}
+
+#[test]
+fn tenant_policy_counts_only_the_tenants_own_rooms_and_participants() {
+    use crate::{CallsDenial, TenantCallsPolicy};
+
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let alice = fixture_identity("alice");
+    let bob = fixture_identity("bob");
+    let a_room = CallId::try_new("one@muc.a.example").unwrap();
+    let a_other = CallId::try_new("two@muc.a.example").unwrap();
+    let b_room = CallId::try_new("one@muc.b.example").unwrap();
+    sfu.register_call_participant(&a_room, &alice);
+    sfu.register_call_participant(&b_room, &alice);
+
+    let policy = TenantCallsPolicy {
+        max_concurrent_rooms: Some(1),
+        max_participants_per_room: Some(1),
+        ..TenantCallsPolicy::UNRESTRICTED
+    };
+    // The tenant's single room is taken: a second room is refused, but the
+    // existing room is not a new room, and the other tenant's room is not
+    // counted against it.
+    assert_eq!(
+        policy.authorize(&sfu, "a.example", &a_other, &alice),
+        Err(CallsDenial::RoomLimit { limit: 1 })
+    );
+    assert_eq!(
+        policy.authorize(&sfu, "a.example", &a_room, &alice),
+        Ok(()),
+        "a participant already in the room may re-mint"
+    );
+    assert_eq!(
+        policy.authorize(&sfu, "a.example", &a_room, &bob),
+        Err(CallsDenial::ParticipantLimit { limit: 1 })
+    );
+    assert_eq!(policy.authorize(&sfu, "b.example", &b_room, &alice), Ok(()));
+}
+
+#[test]
+fn tenant_policy_refuses_disabled_calls_and_another_tenants_rooms() {
+    use crate::{CallsDenial, TenantCallsPolicy};
+
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let alice = fixture_identity("alice");
+    let own = CallId::try_new("room@muc.a.example").unwrap();
+    let foreign = CallId::try_new("room@muc.b.example").unwrap();
+
+    let disabled = TenantCallsPolicy {
+        enabled: false,
+        ..TenantCallsPolicy::UNRESTRICTED
+    };
+    assert_eq!(
+        disabled.authorize(&sfu, "a.example", &own, &alice),
+        Err(CallsDenial::Disabled)
+    );
+    let open = TenantCallsPolicy::UNRESTRICTED;
+    assert_eq!(open.authorize(&sfu, "a.example", &own, &alice), Ok(()));
+    assert_eq!(
+        open.authorize(&sfu, "a.example", &foreign, &alice),
+        Err(CallsDenial::ForeignRoom)
+    );
+}
+
+#[test]
 fn participant_last_minted_at_tracks_the_current_registration() {
     let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
     let call = CallId::try_new("c-last-minted-at").expect("call id");

@@ -25,6 +25,7 @@ use super::{
 };
 use super::{MujiActionRateLimit, SessionInitiateRateLimit, TerminateRateLimit};
 use super::{OutboundEvent, StanzaContext};
+use waddle_sfu::{CallsDenial, SessionPublication, TenantCallsPolicy};
 
 /// XEP-0298 conference-info namespace. We use only the `isfocus`
 /// attribute on a single element to signal that the Jingle peer
@@ -526,6 +527,7 @@ impl JingleHandler {
             &peer_identity,
             MediaCapabilities::direct_call_peer(),
             &*self.sfu,
+            TenantCalls::of(ctx),
         ) {
             if let Some(invite) = claimed_invite.clone() {
                 let mut pending = self.lock_pending_dm_invites();
@@ -941,13 +943,24 @@ impl JingleHandler {
                 return reason.into_error_reply(iq, &jingle.sid, &mixer_jid);
             }
         }
-        match self.sfu.issue_join_token_with_session(
+        if let Err(denial) = ctx
+            .calls
+            .authorize(&*self.sfu, ctx.domain, &call_id, &identity)
+        {
+            record_sfu_token_denial(&call_id, &identity, denial);
+            attempt.failed(calls_denial_failure_reason(denial));
+            return calls_denial_reply(iq, denial);
+        }
+        match self.sfu.issue_join_token_with_session_ttl(
             &call_id,
             &identity,
             capabilities,
-            &session,
-            occupant_session,
-            expected,
+            SessionPublication {
+                session: &session,
+                occupant: occupant_session,
+                expected,
+            },
+            ctx.calls.token_ttl,
         ) {
             Ok(Some(token)) => {
                 record_sfu_token_minted(&call_id, &correlation, &identity);
@@ -1491,6 +1504,8 @@ pub(in crate::protocol::handlers::jingle) enum RewriteError {
     InvalidWaddleTransport(TransportParseError),
     ClientSuppliedIssuedTransport,
     SfuFailed,
+    /// The requester's tenant policy refuses the join token.
+    CallsDenied(CallsDenial),
 }
 
 impl RewriteError {
@@ -1506,6 +1521,7 @@ impl RewriteError {
             }
             Self::InvalidWaddleTransport(_) => CallSetupFailureReason::BadRequest,
             Self::SfuFailed => CallSetupFailureReason::TokenMintFailed,
+            Self::CallsDenied(denial) => calls_denial_failure_reason(*denial),
         }
     }
 
@@ -1547,8 +1563,55 @@ impl RewriteError {
             Self::SfuFailed => {
                 error_reply(iq, DefinedCondition::InternalServerError, "internal error")
             }
+            Self::CallsDenied(denial) => calls_denial_reply(iq, denial),
         }
     }
+}
+
+/// The closed call-setup failure bucket of a tenant calls refusal.
+pub(in crate::protocol::handlers::jingle) fn calls_denial_failure_reason(
+    denial: CallsDenial,
+) -> CallSetupFailureReason {
+    match denial {
+        CallsDenial::Disabled => CallSetupFailureReason::CallsDisabled,
+        CallsDenial::ForeignRoom => CallSetupFailureReason::NotAuthorized,
+        CallsDenial::RoomLimit { .. } | CallsDenial::ParticipantLimit { .. } => {
+            CallSetupFailureReason::CallsQuotaExceeded
+        }
+    }
+}
+
+/// The stanza error of a tenant calls refusal. Calls switched off is
+/// `service-unavailable` (RFC 6120 §8.3.3.19: the service is not provided);
+/// a room of another tenant is `forbidden`; a limit reached is
+/// `resource-constraint` of type `wait`, since a room or seat may free up.
+pub(in crate::protocol::handlers::jingle) fn calls_denial_reply(
+    iq: &Iq,
+    denial: CallsDenial,
+) -> Vec<OutboundEvent> {
+    let (error_type, condition) = match denial {
+        CallsDenial::Disabled => (ErrorType::Cancel, DefinedCondition::ServiceUnavailable),
+        CallsDenial::ForeignRoom => (ErrorType::Auth, DefinedCondition::Forbidden),
+        CallsDenial::RoomLimit { .. } | CallsDenial::ParticipantLimit { .. } => {
+            (ErrorType::Wait, DefinedCondition::ResourceConstraint)
+        }
+    };
+    let text = match denial {
+        CallsDenial::Disabled => "calls are not available on this server",
+        CallsDenial::ForeignRoom => "the call room does not belong to this server",
+        CallsDenial::RoomLimit { .. } => "the server has no capacity for another call room",
+        CallsDenial::ParticipantLimit { .. } => "the call room is full",
+    };
+    let err = Iq::Error {
+        from: iq.to().cloned(),
+        to: iq.from().cloned(),
+        id: iq.id().to_string(),
+        error: StanzaError::new(error_type, condition, "en", text),
+        payload: None,
+    };
+    vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(
+        err,
+    ))))]
 }
 
 /// XEP-0166 §10.2 conformant rejection of a session-initiate with
@@ -1636,6 +1699,7 @@ pub(in crate::protocol::handlers::jingle) fn rewrite_contents_transport(
     peer_identity: &Identity,
     capabilities: MediaCapabilities,
     sfu: &dyn SfuService,
+    tenant: TenantCalls<'_>,
 ) -> Result<(), RewriteError> {
     for content in contents.iter() {
         validate_transport_placeholder(content)?;
@@ -1643,7 +1707,19 @@ pub(in crate::protocol::handlers::jingle) fn rewrite_contents_transport(
     if contents.is_empty() {
         return Ok(());
     }
-    let token = match sfu.issue_join_token(call_id, peer_identity, capabilities) {
+    tenant
+        .policy
+        .authorize(sfu, tenant.domain, call_id, peer_identity)
+        .map_err(|denial| {
+            record_sfu_token_denial(call_id, peer_identity, denial);
+            RewriteError::CallsDenied(denial)
+        })?;
+    let token = match sfu.issue_join_token_with_ttl(
+        call_id,
+        peer_identity,
+        capabilities,
+        tenant.policy.token_ttl,
+    ) {
         Ok(token) => {
             record_sfu_token_minted(call_id, correlation, peer_identity);
             token
@@ -1671,6 +1747,31 @@ pub(in crate::protocol::handlers::jingle) fn apply_issued_transport(
     for content in contents.iter_mut() {
         content.transport = Some(Transport::Unknown(issued_elem.clone()));
     }
+}
+
+/// The tenant a join token is minted for: its XMPP domain and calls policy.
+#[derive(Clone, Copy)]
+pub(in crate::protocol::handlers::jingle) struct TenantCalls<'a> {
+    domain: &'a str,
+    policy: &'a TenantCallsPolicy,
+}
+
+impl<'a> TenantCalls<'a> {
+    pub(in crate::protocol::handlers::jingle) fn of(ctx: &StanzaContext<'a>) -> Self {
+        Self {
+            domain: ctx.domain,
+            policy: ctx.calls,
+        }
+    }
+}
+
+fn record_sfu_token_denial(call_id: &CallId, identity: &Identity, denial: CallsDenial) {
+    tracing::warn!(
+        room = %call_id.as_str(),
+        user = %identity.as_jid().to_bare(),
+        reason = %denial,
+        "LiveKit SFU token refused by tenant calls policy"
+    );
 }
 
 pub(in crate::protocol::handlers::jingle) fn record_sfu_token_minted(

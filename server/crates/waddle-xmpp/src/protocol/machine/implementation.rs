@@ -301,6 +301,7 @@ impl XmppStateMachine {
             domain: &self.domain,
             full_jid: &full_jid,
             occupant_session: None,
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: None,
         };
 

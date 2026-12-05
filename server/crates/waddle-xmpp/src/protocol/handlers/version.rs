@@ -150,6 +150,7 @@ mod tests {
             domain: "waddle.social",
             full_jid: &jid,
             occupant_session: None,
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: None,
         };
 
@@ -207,6 +208,7 @@ mod tests {
             domain: "waddle.social",
             full_jid: &jid,
             occupant_session: None,
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: None,
         };
 
@@ -247,6 +249,7 @@ mod tests {
             domain: "waddle.social",
             full_jid: &jid,
             occupant_session: None,
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: None,
         };
 
@@ -276,6 +279,7 @@ mod tests {
             domain: "waddle.social",
             full_jid: &jid,
             occupant_session: None,
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: None,
         };
 

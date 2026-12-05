@@ -315,6 +315,7 @@ impl AppState {
                     cors_origins: Vec::new(),
                     gif_proxy_origin: None,
                     quotas: Default::default(),
+                    calls: Default::default(),
                 },
             ),
         );

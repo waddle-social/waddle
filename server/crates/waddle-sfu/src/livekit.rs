@@ -38,6 +38,7 @@ use crate::call::{
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
+use crate::service::SessionPublication;
 use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
 use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
@@ -3118,6 +3119,24 @@ impl SfuService for LiveKitSfu {
         identity: &Identity,
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError> {
+        self.issue_join_token_with_ttl(call_id, identity, capabilities, None)
+    }
+
+    fn active_calls(&self) -> Vec<CallId> {
+        self.calls
+            .iter()
+            .filter(|entry| !entry.participants.is_empty())
+            .map(|entry| entry.key().clone())
+            .collect()
+    }
+
+    fn issue_join_token_with_ttl(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+        ttl_cap: Option<ChronoDuration>,
+    ) -> Result<JoinToken, SfuError> {
         let token = mint_join_token(MintInputs {
             api_key: &self.config.api_key,
             api_secret: &self.config.api_secret,
@@ -3125,7 +3144,7 @@ impl SfuService for LiveKitSfu {
             call_id,
             identity,
             capabilities,
-            ttl: self.config.token_ttl,
+            ttl: self.config.effective_token_ttl(ttl_cap),
             occupant_session: None,
         })?;
         // Track the (jti, exp) pair against `(call, identity)` so a
@@ -3198,6 +3217,32 @@ impl SfuService for LiveKitSfu {
         occupant: OccupancySessionGeneration,
         expected: ParticipantRegistrationExpectation,
     ) -> Result<Option<JoinToken>, SfuError> {
+        self.issue_join_token_with_session_ttl(
+            call_id,
+            identity,
+            capabilities,
+            SessionPublication {
+                session,
+                occupant,
+                expected,
+            },
+            None,
+        )
+    }
+
+    fn issue_join_token_with_session_ttl(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+        publication: SessionPublication<'_>,
+        ttl_cap: Option<ChronoDuration>,
+    ) -> Result<Option<JoinToken>, SfuError> {
+        let SessionPublication {
+            session,
+            occupant,
+            expected,
+        } = publication;
         // JWT construction is side-effect free; publish it only after CAS.
         let token = mint_join_token(MintInputs {
             api_key: &self.config.api_key,
@@ -3206,7 +3251,7 @@ impl SfuService for LiveKitSfu {
             call_id,
             identity,
             capabilities,
-            ttl: self.config.token_ttl,
+            ttl: self.config.effective_token_ttl(ttl_cap),
             occupant_session: Some(occupant),
         })?;
         let registered = self.register_participant_with_binding(

@@ -371,6 +371,7 @@ mod tests {
             domain: "waddle.test",
             full_jid: jid,
             occupant_session: None,
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: None,
         }
     }

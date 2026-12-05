@@ -40,7 +40,7 @@ use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::{
     Action, Content, ContentId, Creator as JingleCreator, Jingle, SessionId, Transport,
 };
-use xmpp_parsers::stanza_error::DefinedCondition;
+use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
 
 fn audio_video_muji() -> Muji {
     Muji::with_contents(vec![
@@ -326,6 +326,7 @@ fn ctx<'a>(jid: &'a jid::FullJid) -> StanzaContext<'a> {
         domain: TEST_DOMAIN,
         full_jid: jid,
         occupant_session: Some(test_occupant_session()),
+        calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         media_capabilities: Some(waddle_sfu::MediaCapabilities::from_muc_voice(
             waddle_xmpp_core::types::Voice::Voiced,
         )),
@@ -929,9 +930,8 @@ struct DecodedClaims {
     video: DecodedVideoGrant,
 }
 
-/// Extract the issued LiveKit token from the Muji session-accept and
-/// decode its `video` grant with the fixture signing secret.
-fn accepted_video_grant(events: &[OutboundEvent]) -> DecodedVideoGrant {
+/// The issued LiveKit token of the Muji session-accept.
+fn accepted_token(events: &[OutboundEvent]) -> String {
     let accept = session_accept_payload_to(events, TEST_INITIATOR)
         .unwrap_or_else(|| panic!("expected Muji session-accept: {events:?}"));
     let jingle = Jingle::try_from(accept.clone()).expect("session-accept parses as jingle");
@@ -944,13 +944,22 @@ fn accepted_video_grant(events: &[OutboundEvent]) -> DecodedVideoGrant {
     else {
         panic!("server must issue the transport");
     };
+    issued.token.as_str().to_owned()
+}
+
+/// Decode a minted token's claims with the fixture signing secret.
+fn decode_token<T: serde::de::DeserializeOwned>(token: &str) -> T {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.set_required_spec_claims::<&str>(&[]);
     let key = jsonwebtoken::DecodingKey::from_secret(b"super-secret-secret-32-bytes-min");
-    jsonwebtoken::decode::<DecodedClaims>(issued.token.as_str(), &key, &validation)
+    jsonwebtoken::decode::<T>(token, &key, &validation)
         .expect("issued token decodes with fixture secret")
         .claims
-        .video
+}
+
+/// Decode the `video` grant of the Muji session-accept's token.
+fn accepted_video_grant(events: &[OutboundEvent]) -> DecodedVideoGrant {
+    decode_token::<DecodedClaims>(&accepted_token(events)).video
 }
 
 fn ctx_with_caps<'a>(
@@ -962,6 +971,7 @@ fn ctx_with_caps<'a>(
         domain: TEST_DOMAIN,
         full_jid: jid,
         occupant_session: Some(test_occupant_session()),
+        calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         media_capabilities: caps,
     }
 }
@@ -976,6 +986,7 @@ fn ctx_with_caps_and_session<'a>(
         domain: TEST_DOMAIN,
         full_jid: jid,
         occupant_session,
+        calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         media_capabilities: caps,
     }
 }
@@ -1856,4 +1867,147 @@ fn muji_initiate_without_session_disposition_is_bad_request_and_mints_nothing() 
     );
     assert!(!has_session_accept_to(&events, TEST_INITIATOR));
     assert!(!is_registered(&sfu, &jid), "no registration or token");
+}
+
+// ── Per-tenant calls policy (`calls` in the tenant manifest) ───────
+
+fn first_error(events: &[OutboundEvent]) -> Option<(ErrorType, DefinedCondition)> {
+    events.iter().find_map(|ev| {
+        let OutboundEvent::SendStanza(stanza) = ev else {
+            return None;
+        };
+        let Stanza::Iq(reply) = stanza.as_ref() else {
+            return None;
+        };
+        let Iq::Error { error, .. } = reply.as_ref() else {
+            return None;
+        };
+        Some((error.type_.clone(), error.defined_condition.clone()))
+    })
+}
+
+fn muji_join_under(
+    handler: &JingleHandler,
+    policy: &waddle_sfu::TenantCallsPolicy,
+    initiator: &str,
+    room: &str,
+) -> Vec<OutboundEvent> {
+    let iq = muji_session_initiate_iq(
+        initiator,
+        &calls_mixer_jid(TEST_DOMAIN).to_string(),
+        room,
+        "tenant-calls",
+    );
+    let jid: jid::FullJid = initiator.parse().unwrap();
+    handler.handle(
+        &iq,
+        &StanzaContext {
+            calls: policy,
+            ..ctx(&jid)
+        },
+    )
+}
+
+#[test]
+fn tenant_with_calls_disabled_gets_service_unavailable_and_no_token() {
+    let sfu = fixture_livekit_sfu();
+    let handler = JingleHandler::new(sfu.clone());
+    let policy = waddle_sfu::TenantCallsPolicy {
+        enabled: false,
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let events = muji_join_under(&handler, &policy, TEST_INITIATOR, "room@muc.waddle.test");
+
+    assert_eq!(
+        first_error(&events),
+        Some((ErrorType::Cancel, DefinedCondition::ServiceUnavailable)),
+        "{events:?}"
+    );
+    assert!(session_accept_payload_to(&events, TEST_INITIATOR).is_none());
+    assert!(sfu.active_calls().is_empty(), "nothing may be registered");
+}
+
+#[test]
+fn tenant_at_its_room_limit_gets_resource_constraint_for_a_new_room_only() {
+    let handler = JingleHandler::new(fixture_livekit_sfu());
+    let policy = waddle_sfu::TenantCallsPolicy {
+        max_concurrent_rooms: Some(1),
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let first = muji_join_under(&handler, &policy, TEST_INITIATOR, "one@muc.waddle.test");
+    assert!(session_accept_payload_to(&first, TEST_INITIATOR).is_some());
+
+    // A second occupant joins the room already in use: not a new room.
+    let bob = "bob@waddle.test/phone";
+    let same_room = muji_join_under(&handler, &policy, bob, "one@muc.waddle.test");
+    assert_eq!(first_error(&same_room), None, "{same_room:?}");
+
+    let other_room = muji_join_under(&handler, &policy, TEST_INITIATOR, "two@muc.waddle.test");
+    assert_eq!(
+        first_error(&other_room),
+        Some((ErrorType::Wait, DefinedCondition::ResourceConstraint)),
+        "{other_room:?}"
+    );
+}
+
+#[test]
+fn tenant_at_its_participant_limit_gets_resource_constraint() {
+    let handler = JingleHandler::new(fixture_livekit_sfu());
+    let policy = waddle_sfu::TenantCallsPolicy {
+        max_participants_per_room: Some(2),
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let room = "full@muc.waddle.test";
+    for member in [TEST_INITIATOR, "bob@waddle.test/phone"] {
+        let events = muji_join_under(&handler, &policy, member, room);
+        assert_eq!(first_error(&events), None, "{member}: {events:?}");
+    }
+    let third = muji_join_under(&handler, &policy, "carol@waddle.test/web", room);
+    assert_eq!(
+        first_error(&third),
+        Some((ErrorType::Wait, DefinedCondition::ResourceConstraint)),
+        "{third:?}"
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct DecodedLifetime {
+    iat: i64,
+    exp: i64,
+}
+
+#[test]
+fn tenant_token_ttl_shortens_the_token_and_never_exceeds_the_sfu_lifetime() {
+    // The fixture SFU's own lifetime is 3600 seconds.
+    let lifetime_under = |token_ttl: Option<Duration>| {
+        let handler = JingleHandler::new(fixture_livekit_sfu());
+        let policy = waddle_sfu::TenantCallsPolicy {
+            token_ttl,
+            ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+        };
+        let events = muji_join_under(&handler, &policy, TEST_INITIATOR, "ttl@muc.waddle.test");
+        let claims: DecodedLifetime = decode_token(&accepted_token(&events));
+        claims.exp - claims.iat
+    };
+
+    assert_eq!(lifetime_under(None), 3600);
+    assert_eq!(lifetime_under(Some(Duration::seconds(90))), 90);
+    assert_eq!(lifetime_under(Some(Duration::seconds(7200))), 3600);
+}
+
+#[test]
+fn a_room_of_another_tenant_is_never_minted_a_token() {
+    let handler = JingleHandler::new(fixture_livekit_sfu());
+    let jid = test_full_jid();
+    // The connection is served by tenant `waddle.test`; the room is on the
+    // MUC service of another tenant.
+    let iq = muji_session_initiate_iq(
+        TEST_INITIATOR,
+        &calls_mixer_jid(TEST_DOMAIN).to_string(),
+        "room@muc.other-tenant.test",
+        "foreign-room",
+    );
+    let events = handler.handle(&iq, &ctx(&jid));
+    assert!(first_error(&events).is_some(), "{events:?}");
+    assert!(session_accept_payload_to(&events, TEST_INITIATOR).is_none());
 }

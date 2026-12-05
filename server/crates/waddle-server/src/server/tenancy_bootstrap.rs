@@ -67,6 +67,36 @@ pub struct TenantManifestSpec {
     /// `WADDLE_FCM_*` environment.
     #[serde(default)]
     pub push: Option<TenantPushSpec>,
+    /// Whether this tenant may use audio/video calls and how much of the
+    /// SFU it may hold. A tenant whose manifest omits it has calls enabled
+    /// with no limit of its own ([`crate::server::tenant_calls`]).
+    #[serde(default)]
+    pub calls: Option<TenantCallsSpec>,
+}
+
+/// The `calls` block of a tenant manifest (`WaddleTenant.spec.calls`).
+/// Limits are enforced where join tokens are minted, against the tenant's own
+/// rooms (`docs/operations/tenant-calls.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantCallsSpec {
+    /// Calls on for this tenant. `false` refuses every call join.
+    #[serde(default = "calls_enabled_by_default")]
+    pub enabled: bool,
+    /// Most rooms of this tenant with a participant at once (at least 1).
+    #[serde(default)]
+    pub max_concurrent_rooms: Option<u32>,
+    /// Most participants in one room (at least 2: a call needs two).
+    #[serde(default)]
+    pub max_participants_per_room: Option<u32>,
+    /// Join-token lifetime in seconds, from 30 to the SFU's hard cap of
+    /// 3600. The SFU's own `LIVEKIT_TOKEN_TTL_SECONDS` still bounds it.
+    #[serde(default)]
+    pub token_ttl_seconds: Option<u32>,
+}
+
+fn calls_enabled_by_default() -> bool {
+    true
 }
 
 /// The `push` block of a tenant manifest (`WaddleTenant.spec.push`): one

@@ -105,6 +105,7 @@ fn ctx<'a>(jid: &'a FullJid) -> StanzaContext<'a> {
         domain: "waddle.test",
         full_jid: jid,
         occupant_session: None,
+        calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         media_capabilities: None,
     }
 }
@@ -1579,3 +1580,112 @@ fn xep_0166_multi_content_renegotiations_do_not_burn_jti_budget() {
 }
 
 mod undeliverable;
+
+// ── Per-tenant calls policy (`calls` in the tenant manifest) ──────────
+
+fn first_error_type_and_condition(
+    events: &[OutboundEvent],
+) -> Option<(xmpp_parsers::stanza_error::ErrorType, DefinedCondition)> {
+    events.iter().find_map(|event| {
+        let OutboundEvent::SendStanza(stanza) = event else {
+            return None;
+        };
+        let Stanza::Iq(reply) = stanza.as_ref() else {
+            return None;
+        };
+        let Iq::Error { error, .. } = reply.as_ref() else {
+            return None;
+        };
+        Some((error.type_.clone(), error.defined_condition.clone()))
+    })
+}
+
+fn dm_initiate_under(
+    sfu: Arc<LiveKitSfu>,
+    policy: &waddle_sfu::TenantCallsPolicy,
+    tenant_domain: &str,
+    sid: &str,
+) -> Vec<OutboundEvent> {
+    let handler = JingleHandler::new(sfu);
+    let alice: FullJid = "alice@waddle.test/desktop".parse().expect("valid JID");
+    let iq = dm_jingle_iq(
+        Action::SessionInitiate,
+        "alice@waddle.test/desktop",
+        "bob@waddle.test/phone",
+        sid,
+    );
+    handler.handle(
+        &iq,
+        &StanzaContext {
+            calls: policy,
+            domain: tenant_domain,
+            ..ctx(&alice)
+        },
+    )
+}
+
+#[test]
+fn xep_0166_dm_is_refused_when_the_tenant_has_calls_disabled() {
+    let sfu = fixture_livekit_sfu();
+    let policy = waddle_sfu::TenantCallsPolicy {
+        enabled: false,
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let events = dm_initiate_under(sfu.clone(), &policy, "waddle.test", "dm-disabled");
+
+    assert_eq!(
+        first_error_type_and_condition(&events),
+        Some((
+            xmpp_parsers::stanza_error::ErrorType::Cancel,
+            DefinedCondition::ServiceUnavailable
+        )),
+        "{events:?}"
+    );
+    assert!(!has_route_to(&events, "bob@waddle.test/phone"));
+    assert!(sfu.active_calls().is_empty(), "no registration may remain");
+}
+
+#[test]
+fn xep_0166_dm_room_of_another_tenant_domain_is_refused_at_mint() {
+    // The call id is scoped by the initiator's bare JID, so a connection
+    // served under another tenant's domain would mint into a room that does
+    // not belong to that tenant: the mint refuses it.
+    let sfu = fixture_livekit_sfu();
+    let events = dm_initiate_under(
+        sfu.clone(),
+        &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+        "other-tenant.test",
+        "dm-cross-tenant",
+    );
+
+    assert_eq!(
+        first_error_condition(&events),
+        Some(DefinedCondition::Forbidden),
+        "{events:?}"
+    );
+    assert!(!has_route_to(&events, "bob@waddle.test/phone"));
+    assert!(sfu.active_calls().is_empty());
+}
+
+#[test]
+fn xep_0166_dm_at_the_tenant_room_limit_gets_resource_constraint() {
+    let sfu = fixture_livekit_sfu();
+    let policy = waddle_sfu::TenantCallsPolicy {
+        max_concurrent_rooms: Some(1),
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let first = dm_initiate_under(sfu.clone(), &policy, "waddle.test", "dm-first");
+    assert_eq!(first_error_condition(&first), None, "{first:?}");
+    assert!(has_route_to(&first, "bob@waddle.test/phone"));
+
+    let second = dm_initiate_under(sfu, &policy, "waddle.test", "dm-second");
+    assert_eq!(
+        first_error_type_and_condition(&second),
+        Some((
+            xmpp_parsers::stanza_error::ErrorType::Wait,
+            DefinedCondition::ResourceConstraint
+        )),
+        "{second:?}"
+    );
+    assert!(!has_route_to(&second, "bob@waddle.test/phone"));
+}

@@ -41,6 +41,7 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
     RejectedManifestFile, TenantManifestSpec,
 };
+use crate::server::tenant_calls::{calls_policy_from_spec, InvalidTenantCalls};
 use crate::server::tenant_purge::{TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_quotas::TenantQuotas;
 use crate::server::tenant_scope::TenantKey;
@@ -76,6 +77,9 @@ pub struct ResolvedTenant {
     /// The resource limits this tenant's manifest sets (`quotas`); the
     /// default tenant of a single-tenant deployment has none.
     pub quotas: TenantQuotas,
+    /// What this tenant's manifest allows of calls (`calls`); a tenant
+    /// without a manifest block has calls on and unlimited.
+    pub calls: waddle_sfu::TenantCallsPolicy,
 }
 
 impl ResolvedTenant {
@@ -108,6 +112,7 @@ impl ResolvedTenant {
             cors_origins: Vec::new(),
             gif_proxy_origin: None,
             quotas: TenantQuotas::default(),
+            calls: waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         })
     }
 
@@ -242,6 +247,11 @@ pub enum TenantRoutingError {
     InvalidCorsOrigin { tenant_id: String, reason: String },
     #[error("invalid rooms for tenant '{tenant_id}': {reason}")]
     InvalidRooms { tenant_id: String, reason: String },
+    #[error("invalid calls for tenant '{tenant_id}': {source}")]
+    InvalidCalls {
+        tenant_id: String,
+        source: InvalidTenantCalls,
+    },
     #[error("invalid gif proxy origin for tenant '{tenant_id}': {reason}")]
     InvalidGifProxyOrigin { tenant_id: String, reason: String },
     #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
@@ -283,6 +293,7 @@ impl TenantRoutingError {
             Self::InvalidAuthProviders { .. } => TenantManifestRejection::InvalidAuthProviders,
             Self::InvalidCorsOrigin { .. } => TenantManifestRejection::InvalidCorsOrigin,
             Self::InvalidRooms { .. } => TenantManifestRejection::InvalidRooms,
+            Self::InvalidCalls { .. } => TenantManifestRejection::InvalidCalls,
             Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
             Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
             Self::InvalidTrustedHome { .. } => TenantManifestRejection::InvalidTrustedHome,
@@ -399,12 +410,14 @@ impl TenantRoutingTable {
             .is_some_and(|peers| peers.contains(to))
     }
 
-    /// `fallback`, the default tenant, with the quotas a manifest naming it
-    /// sets: the fallback is built before any manifest is read.
+    /// `fallback`, the default tenant, with the quotas and calls policy a
+    /// manifest naming it sets: the fallback is built before any manifest is
+    /// read. Its manifest was validated when the table was built.
     fn fallback_with_quotas(&self, fallback: &ResolvedTenant) -> ResolvedTenant {
         let mut tenant = fallback.clone();
         if let Some(spec) = self.spec_of(&fallback.tenant_id) {
             tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
+            tenant.calls = calls_policy_from_spec(spec.calls.as_ref()).unwrap_or_default();
         }
         tenant
     }
@@ -1019,6 +1032,12 @@ impl TenantHostResolver {
         };
 
         let quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
+        let calls = calls_policy_from_spec(spec.calls.as_ref()).map_err(|source| {
+            TenantRoutingError::InvalidCalls {
+                tenant_id: spec.tenant_id.clone(),
+                source,
+            }
+        })?;
 
         let mut hosts: Vec<(String, ResolvedTenant)> = Vec::new();
         for raw_host in raw_hosts {
@@ -1048,6 +1067,7 @@ impl TenantHostResolver {
                     cors_origins: cors_origins.clone(),
                     gif_proxy_origin: gif_proxy_origin.clone(),
                     quotas,
+                    calls,
                 },
             ));
         }

@@ -420,6 +420,7 @@ async fn handle_sans_io_iq_with_relay_override(
             domain,
             full_jid,
             media_capabilities,
+            calls: conn_state.tenant.calls(),
             occupant_session: Some(*conn_state.occupancy_session),
         };
         let events = state.deps.protocol.dispatcher.dispatch_iq(iq, &ctx);

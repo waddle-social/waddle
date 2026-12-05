@@ -114,6 +114,7 @@ mod tests {
             domain: "waddle.test",
             full_jid: jid,
             occupant_session: Some(waddle_xmpp_core::OccupancySessionGeneration::mint()),
+            calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             media_capabilities: Some(MediaCapabilities::from_muc_voice(
                 waddle_xmpp_core::types::Voice::Voiced,
             )),

@@ -138,6 +138,7 @@ pub mod spaces_pubsub_owner_seed;
 pub mod spicedb_architecture_guard;
 pub mod streaming_wedge_decoupling;
 pub mod supervised_io;
+pub mod tenant_calls_manifest;
 pub mod tenant_command_scoping;
 pub mod tenant_connection_scoping;
 pub mod tenant_data_purge;
