@@ -5,7 +5,7 @@ use kube::api::ObjectMeta;
 use sha2::{Digest, Sha256};
 use waddle_operator_crd::{
     BrokerKmsProviderKind, ContentDigest, ExtensionModuleSpec, ExtensionObservationScopeKind,
-    WaddleServer,
+    WaddleServer, TENANT_SECRETS_MOUNT_ROOT,
 };
 
 use crate::bindings::{AuthzBinding, ResolvedRuntimeBindings, StorageBinding};
@@ -48,6 +48,10 @@ pub fn build_config_map(
     data.insert(
         "WADDLE_TENANTS_DIR".to_owned(),
         TENANTS_MOUNT_PATH.to_owned(),
+    );
+    data.insert(
+        "WADDLE_TENANT_SECRETS_DIR".to_owned(),
+        TENANT_SECRETS_MOUNT_ROOT.to_owned(),
     );
 
     if let Some(uuid) = &bindings.deployment_uuid {
@@ -121,10 +125,6 @@ pub fn build_config_map(
         data.insert("WADDLE_CLUSTERING_BOOTSTRAP_PEERS".to_owned(), bootstrap);
     }
 
-    data.insert(
-        "WADDLE_SERVER_OWNER_LOCALPARTS".to_owned(),
-        spec.server_owner_localparts.join(","),
-    );
     data.insert(
         "WADDLE_HTTP_ADDR".to_owned(),
         format!("0.0.0.0:{}", spec.service.http_port),

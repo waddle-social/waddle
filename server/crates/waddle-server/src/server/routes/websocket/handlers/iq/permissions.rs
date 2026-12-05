@@ -1,10 +1,10 @@
 use super::{
     build_config_form, build_iq_error_xml_typed, build_iq_result_xml,
-    server_policy_for_managed_channel, Affiliation, Arc, BareJid, CheckPermission, Element,
-    FullJid, GetSnapshot, ManagedChannelServerPolicy, Object, ObjectType, Permission,
-    PermissionError, Relation, Session, SpaceAffiliation, StanzaErrorCondition, StanzaErrorType,
-    Subject, SubjectType, Tuple, WebSocketState, WriteTuple, XmppError,
-    DEPLOYMENT_MEMBERSHIP_PERMISSIONS, DEPLOYMENT_SERVER_ID,
+    server_policy_for_managed_channel, Affiliation, BareJid, CheckPermission, Element, FullJid,
+    GetSnapshot, ManagedChannelServerPolicy, Object, ObjectType, Permission, PermissionError,
+    Relation, Session, SpaceAffiliation, StanzaErrorCondition, StanzaErrorType, Subject,
+    SubjectType, Tuple, WebSocketState, WriteTuple, XmppError, DEPLOYMENT_MEMBERSHIP_PERMISSIONS,
+    DEPLOYMENT_SERVER_ID,
 };
 use crate::server::routes::websocket::cleanup::get_room_actor_result;
 use crate::server::routes::websocket::ResolvedPrincipal;
@@ -159,10 +159,9 @@ pub(crate) async fn managed_channel_permission_allowed(
     {
         return Ok(allowed);
     }
-    let rooms = state
-        .deps
-        .app_state
-        .declared_rooms_for_account(&resolved.user_jid);
+    // The policy is the room's tenant's, not the caller's: an account of
+    // another tenant is judged by the rules of the room it asks about.
+    let rooms = state.deps.app_state.declared_rooms_for_room(room_jid);
     let policy = server_policy_for_managed_channel(&rooms, channel_id, &permission);
     if policy == ManagedChannelServerPolicy::DeploymentOwnerOnly {
         return server_permission_allowed(state, principal, Permission::Owner).await;
@@ -187,25 +186,30 @@ pub(crate) async fn managed_channel_permission_allowed(
     Ok(false)
 }
 
-/// Derive the requester's server-level [`SpaceAffiliation`] from the
-/// same dynamic community-owner signal that gates every admin command.
+/// Derive the requester's server-level [`SpaceAffiliation`] for the tenant
+/// whose server JID is `domain` from the same dynamic community-owner signal
+/// that gates every admin command.
 ///
-/// After #696 the admin ACL is "PubSub-Owner row on the Spaces JID, or
-/// bootstrap localpart from `WADDLE_SERVER_OWNER_LOCALPARTS`" — see
-/// [`crate::admin::is_community_owner`]. This helper drives the
+/// The admin ACL is "PubSub-Owner row on the Spaces JID, or a configured
+/// administrator of the tenant" — see
+/// [`crate::admin::is_tenant_community_owner`]. This helper drives the
 /// `waddle#server_affiliation` field emitted by server-targeted
 /// `disco#info` (see [`super::disco_info::server_info`]) so the chat
 /// client's `canManageCommunity` UI affordance flips on the same edge
-/// as the ACL. Previously the disco field was driven off the Zanzibar
-/// permission graph, which could disagree with the PubSub affiliation
-/// table for users promoted dynamically.
+/// as the ACL. The tenant is the one the disco is addressed to, so a
+/// configured administrator who is an account of another tenant of this
+/// server is `Owner` of the tenant it administers and of no other; the
+/// authenticated session decides who asks. Previously the disco field was
+/// driven off the Zanzibar permission graph, which could disagree with the
+/// PubSub affiliation table for users promoted dynamically.
 ///
 /// Returns:
-/// - `Some(Owner)` if [`is_community_owner`] returns `true` for the
-///   session's bare JID,
-/// - `None` otherwise (including unauthenticated callers and sessions
-///   whose JID cannot be derived — the disco field is then omitted
-///   rather than asserting a tier that wasn't earned).
+/// - `Some(Owner)` if [`is_tenant_community_owner`] returns `true` for the
+///   session's bare JID in the tenant at `domain`,
+/// - `None` otherwise (including unauthenticated callers, sessions
+///   whose JID cannot be derived and a `domain` no active tenant serves —
+///   the disco field is then omitted rather than asserting a tier that
+///   wasn't earned).
 ///
 /// The intermediate Zanzibar-derived tiers (`Publisher`, `Member`)
 /// previously surfaced here had no consumer on the chat side; the
@@ -213,14 +217,26 @@ pub(crate) async fn managed_channel_permission_allowed(
 /// per-space authorization via [`permission_allowed`] and
 /// [`managed_channel_permission_allowed`].
 ///
-/// [`is_community_owner`]: crate::admin::is_community_owner
+/// [`is_tenant_community_owner`]: crate::admin::is_tenant_community_owner
 pub(super) async fn server_affiliation_for_requester(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
+    domain: &str,
 ) -> Option<SpaceAffiliation> {
     let principal = principal?;
     let bare_jid = session_bare_jid(principal)?;
-    if crate::admin::is_community_owner(&state.deps.app_state, &bare_jid).await {
+    // The addressed tenant decides: the default tenant's owners hold no
+    // authority over another tenant's community, and a domain no active
+    // tenant serves has none. A session's own domain is its tenant's.
+    let app_state = &state.deps.app_state;
+    let scope = if bare_jid.domain().as_str() == domain {
+        app_state.tenant_scope_for_account(&bare_jid)?
+    } else {
+        app_state
+            .active_tenant_at_account_domain(domain)
+            .map(|tenant| app_state.tenant_scope(&tenant))?
+    };
+    if crate::admin::is_tenant_community_owner(app_state, &scope, &bare_jid).await {
         Some(SpaceAffiliation::Owner)
     } else {
         None
@@ -354,7 +370,8 @@ pub(super) async fn write_space_owner_tuple(
 }
 
 /// Seed `Affiliation::Owner` rows on a freshly-created Spaces PubSub node
-/// for the creator and every configured server owner. Failures are logged
+/// for the creator and every configured administrator of the tenant that
+/// runs the Spaces service. Failures are logged
 /// but non-fatal — `<create>` still succeeds. The next reconcile pass at
 /// startup repairs any missed seeds.
 pub(super) async fn seed_spaces_node_owners(
@@ -363,8 +380,14 @@ pub(super) async fn seed_spaces_node_owners(
     node: &str,
     creator: &BareJid,
 ) {
-    let server_owner_jids = Arc::clone(&state.deps.app_state.server_owner_jids);
-    let mut owners: Vec<BareJid> = server_owner_jids.iter().cloned().collect();
+    // The administrators of the tenant that runs this Spaces service, never
+    // another tenant's (or the default tenant's).
+    let app_state = &state.deps.app_state;
+    let mut owners: Vec<BareJid> = app_state
+        .tenant_resolver
+        .tenant_for_spaces_service(spaces_jid)
+        .map(|tenant| app_state.tenant_scope(&tenant).admins.jids().to_vec())
+        .unwrap_or_default();
     if !owners.iter().any(|jid| jid == creator) {
         owners.push(creator.clone());
     }

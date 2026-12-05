@@ -178,7 +178,7 @@ mod tests {
         let mut spec = json!({
             "serverRef": { "name": "waddle" },
             "tenantId": tenant_id,
-            "owners": ["rawkode"]
+            "admins": [format!("rawkode@{tenant_id}")]
         });
         if with_auth {
             spec["auth"] = json!({ "providers": [{

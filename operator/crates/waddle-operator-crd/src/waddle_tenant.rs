@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical::{
     is_canonical_dns_name, is_canonical_federation_domain, is_canonical_localpart,
-    TENANT_COMPONENT_PREFIXES,
+    split_canonical_bare_jid, TENANT_COMPONENT_PREFIXES,
 };
 use crate::dependencies::LocalObjectRef;
 use crate::identifiers::{ResourceName, XmppDomain};
@@ -205,6 +205,26 @@ pub struct TenantQuotasSpec {
     pub max_inference_spend_microcents: Option<u64>,
 }
 
+/// Directory inside the `waddle-server` pod under which the operator mounts each tenant's
+/// secret directory (`<root>/<tenantId>/`). The operator sets it as the container's
+/// `WADDLE_TENANT_SECRETS_DIR`.
+pub const TENANT_SECRETS_MOUNT_ROOT: &str = "/etc/waddle/tenant-secrets";
+
+/// Reference to the Kubernetes Secret whose keys become the files of a tenant's secret
+/// directory (`<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`). The Secret must live in the
+/// `WaddleTenant`'s own namespace, which is also the `WaddleServer`'s: cross-namespace
+/// references do not exist. The operator mounts it, read-only, into the server pod; it
+/// never copies a value into a CR, ConfigMap, event or log.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantSecretRef {
+    /// Name of the Secret in the tenant's namespace (an RFC 1123 subdomain). Each of its
+    /// keys is a file; the files `spec.push` and `spec.calls.sfu` name must be keys of it.
+    #[schemars(length(min = 1, max = 253))]
+    #[x_kube(validation = r#"self.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')"#)]
+    pub name: String,
+}
+
 /// A tenant's push provider credentials, projected into its manifest. Secrets are never
 /// carried here: each key is a file the server reads from this tenant's directory of its
 /// `WADDLE_TENANT_SECRETS_DIR`. A tenant without credentials for a platform has no delivery
@@ -289,6 +309,147 @@ impl TenantPushSpec {
                 && is_ascii_id(&f.project_id, 100, &['.', '-', ':'], true)
                 && is_ascii_id(&f.app_id, 255, &['.', '_'], false)
         })
+    }
+}
+
+fn calls_enabled_by_default() -> bool {
+    true
+}
+
+/// A tenant's calls policy, projected into its manifest as `calls`: whether it may use
+/// audio and video calls, how much of the SFU it may hold, and an optional dedicated SFU.
+/// Enforced by the server where it mints LiveKit join tokens
+/// (`docs/operations/tenant-calls.md`). A tenant without `calls` has calls on with no limit
+/// of its own, on the deployment's shared SFU.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantCallsSpec {
+    /// Calls on for this tenant. `false` refuses every call join of the tenant.
+    #[serde(default = "calls_enabled_by_default")]
+    #[schemars(default = "calls_enabled_by_default")]
+    pub enabled: bool,
+    /// Most rooms of this tenant with a participant at once. At least 1; set `enabled` to
+    /// `false` to refuse every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[x_kube(validation = "self >= 1")]
+    pub max_concurrent_rooms: Option<u32>,
+    /// Most participants in one room. At least 2: a call has two parties.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 2))]
+    #[x_kube(validation = "self >= 2")]
+    pub max_participants_per_room: Option<u32>,
+    /// Join-token lifetime in seconds, 30 to 3600. It only shortens the SFU's own lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 30, max = 3600))]
+    #[x_kube(validation = "self >= 30 && self <= 3600")]
+    pub token_ttl_seconds: Option<u32>,
+    /// A LiveKit SFU of this tenant's own. Without it the tenant's calls run on the
+    /// deployment's shared SFU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfu: Option<TenantSfuSpec>,
+}
+
+impl Default for TenantCallsSpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_concurrent_rooms: None,
+            max_participants_per_room: None,
+            token_ttl_seconds: None,
+            sfu: None,
+        }
+    }
+}
+
+/// A tenant's dedicated LiveKit SFU. Secrets are never carried here: each `*File` is a plain
+/// file name the server reads from this tenant's directory of its
+/// `WADDLE_TENANT_SECRETS_DIR`, exactly as for `push` credentials.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantSfuSpec {
+    /// Client-facing LiveKit URL: `wss://` with a host.
+    #[schemars(length(min = 7, max = 2048))]
+    #[x_kube(validation = r#"self.startsWith('wss://')"#)]
+    pub ws_url: String,
+    /// The LiveKit API key: the public id, the `iss` of join tokens. Not a secret.
+    #[schemars(length(min = 1, max = 256))]
+    #[x_kube(validation = r#"self.matches('\\S')"#)]
+    pub api_key: String,
+    /// File name of the API secret (at least 32 bytes) under this tenant's secrets directory.
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(
+        validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
+    )]
+    pub api_secret_file: String,
+    /// File name of the secret LiveKit signs webhooks with (at least 32 bytes). Defaults to
+    /// the API secret, as LiveKit signs webhooks with the API key pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(
+        validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
+    )]
+    pub webhook_secret_file: Option<String>,
+    /// TURN host advertised through XEP-0215 to this tenant's clients.
+    #[schemars(length(min = 1, max = 253))]
+    #[x_kube(validation = r#"self.matches('\\S')"#)]
+    pub turn_host: String,
+    /// TURN over TLS port advertised (server default 443).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    #[x_kube(validation = "self >= 1")]
+    pub turn_tls_port: Option<u16>,
+    /// TURN over UDP port advertised (server default 3478).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    #[x_kube(validation = "self >= 1")]
+    pub turn_udp_port: Option<u16>,
+    /// File name of the TURN REST shared secret (coturn `static-auth-secret`).
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(
+        validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
+    )]
+    pub turn_shared_secret_file: String,
+}
+
+fn is_plain_secret_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+}
+
+impl TenantCallsSpec {
+    /// Whether every value satisfies the server's rules for the `calls` block.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.max_concurrent_rooms.is_none_or(|n| n >= 1)
+            && self.max_participants_per_room.is_none_or(|n| n >= 2)
+            && self
+                .token_ttl_seconds
+                .is_none_or(|s| (30..=3600).contains(&s))
+            && self.sfu.as_ref().is_none_or(TenantSfuSpec::is_valid)
+    }
+}
+
+impl TenantSfuSpec {
+    /// Whether the URL, identifiers, ports and secret file names satisfy the server's rules.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let url_ok = url::Url::parse(&self.ws_url)
+            .is_ok_and(|u| u.scheme() == "wss" && u.host_str().is_some());
+        url_ok
+            && !self.api_key.trim().is_empty()
+            && !self.turn_host.trim().is_empty()
+            && is_plain_secret_file_name(&self.api_secret_file)
+            && self
+                .webhook_secret_file
+                .as_deref()
+                .is_none_or(is_plain_secret_file_name)
+            && is_plain_secret_file_name(&self.turn_shared_secret_file)
+            && self.turn_tls_port != Some(0)
+            && self.turn_udp_port != Some(0)
     }
 }
 
@@ -401,6 +562,8 @@ fn free_form_object_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schem
     json_path = ".metadata.creationTimestamp"
 ))]
 #[serde(rename_all = "camelCase")]
+#[x_kube(validation = Rule::new("self.admins.all(admin, admin.contains('@') && !admin.endsWith('@muc.' + self.tenantId) && !admin.endsWith('@spaces.' + self.tenantId))")
+    .message("spec.admins entries must be bare JIDs that are not at the tenant's muc. or spaces. service domain"))]
 pub struct WaddleTenantSpec {
     /// Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
     #[x_kube(validation = Rule::new("self == oldSelf").message("spec.serverRef is immutable"))]
@@ -419,9 +582,17 @@ pub struct WaddleTenantSpec {
     #[serde(default)]
     pub placement_mode: TenantPlacementMode,
 
-    /// Canonical XMPP localparts granted initial tenant owner privileges (at least one).
-    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 1023)))]
-    pub owners: Vec<String>,
+    /// Canonical bare JIDs (`local@domain`, no resource) of the tenant's administrators
+    /// (at least one), written exactly as the account's address: lowercase, no trailing
+    /// dot, nothing the server's identity profile would rewrite. An administrator holds
+    /// deployment ownership of this tenant. An entry is an account of the tenant's own
+    /// domain, or of another tenant hosted by the same server (its `tenantId`); the
+    /// latter is authenticated by that tenant's own accounts. The tenant's `muc.` and
+    /// `spaces.` service domains have no accounts and are refused. An entry whose domain
+    /// is neither this tenant nor a sibling `WaddleTenant` of the same `serverRef` is
+    /// inert (status condition `AdminsResolved` is `False`, reason `UnresolvedAdminHome`).
+    #[schemars(length(min = 1, max = 64), inner(length(min = 3, max = 1277)))]
+    pub admins: Vec<String>,
 
     /// Data handling when this `WaddleTenant` is deleted (`Retain` or `Purge`).
     #[serde(default)]
@@ -476,6 +647,23 @@ pub struct WaddleTenantSpec {
     /// the server. A tenant without them has no APNs or FCM delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<TenantPushSpec>,
+
+    /// Optional per-tenant calls policy (enabled, room and participant limits, join-token
+    /// lifetime) and dedicated LiveKit SFU, projected to the server. Secrets are file names
+    /// under the tenant's secrets directory, never values. Omitted: calls on, no limit, on
+    /// the shared SFU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<TenantCallsSpec>,
+
+    /// Kubernetes Secret (same namespace) whose keys are mounted as the files of this
+    /// tenant's secret directory, `<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`: the APNs `.p8`,
+    /// the FCM service-account JSON and the LiveKit secrets `spec.push` and `spec.calls.sfu`
+    /// name. With a `secretRef`, `push` file paths must be
+    /// `/etc/waddle/tenant-secrets/<tenantId>/<key>`. The operator mounts the Secret into the
+    /// server pod; it never reads a value into the CR, the manifest or any log. Omitted:
+    /// nothing is mounted for this tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<TenantSecretRef>,
 
     /// Optional per-tenant extension and inference provider allowlists. Projected but not
     /// enforced by the server yet (`ExtensionPolicyEnforced=False`).
@@ -562,6 +750,74 @@ pub struct TenantRoomSpec {
 }
 
 impl WaddleTenantSpec {
+    /// This tenant's secret directory in the server pod: `<WADDLE_TENANT_SECRETS_DIR>/<tenantId>`.
+    #[must_use]
+    pub fn tenant_secret_dir(&self) -> String {
+        format!("{TENANT_SECRETS_MOUNT_ROOT}/{}", self.tenant_id)
+    }
+
+    /// The key of the `secretRef` Secret that a secret file path names: the part after the
+    /// tenant's secret directory, when it is one plain file name. `None` for any other path.
+    fn secret_key_of_path(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix(&format!("{}/", self.tenant_secret_dir()))?;
+        is_plain_secret_file_name(rest).then(|| rest.to_owned())
+    }
+
+    /// Whether `secretRef` is a valid Secret name and, with it, every `push` file is a key of
+    /// the mounted Secret (`/etc/waddle/tenant-secrets/<tenantId>/<key>`). Without a
+    /// `secretRef` nothing is mounted, so the paths are the deployment's own business.
+    #[must_use]
+    pub fn secret_ref_is_valid(&self) -> bool {
+        let Some(secret_ref) = &self.secret_ref else {
+            return true;
+        };
+        if ResourceName::try_new(&secret_ref.name).is_err() {
+            return false;
+        }
+        let Some(push) = &self.push else {
+            return true;
+        };
+        push.apns
+            .iter()
+            .all(|a| self.secret_key_of_path(&a.key_file).is_some())
+            && push
+                .fcm
+                .iter()
+                .all(|f| self.secret_key_of_path(&f.service_account_file).is_some())
+    }
+
+    /// Keys the `secretRef` Secret must hold: the files `push`, `calls.sfu` and the extension
+    /// modules name inside this tenant's secret directory. A Secret missing one leaves the
+    /// feature that names it without credentials.
+    #[must_use]
+    pub fn required_secret_keys(&self) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        if let Some(push) = &self.push {
+            if let Some(apns) = &push.apns {
+                keys.extend(self.secret_key_of_path(&apns.key_file));
+            }
+            if let Some(fcm) = &push.fcm {
+                keys.extend(self.secret_key_of_path(&fcm.service_account_file));
+            }
+        }
+        if let Some(sfu) = self.calls.as_ref().and_then(|c| c.sfu.as_ref()) {
+            keys.insert(sfu.api_secret_file.clone());
+            keys.extend(sfu.webhook_secret_file.clone());
+            keys.insert(sfu.turn_shared_secret_file.clone());
+        }
+        if let Some(extensions) = &self.extensions {
+            for module in extensions.modules.values() {
+                for path in module.config_secret_files.values() {
+                    keys.extend(self.secret_key_of_path(path));
+                }
+                for webhook in module.provider_webhooks.values() {
+                    keys.extend(self.secret_key_of_path(&webhook.secret_file));
+                }
+            }
+        }
+        keys
+    }
+
     /// Returns the effective ingress mode (`Auto` when `spec.ingress` is omitted).
     #[must_use]
     pub fn effective_ingress_mode(&self) -> TenantIngressMode {
@@ -820,16 +1076,23 @@ pub enum TenantValidationViolation {
     DuplicateRoomId,
     /// More than one `rooms` entry is the `default` room.
     MultipleDefaultRooms,
-    /// `owners` is empty: every tenant needs at least one owner.
-    MissingOwners,
-    /// One or more `owners` entries are not canonical XMPP localparts.
-    InvalidOwnerLocalpart,
+    /// `admins` is empty: every tenant needs at least one administrator.
+    MissingAdmins,
+    /// One or more `admins` entries are not canonical bare JIDs, are at the
+    /// tenant's `muc.` or `spaces.` service domain, or are listed twice.
+    InvalidAdminJid,
     /// One or more `ingress.hostnames` entries failed canonical lower-case FQDN validation.
     InvalidIngressHostname,
     /// `ingress.hostnames` contains duplicate entries.
     DuplicateIngressHostname,
     /// `push` holds an identifier or secret file path the server refuses.
     InvalidPush,
+    /// `calls` holds a limit, token lifetime, URL, identifier or secret file name the server
+    /// refuses.
+    InvalidCalls,
+    /// `secretRef.name` is not a valid Secret name, or `push` names a file outside
+    /// `/etc/waddle/tenant-secrets/<tenantId>/` or in a subdirectory of it.
+    InvalidSecretRef,
 }
 
 impl fmt::Display for TenantValidationViolation {
@@ -885,11 +1148,12 @@ impl fmt::Display for TenantValidationViolation {
             Self::MultipleDefaultRooms => {
                 write!(f, "at most one spec.rooms entry may be the default room")
             }
-            Self::MissingOwners => write!(f, "spec.owners must name at least one owner"),
-            Self::InvalidOwnerLocalpart => write!(
+            Self::MissingAdmins => write!(f, "spec.admins must name at least one administrator"),
+            Self::InvalidAdminJid => write!(
                 f,
-                "spec.owners entries must be canonical XMPP localparts (the exact account \
-                 name: lowercase, no domain, no characters Nodeprep would change)"
+                "spec.admins entries must be unique canonical bare JIDs (`local@domain`, no \
+                 resource: lowercase, no trailing dot, nothing the identity profile would \
+                 change) outside the tenant's muc. and spaces. service domains"
             ),
             Self::InvalidIngressHostname => {
                 write!(
@@ -909,6 +1173,17 @@ impl fmt::Display for TenantValidationViolation {
                 "spec.push needs absolute secret file paths without '..' components, \
                  10-character alphanumeric APNs teamId and keyId, and bundleId, projectId and \
                  appId within the server's identifier alphabets"
+            ),
+            Self::InvalidCalls => write!(
+                f,
+                "spec.calls needs maxConcurrentRooms of at least 1, maxParticipantsPerRoom of at \
+                 least 2, tokenTtlSeconds from 30 to 3600, and an sfu with a wss:// wsUrl, \
+                 non-empty apiKey and turnHost, and plain secret file names"
+            ),
+            Self::InvalidSecretRef => write!(
+                f,
+                "spec.secretRef.name must be a valid Secret name, and with a secretRef the \
+                 spec.push file paths must be /etc/waddle/tenant-secrets/<tenantId>/<key>"
             ),
         }
     }
@@ -972,6 +1247,14 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         violations.push(TenantValidationViolation::InvalidPush);
     }
 
+    if spec.calls.as_ref().is_some_and(|calls| !calls.is_valid()) {
+        violations.push(TenantValidationViolation::InvalidCalls);
+    }
+
+    if !spec.secret_ref_is_valid() {
+        violations.push(TenantValidationViolation::InvalidSecretRef);
+    }
+
     if spec
         .cors_origins
         .iter()
@@ -1030,15 +1313,11 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         }
     }
 
-    if spec.owners.is_empty() {
-        violations.push(TenantValidationViolation::MissingOwners);
+    if spec.admins.is_empty() {
+        violations.push(TenantValidationViolation::MissingAdmins);
     }
-    if spec
-        .owners
-        .iter()
-        .any(|owner| !is_canonical_localpart(owner))
-    {
-        violations.push(TenantValidationViolation::InvalidOwnerLocalpart);
+    if !admins_are_valid(&spec.tenant_id, &spec.admins) {
+        violations.push(TenantValidationViolation::InvalidAdminJid);
     }
 
     if let Some(ingress) = &spec.ingress {
@@ -1074,6 +1353,48 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
 
 /// Whether `tenant_id` is a domain the server accepts as a tenant: a canonical DNS name
 /// whose derived component domains (`muc.<tenantId>`, ...) are canonical too.
+/// Whether `admins` are all canonical bare JIDs, each listed once, none at a
+/// service domain of the tenant (`muc.<tenantId>`, `spaces.<tenantId>`), which
+/// has no accounts: refused here rather than rejected later by the server's
+/// whole-manifest parse. A JID at another domain is valid; whether that
+/// domain is the tenant or a sibling of the same server is resolved by the
+/// tenant controller ([`admin_home_domain`]).
+fn admins_are_valid(tenant_id: &str, admins: &[String]) -> bool {
+    let mut seen = BTreeSet::new();
+    admins.iter().all(|admin| {
+        split_canonical_bare_jid(admin).is_some_and(|(_, domain)| {
+            domain != format!("muc.{tenant_id}") && domain != format!("spaces.{tenant_id}")
+        }) && seen.insert(admin.as_str())
+    })
+}
+
+/// The `admins` entries of `spec` whose home is neither the tenant itself nor one of
+/// `hosted_tenant_ids`, the `tenantId`s of the tenants the same server hosts: entries the
+/// server cannot resolve to an account it authenticates, which therefore administer
+/// nothing. An entry that is not a canonical bare JID is reported too.
+#[must_use]
+pub fn unresolved_admins<'a>(
+    spec: &'a WaddleTenantSpec,
+    hosted_tenant_ids: &BTreeSet<&str>,
+) -> Vec<&'a str> {
+    spec.admins
+        .iter()
+        .map(String::as_str)
+        .filter(|admin| {
+            admin_home_domain(admin).is_none_or(|domain| {
+                domain != spec.tenant_id && !hosted_tenant_ids.contains(domain)
+            })
+        })
+        .collect()
+}
+
+/// The domain an `admins` entry's account lives at: the text after its `@`.
+/// `None` for an entry that is not a canonical bare JID.
+#[must_use]
+pub fn admin_home_domain(admin: &str) -> Option<&str> {
+    split_canonical_bare_jid(admin).map(|(_, domain)| domain)
+}
+
 fn is_canonical_tenant_id(tenant_id: &str) -> bool {
     is_canonical_dns_name(tenant_id)
         && TENANT_COMPONENT_PREFIXES
@@ -1295,10 +1616,10 @@ mod tests {
             },
             tenant_id: "waddle.social".to_owned(),
             placement_mode: TenantPlacementMode::SharedPool,
-            owners: vec![
-                "rawkode".to_owned(),
-                "icepuma".to_owned(),
-                "randax".to_owned(),
+            admins: vec![
+                "rawkode@waddle.social".to_owned(),
+                "icepuma@waddle.social".to_owned(),
+                "randax@waddle.social".to_owned(),
             ],
             deletion_policy: TenantDeletionPolicy::Retain,
             auth: Some(TenantAuthSpec {
@@ -1315,6 +1636,8 @@ mod tests {
                 max_inference_spend_microcents: Some(50_000_000),
             }),
             push: None,
+            calls: None,
+            secret_ref: None,
             extensions: Some(TenantExtensionsSpec {
                 enabled_plugins: vec!["ai".to_owned()],
                 approved_providers: vec!["openrouter".to_owned()],
@@ -1593,6 +1916,136 @@ mod tests {
     }
 
     #[test]
+    fn tenant_secret_ref_name_is_validated_by_cel_and_operator() {
+        for good in ["a-example-secrets", "tenant.secrets", "a1"] {
+            let mut spec = sample_tenant_spec();
+            spec.secret_ref = Some(TenantSecretRef {
+                name: good.to_owned(),
+            });
+            assert!(
+                validate_tenant_spec(&spec).is_ok(),
+                "{good} must be accepted"
+            );
+            assert!(
+                WaddleTenant::new("secret-ok", spec).validate_cel().is_ok(),
+                "{good} must pass CEL"
+            );
+        }
+        for bad in ["", "Upper", "-lead", "trail-", "a/b", "a_b", "ns/name"] {
+            let mut spec = sample_tenant_spec();
+            spec.secret_ref = Some(TenantSecretRef {
+                name: bad.to_owned(),
+            });
+            let report = validate_tenant_spec(&spec).expect_err("bad secretRef must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidSecretRef),
+                "{bad:?} must report InvalidSecretRef"
+            );
+            assert!(
+                WaddleTenant::new("secret-bad", spec)
+                    .validate_cel()
+                    .is_err(),
+                "{bad:?} must be rejected by CEL"
+            );
+        }
+    }
+
+    #[test]
+    fn tenant_secret_ref_requires_push_files_inside_the_tenant_directory() {
+        let push = |key_file: &str| TenantPushSpec {
+            apns: Some(TenantApnsSpec {
+                key_file: key_file.to_owned(),
+                team_id: "TEAMA00000".to_owned(),
+                key_id: "KEYA000000".to_owned(),
+                bundle_id: "social.a.app".to_owned(),
+            }),
+            fcm: None,
+        };
+        let mut spec = sample_tenant_spec();
+        spec.secret_ref = Some(TenantSecretRef {
+            name: "waddle-social-secrets".to_owned(),
+        });
+        spec.push = Some(push("/etc/waddle/tenant-secrets/waddle.social/apns.p8"));
+        assert!(validate_tenant_spec(&spec).is_ok());
+        assert_eq!(
+            spec.required_secret_keys(),
+            BTreeSet::from(["apns.p8".to_owned()])
+        );
+
+        for bad in [
+            "/etc/waddle/tenant-secrets/other.example/apns.p8",
+            "/etc/waddle/tenant-secrets/waddle.social/sub/apns.p8",
+            "/etc/waddle/tenant-secrets/waddle.social/",
+            "/var/run/tenant-secrets/waddle.social/apns.p8",
+        ] {
+            spec.push = Some(push(bad));
+            let report = validate_tenant_spec(&spec).expect_err("outside path must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidSecretRef),
+                "{bad} must report InvalidSecretRef"
+            );
+        }
+
+        // Without a secretRef nothing is mounted, so any absolute path stays the
+        // deployment's own business.
+        spec.secret_ref = None;
+        spec.push = Some(push("/var/run/tenant-secrets/waddle.social/apns.p8"));
+        assert!(validate_tenant_spec(&spec).is_ok());
+    }
+
+    #[test]
+    fn tenant_secret_ref_round_trips_through_the_crd_schema_and_json() {
+        let mut spec = sample_tenant_spec();
+        spec.secret_ref = Some(TenantSecretRef {
+            name: "waddle-social-secrets".to_owned(),
+        });
+        let json = serde_json::to_value(&spec).expect("serialize");
+        assert_eq!(json["secretRef"]["name"], "waddle-social-secrets");
+        let back: WaddleTenantSpec = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, spec);
+        let schema = serde_json::to_value(WaddleTenant::crd()).expect("crd");
+        let props = &schema["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]
+            ["spec"]["properties"]["secretRef"];
+        assert_eq!(props["type"], "object");
+        assert_eq!(props["properties"]["name"]["maxLength"], 253);
+        let mut unset = sample_tenant_spec();
+        unset.secret_ref = None;
+        assert!(serde_json::to_value(&unset).expect("serialize")["secretRef"].is_null());
+    }
+
+    #[test]
+    fn tenant_required_secret_keys_cover_push_and_sfu_files() {
+        let mut spec = sample_tenant_spec();
+        spec.secret_ref = Some(TenantSecretRef {
+            name: "s".to_owned(),
+        });
+        spec.calls = serde_json::from_value(serde_json::json!({
+            "sfu": {
+                "wsUrl": "wss://livekit.a.example",
+                "apiKey": "APIa1b2c3",
+                "apiSecretFile": "livekit-api-secret",
+                "webhookSecretFile": "livekit-webhook-secret",
+                "turnHost": "turn.a.example",
+                "turnSharedSecretFile": "livekit-turn-secret"
+            }
+        }))
+        .ok();
+        assert_eq!(
+            spec.required_secret_keys(),
+            BTreeSet::from([
+                "livekit-api-secret".to_owned(),
+                "livekit-turn-secret".to_owned(),
+                "livekit-webhook-secret".to_owned(),
+            ])
+        );
+        assert!(spec.secret_ref_is_valid());
+    }
+
+    #[test]
     fn tenant_cors_origins_must_be_bare_http_origins() {
         for good in ["https://rawkode.chat", "http://localhost:4321"] {
             let mut spec = sample_tenant_spec();
@@ -1630,13 +2083,53 @@ mod tests {
     }
 
     #[test]
-    fn pure_tenant_validation_catches_invalid_refs_and_empty_owners() {
+    fn calls_block_round_trips_validates_and_is_checked_by_cel() {
+        let calls: TenantCallsSpec = serde_json::from_value(serde_json::json!({
+            "maxConcurrentRooms": 4,
+            "sfu": {
+                "wsUrl": "wss://livekit.waddle.social",
+                "apiKey": "APIa1b2c3",
+                "apiSecretFile": "livekit-api-secret",
+                "turnHost": "turn.waddle.social",
+                "turnSharedSecretFile": "livekit-turn-secret"
+            }
+        }))
+        .expect("calls");
+        assert!(calls.enabled, "calls default to enabled");
+        let mut spec = sample_tenant_spec();
+        assert!(spec.calls.is_none());
+        spec.calls = Some(calls);
+        assert!(validate_tenant_spec(&spec).is_ok());
+        let wt = WaddleTenant::new("t", spec.clone());
+        wt.validate_cel().expect("CEL accepts a valid calls block");
+
+        let mut bad = spec.clone();
+        bad.calls
+            .as_mut()
+            .expect("calls")
+            .sfu
+            .as_mut()
+            .expect("sfu")
+            .ws_url = "https://livekit.waddle.social".to_owned();
+        let report = validate_tenant_spec(&bad).expect_err("https wsUrl must fail");
+        assert!(report
+            .violations()
+            .contains(&TenantValidationViolation::InvalidCalls));
+
+        let mut bad = spec;
+        bad.calls.as_mut().expect("calls").max_participants_per_room = Some(1);
+        assert!(validate_tenant_spec(&bad).is_err());
+        assert!(WaddleTenant::new("t", bad).validate_cel().is_err());
+    }
+
+    #[test]
+    fn pure_tenant_validation_catches_invalid_refs_and_bad_admins() {
         assert!(validate_tenant_spec(&sample_tenant_spec()).is_ok());
 
         let mut bad = sample_tenant_spec();
         bad.server_ref.name = "INVALID_NAME".to_owned();
         bad.tenant_id = "https://waddle.social".to_owned();
-        bad.owners.push("   ".to_owned());
+        bad.admins.push("   ".to_owned());
         let mut no_openid = rka_provider();
         no_openid.id = "no-openid".to_owned();
         no_openid.scopes = vec!["profile".to_owned()];
@@ -1653,7 +2146,7 @@ mod tests {
             .contains(&TenantValidationViolation::InvalidTenantId));
         assert!(report
             .violations()
-            .contains(&TenantValidationViolation::InvalidOwnerLocalpart));
+            .contains(&TenantValidationViolation::InvalidAdminJid));
         assert!(report
             .violations()
             .contains(&TenantValidationViolation::InvalidAuthProvider));
@@ -1905,48 +2398,146 @@ mod tests {
         );
 
         let mut edited = sample_tenant_spec();
-        edited.owners.push("newowner".to_owned());
+        edited.admins.push("newadmin@waddle.social".to_owned());
         edited.deletion_policy = TenantDeletionPolicy::Purge;
         assert!(
             WaddleTenant::new("waddle-social", edited)
                 .validate_cel_update(&old)
                 .is_ok(),
-            "owners and deletionPolicy stay mutable"
+            "admins and deletionPolicy stay mutable"
         );
     }
 
     #[test]
-    fn owners_are_required_and_must_be_canonical_localparts() {
+    fn admins_are_required_and_must_be_canonical_bare_jids() {
         let crd = serde_json::to_value(WaddleTenant::crd()).expect("serialize CRD");
         let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"];
         assert!(spec["required"]
             .as_array()
             .expect("required list")
-            .contains(&Value::from("owners")));
-        assert_eq!(spec["properties"]["owners"]["minItems"], 1);
-        assert_eq!(spec["properties"]["owners"]["maxItems"], 64);
-        assert_eq!(spec["properties"]["owners"]["items"]["minLength"], 1);
+            .contains(&Value::from("admins")));
+        assert!(spec["properties"].get("owners").is_none());
+        assert_eq!(spec["properties"]["admins"]["minItems"], 1);
+        assert_eq!(spec["properties"]["admins"]["maxItems"], 64);
+        assert_eq!(spec["properties"]["admins"]["items"]["minLength"], 3);
         assert_eq!(
             spec["properties"]["deletionPolicy"]["default"],
             Value::from("Retain")
         );
 
         let mut none = sample_tenant_spec();
-        none.owners.clear();
-        let report = validate_tenant_spec(&none).expect_err("no owners must fail");
+        none.admins.clear();
+        let report = validate_tenant_spec(&none).expect_err("no admins must fail");
         assert!(report
             .violations()
-            .contains(&TenantValidationViolation::MissingOwners));
+            .contains(&TenantValidationViolation::MissingAdmins));
 
-        for bad in ["Rawkode", "rawkode@waddle.social", "straße", ""] {
+        for bad in [
+            "rawkode",
+            "Rawkode@waddle.social",
+            "rawkode@Waddle.Social",
+            "rawkode@waddle.social.",
+            "rawkode@waddle.social/phone",
+            "@waddle.social",
+            "straße@waddle.social",
+            "",
+            // The service domains of the tenant have no accounts.
+            "rawkode@muc.waddle.social",
+            "rawkode@spaces.waddle.social",
+        ] {
             let mut spec = sample_tenant_spec();
-            spec.owners = vec![bad.to_owned()];
-            let report = validate_tenant_spec(&spec).expect_err("bad owner must fail");
+            spec.admins = vec![bad.to_owned()];
+            let report = validate_tenant_spec(&spec).expect_err("bad admin must fail");
             assert!(
                 report
                     .violations()
-                    .contains(&TenantValidationViolation::InvalidOwnerLocalpart),
+                    .contains(&TenantValidationViolation::InvalidAdminJid),
                 "{bad:?} must be rejected"
+            );
+        }
+
+        let mut duplicate = sample_tenant_spec();
+        duplicate.admins = vec![
+            "rawkode@waddle.social".to_owned(),
+            "rawkode@waddle.social".to_owned(),
+        ];
+        let report = validate_tenant_spec(&duplicate).expect_err("duplicate admin must fail");
+        assert!(report
+            .violations()
+            .contains(&TenantValidationViolation::InvalidAdminJid));
+    }
+
+    #[test]
+    fn admins_may_be_accounts_of_other_domains_but_not_the_tenants_services() {
+        for good in [
+            "rawkode@waddle.social",
+            "david@rawkode.academy",
+            "rawkode@notwaddle.social",
+            // Another tenant's service domain is no account domain, but only
+            // the tenant controller can tell; the tenant's own are refused.
+            "rawkode@muc.example.com",
+        ] {
+            let mut spec = sample_tenant_spec();
+            spec.admins = vec![good.to_owned()];
+            assert!(validate_tenant_spec(&spec).is_ok(), "{good:?} is valid");
+        }
+        assert_eq!(
+            admin_home_domain("david@rawkode.academy"),
+            Some("rawkode.academy")
+        );
+        assert_eq!(admin_home_domain("rawkode"), None);
+    }
+
+    #[test]
+    fn admins_of_unhosted_domains_are_unresolved() {
+        let mut spec = sample_tenant_spec();
+        spec.admins = vec![
+            "rawkode@waddle.social".to_owned(),
+            "david@rawkode.academy".to_owned(),
+            "someone@gone.example".to_owned(),
+        ];
+        let hosted: BTreeSet<&str> = ["rawkode.academy", "waddle.social"].into_iter().collect();
+        assert_eq!(
+            unresolved_admins(&spec, &hosted),
+            vec!["someone@gone.example"]
+        );
+        assert_eq!(
+            unresolved_admins(&spec, &BTreeSet::new()),
+            vec!["david@rawkode.academy", "someone@gone.example"]
+        );
+    }
+
+    #[test]
+    fn admins_cel_rule_refuses_only_the_tenants_service_domains() {
+        assert!(
+            WaddleTenant::new("waddle-social", sample_tenant_spec())
+                .validate_cel()
+                .is_ok(),
+            "{:?}",
+            WaddleTenant::new("waddle-social", sample_tenant_spec()).validate_cel()
+        );
+        for good in ["david@rawkode.academy", "rawkode@example.com"] {
+            let mut spec = sample_tenant_spec();
+            spec.admins = vec![good.to_owned()];
+            assert!(
+                WaddleTenant::new("waddle-social", spec)
+                    .validate_cel()
+                    .is_ok(),
+                "{good} must pass CEL"
+            );
+        }
+        for bad in [
+            "rawkode@muc.waddle.social",
+            "rawkode@spaces.waddle.social",
+            "rawkode",
+        ] {
+            let mut spec = sample_tenant_spec();
+            spec.admins = vec![bad.to_owned()];
+            assert!(
+                WaddleTenant::new("waddle-social", spec)
+                    .validate_cel()
+                    .is_err(),
+                "{bad} must be rejected by CEL"
             );
         }
     }

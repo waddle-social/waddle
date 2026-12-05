@@ -639,7 +639,9 @@ mod tests {
             jid::DomainPart::from_str("acme.example").expect("domain"),
             jid::DomainPart::from_str("muc.acme.example").expect("muc domain"),
             jid::BareJid::from_str("spaces.acme.example").expect("spaces jid"),
-            Vec::new(),
+            crate::server::tenant_admins::TenantAdmins::none(
+                &jid::DomainPart::from_str("acme.example").expect("domain"),
+            ),
         )
         .expect("fallback tenant");
         let manifest = |tenant_id: &str, host: &str| TenantManifestSpec {

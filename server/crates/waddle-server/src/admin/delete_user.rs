@@ -23,7 +23,7 @@
 //! ## Where the rows live
 //!
 //! The account rows and the ledger of retired JIDs live in the database of
-//! the requester's tenant. The serving replicas, though, register their
+//! the tenant the command is addressed to. The serving replicas, though, register their
 //! leases and poll for requests only in the deployment database, and read a
 //! request together with the ledger row it names. The command therefore
 //! records the request, and a ledger row for the JID, in the deployment
@@ -32,17 +32,21 @@
 //!
 //! ## Authority
 //!
-//! Only a configured owner of the tenant (the server owners of the default
-//! tenant, the manifest `owners` of another) may use the command; a holder
-//! of an affiliation on a Space is not one. A configured owner, and the
-//! requester's own account, cannot be retired through it.
+//! The tenant is the one at the domain the command is addressed to (`to`; the
+//! requester's own when absent). Only a configured administrator of that
+//! tenant (its manifest `admins`, compared as exact bare JIDs by
+//! [`crate::server::tenant_scope::TenantScope::admits_admin`]) may use the
+//! command, and may be an account of another tenant this server hosts; a
+//! holder of an affiliation on a Space is not one. A configured
+//! administrator, and the requester's own account, cannot be retired through
+//! it.
 //!
 //! ## Errors
 //!
-//! - `forbidden`: the requester is not a configured owner of their tenant,
-//!   or a JID is at another domain than the requester's.
+//! - `forbidden`: the requester is not a configured administrator of the
+//!   addressed tenant, or a JID is at another domain than that tenant's.
 //! - `not-allowed`: a JID is the requester's own account or a configured
-//!   owner's.
+//!   administrator's.
 //! - `item-not-found`: a JID is neither a local account nor a retired one.
 //!   XEP-0133's table names no condition for it; the standard stanza error
 //!   is the one that fits, and nothing is retired.
@@ -61,7 +65,6 @@ use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
 use waddle_xmpp::xep::xep0050::{Action, AdHocCommandCondition, AllowedActions, Note, NoteType};
 use waddle_xmpp::XmppError;
 
-use crate::admin::is_owner_in;
 use crate::auth::directory::local_account_jid_exists;
 use crate::auth::retirement::{
     jid_is_retired, retire_account, retirement_key_of, sweep_offline_spellings, RetireAccountError,
@@ -109,16 +112,18 @@ pub async fn register(registry: &CommandRegistry, app_state: Arc<AppState>) {
 async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
     // ctx.from is the transport-bound authenticated JID, never the wire 'from'.
     let caller = ctx.from.to_bare();
-    let Some(scope) = state.tenant_scope_for_account(&caller) else {
+    // The tenant is the one the command is addressed to; a configured
+    // administrator of it may be an account of another tenant of this server.
+    let Some(scope) = state.tenant_scope_for_command(ctx.iq.to(), &caller) else {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require a local account".to_owned(),
         )));
     };
-    // A configured owner of the tenant only: the owner of a Space is not one,
-    // and may not retire the people who configured the tenant.
-    if !is_owner_in(&scope.owners, &caller) {
+    // A configured administrator of the tenant only: the owner of a Space is
+    // not one, and may not retire the people who configured the tenant.
+    if !scope.admits_admin(&caller) {
         return CommandResult::Error(XmppError::forbidden(Some(
-            "Deleting accounts requires a configured owner of the tenant".to_owned(),
+            "Deleting accounts requires a configured administrator of the tenant".to_owned(),
         )));
     }
     if matches!(ctx.command.action, Some(Action::Next | Action::Prev)) {
@@ -148,10 +153,10 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
     // does not serve names no account.
     if accounts
         .iter()
-        .any(|account| account.domain() != caller.domain())
+        .any(|account| account.domain().as_str() != scope.tenant.as_str())
     {
         return CommandResult::Error(XmppError::forbidden(Some(
-            "accountjids must be accounts of the requester's domain".to_owned(),
+            "accountjids must be accounts of the addressed tenant's domain".to_owned(),
         )));
     }
     if accounts
@@ -164,17 +169,18 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
     }
     if accounts.iter().any(|account| {
         scope
-            .owners
+            .admins
+            .jids()
             .iter()
-            .any(|owner| names_account(owner, account))
+            .any(|admin| names_account(admin, account))
     }) {
         return CommandResult::Error(XmppError::not_allowed(Some(
-            "A configured owner's account cannot be deleted".to_owned(),
+            "A configured administrator's account cannot be deleted".to_owned(),
         )));
     }
     let Some(runtime) = state.tenant_runtime_for_scope(&scope) else {
         return CommandResult::Error(XmppError::internal_server_error(Some(
-            "no runtime for the tenant of the caller".to_owned(),
+            "no runtime for the tenant the command is addressed to".to_owned(),
         )));
     };
     // The tenant's database holds the accounts and the ledger. The replicas
@@ -185,7 +191,7 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
         deployment: state.db_pool.global(),
         separate: !Arc::ptr_eq(&runtime.db, &state.db_pool),
     };
-    match all_known(&databases, &runtime, &accounts, &caller).await {
+    match all_known(&databases, &runtime, &accounts, scope.tenant.as_str()).await {
         Ok(None) => {}
         Ok(Some(error)) => return CommandResult::Error(error),
         Err(error) => {
@@ -232,12 +238,11 @@ async fn all_known(
     databases: &Databases<'_>,
     runtime: &crate::server::tenant_runtime::TenantRuntime,
     accounts: &[BareJid],
-    caller: &BareJid,
+    tenant_domain: &str,
 ) -> Result<Option<XmppError>, DeleteError> {
     for account in accounts {
         let exists =
-            local_account_jid_exists(runtime.db.global_actor(), account, caller.domain().as_str())
-                .await?;
+            local_account_jid_exists(runtime.db.global_actor(), account, tenant_domain).await?;
         // A retired account is known: submitting the form again finishes a
         // retirement that stopped after its commit.
         if !exists && !jid_is_retired(databases.tenant, account).await? {

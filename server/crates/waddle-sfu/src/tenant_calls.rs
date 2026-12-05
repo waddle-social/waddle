@@ -102,23 +102,46 @@ pub enum CallsDenial {
     ParticipantLimit { limit: u32 },
 }
 
+/// Which tenant service a LiveKit room name addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallRoomOwner {
+    /// A MUC room JID: the tenant that runs the MUC service at its domain.
+    MucRoom(BareJid),
+    /// A 1:1 call (`<initiator bare JID>::<sid>`): the tenant whose account
+    /// domain is the initiator's.
+    Initiator(BareJid),
+}
+
+impl CallRoomOwner {
+    /// Read the owner a room name carries, or `None` for a name that is
+    /// neither shape.
+    ///
+    /// A MUC room JID never contains `:` in its localpart (RFC 7622), so a
+    /// name that parses as a bare JID is a room and one that does not is read
+    /// as a 1:1 call at its first `::`.
+    pub fn parse(room_name: &str) -> Option<Self> {
+        if let Ok(room) = room_name.parse::<BareJid>() {
+            return room.node().is_some().then_some(Self::MucRoom(room));
+        }
+        room_name
+            .split_once("::")
+            .and_then(|(initiator, _sid)| initiator.parse::<BareJid>().ok())
+            .filter(|initiator| initiator.node().is_some())
+            .map(Self::Initiator)
+    }
+}
+
 /// Whether `call_id` names a room of the tenant whose XMPP domain is
 /// `tenant_domain`: a MUC room on `muc.<tenant_domain>`, or a 1:1 call
 /// (`<initiator bare JID>::<sid>`) whose initiator is an account of the tenant.
-///
-/// A MUC room JID never contains `:` in its localpart (RFC 7622), so a name
-/// that parses as a bare JID is a room and one that does not is read as a 1:1
-/// call at its first `::`.
 pub fn call_belongs_to_tenant(call_id: &CallId, tenant_domain: &str) -> bool {
-    let name = call_id.as_str();
-    if let Ok(room) = name.parse::<BareJid>() {
-        return room.node().is_some() && room.domain().as_str() == format!("muc.{tenant_domain}");
+    match CallRoomOwner::parse(call_id.as_str()) {
+        Some(CallRoomOwner::MucRoom(room)) => {
+            room.domain().as_str() == format!("muc.{tenant_domain}")
+        }
+        Some(CallRoomOwner::Initiator(initiator)) => initiator.domain().as_str() == tenant_domain,
+        None => false,
     }
-    name.split_once("::")
-        .and_then(|(initiator, _sid)| initiator.parse::<BareJid>().ok())
-        .is_some_and(|initiator| {
-            initiator.node().is_some() && initiator.domain().as_str() == tenant_domain
-        })
 }
 
 #[cfg(test)]
@@ -144,6 +167,22 @@ mod tests {
             &call("r@muc.a.example.evil"),
             "a.example"
         ));
+    }
+
+    #[test]
+    fn room_names_parse_to_their_owner() {
+        let jid = |text: &str| text.parse::<BareJid>().expect("jid");
+        assert_eq!(
+            CallRoomOwner::parse("r@muc.a.example"),
+            Some(CallRoomOwner::MucRoom(jid("r@muc.a.example")))
+        );
+        assert_eq!(
+            CallRoomOwner::parse("alice@a.example::sid-1"),
+            Some(CallRoomOwner::Initiator(jid("alice@a.example")))
+        );
+        for unowned in ["sid-only", "::sid", "muc.a.example", "a.example::sid"] {
+            assert_eq!(CallRoomOwner::parse(unowned), None, "{unowned}");
+        }
     }
 
     #[test]

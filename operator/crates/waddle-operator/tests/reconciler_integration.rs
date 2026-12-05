@@ -2050,7 +2050,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
                 "serverRef": { "name": server_name },
                 "tenantId": "waddle.social",
                 "placementMode": "SharedPool",
-                "owners": ["rawkode", "icepuma", "randax"],
+                "admins": ["rawkode@waddle.social", "icepuma@waddle.social", "randax@waddle.social"],
                 "quotas": { "maxConcurrentConnections": 1000, "maxRooms": 200 },
                 "extensions": {
                     "enabledPlugins": ["ai"],
@@ -2244,7 +2244,14 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
     assert_eq!(proj_json["tenantId"].as_str(), Some("waddle.social"));
     assert_eq!(proj_json["openfgaStoreId"].as_str(), Some("01FGASTORE001"));
     assert_eq!(proj_json["openfgaModelId"].as_str(), Some("01FGAMODEL001"));
-    assert_eq!(proj_json["owners"], json!(["rawkode", "icepuma", "randax"]));
+    assert_eq!(
+        proj_json["admins"],
+        json!([
+            "rawkode@waddle.social",
+            "icepuma@waddle.social",
+            "randax@waddle.social"
+        ])
+    );
 
     let agg_cm = cluster
         .get(&format!(
@@ -2362,7 +2369,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "muc.waddle.social",
-                "owners": ["rawkode"]
+                "admins": ["rawkode@muc.waddle.social"]
             }
         }),
     );
@@ -2470,7 +2477,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
         "spec": {
             "serverRef": { "name": server_name },
             "tenantId": "waddle.social",
-            "owners": ["rawkode"]
+            "admins": ["rawkode@waddle.social"]
         }
     });
     cluster.put(&recreated_path, recreated.clone());
@@ -2563,7 +2570,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
                 "name": "waddle-social-third", "namespace": ns, "uid": "uid-third", "generation": 1,
                 "annotations": { "waddle.social/adopt-retained-data": "true" }
             },
-            "spec": { "serverRef": { "name": server_name }, "tenantId": "waddle.social", "owners": ["rawkode"] }
+            "spec": { "serverRef": { "name": server_name }, "tenantId": "waddle.social", "admins": ["rawkode@waddle.social"] }
         }),
     );
     reconcile_tenant(
@@ -2740,7 +2747,7 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "example.waddle.social",
-                "owners": ["rawkode"],
+                "admins": ["rawkode@example.waddle.social"],
                 "ingress": { "mode": "ManagedSubdomain" }
             }
         }),
@@ -2804,7 +2811,7 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "waddle.rawkode.chat",
-                "owners": ["rawkode"],
+                "admins": ["rawkode@waddle.rawkode.chat"],
                 "auth": { "providers": [{
                     "id": "rawkode-academy",
                     "displayName": "Rawkode Academy",
@@ -2967,7 +2974,7 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "other.example.org",
-                "owners": ["rawkode"],
+                "admins": ["rawkode@other.example.org"],
                 "ingress": {
                     "mode": "ManagedSubdomain",
                     "hostnames": ["example.waddle.social"]
@@ -3040,7 +3047,7 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "example.org",
-                "owners": ["rawkode"],
+                "admins": ["rawkode@example.org"],
                 "ingress": { "mode": "CustomDomain", "hostnames": ["chat.example.org"] }
             }
         }),

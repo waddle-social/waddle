@@ -76,6 +76,10 @@ and a deployment with a handful of tenants sees a small fraction of that.
 | `xmpp.connections.active` | gauge | `transport` | the connection registry's tenant (`ConnectionRegistry::for_tenant`), fixed at the registry's first connection change so a connection's increment and decrement share a series |
 | `xmpp.stanzas.processed`, `xmpp.stanza.latency`, `xmpp.stanza.handler.timeout` | counter, histogram, counter | `type`, `direction` / `type` / `kind`, `payload_ns` | the tenant of the connection that received the stanza |
 | `waddle.session.init.failed` | counter | `reason` | the tenant at whose domain the account that failed to bind is |
+| `waddle.call.setup.attempted`, `waddle.call.setup.ok` | counter | none | the tenant of the connection that sent the `session-initiate`; for a rejection at a pre-dispatch gate, the tenant running the sender's account domain |
+| `waddle.call.setup.failed` | counter | `reason` | as `waddle.call.setup.attempted`; includes `calls_disabled` and `calls_quota_exceeded` |
+| `waddle.call.webhook.events` | counter | `event`, `outcome` | the tenant the LiveKit room name routes to; `unknown` for a delivery that fails verification or names no served tenant |
+| `waddle.call.rooms.active`, `waddle.call.participants.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry (see `docs/operations/tenant-calls.md`) |
 | `http.server.request.duration` | histogram | `route`, `status_class` | the tenant the request's `Host` resolved to; `unknown` for an unserved `Host` and for routes outside the tenant middleware (`/health`, `/metrics`, ...) |
 | `http_request` span | span | `http.route`, `http.status_code` | as above, recorded on the span as `tenant` |
 | `xmpp.stanza.dispatch` span | span | `stanza_kind`, `payload_ns` | as the stanza metrics |

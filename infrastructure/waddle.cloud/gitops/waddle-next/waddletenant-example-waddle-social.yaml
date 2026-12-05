@@ -13,10 +13,13 @@ spec:
   # Keep the OpenFGA store and server data if this WaddleTenant is deleted;
   # re-creating the tenantId then needs waddle.social/adopt-retained-data.
   deletionPolicy: Retain
-  owners:
-    - rawkode
-    - icepuma
-    - randax
+  admins:
+    - rawkode@example.waddle.social
+    - icepuma@example.waddle.social
+    - randax@example.waddle.social
+    # An account of the rawkode.academy tenant hosted by the same server;
+    # inert (AdminsResolved=False) while that tenant is not hosted.
+    - david@rawkode.academy
   # Rooms this tenant's configuration defines: seeded by the server and
   # immutable to admins (no delete, destroy, rename or reconfigure). Admins
   # still create and manage every other room and Space. A room removed from

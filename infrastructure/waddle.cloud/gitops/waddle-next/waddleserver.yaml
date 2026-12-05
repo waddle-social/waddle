@@ -142,10 +142,6 @@ spec:
     targetIps:
       - 51.159.109.202
     tlsClusterIssuer: letsencrypt-production
-  serverOwnerLocalparts:
-    - rawkode
-    - icepuma
-    - randax
   extraEnv:
     TMPDIR: /var/lib/waddle
     WADDLE_DEFAULT_TENANT_ID: waddle.social

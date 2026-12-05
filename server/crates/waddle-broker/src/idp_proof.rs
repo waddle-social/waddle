@@ -1,7 +1,7 @@
 //! Independent IdP intent verification (`Colony` JWT & WebAuthn),
 //! registered P-256 device signing key enrollment & single-use signed command
 //! verification, and explicit rejection of cell-local SCRAM (`native_users`)
-//! and cell-asserted admin flags (`serverOwnerLocalparts` / `pubsub_affiliations`).
+//! and cell-asserted admin flags (`tenant admins` / `pubsub_affiliations`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -43,7 +43,7 @@ pub enum AuthProvenance {
 /// Cell-asserted admin claims (explicitly untrusted by the broker).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CellAssertedAdminFlags {
-    pub in_server_owner_localparts: bool,
+    pub is_tenant_admin: bool,
     pub pubsub_owner_affiliation: bool,
 }
 
@@ -643,7 +643,7 @@ pub fn enforce_not_scram(provenance: AuthProvenance) -> Result<(), AuthError> {
 }
 
 /// Authorizes an administrative policy mutation ONLY when backed by a
-/// broker-verified IdP admin proof. Cell-asserted `serverOwnerLocalparts` and
+/// broker-verified IdP admin proof. Cell-asserted `tenant admins` and
 /// `pubsub_affiliations` flags are explicitly ignored and rejected when IdP
 /// admin proof is absent.
 pub fn authorize_admin_policy_mutation(

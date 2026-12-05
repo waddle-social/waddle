@@ -17,11 +17,12 @@
 //!
 //! Authority for "community owner" comes from two layered signals:
 //!
-//! 1. **Bootstrap fallback** — the static
-//!    [`crate::server::AppState::server_owner_jids`] set resolved from
-//!    `WADDLE_SERVER_OWNER_LOCALPARTS` at startup. This keeps a fresh
-//!    deployment usable before any dynamic signal exists and matches the
-//!    JIDs that get auto-seeded as PubSub owners on every Spaces node.
+//! 1. **Bootstrap fallback** — the tenant's configured administrators
+//!    ([`crate::server::tenant_scope::TenantScope::admits_admin`]): its manifest
+//!    `admins`, or `WADDLE_SERVER_ADMINS` for a deployment without a
+//!    manifest. This keeps a fresh deployment usable before any dynamic
+//!    signal exists and matches the JIDs that get auto-seeded as PubSub
+//!    owners on the tenant's Spaces nodes.
 //! 2. **Dynamic signal** — the durable XEP-0060 affiliation table on the
 //!    Spaces (XEP-0503) service. If `jid` holds [`Affiliation::Owner`] on
 //!    *any* node under `spaces_jid`, it counts as a community owner. This
@@ -48,6 +49,20 @@ use waddle_xmpp::pubsub::Affiliation;
 
 use crate::server::tenant_scope::TenantScope;
 use crate::server::AppState;
+
+/// Whether the command `node` administers the tenant at the domain it is
+/// addressed to, so that a configured administrator of that tenant who is an
+/// account of another tenant of this server may send it there: the channel,
+/// Space, users-list and XEP-0133 delete-user commands. Every other command
+/// acts on the requester's own tenant and is answered only at the requester's
+/// own domain.
+pub(crate) fn administers_addressed_tenant(node: &str) -> bool {
+    use waddle_xmpp::admin::{NS_ADMIN_DELETE_USER, NS_ADMIN_USERS_LIST};
+    node == NS_ADMIN_DELETE_USER
+        || node == NS_ADMIN_USERS_LIST
+        || node.starts_with("urn:waddle:admin:channels:")
+        || node.starts_with("urn:waddle:admin:spaces:")
+}
 
 /// Refuse an admin command that would read or change a room an enrolled
 /// host-grant scope manages.
@@ -124,8 +139,8 @@ fn host_grant_store_unavailable() -> Box<waddle_xmpp::commands::CommandResult> {
 ///
 /// Returns `true` if either:
 ///
-/// - `jid` is in the configured [`AppState::server_owner_jids`] bootstrap
-///   set, OR
+/// - `jid` is exactly one of the default tenant's configured administrators
+///   (its manifest `admins`, or `WADDLE_SERVER_ADMINS`), OR
 /// - `jid` holds an [`Affiliation::Owner`] row on any PubSub node under
 ///   [`AppState::spaces_jid`].
 ///
@@ -137,7 +152,7 @@ fn host_grant_store_unavailable() -> Box<waddle_xmpp::commands::CommandResult> {
 /// commands MUST call this (or `caller_or_forbidden` in the per-handler
 /// modules, which wraps it) before performing any work.
 pub async fn is_community_owner(state: &AppState, jid: &BareJid) -> bool {
-    if is_owner_in(&state.server_owner_jids, jid) {
+    if state.default_tenant_scope().admits_admin(jid) {
         return true;
     }
     match dynamic_owner_signal(state, jid).await {
@@ -157,7 +172,7 @@ pub async fn is_community_owner(state: &AppState, jid: &BareJid) -> bool {
 /// `true` iff `jid` is a community owner of the tenant `scope` names, the
 /// gate of the commands that administer that tenant's rooms. The default
 /// tenant's owners are [`is_community_owner`]'s. Another tenant's are its
-/// configured owners ([`TenantScope::owners`]) and the holders of an
+/// configured administrators ([`TenantScope::admins`]) and the holders of an
 /// [`Affiliation::Owner`] row on a node of its own Spaces service; the
 /// default tenant's owners hold no authority over it.
 ///
@@ -170,7 +185,7 @@ pub(crate) async fn is_tenant_community_owner(
     if scope.tenant.is_deployment_default() {
         return is_community_owner(state, jid).await;
     }
-    if is_owner_in(&scope.owners, jid) {
+    if scope.admits_admin(jid) {
         return true;
     }
     let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
@@ -199,13 +214,6 @@ pub(crate) async fn is_tenant_community_owner(
             false
         }
     }
-}
-
-/// Pure helper used by tests and the public [`is_community_owner`]
-/// entry point's bootstrap arm. Walks `owners` and returns `true` on the
-/// first JID equal to `jid`.
-pub fn is_owner_in(owners: &[BareJid], jid: &BareJid) -> bool {
-    owners.iter().any(|owner| owner == jid)
 }
 
 /// Query the dynamic community-owner signal: does `jid` hold an explicit
@@ -243,30 +251,30 @@ mod tests {
         s.parse().expect("test jid parses")
     }
 
-    #[test]
-    fn owner_jid_returns_true() {
-        let owners = vec![jid("admin@localhost")];
-        assert!(is_owner_in(&owners, &jid("admin@localhost")));
+    #[tokio::test]
+    async fn scope_admits_only_the_exact_configured_admin_jid() {
+        let mut state = fresh_state().await;
+        set_owners(
+            &mut state,
+            vec![jid("admin@localhost"), jid("root@localhost")],
+        );
+        let scope = state.default_tenant_scope();
+        assert!(scope.admits_admin(&jid("admin@localhost")));
+        assert!(scope.admits_admin(&jid("root@localhost")));
+        // Another account, the same localpart at another domain and a
+        // service address are not administrators.
+        assert!(!scope.admits_admin(&jid("alice@localhost")));
+        assert!(!scope.admits_admin(&jid("admin@example.com")));
+        assert!(!scope.admits_admin(&jid("admin@muc.localhost")));
+        assert!(!scope.admits_admin(&jid("localhost")));
     }
 
-    #[test]
-    fn non_owner_jid_returns_false() {
-        let owners = vec![jid("admin@localhost")];
-        assert!(!is_owner_in(&owners, &jid("alice@localhost")));
-    }
-
-    #[test]
-    fn empty_owner_set_returns_false_for_anyone() {
-        let owners: Vec<BareJid> = vec![];
-        assert!(!is_owner_in(&owners, &jid("admin@localhost")));
-    }
-
-    #[test]
-    fn multiple_owners_match_each_one() {
-        let owners = vec![jid("admin@localhost"), jid("root@localhost")];
-        assert!(is_owner_in(&owners, &jid("admin@localhost")));
-        assert!(is_owner_in(&owners, &jid("root@localhost")));
-        assert!(!is_owner_in(&owners, &jid("alice@localhost")));
+    #[tokio::test]
+    async fn an_empty_admin_set_admits_no_one() {
+        let state = fresh_state().await;
+        assert!(!state
+            .default_tenant_scope()
+            .admits_admin(&jid("admin@localhost")));
     }
 
     async fn fresh_state() -> AppState {
@@ -276,8 +284,15 @@ mod tests {
         AppState::new(Arc::new(db_pool))
     }
 
+    /// Make `owners` the default tenant's configured administrators.
     fn set_owners(state: &mut AppState, owners: Vec<BareJid>) {
-        state.server_owner_jids = Arc::from(owners);
+        let mut fallback = state.tenant_resolver.fallback_tenant();
+        let owners: Vec<&str> = owners.iter().map(|jid| jid.as_str()).collect();
+        fallback.admins =
+            crate::server::tenant_admins::TenantAdmins::parse(&fallback.xmpp_domain, &owners)
+                .expect("test admins");
+        state.tenant_resolver =
+            Arc::new(crate::server::tenant_routing::TenantHostResolver::single_tenant(fallback));
     }
 
     #[tokio::test]

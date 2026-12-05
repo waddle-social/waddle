@@ -44,6 +44,24 @@ spec:
           spec:
             description: Declarative specification for a `WaddleTenant` resource.
             properties:
+              admins:
+                description: |-
+                  Canonical bare JIDs (`local@domain`, no resource) of the tenant's administrators
+                  (at least one), written exactly as the account's address: lowercase, no trailing
+                  dot, nothing the server's identity profile would rewrite. An administrator holds
+                  deployment ownership of this tenant. An entry is an account of the tenant's own
+                  domain, or of another tenant hosted by the same server (its `tenantId`); the
+                  latter is authenticated by that tenant's own accounts. The tenant's `muc.` and
+                  `spaces.` service domains have no accounts and are refused. An entry whose domain
+                  is neither this tenant nor a sibling `WaddleTenant` of the same `serverRef` is
+                  inert (status condition `AdminsResolved` is `False`, reason `UnresolvedAdminHome`).
+                items:
+                  maxLength: 1277
+                  minLength: 3
+                  type: string
+                maxItems: 64
+                minItems: 1
+                type: array
               auth:
                 description: |-
                   Sign-in providers for this tenant. A tenant without providers has
@@ -145,6 +163,122 @@ spec:
                       type: object
                     maxItems: 8
                     type: array
+                type: object
+              calls:
+                description: |-
+                  Optional per-tenant calls policy (enabled, room and participant limits, join-token
+                  lifetime) and dedicated LiveKit SFU, projected to the server. Secrets are file names
+                  under the tenant's secrets directory, never values. Omitted: calls on, no limit, on
+                  the shared SFU.
+                nullable: true
+                properties:
+                  enabled:
+                    default: true
+                    description: Calls on for this tenant. `false` refuses every call join of the tenant.
+                    type: boolean
+                  maxConcurrentRooms:
+                    description: |-
+                      Most rooms of this tenant with a participant at once. At least 1; set `enabled` to
+                      `false` to refuse every call.
+                    format: uint32
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 1
+                  maxParticipantsPerRoom:
+                    description: 'Most participants in one room. At least 2: a call has two parties.'
+                    format: uint32
+                    minimum: 2.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 2
+                  sfu:
+                    description: |-
+                      A LiveKit SFU of this tenant's own. Without it the tenant's calls run on the
+                      deployment's shared SFU.
+                    nullable: true
+                    properties:
+                      apiKey:
+                        description: 'The LiveKit API key: the public id, the `iss` of join tokens. Not a secret.'
+                        maxLength: 256
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('\\S')
+                      apiSecretFile:
+                        description: File name of the API secret (at least 32 bytes) under this tenant's secrets directory.
+                        maxLength: 255
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')
+                      turnHost:
+                        description: TURN host advertised through XEP-0215 to this tenant's clients.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.matches('\\S')
+                      turnSharedSecretFile:
+                        description: File name of the TURN REST shared secret (coturn `static-auth-secret`).
+                        maxLength: 255
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')
+                      turnTlsPort:
+                        description: TURN over TLS port advertised (server default 443).
+                        format: uint16
+                        maximum: 65535.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                        x-kubernetes-validations:
+                        - rule: self >= 1
+                      turnUdpPort:
+                        description: TURN over UDP port advertised (server default 3478).
+                        format: uint16
+                        maximum: 65535.0
+                        minimum: 1.0
+                        nullable: true
+                        type: integer
+                        x-kubernetes-validations:
+                        - rule: self >= 1
+                      webhookSecretFile:
+                        description: |-
+                          File name of the secret LiveKit signs webhooks with (at least 32 bytes). Defaults to
+                          the API secret, as LiveKit signs webhooks with the API key pair.
+                        maxLength: 255
+                        minLength: 1
+                        nullable: true
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')
+                      wsUrl:
+                        description: 'Client-facing LiveKit URL: `wss://` with a host.'
+                        maxLength: 2048
+                        minLength: 7
+                        type: string
+                        x-kubernetes-validations:
+                        - rule: self.startsWith('wss://')
+                    required:
+                    - apiKey
+                    - apiSecretFile
+                    - turnHost
+                    - turnSharedSecretFile
+                    - wsUrl
+                    type: object
+                  tokenTtlSeconds:
+                    description: Join-token lifetime in seconds, 30 to 3600. It only shortens the SFU's own lifetime.
+                    format: uint32
+                    maximum: 3600.0
+                    minimum: 30.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 30 && self <= 3600
                 type: object
               corsOrigins:
                 description: |-
@@ -317,15 +451,6 @@ spec:
                     - Disabled
                     type: string
                 type: object
-              owners:
-                description: Canonical XMPP localparts granted initial tenant owner privileges (at least one).
-                items:
-                  maxLength: 1023
-                  minLength: 1
-                  type: string
-                maxItems: 64
-                minItems: 1
-                type: array
               placementMode:
                 default: SharedPool
                 description: Tenant placement mode (`SharedPool` or `DedicatedCell`).
@@ -492,6 +617,29 @@ spec:
                 maxItems: 64
                 nullable: true
                 type: array
+              secretRef:
+                description: |-
+                  Kubernetes Secret (same namespace) whose keys are mounted as the files of this
+                  tenant's secret directory, `<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`: the APNs `.p8`,
+                  the FCM service-account JSON and the LiveKit secrets `spec.push` and `spec.calls.sfu`
+                  name. With a `secretRef`, `push` file paths must be
+                  `/etc/waddle/tenant-secrets/<tenantId>/<key>`. The operator mounts the Secret into the
+                  server pod; it never reads a value into the CR, the manifest or any log. Omitted:
+                  nothing is mounted for this tenant.
+                nullable: true
+                properties:
+                  name:
+                    description: |-
+                      Name of the Secret in the tenant's namespace (an RFC 1123 subdomain). Each of its
+                      keys is a file; the files `spec.push` and `spec.calls.sfu` name must be keys of it.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: self.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')
+                required:
+                - name
+                type: object
               serverRef:
                 description: Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
                 properties:
@@ -518,10 +666,13 @@ spec:
                 - message: spec.tenantId is immutable
                   rule: self == oldSelf
             required:
-            - owners
+            - admins
             - serverRef
             - tenantId
             type: object
+            x-kubernetes-validations:
+            - message: spec.admins entries must be bare JIDs that are not at the tenant's muc. or spaces. service domain
+              rule: self.admins.all(admin, admin.contains('@') && !admin.endsWith('@muc.' + self.tenantId) && !admin.endsWith('@spaces.' + self.tenantId))
           status:
             description: Observed status subresource for `WaddleTenant`.
             nullable: true

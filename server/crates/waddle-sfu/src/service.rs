@@ -10,7 +10,7 @@ use super::{
     SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
 };
 use super::{JoinToken, Jti};
-use super::{TurnCredential, TurnHost};
+use super::{TurnCredential, TurnEndpoint, TurnHost};
 
 /// Abstract SFU service consumed by the XMPP layer.
 ///
@@ -594,6 +594,20 @@ pub trait SfuService: Send + Sync + 'static {
     /// the JWT-signing API secret per LK operational guidance, but
     /// defaults to the API secret for dev parity.
     fn webhook_secret(&self) -> &ApiSecret;
+
+    /// The secret LiveKit signs webhooks with for the room named `owner`
+    /// (`None`: a delivery naming no room, which belongs to the default
+    /// tenant). A router over several SFUs returns the secret of the SFU that
+    /// room's tenant runs; any other implementation has one secret.
+    fn webhook_secret_for_room(&self, _owner: Option<&crate::CallRoomOwner>) -> ApiSecret {
+        self.webhook_secret().clone()
+    }
+
+    /// Where `identity`'s client reaches this SFU's TURN service, when the
+    /// implementation knows. `None` leaves the caller's own host and ports.
+    fn turn_endpoint(&self, _identity: &Identity) -> Option<TurnEndpoint> {
+        None
+    }
 
     /// Snapshot the currently-registered identities for `call_id`.
     /// Used by the LiveKit webhook handler's `room_finished` arm to

@@ -75,7 +75,7 @@ separate implementations; do not infer SpiceDB behavior from their tests. E1.
 **W2 — Startup/account reconciliation and topology (concrete, configuration-dependent).**
 [WebSocket-state startup](../../crates/waddle-server/src/server/http.rs#L1561) invokes account reconciliation behind its
 lineage gate. [Provisioning](../../crates/waddle-server/src/server/bootstrap_membership.rs#L143) and [reconciliation](../../crates/waddle-server/src/server/bootstrap_membership.rs#L183) write
-server owner/member tuples from account identity and configured owner localparts.
+server owner/member tuples from account identity and the tenant's configured administrator JIDs (`admins`).
 The existing-account wrapper logs a reconciliation failure; the batch is not one
 all-or-nothing graph/SQL transaction. [Topology seeding](../../crates/waddle-server/src/server/topology.rs#L109) also writes
 managed-channel bookmarks and parent tuples and seeds configured owners. This

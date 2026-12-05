@@ -119,7 +119,10 @@ impl Waddle {
             .env("WADDLE_TEST_FIXED_ACCOUNT_ENABLED", "true")
             .env("WADDLE_TEST_FIXED_ACCOUNT_PASSWORD", spec.password("admin"))
             .env("WADDLE_TEST_EXTRA_FIXED_ACCOUNTS", extra.join(","))
-            .env("WADDLE_SERVER_OWNER_LOCALPARTS", "admin")
+            .env(
+                "WADDLE_SERVER_ADMINS",
+                format!("admin@{}", spec.home.domain()),
+            )
             .env("WADDLE_SESSION_KEY", &spec.session_key)
             .env("WADDLE_OCCUPANT_ID_SECRET", &spec.occupant_secret)
             .env("WADDLE_UPLOAD_DIR", &spec.upload_dir)

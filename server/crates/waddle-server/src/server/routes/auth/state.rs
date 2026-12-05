@@ -1,6 +1,7 @@
 use crate::auth::redirect::TrustedWebOrigins;
 use crate::profile::ProfileSource;
 use crate::server::caps_resolution::ServerDomainJid;
+use crate::server::tenant_admins::TenantAdmins;
 use crate::server::tenant_routing::TenantHostError;
 use std::sync::OnceLock;
 
@@ -52,7 +53,6 @@ pub struct AuthState {
     /// The deployment's application state, from which a request's tenant
     /// reaches its own runtime ([`Self::permission_actor_for`]).
     app_state: Arc<AppState>,
-    pub bootstrap_membership: BootstrapMembershipConfig,
     pub tenant_resolver: Arc<TenantHostResolver>,
     /// Set once at startup after `WebSocketState` exists. The callback
     /// handler reads it via `profile_publish_hook()` and spawns it on
@@ -80,7 +80,6 @@ impl AuthState {
         let caps_server_domain = ServerDomainJid::parse(&xmpp_domain).unwrap_or_else(|error| {
             panic!("WADDLE_XMPP_DOMAIN={xmpp_domain:?} is not a valid JID at startup: {error}")
         });
-        let bootstrap_membership = BootstrapMembershipConfig::from_env().serving(&xmpp_domain);
         let base_url = server_config.base_url.trim_end_matches('/').to_string();
         let tenant_resolver = if app_state.tenant_resolver.is_multi_tenant() {
             app_state.tenant_resolver.clone()
@@ -96,6 +95,12 @@ impl AuthState {
                 .unwrap_or_else(|_| "spaces.localhost".parse().expect("valid spaces jid"));
             let tenant_id = waddle_broker_core::identity::TenantId::parse(domain_part.as_str())
                 .unwrap_or_else(|_| app_state.tenant_resolver.fallback_tenant().tenant_id);
+            // `WADDLE_SERVER_ADMINS` is validated when the server starts; an
+            // entry outside the account domain here names no administrator.
+            let admins = TenantAdmins::from_env(&domain_part).unwrap_or_else(|error| {
+                tracing::warn!(%error, "ignoring server-admin configuration that is not valid");
+                TenantAdmins::none(&domain_part)
+            });
             match ResolvedTenant::from_static_defaults(
                 tenant_id,
                 &base_url,
@@ -103,7 +108,7 @@ impl AuthState {
                 domain_part,
                 muc_domain,
                 spaces_jid,
-                bootstrap_membership.owner_localparts().to_vec(),
+                admins,
             ) {
                 Ok(fallback) => Arc::new(TenantHostResolver::single_tenant_trusting(
                     fallback.with_gif_proxy_origin(server_config.gif_proxy_origin.clone()),
@@ -125,7 +130,6 @@ impl AuthState {
             dynamic_oidc_clients: Arc::new(DashMap::new()),
             dynamic_oidc_client_locks: Arc::new(DashMap::new()),
             app_state: Arc::clone(&app_state),
-            bootstrap_membership,
             tenant_resolver,
             profile_publish_hook: OnceLock::new(),
         }
@@ -160,24 +164,24 @@ impl AuthState {
         }
     }
 
-    /// The owner configuration for accounts of `tenant`. The deployment's
-    /// `WADDLE_SERVER_OWNER_LOCALPARTS` name owners of the default tenant
-    /// only; any other tenant's owners are its manifest `owners`, so an owner
-    /// of one tenant is never an owner of another.
+    /// The deployment membership configuration for accounts of `tenant`: its
+    /// administrators are the tenant's own manifest `admins` (for the default
+    /// tenant of a manifest-less deployment, `WADDLE_SERVER_ADMINS`), so an
+    /// administrator of one tenant is never an owner of another.
     pub(crate) fn membership_config_for(
         &self,
         tenant: &ResolvedTenant,
     ) -> BootstrapMembershipConfig {
-        if self
+        let admins = if self
             .tenant_resolver
             .tenant_key(tenant)
             .is_deployment_default()
         {
-            self.bootstrap_membership.clone()
+            self.tenant_resolver.default_tenant().admins
         } else {
-            BootstrapMembershipConfig::with_owners(tenant.owners.clone())
-        }
-        .serving(tenant.xmpp_domain.as_str())
+            tenant.admins.clone()
+        };
+        BootstrapMembershipConfig::for_admins(admins)
     }
 
     /// Where a browser sign-in on `tenant` may return to: the tenant's own

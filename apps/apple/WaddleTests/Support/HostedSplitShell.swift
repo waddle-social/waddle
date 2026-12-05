@@ -9,12 +9,13 @@ import WaddleKit
 enum HostedSplitShell {
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
+        timelineKeepsNewestRowsLive: Bool = false,
         timelineRowProbe: TimelineRowProbe? = nil, timelineDidRender: TimelineRenderObserver? = nil,
         timelineScrollDidRender: TimelineScrollObserver? = nil,
         didRender: @escaping (ConversationID?) -> Void
     ) -> NSWindow {
         let size = CGSize.desktop
-        let view = sample.host(ObservedSplitShell(didRender: didRender))
+        let view = sample.host(ObservedSplitShell(didRender: didRender), timelineKeepsNewestRowsLive: timelineKeepsNewestRowsLive)
             .environment(\.remoteImageStore, imageStore)
             .environment(\.timelineDidRender, timelineDidRender)
             .environment(\.timelineRowProbe, timelineRowProbe)

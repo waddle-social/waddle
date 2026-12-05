@@ -17,6 +17,37 @@ handler ran. `xmpp.waddle.social` currently has no HTTPRoute at all. The server
 authenticates the delivery itself (signature check, 401 on a bad signature), so
 plain HTTP inside the cluster is acceptable. See issue #1616.
 
+## Tenants
+
+The shared SFU and its webhook key serve every tenant without its own SFU, and
+this endpoint receives all webhooks, dedicated SFUs' included. The server routes each delivery to its tenant by room name
+and deduplicates it in that tenant's own ledger; a room of no served tenant is
+acknowledged with 200 and counted as
+`waddle_call_webhook_events_total{outcome="unknown_tenant"}`. See
+`docs/operations/tenant-calls.md` ("Webhook routing").
+
+## Dedicated SFUs
+
+A tenant with its own SFU (`calls.sfu` in its manifest, see
+`docs/operations/tenant-calls.md`) posts to the same URL with its own key; the
+server picks the secret by the tenant of the room, so no per-tenant endpoint is
+needed. In that SFU's helm values:
+
+```yaml
+livekit:
+  keys:
+    APIa1b2c3: <value of the tenant's livekit-api-secret file>
+webhook:
+  api_key: APIa1b2c3
+  urls:
+    - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
+```
+
+A delivery signed with the wrong key for its room's tenant (the shared key for
+a dedicated tenant's room, or the reverse) is a 401 counted as
+`outcome="signature_failed"`. If the dedicated SFU sits in another namespace,
+give it the same egress allowance as below.
+
 ## Network policy
 
 The SFU is default-deny (`gitops/livekit-sfu/networkpolicy.yaml`). Egress allows

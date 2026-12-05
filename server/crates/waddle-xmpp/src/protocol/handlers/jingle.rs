@@ -33,6 +33,7 @@ use crate::protocol::handlers::session_initiate_rate_limit::{
 use crate::protocol::traits::IqHandler;
 use crate::telemetry::attributes::{
     CallControlRateLimitedSurface, CallSetupFailureReason, MetricAttribute, SfuDenialReason,
+    TenantLabel,
 };
 use crate::xep::xep0166::NS_JINGLE;
 use crate::xep::xep0272::{find_muji, Muji};
@@ -115,6 +116,7 @@ mod tests {
             full_jid: jid,
             occupant_session: Some(waddle_xmpp_core::OccupancySessionGeneration::mint()),
             calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+            tenant: crate::telemetry::attributes::TenantLabel::UNKNOWN,
             media_capabilities: Some(MediaCapabilities::from_muc_voice(
                 waddle_xmpp_core::types::Voice::Voiced,
             )),

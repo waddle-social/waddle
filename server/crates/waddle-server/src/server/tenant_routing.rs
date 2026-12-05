@@ -41,10 +41,14 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
     RejectedManifestFile, TenantManifestSpec,
 };
+use crate::server::tenant_admins::{TenantAdmins, TenantAdminsError};
 use crate::server::tenant_calls::{calls_policy_from_spec, InvalidTenantCalls};
 use crate::server::tenant_purge::{TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_quotas::TenantQuotas;
 use crate::server::tenant_scope::TenantKey;
+use crate::server::tenant_sfu::{
+    build_dedicated_sfu, sfu_config_from_spec, DedicatedSfu, TenantSfuEnvironment,
+};
 
 /// Default poll interval for `/etc/waddle/tenants` ConfigMap hot-reload.
 pub const TENANTS_DIR_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
@@ -66,8 +70,10 @@ pub struct ResolvedTenant {
     pub muc_domain: DomainPart,
     /// Canonical Spaces component bare JID for this tenant (`spaces.<xmpp_domain>`).
     pub spaces_jid: BareJid,
-    /// Configured owner localparts for this tenant.
-    pub owners: Vec<String>,
+    /// The tenant's administrators, resolved from its manifest `admins` (for
+    /// the default tenant of a manifest-less deployment,
+    /// `WADDLE_SERVER_ADMINS`).
+    pub admins: TenantAdmins,
     /// Extra browser origins trusted for this tenant (manifest `corsOrigins`).
     pub cors_origins: Vec<Origin>,
     /// Origin of the web app whose `/api/giphy` proxy serves this tenant's
@@ -91,7 +97,7 @@ impl ResolvedTenant {
         xmpp_domain: DomainPart,
         muc_domain: DomainPart,
         spaces_jid: BareJid,
-        owners: Vec<String>,
+        admins: TenantAdmins,
     ) -> anyhow::Result<Self> {
         let parsed_base = Url::parse(base_url.trim_end_matches('/'))
             .map_err(|err| anyhow::anyhow!("invalid base_url {base_url:?}: {err}"))?;
@@ -108,7 +114,7 @@ impl ResolvedTenant {
             xmpp_domain,
             muc_domain,
             spaces_jid,
-            owners,
+            admins,
             cors_origins: Vec::new(),
             gif_proxy_origin: None,
             quotas: TenantQuotas::default(),
@@ -252,6 +258,11 @@ pub enum TenantRoutingError {
         tenant_id: String,
         source: InvalidTenantCalls,
     },
+    #[error("invalid admins for tenant '{tenant_id}': {source}")]
+    InvalidAdmins {
+        tenant_id: String,
+        source: TenantAdminsError,
+    },
     #[error("invalid gif proxy origin for tenant '{tenant_id}': {reason}")]
     InvalidGifProxyOrigin { tenant_id: String, reason: String },
     #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
@@ -294,6 +305,7 @@ impl TenantRoutingError {
             Self::InvalidCorsOrigin { .. } => TenantManifestRejection::InvalidCorsOrigin,
             Self::InvalidRooms { .. } => TenantManifestRejection::InvalidRooms,
             Self::InvalidCalls { .. } => TenantManifestRejection::InvalidCalls,
+            Self::InvalidAdmins { .. } => TenantManifestRejection::InvalidAdmins,
             Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
             Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
             Self::InvalidTrustedHome { .. } => TenantManifestRejection::InvalidTrustedHome,
@@ -344,6 +356,7 @@ struct ResolvedManifest {
     auth_providers: Option<Arc<ProviderRegistry>>,
     federation_peers: HashSet<TenantId>,
     declared_rooms: Option<Arc<DeclaredRooms>>,
+    sfu: Option<Arc<DedicatedSfu>>,
 }
 
 /// Immutable snapshot of host-to-tenant routing entries.
@@ -362,6 +375,9 @@ pub struct TenantRoutingTable {
     /// The rooms each tenant's manifest declares (`rooms`). A tenant absent
     /// here declares none and has [`DeclaredRooms::builtin`].
     declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>>,
+    /// The dedicated SFU of each tenant whose manifest has `calls.sfu`; a
+    /// tenant absent here uses the shared SFU.
+    sfus: HashMap<TenantId, Arc<DedicatedSfu>>,
     /// The manifests accepted into this table, by tenant.
     specs: HashMap<TenantId, TenantManifestSpec>,
 }
@@ -410,12 +426,17 @@ impl TenantRoutingTable {
             .is_some_and(|peers| peers.contains(to))
     }
 
-    /// `fallback`, the default tenant, with the quotas and calls policy a
-    /// manifest naming it sets: the fallback is built before any manifest is
-    /// read. Its manifest was validated when the table was built.
-    fn fallback_with_quotas(&self, fallback: &ResolvedTenant) -> ResolvedTenant {
+    /// `fallback`, the default tenant, with the administrators, quotas and
+    /// calls policy a manifest naming it sets: the fallback is built before
+    /// any manifest is read. Its manifest was validated when the table was
+    /// built; a default tenant with no manifest keeps the administrators the
+    /// deployment is configured with (`WADDLE_SERVER_ADMINS`).
+    fn fallback_with_manifest(&self, fallback: &ResolvedTenant) -> ResolvedTenant {
         let mut tenant = fallback.clone();
         if let Some(spec) = self.spec_of(&fallback.tenant_id) {
+            if let Ok(admins) = TenantAdmins::parse(&fallback.xmpp_domain, &spec.admins) {
+                tenant.admins = admins;
+            }
             tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
             tenant.calls = calls_policy_from_spec(spec.calls.as_ref()).unwrap_or_default();
         }
@@ -435,7 +456,7 @@ impl TenantRoutingTable {
             .cloned()
             .collect();
         if seen.insert(fallback.tenant_id.clone()) {
-            tenants.push(self.fallback_with_quotas(fallback));
+            tenants.push(self.fallback_with_manifest(fallback));
         }
         tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
         tenants
@@ -456,6 +477,45 @@ pub struct TenantHostResolver {
     /// Backoff for a reload pass that could not finish
     /// ([`reconcile_tenants_dir_once`]).
     reload_retry: Mutex<Option<ReloadRetry>>,
+    /// What dedicated SFUs (`calls.sfu`) are built from.
+    sfu_environment: TenantSfuEnvironment,
+}
+
+/// The dedicated SFUs of the active tenants, for [`waddle_sfu::SfuRouter`].
+/// A room is routed to the tenant that runs its MUC service (or whose account
+/// opened a 1:1 call), the same way a webhook delivery is.
+impl waddle_sfu::DedicatedSfus for TenantHostResolver {
+    fn for_room(
+        &self,
+        owner: Option<&waddle_sfu::CallRoomOwner>,
+    ) -> Option<Arc<waddle_sfu::TenantSfu>> {
+        let tenant = match owner {
+            Some(waddle_sfu::CallRoomOwner::MucRoom(room)) => {
+                self.tenant_for_muc_domain(room.domain().as_str())
+            }
+            Some(waddle_sfu::CallRoomOwner::Initiator(initiator)) => {
+                self.tenant_for_account_domain(initiator.domain().as_str())
+            }
+            None => Some(self.fallback.clone()),
+        }?;
+        self.dedicated_sfu(&tenant.tenant_id)
+    }
+
+    fn for_account(&self, account: &BareJid) -> Option<Arc<waddle_sfu::TenantSfu>> {
+        let tenant = self.tenant_for_account_domain(account.domain().as_str())?;
+        self.dedicated_sfu(&tenant.tenant_id)
+    }
+
+    fn all(&self) -> Vec<Arc<waddle_sfu::TenantSfu>> {
+        let Ok(table) = self.snapshot() else {
+            return Vec::new();
+        };
+        table
+            .sfus
+            .values()
+            .map(|dedicated| Arc::clone(&dedicated.sfu))
+            .collect()
+    }
 }
 
 /// A reload pass that left a transient failure behind, and when it is tried
@@ -472,6 +532,7 @@ impl TenantHostResolver {
     /// is unset): accepts requests even for localhost/pod-IP hosts by falling
     /// back to `fallback`.
     pub fn single_tenant(fallback: ResolvedTenant) -> Self {
+        let sfu_environment = TenantSfuEnvironment::new(None);
         let mut by_host = HashMap::new();
         let mut tenants = HashSet::new();
         tenants.insert(fallback.tenant_id.clone());
@@ -485,10 +546,12 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
+                sfus: HashMap::new(),
                 specs: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
+            sfu_environment,
         };
         resolver.publish_served_tenants();
         resolver
@@ -518,6 +581,15 @@ impl TenantHostResolver {
         fallback: ResolvedTenant,
         manifests: &[TenantManifestSpec],
     ) -> Result<Self, TenantRoutingError> {
+        Self::multi_tenant_in(fallback, manifests, TenantSfuEnvironment::new(None))
+    }
+
+    /// [`Self::multi_tenant`] building dedicated SFUs in `sfu_environment`.
+    pub fn multi_tenant_in(
+        fallback: ResolvedTenant,
+        manifests: &[TenantManifestSpec],
+        sfu_environment: TenantSfuEnvironment,
+    ) -> Result<Self, TenantRoutingError> {
         let resolver = Self {
             multi_tenant: true,
             fallback,
@@ -527,10 +599,12 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
+                sfus: HashMap::new(),
                 specs: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
+            sfu_environment,
         };
         let table = resolver.build_table(manifests)?;
         resolver.replace_table(table);
@@ -544,6 +618,16 @@ impl TenantHostResolver {
         fallback: ResolvedTenant,
         manifests: &[TenantManifestSpec],
     ) -> (Self, Vec<RejectedTenant>) {
+        Self::multi_tenant_isolated_in(fallback, manifests, TenantSfuEnvironment::new(None))
+    }
+
+    /// [`Self::multi_tenant_isolated`] building dedicated SFUs in
+    /// `sfu_environment`.
+    pub fn multi_tenant_isolated_in(
+        fallback: ResolvedTenant,
+        manifests: &[TenantManifestSpec],
+        sfu_environment: TenantSfuEnvironment,
+    ) -> (Self, Vec<RejectedTenant>) {
         let resolver = Self {
             multi_tenant: true,
             fallback,
@@ -553,14 +637,31 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
+                sfus: HashMap::new(),
                 specs: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
+            sfu_environment,
         };
         let (table, rejected) = resolver.build_table_isolated(manifests);
         resolver.replace_table(table);
         (resolver, rejected)
+    }
+
+    /// Bind where dedicated SFUs report teardowns they could not run (the
+    /// durable teardown outbox), as the shared SFU's is.
+    pub fn bind_teardown_failure_sink(&self, sink: waddle_sfu::TeardownFailureSink) {
+        self.sfu_environment.bind_teardown_failure_sink(sink);
+    }
+
+    /// The dedicated SFU of `tenant_id`, if its manifest has `calls.sfu`.
+    fn dedicated_sfu(&self, tenant_id: &TenantId) -> Option<Arc<waddle_sfu::TenantSfu>> {
+        let table = self.snapshot().ok()?;
+        table
+            .sfus
+            .get(tenant_id)
+            .map(|dedicated| Arc::clone(&dedicated.sfu))
     }
 
     pub fn is_multi_tenant(&self) -> bool {
@@ -569,6 +670,16 @@ impl TenantHostResolver {
 
     pub fn fallback_tenant(&self) -> ResolvedTenant {
         self.fallback.clone()
+    }
+
+    /// The deployment's default tenant as the current routing table
+    /// describes it: [`Self::fallback_tenant`] with the administrators,
+    /// quotas and calls policy of the manifest that names it, when one does.
+    pub fn default_tenant(&self) -> ResolvedTenant {
+        match self.snapshot() {
+            Ok(table) => table.fallback_with_manifest(&self.fallback),
+            Err(_) => self.fallback.clone(),
+        }
     }
 
     /// Return the current immutable routing snapshot.
@@ -668,7 +779,7 @@ impl TenantHostResolver {
         }
         if matches(&self.fallback) {
             return Some(match self.snapshot() {
-                Ok(table) => table.fallback_with_quotas(&self.fallback),
+                Ok(table) => table.fallback_with_manifest(&self.fallback),
                 Err(_) => self.fallback.clone(),
             });
         }
@@ -830,6 +941,7 @@ impl TenantHostResolver {
         let mut auth_providers: HashMap<TenantId, Arc<ProviderRegistry>> = HashMap::new();
         let mut federation_peers: HashMap<TenantId, HashSet<TenantId>> = HashMap::new();
         let mut declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>> = HashMap::new();
+        let mut sfus: HashMap<TenantId, Arc<DedicatedSfu>> = HashMap::new();
         let mut specs: HashMap<TenantId, TenantManifestSpec> = HashMap::new();
 
         for mut manifest in resolved {
@@ -890,6 +1002,9 @@ impl TenantHostResolver {
             if let Some(rooms) = manifest.declared_rooms {
                 declared_rooms.insert(manifest.tenant_id.clone(), rooms);
             }
+            if let Some(sfu) = manifest.sfu {
+                sfus.insert(manifest.tenant_id.clone(), sfu);
+            }
             specs.insert(manifest.tenant_id.clone(), manifest.spec);
             tenants.insert(manifest.tenant_id);
         }
@@ -908,6 +1023,7 @@ impl TenantHostResolver {
                 auth_providers,
                 federation_peers,
                 declared_rooms,
+                sfus,
                 specs,
             },
             rejected,
@@ -974,6 +1090,13 @@ impl TenantHostResolver {
                 (muc, spaces)
             };
 
+        let admins = TenantAdmins::parse(&xmpp_domain, &spec.admins).map_err(|source| {
+            TenantRoutingError::InvalidAdmins {
+                tenant_id: spec.tenant_id.clone(),
+                source,
+            }
+        })?;
+
         let raw_hosts: Vec<&str> = if spec.hostnames.is_empty() {
             vec![tenant_id.as_str()]
         } else {
@@ -1038,6 +1161,12 @@ impl TenantHostResolver {
                 source,
             }
         })?;
+        let sfu = self.dedicated_sfu_of(&tenant_id, spec).map_err(|source| {
+            TenantRoutingError::InvalidCalls {
+                tenant_id: spec.tenant_id.clone(),
+                source: source.into(),
+            }
+        })?;
 
         let mut hosts: Vec<(String, ResolvedTenant)> = Vec::new();
         for raw_host in raw_hosts {
@@ -1063,7 +1192,7 @@ impl TenantHostResolver {
                     xmpp_domain: xmpp_domain.clone(),
                     muc_domain: muc_domain.clone(),
                     spaces_jid: spaces_jid.clone(),
-                    owners: spec.owners.clone(),
+                    admins: admins.clone(),
                     cors_origins: cors_origins.clone(),
                     gif_proxy_origin: gif_proxy_origin.clone(),
                     quotas,
@@ -1079,7 +1208,24 @@ impl TenantHostResolver {
             auth_providers,
             federation_peers,
             declared_rooms,
+            sfu,
         })
+    }
+
+    /// The dedicated SFU `spec`'s `calls.sfu` describes, keeping the one this
+    /// tenant already runs when its configuration is unchanged.
+    fn dedicated_sfu_of(
+        &self,
+        tenant_id: &TenantId,
+        spec: &TenantManifestSpec,
+    ) -> Result<Option<Arc<DedicatedSfu>>, crate::server::tenant_sfu::InvalidTenantSfu> {
+        let Some(sfu_spec) = spec.calls.as_ref().and_then(|calls| calls.sfu.as_ref()) else {
+            return Ok(None);
+        };
+        let config = sfu_config_from_spec(&self.sfu_environment, tenant_id, sfu_spec)?;
+        let serving = self.snapshot().ok();
+        let previous = serving.as_ref().and_then(|table| table.sfus.get(tenant_id));
+        build_dedicated_sfu(&self.sfu_environment, config, previous).map(Some)
     }
 }
 

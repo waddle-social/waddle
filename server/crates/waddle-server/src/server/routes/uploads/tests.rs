@@ -25,6 +25,7 @@ async fn create_two_tenant_upload_state() -> (Arc<UploadState>, std::path::PathB
     let manifest = |tenant: &str| -> crate::server::tenancy_bootstrap::TenantManifestSpec {
         serde_json::from_value(serde_json::json!({
             "tenantId": tenant,
+            "admins": [format!("admin@{tenant}")],
             "hostnames": [tenant],
         }))
         .expect("manifest")
@@ -77,7 +78,6 @@ async fn create_test_upload_state_with(
         muc_domain,
         occupant_id_secret,
         permission_actor,
-        server_owner_jids: Arc::from(Vec::<jid::BareJid>::new()),
         node_lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
         max_websocket_connections: crate::config::MaxWebSocketConnections::default(),
         lineage_config: crate::config::LineageConfig::default(),

@@ -421,6 +421,9 @@ async fn handle_sans_io_iq_with_relay_override(
             full_jid,
             media_capabilities,
             calls: conn_state.tenant.calls(),
+            tenant: waddle_xmpp::telemetry::attributes::TenantLabel::of(
+                conn_state.tenant.tenant_id(),
+            ),
             occupant_session: Some(*conn_state.occupancy_session),
         };
         let events = state.deps.protocol.dispatcher.dispatch_iq(iq, &ctx);
@@ -567,6 +570,10 @@ async fn peer_jingle_blocklist_reply(
             if is_initiate {
                 waddle_xmpp::telemetry::call::record_call_setup_rejected(
                     waddle_xmpp::telemetry::attributes::CallSetupFailureReason::PeerBlocked,
+                    super::super::super::call_signaling_telemetry::account_tenant_label(
+                        state,
+                        sender.domain().as_str(),
+                    ),
                 );
             }
             crate::server::routes::interpret::undeliverable_iq_reply(&Stanza::Iq(Box::new(
@@ -585,6 +592,10 @@ async fn peer_jingle_blocklist_reply(
             if is_initiate {
                 waddle_xmpp::telemetry::call::record_call_setup_rejected(
                     waddle_xmpp::telemetry::attributes::CallSetupFailureReason::MembershipCheckFailed,
+                    super::super::super::call_signaling_telemetry::account_tenant_label(
+                        state,
+                        sender.domain().as_str(),
+                    ),
                 );
             }
             Some(PeerJingleBlocklistReply::Error(
@@ -662,7 +673,7 @@ enum MujiRelayOutcome {
 }
 
 async fn relay_muji_to_room_owner(
-    _state: &WebSocketState,
+    state: &WebSocketState,
     _conn_state: &IqConnState<'_>,
     full_jid: &FullJid,
     iq: &xmpp_parsers::iq::Iq,
@@ -682,7 +693,14 @@ async fn relay_muji_to_room_owner(
                 && payload.name() == "jingle"
                 && payload.attr("action") == Some("session-initiate")
     ) {
-        super::jingle_muji_gate::deny_room_not_found(room_jid, &full_jid.to_bare())
+        super::jingle_muji_gate::deny_room_not_found(
+            room_jid,
+            &full_jid.to_bare(),
+            super::super::super::call_signaling_telemetry::account_tenant_label(
+                state,
+                full_jid.domain().as_str(),
+            ),
+        )
     } else {
         super::jingle_muji_gate::deny_room_not_found_without_setup_telemetry()
     };

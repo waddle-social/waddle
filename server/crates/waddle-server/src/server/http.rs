@@ -116,7 +116,7 @@ pub(crate) struct HttpServerDeps {
 const HTTP_FORCED_EXIT_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug)]
-struct LiveKitAdminFailureObserver;
+pub(super) struct LiveKitAdminFailureObserver;
 
 impl waddle_sfu::AdminCallObserver for LiveKitAdminFailureObserver {
     fn admin_call_failed(&self, op: waddle_sfu::AdminOp) {
@@ -1331,7 +1331,7 @@ async fn create_websocket_state(
     // here so a background task can poll LiveKit for ghosts once
     // `websocket_state` exists (see `spawn_reconciliation_task` below).
     let mut sfu_reconciler: Option<std::sync::Arc<dyn waddle_sfu::SfuReconciler>> = None;
-    let mut call_teardown_executor: Option<waddle_sfu::LiveKitTeardownExecutor> = None;
+    let mut call_teardown_executor: Option<waddle_sfu::CallTeardownExecutors> = None;
     match waddle_sfu::SfuConfig::from_env() {
         Ok(Some(sfu_config)) => {
             let turn_tls_port = sfu_config.turn_tls_port;
@@ -1365,16 +1365,26 @@ async fn create_websocket_state(
                             }
                         })
                     });
+                    // Dedicated tenant SFUs report unrunnable teardowns to the
+                    // same durable outbox.
+                    state
+                        .tenant_resolver
+                        .bind_teardown_failure_sink(Arc::clone(&failure_sink));
                     let sfu_impl = sfu_impl.with_teardown_failure_sink(failure_sink);
-                    call_teardown_executor = Some(sfu_impl.teardown_executor());
-                    // Build the concrete SFU once, then hand out two
-                    // trait-object views of it: the sync `SfuService`
-                    // the XMPP handlers + WebSocket layer consume, and
-                    // the async `SfuReconciler` the webhook route's
-                    // background reconciliation task drives.
-                    let sfu_concrete = std::sync::Arc::new(sfu_impl);
-                    let sfu: std::sync::Arc<dyn waddle_sfu::SfuService> = sfu_concrete.clone();
-                    let reconciler: std::sync::Arc<dyn waddle_sfu::SfuReconciler> = sfu_concrete;
+                    // The shared SFU plus the dedicated SFUs tenants run
+                    // (`calls.sfu`) behind ONE router. Every consumer holds
+                    // the router, which sends a call to the SFU its room's
+                    // tenant uses, so a call is never minted on one SFU and
+                    // torn down on another.
+                    let shared = waddle_sfu::TenantSfu::new(std::sync::Arc::new(sfu_impl));
+                    let router = std::sync::Arc::new(waddle_sfu::SfuRouter::new(
+                        shared,
+                        Arc::clone(&state.tenant_resolver)
+                            as std::sync::Arc<dyn waddle_sfu::DedicatedSfus>,
+                    ));
+                    call_teardown_executor = Some(router.teardown_executors());
+                    let sfu: std::sync::Arc<dyn waddle_sfu::SfuService> = router.clone();
+                    let reconciler: std::sync::Arc<dyn waddle_sfu::SfuReconciler> = router;
                     waddle_xmpp::protocol::handlers::register_call_handlers(
                         &mut stanza_dispatcher,
                         Arc::clone(&sfu),
@@ -1549,8 +1559,27 @@ async fn create_websocket_state(
                 "Assigned unscoped channel catalog rows to the default tenant"
             );
         }
+        // The default tenant's administrators are its manifest's, or
+        // `WADDLE_SERVER_ADMINS` when it has none. Their authority is made to
+        // match before any account is reconciled, so an administrator removed
+        // from the manifest is a plain member by then.
+        let default_topology = crate::server::topology::TenantTopology {
+            scope: state.default_tenant_scope(),
+            services: service_domains.clone(),
+            account_domain: account_domain.clone(),
+        };
+        if let Err(error) = crate::server::topology::provision_admin_authority(
+            &state,
+            &pubsub_storage,
+            &default_topology,
+            &[],
+        )
+        .await
+        {
+            warn!(error = %error, "Failed to provision the default tenant's administrators");
+        }
         let default_membership =
-            BootstrapMembershipConfig::from_env().serving(account_domain.as_str());
+            BootstrapMembershipConfig::for_admins(default_topology.scope.admins.clone());
         if state.tenant_resolver.is_multi_tenant() {
             // Each tenant reconciles its own accounts in its own store; the
             // default tenant's are those of its account domain. The other
@@ -1951,6 +1980,12 @@ async fn create_websocket_state(
     // their MUC Muji presence) left behind by a lost
     // `participant_left`/`room_finished` webhook delivery. No-op when
     // A/V calling is unconfigured (`sfu_reconciler` is `None`).
+    if let Some(sfu) = websocket_state.deps.protocol.sfu.as_ref() {
+        super::call_tenant_gauge::spawn(
+            Arc::clone(sfu),
+            Arc::clone(&websocket_state.deps.app_state.tenant_resolver),
+        );
+    }
     if let Some(reconciler) = sfu_reconciler {
         if lineage_attested {
             routes::livekit_webhook::spawn_reconciliation_task(

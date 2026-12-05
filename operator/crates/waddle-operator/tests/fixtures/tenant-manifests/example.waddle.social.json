@@ -2,10 +2,11 @@
   "tenantId": "example.waddle.social",
   "serverName": "waddle",
   "placementMode": "SharedPool",
-  "owners": [
-    "rawkode",
-    "icepuma",
-    "randax"
+  "admins": [
+    "rawkode@example.waddle.social",
+    "icepuma@example.waddle.social",
+    "randax@example.waddle.social",
+    "david@rawkode.academy"
   ],
   "openfgaStoreId": "01FIXTURESTORE",
   "openfgaModelId": "01FIXTUREMODEL",

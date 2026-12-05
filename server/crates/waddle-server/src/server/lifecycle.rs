@@ -1,6 +1,5 @@
 //! Implementation behind the parent module facade.
 
-use super::bootstrap_membership;
 use super::durable_membership;
 #[cfg(feature = "test-support")]
 use super::http;
@@ -19,8 +18,8 @@ use super::SocketAddr;
 use super::Spawn;
 use super::XmppConfig;
 use super::{ensure_fixed_test_account, fixed_test_account_enabled};
-use super::{resolve_server_owner_jids, AppState, AppStateDeps};
 use super::{start_http_server, HttpServerDeps};
+use super::{AppState, AppStateDeps};
 
 /// Start HTTP and XMPP services with inherited listeners and graceful shutdown.
 ///
@@ -143,10 +142,6 @@ pub async fn start_with_config(
     crate::auth::retirement::verify_ledger_readable(db_pool.global()).await?;
     ensure_fixed_test_account(&db_pool, &xmpp_config).await?;
     let global_db = Arc::new(db_pool.global().clone());
-    // Owner entries outside the identity profile fail configuration load
-    // here, before any membership is provisioned from them.
-    let owner_config = bootstrap_membership::BootstrapMembershipConfig::try_from_env()
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let default_tenant = server_config
         .tenancy
         .resolved_default_tenant_id(&xmpp_config.domain)
@@ -160,6 +155,13 @@ pub async fn start_with_config(
     let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
         anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
     })?;
+    // `WADDLE_SERVER_ADMINS` names the administrators of a deployment that
+    // runs without a tenant manifest; the default tenant's own manifest, when
+    // present, supersedes it. An entry that is not a canonical bare JID of the
+    // account domain fails configuration load here, before any membership is
+    // provisioned from it.
+    let default_admins = super::tenant_admins::TenantAdmins::from_env(&fallback_xmpp_domain)
+        .map_err(|error| anyhow::anyhow!("{}: {error}", super::tenant_admins::SERVER_ADMINS_ENV))?;
     let fallback_tenant = super::tenant_routing::ResolvedTenant::from_static_defaults(
         default_tenant.clone(),
         &server_config.base_url,
@@ -167,7 +169,7 @@ pub async fn start_with_config(
         fallback_xmpp_domain,
         xmpp_config.muc_domain.clone(),
         xmpp_config.spaces_jid.clone(),
-        owner_config.owner_localparts().to_vec(),
+        default_admins,
     )?
     .with_gif_proxy_origin(server_config.gif_proxy_origin.clone());
     let manifest_set = match server_config.tenancy.tenants_dir.as_deref() {
@@ -193,9 +195,12 @@ pub async fn start_with_config(
     let mut tenant_manifests = match &manifest_set {
         Some(set) => {
             let (accepting, rejected) =
-                super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
+                super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
                     fallback_tenant.clone(),
                     &set.manifests,
+                    super::tenant_sfu::TenantSfuEnvironment::new(
+                        server_config.tenancy.tenant_secrets_dir.clone(),
+                    ),
                 );
             if let Some(file) = accepting.default_tenant_file_rejection(&set.rejected_files) {
                 return Err(anyhow::anyhow!(
@@ -262,10 +267,14 @@ pub async fn start_with_config(
         }
         // `tenant_manifests` holds the accepted manifests whose stores
         // provisioned, so nothing is rejected here.
-        let (resolver, rejected) = super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
-            fallback_tenant.clone(),
-            &tenant_manifests,
-        );
+        let (resolver, rejected) =
+            super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
+                fallback_tenant.clone(),
+                &tenant_manifests,
+                super::tenant_sfu::TenantSfuEnvironment::new(
+                    server_config.tenancy.tenant_secrets_dir.clone(),
+                ),
+            );
         for rejection in &rejected {
             rejection.record();
         }
@@ -275,7 +284,15 @@ pub async fn start_with_config(
             .snapshot()
             .map_err(|err| anyhow::anyhow!("tenant routing table unavailable: {err}"))?
             .get_by_host(&fallback_tenant.canonical_host)
-            .is_some_and(|tenant| *tenant != fallback_tenant);
+            .is_some_and(|routed| {
+                tenant_manifests.iter().any(|manifest| {
+                    manifest.tenant_id == routed.tenant_id.as_str()
+                        && manifest.hostnames.iter().any(|host| {
+                            host.trim_end_matches('.')
+                                .eq_ignore_ascii_case(&fallback_tenant.canonical_host)
+                        })
+                })
+            });
         if !default_host_covered {
             return Err(anyhow::anyhow!(
                 "the default host '{}' (from WADDLE_BASE_URL) is not listed in the hostnames of any tenant manifest in WADDLE_TENANTS_DIR; add it to the hostnames of the default tenant '{}'",
@@ -401,7 +418,6 @@ pub async fn start_with_config(
     // Create HTTP state (shares db_pool via Arc)
     let blob_storage = crate::storage::build_blob_storage()
         .map_err(|e| anyhow::anyhow!("Failed to initialize blob storage: {}", e))?;
-    let server_owner_jids = resolve_server_owner_jids(&owner_config, &xmpp_config.domain);
     let mut state = AppState::new_with_deps(AppStateDeps {
         db_pool: Arc::clone(&db_pool),
         blob_storage,
@@ -415,7 +431,6 @@ pub async fn start_with_config(
         occupant_id_secret: server_config.occupant_id_secret.clone(),
         server_hats,
         permission_actor: permission_actor.clone(),
-        server_owner_jids,
         node_lifecycle: node_lifecycle.clone(),
         max_websocket_connections: server_config.max_websocket_connections,
         lineage_config: lineage_config.clone(),

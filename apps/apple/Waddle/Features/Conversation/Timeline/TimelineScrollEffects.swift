@@ -13,8 +13,13 @@ struct TimelineScrollEffects: ViewModifier {
     let missingReveal: String?
     let unseenCount: Int?
     let jump: () -> Void
+    /// Live mode: also start a queued scroll a turn after the body that saw it. SwiftUI was
+    /// seen to skip `onChange` for a new request now and then; in live mode the fill, the trim
+    /// and every later scroll wait behind the one that was never started.
+    var redelivers = false
 
     func body(content: Content) -> some View {
+        let _ = redeliver()
         content
             .overlay(alignment: feed.newestFirst ? .top : .bottom) {
                 ZStack {
@@ -29,14 +34,33 @@ struct TimelineScrollEffects: ViewModifier {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: unseenCount != nil)
             }
             .onChange(of: pending, initial: true) { _, pending in
-                guard let pending else { return }
-                scrollDidRender?(pending.destination)
-                guard model.beginScrolling(pending) else { return }
-                perform(pending)
+                if let pending { start(pending) }
             }
             .onChange(of: missingReveal, initial: true) { _, id in
                 if let id { finishReveal(id) }
             }
+    }
+
+    private func redeliver() {
+        guard redelivers, let pending else { return }
+        DispatchQueue.main.async {
+            // Not across a hand-over to the lazy list: its rows are not laid out yet, and that
+            // list starts its own scrolls.
+            guard model.mode == .live, !model.awaitsLazyStack else { return }
+            start(pending)
+        }
+    }
+
+    /// Starts a queued scroll once: a second delivery finds it no longer queued.
+    private func start(_ pending: TimelineWindowModel.Scroll) {
+        guard model.scroll == pending else { return }
+        scrollDidRender?(pending.destination)
+        guard model.beginScrolling(pending, focused: actions.keyboardFocusedMessageID) else {
+            // A canceled reveal still consumes its request, as a missing row did before.
+            if case .reveal(let id) = pending.destination { finishReveal(id) }
+            return
+        }
+        perform(pending)
     }
 
     private func perform(_ scroll: TimelineWindowModel.Scroll) {

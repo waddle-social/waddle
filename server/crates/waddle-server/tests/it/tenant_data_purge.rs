@@ -40,7 +40,9 @@ fn default_tenant() -> ResolvedTenant {
         DomainPart::from_str("waddle.social").expect("domain"),
         DomainPart::from_str("muc.waddle.social").expect("muc domain"),
         BareJid::from_str("spaces.waddle.social").expect("spaces jid"),
-        Vec::new(),
+        waddle_server::server::tenant_admins::TenantAdmins::none(
+            &DomainPart::from_str("waddle.social").expect("domain"),
+        ),
     )
     .expect("default tenant")
 }
@@ -260,7 +262,11 @@ impl Fixture {
     }
 
     fn write_manifest(&self, tenant: &str) {
-        let body = json!({"tenantId": tenant, "hostnames": [format!("chat.{tenant}")]});
+        let body = json!({
+            "tenantId": tenant,
+            "admins": [format!("admin@{tenant}")],
+            "hostnames": [format!("chat.{tenant}")],
+        });
         std::fs::write(
             self.tenants_dir.join(format!("{tenant}.json")),
             body.to_string(),

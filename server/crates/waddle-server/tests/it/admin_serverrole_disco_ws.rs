@@ -2,7 +2,7 @@
 //! agree with the admin ACL signal — see PR #697.
 //!
 //! After PR #696 the admin ACL is "is this JID a PubSub Owner on the
-//! Spaces JID? (or in the bootstrap `WADDLE_SERVER_OWNER_LOCALPARTS`)".
+//! Spaces JID? (or a configured tenant admin, `WADDLE_SERVER_ADMINS`)".
 //! The chat client gates its admin UI affordance
 //! (`canManageCommunity`) off the `waddle#server_affiliation` field in
 //! the server's `disco#info` response. Before #697 that field was

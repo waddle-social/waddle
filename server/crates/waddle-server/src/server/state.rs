@@ -12,7 +12,6 @@ use crate::db::Database;
 use crate::db::DatabasePool;
 use crate::node_lifecycle::NodeLifecycle;
 use crate::permissions::PermissionActor;
-use crate::server::bootstrap_membership;
 use crate::server::liveness::RuntimeProgress;
 use crate::sm_authority::{DurableSmSelection, DurableSmStore};
 #[cfg(any(test, feature = "test-support"))]
@@ -26,8 +25,7 @@ use kameo::actor::ActorRef;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
-use waddle_xmpp::identity::{CanonicalBareJid, CanonicalDomain};
+use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::inbox::storage::InboxStorage;
 use waddle_xmpp::muc::room_registry_actor::RoomRegistryActor;
 use waddle_xmpp::pubsub::PubSubStorage;
@@ -84,11 +82,6 @@ pub struct AppState {
     pub account_display_names: Arc<crate::profile::AccountDisplayNames>,
     /// Shared permission actor handle.
     pub permission_actor: ActorRef<PermissionActor>,
-    /// Bare JIDs of server owners (resolved from
-    /// `WADDLE_SERVER_OWNER_LOCALPARTS` + the XMPP user-bearing domain at
-    /// startup). Used to seed `Affiliation::Owner` rows on Spaces PubSub
-    /// nodes so XEP-0060 admin operations work for these accounts.
-    pub server_owner_jids: Arc<[BareJid]>,
     /// The host-grant decision for rooms that enrolled scopes manage, on
     /// every surface outside room-manifest acceptance. Built from the
     /// global database; it admits a managed room only once the replica has
@@ -250,7 +243,6 @@ impl AppState {
             occupant_id_secret,
             server_hats,
             permission_actor,
-            server_owner_jids: Arc::from(Vec::<BareJid>::new()),
             node_lifecycle: NodeLifecycle::new(),
             max_websocket_connections: MaxWebSocketConnections::default(),
             lineage_config: LineageConfig::default(),
@@ -276,7 +268,6 @@ impl AppState {
             occupant_id_secret,
             server_hats,
             permission_actor,
-            server_owner_jids,
             node_lifecycle,
             max_websocket_connections,
             lineage_config,
@@ -308,10 +299,10 @@ impl AppState {
                     canonical_host: fallback_domain.as_str().to_owned(),
                     public_base_url: fallback_base,
                     public_ws_url: fallback_ws,
+                    admins: crate::server::tenant_admins::TenantAdmins::none(&fallback_domain),
                     xmpp_domain: fallback_domain,
                     muc_domain: muc_domain.clone(),
                     spaces_jid: spaces_jid.clone(),
-                    owners: Vec::new(),
                     cors_origins: Vec::new(),
                     gif_proxy_origin: None,
                     quotas: Default::default(),
@@ -358,7 +349,6 @@ impl AppState {
             server_hats,
             account_display_names,
             permission_actor,
-            server_owner_jids,
             host_grants,
             s2s_federation: None,
             node_lifecycle,
@@ -439,12 +429,29 @@ impl AppState {
         let trusted_homes = self
             .tenant_resolver
             .trusted_homes_of_account_domain(account_domain.as_str());
+        let admins = self.configured_admin_accounts(&account_domain);
         crate::permissions::host_grant::PrincipalPolicy::new(
             crate::permissions::host_grant::ServedAccountDomains::new([account_domain]),
             self.s2s_federation.clone(),
         )
         .with_co_hosted(co_hosted)
+        .with_admins(admins)
         .with_tenant_trusted_homes(trusted_homes)
+    }
+
+    /// The active configured administrators of the tenant whose accounts
+    /// live at `account_domain`, read from the live routing table: its
+    /// manifest `admins` whose home is the tenant itself or an active tenant
+    /// of this process. An entry whose home tenant is gone is inert and not
+    /// listed.
+    fn configured_admin_accounts(&self, account_domain: &CanonicalDomain) -> Vec<jid::BareJid> {
+        let Some(tenant) = self
+            .tenant_resolver
+            .tenant_for_account_domain(account_domain.as_str())
+        else {
+            return Vec::new();
+        };
+        self.tenant_scope(&tenant).admins.jids().to_vec()
     }
 
     /// The account domains of the tenants this process hosts that federate
@@ -614,44 +621,9 @@ pub struct AppStateDeps {
     pub occupant_id_secret: OccupantIdSecret,
     pub server_hats: waddle_xmpp::xep::xep0317::ServerHats,
     pub permission_actor: ActorRef<PermissionActor>,
-    pub server_owner_jids: Arc<[BareJid]>,
     pub node_lifecycle: NodeLifecycle,
     pub max_websocket_connections: MaxWebSocketConnections,
     pub lineage_config: LineageConfig,
-}
-
-/// Resolve `WADDLE_SERVER_OWNER_LOCALPARTS` localparts into bare JIDs against
-/// `xmpp_domain`, each built exactly from its parts under the identity
-/// profile, never folded onto another account. The localparts are canonical
-/// ([`bootstrap_membership::BootstrapMembershipConfig::try_from_env`]) and
-/// startup refuses a non-canonical domain; an address that still cannot be
-/// built produces a `warn!` and is skipped.
-pub fn resolve_server_owner_jids(
-    config: &bootstrap_membership::BootstrapMembershipConfig,
-    xmpp_domain: &str,
-) -> Arc<[BareJid]> {
-    let domain = match CanonicalDomain::parse_canonical(xmpp_domain) {
-        Ok(domain) => domain,
-        Err(error) => {
-            warn!(
-                %error,
-                "skipping server-owner spaces affiliation seeding: the XMPP domain is not canonical",
-            );
-            return Arc::from(Vec::new());
-        }
-    };
-    let mut jids = Vec::new();
-    for localpart in config.owner_localparts() {
-        match CanonicalBareJid::from_parts(localpart, &domain) {
-            Ok(jid) => jids.push(jid.into_bare_jid()),
-            Err(error) => warn!(
-                localpart = %localpart,
-                %error,
-                "skipping invalid server-owner localpart for spaces affiliation seeding",
-            ),
-        }
-    }
-    Arc::from(jids)
 }
 
 #[cfg(test)]

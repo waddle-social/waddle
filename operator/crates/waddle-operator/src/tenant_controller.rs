@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,12 +8,12 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition as KubeCondition,
 use kube::api::{Api, Patch, PatchParams};
 use kube::runtime::controller::Action;
 use kube::runtime::events::{Event, EventType, Recorder};
-use kube::{Client, Resource};
+use kube::{Client, Resource, ResourceExt};
 use serde_json::json;
 use waddle_operator_crd::{
-    validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
-    TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase, WaddleTenant,
-    WaddleTenantPhase, WaddleTenantStatus,
+    unresolved_admins, validate_tenant_ingress_against_server, validate_tenant_spec,
+    AuthzBackendKind, TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase,
+    WaddleTenant, WaddleTenantPhase, WaddleTenantStatus,
 };
 
 use crate::error::OperatorError;
@@ -29,6 +30,7 @@ use crate::tenant_projection::{
     apply_projection_config_map, delete_projection_config_map, find_claim_conflict,
     sync_server_tenants_config_map, withdraw_projection_config_map, ServerTenantSnapshot,
 };
+use crate::tenant_secrets::{load_tenant_secret_plan, secret_key_names, SecretMountRefusal};
 use crate::tenant_tombstone::{
     load_tombstones, record_tombstone, remove_tombstone, TenantTombstone,
     ADOPT_RETAINED_DATA_ANNOTATION, CONFIRM_PURGED_ANNOTATION,
@@ -43,6 +45,8 @@ const FIELD_MANAGER_TENANT_STATUS: &str = "waddle-operator-tenant-status";
 const PENDING_REQUEUE_SECS: u64 = 10;
 const DEGRADED_REQUEUE_SECS: u64 = 15;
 const READY_REQUEUE_SECS: u64 = 300;
+/// Recheck interval while a tenant's Secret is missing or incomplete.
+const SECRETS_REQUEUE_SECS: u64 = 60;
 
 /// Shared dependencies injected into every `WaddleTenant` reconciliation.
 #[derive(Clone)]
@@ -561,6 +565,18 @@ pub async fn reconcile_tenant(
         conditions.push(scope.cond("DnsReady", status, reason, &message));
     }
     conditions.extend(enforcement_conditions(&wt, &scope));
+    let secrets_condition = tenant_secrets_condition(&ctx, &wt, ns, server_name, &scope).await?;
+    let secrets_missing = secrets_condition
+        .as_ref()
+        .filter(|c| c.status == "False")
+        .map(|c| (c.reason.clone(), c.message.clone()));
+    let requeue_secs = if secrets_missing.is_some() {
+        requeue_secs.min(SECRETS_REQUEUE_SECS)
+    } else {
+        requeue_secs
+    };
+    conditions.extend(secrets_condition);
+    conditions.push(admins_resolved_condition(&wt, &snapshot.tenants, &scope));
 
     let status = build_tenant_status(phase, generation, status_fields, conditions)?;
     let patched = publish_status(&ctx, &wt, &status).await?;
@@ -587,7 +603,114 @@ pub async fn reconcile_tenant(
         .await;
     }
 
+    if let (true, Some((reason, message))) = (patched, secrets_missing) {
+        publish_tenant_event(
+            ctx.recorder.as_ref(),
+            &wt,
+            EventType::Warning,
+            &reason,
+            &message,
+        )
+        .await;
+    }
+
     Ok(Action::requeue(Duration::from_secs(requeue_secs)))
+}
+
+/// `SecretsReady` condition of a tenant with a `spec.secretRef`: whether the Secret exists and
+/// holds the files `push`, `calls.sfu` and the extension modules name. It reads the Secret's
+/// key names only and never reports a value. Tenants without a `secretRef` carry no condition.
+///
+/// The server pod mounts the Secret as optional, so a missing Secret or key never holds the
+/// pod back; the tenant simply has no such file and the server disables the feature that names
+/// it. This condition is how an operator learns about it.
+async fn tenant_secrets_condition(
+    ctx: &TenantControllerContext,
+    wt: &WaddleTenant,
+    ns: &str,
+    server_name: &str,
+    scope: &ConditionScope<'_>,
+) -> Result<Option<ConditionDraft>, OperatorError> {
+    let Some(secret_ref) = &wt.spec.secret_ref else {
+        return Ok(None);
+    };
+    let plan = load_tenant_secret_plan(&ctx.client, ns, server_name).await?;
+    if let Some(refusal) = plan.refused.get(&wt.name_any()) {
+        let message = match refusal {
+            SecretMountRefusal::InvalidSpec => {
+                "spec.secretRef is not mounted while the tenant spec is invalid".to_owned()
+            }
+            SecretMountRefusal::DuplicateTenantId => format!(
+                "spec.secretRef is not mounted: an older WaddleTenant of the server holds tenantId {}",
+                wt.spec.tenant_id
+            ),
+            SecretMountRefusal::SecretAlreadyUsed { holder } => format!(
+                "Secret {} is not mounted: it already backs tenant {holder}, and one Secret never backs two tenants",
+                secret_ref.name
+            ),
+        };
+        return Ok(Some(scope.cond(
+            "SecretsReady",
+            "False",
+            "SecretRefRefused",
+            &message,
+        )));
+    }
+
+    let secret = match Api::<Secret>::namespaced(ctx.client.clone(), ns)
+        .get_opt(&secret_ref.name)
+        .await
+    {
+        Ok(secret) => secret,
+        Err(err) => {
+            return Ok(Some(scope.cond(
+                "SecretsReady",
+                "False",
+                "SecretUnreadable",
+                &format!("Secret {} could not be read: {err}", secret_ref.name),
+            )));
+        }
+    };
+    let Some(secret) = secret else {
+        return Ok(Some(scope.cond(
+            "SecretsReady",
+            "False",
+            "SecretNotFound",
+            &format!(
+                "Secret {} not found in namespace {ns}; the tenant has no secret files until it exists",
+                secret_ref.name
+            ),
+        )));
+    };
+    let present = secret_key_names(&secret);
+    let missing: Vec<String> = wt
+        .spec
+        .required_secret_keys()
+        .into_iter()
+        .filter(|key| !present.contains(key))
+        .collect();
+    if missing.is_empty() {
+        return Ok(Some(scope.cond(
+            "SecretsReady",
+            "True",
+            "Mounted",
+            &format!(
+                "Secret {} holds every file the tenant names and is mounted at {}",
+                secret_ref.name,
+                wt.spec.tenant_secret_dir()
+            ),
+        )));
+    }
+    Ok(Some(scope.cond(
+        "SecretsReady",
+        "False",
+        "SecretKeysMissing",
+        &format!(
+            "Secret {} lacks the keys {}; features that name them have no credentials",
+            secret_ref.name,
+            missing.join(", ")
+        ),
+    )))
 }
 
 const fn server_phase_label(phase: WaddleServerPhase) -> &'static str {
@@ -600,6 +723,43 @@ const fn server_phase_label(phase: WaddleServerPhase) -> &'static str {
         WaddleServerPhase::Degraded => "Degraded",
         WaddleServerPhase::Failed => "Failed",
         WaddleServerPhase::Terminating => "Terminating",
+    }
+}
+
+/// `AdminsResolved` condition: every `spec.admins` entry is an account of this tenant or of
+/// a sibling `WaddleTenant` of the same server, whose own accounts authenticate it. An
+/// entry at any other domain is inert (the server admits nobody for it), so the condition
+/// is `False` with reason `UnresolvedAdminHome` and names the entries. Federated
+/// (remote) administrators are not supported.
+fn admins_resolved_condition(
+    wt: &WaddleTenant,
+    server_tenants: &[WaddleTenant],
+    scope: &ConditionScope<'_>,
+) -> ConditionDraft {
+    let hosted: BTreeSet<&str> = server_tenants
+        .iter()
+        .filter(|tenant| tenant.metadata.deletion_timestamp.is_none())
+        .map(|tenant| tenant.spec.tenant_id.as_str())
+        .collect();
+    let unresolved = unresolved_admins(&wt.spec, &hosted);
+    if unresolved.is_empty() {
+        scope.cond(
+            "AdminsResolved",
+            "True",
+            "Resolved",
+            "Every spec.admins entry is an account of this tenant or of a tenant on the same server",
+        )
+    } else {
+        scope.cond(
+            "AdminsResolved",
+            "False",
+            "UnresolvedAdminHome",
+            &format!(
+                "spec.admins entries at a domain that is neither this tenant nor a WaddleTenant of server {} are inert: {}",
+                wt.spec.server_ref.name,
+                unresolved.join(", ")
+            ),
+        )
     }
 }
 
@@ -1184,7 +1344,7 @@ mod tests {
         let mut spec = serde_json::json!({
             "serverRef": { "name": "waddle" },
             "tenantId": "waddle.social",
-            "owners": ["rawkode"],
+            "admins": ["rawkode@waddle.social"],
         });
         spec.as_object_mut()
             .expect("spec object")
@@ -1225,5 +1385,42 @@ mod tests {
             "extensions": { "enabledPlugins": ["ai"] }
         }));
         assert_eq!(enforcement_types(&both), vec!["ExtensionPolicyEnforced"]);
+    }
+
+    #[test]
+    fn admins_resolve_against_the_tenants_of_the_same_server() {
+        let scope = ConditionScope {
+            generation: 1,
+            now: "2026-01-01T00:00:00Z",
+            existing: None,
+        };
+        let waddle = tenant(serde_json::json!({
+            "admins": ["rawkode@waddle.social", "david@rawkode.academy"]
+        }));
+        let sibling = |tenant_id: &str| {
+            let mut sibling = tenant(serde_json::json!({}));
+            sibling.spec.tenant_id = tenant_id.to_owned();
+            sibling
+        };
+
+        let resolved = admins_resolved_condition(
+            &waddle,
+            &[waddle.clone(), sibling("rawkode.academy")],
+            &scope,
+        );
+        assert_eq!((resolved.kind, resolved.status), ("AdminsResolved", "True"));
+
+        let unresolved = admins_resolved_condition(&waddle, std::slice::from_ref(&waddle), &scope);
+        assert_eq!(unresolved.status, "False");
+        assert_eq!(unresolved.reason, "UnresolvedAdminHome");
+        assert!(unresolved.message.contains("david@rawkode.academy"));
+        assert!(!unresolved.message.contains("rawkode@waddle.social,"));
+
+        // A sibling that is being deleted no longer hosts its admins.
+        let mut terminating = sibling("rawkode.academy");
+        terminating.metadata.deletion_timestamp =
+            Some(Time(k8s_openapi::jiff::Timestamp::UNIX_EPOCH));
+        let gone = admins_resolved_condition(&waddle, &[waddle.clone(), terminating], &scope);
+        assert_eq!(gone.reason, "UnresolvedAdminHome");
     }
 }

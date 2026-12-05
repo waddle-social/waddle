@@ -243,13 +243,15 @@ async fn drain_store_at(
             continue;
         }
 
-        match execute_intent(
-            state,
-            state.deps.protocol.call_teardown_executor.as_ref(),
-            &job.intent,
-        )
-        .await
-        {
+        // The executor of the SFU this call lives on (the tenant's own when
+        // it runs a dedicated SFU), the one the call was minted on.
+        let executor = state
+            .deps
+            .protocol
+            .call_teardown_executor
+            .as_ref()
+            .map(|executors| executors.for_call(&job.intent.call_id));
+        match execute_intent(state, executor.as_ref(), &job.intent).await {
             IntentExecution::Done => {
                 if store.mark_done(&job).await? {
                     summary.drained += 1;

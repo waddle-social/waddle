@@ -61,7 +61,7 @@ or advertises. One row per XEP. Each gap becomes an isolated PR.
 | 0115 | Entity Capabilities                                  | http://jabber.org/protocol/caps    |   Y   |   Y    |    Y    | fixed      | Disco#info identity `xml:lang` is read from the XML namespace so the verification hash matches (#2666). Hash handling for unsupported hashes, fields without a value and ill-formed checks follows the XEP (#2768). |
 | 0118 | User Tune                                            | http://jabber.org/protocol/tune    |  -  |  Y   |   Y   | unaudited  | PEP node |
 | 0128 | Service Discovery Extensions                         | jabber:x:data in disco#info        |   -   |   Y    |    Y    | unaudited  | Extension forms in disco#info and their XEP-0115 hash input. Evidence: `xep0115_caps_ws.rs`, `xep0357_push_service_ws.rs`. |
-| 0133 | Service Administration                               | http://jabber.org/protocol/admin#delete-user (command node) |   Y   |   Y    |    Y    | partial    | Only the Delete User command is implemented: the two-step `executing` form (hidden `FORM_TYPE` `http://jabber.org/protocol/admin`, required `jid-multi` `accountjids`) and `completed` without a form, with the specification's `forbidden` for anyone but a configured owner of the tenant (or for a JID at another domain), `not-allowed` for the requester's own account and configured owners, and `item-not-found` for an unknown account. It retires the accounts (ADR-0020 D8, `auth::retirement`), ends their sessions on every serving replica and is how `waddle-server account retire` was replaced. No disco feature is advertised; the node is discovered through `disco#items` on the commands node. Other XEP-0133 commands are not implemented. Tests: `waddle-server/tests/it/xep0133_delete_user_ws.rs`, `waddle-server/tests/it/xep0133_delete_user_tenant.rs`. |
+| 0133 | Service Administration                               | http://jabber.org/protocol/admin#delete-user (command node) |   Y   |   Y    |    Y    | partial    | Only the Delete User command is implemented: the two-step `executing` form (hidden `FORM_TYPE` `http://jabber.org/protocol/admin`, required `jid-multi` `accountjids`) and `completed` without a form, with the specification's `forbidden` for anyone but a configured admin of the tenant the command is addressed to (`to`, the requester's own tenant when absent; the admin may be an account of another tenant this server hosts) or for a JID at another domain than that tenant's, `not-allowed` for the requester's own account and configured owners, and `item-not-found` for an unknown account. It retires the accounts (ADR-0020 D8, `auth::retirement`), ends their sessions on every serving replica and is how `waddle-server account retire` was replaced. No disco feature is advertised; the node is discovered through `disco#items` on the commands node. Other XEP-0133 commands are not implemented. Tests: `waddle-server/tests/it/xep0133_delete_user_ws.rs`, `waddle-server/tests/it/xep0133_delete_user_tenant.rs`. |
 | 0153 | vCard-Based Avatars                                  | vcard-temp:x:update                |   -   | partial (helpers only) |    Y    | unaudited  | Helpers have no production caller. Tests: `waddle-xmpp/tests/xep0153_vcard_avatars.rs`. |
 | 0156 | Discovering Alternative XMPP Connection Methods      | host-meta                          |   -   |   Y    | inline  | unaudited  | `waddle-server/src/server/routes/well_known.rs`; tests are inline (`xep0156_host_meta_tests`). |
 | 0160 | Best Practices for Handling Offline Messages         | msgoffline                         |   Y   |   Y    |    Y    | fixed      | Offline messages stored while the priority is negative are flushed when the same session returns to a non-negative priority (#2708). Tests: `xep0160_priority_reflush_ws.rs`, `xep0160_ordered_pending_ws.rs`. |
@@ -223,7 +223,7 @@ applies and what the wire commitment is.
   `urn:waddle:inference:credential:*` elements so `sm_unacked` stays secret-free.
 - **ACL & Proof Enforcement**: Cell-local `native_users` SCRAM accounts are
   explicitly rejected (`forbidden`), and cell-asserted admin flags
-  (`serverOwnerLocalparts`, `pubsub_affiliations`) are rejected without
+  (`is_tenant_admin`, `pubsub_affiliations`) are rejected without
   broker-verified IdP admin proof.
 - **Advert**: `Feature::waddle_credential()` in `waddle-xmpp-core`, advertised
   only when broker custody is configured.
@@ -250,7 +250,7 @@ applies and what the wire commitment is.
   carries no `FORM_TYPE`; when more results exist the `<command/>` carries
   an XEP-0059 `<set/>` whose `<last/>` is the cursor to send back as
   `after_cursor` (#2745).
-- **ACL**: server refuses non-owners (`server_owner_jids`) with
+- **ACL**: server refuses callers that are not a configured tenant admin (`TenantScope::admits_admin`) or a Spaces owner with
   `<forbidden/>`.
 - **Advert**: `Feature::new("urn:waddle:admin:users:list:0")` on
   `server_features()` so clients can detect support without enumerating

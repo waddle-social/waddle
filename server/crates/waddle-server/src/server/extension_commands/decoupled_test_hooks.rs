@@ -180,7 +180,6 @@ pub async fn build_websocket_state_for_test(
         occupant_id_secret: server_config.occupant_id_secret.clone(),
         server_hats,
         permission_actor,
-        server_owner_jids: Arc::from(Vec::<jid::BareJid>::new()),
         node_lifecycle: NodeLifecycle::new(),
         max_websocket_connections: MaxWebSocketConnections::default(),
         lineage_config: LineageConfig::default(),

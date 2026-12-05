@@ -47,12 +47,13 @@ pub use waddle_server::{
     WaddleServerPhase, WaddleServerSpec, WaddleServerStatus,
 };
 pub use waddle_tenant::{
-    first_shared_claim, tenant_claims, validate_tenant_ingress_against_server,
+    first_shared_claim, tenant_claims, unresolved_admins, validate_tenant_ingress_against_server,
     validate_tenant_spec, ResolvedIngressMode, ResolvedTenantIngress, TenantAuthProvider,
-    TenantAuthProviderKind, TenantAuthSpec, TenantDeletionPolicy, TenantDnsRecord,
+    TenantAuthProviderKind, TenantAuthSpec, TenantCallsSpec, TenantDeletionPolicy, TenantDnsRecord,
     TenantDnsRecordManagement, TenantExtensionModuleSpec, TenantExtensionsSpec,
     TenantFederationSpec, TenantIngressError, TenantIngressMode, TenantIngressSpec,
     TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting,
-    TenantRoomSpec, TenantValidationReport, TenantValidationViolation, WaddleTenant,
-    WaddleTenantPhase, WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
+    TenantRoomSpec, TenantSecretRef, TenantSfuSpec, TenantValidationReport,
+    TenantValidationViolation, WaddleTenant, WaddleTenantPhase, WaddleTenantSpec,
+    WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS, TENANT_SECRETS_MOUNT_ROOT,
 };

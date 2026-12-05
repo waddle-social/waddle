@@ -1,5 +1,6 @@
 pub mod account_session_endings;
 mod acme;
+mod call_tenant_gauge;
 pub(crate) mod caps_resolution;
 mod config;
 pub mod declared_rooms;
@@ -28,6 +29,7 @@ pub(crate) mod state_inventory;
 pub(crate) mod state_inventory_metrics;
 pub(crate) mod state_inventory_route;
 pub mod tenancy_bootstrap;
+pub mod tenant_admins;
 pub(crate) mod tenant_background;
 pub mod tenant_calls;
 pub mod tenant_extensions;
@@ -39,6 +41,7 @@ pub mod tenant_routing;
 pub mod tenant_runtime;
 pub(crate) mod tenant_scope;
 pub mod tenant_services;
+pub mod tenant_sfu;
 pub mod tenant_storage;
 pub(crate) mod tenant_sweeps;
 #[cfg(feature = "test-support")]
@@ -81,7 +84,7 @@ pub use routes::websocket::{spawn_decoupled_streaming_inference, StreamingInfere
 pub mod xmpp_state;
 
 pub use config::{ResolvedXmppDatabaseUrl, XmppAcmeConfig};
-pub use state::{resolve_server_owner_jids, AppState, AppStateDeps};
+pub use state::{AppState, AppStateDeps};
 
 use crate::config::ServerConfig;
 use crate::permissions::PermissionActor;

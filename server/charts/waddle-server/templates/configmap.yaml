@@ -23,7 +23,7 @@ data:
   {{- if .Values.deployment.lineageAction }}
   WADDLE_DB_LINEAGE_ACTION: {{ .Values.deployment.lineageAction | quote }}
   {{- end }}
-  WADDLE_SERVER_OWNER_LOCALPARTS: {{ join "," .Values.config.serverOwnerLocalparts | quote }}
+  WADDLE_SERVER_ADMINS: {{ join "," .Values.config.serverAdmins | quote }}
   RUST_LOG: {{ .Values.config.rustLog | quote }}
   {{- if .Values.config.corsOrigins }}
   WADDLE_CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}

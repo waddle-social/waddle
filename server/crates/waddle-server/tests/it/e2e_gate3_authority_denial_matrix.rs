@@ -127,7 +127,7 @@ async fn e2e_gate3_authority_boundary_denial_matrix_and_positive_control() {
             AuthProvenance::ExternalIdp,
             None,
             &CellAssertedAdminFlags {
-                in_server_owner_localparts: true,
+                is_tenant_admin: true,
                 pubsub_owner_affiliation: true,
             },
         ),

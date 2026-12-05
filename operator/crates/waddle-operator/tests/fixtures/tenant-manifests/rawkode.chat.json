@@ -2,8 +2,9 @@
   "tenantId": "rawkode.chat",
   "serverName": "waddle",
   "placementMode": "SharedPool",
-  "owners": [
-    "rawkode"
+  "admins": [
+    "rawkode@rawkode.chat",
+    "david@rawkode.academy"
   ],
   "openfgaStoreId": "01FIXTURESTORE",
   "openfgaModelId": "01FIXTUREMODEL",

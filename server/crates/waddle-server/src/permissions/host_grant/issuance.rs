@@ -208,13 +208,18 @@ impl IssuancePolicy {
     /// Whether a privileged grant at any scope (deployment, community or
     /// room owner, admin or manager standing, or room moderation) may be
     /// written for `subject` under this policy: an account of a served
-    /// domain, or of a trusted home. Bootstrap and repair writers ask this
+    /// domain, an account of a trusted home, or exactly one of the configured
+    /// administrators of the tenant ([`PrincipalPolicy::with_admins`]), which
+    /// may be an account of another tenant this server hosts. Another
+    /// account of that tenant's domain is none of these. Bootstrap and repair writers ask this
     /// before they write such a grant to a legacy store (ADR-0020 D8).
     pub fn admits_privileged_subject(&self, subject: &jid::BareJid) -> bool {
         let domain = subject.domain().as_str();
         subject.node().is_some()
             && !self.service_domains.contains(domain)
-            && (self.account_domains.contains(domain) || self.trusted_homes.contains(domain))
+            && (self.account_domains.contains(domain)
+                || self.trusted_homes.contains(domain)
+                || self.principals.admits_admin(subject))
     }
 
     /// The account domains this deployment serves.

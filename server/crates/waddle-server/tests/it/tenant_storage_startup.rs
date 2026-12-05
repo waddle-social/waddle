@@ -15,7 +15,9 @@ fn write_manifests(dir: &std::path::Path) {
     for (tenant, host) in [("localhost", "localhost"), ("second.test", "second.test")] {
         std::fs::write(
             dir.join(format!("{tenant}.json")),
-            format!(r#"{{"tenantId":"{tenant}","hostnames":["{host}"]}}"#),
+            format!(
+                r#"{{"tenantId":"{tenant}","admins":["admin@{tenant}"],"hostnames":["{host}"]}}"#
+            ),
         )
         .expect("write manifest");
     }

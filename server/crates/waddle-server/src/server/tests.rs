@@ -807,14 +807,16 @@ fn cors_resolver() -> Arc<super::tenant_routing::TenantHostResolver> {
         jid::DomainPart::from_str("waddle.social").unwrap(),
         jid::DomainPart::from_str("muc.waddle.social").unwrap(),
         jid::BareJid::from_str("spaces.waddle.social").unwrap(),
-        Vec::new(),
+        crate::server::tenant_admins::TenantAdmins::none(
+            &jid::DomainPart::from_str("waddle.social").unwrap(),
+        ),
     )
     .unwrap();
     let manifest = |tenant_id: &str, hostnames: &[&str], cors: &[&str]| TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
         openfga_model_id: None,
-        owners: Vec::new(),
+        admins: vec![format!("admin@{tenant_id}")],
         placement_mode: None,
         hostnames: hostnames.iter().map(|h| (*h).to_owned()).collect(),
         auth_providers: Vec::new(),
@@ -926,7 +928,9 @@ async fn test_single_tenant_cors_origins_env_list_allows_credentialed_cors() {
         jid::DomainPart::from_str("localhost").unwrap(),
         jid::DomainPart::from_str("muc.localhost").unwrap(),
         jid::BareJid::from_str("spaces.localhost").unwrap(),
-        Vec::new(),
+        crate::server::tenant_admins::TenantAdmins::none(
+            &jid::DomainPart::from_str("localhost").unwrap(),
+        ),
     )
     .unwrap();
     let resolver = Arc::new(TenantHostResolver::single_tenant_trusting(

@@ -1417,7 +1417,6 @@ mod tests {
             telemetry: crate::server_config::TelemetrySpec::default(),
             ws_keepalive: WsKeepaliveSpec::default(),
             ingress: crate::server_config::IngressSpec::default(),
-            server_owner_localparts: Vec::new(),
             rust_log: "info".to_owned(),
             extra_env: std::collections::BTreeMap::new(),
             service: crate::server_config::ServiceSpec::default(),

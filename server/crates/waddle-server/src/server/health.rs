@@ -574,7 +574,6 @@ mod readiness_generation_tests {
             muc_domain,
             occupant_id_secret,
             permission_actor,
-            server_owner_jids: Arc::from(Vec::new()),
             node_lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
             max_websocket_connections: crate::config::MaxWebSocketConnections::default(),
             lineage_config: configured_lineage(),

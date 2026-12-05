@@ -24,13 +24,19 @@ fn default_tenant() -> ResolvedTenant {
         DomainPart::from_str("waddle.social").expect("domain"),
         DomainPart::from_str("muc.waddle.social").expect("muc domain"),
         BareJid::from_str("spaces.waddle.social").expect("spaces jid"),
-        Vec::new(),
+        waddle_server::server::tenant_admins::TenantAdmins::none(
+            &DomainPart::from_str("waddle.social").expect("domain"),
+        ),
     )
     .expect("default tenant")
 }
 
 fn manifest(tenant_id: &str, calls: Option<serde_json::Value>) -> TenantManifestSpec {
-    let mut body = json!({"tenantId": tenant_id, "hostnames": [format!("chat.{tenant_id}")]});
+    let mut body = json!({
+        "tenantId": tenant_id,
+        "admins": [format!("admin@{tenant_id}")],
+        "hostnames": [format!("chat.{tenant_id}")],
+    });
     if let Some(calls) = calls {
         body["calls"] = calls;
     }
@@ -114,7 +120,7 @@ fn an_invalid_calls_block_disables_only_its_own_tenant() {
 #[test]
 fn an_unknown_calls_field_makes_the_manifest_unparseable() {
     let parsed = serde_json::from_value::<TenantManifestSpec>(
-        json!({"tenantId": "typo.example", "calls": {"maxRooms": 1}}),
+        json!({"tenantId": "typo.example", "admins": ["admin@typo.example"], "calls": {"maxRooms": 1}}),
     );
     let error = parsed.expect_err("unknown field").to_string();
     assert!(error.contains("maxRooms"), "{error}");

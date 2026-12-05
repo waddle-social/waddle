@@ -31,7 +31,9 @@ fn default_tenant() -> ResolvedTenant {
         DomainPart::from_str("waddle.social").expect("domain"),
         DomainPart::from_str("muc.waddle.social").expect("muc domain"),
         BareJid::from_str("spaces.waddle.social").expect("spaces jid"),
-        Vec::new(),
+        waddle_server::server::tenant_admins::TenantAdmins::none(
+            &DomainPart::from_str("waddle.social").expect("domain"),
+        ),
     )
     .expect("default tenant")
 }
@@ -41,7 +43,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str]) -> TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
         openfga_model_id: None,
-        owners: Vec::new(),
+        admins: vec![format!("admin@{tenant_id}")],
         placement_mode: None,
         hostnames: hostnames.iter().map(|h| (*h).to_owned()).collect(),
         auth_providers: Vec::new(),
@@ -104,7 +106,7 @@ async fn a_malformed_manifest_file_disables_only_its_own_tenant() {
     write_manifest(
         dir,
         "good.example.json",
-        &json!({"tenantId": "good.example", "hostnames": ["chat.good.example"]}).to_string(),
+        &json!({"tenantId": "good.example", "admins": ["admin@good.example"], "hostnames": ["chat.good.example"]}).to_string(),
     );
     write_manifest(dir, "broken.example.json", "{ this is not json");
     write_manifest(
@@ -139,7 +141,7 @@ async fn a_malformed_manifest_file_disables_only_its_own_tenant() {
     write_manifest(
         dir,
         "broken.example.json",
-        &json!({"tenantId": "broken.example"}).to_string(),
+        &json!({"tenantId": "broken.example", "admins": ["admin@broken.example"]}).to_string(),
     );
     let (fixed_digest, fixed) = load_tenant_manifests_with_digest(dir)
         .await
@@ -147,6 +149,86 @@ async fn a_malformed_manifest_file_disables_only_its_own_tenant() {
         .expect("manifests present");
     assert_ne!(set.digest, fixed_digest);
     assert!(fixed.iter().any(|m| m.tenant_id == "broken.example"));
+}
+
+#[tokio::test]
+async fn a_manifest_without_admins_is_rejected_as_malformed() {
+    let temp = TempDir::new().expect("tempdir");
+    let dir = temp.path();
+    write_manifest(
+        dir,
+        "no-admins.example.json",
+        &json!({"tenantId": "no-admins.example", "hostnames": ["no-admins.example"]}).to_string(),
+    );
+    write_manifest(
+        dir,
+        "good.example.json",
+        &json!({"tenantId": "good.example", "admins": ["admin@good.example"]}).to_string(),
+    );
+    let set = load_tenant_manifest_set(dir)
+        .await
+        .expect("a bad manifest must not fail the load")
+        .expect("manifests present");
+    let ids: Vec<&str> = set.manifests.iter().map(|m| m.tenant_id.as_str()).collect();
+    assert_eq!(ids, vec!["good.example"]);
+    let hints: Vec<&str> = set
+        .rejected_files
+        .iter()
+        .map(|file| file.tenant_hint.as_str())
+        .collect();
+    assert_eq!(hints, vec!["no-admins.example"]);
+}
+
+#[test]
+fn a_manifest_whose_admins_are_not_canonical_account_jids_is_left_out() {
+    for bad in [
+        "admin",
+        "Admin@bad.example",
+        "admin@bad.example/phone",
+        "admin@bad.example.",
+        "admin@muc.bad.example",
+        "admin@spaces.bad.example",
+    ] {
+        let mut broken = manifest("bad.example", &["bad.example"]);
+        broken.admins = vec![bad.to_owned()];
+        let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+            default_tenant(),
+            &[manifest("good.example", &["good.example"]), broken],
+        );
+        let rejected_ids: Vec<&str> = rejected.iter().map(|r| r.tenant_id.as_str()).collect();
+        assert_eq!(rejected_ids, vec!["bad.example"], "{bad:?} must be refused");
+        assert!(
+            matches!(rejected[0].error, TenantRoutingError::InvalidAdmins { .. }),
+            "{bad:?}: {}",
+            rejected[0].error
+        );
+        assert_eq!(
+            host_tenant(&resolver, "good.example").as_deref(),
+            Some("good.example")
+        );
+    }
+
+    // An account of another domain is accepted as read: whether its home is
+    // a tenant this server hosts is decided when the admin is asked about.
+    let mut cohosted = manifest("cohosted.example", &["cohosted.example"]);
+    cohosted.admins = vec!["admin@good.example".to_owned()];
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[manifest("good.example", &["good.example"]), cohosted],
+    );
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!(
+        host_tenant(&resolver, "cohosted.example").as_deref(),
+        Some("cohosted.example")
+    );
+
+    let mut twice = manifest("twice.example", &["twice.example"]);
+    twice.admins = vec!["a@twice.example".to_owned(), "a@twice.example".to_owned()];
+    let (_, rejected) = TenantHostResolver::multi_tenant_isolated(default_tenant(), &[twice]);
+    assert!(matches!(
+        rejected[0].error,
+        TenantRoutingError::InvalidAdmins { .. }
+    ));
 }
 
 #[test]
@@ -314,7 +396,7 @@ fn a_serving_tenant_cannot_add_another_serving_tenants_hostname() {
 #[test]
 fn the_default_tenants_own_manifest_wins_its_hosts_and_a_rejected_one_is_reported() {
     let mut default_manifest = manifest("waddle.social", &["next.apps.waddle.chat"]);
-    default_manifest.owners = vec!["admin".to_owned()];
+    default_manifest.admins = vec!["admin@waddle.social".to_owned()];
     let manifests = [
         manifest("hijacker.example", &["next.apps.waddle.chat"]),
         default_manifest.clone(),
@@ -542,7 +624,7 @@ async fn reload_keeps_a_serving_tenant_on_its_previous_state_when_provisioning_f
     write_manifest(
         &dir,
         "serving.example.json",
-        &json!({"tenantId": "serving.example", "hostnames": ["old.serving.example"]}).to_string(),
+        &json!({"tenantId": "serving.example", "admins": ["admin@serving.example"], "hostnames": ["old.serving.example"]}).to_string(),
     );
     let set = load_tenant_manifest_set(&dir)
         .await
@@ -570,17 +652,17 @@ async fn reload_keeps_a_serving_tenant_on_its_previous_state_when_provisioning_f
     write_manifest(
         &dir,
         "serving.example.json",
-        &json!({"tenantId": "serving.example", "hostnames": ["new.serving.example"]}).to_string(),
+        &json!({"tenantId": "serving.example", "admins": ["admin@serving.example"], "hostnames": ["new.serving.example"]}).to_string(),
     );
     write_manifest(
         &dir,
         "new-bad.example.json",
-        &json!({"tenantId": "new-bad.example", "hostnames": ["new-bad.example"]}).to_string(),
+        &json!({"tenantId": "new-bad.example", "admins": ["admin@new-bad.example"], "hostnames": ["new-bad.example"]}).to_string(),
     );
     write_manifest(
         &dir,
         "new-good.example.json",
-        &json!({"tenantId": "new-good.example", "hostnames": ["new-good.example"]}).to_string(),
+        &json!({"tenantId": "new-good.example", "admins": ["admin@new-good.example"], "hostnames": ["new-good.example"]}).to_string(),
     );
     let outcome =
         reconcile_tenants_dir_once(&dir, &mut last_digest, &resolver, Some(&registry), None)
@@ -641,12 +723,12 @@ async fn reload_keeps_the_previous_table_when_the_default_tenants_manifest_is_un
     write_manifest(
         dir,
         "waddle.social.json",
-        &json!({"tenantId": "waddle.social", "hostnames": ["next.apps.waddle.chat"]}).to_string(),
+        &json!({"tenantId": "waddle.social", "admins": ["admin@waddle.social"], "hostnames": ["next.apps.waddle.chat"]}).to_string(),
     );
     write_manifest(
         dir,
         "one.example.json",
-        &json!({"tenantId": "one.example", "hostnames": ["one.example"]}).to_string(),
+        &json!({"tenantId": "one.example", "admins": ["admin@one.example"], "hostnames": ["one.example"]}).to_string(),
     );
     let set = load_tenant_manifest_set(dir)
         .await
@@ -660,7 +742,7 @@ async fn reload_keeps_the_previous_table_when_the_default_tenants_manifest_is_un
     write_manifest(
         dir,
         "two.example.json",
-        &json!({"tenantId": "two.example", "hostnames": ["two.example"]}).to_string(),
+        &json!({"tenantId": "two.example", "admins": ["admin@two.example"], "hostnames": ["two.example"]}).to_string(),
     );
     let result = reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None).await;
     assert!(
@@ -681,7 +763,7 @@ async fn reload_keeps_the_previous_table_when_the_default_tenants_manifest_is_un
     write_manifest(
         dir,
         "waddle.social.json",
-        &json!({"tenantId": "waddle.social", "corsOrigins": ["https://evil.example/path"]})
+        &json!({"tenantId": "waddle.social", "admins": ["admin@waddle.social"], "corsOrigins": ["https://evil.example/path"]})
             .to_string(),
     );
     resolver.expire_reload_backoff();
@@ -695,7 +777,7 @@ async fn reload_keeps_the_previous_table_when_the_default_tenants_manifest_is_un
     write_manifest(
         dir,
         "waddle.social.json",
-        &json!({"tenantId": "waddle.social", "hostnames": ["next.apps.waddle.chat"]}).to_string(),
+        &json!({"tenantId": "waddle.social", "admins": ["admin@waddle.social"], "hostnames": ["next.apps.waddle.chat"]}).to_string(),
     );
     resolver.expire_reload_backoff();
     let outcome = reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None)
@@ -715,7 +797,7 @@ async fn reload_applies_every_good_manifest_despite_a_bad_one() {
     write_manifest(
         dir,
         "one.example.json",
-        &json!({"tenantId": "one.example", "hostnames": ["one.example"]}).to_string(),
+        &json!({"tenantId": "one.example", "admins": ["admin@one.example"], "hostnames": ["one.example"]}).to_string(),
     );
     let (digest, manifests) = load_tenant_manifests_with_digest(dir)
         .await
@@ -729,12 +811,12 @@ async fn reload_applies_every_good_manifest_despite_a_bad_one() {
     write_manifest(
         dir,
         "squatter.example.json",
-        &json!({"tenantId": "squatter.example", "hostnames": ["one.example"]}).to_string(),
+        &json!({"tenantId": "squatter.example", "admins": ["admin@squatter.example"], "hostnames": ["one.example"]}).to_string(),
     );
     write_manifest(
         dir,
         "two.example.json",
-        &json!({"tenantId": "two.example", "hostnames": ["two.example"]}).to_string(),
+        &json!({"tenantId": "two.example", "admins": ["admin@two.example"], "hostnames": ["two.example"]}).to_string(),
     );
     let outcome = reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None)
         .await

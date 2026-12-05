@@ -42,10 +42,10 @@ use crate::permissions::{
     DeleteTuple, ForTenant, ListSubjects, PermissionActor, PermissionError, Subject, Tuple,
     WriteTuple,
 };
-use crate::server::bootstrap_membership::BootstrapMembershipConfig;
 use crate::server::declared_rooms::{DeclaredRoom, DeclaredRooms};
+use crate::server::tenant_admins::TenantAdmins;
 use crate::server::tenant_routing::ResolvedTenant;
-use crate::server::{resolve_server_owner_jids, AppState};
+use crate::server::AppState;
 
 /// The `tenant_id` of rows written before their table was tenant-scoped,
 /// which name no tenant. Startup assigns them to the deployment's default
@@ -152,10 +152,10 @@ pub(crate) struct TenantScope {
     pub(crate) muc_domain: DomainPart,
     /// The tenant's Spaces service.
     pub(crate) spaces_jid: BareJid,
-    /// The tenant's configured owners, accounts of its account domain: the
-    /// deployment's server owners for the default tenant, the manifest
-    /// `owners` for another tenant.
-    pub(crate) owners: Arc<[BareJid]>,
+    /// The tenant's configured administrators: its manifest `admins`, or for
+    /// the default tenant of a manifest-less deployment `WADDLE_SERVER_ADMINS`.
+    /// An administrator of one tenant holds no authority over another.
+    pub(crate) admins: TenantAdmins,
     /// The rooms the tenant's configuration declares.
     pub(crate) rooms: Arc<DeclaredRooms>,
 }
@@ -165,6 +165,13 @@ impl TenantScope {
     pub(crate) fn serves_room(&self, room: &BareJid) -> bool {
         room.domain().as_str() == self.muc_domain.as_str()
     }
+
+    /// Whether `caller` is exactly one of this tenant's configured
+    /// administrators: the equality of canonical bare JIDs, so the same
+    /// localpart at another domain is not one.
+    pub(crate) fn admits_admin(&self, caller: &BareJid) -> bool {
+        self.admins.admits(caller)
+    }
 }
 
 impl AppState {
@@ -173,23 +180,92 @@ impl AppState {
         TenantKey::new(&self.tenant_resolver.fallback_tenant(), true)
     }
 
-    /// The deployment's default tenant, with the services and owners the
-    /// deployment is configured with.
+    /// The deployment's default tenant, with the services the deployment is
+    /// configured with and the administrators of its manifest (or of
+    /// `WADDLE_SERVER_ADMINS` when it has none).
     pub(crate) fn default_tenant_scope(&self) -> TenantScope {
+        let default = self.tenant_resolver.default_tenant();
         let tenant = self.default_tenant_key();
         let rooms = self.tenant_resolver.declared_rooms(tenant.tenant_id());
         TenantScope {
             tenant,
             muc_domain: self.muc_domain.clone(),
             spaces_jid: self.spaces_jid.clone(),
-            owners: Arc::clone(&self.server_owner_jids),
+            admins: self.resolve_admins(&default.admins),
             rooms,
         }
     }
 
+    /// `admins` classified against the tenants active now: an administrator
+    /// at another tenant's domain is [`AdminClass::CoHosted`] while that
+    /// tenant is active and inert otherwise. Only an exact account domain of
+    /// an active tenant counts; a single-tenant deployment hosts its own
+    /// domain only, whatever [`TenantHostResolver::tenant_for_account_domain`]
+    /// answers for an address it serves as the default tenant's.
+    ///
+    /// [`AdminClass::CoHosted`]: crate::server::tenant_admins::AdminClass::CoHosted
+    /// [`TenantHostResolver::tenant_for_account_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_account_domain
+    pub(crate) fn resolve_admins(&self, admins: &TenantAdmins) -> TenantAdmins {
+        if admins
+            .admins()
+            .iter()
+            .all(|admin| admin.class() == crate::server::tenant_admins::AdminClass::Local)
+        {
+            return admins.clone();
+        }
+        let hosted = self.active_account_domains();
+        admins.resolved_against(|domain| hosted.iter().any(|hosted| hosted.as_str() == domain))
+    }
+
+    /// The account domains of the active tenants.
+    pub(crate) fn active_account_domains(&self) -> Vec<DomainPart> {
+        self.tenant_resolver
+            .active_tenants()
+            .into_iter()
+            .map(|tenant| tenant.xmpp_domain)
+            .collect()
+    }
+
+    /// The active tenant whose account domain is exactly `domain`. Unlike
+    /// [`TenantHostResolver::tenant_for_account_domain`], a single-tenant
+    /// deployment names its own domain only.
+    ///
+    /// [`TenantHostResolver::tenant_for_account_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_account_domain
+    pub(crate) fn active_tenant_at_account_domain(&self, domain: &str) -> Option<ResolvedTenant> {
+        self.tenant_resolver
+            .active_tenants()
+            .into_iter()
+            .find(|tenant| tenant.xmpp_domain.as_str() == domain)
+    }
+
+    /// The tenant an admin command addresses: the one whose account domain
+    /// is the domain of the command's `to` (the server JID of that tenant),
+    /// or the caller's own tenant when the command names no address. `None`
+    /// when the domain is no active tenant's. The command carries the
+    /// caller's authority only for the tenant it names; whether the caller
+    /// holds any is the gate's to decide ([`crate::admin::is_tenant_community_owner`]).
+    pub(crate) fn tenant_scope_for_command(
+        &self,
+        to: Option<&jid::Jid>,
+        caller: &BareJid,
+    ) -> Option<TenantScope> {
+        // A single-tenant deployment serves one tenant for every address it
+        // serves: the command is that tenant's, whichever of its domains it
+        // names.
+        if !self.tenant_resolver.is_multi_tenant() {
+            return self.tenant_scope_for_account(caller);
+        }
+        let domain = match to {
+            Some(to) => to.domain().as_str().to_owned(),
+            None => caller.domain().as_str().to_owned(),
+        };
+        self.active_tenant_at_account_domain(&domain)
+            .map(|tenant| self.tenant_scope(&tenant))
+    }
+
     /// The scope of `tenant`. The default tenant's is
-    /// [`Self::default_tenant_scope`]; another tenant's owners are its
-    /// manifest `owners` localparts at its account domain.
+    /// [`Self::default_tenant_scope`]; another tenant's administrators are
+    /// its manifest `admins`.
     pub(crate) fn tenant_scope(&self, tenant: &ResolvedTenant) -> TenantScope {
         let key = self.tenant_resolver.tenant_key(tenant);
         if key.is_deployment_default() {
@@ -198,10 +274,7 @@ impl AppState {
         TenantScope {
             muc_domain: tenant.muc_domain.clone(),
             spaces_jid: tenant.spaces_jid.clone(),
-            owners: resolve_server_owner_jids(
-                &BootstrapMembershipConfig::with_owners(tenant.owners.clone()),
-                tenant.xmpp_domain.as_str(),
-            ),
+            admins: self.resolve_admins(&tenant.admins),
             rooms: self.tenant_resolver.declared_rooms(&tenant.tenant_id),
             tenant: key,
         }
@@ -233,18 +306,14 @@ impl AppState {
             .cloned()
     }
 
-    /// The rooms declared by the tenant of `account` (a bare JID string), or
-    /// by the default tenant when no active tenant serves its domain.
-    pub(crate) fn declared_rooms_for_account(&self, account: &str) -> Arc<DeclaredRooms> {
-        let tenant = account
-            .parse::<BareJid>()
-            .ok()
-            .and_then(|jid| {
-                self.tenant_resolver
-                    .tenant_for_account_domain(jid.domain().as_str())
-            })
-            .unwrap_or_else(|| self.tenant_resolver.fallback_tenant());
-        self.tenant_resolver.declared_rooms(&tenant.tenant_id)
+    /// The rooms declared by the tenant that runs the MUC service of `room`:
+    /// the room's tenant, not the tenant of whoever asks about it. A room at
+    /// no active tenant's MUC service is governed by the built-in rooms only.
+    pub(crate) fn declared_rooms_for_room(&self, room: &BareJid) -> Arc<DeclaredRooms> {
+        match self.tenant_key_for_room(room) {
+            Some(tenant) => self.tenant_resolver.declared_rooms(tenant.tenant_id()),
+            None => DeclaredRooms::builtin(),
+        }
     }
 
     /// The tenant whose Spaces service is `spaces_jid`, or `None` when no

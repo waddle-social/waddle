@@ -1,10 +1,10 @@
 //! The baseline XMPP topology of each tenant: the rooms its configuration
 //! declares ([`crate::server::declared_rooms`]; `chat`, `announcements` and
 //! `github-actions` when it declares none), their bookmarks in the General
-//! Space, its community nodes and its owners' affiliations.
+//! Space, its community nodes and its administrators' affiliations.
 //!
 //! Every tenant is seeded with its own domains, channel catalog,
-//! authorization store and owners: the default tenant at startup
+//! authorization store and administrators: the default tenant at startup
 //! ([`bootstrap_fresh_xmpp_topology`]), every other tenant at startup and
 //! whenever a tenants-directory reload activates it
 //! ([`start_tenant_provisioning`]). Seeding is idempotent.
@@ -13,9 +13,13 @@ use crate::db::actor::{DbActor, DbExecute};
 use crate::permissions::{
     Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple,
 };
-use crate::server::bootstrap_membership::{reconcile_tenant_accounts, BootstrapMembershipConfig};
+use crate::server::bootstrap_membership::{
+    provision_admin_owners, reconcile_tenant_accounts, revoke_removed_admin_owners,
+    BootstrapMembershipConfig,
+};
 use crate::server::declared_rooms::DeclaredRooms;
 use crate::server::routes::websocket::XmppServiceDomains;
+use crate::server::tenant_admins::TenantAdmins;
 use crate::server::tenant_routing::ResolvedTenant;
 use crate::server::tenant_scope::TenantKey;
 use crate::server::tenant_scope::TenantScope;
@@ -33,12 +37,12 @@ use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::muc::room_registry_actor::{GetOrCreateRoom, RoomRegistryActor};
 use waddle_xmpp::muc::RoomConfig;
-use waddle_xmpp::pubsub::{NodeConfig, PubSubItem, PubSubStorage};
+use waddle_xmpp::pubsub::{Affiliation, NodeConfig, PubSubItem, PubSubStorage};
 
 /// One tenant's topology as the seed writes it.
 pub(crate) struct TenantTopology {
     /// The tenant's catalog, authorization store, rooms' and Spaces'
-    /// services, and owners.
+    /// services, and administrators.
     pub(crate) scope: TenantScope,
     /// The tenant's XMPP services.
     pub(crate) services: XmppServiceDomains,
@@ -84,7 +88,7 @@ pub(crate) async fn bootstrap_tenant_xmpp_topology(
     room_registry: &ActorRef<RoomRegistryActor>,
 ) -> Result<()> {
     // The bootstrap writes Owner affiliations for the tenant's configured
-    // owners only; a privileged seed names an account of the tenant's
+    // administrators only; a privileged seed names an account of the tenant's
     // account domain or of a trusted home of the S2S snapshot it runs
     // (ADR-0020 D8), from the value admission decides from.
     let issuance = crate::permissions::host_grant::IssuancePolicy::for_principals(
@@ -117,7 +121,7 @@ pub(crate) async fn bootstrap_tenant_xmpp_topology(
     seed_spaces_admin_affiliations(
         &pubsub_storage,
         &spaces_jid,
-        &topology.scope.owners,
+        topology.scope.admins.jids(),
         seed_policy,
     )
     .await;
@@ -260,10 +264,10 @@ async fn seed_initial_xmpp_topology(
         .await
         .map_err(|error| anyhow::anyhow!("failed to configure calendar node: {error}"))?;
 
-    // Server owners get Owner affiliation on the community nodes so
+    // Tenant administrators get Owner affiliation on the community nodes so
     // the existing publisher gates accept their publishes. Mirrors
     // the spaces seed below but scoped to the community service.
-    for owner in topology.scope.owners.iter() {
+    for owner in topology.scope.admins.jids() {
         crate::spaces_pubsub_seed::seed_owner_on_all_nodes(
             pubsub_storage,
             &community_jid,
@@ -424,18 +428,93 @@ async fn write_channel_parent_tuple(
     }
 }
 
+/// Make the tenant's authorization store and Spaces nodes say exactly who
+/// administers it: every administrator holds the deployment `owner` relation
+/// (written whether or not the account exists yet), and every subject that
+/// held it without being one, or that `previous` provisioned as one, loses it
+/// together with the Owner affiliations bootstrap seeded on the tenant's
+/// Spaces and community nodes. Idempotent.
+///
+/// `previous` is what the tenant was last provisioned with in this process;
+/// the owner tuples already in the store cover administrators removed before
+/// a restart. Affiliations are cleared by account, not by provenance: a
+/// removed administrator keeps no Owner row on any node of the tenant.
+pub(crate) async fn provision_admin_authority(
+    state: &Arc<AppState>,
+    pubsub_storage: &Arc<dyn PubSubStorage>,
+    topology: &TenantTopology,
+    previous: &[BareJid],
+) -> Result<()> {
+    let tenant_id = topology.scope.tenant.tenant_id();
+    let membership = BootstrapMembershipConfig::for_admins(topology.scope.admins.clone());
+    let mut removed = revoke_removed_admin_owners(&state.permission_actor, tenant_id, &membership)
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to revoke removed administrators: {error}"))?;
+    for jid in previous {
+        if !topology.scope.admits_admin(jid) && !removed.contains(jid) {
+            removed.push(jid.clone());
+        }
+    }
+    if !removed.is_empty() {
+        let services = [&topology.services.spaces, &topology.services.community];
+        for service in services {
+            let service: BareJid = service
+                .parse()
+                .map_err(|error| anyhow::anyhow!("invalid service JID {service}: {error}"))?;
+            for jid in &removed {
+                clear_owner_affiliations(pubsub_storage, &service, jid).await?;
+            }
+        }
+        info!(
+            tenant_id = %tenant_id,
+            removed = removed.len(),
+            "Revoked the authority of administrators removed from the tenant"
+        );
+    }
+    provision_admin_owners(&state.permission_actor, tenant_id, &membership)
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to provision administrators: {error}"))
+}
+
+/// Remove `entity`'s Owner affiliation from every node of `service`.
+async fn clear_owner_affiliations(
+    pubsub_storage: &Arc<dyn PubSubStorage>,
+    service: &BareJid,
+    entity: &BareJid,
+) -> Result<()> {
+    let rows = pubsub_storage
+        .list_entity_affiliations(service, entity)
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to list affiliations on {service}: {error}"))?;
+    for (node, affiliation) in rows {
+        if affiliation == Affiliation::Owner {
+            pubsub_storage
+                .set_affiliation(service, &node, entity, Affiliation::None)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("failed to clear Owner of {node} on {service}: {error}")
+                })?;
+        }
+    }
+    Ok(())
+}
+
 /// Provision `tenant`, a tenant other than the default: reconcile the
-/// deployment roles of its existing accounts in its authorization store, its
-/// manifest `owners` as owners, then seed its topology. Idempotent.
+/// authority of its active manifest `admins` (an account of another tenant of
+/// this server included, while that tenant is active), the deployment roles of its existing
+/// accounts in its authorization store, then seed its topology. `previous` is
+/// what the tenant was last provisioned with, when it was. Idempotent.
 pub(crate) async fn provision_tenant(
     state: &Arc<AppState>,
     pubsub_storage: Arc<dyn PubSubStorage>,
     room_registry: &ActorRef<RoomRegistryActor>,
     tenant: &ResolvedTenant,
+    previous: Option<&ProvisionedTenant>,
 ) -> Result<()> {
     let topology = TenantTopology::for_tenant(state, tenant)?;
-    let membership = BootstrapMembershipConfig::with_owners(tenant.owners.clone())
-        .serving(tenant.xmpp_domain.as_str());
+    let previous_admins = previous.map_or(&[][..], |previous| previous.admins.jids());
+    provision_admin_authority(state, &pubsub_storage, &topology, previous_admins).await?;
+    let membership = BootstrapMembershipConfig::for_admins(topology.scope.admins.clone());
     reconcile_tenant_accounts(
         state.db_pool.global_actor(),
         &state.permission_actor,
@@ -453,11 +532,11 @@ pub(crate) async fn provision_tenant(
 /// again, when no tenants-directory reload comes first.
 const TENANT_PROVISIONING_RETRY: Duration = Duration::from_secs(30);
 
-/// What a tenant was provisioned for: its manifest `owners` and the rooms
+/// What a tenant was provisioned for: its manifest `admins` and the rooms
 /// it declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProvisionedTenant {
-    pub(crate) owners: Vec<String>,
+    pub(crate) admins: TenantAdmins,
     pub(crate) rooms: Arc<DeclaredRooms>,
 }
 
@@ -466,9 +545,11 @@ pub(crate) struct ProvisionedTenant {
 pub(crate) type ProvisionedTenants = HashMap<TenantId, ProvisionedTenant>;
 
 /// Provision every active tenant other than the default that `provisioned`
-/// does not record with its current manifest `owners` and declared rooms,
-/// and record each that succeeds. A tenant whose owners or rooms changed is
-/// provisioned again, which seeds its new owners and rooms. A tenant that is no longer active leaves `provisioned`,
+/// does not record with its current manifest `admins` and declared rooms,
+/// and record each that succeeds. A tenant whose administrators or rooms
+/// changed is provisioned again, which seeds its new administrators and rooms
+/// and revokes the authority of the ones removed. A tenant that is no longer
+/// active leaves `provisioned`,
 /// so it is provisioned again should a reload bring it back. A failure is
 /// logged and left for the next pass.
 pub(crate) async fn provision_new_tenants(
@@ -486,14 +567,26 @@ pub(crate) async fn provision_new_tenants(
         .collect();
     provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
     for tenant in active {
+        // The administrators as the active tenants resolve them now: an
+        // entry whose home tenant appears or goes away changes what is
+        // provisioned, so the tenant is provisioned again.
         let current = ProvisionedTenant {
-            owners: tenant.owners.clone(),
+            admins: state.tenant_scope(&tenant).admins,
             rooms: state.tenant_resolver.declared_rooms(&tenant.tenant_id),
         };
         if provisioned.get(&tenant.tenant_id) == Some(&current) {
             continue;
         }
-        match provision_tenant(state, Arc::clone(pubsub_storage), room_registry, &tenant).await {
+        let previous = provisioned.get(&tenant.tenant_id);
+        match provision_tenant(
+            state,
+            Arc::clone(pubsub_storage),
+            room_registry,
+            &tenant,
+            previous,
+        )
+        .await
+        {
             Ok(()) => {
                 provisioned.insert(tenant.tenant_id, current);
             }
@@ -507,7 +600,7 @@ pub(crate) async fn provision_new_tenants(
 }
 
 /// Provision the active tenants other than the default now, then each one a
-/// tenants-directory reload activates or changes the owners or rooms of, until
+/// tenants-directory reload activates or changes the administrators or rooms of, until
 /// `stop` is cancelled. A tenant whose provisioning failed is retried every
 /// [`TENANT_PROVISIONING_RETRY`].
 pub(crate) async fn start_tenant_provisioning(
@@ -545,18 +638,17 @@ pub(crate) async fn start_tenant_provisioning(
     });
 }
 
-/// Mirror server-owner permissions into `Affiliation::Owner` rows on every
-/// existing Spaces PubSub node so XEP-0060 admin operations
-/// (`<configure/>`, `<purge/>`, `<affiliations/>`) succeed for accounts in
-/// `WADDLE_SERVER_OWNER_LOCALPARTS`. Per-entity failures are logged and do
-/// not abort the batch.
+/// Mirror tenant-administrator permissions into `Affiliation::Owner` rows on
+/// every existing Spaces PubSub node so XEP-0060 admin operations
+/// (`<configure/>`, `<purge/>`, `<affiliations/>`) succeed for the tenant's
+/// administrators. Per-entity failures are logged and do not abort the batch.
 async fn seed_spaces_admin_affiliations(
     pubsub_storage: &Arc<dyn PubSubStorage>,
     spaces_jid: &BareJid,
-    server_owner_jids: &[BareJid],
+    admin_jids: &[BareJid],
     seed_policy: crate::spaces_pubsub_seed::OwnerSeedPolicy<'_>,
 ) {
-    if server_owner_jids.is_empty() {
+    if admin_jids.is_empty() {
         return;
     }
     let nodes = match pubsub_storage.list_nodes(spaces_jid).await {
@@ -565,7 +657,7 @@ async fn seed_spaces_admin_affiliations(
             warn!(
                 spaces = %spaces_jid,
                 error = %error,
-                "failed to enumerate Spaces nodes for server-owner affiliation seed",
+                "failed to enumerate Spaces nodes for administrator affiliation seed",
             );
             return;
         }
@@ -575,7 +667,7 @@ async fn seed_spaces_admin_affiliations(
             pubsub_storage,
             spaces_jid,
             node,
-            server_owner_jids,
+            admin_jids,
             seed_policy,
         )
         .await;

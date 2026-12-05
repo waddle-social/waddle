@@ -3686,6 +3686,14 @@ impl SfuService for LiveKitSfu {
         &self.config.webhook_secret
     }
 
+    fn turn_endpoint(&self, _identity: &Identity) -> Option<crate::TurnEndpoint> {
+        Some(crate::TurnEndpoint {
+            host: self.config.turn_host.clone(),
+            tls_port: self.config.turn_tls_port,
+            udp_port: self.config.turn_udp_port,
+        })
+    }
+
     fn participants_for_call(&self, call_id: &CallId) -> Vec<Identity> {
         self.calls
             .get(call_id)

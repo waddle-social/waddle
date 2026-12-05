@@ -1361,11 +1361,6 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - rule: (self.mode == 'ExternalSecrets' && has(self.externalSecrets) && !has(self.yolo)) || (self.mode == 'Yolo' && !has(self.externalSecrets))
-              serverOwnerLocalparts:
-                description: Localparts granted initial server owner privileges (`WADDLE_SERVER_OWNER_LOCALPARTS`).
-                items:
-                  type: string
-                type: array
               service:
                 default:
                   httpPort: 3000

@@ -59,7 +59,11 @@ fn default_fallback_tenant() -> ResolvedTenant {
         DomainPart::from_str("waddle.social").expect("valid domain"),
         DomainPart::from_str("muc.waddle.social").expect("valid muc domain"),
         BareJid::from_str("spaces.waddle.social").expect("valid spaces jid"),
-        vec!["admin".to_owned()],
+        waddle_server::server::tenant_admins::TenantAdmins::parse(
+            &DomainPart::from_str("waddle.social").expect("valid domain"),
+            &["admin@waddle.social"],
+        )
+        .expect("fallback tenant admins"),
     )
     .expect("fallback tenant")
 }
@@ -70,12 +74,17 @@ fn allows_origin(resolver: &TenantHostResolver, host: &str, origin: &str) -> boo
     resolver.allows_request_origin(&headers, &"/".parse().expect("uri"), origin)
 }
 
-fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManifestSpec {
+/// A manifest whose administrators are the accounts `admins` (localparts) of the
+/// tenant's own domain.
+fn manifest(tenant_id: &str, hostnames: &[&str], admins: &[&str]) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
         openfga_model_id: None,
-        owners: owners.iter().map(|s| (*s).to_owned()).collect(),
+        admins: admins
+            .iter()
+            .map(|localpart| format!("{localpart}@{tenant_id}"))
+            .collect(),
         placement_mode: None,
         hostnames: hostnames.iter().map(|s| (*s).to_owned()).collect(),
         auth_providers: Vec::new(),
@@ -618,7 +627,7 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
         json!({
             "tenantId": "waddle.social",
             "hostnames": ["waddle.social", "next.apps.waddle.chat"],
-            "owners": ["admin"]
+            "admins": ["admin@waddle.social"]
         })
         .to_string(),
     )
@@ -671,7 +680,7 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
             "tenantId": "example.waddle.social",
             "openfgaStoreId": example_store.store_id,
             "openfgaModelId": example_store.model_version,
-            "owners": ["alice"]
+            "admins": ["alice@example.waddle.social"]
         })
         .to_string(),
     )
@@ -683,7 +692,7 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
             "hostnames": ["waddle.rawkode.chat"],
             "openfgaStoreId": byo_store.store_id,
             "openfgaModelId": byo_store.model_version,
-            "owners": ["bob"]
+            "admins": ["bob@waddle.rawkode.chat"]
         })
         .to_string(),
     )
@@ -1025,7 +1034,9 @@ fn single_tenant_server_trusts_waddle_cors_origins_for_cors_and_return_urls() {
             DomainPart::from_str("localhost").expect("domain"),
             DomainPart::from_str("muc.localhost").expect("muc"),
             BareJid::from_str("spaces.localhost").expect("spaces"),
-            Vec::new(),
+            waddle_server::server::tenant_admins::TenantAdmins::none(
+                &DomainPart::from_str("localhost").expect("domain"),
+            ),
         )
         .expect("tenant"),
         &trusted,
