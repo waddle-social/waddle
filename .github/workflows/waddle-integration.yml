@@ -28,6 +28,7 @@ jobs:
       expected: "${{ steps.plan.outputs.expected }}"
       base: "${{ steps.plan.outputs.base }}"
       operational_qualification: "${{ steps.plan.outputs.operational_qualification }}"
+      operator_crd_cost: "${{ steps.plan.outputs.operator_crd_cost }}"
       waddle_android_pullrequest: "${{ steps.plan.outputs.waddle_android_pullrequest }}"
       waddle_android_queuechecks: "${{ steps.plan.outputs.waddle_android_queuechecks }}"
       waddle_apple_default: "${{ steps.plan.outputs.waddle_apple_default }}"
@@ -151,6 +152,24 @@ jobs:
     needs:
       - plan
     if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.operational_qualification == 'true' }}"
+    permissions:
+      contents: read
+  operator_crd_cost__cost:
+    name: Operator CRD Cost Budget / CEL rule cost budget
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "${{ github.sha }}"
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate CRDs with apiextensions-apiserver
+        working-directory: operator/tools/crd-cost-check
+        run: "go run . ../../config/crd/waddleservers.waddle.social.yaml ../../config/crd/waddletenants.waddle.social.yaml ../../../infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddleservers.waddle.social.yaml ../../../infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddletenants.waddle.social.yaml\n"
+    needs:
+      - plan
+    if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.operator_crd_cost == 'true' }}"
     permissions:
       contents: read
   waddle_android_pullrequest__waddle-android-pullrequest:
@@ -1084,6 +1103,7 @@ jobs:
       - operational_qualification__probe-artifact
       - operational_qualification__host-inspection-probe
       - operational_qualification__host-controller
+      - operator_crd_cost__cost
       - waddle_android_pullrequest__waddle-android-pullrequest
       - waddle_android_queuechecks__waddle-android-queuechecks
       - waddle_apple_default__apple-xmpp-client
