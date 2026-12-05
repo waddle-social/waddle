@@ -327,6 +327,7 @@ fn ctx<'a>(jid: &'a jid::FullJid) -> StanzaContext<'a> {
         full_jid: jid,
         occupant_session: Some(test_occupant_session()),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+        tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: Some(waddle_sfu::MediaCapabilities::from_muc_voice(
             waddle_xmpp_core::types::Voice::Voiced,
         )),
@@ -972,6 +973,7 @@ fn ctx_with_caps<'a>(
         full_jid: jid,
         occupant_session: Some(test_occupant_session()),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+        tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: caps,
     }
 }
@@ -987,6 +989,7 @@ fn ctx_with_caps_and_session<'a>(
         full_jid: jid,
         occupant_session,
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+        tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: caps,
     }
 }
@@ -1903,6 +1906,7 @@ fn muji_join_under(
         &iq,
         &StanzaContext {
             calls: policy,
+            tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
             ..ctx(&jid)
         },
     )
@@ -1968,6 +1972,84 @@ fn tenant_at_its_participant_limit_gets_resource_constraint() {
         Some((ErrorType::Wait, DefinedCondition::ResourceConstraint)),
         "{third:?}"
     );
+}
+
+/// Call-setup counters carry the bounded `tenant` label: a served tenant's id,
+/// never a JID, room or call id.
+#[tokio::test(flavor = "current_thread")]
+async fn call_setup_counters_are_labelled_with_the_bounded_tenant() {
+    use waddle_xmpp::telemetry::attributes::{set_served_tenants, TenantLabel};
+
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let tenant_id = waddle_broker_core::identity::TenantId::parse(TEST_DOMAIN).expect("tenant id");
+    set_served_tenants([&tenant_id]);
+    let label = TenantLabel::of(&tenant_id);
+    assert_eq!(label.as_str(), TEST_DOMAIN);
+
+    let handler = JingleHandler::new(fixture_livekit_sfu());
+    let join = |policy: &waddle_sfu::TenantCallsPolicy, room: &str| {
+        let iq = muji_session_initiate_iq(
+            TEST_INITIATOR,
+            &calls_mixer_jid(TEST_DOMAIN).to_string(),
+            room,
+            "tenant-metrics",
+        );
+        let jid: jid::FullJid = TEST_INITIATOR.parse().unwrap();
+        handler.handle(
+            &iq,
+            &StanzaContext {
+                calls: policy,
+                tenant: label,
+                ..ctx(&jid)
+            },
+        )
+    };
+    let disabled = waddle_sfu::TenantCallsPolicy {
+        enabled: false,
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let one_room = waddle_sfu::TenantCallsPolicy {
+        max_concurrent_rooms: Some(1),
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    join(&disabled, "off@muc.waddle.test");
+    join(&one_room, "one@muc.waddle.test");
+    join(&one_room, "two@muc.waddle.test");
+
+    let sum =
+        |name: &str, required: &[(&str, &str)]| metrics.counter_sum(name, required).unwrap_or(0);
+    let tenant = ("tenant", TEST_DOMAIN);
+    assert_eq!(sum("waddle.call.setup.attempted", &[tenant]), 3);
+    assert_eq!(sum("waddle.call.setup.ok", &[tenant]), 1);
+    assert_eq!(
+        sum(
+            "waddle.call.setup.failed",
+            &[("reason", "calls_disabled"), tenant]
+        ),
+        1
+    );
+    assert_eq!(
+        sum(
+            "waddle.call.setup.failed",
+            &[("reason", "calls_quota_exceeded"), tenant]
+        ),
+        1
+    );
+    // Only the tenant domain appears as a label value; no JID, room or call id.
+    for name in [
+        "waddle.call.setup.attempted",
+        "waddle.call.setup.ok",
+        "waddle.call.setup.failed",
+    ] {
+        for (_, attributes) in metrics.counter_samples(name).unwrap_or_default() {
+            for (key, value) in attributes {
+                assert!(
+                    !value.contains('@') && !value.contains("muc."),
+                    "{name} label {key}={value} leaks a JID or room"
+                );
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]

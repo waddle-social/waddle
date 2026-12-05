@@ -67,6 +67,7 @@ mod tests {
             full_jid: &jid,
             occupant_session: None,
             calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+            tenant: crate::telemetry::attributes::TenantLabel::UNKNOWN,
             media_capabilities: None,
         };
         let events = CarbonsHandler.handle(&iq, &ctx);

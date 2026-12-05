@@ -230,3 +230,70 @@ async fn an_unknown_tenant_is_acknowledged_and_not_processed() {
         Some(2)
     );
 }
+
+#[tokio::test]
+async fn webhook_events_are_counted_under_the_bounded_tenant_label() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let (state, _dir) = state(true, Arc::new(RecordingSfu::default())).await;
+
+    for (event_id, room, identity) in [
+        (
+            "EV_m_a",
+            "alice@tenant-a.test::c1",
+            "alice@tenant-a.test/web",
+        ),
+        (
+            "EV_m_a2",
+            "alice@tenant-a.test::c2",
+            "alice@tenant-a.test/web",
+        ),
+        ("EV_m_b", "room@muc.tenant-b.test", "bob@tenant-b.test/web"),
+        ("EV_m_x", "eve@stranger.test::c1", "eve@stranger.test/web"),
+    ] {
+        assert_eq!(
+            deliver(&state, event_id, room, identity).await,
+            StatusCode::OK
+        );
+    }
+
+    let received = |tenant: &str| {
+        metrics
+            .counter_sum(
+                "waddle.call.webhook.events",
+                &[("outcome", "received"), ("tenant", tenant)],
+            )
+            .unwrap_or(0)
+    };
+    assert_eq!(received("tenant-a.test"), 2);
+    assert_eq!(received("tenant-b.test"), 1);
+    assert_eq!(
+        metrics.counter_sum(
+            "waddle.call.webhook.events",
+            &[("outcome", "unknown_tenant"), ("tenant", "unknown")]
+        ),
+        Some(1),
+        "a delivery no served tenant owns is the unknown tenant, not its domain"
+    );
+
+    // Every tenant label value is a served tenant id or `unknown`: no JID, room
+    // name, call id or event id reaches an attribute.
+    let samples = metrics
+        .counter_samples("waddle.call.webhook.events")
+        .expect("webhook counter exported");
+    assert!(!samples.is_empty());
+    for (_, attributes) in samples {
+        for (key, value) in attributes {
+            if key == "tenant" {
+                assert!(
+                    ["localhost", "tenant-a.test", "tenant-b.test", "unknown"]
+                        .contains(&value.as_str()),
+                    "unexpected tenant label {value}"
+                );
+            }
+            assert!(
+                !value.contains('@') && !value.contains("EV_") && !value.contains("::"),
+                "{key}={value} leaks an identifier"
+            );
+        }
+    }
+}

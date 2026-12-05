@@ -35,7 +35,7 @@ use jid::{BareJid, FullJid};
 use waddle_sfu::MediaCapabilities;
 use waddle_xmpp::muc::room_actor::GetOccupantVoice;
 use waddle_xmpp::muc::room_actor::GetSnapshot;
-use waddle_xmpp::telemetry::attributes::{CallSignalEvent, SfuDenialReason};
+use waddle_xmpp::telemetry::attributes::{CallSignalEvent, SfuDenialReason, TenantLabel};
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
 use waddle_xmpp::xep::xep0272::{find_muji, Muji};
 use xmpp_parsers::iq::Iq;
@@ -43,7 +43,7 @@ use xmpp_parsers::jingle::{Action, Jingle};
 use xmpp_parsers::stanza_error::StanzaError;
 
 use super::super::super::call_signaling_telemetry::{
-    record_call_signal, record_sfu_token_denial, CallSignalTarget,
+    account_tenant_label, record_call_signal, record_sfu_token_denial, CallSignalTarget,
 };
 use super::super::super::cleanup::get_room_actor_result;
 use super::super::super::WebSocketState;
@@ -90,8 +90,12 @@ fn room_not_found_error() -> Box<StanzaError> {
 /// other node owns the room (or relay was impossible). Records the
 /// SFU-token denial telemetry for Muji call setup, then produces the
 /// exact `<forbidden/>` wire shape this path has always had.
-pub(super) fn deny_room_not_found(room_jid: &BareJid, user: &BareJid) -> Box<StanzaError> {
-    record_sfu_token_denial(room_jid, user, SfuDenialReason::RoomNotFound);
+pub(super) fn deny_room_not_found(
+    room_jid: &BareJid,
+    user: &BareJid,
+    tenant: TenantLabel,
+) -> Box<StanzaError> {
+    record_sfu_token_denial(room_jid, user, SfuDenialReason::RoomNotFound, tenant);
     room_not_found_error()
 }
 
@@ -165,6 +169,7 @@ pub(super) async fn verify_muji_jingle_request(
         if is_session_initiate {
             waddle_xmpp::telemetry::call::record_call_setup_rejected(
                 waddle_xmpp::telemetry::attributes::CallSetupFailureReason::BadRequest,
+                account_tenant_label(state, full_jid.domain().as_str()),
             );
         }
         GateOutcome::Deny(Box::new(bad_request_iq_error(description)))
@@ -300,6 +305,7 @@ pub(super) async fn participant_registration_expectation(
     prepared.map_err(|cause| {
         waddle_xmpp::telemetry::call::record_call_setup_rejected(
             waddle_xmpp::telemetry::attributes::CallSetupFailureReason::MediaPreparationFailed,
+            account_tenant_label(state, full_jid.domain().as_str()),
         );
         tracing::warn!(room = %room, preparation_cause = ?cause,
             "Muji media preparation failed before token publication");
@@ -421,6 +427,7 @@ async fn verify_room_membership(
                     room_jid,
                     &full_jid.to_bare(),
                     SfuDenialReason::InternalError,
+                    account_tenant_label(state, full_jid.domain().as_str()),
                 );
             }
             // Telemetry records the true cause, but the wire error
@@ -450,7 +457,12 @@ async fn verify_room_membership(
             },
             Err(denial) => {
                 if record_setup_denials {
-                    record_sfu_token_denial(room_jid, &full_jid.to_bare(), denial.reason);
+                    record_sfu_token_denial(
+                        room_jid,
+                        &full_jid.to_bare(),
+                        denial.reason,
+                        account_tenant_label(state, full_jid.domain().as_str()),
+                    );
                 }
                 GateOutcome::Deny(denial.error)
             }
@@ -461,6 +473,7 @@ async fn verify_room_membership(
                     room_jid,
                     &full_jid.to_bare(),
                     SfuDenialReason::MembershipDenied,
+                    account_tenant_label(state, full_jid.domain().as_str()),
                 );
             }
             GateOutcome::Deny(Box::new(forbidden_iq_error(
@@ -473,6 +486,7 @@ async fn verify_room_membership(
                     room_jid,
                     &full_jid.to_bare(),
                     SfuDenialReason::InternalError,
+                    account_tenant_label(state, full_jid.domain().as_str()),
                 );
             }
             // Actor ask flaked — this is a transient server-side
@@ -974,7 +988,7 @@ mod tests {
         let GateOutcome::RoomNotLocal { room_jid } = outcome else {
             panic!("expected RoomNotLocal for a room with no local actor");
         };
-        let error = deny_room_not_found(&room_jid, &alice.to_bare());
+        let error = deny_room_not_found(&room_jid, &alice.to_bare(), TenantLabel::UNKNOWN);
         assert_eq!(
             error.defined_condition,
             DefinedCondition::Forbidden,
@@ -1058,7 +1072,7 @@ mod tests {
         let GateOutcome::RoomNotLocal { room_jid } = outcome else {
             panic!("expected RoomNotLocal for a room with no local actor");
         };
-        deny_room_not_found(&room_jid, &alice.to_bare());
+        deny_room_not_found(&room_jid, &alice.to_bare(), TenantLabel::UNKNOWN);
 
         let logs = String::from_utf8(buffer.lock().expect("capture buffer lock").clone())
             .expect("captured logs are UTF-8");

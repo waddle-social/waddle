@@ -33,12 +33,15 @@ use axum::routing::post;
 use axum::Router;
 use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
+use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     verify_webhook_signature, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent,
     ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler,
     SidObservationDisposition, TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
 };
-use waddle_xmpp::telemetry::attributes::{MetricAttribute, WebhookEventType, WebhookOutcome};
+use waddle_xmpp::telemetry::attributes::{
+    MetricAttribute, TenantLabel, WebhookEventType, WebhookOutcome,
+};
 use waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped;
 
 use super::muc_muji_clear::{
@@ -65,7 +68,7 @@ enum WebhookTenantError {
     Unknown,
     /// The tenant is routable but its runtime is not built yet (a routing
     /// reload in flight). Transient: the retry finds it.
-    NotReady,
+    NotReady(TenantId),
 }
 
 /// The tenant a delivery belongs to, from the room name LiveKit reports: a
@@ -91,7 +94,7 @@ fn webhook_tenant(
     .ok_or(WebhookTenantError::Unknown)?;
     app_state
         .tenant_runtime(&tenant_id)
-        .ok_or(WebhookTenantError::NotReady)
+        .ok_or(WebhookTenantError::NotReady(tenant_id))
 }
 
 /// Which LiveKit payload kind a delivery carried, as the closed
@@ -140,20 +143,36 @@ async fn livekit_webhook_handler(
         Ok(event) => event,
         Err(WebhookVerifyError::MissingAuthorization)
         | Err(WebhookVerifyError::MalformedAuthorization) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::SignatureFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::SignatureFailed,
+            );
             return StatusCode::UNAUTHORIZED;
         }
         Err(WebhookVerifyError::Jwt(error)) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::SignatureFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::SignatureFailed,
+            );
             warn!(error = ?error, "LiveKit webhook JWT validation failed");
             return StatusCode::UNAUTHORIZED;
         }
         Err(WebhookVerifyError::MissingBodyHash) | Err(WebhookVerifyError::BodyHashMismatch) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::SignatureFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::SignatureFailed,
+            );
             return StatusCode::UNAUTHORIZED;
         }
         Err(WebhookVerifyError::BodyJson(error)) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::DecodeFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::DecodeFailed,
+            );
             warn!(error = ?error, "LiveKit webhook body JSON parse failed");
             return StatusCode::BAD_REQUEST;
         }
@@ -172,7 +191,11 @@ async fn livekit_webhook_handler(
             // Permanent: no retry can make an unserved tenant appear, and a
             // non-2xx would have LiveKit redeliver it for nothing. Ack it
             // and count it, so a misrouted or removed tenant is visible.
-            record_webhook_outcome(event_type, WebhookOutcome::UnknownTenant);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                event_type,
+                WebhookOutcome::UnknownTenant,
+            );
             warn!(
                 event_id = ?event.event_id(),
                 event = %event_type.value(),
@@ -182,21 +205,27 @@ async fn livekit_webhook_handler(
             );
             return StatusCode::OK;
         }
-        Err(WebhookTenantError::NotReady) => {
+        Err(WebhookTenantError::NotReady(tenant_id)) => {
             warn!(
                 event = %event_type.value(),
                 call.id = %call_id_field,
                 "LiveKit webhook tenant has no runtime yet; asking LiveKit to retry",
             );
-            record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+            record_webhook_outcome(
+                TenantLabel::of(&tenant_id),
+                event_type,
+                WebhookOutcome::RetryableFailure,
+            );
             return StatusCode::SERVICE_UNAVAILABLE;
         }
     };
+    // Bounded: a served tenant's id or `unknown`, never the room name.
+    let tenant_label = TenantLabel::of(tenant.tenant_id());
     let deliveries = tenant.webhook_deliveries();
     if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
         match deliveries.observe(&event_id).await {
             Ok(WebhookDeliveryObservation::Done) => {
-                record_webhook_outcome(event_type, WebhookOutcome::Duplicate);
+                record_webhook_outcome(tenant_label, event_type, WebhookOutcome::Duplicate);
                 debug!(
                     event_id = %event_id,
                     event = %event_type.value(),
@@ -213,12 +242,12 @@ async fn livekit_webhook_handler(
                     error = %error,
                     "failed to record LiveKit webhook delivery; asking LiveKit to retry"
                 );
-                record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+                record_webhook_outcome(tenant_label, event_type, WebhookOutcome::RetryableFailure);
                 return StatusCode::SERVICE_UNAVAILABLE;
             }
         }
     }
-    record_webhook_outcome(event_type, WebhookOutcome::Received);
+    record_webhook_outcome(tenant_label, event_type, WebhookOutcome::Received);
     // One disposition line per accepted delivery (#1452): what LiveKit
     // sent, which call it belongs to, and that we took it. Paired with
     // the `waddle.call.webhook.events` counter so a silent ingestion
@@ -364,7 +393,7 @@ async fn livekit_webhook_handler(
                 reason,
                 "LiveKit webhook effects were not completed; asking LiveKit to retry"
             );
-            record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+            record_webhook_outcome(tenant_label, event_type, WebhookOutcome::RetryableFailure);
             StatusCode::SERVICE_UNAVAILABLE
         }
         WebhookEffectOutcome::Completed
@@ -378,7 +407,7 @@ async fn livekit_webhook_handler(
                     reason,
                     "LiveKit webhook had a permanent effect failure; acknowledging delivery"
                 );
-                record_webhook_outcome(event_type, WebhookOutcome::PermanentFailure);
+                record_webhook_outcome(tenant_label, event_type, WebhookOutcome::PermanentFailure);
             }
             if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
                 if let Err(error) = deliveries.complete(&event_id).await {
@@ -388,7 +417,11 @@ async fn livekit_webhook_handler(
                         error = %error,
                         "failed to complete LiveKit webhook delivery; asking LiveKit to retry"
                     );
-                    record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+                    record_webhook_outcome(
+                        tenant_label,
+                        event_type,
+                        WebhookOutcome::RetryableFailure,
+                    );
                     return StatusCode::SERVICE_UNAVAILABLE;
                 }
             }
@@ -397,18 +430,24 @@ async fn livekit_webhook_handler(
     }
 }
 
-fn record_webhook_outcome(event: WebhookEventType, outcome: WebhookOutcome) {
-    add_webhook_event(1, event, outcome);
+fn record_webhook_outcome(tenant: TenantLabel, event: WebhookEventType, outcome: WebhookOutcome) {
+    add_webhook_event(1, tenant, event, outcome);
 }
 
-fn add_webhook_event(count: u64, event: WebhookEventType, outcome: WebhookOutcome) {
+fn add_webhook_event(
+    count: u64,
+    tenant: TenantLabel,
+    event: WebhookEventType,
+    outcome: WebhookOutcome,
+) {
     waddle_xmpp::counter_add!(
         "waddle.call.webhook.events",
         "1",
-        "LiveKit webhook ingestion events by event type and outcome.",
+        "LiveKit webhook ingestion events by event type, outcome and tenant.",
         count,
         event,
         outcome,
+        tenant,
     );
 }
 
@@ -418,13 +457,16 @@ fn add_webhook_event(count: u64, event: WebhookEventType, outcome: WebhookOutcom
 /// `increase()` and would otherwise evaluate to no-data. Only the
 /// combinations the handler can actually emit are registered — a
 /// delivery that fails verification is never typed, and a typed event
-/// is never a verification failure.
+/// is never a verification failure. Only the `unknown` tenant series is
+/// registered (see `register_call_setup_counters`): the alerts read this
+/// family through `sum(...)`, and a tenant's own series appears with its
+/// first delivery.
 pub(crate) fn register_webhook_counters() {
     for outcome in [
         WebhookOutcome::SignatureFailed,
         WebhookOutcome::DecodeFailed,
     ] {
-        add_webhook_event(0, WebhookEventType::Unknown, outcome);
+        add_webhook_event(0, TenantLabel::UNKNOWN, WebhookEventType::Unknown, outcome);
     }
     for event in [
         WebhookEventType::ParticipantJoined,
@@ -439,7 +481,7 @@ pub(crate) fn register_webhook_counters() {
             WebhookOutcome::RetryableFailure,
             WebhookOutcome::PermanentFailure,
         ] {
-            add_webhook_event(0, event, outcome);
+            add_webhook_event(0, TenantLabel::UNKNOWN, event, outcome);
         }
     }
 }

@@ -90,3 +90,38 @@ delivery for a served tenant whose runtime is not built yet (a routing reload in
 flight) gets `503`, and LiveKit's retry finds it.
 
 The SFU reconciliation pass does not use the ledger and is unchanged.
+
+## Metrics
+
+Calls metrics carry the bounded `tenant` attribute described in
+`docs/operations/server-metrics.md`: a served tenant's id (at most 32 of them)
+or `unknown`, never a JID, room name, call id or event id. It reuses the shared
+`TenantLabel`, so a tenant past the label cap, a tenant a reload removed, and a
+delivery or request no tenant owns are all `unknown`.
+
+| Metric | Kind | Other attributes | Meaning |
+| --- | --- | --- | --- |
+| `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
+| `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
+| `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Deliveries that fail verification, and `unknown_tenant`, are `tenant="unknown"`. |
+| `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant. |
+| `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
+| `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
+
+The two active gauges are sampled every 15 s from the in-process SFU registry,
+attributing each call to a tenant by the rule the room limit uses. Every served
+tenant is published on every sample, zeros included, so an idle tenant reads 0
+rather than no data. They exist only where an SFU is configured, and each
+replica reports its own registry, so sum across pods for a deployment total.
+Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see how close a
+tenant is to its limit.
+
+Startup zero-registers only the `tenant="unknown"` series of the setup and
+webhook counters: the served set is published after startup and changes with
+manifest reloads, so a tenant's own series appears with its first call. The
+reliability alerts (`CallSetupFailureRate`, `LiveKitWebhookRejections`,
+`LiveKitWebhookSilent`) sum across `tenant` and remain deployment-wide; break
+them down by `tenant` when one fires. Per-tenant quota alerting is a follow-up:
+`sum by (tenant) (increase(waddle_call_setup_failed_total{reason="calls_quota_exceeded"}[1h]))`
+is the query to build it on once an operator picks a threshold.

@@ -4,7 +4,7 @@
 
 use super::attributes::{
     AdminOp, CallControlRateLimitedSurface, CallSetupFailureReason, ClientCallEndReason,
-    ClientCallPlatform, ClientCallSetupOutcome, MessageKind, SfuDenialReason,
+    ClientCallPlatform, ClientCallSetupOutcome, MessageKind, SfuDenialReason, TenantLabel,
 };
 use waddle_xmpp_core::waddle_call_lifecycle::{
     CallLifecycleKind, CallLifecycleReport, CallSetupOutcome,
@@ -128,16 +128,17 @@ pub(super) fn register_admin_call_failed_counter() {
 /// exactly once per attempt, at the point the action is known to be a
 /// `session-initiate`; every attempt then terminates in exactly one
 /// [`increment_call_setup_ok`] or [`increment_call_setup_failed`].
-pub fn increment_call_setup_attempted() {
-    add_call_setup_attempted(1);
+pub fn increment_call_setup_attempted(tenant: TenantLabel) {
+    add_call_setup_attempted(1, tenant);
 }
 
-fn add_call_setup_attempted(count: u64) {
+fn add_call_setup_attempted(count: u64, tenant: TenantLabel) {
     crate::counter_add!(
         "waddle.call.setup.attempted",
         "1",
-        "Jingle call setups attempted (session-initiate).",
+        "Jingle call setups attempted (session-initiate), by tenant.",
         count,
+        tenant,
     );
 }
 
@@ -152,31 +153,33 @@ fn add_call_setup_attempted(count: u64) {
 /// [`PendingCallSetupRoute`], so an invite whose full JID turns out to
 /// be unroutable counts `failed{reason=peer_unavailable}` instead of
 /// `ok` (#1488).
-pub fn increment_call_setup_ok() {
-    add_call_setup_ok(1);
+pub fn increment_call_setup_ok(tenant: TenantLabel) {
+    add_call_setup_ok(1, tenant);
 }
 
-fn add_call_setup_ok(count: u64) {
+fn add_call_setup_ok(count: u64, tenant: TenantLabel) {
     crate::counter_add!(
         "waddle.call.setup.ok",
         "1",
-        "Jingle call setups that completed successfully.",
+        "Jingle call setups that completed successfully, by tenant.",
         count,
+        tenant,
     );
 }
 
 /// Count a call setup that terminated in an error, by reason.
-pub fn increment_call_setup_failed(reason: CallSetupFailureReason) {
-    add_call_setup_failed(1, reason);
+pub fn increment_call_setup_failed(reason: CallSetupFailureReason, tenant: TenantLabel) {
+    add_call_setup_failed(1, reason, tenant);
 }
 
-fn add_call_setup_failed(count: u64, reason: CallSetupFailureReason) {
+fn add_call_setup_failed(count: u64, reason: CallSetupFailureReason, tenant: TenantLabel) {
     crate::counter_add!(
         "waddle.call.setup.failed",
         "1",
-        "Jingle call setups that failed, by reason.",
+        "Jingle call setups that failed, by reason and tenant.",
         count,
         reason,
+        tenant,
     );
 }
 
@@ -185,11 +188,17 @@ fn add_call_setup_failed(count: u64, reason: CallSetupFailureReason) {
 /// `CallSetupFailureRate` and `CallSetupRoomNotFound` read these via
 /// `increase()` and would otherwise evaluate to no-data. Called from
 /// [`super::reliability::register_reliability_counters`].
+///
+/// Only the `unknown` tenant series is registered: the served tenant set is
+/// published after startup and changes with manifest reloads, and every
+/// alert reads these families through `sum(...)`, so the zero series of the
+/// `unknown` label keeps them evaluating while a tenant's own series appears
+/// with its first call.
 pub(super) fn register_call_setup_counters() {
-    add_call_setup_attempted(0);
-    add_call_setup_ok(0);
+    add_call_setup_attempted(0, TenantLabel::UNKNOWN);
+    add_call_setup_ok(0, TenantLabel::UNKNOWN);
     for reason in CallSetupFailureReason::ALL {
-        add_call_setup_failed(0, reason);
+        add_call_setup_failed(0, reason, TenantLabel::UNKNOWN);
     }
 }
 
@@ -227,15 +236,18 @@ pub struct PendingCallSetupRoute(std::sync::Arc<TicketCell>);
 /// terminal increment and the success-rate denominator cannot leak
 /// (#1611 review).
 #[derive(Debug)]
-struct TicketCell(std::sync::atomic::AtomicBool);
+struct TicketCell {
+    closed: std::sync::atomic::AtomicBool,
+    tenant: TenantLabel,
+}
 
 impl Drop for TicketCell {
     fn drop(&mut self) {
-        if !self.0.load(std::sync::atomic::Ordering::SeqCst) {
+        if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             tracing::warn!(
                 "call-setup ticket dropped without a disposition; counting route_abandoned"
             );
-            increment_call_setup_failed(CallSetupFailureReason::RouteAbandoned);
+            increment_call_setup_failed(CallSetupFailureReason::RouteAbandoned, self.tenant);
         }
     }
 }
@@ -251,10 +263,11 @@ impl PendingCallSetupRoute {
     /// denominator. Everything downstream receives the ticket through
     /// `OutboundEvent::RouteToConnection`; cross-crate tests use
     /// [`Self::open_for_test`].
-    pub(crate) fn open() -> Self {
-        Self(std::sync::Arc::new(TicketCell(
-            std::sync::atomic::AtomicBool::new(false),
-        )))
+    pub(crate) fn open(tenant: TenantLabel) -> Self {
+        Self(std::sync::Arc::new(TicketCell {
+            closed: std::sync::atomic::AtomicBool::new(false),
+            tenant,
+        }))
     }
 
     /// Test-only ticket constructor that models production accounting:
@@ -263,15 +276,21 @@ impl PendingCallSetupRoute {
     /// keep the SLI numerator and denominator consistent.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn open_for_test() -> Self {
-        increment_call_setup_attempted();
-        Self::open()
+        Self::open_for_test_of(TenantLabel::UNKNOWN)
+    }
+
+    /// [`Self::open_for_test`] for a ticket of `tenant`.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn open_for_test_of(tenant: TenantLabel) -> Self {
+        increment_call_setup_attempted(tenant);
+        Self::open(tenant)
     }
 
     /// Flip the shared closed bit; `true` iff this call performed the
     /// close and may count.
     fn close(&self) -> bool {
         self.0
-             .0
+            .closed
             .compare_exchange(
                 false,
                 true,
@@ -285,7 +304,7 @@ impl PendingCallSetupRoute {
     /// attempt as `ok`.
     pub fn delivered(self) {
         if self.close() {
-            increment_call_setup_ok();
+            increment_call_setup_ok(self.0.tenant);
         } else {
             tracing::warn!("call-setup ticket closed twice (delivered); second close ignored");
         }
@@ -296,7 +315,7 @@ impl PendingCallSetupRoute {
     /// `failed{reason=peer_unavailable}`.
     pub fn undeliverable(self) {
         if self.close() {
-            increment_call_setup_failed(CallSetupFailureReason::PeerUnavailable);
+            increment_call_setup_failed(CallSetupFailureReason::PeerUnavailable, self.0.tenant);
         } else {
             tracing::warn!("call-setup ticket closed twice (undeliverable); second close ignored");
         }
@@ -312,9 +331,44 @@ impl PendingCallSetupRoute {
 /// Emits the attempted/failed pair together so `attempted` stays a
 /// true denominator: a gate rejection is a complete attempt that
 /// simply never reached the negotiation path.
-pub fn record_call_setup_rejected(reason: CallSetupFailureReason) {
-    increment_call_setup_attempted();
-    increment_call_setup_failed(reason);
+pub fn record_call_setup_rejected(reason: CallSetupFailureReason, tenant: TenantLabel) {
+    increment_call_setup_attempted(tenant);
+    increment_call_setup_failed(reason, tenant);
+}
+
+/// Publish one tenant's slice of a successful call-registry snapshot: the
+/// rooms with a registered participant and the participants in them.
+///
+/// Callers publish every served tenant, zeros included, then
+/// [`record_active_calls_snapshot_time`] last (see the telemetry module
+/// docs on current-state gauges). `tenant` is bounded to the served set plus
+/// `unknown`, so the series count never grows with traffic.
+pub fn record_active_calls(tenant: TenantLabel, rooms: u64, participants: u64) {
+    crate::gauge_record!(
+        "waddle.call.rooms.active",
+        "1",
+        "LiveKit call rooms with a registered participant, by tenant.",
+        rooms,
+        tenant,
+    );
+    crate::gauge_record!(
+        "waddle.call.participants.active",
+        "1",
+        "Participants registered in active LiveKit call rooms, by tenant.",
+        participants,
+        tenant,
+    );
+}
+
+/// Record when the last complete active-call snapshot was published, as
+/// unix seconds; a stalled sampler shows as a growing age.
+pub fn record_active_calls_snapshot_time(unix_seconds: u64) {
+    crate::gauge_record!(
+        "waddle.call.active.snapshot_time",
+        "s",
+        "Unix time of the last complete active-call snapshot.",
+        unix_seconds,
+    );
 }
 
 /// Count a call-control request rejected by a local sliding-window
@@ -467,12 +521,15 @@ pub fn add_reconcile_occupancy_failures(count: u64) {
 }
 #[cfg(test)]
 mod pending_call_setup_route_tests {
-    use super::{increment_admin_call_failed, AdminOp, PendingCallSetupRoute};
+    use super::{
+        increment_admin_call_failed, AdminOp, CallSetupFailureReason, PendingCallSetupRoute,
+        TenantLabel,
+    };
 
     #[tokio::test(flavor = "current_thread")]
     async fn an_unclosed_dropped_ticket_counts_route_abandoned_once() {
         let metrics = crate::telemetry::test_support::acquire().await;
-        let ticket = PendingCallSetupRoute::open();
+        let ticket = PendingCallSetupRoute::open(TenantLabel::UNKNOWN);
         let clone = ticket.clone();
         drop(ticket);
         // The backstop fires only when the LAST clone goes away.
@@ -492,7 +549,7 @@ mod pending_call_setup_route_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_closed_ticket_drops_without_extra_counts() {
         let metrics = crate::telemetry::test_support::acquire().await;
-        let ticket = PendingCallSetupRoute::open();
+        let ticket = PendingCallSetupRoute::open(TenantLabel::UNKNOWN);
         ticket.delivered();
         assert_eq!(
             metrics
@@ -506,7 +563,7 @@ mod pending_call_setup_route_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_cloned_ticket_closes_exactly_once() {
         let metrics = crate::telemetry::test_support::acquire().await;
-        let ticket = PendingCallSetupRoute::open();
+        let ticket = PendingCallSetupRoute::open(TenantLabel::UNKNOWN);
         let clone = ticket.clone();
 
         ticket.delivered();
@@ -521,6 +578,46 @@ mod pending_call_setup_route_tests {
                     "waddle.call.setup.failed",
                     &[("reason", "peer_unavailable")]
                 )
+                .unwrap_or(0),
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ticket_and_gate_counts_carry_the_tenant_of_the_attempt() {
+        use super::record_call_setup_rejected;
+        use crate::telemetry::attributes::set_served_tenants;
+
+        let metrics = crate::telemetry::test_support::acquire().await;
+        let tenant_id =
+            waddle_broker_core::identity::TenantId::parse("acme.example").expect("tenant id");
+        set_served_tenants([&tenant_id]);
+        let tenant = TenantLabel::of(&tenant_id);
+
+        PendingCallSetupRoute::open_for_test_of(tenant).delivered();
+        drop(PendingCallSetupRoute::open(tenant));
+        record_call_setup_rejected(CallSetupFailureReason::RateLimited, tenant);
+
+        let acme = ("tenant", "acme.example");
+        assert_eq!(
+            metrics.counter_sum("waddle.call.setup.attempted", &[acme]),
+            Some(2)
+        );
+        assert_eq!(
+            metrics.counter_sum("waddle.call.setup.ok", &[acme]),
+            Some(1)
+        );
+        for reason in ["route_abandoned", "rate_limited"] {
+            assert_eq!(
+                metrics.counter_sum("waddle.call.setup.failed", &[("reason", reason), acme]),
+                Some(1),
+                "{reason}"
+            );
+        }
+        // Nothing leaked into the unattributed series.
+        assert_eq!(
+            metrics
+                .counter_sum("waddle.call.setup.failed", &[("tenant", "unknown")])
                 .unwrap_or(0),
             0
         );

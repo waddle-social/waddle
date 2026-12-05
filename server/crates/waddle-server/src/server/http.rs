@@ -1951,6 +1951,12 @@ async fn create_websocket_state(
     // their MUC Muji presence) left behind by a lost
     // `participant_left`/`room_finished` webhook delivery. No-op when
     // A/V calling is unconfigured (`sfu_reconciler` is `None`).
+    if let Some(sfu) = websocket_state.deps.protocol.sfu.as_ref() {
+        super::call_tenant_gauge::spawn(
+            Arc::clone(sfu),
+            Arc::clone(&websocket_state.deps.app_state.tenant_resolver),
+        );
+    }
     if let Some(reconciler) = sfu_reconciler {
         if lineage_attested {
             routes::livekit_webhook::spawn_reconciliation_task(
