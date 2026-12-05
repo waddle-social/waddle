@@ -1,0 +1,40 @@
+{
+  "event": "participant_connection_aborted",
+  "room": {
+    "sid": "RM_fixture01",
+    "name": "general@muc.test",
+    "emptyTimeout": 300,
+    "departureTimeout": 20,
+    "creationTime": "1782907100",
+    "creationTimeMs": "1782907100123",
+    "turnPassword": "",
+    "enabledCodecs": [
+      {
+        "mime": "audio/opus"
+      },
+      {
+        "mime": "video/VP8"
+      }
+    ],
+    "version": 1
+  },
+  "participant": {
+    "sid": "PA_fixture01",
+    "identity": "alice@waddle.test/desktop",
+    "state": "DISCONNECTED",
+    "joinedAt": "1782907150",
+    "joinedAtMs": "1782907150456",
+    "version": 3,
+    "permission": {
+      "canSubscribe": true,
+      "canPublish": true,
+      "canPublishData": true
+    },
+    "attributes": {
+      "waddle.occupancy_generation": "2ad5f39a-638e-4ba3-87ab-d0a9be491f5b"
+    },
+    "disconnectReason": "CLIENT_INITIATED"
+  },
+  "id": "EV_fixture_participant_connection_aborted",
+  "createdAt": "1782907270"
+}

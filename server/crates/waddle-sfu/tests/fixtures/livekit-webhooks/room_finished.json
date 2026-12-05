@@ -1,0 +1,23 @@
+{
+  "event": "room_finished",
+  "room": {
+    "sid": "RM_fixture01",
+    "name": "general@muc.test",
+    "emptyTimeout": 300,
+    "departureTimeout": 20,
+    "creationTime": "1782907100",
+    "creationTimeMs": "1782907100123",
+    "turnPassword": "",
+    "enabledCodecs": [
+      {
+        "mime": "audio/opus"
+      },
+      {
+        "mime": "video/VP8"
+      }
+    ],
+    "version": 1
+  },
+  "id": "EV_fixture_room_finished",
+  "createdAt": "1782907320"
+}
