@@ -298,6 +298,12 @@ final class TimelineWindowModel {
     }
 
     /// Called on a later main-queue turn, only for the projection the view laid out.
+    /// One step of the fill, if it may run at this moment.
+    func advanceLiveFill() {
+        guard let revision else { return }
+        advanceLiveFill(range: projection.range, revision: revision)
+    }
+
     func advanceLiveFill(range: Range<Int>, revision: UInt64) {
         guard canFillLive, !resolving,
               range == projection.range, revision == self.revision, let index = previousIndex else { return }

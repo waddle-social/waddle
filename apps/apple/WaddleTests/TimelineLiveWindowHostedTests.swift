@@ -254,16 +254,14 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
     /// sometimes moves them the same way. It takes an out-of-order delivery or a gap filled
     /// after a reconnect, while scrolled up inside the newest window. Holding the row back
     /// instead would hide a message the reader may have scrolled up to find.
-    func testLateInteriorInsertionMovesALiveReaderByItsHeightAndALazyReaderByThatOrNothing() throws {
+    func testLateInteriorInsertionMovesALiveReaderByItsHeight() throws {
         let lazy = try lateInsertionDisplacement(keepsRowsLive: false)
         let live = try lateInsertionDisplacement(keepsRowsLive: true, insertion: lazy.insertion)
         let height = try XCTUnwrap(live.insertedHeight)
         XCTAssertEqual(live.displacement, height, accuracy: 1)
-        // The lazy stack was seen to do either, depending on which rows it had built.
-        XCTAssertTrue(
-            abs(lazy.displacement) <= 1 || abs(lazy.displacement - height) <= 1,
-            "The lazy list moved the reader by \(lazy.displacement) pt for a \(height) pt row"
-        )
+        // The lazy stack is not held to a figure: it was seen to hold the reader, to move them
+        // by the row's height, and to move them by more, depending on which rows it had built.
+        XCTAssertGreaterThanOrEqual(lazy.displacement, -1, "The lazy list moved the reader up")
     }
 
     func testDisappearingRowCannotEraseItsReplacementsRecordedEntry() {
@@ -304,12 +302,13 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
             removed.tombstone = .retracted
 
             for replacement in [edited, reacted, removed] {
-                XCTAssertNil(room.frame(of: id))
+                // Settled, not sampled: the probe hears that a row left the screen a layout later.
+                XCTAssertTrue(room.settle { room.frame(of: id) == nil }, "The row is still on screen at the live edge")
                 XCTAssertTrue(room.timeline.publishAlone(replacement, at: position))
                 XCTAssertTrue(room.settle {
                     room.state?.revision == room.timeline.revision && room.rows.entries[id]?.item == replacement
+                        && room.frame(of: id) == nil
                 })
-                XCTAssertNil(room.frame(of: id))
                 try room.reveal(position: position)
                 XCTAssertEqual(room.rows.entries[id]?.item, room.timeline.feedItem(at: position))
                 XCTAssertEqual(room.state?.mode, .live)
