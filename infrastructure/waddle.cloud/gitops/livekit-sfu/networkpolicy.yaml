@@ -78,7 +78,8 @@ spec:
               protocol: UDP
   egress:
     # DNS resolution (kube-dns / CoreDNS in kube-system). Needed to
-    # resolve the webhook host (`xmpp.waddle.social`) and ICE/TURN peers.
+    # resolve the in-cluster webhook Service name
+    # (`waddle.waddle-next.svc.cluster.local`) and ICE/TURN peers.
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: kube-system
@@ -89,11 +90,22 @@ spec:
               protocol: UDP
             - port: "53"
               protocol: TCP
-    # Outbound to the public internet on 443/TCP:
-    #   - LiveKit posts SFU-authoritative MUC-call cleanup webhooks to
-    #     `https://xmpp.waddle.social/api/v1/livekit/webhook` (a public
-    #     hostname that routes back in through the gateway's external IP,
-    #     i.e. `world`, not an in-cluster service).
+    # LiveKit webhooks go to the waddle-next server over its in-cluster
+    # Service (`http://waddle.waddle-next.svc.cluster.local:3000`). Scoped to
+    # the server pods only. Labels are the operator's selector_labels
+    # (operator/crates/waddle-operator/src/resources/labels.rs): the same
+    # selector the Service uses; `instance` is the WaddleServer name.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: waddle-next
+            k8s:app.kubernetes.io/name: waddle-server
+            k8s:app.kubernetes.io/instance: waddle
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP
+    # Outbound to the public internet on 443/TCP, kept for any other
+    # HTTPS the SFU needs. The webhook does NOT use this rule.
     - toEntities:
         - world
       toPorts:

@@ -106,7 +106,7 @@ schema.#Project & {
 					  --set apiKeys.existingSecret=livekit-sfu-api-keys \
 					  --set webhook.enabled=true \
 					  --set webhook.apiKey=ci-key \
-					  --set 'webhook.urls={https://xmpp.waddle.social/api/v1/livekit/webhook}' \
+					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}' \
 					  --set turn.secretName=turn-waddle-social-tls \
 					  --set livekit.turn.enabled=true \
 					  --set livekit.turn.domain=turn.waddle.social \

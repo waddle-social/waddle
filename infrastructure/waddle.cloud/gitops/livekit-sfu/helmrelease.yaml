@@ -35,8 +35,12 @@ spec:
       existingSecret: livekit-sfu-api-keys
     webhook:
       enabled: true
+      # Deliver over the in-cluster Service of the waddle-next server
+      # (WaddleServer `waddle`, namespace waddle-next, port 3000). The public
+      # URL hairpinned through the gateway and never reached the handler. The
+      # SFU CiliumNetworkPolicy allows exactly this egress; keep them in step.
       urls:
-        - https://xmpp.waddle.social/api/v1/livekit/webhook
+        - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
     livekit:
       log_level: info
       rtc:
