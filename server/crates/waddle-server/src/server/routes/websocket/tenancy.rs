@@ -61,6 +61,11 @@ impl TenantContext {
         }
     }
 
+    /// What the tenant's manifest allows of calls.
+    pub(crate) fn calls(&self) -> &waddle_sfu::TenantCallsPolicy {
+        &self.inner.tenant.calls
+    }
+
     pub(crate) fn tenant_id(&self) -> &TenantId {
         &self.inner.tenant.tenant_id
     }

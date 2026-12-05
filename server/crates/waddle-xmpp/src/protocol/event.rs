@@ -304,4 +304,8 @@ pub struct StanzaContext<'a> {
     /// Jingle handler's Muji mint consumes this — absence on that
     /// path fails closed to listen-only grants.
     pub media_capabilities: Option<MediaCapabilities>,
+    /// The calls policy of the tenant this connection belongs to: whether
+    /// it may use calls, its room and participant limits and its join-token
+    /// lifetime. Consulted at every join-token mint.
+    pub calls: &'a waddle_sfu::TenantCallsPolicy,
 }

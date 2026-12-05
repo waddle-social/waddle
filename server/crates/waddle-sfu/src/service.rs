@@ -97,6 +97,15 @@ pub enum ParticipantPreparationError {
     ContextUnavailable,
 }
 
+/// The session-bound publication that [`SfuService::issue_join_token_with_session_ttl`]
+/// commits only if `expected` still matches.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionPublication<'a> {
+    pub session: &'a SessionBinding,
+    pub occupant: OccupancySessionGeneration,
+    pub expected: ParticipantRegistrationExpectation,
+}
+
 pub trait SfuService: Send + Sync + 'static {
     /// Snapshot unpersisted takeover obligations, including work currently
     /// being persisted by a background sink. Reading never consumes them.
@@ -122,6 +131,26 @@ pub trait SfuService: Send + Sync + 'static {
         identity: &Identity,
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError>;
+
+    /// [`Self::issue_join_token`] with the token's lifetime capped at
+    /// `ttl_cap`: the shorter of the cap and the SFU's own lifetime applies.
+    /// An implementation that ignores the cap mints the SFU's own lifetime.
+    fn issue_join_token_with_ttl(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+        ttl_cap: Option<chrono::Duration>,
+    ) -> Result<JoinToken, SfuError> {
+        let _ = ttl_cap;
+        self.issue_join_token(call_id, identity, capabilities)
+    }
+
+    /// Calls that currently have a registered participant. Per-tenant room
+    /// limits count these. An implementation without a registry reports none.
+    fn active_calls(&self) -> Vec<CallId> {
+        Vec::new()
+    }
 
     /// Capture participant registration atomically before awaiting authorization.
     /// `None` means the implementation cannot supply this fence; an observed
@@ -162,6 +191,27 @@ pub trait SfuService: Send + Sync + 'static {
         _expected: ParticipantRegistrationExpectation,
     ) -> Result<Option<JoinToken>, SfuError> {
         Ok(None)
+    }
+
+    /// [`Self::issue_join_token_with_session`] with the token's lifetime
+    /// capped at `ttl_cap`, as [`Self::issue_join_token_with_ttl`] does.
+    fn issue_join_token_with_session_ttl(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+        publication: SessionPublication<'_>,
+        ttl_cap: Option<chrono::Duration>,
+    ) -> Result<Option<JoinToken>, SfuError> {
+        let _ = ttl_cap;
+        self.issue_join_token_with_session(
+            call_id,
+            identity,
+            capabilities,
+            publication.session,
+            publication.occupant,
+            publication.expected,
+        )
     }
 
     /// Undo only the successful publication associated with this expectation.

@@ -1666,12 +1666,17 @@ pub enum CallSetupFailureReason {
     /// `CallSetupAttempt` ever opens, and every terminal initiate must
     /// contribute one attempted/failed pair (#1612 review round 13).
     PeerBlocked,
+    /// The requester's tenant has calls switched off.
+    CallsDisabled,
+    /// The requester's tenant is at its concurrent-room or per-room
+    /// participant limit.
+    CallsQuotaExceeded,
 }
 
 impl CallSetupFailureReason {
     /// Every allowed value. Startup zero-registration (#1436) iterates
     /// this so every failure series exists before the first real call.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::RoomNotFound,
         Self::MembershipDenied,
         Self::NotAuthorized,
@@ -1686,6 +1691,8 @@ impl CallSetupFailureReason {
         Self::PeerUnavailable,
         Self::RouteAbandoned,
         Self::PeerBlocked,
+        Self::CallsDisabled,
+        Self::CallsQuotaExceeded,
     ];
 }
 
@@ -1710,6 +1717,8 @@ impl MetricAttribute for CallSetupFailureReason {
             Self::PeerUnavailable => "peer_unavailable",
             Self::RouteAbandoned => "route_abandoned",
             Self::PeerBlocked => "peer_blocked",
+            Self::CallsDisabled => "calls_disabled",
+            Self::CallsQuotaExceeded => "calls_quota_exceeded",
         }
     }
 }
@@ -2308,6 +2317,7 @@ pub enum TenantManifestRejection {
     InvalidFederationPeer,
     InvalidTrustedHome,
     InvalidRooms,
+    InvalidCalls,
     /// More than one manifest declares the same tenant.
     DuplicateTenant,
     /// Several tenants claim a hostname that none of them owns.
@@ -2320,7 +2330,7 @@ pub enum TenantManifestRejection {
 }
 
 impl TenantManifestRejection {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Unreadable,
         Self::Malformed,
         Self::InvalidTenantId,
@@ -2331,6 +2341,7 @@ impl TenantManifestRejection {
         Self::InvalidFederationPeer,
         Self::InvalidTrustedHome,
         Self::InvalidRooms,
+        Self::InvalidCalls,
         Self::DuplicateTenant,
         Self::DuplicateHostname,
         Self::HostnameOfOtherTenant,
@@ -2355,6 +2366,7 @@ impl MetricAttribute for TenantManifestRejection {
             Self::InvalidFederationPeer => "invalid_federation_peer",
             Self::InvalidTrustedHome => "invalid_trusted_home",
             Self::InvalidRooms => "invalid_rooms",
+            Self::InvalidCalls => "invalid_calls",
             Self::DuplicateTenant => "duplicate_tenant",
             Self::DuplicateHostname => "duplicate_hostname",
             Self::HostnameOfOtherTenant => "hostname_of_other_tenant",

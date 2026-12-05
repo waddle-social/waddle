@@ -177,6 +177,15 @@ pub struct SfuConfig {
 }
 
 impl SfuConfig {
+    /// The lifetime of a join token minted under `cap`: the shorter of `cap`
+    /// and [`Self::token_ttl`], never under one second. A cap never extends
+    /// the SFU's own lifetime.
+    pub fn effective_token_ttl(&self, cap: Option<Duration>) -> Duration {
+        cap.map_or(self.token_ttl, |cap| {
+            cap.min(self.token_ttl).max(Duration::seconds(1))
+        })
+    }
+
     /// Attempt to build a config from environment variables. Returns
     /// `Ok(Some(_))` when all required vars are present, `Ok(None)`
     /// when LiveKit is not configured (so the server starts without

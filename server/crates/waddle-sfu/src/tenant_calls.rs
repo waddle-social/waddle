@@ -1,0 +1,162 @@
+//! Per-tenant calls policy: whether a tenant may use calls at all, how much
+//! media it may hold at once, how long its join tokens live, and which rooms
+//! its tokens may name.
+//!
+//! The policy is enforced where join tokens are minted, from the SFU's live
+//! registry: there is no counter of its own to drift. A tenant's rooms are the
+//! calls whose room name belongs to its XMPP domain, so one tenant at its
+//! limit never affects another.
+
+use chrono::Duration;
+use jid::BareJid;
+
+use crate::call::{CallId, Identity};
+use crate::service::SfuService;
+
+/// Shortest join-token lifetime a tenant may configure, in seconds.
+pub const MIN_TENANT_TOKEN_TTL_SECONDS: i64 = 30;
+
+/// The calls limits of one tenant. The default is unrestricted: calls on and
+/// nothing limited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenantCallsPolicy {
+    /// Calls are off for this tenant: no join token is minted.
+    pub enabled: bool,
+    /// Most rooms of this tenant with a participant at once.
+    pub max_concurrent_rooms: Option<u32>,
+    /// Most participants in one room of this tenant.
+    pub max_participants_per_room: Option<u32>,
+    /// Join-token lifetime. Never longer than the SFU's own lifetime.
+    pub token_ttl: Option<Duration>,
+}
+
+impl TenantCallsPolicy {
+    /// Calls on, nothing limited, the SFU's token lifetime.
+    pub const UNRESTRICTED: Self = Self {
+        enabled: true,
+        max_concurrent_rooms: None,
+        max_participants_per_room: None,
+        token_ttl: None,
+    };
+
+    /// Whether `identity` may be minted a token for `call_id` on the tenant
+    /// whose XMPP domain is `tenant_domain`. Checks run in the order of the
+    /// variants of [`CallsDenial`]. The count is read from `sfu` at the moment
+    /// of the call, so concurrent requests can overshoot a limit by the number
+    /// of requests in flight.
+    pub fn authorize(
+        &self,
+        sfu: &dyn SfuService,
+        tenant_domain: &str,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Result<(), CallsDenial> {
+        if !self.enabled {
+            return Err(CallsDenial::Disabled);
+        }
+        if !call_belongs_to_tenant(call_id, tenant_domain) {
+            return Err(CallsDenial::ForeignRoom);
+        }
+        if let Some(limit) = self.max_concurrent_rooms {
+            let active = sfu.active_calls();
+            if !active.contains(call_id) {
+                let held = active
+                    .iter()
+                    .filter(|call| call_belongs_to_tenant(call, tenant_domain))
+                    .count();
+                if held >= limit as usize {
+                    return Err(CallsDenial::RoomLimit { limit });
+                }
+            }
+        }
+        if let Some(limit) = self.max_participants_per_room {
+            let present = sfu.participants_for_call(call_id);
+            if !present.contains(identity) && present.len() >= limit as usize {
+                return Err(CallsDenial::ParticipantLimit { limit });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for TenantCallsPolicy {
+    fn default() -> Self {
+        Self::UNRESTRICTED
+    }
+}
+
+/// Why a tenant's join token is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CallsDenial {
+    /// The tenant has calls switched off.
+    #[error("calls are disabled for this tenant")]
+    Disabled,
+    /// The room name belongs to another tenant's domain.
+    #[error("the room does not belong to this tenant")]
+    ForeignRoom,
+    /// The tenant already has its most concurrent rooms.
+    #[error("the tenant already has {limit} rooms in use")]
+    RoomLimit { limit: u32 },
+    /// The room already has its most participants.
+    #[error("the room already has {limit} participants")]
+    ParticipantLimit { limit: u32 },
+}
+
+/// Whether `call_id` names a room of the tenant whose XMPP domain is
+/// `tenant_domain`: a MUC room on `muc.<tenant_domain>`, or a 1:1 call
+/// (`<initiator bare JID>::<sid>`) whose initiator is an account of the tenant.
+///
+/// A MUC room JID never contains `:` in its localpart (RFC 7622), so a name
+/// that parses as a bare JID is a room and one that does not is read as a 1:1
+/// call at its first `::`.
+pub fn call_belongs_to_tenant(call_id: &CallId, tenant_domain: &str) -> bool {
+    let name = call_id.as_str();
+    if let Ok(room) = name.parse::<BareJid>() {
+        return room.node().is_some() && room.domain().as_str() == format!("muc.{tenant_domain}");
+    }
+    name.split_once("::")
+        .and_then(|(initiator, _sid)| initiator.parse::<BareJid>().ok())
+        .is_some_and(|initiator| {
+            initiator.node().is_some() && initiator.domain().as_str() == tenant_domain
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(name: &str) -> CallId {
+        CallId::try_new(name).expect("call id")
+    }
+
+    #[test]
+    fn muc_rooms_belong_to_their_own_tenants_muc_service() {
+        assert!(call_belongs_to_tenant(
+            &call("r@muc.a.example"),
+            "a.example"
+        ));
+        assert!(!call_belongs_to_tenant(
+            &call("r@muc.b.example"),
+            "a.example"
+        ));
+        assert!(!call_belongs_to_tenant(&call("r@a.example"), "a.example"));
+        assert!(!call_belongs_to_tenant(
+            &call("r@muc.a.example.evil"),
+            "a.example"
+        ));
+    }
+
+    #[test]
+    fn one_to_one_calls_belong_to_the_initiators_tenant() {
+        assert!(call_belongs_to_tenant(
+            &call("alice@a.example::sid-1"),
+            "a.example"
+        ));
+        assert!(!call_belongs_to_tenant(
+            &call("alice@b.example::sid-1"),
+            "a.example"
+        ));
+        assert!(!call_belongs_to_tenant(&call("sid-only"), "a.example"));
+        assert!(!call_belongs_to_tenant(&call("::sid"), "a.example"));
+    }
+}

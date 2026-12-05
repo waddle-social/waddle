@@ -30,6 +30,7 @@ mod config;
 mod correlation;
 mod error;
 mod livekit;
+mod tenant_calls;
 mod token;
 mod turn;
 mod webhook;
@@ -44,12 +45,18 @@ pub use call::{
     SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
     TeardownTargetLite,
 };
-pub use config::{ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl};
+pub use config::{
+    ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,
+    MAX_TOKEN_TTL_SECONDS,
+};
 pub use correlation::{CallCorrelationId, CORRELATION_ID_HEX_LEN};
 pub use error::SfuError;
 pub use livekit::{
     LiveKitSfu, LiveKitTeardownExecutor, TeardownExecution, TeardownFailureSink,
     RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
+};
+pub use tenant_calls::{
+    call_belongs_to_tenant, CallsDenial, TenantCallsPolicy, MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 pub use token::{JoinToken, Jti, Jwt, VideoGrant};
 pub use turn::{TurnCredential, TurnHost, TurnPassword, TurnUsername};
@@ -66,6 +73,7 @@ pub use service::ParticipantRegistrationExpectation;
 pub use service::PendingMediaRetirement;
 pub use service::ReconcileFuture;
 pub use service::ReconcilePassSummary;
+pub use service::SessionPublication;
 pub use service::SfuReconciler;
 pub use service::SfuService;
 pub use service::SidEvidence;
