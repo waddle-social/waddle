@@ -1048,9 +1048,12 @@ fn invalid_extension_modules_are_rejected_by_cel_and_operator_validation() {
         ),
     ];
     // Rules not covered by CEL: the CRD enforces ranges and enums through its OpenAPI schema,
+    // module names and capability/room lists are unique through `x-kubernetes-list-type`
+    // (a map keyed by `name`, and sets), which costs nothing against the CEL budget,
     // and the operator adds cross-field defaults, the persistence
     // mount, and the brokered-inference policy of the bundled modules).
     let operator_only = [
+        "duplicate name",
         "zero generation",
         "duplicate namespace",
         "default http timeout above invocation timeout",
