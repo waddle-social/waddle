@@ -27,6 +27,7 @@ use crate::error::OperatorError;
 use crate::resources::config_map::TENANTS_MOUNT_PATH;
 use crate::resources::labels;
 use crate::resources::secret;
+use crate::tenant_secrets::{TenantSecretPlan, ANNOTATION_TENANT_SECRETS_CHECKSUM};
 
 /// Annotation key storing the desired workload spec + config + secret digest.
 pub const ANNOTATION_SPEC_HASH: &str = "waddle.social/spec-hash";
@@ -69,6 +70,9 @@ pub fn build_deployment(
             "waddle.social/secrets-checksum".to_owned(),
             secret_digest.as_str().to_owned(),
         );
+    }
+    if let Some(digest) = TenantSecretPlan::checksum_of(&bindings.tenant_secret_mounts) {
+        pod_annotations.insert(ANNOTATION_TENANT_SECRETS_CHECKSUM.to_owned(), digest);
     }
     if let Some(fp) = &bindings.session_key_fingerprint {
         pod_annotations.insert(
@@ -607,6 +611,29 @@ fn build_storage_and_mounts(
                 ..VolumeMount::default()
             });
         }
+    }
+
+    // One read-only Secret volume per tenant, at `<root>/<tenantId>/`. `optional` keeps a
+    // missing Secret from holding back the whole pod; the tenant's `SecretsReady` condition
+    // reports it instead. 0440 plus the pod's fsGroup 1000 lets the server (uid 1000) read
+    // the files and nobody else.
+    for mount in &bindings.tenant_secret_mounts {
+        volumes.push(Volume {
+            name: mount.volume_name(),
+            secret: Some(SecretVolumeSource {
+                secret_name: Some(mount.secret_name.clone()),
+                default_mode: Some(0o440),
+                optional: Some(true),
+                ..SecretVolumeSource::default()
+            }),
+            ..Volume::default()
+        });
+        mounts.push(VolumeMount {
+            name: mount.volume_name(),
+            mount_path: mount.mount_path(),
+            read_only: Some(true),
+            ..VolumeMount::default()
+        });
     }
 
     if ws.spec.s2s.enabled {

@@ -37,6 +37,9 @@ pub mod tenant_dns;
 pub mod tenant_ingress;
 /// Tenant manifest projection, claim arbitration, and the `<server>-tenants` ConfigMap.
 pub mod tenant_projection;
+
+/// Per-tenant secret directories mounted into the server pod.
+pub mod tenant_secrets;
 /// Tombstones of deleted tenants and the purge requests they carry to the server.
 pub mod tenant_tombstone;
 /// Cryptographic generators, redacted secret wrappers, and keypool validators.

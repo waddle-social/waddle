@@ -608,6 +608,29 @@ spec:
                 maxItems: 64
                 nullable: true
                 type: array
+              secretRef:
+                description: |-
+                  Kubernetes Secret (same namespace) whose keys are mounted as the files of this
+                  tenant's secret directory, `<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`: the APNs `.p8`,
+                  the FCM service-account JSON and the LiveKit secrets `spec.push` and `spec.calls.sfu`
+                  name. With a `secretRef`, `push` file paths must be
+                  `/etc/waddle/tenant-secrets/<tenantId>/<key>`. The operator mounts the Secret into the
+                  server pod; it never reads a value into the CR, the manifest or any log. Omitted:
+                  nothing is mounted for this tenant.
+                nullable: true
+                properties:
+                  name:
+                    description: |-
+                      Name of the Secret in the tenant's namespace (an RFC 1123 subdomain). Each of its
+                      keys is a file; the files `spec.push` and `spec.calls.sfu` name must be keys of it.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: self.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')
+                required:
+                - name
+                type: object
               serverRef:
                 description: Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
                 properties:
