@@ -56,7 +56,8 @@ pub use livekit::{
     RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
 };
 pub use tenant_calls::{
-    call_belongs_to_tenant, CallsDenial, TenantCallsPolicy, MIN_TENANT_TOKEN_TTL_SECONDS,
+    call_belongs_to_tenant, CallRoomOwner, CallsDenial, TenantCallsPolicy,
+    MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 pub use token::{JoinToken, Jti, Jwt, VideoGrant};
 pub use turn::{TurnCredential, TurnHost, TurnPassword, TurnUsername};

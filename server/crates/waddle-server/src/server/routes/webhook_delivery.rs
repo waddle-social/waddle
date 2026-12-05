@@ -1,13 +1,14 @@
 //! Durable delivery ledger for LiveKit webhook idempotency.
-
-#[cfg(test)]
-use std::collections::HashMap;
-#[cfg(test)]
-use std::sync::Mutex;
+//!
+//! One ledger per tenant, on the tenant's own database (`webhook_deliveries`
+//! in the tenant baseline schema). LiveKit is one shared SFU, so event ids are
+//! unique per SFU, not per tenant; the ledger nevertheless keys every row by
+//! tenant, so tenants that still share the deployment's database never see
+//! each other's deliveries.
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::sync::OnceCell;
+use waddle_broker_core::identity::TenantId;
 
 use crate::db::{Database, DatabaseError};
 
@@ -59,9 +60,6 @@ pub(crate) enum WebhookDeliveryError {
     InvalidStatus(String),
     #[error("webhook delivery '{0}' was not observed before completion")]
     UnknownDelivery(String),
-    #[cfg(test)]
-    #[error("in-memory webhook delivery store lock was poisoned")]
-    LockPoisoned,
 }
 
 #[async_trait]
@@ -74,47 +72,28 @@ pub(crate) trait WebhookDeliveryStore: Send + Sync {
     async fn complete(&self, event_id: &WebhookEventId) -> Result<(), WebhookDeliveryError>;
 }
 
+/// One tenant's delivery ledger.
 pub(crate) struct DatabaseWebhookDeliveryStore {
     db: Database,
-    initialized: OnceCell<()>,
+    tenant_id: TenantId,
     last_pruned_at_ms: std::sync::atomic::AtomicI64,
 }
 
-/// Create the delivery ledger and its retention index.
-pub(crate) async fn initialize_owner_schema(db: &Database) -> Result<(), DatabaseError> {
-    let timestamp_type = crate::db::i64_sql_type(db.driver());
-    let connection = db.guard().await?;
-    connection
-        .execute(
-            &format!(
-                "CREATE TABLE IF NOT EXISTS webhook_deliveries (\
-                    event_id TEXT PRIMARY KEY, \
-                    status TEXT NOT NULL CHECK (status IN ('processing','done')), \
-                    attempt_count INTEGER NOT NULL, \
-                    first_seen_ms {timestamp_type} NOT NULL, \
-                    completed_at_ms {timestamp_type} NULL\
-                )"
-            ),
-            (),
-        )
-        .await?;
-    connection
-        .execute(
-            "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_done_prune \
-             ON webhook_deliveries (status, completed_at_ms)",
-            (),
-        )
-        .await?;
-    Ok(())
-}
-
 impl DatabaseWebhookDeliveryStore {
-    pub(crate) fn new(db: Database) -> Self {
+    /// The ledger of `tenant_id` on `db`, a baseline-schema database that
+    /// holds the tenant's rows: its own, or the deployment's shared one.
+    pub(crate) fn new(db: Database, tenant_id: TenantId) -> Self {
         Self {
             db,
-            initialized: OnceCell::new(),
+            tenant_id,
             last_pruned_at_ms: std::sync::atomic::AtomicI64::new(0),
         }
+    }
+
+    /// The ledger row key: the event id scoped to this tenant. A tenant id is
+    /// a DNS name, so `/` never occurs in it and the prefix is unambiguous.
+    fn row_key(&self, event_id: &WebhookEventId) -> String {
+        format!("{}/{}", self.tenant_id.as_str(), event_id.as_str())
     }
 
     /// At most one observe per [`PRUNE_INTERVAL_MS`] wins the CAS and
@@ -142,7 +121,7 @@ impl DatabaseWebhookDeliveryStore {
         event_id: &WebhookEventId,
         now_ms: i64,
     ) -> Result<WebhookDeliveryObservation, WebhookDeliveryError> {
-        self.initialize().await?;
+        let key = self.row_key(event_id);
         let mut transaction = self.db.begin_immediate().await?;
         if self.claim_prune_slot(now_ms) {
             let prune_before_ms = now_ms.saturating_sub(DONE_RETENTION_MS);
@@ -180,7 +159,7 @@ impl DatabaseWebhookDeliveryStore {
                     event_id, status, attempt_count, first_seen_ms, completed_at_ms\
                  ) VALUES (?, 'processing', 1, ?, NULL) \
                  ON CONFLICT(event_id) DO NOTHING",
-                crate::db_params![event_id.as_str(), now_ms],
+                crate::db_params![key.as_str(), now_ms],
             )
             .await?;
         if inserted == 1 {
@@ -193,7 +172,7 @@ impl DatabaseWebhookDeliveryStore {
                 "UPDATE webhook_deliveries \
                  SET attempt_count = attempt_count + 1 \
                  WHERE event_id = ? AND status = 'processing'",
-                crate::db_params![event_id.as_str()],
+                crate::db_params![key.as_str()],
             )
             .await?;
         if retried == 1 {
@@ -204,7 +183,7 @@ impl DatabaseWebhookDeliveryStore {
         let mut rows = transaction
             .query(
                 "SELECT status FROM webhook_deliveries WHERE event_id = ?",
-                crate::db_params![event_id.as_str()],
+                crate::db_params![key.as_str()],
             )
             .await?;
         let status = rows
@@ -226,14 +205,14 @@ impl DatabaseWebhookDeliveryStore {
         event_id: &WebhookEventId,
         now_ms: i64,
     ) -> Result<(), WebhookDeliveryError> {
-        self.initialize().await?;
+        let key = self.row_key(event_id);
         let connection = self.db.guard().await?;
         let updated = connection
             .execute(
                 "UPDATE webhook_deliveries \
                  SET status = 'done', completed_at_ms = ? \
                  WHERE event_id = ? AND status = 'processing'",
-                crate::db_params![now_ms, event_id.as_str()],
+                crate::db_params![now_ms, key.as_str()],
             )
             .await?;
         if updated == 1 {
@@ -243,7 +222,7 @@ impl DatabaseWebhookDeliveryStore {
         let mut rows = connection
             .query(
                 "SELECT status FROM webhook_deliveries WHERE event_id = ?",
-                crate::db_params![event_id.as_str()],
+                crate::db_params![key.as_str()],
             )
             .await?;
         let status = rows
@@ -260,32 +239,45 @@ impl DatabaseWebhookDeliveryStore {
         }
     }
 
+    /// The recorded status and attempt count of `event_id`, if it has a row.
     #[cfg(test)]
-    async fn attempt_count(&self, event_id: &WebhookEventId) -> Result<i64, WebhookDeliveryError> {
-        self.initialize().await?;
+    async fn row(
+        &self,
+        event_id: &WebhookEventId,
+    ) -> Result<Option<(WebhookDeliveryObservation, i64)>, WebhookDeliveryError> {
+        let key = self.row_key(event_id);
         let connection = self.db.guard().await?;
         let mut rows = connection
             .query(
-                "SELECT attempt_count FROM webhook_deliveries WHERE event_id = ?",
-                crate::db_params![event_id.as_str()],
+                "SELECT status, attempt_count FROM webhook_deliveries WHERE event_id = ?",
+                crate::db_params![key.as_str()],
             )
             .await?;
-        rows.next()
-            .await?
-            .ok_or_else(|| WebhookDeliveryError::UnknownDelivery(event_id.as_str().to_owned()))?
-            .get::<i64>(0)
-            .map_err(WebhookDeliveryError::from)
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let observation = match row.get::<String>(0)?.as_str() {
+            "done" => WebhookDeliveryObservation::Done,
+            "processing" => WebhookDeliveryObservation::Processing,
+            other => return Err(WebhookDeliveryError::InvalidStatus(other.to_owned())),
+        };
+        Ok(Some((observation, row.get::<i64>(1)?)))
     }
 
-    async fn initialize(&self) -> Result<(), WebhookDeliveryError> {
-        self.initialized
-            .get_or_try_init(|| async {
-                initialize_owner_schema(&self.db)
-                    .await
-                    .map_err(WebhookDeliveryError::from)
-            })
-            .await?;
-        Ok(())
+    #[cfg(test)]
+    pub(crate) async fn status(
+        &self,
+        event_id: &WebhookEventId,
+    ) -> Result<Option<WebhookDeliveryObservation>, WebhookDeliveryError> {
+        Ok(self.row(event_id).await?.map(|(status, _)| status))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn attempt_count(
+        &self,
+        event_id: &WebhookEventId,
+    ) -> Result<Option<i64>, WebhookDeliveryError> {
+        Ok(self.row(event_id).await?.map(|(_, attempts)| attempts))
     }
 }
 
@@ -304,86 +296,12 @@ impl WebhookDeliveryStore for DatabaseWebhookDeliveryStore {
 }
 
 #[cfg(test)]
-#[derive(Debug, Default)]
-pub(crate) struct InMemoryWebhookDeliveryStore {
-    deliveries: Mutex<HashMap<String, InMemoryDelivery>>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy)]
-struct InMemoryDelivery {
-    observation: WebhookDeliveryObservation,
-    attempt_count: u64,
-}
-
-#[cfg(test)]
-impl InMemoryWebhookDeliveryStore {
-    pub(crate) fn status(
-        &self,
-        event_id: &WebhookEventId,
-    ) -> Result<Option<WebhookDeliveryObservation>, WebhookDeliveryError> {
-        let deliveries = self
-            .deliveries
-            .lock()
-            .map_err(|_| WebhookDeliveryError::LockPoisoned)?;
-        Ok(deliveries
-            .get(event_id.as_str())
-            .map(|delivery| delivery.observation))
-    }
-
-    pub(crate) fn attempt_count(
-        &self,
-        event_id: &WebhookEventId,
-    ) -> Result<Option<u64>, WebhookDeliveryError> {
-        let deliveries = self
-            .deliveries
-            .lock()
-            .map_err(|_| WebhookDeliveryError::LockPoisoned)?;
-        Ok(deliveries
-            .get(event_id.as_str())
-            .map(|delivery| delivery.attempt_count))
-    }
-}
-
-#[cfg(test)]
-#[async_trait]
-impl WebhookDeliveryStore for InMemoryWebhookDeliveryStore {
-    async fn observe(
-        &self,
-        event_id: &WebhookEventId,
-    ) -> Result<WebhookDeliveryObservation, WebhookDeliveryError> {
-        let mut deliveries = self
-            .deliveries
-            .lock()
-            .map_err(|_| WebhookDeliveryError::LockPoisoned)?;
-        let delivery = deliveries
-            .entry(event_id.as_str().to_owned())
-            .or_insert(InMemoryDelivery {
-                observation: WebhookDeliveryObservation::Processing,
-                attempt_count: 0,
-            });
-        if delivery.observation == WebhookDeliveryObservation::Processing {
-            delivery.attempt_count = delivery.attempt_count.saturating_add(1);
-        }
-        Ok(delivery.observation)
-    }
-
-    async fn complete(&self, event_id: &WebhookEventId) -> Result<(), WebhookDeliveryError> {
-        let mut deliveries = self
-            .deliveries
-            .lock()
-            .map_err(|_| WebhookDeliveryError::LockPoisoned)?;
-        let delivery = deliveries
-            .get_mut(event_id.as_str())
-            .ok_or_else(|| WebhookDeliveryError::UnknownDelivery(event_id.as_str().to_owned()))?;
-        delivery.observation = WebhookDeliveryObservation::Done;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tenant(raw: &str) -> TenantId {
+        TenantId::parse(raw).expect("tenant id")
+    }
 
     fn ev(id: &str) -> WebhookEventId {
         WebhookEventId::try_new(id).expect("valid test event id")
@@ -394,7 +312,7 @@ mod tests {
         let db = Database::in_memory("webhook-delivery-processing")
             .await
             .expect("in-memory database");
-        let store = DatabaseWebhookDeliveryStore::new(db);
+        let store = DatabaseWebhookDeliveryStore::new(db, tenant("a.example"));
 
         assert_eq!(
             store
@@ -415,7 +333,7 @@ mod tests {
                 .attempt_count(&ev("EV_processing"))
                 .await
                 .expect("attempt count"),
-            2
+            Some(2)
         );
     }
 
@@ -424,7 +342,7 @@ mod tests {
         let db = Database::in_memory("webhook-delivery-restart")
             .await
             .expect("in-memory database");
-        let first_store = DatabaseWebhookDeliveryStore::new(db.clone());
+        let first_store = DatabaseWebhookDeliveryStore::new(db.clone(), tenant("a.example"));
         assert_eq!(
             first_store
                 .observe(&ev("EV_restart"))
@@ -437,7 +355,7 @@ mod tests {
             .await
             .expect("complete");
 
-        let restarted_store = DatabaseWebhookDeliveryStore::new(db);
+        let restarted_store = DatabaseWebhookDeliveryStore::new(db, tenant("a.example"));
         assert_eq!(
             restarted_store
                 .observe(&ev("EV_restart"))
@@ -450,7 +368,7 @@ mod tests {
                 .attempt_count(&ev("EV_restart"))
                 .await
                 .expect("attempt count"),
-            1,
+            Some(1),
             "done duplicates do not increment attempts"
         );
     }
@@ -460,7 +378,7 @@ mod tests {
         let db = Database::in_memory("webhook-delivery-prune")
             .await
             .expect("in-memory database");
-        let store = DatabaseWebhookDeliveryStore::new(db);
+        let store = DatabaseWebhookDeliveryStore::new(db, tenant("a.example"));
         store
             .observe_at(&ev("EV_old"), 0)
             .await
@@ -494,7 +412,7 @@ mod tests {
                 .attempt_count(&ev("EV_processing"))
                 .await
                 .expect("processing attempt count"),
-            1,
+            Some(1),
             "processing rows are never pruned"
         );
     }
@@ -504,7 +422,7 @@ mod tests {
         let db = Database::in_memory("webhook-delivery-processing-prune")
             .await
             .expect("in-memory database");
-        let store = DatabaseWebhookDeliveryStore::new(db);
+        let store = DatabaseWebhookDeliveryStore::new(db, tenant("a.example"));
         store
             .observe_at(&ev("EV_stuck_processing"), 0)
             .await
@@ -528,7 +446,35 @@ mod tests {
                 .attempt_count(&ev("EV_stuck_processing"))
                 .await
                 .expect("attempt count after prune"),
-            1
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn tenants_sharing_a_database_do_not_share_deliveries() {
+        let db = Database::in_memory("webhook-delivery-tenants")
+            .await
+            .expect("in-memory database");
+        let a = DatabaseWebhookDeliveryStore::new(db.clone(), tenant("a.example"));
+        let b = DatabaseWebhookDeliveryStore::new(db, tenant("b.example"));
+
+        assert_eq!(
+            a.observe(&ev("EV_shared")).await.expect("a observe"),
+            WebhookDeliveryObservation::Processing
+        );
+        a.complete(&ev("EV_shared")).await.expect("a complete");
+        assert_eq!(
+            b.observe(&ev("EV_shared")).await.expect("b observe"),
+            WebhookDeliveryObservation::Processing,
+            "the same event id is new to a tenant that has not seen it"
+        );
+        assert_eq!(
+            a.observe(&ev("EV_shared")).await.expect("a again"),
+            WebhookDeliveryObservation::Done
+        );
+        assert_eq!(
+            b.status(&ev("EV_shared")).await.expect("b status"),
+            Some(WebhookDeliveryObservation::Processing)
         );
     }
 }

@@ -60,3 +60,33 @@ no participant is registered. Call-setup metrics count it as
 
 The tenant still shares the deployment's one SFU and its API key. Per-tenant SFU
 endpoints and credentials are not part of this block.
+
+## Webhook routing
+
+LiveKit is one SFU with one webhook key, so every tenant's webhooks arrive at
+the one `/api/v1/livekit/webhook` endpoint. After the signature is verified,
+the server routes each delivery to its tenant by the room name LiveKit reports,
+the same rule the join-token check uses:
+
+| Room name | Tenant |
+| --- | --- |
+| `<room>@muc.<tenant domain>` | the tenant that runs that MUC service |
+| `<initiator bare JID>::<sid>` | the tenant whose accounts include the initiator |
+| absent, or neither shape | the default tenant |
+
+Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
+own database, rows keyed by tenant). A delivery is deduplicated against its own
+tenant's ledger only, so two tenants may receive the same LiveKit event id and
+each processes its own. There is no process-wide ledger.
+
+A delivery whose room belongs to no tenant this deployment serves (a tenant
+that was removed, or a room another deployment on the same SFU owns) is
+acknowledged with `200` and dropped without effects, counted as
+`waddle.call.webhook.events{outcome="unknown_tenant"}` and logged at `warn`.
+The condition is permanent, so a non-2xx would only make LiveKit retry it. A
+sustained rate means the SFU is shared with a deployment that does not post to
+the same webhook, or a manifest was removed while its calls were live. A
+delivery for a served tenant whose runtime is not built yet (a routing reload in
+flight) gets `503`, and LiveKit's retry finds it.
+
+The SFU reconciliation pass does not use the ledger and is unchanged.
