@@ -31,7 +31,12 @@ struct TimelineScrollEffects: ViewModifier {
             .onChange(of: pending, initial: true) { _, pending in
                 guard let pending else { return }
                 scrollDidRender?(pending.destination)
-                guard model.beginScrolling(pending) else { return }
+                guard model.scroll == pending else { return }
+                guard model.beginScrolling(pending, focused: actions.keyboardFocusedMessageID) else {
+                    // A canceled reveal still consumes its request, as a missing row did before.
+                    if case .reveal(let id) = pending.destination { finishReveal(id) }
+                    return
+                }
                 perform(pending)
             }
             .onChange(of: missingReveal, initial: true) { _, id in

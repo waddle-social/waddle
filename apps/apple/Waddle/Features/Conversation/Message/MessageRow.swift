@@ -18,14 +18,6 @@ struct MessageRow: View {
     }
 
     var body: some View {
-        if let openImage {
-            content.modifier(MessageRowImageOpening(action: openImage))
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             separators
             message
@@ -44,6 +36,16 @@ struct MessageRow: View {
 
     @ViewBuilder
     var message: some View {
+        // Some lists lay out separators and the message separately.
+        if let openImage {
+            messageContent.modifier(MessageRowImageOpening(action: openImage))
+        } else {
+            messageContent
+        }
+    }
+
+    @ViewBuilder
+    private var messageContent: some View {
         if entry.item.callAnchor != nil, entry.item.tombstone == nil {
             // The room's announcement of a call is a card, not a message from anyone.
             CallAnchorRow(item: entry.item)

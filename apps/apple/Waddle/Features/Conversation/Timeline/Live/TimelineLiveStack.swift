@@ -21,7 +21,8 @@ struct TimelineLiveStack<OlderEnd: View, LiveEdge: View>: View {
     }
 
     var body: some View {
-        let entriesByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        // A duplicate presentation ID must not turn a bad feed into a crash.
+        let entriesByID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         VStack(alignment: .leading, spacing: 0) {
             olderEnd()
             ForEach(chunks) { chunk in

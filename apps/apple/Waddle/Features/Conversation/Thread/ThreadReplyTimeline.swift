@@ -101,6 +101,8 @@ struct ThreadReplyTimeline: View {
                 // Room above the first row for its hover toolbar.
                 .padding(.top, newestFirst ? 0 : Theme.Spacing.l)
                 .padding(.bottom, newestFirst ? Theme.Spacing.s : 0)
+                // Measured rows render the message and separators independently.
+                .modifier(MessageRowImageOpening(action: openGallery))
             }
             .modifier(ThreadScrollAnchor(
                 newestFirst: newestFirst, request: viewportRequest
@@ -158,7 +160,7 @@ struct ThreadReplyTimeline: View {
     }
 
     private func measuredRow(_ entry: TimelineFeedEntry, proxy: ScrollViewProxy) -> some View {
-        let row = MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
+        let row = MessageRow(entry: entry, showsThreadChip: false)
         return VStack(alignment: .leading, spacing: 0) {
             // A new page can move the day separator to another row.
             row.separators

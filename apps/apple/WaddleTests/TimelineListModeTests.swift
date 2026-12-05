@@ -22,14 +22,13 @@ final class TimelineListModeTests: XCTestCase {
         XCTAssertFalse(TimelineListMode.eligible(enabled: true, newestFirst: false, range: 986..<1_000, indexCount: 1_000, sizes: small))
     }
 
-    func testInitialModeRequiresEligibilityAndDestinationWithinFirstRows() {
-        let firstRows = 975..<1_000
-        XCTAssertEqual(TimelineListMode.initial(eligible: true, renderedRange: firstRows, targetPosition: nil), .live)
-        XCTAssertEqual(TimelineListMode.initial(eligible: true, renderedRange: firstRows, targetPosition: 999), .live)
-        XCTAssertEqual(TimelineListMode.initial(eligible: true, renderedRange: firstRows, targetPosition: 975), .live)
-        XCTAssertEqual(TimelineListMode.initial(eligible: true, renderedRange: firstRows, targetPosition: 974), .lazy)
-        XCTAssertEqual(TimelineListMode.initial(eligible: true, renderedRange: firstRows, targetPosition: 1_000), .lazy)
-        XCTAssertEqual(TimelineListMode.initial(eligible: false, renderedRange: firstRows, targetPosition: nil), .lazy)
+    func testInitialModeRequiresEligibilityAndNoTarget() {
+        XCTAssertEqual(TimelineListMode.initial(eligible: true, targetPosition: nil), .live)
+        XCTAssertEqual(TimelineListMode.initial(eligible: true, targetPosition: 999), .lazy)
+        XCTAssertEqual(TimelineListMode.initial(eligible: true, targetPosition: 975), .lazy)
+        XCTAssertEqual(TimelineListMode.initial(eligible: true, targetPosition: 974), .lazy)
+        XCTAssertEqual(TimelineListMode.initial(eligible: true, targetPosition: 1_000), .lazy)
+        XCTAssertEqual(TimelineListMode.initial(eligible: false, targetPosition: nil), .lazy)
     }
 
     func testReentryRequiresEdgeAndSettledScrollAndEligibility() {
@@ -57,33 +56,33 @@ final class TimelineListModeTests: XCTestCase {
 
     func testUnrenderedLoadedRowsUseControlEvenWithTerminalHistory() {
         let range = 95..<120
-        XCTAssertFalse(TimelineListMode.mustLeave(eligible: true, renderedRange: range))
-        XCTAssertTrue(TimelineListMode.mustLeave(eligible: true, renderedRange: range, olderControlVisible: true))
+        XCTAssertFalse(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range))
+        XCTAssertTrue(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range, olderControlVisible: true))
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: range, historyHeaderVisible: true, historyActionable: true
+            canStayLive: true, renderedRange: range, historyHeaderVisible: true, historyActionable: true
         ))
     }
 
     func testHistoryHeaderOnlySwitchesWhenItIsVisibleAndCanLoadOrRetry() {
         let range = 0..<120
         XCTAssertTrue(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: range, historyHeaderVisible: true, historyActionable: true
+            canStayLive: true, renderedRange: range, historyHeaderVisible: true, historyActionable: true
         ))
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: range, historyHeaderVisible: false, historyActionable: true
+            canStayLive: true, renderedRange: range, historyHeaderVisible: false, historyActionable: true
         ))
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: range, historyHeaderVisible: true, historyActionable: false
+            canStayLive: true, renderedRange: range, historyHeaderVisible: true, historyActionable: false
         ))
-        XCTAssertFalse(TimelineListMode.mustLeave(eligible: true, renderedRange: range, olderControlVisible: true))
+        XCTAssertFalse(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range, olderControlVisible: true))
     }
 
     func testEndsAreInertUntilTheirRowsAreRendered() {
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: 0..<0, historyHeaderVisible: true, historyActionable: true
+            canStayLive: true, renderedRange: 0..<0, historyHeaderVisible: true, historyActionable: true
         ))
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: 120..<120, olderControlVisible: true
+            canStayLive: true, renderedRange: 120..<120, olderControlVisible: true
         ))
     }
 
@@ -91,38 +90,54 @@ final class TimelineListModeTests: XCTestCase {
         let partial = 95..<120
         let full = 0..<120
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: partial, olderControlVisible: true, isScrollPending: true
+            canStayLive: true, renderedRange: partial, olderControlVisible: true, isScrollPending: true
         ))
         XCTAssertFalse(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: full, historyHeaderVisible: true, historyActionable: true, isScrollPending: true
+            canStayLive: true, renderedRange: full, historyHeaderVisible: true, historyActionable: true, isScrollPending: true
         ))
         XCTAssertTrue(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: partial, olderControlVisible: true, explicit: true, isScrollPending: true
+            canStayLive: true, renderedRange: partial, olderControlVisible: true, explicit: true, isScrollPending: true
         ))
         XCTAssertTrue(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: full, historyHeaderVisible: true, historyActionable: true,
+            canStayLive: true, renderedRange: full, historyHeaderVisible: true, historyActionable: true,
             explicit: true, isScrollPending: true
         ))
     }
 
     func testTargetOutsideRenderedRowsSwitchesEvenDuringPendingScroll() {
         let range = 975..<1_000
-        XCTAssertFalse(TimelineListMode.mustLeave(eligible: true, renderedRange: range, targetPosition: 975))
-        XCTAssertFalse(TimelineListMode.mustLeave(eligible: true, renderedRange: range, targetPosition: 999))
+        XCTAssertFalse(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range, targetPosition: 975))
+        XCTAssertFalse(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range, targetPosition: 999))
         XCTAssertTrue(TimelineListMode.mustLeave(
-            eligible: true, renderedRange: range, targetPosition: 974, isScrollPending: true
+            canStayLive: true, renderedRange: range, targetPosition: 974, isScrollPending: true
         ))
-        XCTAssertTrue(TimelineListMode.mustLeave(eligible: true, renderedRange: range, targetPosition: 1_000))
+        XCTAssertTrue(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range, targetPosition: 1_000))
     }
 
-    func testWindowGrowthOrLostEligibilitySwitchWithoutGeometry() {
+    func testWindowGrowthOrLostNewestWindowSwitchWithoutGeometry() {
         let range = 850..<1_000
-        XCTAssertTrue(TimelineListMode.mustLeave(eligible: false, renderedRange: range, isScrollPending: true))
-        XCTAssertTrue(TimelineListMode.mustLeave(eligible: true, renderedRange: range, windowGrew: true))
+        XCTAssertTrue(TimelineListMode.mustLeave(canStayLive: false, renderedRange: range, isScrollPending: true))
+        XCTAssertTrue(TimelineListMode.mustLeave(canStayLive: true, renderedRange: range, windowGrew: true))
+    }
+
+    func testSizeCapRestrictsEntryButNotStayingLive() {
+        for range in [799..<1_000, 350..<1_000] {
+            XCTAssertFalse(eligible(range))
+            let canStay = TimelineListMode.canStayLive(
+                enabled: true, newestFirst: false, range: range, indexCount: 1_000
+            )
+            XCTAssertFalse(TimelineListMode.mustLeave(canStayLive: canStay, renderedRange: range))
+        }
+        XCTAssertFalse(TimelineListMode.canStayLive(
+            enabled: false, newestFirst: false, range: 799..<1_000, indexCount: 1_000
+        ))
+        XCTAssertFalse(TimelineListMode.canStayLive(
+            enabled: true, newestFirst: false, range: 799..<1_000, indexCount: 1_001
+        ))
     }
 
     func testShortRoomRemainsLiveAcrossOwnSendsWithTerminalHeaderInView() {
-        var mode = TimelineListMode.initial(eligible: true, renderedRange: 0..<5, targetPosition: nil)
+        var mode = TimelineListMode.initial(eligible: true, targetPosition: nil)
         XCTAssertEqual(mode, .live)
         var switches = 0
         for count in 6...8 {
@@ -130,8 +145,11 @@ final class TimelineListModeTests: XCTestCase {
             let qualifies = TimelineListMode.eligible(
                 enabled: true, newestFirst: false, range: range, indexCount: count, sizes: sizes
             )
+            let canStay = TimelineListMode.canStayLive(
+                enabled: true, newestFirst: false, range: range, indexCount: count
+            )
             if mode == .live, TimelineListMode.mustLeave(
-                eligible: qualifies, renderedRange: range, historyHeaderVisible: true, historyActionable: false
+                canStayLive: canStay, renderedRange: range, historyHeaderVisible: true, historyActionable: false
             ) {
                 switches += 1
                 mode = .lazy

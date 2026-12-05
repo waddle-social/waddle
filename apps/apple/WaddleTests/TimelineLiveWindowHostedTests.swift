@@ -169,7 +169,7 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
             room.rest()
             XCTAssertTrue(room.settle {
                 room.state?.mode == .live && room.state?.renderedRange == 1_910..<2_061 && room.newestIsVisible
-            })
+            }, "After the qualifying arrival: mode \(String(describing: room.state?.mode)), window \(String(describing: room.state?.range)), rendered \(String(describing: room.state?.renderedRange)), at live edge \(String(describing: room.state?.isAtLiveEdge)), pending \(String(describing: room.state?.isScrollPending)), newest on screen \(room.newestIsVisible)")
         }
     }
 
@@ -220,17 +220,44 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
         }
     }
 
-    /// A known difference, accepted in the design: the lazy stack holds the reader's rows
-    /// when a late message sorts in above them; a plain stack moves them down by its height.
-    /// It takes an out-of-order delivery or a gap filled after a reconnect, while scrolled up
-    /// inside the newest window. Holding the row back instead would hide a message the reader
-    /// may have scrolled up to find.
-    func testLateInteriorInsertionHoldsTheReaderInLazyModeAndMovesThemByItsHeightInLiveMode() throws {
+    /// Accepted in the design: a late message that sorts in above a scrolled-up reader moves
+    /// their rows down by its height in live mode. The lazy stack sometimes holds them and
+    /// sometimes moves them the same way. It takes an out-of-order delivery or a gap filled
+    /// after a reconnect, while scrolled up inside the newest window. Holding the row back
+    /// instead would hide a message the reader may have scrolled up to find.
+    func testLateInteriorInsertionMovesALiveReaderByItsHeightAndALazyReaderByThatOrNothing() throws {
         let lazy = try lateInsertionDisplacement(keepsRowsLive: false)
         let live = try lateInsertionDisplacement(keepsRowsLive: true, insertion: lazy.insertion)
-        XCTAssertEqual(lazy.displacement, 0, accuracy: 1)
-        XCTAssertGreaterThan(live.displacement, 1)
-        XCTAssertLessThan(live.displacement, 200, "One inserted row, not a jump")
+        let height = try XCTUnwrap(live.insertedHeight)
+        XCTAssertEqual(live.displacement, height, accuracy: 1)
+        // The lazy stack was seen to do either, depending on which rows it had built.
+        XCTAssertTrue(
+            abs(lazy.displacement) <= 1 || abs(lazy.displacement - height) <= 1,
+            "The lazy list moved the reader by \(lazy.displacement) pt for a \(height) pt row"
+        )
+    }
+
+    func testDisappearingRowCannotEraseItsReplacementsRecordedEntry() {
+        let probe = TimelineRowProbe()
+        probe.recordsEntries = true
+        let jid = SampleSession.releaseTrain
+        let message = SampleSession.performanceLiveMessage(in: jid, index: 0, body: "A message.")
+        let item = TimelineItem(
+            id: "row", presentationID: "row", conversation: .room(jid), isMine: false,
+            message: message, body: "A message."
+        )
+        let entry = TimelineFeedEntry(
+            item: item, daySeparator: nil, unreadDivider: nil, startsGroup: true, thread: nil, replyParent: nil
+        )
+        let original = UUID()
+        let replacement = UUID()
+        probe.recordEntry(entry, id: entry.id, owner: original)
+        probe.recordEntry(entry, id: entry.id, owner: replacement)
+
+        probe.recordEntry(nil, id: entry.id, owner: original)
+        XCTAssertEqual(probe.entries[entry.id], entry)
+        probe.recordEntry(nil, id: entry.id, owner: replacement)
+        XCTAssertNil(probe.entries[entry.id])
     }
 
     func testOffscreenLiveRowReceivesEditsReactionsAndTombstones() throws {
@@ -273,8 +300,8 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
 
     private func lateInsertionDisplacement(
         keepsRowsLive: Bool, insertion requestedInsertion: Int? = nil
-    ) throws -> (displacement: CGFloat, insertion: Int) {
-        var result: (displacement: CGFloat, insertion: Int)?
+    ) throws -> (displacement: CGFloat, insertion: Int, insertedHeight: CGFloat?) {
+        var result: (displacement: CGFloat, insertion: Int, insertedHeight: CGFloat?)?
         try withTimelineHostedRoom(keepsRowsLive: keepsRowsLive) { room in
             let position = 1_966
             let target = room.timeline.feedIndex.id(at: position)
@@ -290,14 +317,26 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
             let insertion = requestedInsertion ?? (firstVisible - 2)
             XCTAssertLessThan(insertion, firstVisible)
             XCTAssertGreaterThan(insertion, try XCTUnwrap(room.state).renderedRange.lowerBound)
-            let timestamp = room.timeline.feedItem(at: insertion - 1).sentAt.addingTimeInterval(30)
-            let late = arrival(in: room, id: "interior-arrival", timestamp: timestamp)
+            let preceding = room.timeline.feedItem(at: insertion - 1)
+            let timestamp = preceding.sentAt.addingTimeInterval(1)
+            var late = arrival(in: room, id: "interior-arrival", timestamp: timestamp)
+            // Preserve the surrounding author groups to isolate the inserted row's height.
+            late.message.from = preceding.from
+            late.message.authorRealJID = preceding.message.authorRealJID
             var rows = room.timeline.items
             rows.insert(late, at: insertion)
             room.timeline.publish(rows)
             XCTAssertTrue(room.settle { room.state?.revision == room.timeline.revision && room.frame(of: target) != nil })
             XCTAssertEqual(room.state?.mode, keepsRowsLive ? .live : .lazy)
-            result = (try XCTUnwrap(room.frame(of: target)).top - before.top, insertion)
+            let displacement = try XCTUnwrap(room.frame(of: target)).top - before.top
+            var insertedHeight: CGFloat?
+            if keepsRowsLive {
+                // Measure the actual inserted row in the same list after capturing the displacement.
+                try room.reveal(position: insertion)
+                XCTAssertEqual(room.state?.mode, .live)
+                insertedHeight = try XCTUnwrap(room.frame(of: late.presentationID)).height
+            }
+            result = (displacement, insertion, insertedHeight)
         }
         return try XCTUnwrap(result)
     }

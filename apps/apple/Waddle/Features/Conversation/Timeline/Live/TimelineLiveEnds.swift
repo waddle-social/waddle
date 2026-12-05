@@ -63,7 +63,7 @@ struct TimelineLiveOlderEnd: View {
         let _ = model.scrollUpdate
         let generation = model.completedScrollGeneration
         if range.lowerBound > 0 {
-            TimelineWindowEdge(generation: generation) { sample, explicit in
+            TimelineWindowEdge(generation: generation, fillHoldsEdge: model.fillHoldsEdge) { sample, explicit in
                 guard sample.visible else { return }
                 report(generation: sample.generation, controlVisible: true, historyActionable: false, explicit: explicit)
             }

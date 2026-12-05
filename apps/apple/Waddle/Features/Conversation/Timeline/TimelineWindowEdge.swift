@@ -4,10 +4,13 @@ import SwiftUI
 struct TimelineEdgeVisibility: Equatable, Sendable {
     let generation: Int
     let visible: Bool
+    // Live fill may pause while this control stays on screen; report that transition too.
+    var fillHoldsEdge = false
 }
 
 struct TimelineWindowEdge: View {
     let generation: Int
+    var fillHoldsEdge = false
     /// Reports visibility changes and button presses.
     let report: (TimelineEdgeVisibility, Bool) -> Void
 
@@ -20,11 +23,11 @@ struct TimelineWindowEdge: View {
             .foregroundStyle(Theme.Colors.actionText)
             .frame(maxWidth: .infinity)
             .padding(.vertical, Theme.Spacing.m)
-            .onGeometryChange(for: TimelineEdgeVisibility.self) { [generation] geometry in
+            .onGeometryChange(for: TimelineEdgeVisibility.self) { [generation, fillHoldsEdge] geometry in
                 let visible = geometry.bounds(of: .scrollView).map {
                     $0.height > 0 && $0.minY <= 0 && $0.maxY >= geometry.size.height
                 } ?? false
-                return TimelineEdgeVisibility(generation: generation, visible: visible)
+                return TimelineEdgeVisibility(generation: generation, visible: visible, fillHoldsEdge: fillHoldsEdge)
             } action: { sample in
                 report(sample, false)
             }

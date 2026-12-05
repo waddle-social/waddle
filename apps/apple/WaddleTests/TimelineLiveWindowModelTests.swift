@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class TimelineLiveWindowModelTests: XCTestCase {
-    func testSwitchAndOrderAndInitialDestinationControlFirstPaint() {
+    func testSwitchAndOrderAndInitialDestinationControlFirstPaint() throws {
         let timeline = ConversationTimeline(conversation: roomConversation)
         timeline.publish((0..<120).map { row($0) })
         for newestFirst in [false, true] {
@@ -15,10 +15,19 @@ final class TimelineLiveWindowModelTests: XCTestCase {
             XCTAssertEqual(model.renderedRange, newestFirst ? 0..<120 : 95..<120)
         }
         for target in [90, 100] {
-            let model = TimelineWindowModel()
-            model.synchronize(with: timeline, reveal: timeline.feedIndex.id(at: target), keepsNewestRowsLive: true)
-            XCTAssertEqual(model.mode, target == 100 ? .live : .lazy)
-            XCTAssertEqual(model.scroll?.destination, .reveal(timeline.feedIndex.id(at: target)))
+            let id = timeline.feedIndex.id(at: target)
+            for reveal in [true, false] {
+                let model = TimelineWindowModel()
+                model.synchronize(with: timeline, reveal: reveal ? id : nil, unread: reveal ? nil : id,
+                                  keepsNewestRowsLive: true)
+                XCTAssertEqual(model.mode, .lazy)
+                XCTAssertEqual(model.renderedRange, model.window.range)
+                XCTAssertEqual(model.scroll?.destination, reveal ? .reveal(id) : .unread(id))
+                try finishScroll(model)
+                XCTAssertEqual(model.mode, .lazy)
+                reportLazyMarker(model)
+                XCTAssertEqual(model.mode, .live)
+            }
         }
         let disabled = TimelineWindowModel()
         disabled.synchronize(with: timeline)
@@ -129,10 +138,17 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange, rendered)
         XCTAssertNil(model.scroll)
 
-        // Near enough to follow does not give permission to trim.
+        // Near enough to follow does not mean pinned enough to fill.
         model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
         XCTAssertTrue(model.isAtLiveEdge)
         XCTAssertFalse(model.isMarkerOnScreen)
+        advance(model, in: timeline)
+        XCTAssertEqual(model.renderedRange, rendered)
+        XCTAssertNil(model.scroll)
+
+        let effectsUpdate = model.scrollUpdate
+        reportLiveMarker(model, near: true)
+        XCTAssertGreaterThan(model.scrollUpdate, effectsUpdate)
         advance(model, in: timeline)
         XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
         XCTAssertEqual(model.renderedRange.upperBound, rendered.upperBound)
@@ -187,8 +203,8 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         timeline.publish(timeline.items + (2_140..<2_191).map { row($0, live: true) })
         synchronize(model, with: timeline)
         try finishScroll(model)
-        reportLazyMarker(model)
-        // A single live arrival now trims the oversized lazy window.
+        XCTAssertEqual(model.mode, .live)
+        // A single live arrival now trims the oversized live window.
         timeline.publish(timeline.items + [row(2_191, live: true)])
         synchronize(model, with: timeline)
         try finishScroll(model)
@@ -220,14 +236,19 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         model.liveMarker(onScreen: true, near: true, generation: model.completedScrollGeneration)
 
         reportOlderControl(model, in: timeline)
+        XCTAssertEqual(model.mode, .live, "Keep filling when both ends of the partial list fit")
+        XCTAssertNil(model.scroll)
+
+        reportLiveMarker(model, near: false)
+        reportOlderControl(model, in: timeline)
         XCTAssertEqual(model.mode, .lazy)
         XCTAssertEqual(model.renderedRange, model.window.range)
         XCTAssertEqual(model.scroll?.destination, .keepPlace(oldest, atTop: true))
     }
 
-    func testOwnSendAtLiveEdgeInGrownLazyWindowTrimsAndReturnsToLive() throws {
+    func testOwnSendAtLiveEdgeInGrownLazyWindowTrimsAndReturnsToLive() async throws {
         let (timeline, model) = makeTimeline()
-        try growLazyWindow(model, in: timeline)
+        try await growLazyWindow(model, in: timeline)
         reportLazyMarker(model)
         XCTAssertEqual(model.mode, .lazy)
         XCTAssertEqual(model.window.range.count, 300)
@@ -244,9 +265,9 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
     }
 
-    func testBurstAtLiveEdgeStaysLazyUntilAQualifyingArrival() throws {
+    func testBurstAtLiveEdgeStaysLazyUntilAQualifyingArrival() async throws {
         let (timeline, model) = makeTimeline()
-        try growLazyWindow(model, in: timeline)
+        try await growLazyWindow(model, in: timeline)
         reportLazyMarker(model)
 
         timeline.publish(timeline.items + (2_000..<2_060).map { row($0, live: true) })
@@ -266,10 +287,10 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange, 2_036..<2_061)
     }
 
-    func testJumpToLatestReentersWhenScrollSettlesWithoutAnotherPublication() throws {
+    func testJumpToLatestReentersWhenScrollSettlesWithoutAnotherPublication() async throws {
         for edgeBeforeSettlement in [false, true] {
             let (timeline, model) = makeTimeline()
-            try growLazyWindow(model, in: timeline)
+            try await growLazyWindow(model, in: timeline)
             for _ in 0..<2 {
                 model.grow(in: timeline.feedIndex)
                 try finishScroll(model)
@@ -318,6 +339,172 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         }
     }
 
+    func testLiveDestinationCancelsLandingFollow() throws {
+        for destination in ["reveal", "unread", "keyboard"] {
+            let (timeline, model) = makeTimeline(count: 120)
+            let opening = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(opening))
+            model.endScrolling(opening) // No marker report yet: still landing.
+            let id = timeline.feedIndex.id(at: 100)
+            switch destination {
+            case "reveal":
+                model.synchronize(with: timeline, reveal: id, keepsNewestRowsLive: true)
+            case "unread":
+                model.synchronize(with: timeline, unread: id, keepsNewestRowsLive: true)
+            default:
+                model.focus(id, in: timeline.feedIndex)
+            }
+            let scroll = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(scroll))
+            model.endScrolling(scroll)
+            reportLiveMarker(model, near: false)
+            XCTAssertEqual(model.mode, .live)
+            XCTAssertNil(model.scroll, destination)
+            XCTAssertFalse(model.isAtLiveEdge, destination)
+        }
+    }
+
+    func testArrivalsWhileAwayExtendOnlyTheNewestEndWithoutScrolling() throws {
+        for count in [51, 500] {
+            let (timeline, model) = makeTimeline()
+            try finishScroll(model)
+            for _ in 0..<25 {
+                advance(model, in: timeline)
+                try finishScroll(model)
+            }
+            let oldRange = model.renderedRange
+            XCTAssertEqual(oldRange, model.window.range)
+            let oldChunks = model.chunks
+            reportLiveMarker(model, near: false)
+
+            timeline.publish(timeline.items + (2_000..<(2_000 + count)).map { row($0, live: true) })
+            synchronize(model, with: timeline)
+            XCTAssertEqual(model.mode, .live)
+            XCTAssertEqual(model.renderedRange, oldRange.lowerBound..<(oldRange.upperBound + count))
+            XCTAssertEqual(Array(model.chunks.prefix(oldChunks.count)), oldChunks)
+            XCTAssertEqual(model.chunks.flatMap(\.rowIDs), Array(timeline.feedIndex.ids[model.renderedRange]))
+            XCTAssertNil(model.scroll)
+        }
+    }
+
+    func testDeferredTargetPreventsReentryBeforeAndAfterLazyStackAppears() async throws {
+        for reveal in [true, false] {
+            let (timeline, model) = makeTimeline(count: 120)
+            try finishScroll(model)
+            let id = timeline.feedIndex.id(at: 20)
+            func request() {
+                model.synchronize(with: timeline, reveal: reveal ? id : nil, unread: reveal ? nil : id,
+                                  keepsNewestRowsLive: true)
+            }
+            request()
+            XCTAssertEqual(model.mode, .lazy)
+            XCTAssertTrue(model.awaitsLazyStack)
+            XCTAssertNil(model.scroll)
+            reportLazyMarker(model)
+            XCTAssertEqual(model.mode, .lazy)
+            await appearLazyStack(model)
+            model.setAtLiveEdge(false)
+            reportLazyMarker(model)
+            XCTAssertEqual(model.mode, .lazy)
+            request()
+            XCTAssertEqual(model.scroll?.destination, reveal ? .reveal(id) : .unread(id))
+        }
+    }
+
+    func testMissingKeyboardTargetCancelsWhenLazyScrollIsReleased() async throws {
+        let (timeline, model) = makeTimeline(count: 120)
+        try finishScroll(model)
+        let id = timeline.feedIndex.id(at: 90)
+        model.focus(id, in: timeline.feedIndex)
+        let pending = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.awaitsLazyStack)
+        timeline.publish(timeline.items.filter { $0.presentationID != id })
+        synchronize(model, with: timeline)
+        await appearLazyStack(model)
+
+        XCTAssertFalse(model.beginScrolling(pending))
+        XCTAssertFalse(model.isScrollPending)
+    }
+
+    func testEmptyTerminalHistoryPageAllowsReentryWithoutPublication() async throws {
+        let (timeline, model) = makeTimeline(count: 3)
+        try finishScroll(model)
+        let revision = timeline.revision
+        model.reachedLiveOlderEnd(
+            range: model.renderedRange, revision: revision, generation: model.completedScrollGeneration,
+            controlVisible: false, historyActionable: true, explicit: false
+        )
+        XCTAssertEqual(model.mode, .lazy)
+        await appearLazyStack(model)
+        XCTAssertTrue(model.historyLoadMustWait())
+        try finishScroll(model)
+        reportLazyMarker(model)
+        XCTAssertEqual(model.mode, .lazy)
+        XCTAssertTrue(model.takeWaitingHistoryLoad())
+        XCTAssertEqual(model.mode, .lazy)
+        var history = HistoryState()
+        history.hasLoadedLatest = true
+        history.isLoading = true
+        model.historyStateChanged(history)
+        XCTAssertEqual(model.mode, .lazy)
+        history.isLoading = false
+        history.hasMoreOlder = false
+        model.historyStateChanged(history)
+        XCTAssertEqual(model.mode, .lazy, "Release the deferred load before replacing its header")
+        model.historyLoadFinished(history)
+        XCTAssertEqual(timeline.revision, revision)
+        XCTAssertEqual(model.mode, .live)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+    }
+
+    func testClearingHistoryWaitWhenHeaderDisappearsAllowsReentry() async throws {
+        let (timeline, model) = makeTimeline(count: 3)
+        try finishScroll(model)
+        model.reachedLiveOlderEnd(
+            range: model.renderedRange, revision: timeline.revision, generation: model.completedScrollGeneration,
+            controlVisible: false, historyActionable: true, explicit: false
+        )
+        await appearLazyStack(model)
+        XCTAssertTrue(model.historyLoadMustWait())
+        try finishScroll(model)
+        reportLazyMarker(model)
+        XCTAssertEqual(model.mode, .lazy)
+        model.historyHeaderDisappeared()
+        XCTAssertEqual(model.mode, .live)
+    }
+
+    func testOlderControlSwitchesWhenMarkerIsNearButFillIsPaused() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        XCTAssertTrue(model.isAtLiveEdge)
+        XCTAssertFalse(model.canFillLive)
+
+        // With a tall viewport the reader can reach the older end without getting
+        // outside the 48-point near-edge band. The rest must still be reachable.
+        reportOlderControl(model, in: timeline)
+        XCTAssertEqual(model.mode, .lazy)
+    }
+
+    func testOlderControlActivationStillSwitchesDuringPinnedFill() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        XCTAssertTrue(model.canFillLive)
+        model.reachedLiveOlderEnd(
+            range: model.renderedRange, revision: timeline.revision, generation: model.completedScrollGeneration,
+            controlVisible: true, historyActionable: false, explicit: true
+        )
+        XCTAssertEqual(model.mode, .lazy)
+    }
+
+    private func appearLazyStack(_ model: TimelineWindowModel) async {
+        model.lazyStackAppeared()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertFalse(model.awaitsLazyStack)
+    }
+
     private func makeTimeline(count: Int = 2_000) -> (ConversationTimeline, TimelineWindowModel) {
         let timeline = ConversationTimeline(conversation: roomConversation)
         timeline.publish((0..<count).map { row($0) })
@@ -359,11 +546,12 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         )
     }
 
-    private func growLazyWindow(_ model: TimelineWindowModel, in timeline: ConversationTimeline) throws {
+    private func growLazyWindow(_ model: TimelineWindowModel, in timeline: ConversationTimeline) async throws {
         try finishScroll(model)
         reportLiveMarker(model, near: false)
         reportOlderControl(model, in: timeline)
         XCTAssertEqual(model.mode, .lazy)
+        await appearLazyStack(model)
         try finishScroll(model)
         model.grow(in: timeline.feedIndex)
         try finishScroll(model)

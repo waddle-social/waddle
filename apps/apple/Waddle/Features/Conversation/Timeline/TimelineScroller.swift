@@ -149,7 +149,9 @@ struct TimelineScroller: View {
     private func olderEnd(_ timeline: ConversationTimeline) -> some View {
         if model.window.reachesOldest {
             // The last grow shows the header for a moment before the list is put back in place.
-            TimelineHistoryHeader(state: session.history.state(of: conversation), header: header, onLoadOlder: loadOlder)
+            let state = session.history.state(of: conversation)
+            TimelineHistoryHeader(state: state, header: header, onLoadOlder: loadOlder)
+                .onChange(of: state) { _, state in model.historyStateChanged(state) }
                 .onDisappear { model.historyHeaderDisappeared() }
                 .onChange(of: model.isScrollPending) {
                     if model.takeWaitingHistoryLoad() { loadOlder() }
@@ -170,11 +172,22 @@ struct TimelineScroller: View {
     }
 
     private func loadOlder() {
-        guard model.mode == .lazy, model.window.reachesOldest, !model.historyLoadMustWait() else { return }
         let state = session.history.state(of: conversation)
+        guard model.mode == .lazy, model.window.reachesOldest else {
+            model.historyLoadFinished(state)
+            return
+        }
+        guard !model.historyLoadMustWait() else { return }
         // A failed load retries through here too ("Try again").
-        guard !state.isLoading, state.failed || (state.hasLoadedLatest && state.hasMoreOlder) else { return }
-        Task { await session.loadOlder(conversation) }
+        guard !state.isLoading, state.failed || (state.hasLoadedLatest && state.hasMoreOlder) else {
+            model.historyLoadFinished(state)
+            return
+        }
+        Task {
+            await session.loadOlder(conversation)
+            // An empty terminal page changes history state without publishing any rows.
+            model.historyLoadFinished(session.history.state(of: conversation))
+        }
     }
 
     private func keyboardMove(in timeline: ConversationTimeline) -> MessageFocus.WindowMove? {

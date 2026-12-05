@@ -7,6 +7,38 @@ import XCTest
 
 @MainActor
 final class ThreadViewportTests: XCTestCase {
+    func testMeasuredThreadRowsReceiveTheGalleryAction() async throws {
+        let sample = SampleSession()
+        var shortRoot = tallRoot()
+        shortRoot.body = "Release note"
+        let root = try ingest(shortRoot, into: sample)
+        let known = try ingest(reply(2), into: sample)
+        let timeline = HostedReplyTimeline(root: root, replies: [known], newestFirst: false)
+        var inspected: Set<String> = []
+        var openings: [String: TimelineOpenImage] = [:]
+        timeline.measurements.rowProbe = { id in
+            AnyView(ThreadImageOpeningProbe { opening in
+                inspected.insert(id)
+                openings[id] = opening
+            })
+        }
+        defer { timeline.measurements.rowProbe = nil }
+
+        try await withTimeline(timeline, sample: sample) { host in
+            let rowIDs = [root.presentationID, known.presentationID]
+            try await host.wait("both measured rows read their environment") {
+                Set(rowIDs).isSubset(of: inspected)
+            }
+            let url = try XCTUnwrap(URL(string: "https://example.com/photo.jpg"))
+            for id in rowIDs {
+                let opening = try XCTUnwrap(openings[id], "The gallery action is available to the measured row")
+                let selection = MediaGallery.Image.ID(row: id, source: .inline(url))
+                opening.open(selection)
+                XCTAssertEqual(timeline.gallerySelection, selection)
+            }
+        }
+    }
+
     func testChatOrderRequestsOlderRepliesWhenTheControlFits() async throws {
         let sample = SampleSession()
         var shortRoot = tallRoot()
@@ -130,6 +162,7 @@ private final class HostedReplyTimeline {
     var replies: [TimelineItem]
     var history = ThreadHistoryStore.State.loadingLatest
     private(set) var olderRequests = 0
+    var gallerySelection: MediaGallery.Image.ID?
     var visibleRoot: ThreadViewport.Row? { measurements.rows.first { $0.id == root.presentationID } }
 
     init(root: TimelineItem, replies: [TimelineItem], newestFirst: Bool) {
@@ -159,8 +192,20 @@ private struct HostedThreadContent: View {
             ),
             replies: timeline.replies, root: .row(id: timeline.root.presentationID), replyCount: timeline.replies.count,
             history: timeline.history, loadOlder: timeline.loadOlder,
-            openGallery: { _ in }, measurements: timeline.measurements
+            openGallery: { timeline.gallerySelection = $0 }, measurements: timeline.measurements
         )
+    }
+}
+
+private struct ThreadImageOpeningProbe: View {
+    @Environment(\.timelineOpenImage) private var opening
+    let report: (TimelineOpenImage?) -> Void
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear { report(opening) }
     }
 }
 #endif

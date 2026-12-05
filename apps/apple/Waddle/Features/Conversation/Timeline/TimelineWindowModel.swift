@@ -29,7 +29,7 @@ final class TimelineWindowModel {
     /// What the pill shows. It follows `isAtLiveEdge` once leaving has settled, because the
     /// marker comes and goes within a few layout passes while a list opens.
     @ObservationIgnored private var showsAway = false
-    // Exact geometry only permits trimming. It does not drive any view.
+    // Exact geometry permits trimming and staged fill, not near-edge following.
     @ObservationIgnored private(set) var isMarkerOnScreen = false
     @ObservationIgnored private(set) var completedScrollGeneration = 0
     @ObservationIgnored private var inFlight: [Scroll] = []
@@ -42,6 +42,7 @@ final class TimelineWindowModel {
     @ObservationIgnored private var deferredKeyboardTarget: String?
     @ObservationIgnored private var hasRevealed = false
     @ObservationIgnored private var historyLoadWaits = false
+    @ObservationIgnored private var deferredHistoryLoadInProgress = false
 
     @ObservationIgnored private(set) var mode = TimelineListMode.lazy
     @ObservationIgnored private var projection = TimelineLiveProjection()
@@ -57,6 +58,7 @@ final class TimelineWindowModel {
     /// After the switch to the lazy list, scrolls and scroll requests wait until that stack
     /// exists and has been laid out: a scroll issued in the update that creates it goes nowhere.
     @ObservationIgnored private(set) var awaitsLazyStack = false
+    @ObservationIgnored private var hasDeferredTarget = false
     private static let maxLandingAttempts = 5
     // Effects and end markers observe this, not the feed's invalidation.
     private(set) var scrollUpdate = 0
@@ -73,8 +75,12 @@ final class TimelineWindowModel {
     var renderedRange: Range<Int> { mode == .live ? projection.range : window.range }
     var chunks: [TimelineChunks.Chunk] { projection.partition.chunks }
     var canFillLive: Bool {
-        mode == .live && isAtLiveEdge && !isScrollPending && liveMarkerGeneration == completedScrollGeneration
+        mode == .live && isMarkerOnScreen && !isScrollPending && liveMarkerGeneration == completedScrollGeneration
             && projection.range.lowerBound > window.range.lowerBound
+    }
+    /// Before a new geometry sample, the last near-edge report still describes the landing.
+    var fillHoldsEdge: Bool {
+        isMarkerOnScreen || (isAtLiveEdge && liveMarkerGeneration != completedScrollGeneration)
     }
     /// Read by views that must be re-evaluated with the list, whatever SwiftUI makes of their inputs.
     var listUpdate: Int { invalidation }
@@ -110,17 +116,16 @@ final class TimelineWindowModel {
         let target = (reveal ?? unread).flatMap { index.position(of: $0) }
         if !hasOpened {
             hasOpened = !index.isEmpty
-            if eligible {
+            mode = TimelineListMode.initial(eligible: eligible, targetPosition: target)
+            if mode == .live {
                 projection.reset(in: window.range, index: index, count: firstPaintCount)
-                mode = TimelineListMode.initial(eligible: true, renderedRange: projection.range, targetPosition: target)
-                if mode == .live { landingAttempts = 0 }
-                if mode == .lazy, target != nil {
+                landingAttempts = 0
+            } else {
+                landingAttempts = nil
+                if eligible, target != nil {
                     awaitsLazyMarker = true
                     isAtLiveEdge = false
                 }
-            } else {
-                mode = .lazy
-        landingAttempts = nil
             }
         } else if mode == .live {
             if published { projection.resolve(in: window.range, index: index, firstPaintCount: firstPaintCount) }
@@ -128,7 +133,7 @@ final class TimelineWindowModel {
             let grewOlder = window.range.count > oldWindowCount
                 && oldWindowFirst.flatMap { index.position(of: $0) }.map { $0 > window.range.lowerBound } == true
             if TimelineListMode.mustLeave(
-                eligible: eligible, renderedRange: projection.range, targetPosition: target, windowGrew: grewOlder
+                canStayLive: canStayLive, renderedRange: projection.range, targetPosition: target, windowGrew: grewOlder
             ) {
                 leaveLive(
                     keeping: target == nil && scroll == nil ? oldestRendered : nil,
@@ -136,7 +141,8 @@ final class TimelineWindowModel {
                 )
             }
         }
-        if awaitsLazyStack, reveal != nil || unread != nil {
+        hasDeferredTarget = awaitsLazyStack && (reveal != nil || unread != nil)
+        if hasDeferredTarget {
             // Handle the request once the lazy stack is there, exactly as that list always has:
             // widen its window, then scroll.
             revealRequest = seenReveal
@@ -165,8 +171,15 @@ final class TimelineWindowModel {
         )
     }
 
+    private var canStayLive: Bool {
+        TimelineListMode.canStayLive(
+            enabled: enabled, newestFirst: newestFirst, range: window.range, indexCount: previousIndex?.count ?? 0
+        )
+    }
+
     private func reenterIfPossible() {
-        guard mode == .lazy, !historyLoadWaits, let index = previousIndex, !index.isEmpty,
+        guard mode == .lazy, !awaitsLazyStack, !hasDeferredTarget, !historyLoadWaits,
+              !deferredHistoryLoadInProgress, let index = previousIndex, !index.isEmpty,
               TimelineListMode.canReenter(eligible: eligible, isAtLiveEdge: isAtLiveEdge,
                                          isScrollPending: isScrollPending) else { return }
         mode = .live
@@ -208,8 +221,10 @@ final class TimelineWindowModel {
         guard mode == .live, landingAttempts == nil || explicit, !range.isEmpty, range == renderedRange,
               revision == self.revision,
               generation == completedScrollGeneration,
+              // Both ends can fit before the first paint has filled the viewport.
+              explicit || !controlVisible || !fillHoldsEdge || range == window.range,
               TimelineListMode.mustLeave(
-                eligible: eligible, renderedRange: range, olderControlVisible: controlVisible,
+                canStayLive: canStayLive, renderedRange: range, olderControlVisible: controlVisible,
                 historyHeaderVisible: !controlVisible, historyActionable: historyActionable,
                 explicit: explicit, isScrollPending: isScrollPending
               ) else { return }
@@ -236,10 +251,12 @@ final class TimelineWindowModel {
         }
         let fresh = liveMarkerGeneration != generation
         liveMarkerGeneration = generation
+        let markerChanged = isMarkerOnScreen != onScreen
         setAtLiveEdge(near)
         isMarkerOnScreen = onScreen
         // A fill may resume only after geometry has described the completed scroll.
-        if fresh { scrollUpdate += 1 }
+        // Moving within the near-edge band can also pause or resume it.
+        if fresh || markerChanged { scrollUpdate += 1 }
     }
 
     func estimateFirstPaint(viewport: Double, height: Double, count: Int) {
@@ -289,7 +306,10 @@ final class TimelineWindowModel {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.awaitsLazyStack else { return }
             self.awaitsLazyStack = false
-            self.invalidation += 1
+            // A marker that arrived during the wait may now qualify, but not
+            // while the next synchronization still owes a reveal/unread scroll.
+            self.reenterIfPossible()
+            if self.mode == .lazy { self.invalidation += 1 }
         }
     }
 
@@ -300,7 +320,7 @@ final class TimelineWindowModel {
     }
 
     func setMarkerOnScreen(_ visible: Bool, generation: Int) {
-        guard generation == completedScrollGeneration else { return }
+        guard generation == completedScrollGeneration, !hasDeferredTarget else { return }
         if awaitsLazyMarker, mode == .lazy {
             guard visible else { return }
             if isScrollPending {
@@ -348,7 +368,7 @@ final class TimelineWindowModel {
         }
         let latest = scroll?.destination ?? inFlight.last?.destination
         guard latest != .keyboard(id) else { return }
-        if mode == .live, TimelineListMode.mustLeave(eligible: eligible, renderedRange: projection.range, targetPosition: position) {
+        if mode == .live, TimelineListMode.mustLeave(canStayLive: canStayLive, renderedRange: projection.range, targetPosition: position) {
             leaveLive(keeping: nil)
         }
         schedule(.keyboard(id))
@@ -370,24 +390,50 @@ final class TimelineWindowModel {
     /// The history header appeared while the list was still being put in place. It loads when
     /// that is over, if it is still laid out then.
     func historyLoadMustWait() -> Bool {
+        if historyLoadWaits, !isScrollPending { deferredHistoryLoadInProgress = true }
         historyLoadWaits = isScrollPending
         return historyLoadWaits
     }
 
     func historyHeaderDisappeared() {
+        guard historyLoadWaits else { return }
         historyLoadWaits = false
+        reenterIfPossible()
     }
 
     func takeWaitingHistoryLoad() -> Bool {
         guard historyLoadWaits, !isScrollPending else { return false }
         historyLoadWaits = false
+        // Do not replace the header between releasing its wait and starting the load.
+        deferredHistoryLoadInProgress = true
         return true
     }
 
-    func beginScrolling(_ rendered: Scroll) -> Bool {
+    func historyLoadFinished(_ state: HistoryState) {
+        guard deferredHistoryLoadInProgress else { return }
+        deferredHistoryLoadInProgress = false
+        historyStateChanged(state)
+    }
+
+    func historyStateChanged(_ state: HistoryState) {
+        // Do not bounce back into a visible retry header and start the failed load again.
+        guard !state.isLoading, !state.failed else { return }
+        reenterIfPossible()
+    }
+
+    func beginScrolling(_ rendered: Scroll, focused: String? = nil) -> Bool {
         guard scroll == rendered else { return false }
         scroll = nil
         inFlight.append(rendered)
+        switch rendered.destination {
+        case .latest, .follow: break
+        case .keepPlace(let id, _), .reveal(let id), .unread(let id), .keyboard(let id):
+            // A publication during the deferred handoff may have removed the destination.
+            guard let position = previousIndex?.position(of: id), renderedRange.contains(position) else {
+                endScrolling(rendered, focused: focused)
+                return false
+            }
+        }
         return true
     }
 
@@ -402,7 +448,7 @@ final class TimelineWindowModel {
             if target == focused, !isJumping,
                let position = previousIndex?.position(of: target), window.range.contains(position) {
                 if mode == .live, TimelineListMode.mustLeave(
-                    eligible: eligible, renderedRange: projection.range, targetPosition: position
+                    canStayLive: canStayLive, renderedRange: projection.range, targetPosition: position
                 ) {
                     leaveLive(keeping: nil)
                 }
@@ -510,7 +556,9 @@ final class TimelineWindowModel {
         isMarkerOnScreen = false
         switch destination {
         case .latest, .follow: break
-        default: isArrivingAtLatest = false
+        default:
+            isArrivingAtLatest = false
+            landingAttempts = nil
         }
         generation += 1
         scroll = Scroll(generation: generation, destination: destination)

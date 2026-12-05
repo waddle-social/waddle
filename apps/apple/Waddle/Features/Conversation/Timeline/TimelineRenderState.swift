@@ -51,15 +51,22 @@ final class TimelineRowProbe {
     var onlyRowID: String?
     var growingRowID: String?
     var recordsEntries = false
-    private(set) var entries: [String: TimelineFeedEntry] = [:]
+    private var recordedEntries: [String: (entry: TimelineFeedEntry, owner: UUID)] = [:]
+    var entries: [String: TimelineFeedEntry] { recordedEntries.mapValues(\.entry) }
     fileprivate let growth = TimelineProbedRowGrowth()
 
     func growRow(by height: CGFloat) {
         growth.extraHeight += height
     }
 
-    fileprivate func recordEntry(_ entry: TimelineFeedEntry?, id: String) {
-        if recordsEntries { entries[id] = entry }
+    /// Entry ownership is independent of geometry: off-screen rows report entries too.
+    func recordEntry(_ entry: TimelineFeedEntry?, id: String, owner: UUID) {
+        guard recordsEntries else { return }
+        if let entry {
+            recordedEntries[id] = (entry, owner)
+        } else if recordedEntries[id]?.owner == owner {
+            recordedEntries[id] = nil
+        }
     }
 
     private var visible: [String: (frame: Frame, owner: UUID)] = [:]
@@ -96,7 +103,6 @@ private enum TimelineRowProbeKey: EnvironmentKey {
 
 struct TimelineRowProbing: ViewModifier {
     @Environment(\.timelineRowProbe) private var probe
-    @State private var owner = UUID()
     let id: String
     let entry: TimelineFeedEntry?
 
@@ -107,29 +113,47 @@ struct TimelineRowProbing: ViewModifier {
 
     func body(content: Content) -> some View {
         if let probe, probe.onlyRowID == nil || probe.onlyRowID == id {
-            testedContent(content, probe: probe)
-                .onGeometryChange(for: TimelineRowProbe.Frame?.self) { geometry in
-                    guard let viewport = geometry.bounds(of: .scrollView),
-                          viewport.intersects(CGRect(origin: .zero, size: geometry.size)) else { return nil }
-                    return TimelineRowProbe.Frame(
-                        id: id, top: -viewport.minY, height: geometry.size.height, viewportHeight: viewport.height
-                    )
-                } action: { probe.record($0, id: id, owner: owner) }
-                .onDisappear {
-                    probe.record(nil, id: id, owner: owner)
-                    probe.recordEntry(nil, id: id)
-                }
+            content.modifier(TimelineProbedRow(probe: probe, id: id, entry: entry))
         } else {
             content
         }
     }
+}
+
+/// Keep owner state out of the normal row path: only installed probes need it.
+private struct TimelineProbedRow: ViewModifier {
+    let probe: TimelineRowProbe
+    let id: String
+    let entry: TimelineFeedEntry?
+    @State private var owner = UUID()
+
+    init(probe: TimelineRowProbe, id: String, entry: TimelineFeedEntry?) {
+        self.probe = probe
+        self.id = id
+        self.entry = entry
+    }
+
+    func body(content: Content) -> some View {
+        testedContent(content)
+            .onGeometryChange(for: TimelineRowProbe.Frame?.self) { geometry in
+                guard let viewport = geometry.bounds(of: .scrollView),
+                      viewport.intersects(CGRect(origin: .zero, size: geometry.size)) else { return nil }
+                return TimelineRowProbe.Frame(
+                    id: id, top: -viewport.minY, height: geometry.size.height, viewportHeight: viewport.height
+                )
+            } action: { probe.record($0, id: id, owner: owner) }
+            .onDisappear {
+                probe.record(nil, id: id, owner: owner)
+                probe.recordEntry(nil, id: id, owner: owner)
+            }
+    }
 
     @ViewBuilder
-    private func testedContent(_ content: Content, probe: TimelineRowProbe) -> some View {
+    private func testedContent(_ content: Content) -> some View {
         if probe.growingRowID == id {
             content.padding(.bottom, probe.growth.extraHeight)
         } else if probe.recordsEntries {
-            content.onChange(of: entry, initial: true) { _, entry in probe.recordEntry(entry, id: id) }
+            content.onChange(of: entry, initial: true) { _, entry in probe.recordEntry(entry, id: id, owner: owner) }
         } else {
             content
         }
