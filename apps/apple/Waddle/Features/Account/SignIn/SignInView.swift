@@ -17,11 +17,14 @@ struct SignInView: View {
             errorMessage: app.errorMessage
         )
         .safeAreaInset(edge: .bottom) {
-            if app.isAddingAccount || !otherAccounts.isEmpty {
-                SignInAccountsBar(accounts: otherAccounts, isAddingAccount: app.isAddingAccount)
+            if isCancellable || !otherAccounts.isEmpty {
+                SignInAccountsBar(accounts: otherAccounts, isAddingAccount: isCancellable)
             }
         }
     }
+
+    /// Sign-in over the shell can always be closed.
+    private var isCancellable: Bool { app.isAddingAccount || app.isSigningInOverShell }
 
     /// Accounts this screen can switch to: every signed-in one while adding
     /// another, else all but the one asked to sign in again.
@@ -43,7 +46,7 @@ private struct SignInAccountsBar: View {
             if !accounts.isEmpty {
                 Menu {
                     ForEach(accounts) { account in
-                        Button("\(account.jid.description) on \(account.serverName)") {
+                        Button(account.jid.description) {
                             Task { await app.switchAccount(to: account.key) }
                         }
                     }

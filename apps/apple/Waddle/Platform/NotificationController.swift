@@ -14,6 +14,8 @@ final class NotificationController: NSObject {
     /// Accept or Decline on a call notification, with the call's session id.
     var onAnswerCall: ((AccountTarget, String) async -> Void)?
     var onDeclineCall: ((AccountTarget, String) async -> Void)?
+    /// A tap on a call notification itself, for the account it rings on.
+    var onShowCall: ((AccountTarget) async -> Void)?
     var showsPreviews = true
     var isDoNotDisturb: (AccountTarget?) -> Bool = { _ in false }
 
@@ -74,9 +76,19 @@ final class NotificationController: NSObject {
         ])
     }
 
-    /// Posts the ring for a call on a Mac, which plays its own ring. An
-    /// iPhone or iPad rings through the system's call screen instead.
-    func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: Account) {
+    /// Posts the ring for a call. The shown account's is silent: a Mac
+    /// plays its own ring, and an iPhone or iPad rings through the
+    /// system's call screen. A call on an account that is not shown has
+    /// neither, so its notification is `isAudible`.
+    func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: Account, isAudible: Bool = false) {
+        let content = Self.incomingCallContent(
+            sid: sid, callerName: callerName, isVideo: isVideo, account: account, isAudible: isAudible)
+        center.add(UNNotificationRequest(identifier: Self.callIdentifier(sid), content: content, trigger: nil))
+    }
+
+    nonisolated static func incomingCallContent(
+        sid: String, callerName: String, isVideo: Bool, account: Account, isAudible: Bool
+    ) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = callerName
         content.body = isVideo ? "Incoming video call" : "Incoming voice call"
@@ -87,7 +99,10 @@ final class NotificationController: NSObject {
             Identifier.callKey: sid,
         ]
         content.interruptionLevel = .timeSensitive
-        center.add(UNNotificationRequest(identifier: Self.callIdentifier(sid), content: content, trigger: nil))
+        // Whether it is heard is still the notification policy's call
+        // (Do Not Disturb, notifications off) when it is presented.
+        if isAudible { content.sound = .default }
+        return content
     }
 
     /// The call was answered, declined or is gone: its ring goes with it.
@@ -98,13 +113,13 @@ final class NotificationController: NSObject {
 
     private static func callIdentifier(_ sid: String) -> String { "call#\(sid)" }
 
-    /// A tap on the ring itself only brings Waddle forward, where the dock
-    /// shows the call.
+    /// A tap on the ring itself only brings Waddle forward, on the call's
+    /// account, where the dock shows the call.
     private func answerCall(_ action: String, sid: String, for account: AccountTarget) async {
         switch action {
         case Identifier.acceptCall: await onAnswerCall?(account, sid)
         case Identifier.declineCall: await onDeclineCall?(account, sid)
-        default: break
+        default: await onShowCall?(account)
         }
     }
 
@@ -144,7 +159,9 @@ final class NotificationController: NSObject {
     }
 
     /// Posts `alert` for `account` unless the user is already looking at it.
-    func post(_ alert: IncomingAlert, for account: Account, isVisible: Bool) {
+    /// `sharedWithAnotherAccount`: another connected account is in the
+    /// same room and posts the same message.
+    func post(_ alert: IncomingAlert, for account: Account, isVisible: Bool, sharedWithAnotherAccount: Bool = false) {
         guard !isVisible else { return }
         let policy = policy(for: .message, account: .key(account.key))
         guard policy.showAlert else { return }
@@ -169,16 +186,25 @@ final class NotificationController: NSObject {
             content.interruptionLevel = alert.mentionsMe ? .timeSensitive : .active
         }
         // The same identifier as the push for this message, so whichever
-        // arrives second replaces the first instead of adding a banner.
-        let request = UNNotificationRequest(identifier: alert.notificationID, content: content, trigger: nil)
+        // arrives second replaces the first instead of adding a banner;
+        // per account where two accounts would otherwise replace each other.
+        let identifier = alert.requestIdentifier(for: account.key, sharedWithAnotherAccount: sharedWithAnotherAccount)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         center.add(request)
     }
 
-    /// Removes delivered notifications for a conversation the user read.
-    func clear(_ conversation: ConversationID) {
+    /// Removes delivered notifications for a conversation read as the
+    /// account `belongs` picks. Two accounts can be in one room: reading it
+    /// as one leaves the other's notifications. One that names no account
+    /// (posted by a build without accounts) goes too.
+    func clear(_ conversation: ConversationID, where belongs: @escaping @Sendable (AccountTarget) -> Bool) {
         center.getDeliveredNotifications { notifications in
             let identifiers = notifications
-                .filter { Self.threadIdentifiers(of: conversation).contains($0.request.content.threadIdentifier) }
+                .filter { notification in
+                    let content = notification.request.content
+                    guard Self.threadIdentifiers(of: conversation).contains(content.threadIdentifier) else { return false }
+                    return Self.accountTarget(from: content.userInfo).map(belongs) ?? true
+                }
                 .map(\.request.identifier)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
         }
@@ -346,7 +372,6 @@ extension NotificationController: UNUserNotificationCenterDelegate {
                 Task { await self.onReply?(account, conversation, text) }
             case Identifier.markRead:
                 Task { await self.onMarkRead?(account, conversation) }
-                self.clear(conversation)
             default:
                 self.onOpenConversation?(account, conversation)
             }

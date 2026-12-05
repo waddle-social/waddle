@@ -2,14 +2,14 @@ import SwiftUI
 import WaddleKit
 
 extension EnvironmentValues {
-    @Entry var sidebarAccountKey: AccountKey?
+    @Entry var accountKey: AccountKey?
 }
 
 /// The room directory link and the space groups in the split sidebar.
 struct SidebarRoomsSection: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
-    @Environment(\.sidebarAccountKey) private var accountKey
+    @Environment(\.accountKey) private var accountKey
     let expansion: SidebarSpaceExpansion
     let searchResults: [Channel]?
 
@@ -107,7 +107,7 @@ struct SidebarServerHeading: View {
 struct RevealSidebarRoom: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
-    @Environment(\.sidebarAccountKey) private var accountKey
+    @Environment(\.accountKey) private var accountKey
     let expansion: SidebarSpaceExpansion
 
     private struct Selection: Equatable {

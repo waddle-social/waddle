@@ -15,6 +15,17 @@ public struct IncomingAlert: Hashable, Sendable {
     public let mentionsMe: Bool
 }
 
+extension IncomingAlert {
+    /// The identifier its notification is posted under for `account`.
+    /// Normally `notificationID`, which the push for the message collapses
+    /// on. When another connected account is in the same room both are
+    /// told of the same message under the same id, and one notification
+    /// would replace the other: each account's then carries its key.
+    public func requestIdentifier(for account: AccountKey, sharedWithAnotherAccount: Bool) -> String {
+        sharedWithAnotherAccount ? "\(account.rawValue):\(notificationID)" : notificationID
+    }
+}
+
 /// Owns one signed-in session: drives the `XmppPort`, routes its events
 /// into the stores, and exposes the conversation actions the UI calls.
 @MainActor

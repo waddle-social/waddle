@@ -214,7 +214,8 @@ final class ComposerDraftStore {
     static let shared = ComposerDraftStore()
 
     struct Key: Hashable {
-        let account: BareJID
+        /// Never the JID alone: two servers can serve the same JID text.
+        let account: AccountKey?
         let conversation: ConversationID
         let thread: String?
     }

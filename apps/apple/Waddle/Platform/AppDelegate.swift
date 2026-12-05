@@ -10,11 +10,11 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject {
     weak var appState: AppState?
-    private lazy var alertRegistrar = PushTokenRegistrar(kind: .alert) { [weak self] status in
-        self?.appState?.pushRegistrationStatus = status
+    private lazy var alertRegistrar = PushRegistrars(kind: .alert) { [weak self] account, status in
+        self?.appState?.setPushRegistrationStatus(status, for: account)
     }
     #if os(iOS)
-    private let voipRegistrar = PushTokenRegistrar(kind: .voip)
+    private let voipRegistrar = PushRegistrars(kind: .voip)
     private var voipRegistry: VoIPPushRegistry?
     #elseif os(macOS)
     private var isWaitingForCallTermination = false
@@ -22,16 +22,16 @@ final class AppDelegate: NSObject {
 
     func attach(_ appState: AppState) {
         self.appState = appState
+        alertRegistrar.attach(appState)
+        #if os(iOS)
+        voipRegistrar.attach(appState)
+        #endif
         if !appState.preferences.notificationsEnabled {
             alertRegistrar.setEnabled(false)
             #if os(iOS)
             voipRegistrar.setEnabled(false)
             #endif
         }
-        alertRegistrar.attach(appState)
-        #if os(iOS)
-        voipRegistrar.attach(appState)
-        #endif
         appState.preferences.onNotificationsEnabledChanged = { [weak self] in self?.applyPushPreference() }
         appState.finishPendingPushRegistration = { [weak self] coordinator in
             guard let self else { return }
@@ -41,17 +41,17 @@ final class AppDelegate: NSObject {
             #endif
         }
         // With push off the registrars only retire what is still queued.
-        appState.restartPushRegistration = { [weak self, weak appState] in
+        appState.restartPushRegistration = { [weak self, weak appState] account in
             guard let self, let appState else { return }
+            self.alertRegistrar.accountCameOnline(account)
             if appState.preferences.notificationsEnabled {
+                // The device answers with its token, for this account alone
+                // unless the token is new.
                 Self.registerForRemoteNotifications()
             }
-            self.alertRegistrar.startPendingRegistrationIfPossible()
             #if os(iOS)
-            if appState.preferences.notificationsEnabled, let token = self.voipRegistry?.token {
-                self.voipRegistrar.didRegister(deviceToken: token)
-            }
-            self.voipRegistrar.startPendingRegistrationIfPossible()
+            self.voipRegistrar.accountCameOnline(
+                account, known: appState.preferences.notificationsEnabled ? self.voipRegistry?.token : nil)
             #endif
         }
         #if os(iOS)
@@ -73,9 +73,9 @@ final class AppDelegate: NSObject {
             Task { await appState.notifications.requestAuthorization() }
             alertRegistrar.setEnabled(true)
             #if os(iOS)
-            appState.setVoIPPushEnabled?(appState.phase != .signedOut)
+            appState.setVoIPPushEnabled?(appState.hasSignedInAccount)
             #endif
-            appState.restartPushRegistration?()
+            for account in appState.connectedAccounts { appState.restartPushRegistration?(account) }
         } else {
             alertRegistrar.turnOff()
             Self.unregisterForRemoteNotifications()
@@ -83,7 +83,7 @@ final class AppDelegate: NSObject {
             voipRegistrar.turnOff()
             voipRegistry?.setEnabled(false)
             #endif
-            appState.pushRegistrationStatus = .waiting
+            appState.setPushRegistrationStatus(.waiting)
         }
     }
 
@@ -288,7 +288,7 @@ extension AppDelegate: UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        appState?.pushRegistrationStatus = .failed("Could not register for push notifications: \(error.localizedDescription)")
+        appState?.setPushRegistrationStatus(.failed("Could not register for push notifications: \(error.localizedDescription)"))
     }
 }
 #elseif os(macOS)
@@ -299,7 +299,7 @@ extension AppDelegate: NSApplicationDelegate {
         if !AppState.isHostingTests {
             AppUpdater.shared.start(
                 channel: { AppState.shared.preferences.updateChannel },
-                isCallLive: { AppState.shared.session?.coordinator.calls.state.isLive ?? false }
+                isCallLive: { AppState.shared.hasLiveCall }
             )
         }
         #endif
@@ -320,7 +320,7 @@ extension AppDelegate: NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        appState?.pushRegistrationStatus = .failed("Could not register for push notifications: \(error.localizedDescription)")
+        appState?.setPushRegistrationStatus(.failed("Could not register for push notifications: \(error.localizedDescription)"))
     }
 }
 #endif

@@ -37,6 +37,26 @@ struct AccountKeyTests {
 
 @Suite("Account registry")
 struct AccountRegistryTests {
+    /// A sign-in that finishes during a call must not take the call's
+    /// account off the screen.
+    @Test func anAccountCanBeAddedWithoutBeingShown() {
+        var registry = AccountRegistry()
+        let first = registry.upsertAndSelect(account(waddle, "rawkode@waddle.social"))
+        let second = registry.upsert(account(rawkodeChat, "rawkode@rawkode.chat"))
+        #expect(registry.accounts.map(\.key) == [first.key, second.key])
+        #expect(registry.activeKey == first.key)
+    }
+
+    @Test func addingAnAccountAgainClearsItsNeedToSignIn() {
+        var registry = AccountRegistry()
+        let first = registry.upsertAndSelect(account(waddle, "rawkode@waddle.social", at: 5))
+        registry.setNeedsSignIn(first.key, true)
+        let again = registry.upsert(account(waddle, "rawkode@waddle.social", at: 9))
+        #expect(again.needsSignIn == false)
+        #expect(again.addedAt == date(5))
+        #expect(registry.accounts.count == 1)
+    }
+
     @Test func theSameJIDOnTwoServersIsTwoAccounts() {
         var registry = AccountRegistry()
         let home = registry.upsertAndSelect(account(waddle, "rawkode@waddle.social"))

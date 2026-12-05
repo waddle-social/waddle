@@ -15,7 +15,7 @@ struct SettingsAccountSection: View {
                 // session here.
                 SettingsAccountRow(account: session.coordinator.account, name: session.coordinator.ownName)
                     .environment(session.coordinator)
-                server
+                FormValueRow(title: "Server", value: SignInServerLabel.text(for: session.account.origin))
                 AccountSignOutButton()
             } else {
                 server

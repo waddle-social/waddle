@@ -8,15 +8,25 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            switch app.phase {
-            case .launching:
-                LaunchView()
-            case .signedOut, .authorizing:
-                SignInView()
-            case .signedIn:
-                if let session = app.session {
-                    SignedInRoot(session: session)
-                        .id(ObjectIdentifier(session))
+            if let session = app.session {
+                // The shown account's shell stays up while one more account
+                // signs in: sign-in is a sheet over it, as on the web.
+                SignedInRoot(session: session)
+                    .id(ObjectIdentifier(session))
+                    .sheet(isPresented: signInSheet) {
+                        SignInView()
+                            .environment(app)
+                            .preferredColorScheme(app.preferences.appearance.colorScheme)
+                            #if os(macOS)
+                            .frame(minWidth: 520, minHeight: 600)
+                            #endif
+                    }
+            } else {
+                switch app.phase {
+                case .launching, .signedIn:
+                    LaunchView()
+                case .signedOut, .authorizing:
+                    SignInView()
                 }
             }
         }
@@ -31,6 +41,17 @@ struct RootView: View {
         }
         .onChange(of: app.preferences.showsNotificationPreviews, initial: true) { _, shows in
             app.notifications.showsPreviews = shows
+        }
+    }
+}
+
+private extension RootView {
+    /// Closing the sheet cancels the sign-in; the shell was never left.
+    var signInSheet: Binding<Bool> {
+        Binding {
+            app.isSigningInOverShell
+        } set: { isPresented in
+            if !isPresented { Task { await app.cancelAddAccount() } }
         }
     }
 }
@@ -75,7 +96,7 @@ private struct SignedInRoot: View {
         .environment(session.navigation)
         .environment(session.callStage)
         .environment(callLayout)
-        .environment(\.sidebarAccountKey, session.account.key)
+        .environment(\.accountKey, session.account.key)
         .environment(\.callMediaControls, session.callMedia)
         .environment(\.gifProxyOrigin, session.gifProxyOrigin)
         .advertisingSelfMute(
@@ -87,11 +108,9 @@ private struct SignedInRoot: View {
                 .environment(app)
                 .environment(session.coordinator)
                 .environment(session.navigation)
+                .environment(\.accountKey, session.account.key)
                 .environment(\.callMediaControls, session.callMedia)
                 .environment(\.gifProxyOrigin, session.gifProxyOrigin)
-        }
-        .onChange(of: session.coordinator.unread.total, initial: true) { _, total in
-            app.notifications.setBadge(total)
         }
         .onChange(of: session.coordinator.directory.leftRooms.map(\.roomJID), initial: true) { _, left in
             // Also a room left on another device while it is open here.
@@ -101,12 +120,8 @@ private struct SignedInRoot: View {
             // Also a room deleted on another device while it is open here.
             session.navigation.closeRooms(deleted)
         }
-        .onChange(of: app.preferences.sendsReadReceipts) { _, sends in
-            session.coordinator.sendsReadReceipts = sends
-        }
-        .onChange(of: app.preferences.sendsChatStates) { _, sends in
-            session.coordinator.sendsChatStates = sends
-        }
+        .onChange(of: app.preferences.sendsReadReceipts) { app.applyPrivacyPreferences() }
+        .onChange(of: app.preferences.sendsChatStates) { app.applyPrivacyPreferences() }
         .onChange(of: session.coordinator.connection == .online, initial: true) { _, isOnline in
             if isOnline, app.preferences.notificationsEnabled {
                 AppDelegate.registerForRemoteNotifications()

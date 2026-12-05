@@ -54,6 +54,22 @@ final class PushNotificationRoutingTests: XCTestCase {
         XCTAssertNil(NotificationController.accountTarget(from: ["call": "sid"]))
     }
 
+    /// The shown account's ring is played by the app, so its notification
+    /// is silent. An account that is not shown has no ringer: its
+    /// notification is the only thing to hear.
+    func testOnlyARingForAnAccountThatIsNotShownCarriesASound() {
+        let account = Account(origin: URL(string: "https://rawkode.chat")!, jid: BareJID(parsing: "rawkode@rawkode.chat")!)
+        let shown = NotificationController.incomingCallContent(
+            sid: "sid", callerName: "Ann", isVideo: false, account: account, isAudible: false)
+        let background = NotificationController.incomingCallContent(
+            sid: "sid", callerName: "Ann", isVideo: true, account: account, isAudible: true)
+        XCTAssertNil(shown.sound)
+        XCTAssertNotNil(background.sound)
+        XCTAssertEqual(background.title, "Ann")
+        XCTAssertEqual(background.body, "Incoming video call")
+        XCTAssertEqual(NotificationController.accountTarget(from: background.userInfo), .key(account.key))
+    }
+
     func testReadClearingCoversALocalAlertAndAPush() {
         let room = ConversationID.room(BareJID(parsing: "ice@rooms.waddle.test")!)
         XCTAssertEqual(
