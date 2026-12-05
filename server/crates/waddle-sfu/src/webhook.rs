@@ -209,6 +209,49 @@ impl LiveKitWebhookEvent {
     }
 }
 
+/// Deserialize an optional protobuf `int64` as LiveKit emits it.
+///
+/// LiveKit serializes webhook bodies with ProtoJSON, which encodes `int64`
+/// as a decimal JSON string (`"createdAt": "1782907200"`). Plain JSON
+/// numbers and `null` are accepted too; a malformed string or a value
+/// outside the `i64` range is a decode error.
+fn proto_int64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Int64Visitor;
+
+    impl serde::de::Visitor<'_> for Int64Visitor {
+        type Value = Option<i64>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an int64 as a JSON number, decimal string, or null")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            i64::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom(format!("int64 out of range: {v}")))
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            v.parse::<i64>()
+                .map(Some)
+                .map_err(|_| E::invalid_value(serde::de::Unexpected::Str(v), &self))
+        }
+    }
+
+    deserializer.deserialize_any(Int64Visitor)
+}
+
 /// Common shape for events that name a specific (room, participant).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ParticipantEnvelope {
@@ -221,7 +264,7 @@ pub struct ParticipantEnvelope {
     /// backward compatibility; when present it orders redelivered
     /// events so a stale re-executed join cannot roll a participant
     /// sid backward (#1612 review round 12).
-    #[serde(default, rename = "createdAt")]
+    #[serde(default, rename = "createdAt", deserialize_with = "proto_int64")]
     pub created_at: Option<i64>,
     pub room: RoomInfo,
     pub participant: ParticipantInfo,
@@ -233,7 +276,7 @@ pub struct ParticipantEnvelope {
 pub struct RoomEnvelope {
     pub id: Option<String>,
     /// See [`ParticipantEnvelope::created_at`].
-    #[serde(default, rename = "createdAt")]
+    #[serde(default, rename = "createdAt", deserialize_with = "proto_int64")]
     pub created_at: Option<i64>,
     pub room: RoomInfo,
 }
@@ -539,5 +582,52 @@ mod tests {
         };
         let event = LiveKitWebhookEvent::ParticipantLeft(env);
         assert_eq!(event.event_id(), Some("EV_42"));
+    }
+
+    fn created_at_of(value: serde_json::Value) -> Result<Option<i64>, serde_json::Error> {
+        let mut body = json!({ "event": "room_finished", "room": { "name": "r" } });
+        if let Some(v) = value_or_missing(value) {
+            body["createdAt"] = v;
+        }
+        match serde_json::from_value(body)? {
+            LiveKitWebhookEvent::RoomFinished(env) => Ok(env.created_at),
+            other => panic!("expected RoomFinished, got {other:?}"),
+        }
+    }
+
+    /// `Value::Bool(false)` is never a valid field value here, so the tests
+    /// use a unit marker for "omit the field".
+    fn value_or_missing(value: serde_json::Value) -> Option<serde_json::Value> {
+        (value != json!("<missing>")).then_some(value)
+    }
+
+    #[test]
+    fn created_at_accepts_protojson_string_number_null_and_missing() {
+        assert_eq!(
+            created_at_of(json!("1782907200")).unwrap(),
+            Some(1782907200)
+        );
+        assert_eq!(created_at_of(json!(1782907200)).unwrap(), Some(1782907200));
+        assert_eq!(created_at_of(json!("-5")).unwrap(), Some(-5));
+        assert_eq!(created_at_of(json!(i64::MAX)).unwrap(), Some(i64::MAX));
+        assert_eq!(created_at_of(json!(null)).unwrap(), None);
+        assert_eq!(created_at_of(json!("<missing>")).unwrap(), None);
+    }
+
+    #[test]
+    fn created_at_rejects_malformed_and_overflowing_values() {
+        for bad in [
+            json!(""),
+            json!("abc"),
+            json!("12.5"),
+            json!(" 1"),
+            json!("9223372036854775808"),
+            json!(9223372036854775808u64),
+            json!(1.5),
+            json!(true),
+            json!({}),
+        ] {
+            assert!(created_at_of(bad.clone()).is_err(), "should reject {bad}");
+        }
     }
 }
