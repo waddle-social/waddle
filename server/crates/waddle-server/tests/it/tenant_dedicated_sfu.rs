@@ -57,7 +57,8 @@ fn sfu_block() -> serde_json::Value {
 }
 
 fn manifest(tenant_id: &str, sfu: Option<serde_json::Value>) -> TenantManifestSpec {
-    let mut body = json!({"tenantId": tenant_id, "admins": [], "hostnames": [format!("chat.{tenant_id}")]});
+    let mut body =
+        json!({"tenantId": tenant_id, "admins": [], "hostnames": [format!("chat.{tenant_id}")]});
     if let Some(sfu) = sfu {
         body["calls"] = json!({ "sfu": sfu });
     }
