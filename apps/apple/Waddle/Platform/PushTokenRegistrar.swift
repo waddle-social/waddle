@@ -11,12 +11,8 @@ enum PushTokenKind: CaseIterable, Sendable {
 @MainActor
 protocol PushSessionHost: AnyObject {
     var server: URL { get }
-    /// The live session's coordinator, if someone is signed in.
+    /// The account's session's coordinator, while it has one.
     var pushCoordinator: SessionCoordinator? { get }
-}
-
-extension AppState: PushSessionHost {
-    var pushCoordinator: SessionCoordinator? { session?.coordinator }
 }
 
 /// Registers one token topic, fencing superseded attempts before retirement.

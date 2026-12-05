@@ -43,7 +43,7 @@ private struct SignInAccountsBar: View {
             if !accounts.isEmpty {
                 Menu {
                     ForEach(accounts) { account in
-                        Button("\(account.jid.description) on \(account.serverName)") {
+                        Button(account.jid.description) {
                             Task { await app.switchAccount(to: account.key) }
                         }
                     }

@@ -98,7 +98,8 @@ public final class AccountRuntimes<Session: AnyObject> {
             sessions[key] = session
             hooks.started(session, account)
         }.value
-        await sync()
+        // Its place among the live accounts may pause another.
+        reconcile()
     }
 
     /// Ends the account's session, with `stop` in place of the usual stop
@@ -112,7 +113,9 @@ public final class AccountRuntimes<Session: AnyObject> {
         await enqueue(key) { [hooks] in await (stop ?? hooks.stop)(session) }.value
     }
 
-    private func reconcile() {
+    /// As `sync()`, without waiting for what it starts: one account's slow
+    /// server never holds up whoever asked.
+    public func reconcile() {
         let registry = hooks.registry()
         if registry.activeKey != lastShown {
             lastShown = registry.activeKey

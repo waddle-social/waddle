@@ -1,30 +1,27 @@
 import SwiftUI
 import WaddleKit
 
-/// Every account on this device, as Android's account switcher lists
-/// them: the same person can be `rawkode@waddle.social` on one server and
-/// `rawkode@rawkode.chat` on another. Tap one to switch to it, or add
-/// another. Only the shown account is connected.
+/// Every account on this device, as Android's account sheet and the web's
+/// account rail list them: the same person can be `rawkode@waddle.social`
+/// on one server and `rawkode@rawkode.chat` on another. Each shows its
+/// tenant, whether it is connected and what is unread there. Tap one to
+/// show it, or add another; the others stay connected.
 struct SettingsAccountsSection: View {
     let app: AppState
     @State private var switching: AccountKey?
 
     var body: some View {
         Section {
-            ForEach(app.accounts.accounts) { account in
-                SettingsAccountSwitchRow(
-                    account: account,
-                    isCurrent: account.key == app.session?.account.key,
-                    isSwitching: switching == account.key
-                ) {
-                    switchTo(account.key)
+            ForEach(app.accountTiles) { tile in
+                AccountTileRow(tile: tile, isSwitching: switching == tile.id) {
+                    switchTo(tile)
                 }
                 .disabled(!app.canSwitchAccounts || switching != nil)
             }
             FormActionButton(title: "Add account", symbol: "person.crop.circle.badge.plus") {
                 Task { await app.beginAddAccount() }
             }
-            .disabled(!app.canSwitchAccounts || switching != nil)
+            .disabled(switching != nil)
         } header: {
             FormSectionHeader("Accounts")
         } footer: {
@@ -34,40 +31,49 @@ struct SettingsAccountsSection: View {
         }
     }
 
-    private func switchTo(_ key: AccountKey) {
-        guard key != app.session?.account.key else { return }
-        switching = key
+    private func switchTo(_ tile: AccountTile) {
+        guard !tile.isSelected else { return }
+        switching = tile.id
         Task {
-            await app.switchAccount(to: key)
+            await app.switchAccount(to: tile.id)
             switching = nil
         }
     }
 }
 
-/// An account: its address, its server, and whether it is the one shown
-/// or must sign in again.
-private struct SettingsAccountSwitchRow: View {
-    let account: Account
-    let isCurrent: Bool
-    let isSwitching: Bool
+/// An account in a list: its address, its tenant and connection, what is
+/// unread there, and whether it is the one shown.
+struct AccountTileRow: View {
+    let tile: AccountTile
+    var isSwitching = false
     let select: () -> Void
 
     var body: some View {
         Button(action: select) {
             HStack(spacing: Theme.Spacing.m) {
-                AvatarView(name: account.jid.localpart ?? account.jid.domain, size: Theme.Size.memberAvatar)
+                AvatarView(name: tile.jid.localpart ?? tile.jid.domain, size: Theme.Size.memberAvatar)
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle()
+                            .fill(tile.status.dotColor)
+                            .frame(width: Theme.Spacing.s, height: Theme.Spacing.s)
+                            .overlay(Circle().stroke(Theme.Colors.bg, lineWidth: 2))
+                            .accessibilityHidden(true)
+                    }
                 VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                    Text(account.jid.description)
+                    Text(tile.jid.description)
                         .huddleText(Theme.Typography.label)
                         .foregroundStyle(Theme.Colors.fg)
-                    Text(account.needsSignIn ? "\(account.serverName) · Sign in again" : account.serverName)
+                    Text("\(tile.label) · \(tile.status.title)")
                         .huddleText(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Colors.fgMuted)
+                        .foregroundStyle(tile.status == .needsSignIn ? Theme.Colors.warningText : Theme.Colors.fgMuted)
                 }
                 Spacer(minLength: Theme.Spacing.s)
+                if tile.unread > 0 {
+                    UnreadBadge(count: tile.unread)
+                }
                 if isSwitching {
                     ProgressView().controlSize(.small)
-                } else if isCurrent {
+                } else if tile.isSelected {
                     Image(systemName: "checkmark")
                         .huddleText(Theme.Typography.label)
                         .foregroundStyle(Theme.Colors.action)
@@ -79,7 +85,20 @@ private struct SettingsAccountSwitchRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
-        .accessibilityHint(Text(isCurrent ? "" : "Switches to this account"))
+        .accessibilityAddTraits(tile.isSelected ? .isSelected : [])
+        .accessibilityHint(Text(tile.isSelected ? "" : "Shows this account"))
+    }
+}
+
+private extension AccountStatus {
+    /// The web rail's dot: green connected, amber connecting, red when the
+    /// account must sign in again, muted otherwise.
+    var dotColor: Color {
+        switch self {
+        case .connected: Theme.Colors.success
+        case .connecting: Theme.Colors.warning
+        case .needsSignIn: Theme.Colors.danger
+        case .offline, .paused: Theme.Colors.fgMuted
+        }
     }
 }

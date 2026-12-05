@@ -14,6 +14,8 @@ final class NotificationController: NSObject {
     /// Accept or Decline on a call notification, with the call's session id.
     var onAnswerCall: ((AccountTarget, String) async -> Void)?
     var onDeclineCall: ((AccountTarget, String) async -> Void)?
+    /// A tap on a call notification itself, for the account it rings on.
+    var onShowCall: ((AccountTarget) async -> Void)?
     var showsPreviews = true
     var isDoNotDisturb: (AccountTarget?) -> Bool = { _ in false }
 
@@ -98,13 +100,13 @@ final class NotificationController: NSObject {
 
     private static func callIdentifier(_ sid: String) -> String { "call#\(sid)" }
 
-    /// A tap on the ring itself only brings Waddle forward, where the dock
-    /// shows the call.
+    /// A tap on the ring itself only brings Waddle forward, on the call's
+    /// account, where the dock shows the call.
     private func answerCall(_ action: String, sid: String, for account: AccountTarget) async {
         switch action {
         case Identifier.acceptCall: await onAnswerCall?(account, sid)
         case Identifier.declineCall: await onDeclineCall?(account, sid)
-        default: break
+        default: await onShowCall?(account)
         }
     }
 
@@ -174,11 +176,18 @@ final class NotificationController: NSObject {
         center.add(request)
     }
 
-    /// Removes delivered notifications for a conversation the user read.
-    func clear(_ conversation: ConversationID) {
+    /// Removes delivered notifications for a conversation read as the
+    /// account `belongs` picks. Two accounts can be in one room: reading it
+    /// as one leaves the other's notifications. One that names no account
+    /// (posted by a build without accounts) goes too.
+    func clear(_ conversation: ConversationID, where belongs: @escaping @Sendable (AccountTarget) -> Bool) {
         center.getDeliveredNotifications { notifications in
             let identifiers = notifications
-                .filter { Self.threadIdentifiers(of: conversation).contains($0.request.content.threadIdentifier) }
+                .filter { notification in
+                    let content = notification.request.content
+                    guard Self.threadIdentifiers(of: conversation).contains(content.threadIdentifier) else { return false }
+                    return Self.accountTarget(from: content.userInfo).map(belongs) ?? true
+                }
                 .map(\.request.identifier)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
         }
@@ -346,7 +355,6 @@ extension NotificationController: UNUserNotificationCenterDelegate {
                 Task { await self.onReply?(account, conversation, text) }
             case Identifier.markRead:
                 Task { await self.onMarkRead?(account, conversation) }
-                self.clear(conversation)
             default:
                 self.onOpenConversation?(account, conversation)
             }

@@ -32,20 +32,22 @@ public struct AccountRegistry: Equatable, Sendable {
     /// was added and clearing `needsSignIn`), and selects it.
     @discardableResult
     public mutating func upsertAndSelect(_ account: Account) -> Account {
-        let merged: Account
-        if let index = accounts.firstIndex(where: { $0.key == account.key }) {
-            var existing = accounts[index]
-            existing.needsSignIn = false
-            accounts[index] = existing
-            merged = existing
-        } else {
-            var added = account
-            added.needsSignIn = false
-            accounts.append(added)
-            merged = added
-        }
+        let merged = upsert(account)
         selectedKey = merged.key
         return merged
+    }
+
+    /// As `upsertAndSelect`, leaving the shown account as it is.
+    @discardableResult
+    public mutating func upsert(_ account: Account) -> Account {
+        if let index = accounts.firstIndex(where: { $0.key == account.key }) {
+            accounts[index].needsSignIn = false
+            return accounts[index]
+        }
+        var added = account
+        added.needsSignIn = false
+        accounts.append(added)
+        return added
     }
 
     /// Selects `key`; false (and nothing changes) when no account has it.

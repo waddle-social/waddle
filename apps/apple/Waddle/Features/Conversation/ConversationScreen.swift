@@ -5,6 +5,7 @@ import WaddleKit
 /// and composer.
 struct ConversationScreen: View {
     @Environment(SessionCoordinator.self) private var session
+    @Environment(\.sidebarAccountKey) private var accountKey
     let conversation: ConversationID
 
     init(conversation: ConversationID) {
@@ -15,7 +16,7 @@ struct ConversationScreen: View {
         ConversationContent(
             conversation: conversation,
             composer: ComposerDraftStore.shared.model(for: ComposerDraftStore.Key(
-                account: session.account.jid,
+                account: accountKey,
                 conversation: conversation,
                 thread: nil
             ))

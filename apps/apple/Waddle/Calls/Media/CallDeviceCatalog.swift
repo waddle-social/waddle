@@ -16,6 +16,10 @@ final class CallDeviceCatalog {
     @ObservationIgnored private let cameraChoiceChanged: @MainActor () async -> Void
     @ObservationIgnored private nonisolated(unsafe) var deviceObservers: [any NSObjectProtocol] = []
 
+    #if os(macOS)
+    private static let catalogs = NSHashTable<CallDeviceCatalog>.weakObjects()
+    #endif
+
     init(defaults: UserDefaults, capture: any CallCaptureSources, cameraChoiceChanged: @escaping @MainActor () async -> Void) {
         self.defaults = defaults
         self.capture = capture
@@ -23,8 +27,13 @@ final class CallDeviceCatalog {
         devicePreferences = CallDevicePreferences(stored: defaults.dictionary(forKey: Self.devicePreferencesKey))
         #if os(macOS)
         // A headset plugged in mid-call is offered at once, and one the person chose comes back into use.
-        AudioManager.shared.onDeviceUpdate = { [weak self] _ in
-            Task { @MainActor in await self?.refreshDevices() }
+        // The audio manager has one callback for the process and every
+        // account's session has a catalog: all of them hear it.
+        Self.catalogs.add(self)
+        AudioManager.shared.onDeviceUpdate = { _ in
+            Task { @MainActor in
+                for catalog in Self.catalogs.allObjects { await catalog.refreshDevices() }
+            }
         }
         #endif
         // A camera plugged in or pulled out: the list follows, and so does a camera that is on.
