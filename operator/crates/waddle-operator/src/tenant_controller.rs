@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +11,9 @@ use kube::runtime::events::{Event, EventType, Recorder};
 use kube::{Client, Resource, ResourceExt};
 use serde_json::json;
 use waddle_operator_crd::{
-    validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
-    TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase, WaddleTenant,
-    WaddleTenantPhase, WaddleTenantStatus,
+    unresolved_admins, validate_tenant_ingress_against_server, validate_tenant_spec,
+    AuthzBackendKind, TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase,
+    WaddleTenant, WaddleTenantPhase, WaddleTenantStatus,
 };
 
 use crate::error::OperatorError;
@@ -575,6 +576,7 @@ pub async fn reconcile_tenant(
         requeue_secs
     };
     conditions.extend(secrets_condition);
+    conditions.push(admins_resolved_condition(&wt, &snapshot.tenants, &scope));
 
     let status = build_tenant_status(phase, generation, status_fields, conditions)?;
     let patched = publish_status(&ctx, &wt, &status).await?;
@@ -721,6 +723,43 @@ const fn server_phase_label(phase: WaddleServerPhase) -> &'static str {
         WaddleServerPhase::Degraded => "Degraded",
         WaddleServerPhase::Failed => "Failed",
         WaddleServerPhase::Terminating => "Terminating",
+    }
+}
+
+/// `AdminsResolved` condition: every `spec.admins` entry is an account of this tenant or of
+/// a sibling `WaddleTenant` of the same server, whose own accounts authenticate it. An
+/// entry at any other domain is inert (the server admits nobody for it), so the condition
+/// is `False` with reason `UnresolvedAdminHome` and names the entries. Federated
+/// (remote) administrators are not supported.
+fn admins_resolved_condition(
+    wt: &WaddleTenant,
+    server_tenants: &[WaddleTenant],
+    scope: &ConditionScope<'_>,
+) -> ConditionDraft {
+    let hosted: BTreeSet<&str> = server_tenants
+        .iter()
+        .filter(|tenant| tenant.metadata.deletion_timestamp.is_none())
+        .map(|tenant| tenant.spec.tenant_id.as_str())
+        .collect();
+    let unresolved = unresolved_admins(&wt.spec, &hosted);
+    if unresolved.is_empty() {
+        scope.cond(
+            "AdminsResolved",
+            "True",
+            "Resolved",
+            "Every spec.admins entry is an account of this tenant or of a tenant on the same server",
+        )
+    } else {
+        scope.cond(
+            "AdminsResolved",
+            "False",
+            "UnresolvedAdminHome",
+            &format!(
+                "spec.admins entries at a domain that is neither this tenant nor a WaddleTenant of server {} are inert: {}",
+                wt.spec.server_ref.name,
+                unresolved.join(", ")
+            ),
+        )
     }
 }
 
@@ -1346,5 +1385,42 @@ mod tests {
             "extensions": { "enabledPlugins": ["ai"] }
         }));
         assert_eq!(enforcement_types(&both), vec!["ExtensionPolicyEnforced"]);
+    }
+
+    #[test]
+    fn admins_resolve_against_the_tenants_of_the_same_server() {
+        let scope = ConditionScope {
+            generation: 1,
+            now: "2026-01-01T00:00:00Z",
+            existing: None,
+        };
+        let waddle = tenant(serde_json::json!({
+            "admins": ["rawkode@waddle.social", "david@rawkode.academy"]
+        }));
+        let sibling = |tenant_id: &str| {
+            let mut sibling = tenant(serde_json::json!({}));
+            sibling.spec.tenant_id = tenant_id.to_owned();
+            sibling
+        };
+
+        let resolved = admins_resolved_condition(
+            &waddle,
+            &[waddle.clone(), sibling("rawkode.academy")],
+            &scope,
+        );
+        assert_eq!((resolved.kind, resolved.status), ("AdminsResolved", "True"));
+
+        let unresolved = admins_resolved_condition(&waddle, std::slice::from_ref(&waddle), &scope);
+        assert_eq!(unresolved.status, "False");
+        assert_eq!(unresolved.reason, "UnresolvedAdminHome");
+        assert!(unresolved.message.contains("david@rawkode.academy"));
+        assert!(!unresolved.message.contains("rawkode@waddle.social,"));
+
+        // A sibling that is being deleted no longer hosts its admins.
+        let mut terminating = sibling("rawkode.academy");
+        terminating.metadata.deletion_timestamp =
+            Some(Time(k8s_openapi::jiff::Timestamp::UNIX_EPOCH));
+        let gone = admins_resolved_condition(&waddle, &[waddle.clone(), terminating], &scope);
+        assert_eq!(gone.reason, "UnresolvedAdminHome");
     }
 }

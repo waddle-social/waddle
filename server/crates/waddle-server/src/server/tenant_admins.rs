@@ -11,11 +11,22 @@
 //! the caller did not name.
 //!
 //! An administrator is classified by where its account lives
-//! ([`AdminClass`]). Only [`AdminClass::Local`], an account of the tenant's
-//! own domain, is resolved today; a JID at any other domain is refused when
-//! the manifest is read. The class travels with each administrator so a
-//! co-hosted or remote administrator can be admitted without changing the
-//! shape callers see.
+//! ([`AdminClass`]):
+//!
+//! - [`AdminClass::Local`]: an account of the tenant's own domain.
+//! - [`AdminClass::CoHosted`]: an account of another tenant this server
+//!   hosts, authenticated by that tenant's own accounts. It is an
+//!   administrator only while that tenant is active.
+//! - [`AdminClass::Unresolved`]: a JID whose domain is no active tenant of
+//!   this server (a tenant that was removed or has not loaded yet, a remote
+//!   domain). The entry is inert: it admits nobody, and the authority it
+//!   would carry returns when its home tenant is active again.
+//!
+//! A manifest is read without knowing the other tenants, so
+//! [`TenantAdmins::parse`] yields only `Local` and `Unresolved` entries.
+//! [`TenantAdmins::resolved_against`] promotes an entry whose domain is an
+//! active tenant to `CoHosted`; the server does so each time it builds a
+//! tenant's scope, so a decision always reads the tenants active now.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -34,6 +45,17 @@ pub const SERVER_ADMINS_ENV: &str = "WADDLE_SERVER_ADMINS";
 pub enum AdminClass {
     /// An account of the tenant's own domain.
     Local,
+    /// An account of another tenant this server hosts, which is active.
+    CoHosted,
+    /// A JID at a domain that is no active tenant of this server: inert.
+    Unresolved,
+}
+
+impl AdminClass {
+    /// Whether an administrator of this class holds authority.
+    pub fn is_active(self) -> bool {
+        !matches!(self, Self::Unresolved)
+    }
 }
 
 /// One configured administrator.
@@ -69,9 +91,12 @@ pub enum TenantAdminsError {
     /// The entry names a domain, not an account.
     #[error("admin {entry:?} has no localpart")]
     NoLocalpart { entry: String },
-    /// The entry is an account of another domain than the tenant's own.
-    #[error("admin {entry:?} is not an account of the tenant's domain {domain}")]
-    ForeignDomain { entry: String, domain: String },
+    /// The entry is at a service domain of the tenant (`muc.<domain>`,
+    /// `spaces.<domain>`), which has no accounts.
+    #[error(
+        "admin {entry:?} is at a service domain of the tenant {domain}, not an account domain"
+    )]
+    ServiceDomain { entry: String, domain: String },
     /// The entry appears twice.
     #[error("admin {entry:?} is listed more than once")]
     Duplicate { entry: String },
@@ -98,7 +123,10 @@ impl TenantAdmins {
 
     /// Resolve `entries`, the administrators of the tenant whose own domain
     /// is `domain`. Each entry must be the exact canonical text of a bare JID
-    /// at `domain`; a duplicate is refused rather than merged. An empty list
+    /// that is not at a service domain of the tenant; a duplicate is refused
+    /// rather than merged. An entry at the tenant's own domain is
+    /// [`AdminClass::Local`], any other is [`AdminClass::Unresolved`] until
+    /// [`Self::resolved_against`] finds its home tenant active. An empty list
     /// resolves to no administrator ([`Self::none`]).
     pub fn parse<S: AsRef<str>>(
         domain: &DomainPart,
@@ -119,7 +147,7 @@ impl TenantAdmins {
                     entry: entry.to_owned(),
                 });
             }
-            let class = classify(domain, &jid).ok_or_else(|| TenantAdminsError::ForeignDomain {
+            let class = classify(domain, &jid).ok_or_else(|| TenantAdminsError::ServiceDomain {
                 entry: entry.to_owned(),
                 domain: domain.as_str().to_owned(),
             })?;
@@ -133,12 +161,47 @@ impl TenantAdmins {
                 class,
             });
         }
-        let jids = admins.iter().map(|admin| admin.jid.clone()).collect();
-        Ok(Self {
-            domain: domain.clone(),
+        Ok(Self::from_admins(domain.clone(), admins))
+    }
+
+    fn from_admins(domain: DomainPart, admins: Vec<TenantAdmin>) -> Self {
+        let jids = admins
+            .iter()
+            .filter(|admin| admin.class.is_active())
+            .map(|admin| admin.jid.clone())
+            .collect();
+        Self {
+            domain,
             admins: Arc::from(admins),
             jids,
-        })
+        }
+    }
+
+    /// These administrators with every entry outside the tenant's own domain
+    /// classified against the tenants active now: `hosted` says whether a
+    /// domain is the account domain of an active tenant. An entry whose
+    /// home is active is [`AdminClass::CoHosted`]; any other is
+    /// [`AdminClass::Unresolved`] and admits nobody. Idempotent.
+    #[must_use]
+    pub fn resolved_against(&self, hosted: impl Fn(&str) -> bool) -> Self {
+        let admins = self
+            .admins
+            .iter()
+            .map(|admin| {
+                let class = if admin.class == AdminClass::Local {
+                    AdminClass::Local
+                } else if hosted(admin.jid.domain().as_str()) {
+                    AdminClass::CoHosted
+                } else {
+                    AdminClass::Unresolved
+                };
+                TenantAdmin {
+                    jid: admin.jid.clone(),
+                    class,
+                }
+            })
+            .collect();
+        Self::from_admins(self.domain.clone(), admins)
     }
 
     /// Resolve [`SERVER_ADMINS_ENV`] for the single-tenant deployment whose
@@ -164,20 +227,23 @@ impl TenantAdmins {
         &self.domain
     }
 
-    /// Whether `caller` is exactly one of the administrators. The comparison
-    /// is the equality of canonical bare JIDs: another account of the same
-    /// name at another domain, or the same account with a different case, is
-    /// not an administrator.
+    /// Whether `caller`, the bare JID of an authenticated session (never an
+    /// address a stanza claims), is exactly one of the active administrators.
+    /// The comparison is the equality of canonical bare JIDs: another account
+    /// of the same name at another domain, or the same account with a
+    /// different case, is not an administrator, and an
+    /// [`AdminClass::Unresolved`] entry admits nobody.
     pub fn admits(&self, caller: &BareJid) -> bool {
         self.jids.iter().any(|admin| admin == caller)
     }
 
-    /// The administrators' bare JIDs.
+    /// The bare JIDs of the active administrators: [`AdminClass::Local`] and
+    /// [`AdminClass::CoHosted`] entries, not unresolved ones.
     pub fn jids(&self) -> &[BareJid] {
         &self.jids
     }
 
-    /// The administrators with their classes.
+    /// Every configured administrator with its class, inert ones included.
     pub fn admins(&self) -> &[TenantAdmin] {
         &self.admins
     }
@@ -188,8 +254,21 @@ impl TenantAdmins {
     }
 }
 
+/// `Local` for the tenant's own domain, `Unresolved` for any other domain
+/// that is not one of the tenant's service domains, `None` for those.
 fn classify(tenant_domain: &DomainPart, jid: &CanonicalBareJid) -> Option<AdminClass> {
-    (jid.domain().as_str() == tenant_domain.as_str()).then_some(AdminClass::Local)
+    let domain = jid.domain().as_str();
+    let own = tenant_domain.as_str();
+    if domain == own {
+        return Some(AdminClass::Local);
+    }
+    let is_service = ["muc", "spaces"].iter().any(|prefix| {
+        domain
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('.'))
+            == Some(own)
+    });
+    (!is_service).then_some(AdminClass::Unresolved)
 }
 
 #[cfg(test)]
@@ -223,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_entries_that_are_not_exactly_an_account_of_the_domain() {
+    fn refuses_entries_that_are_not_exactly_a_canonical_account_jid() {
         let domain = domain("waddle.social");
         for refused in [
             "rawkode",
@@ -235,7 +314,6 @@ mod tests {
             "rawkode@waddle.social/phone",
             "rawkode@muc.waddle.social",
             "rawkode@spaces.waddle.social",
-            "rawkode@example.com",
             "rawkode@waddle.social@example.com",
             "stra\u{df}e@waddle.social",
         ] {
@@ -248,6 +326,52 @@ mod tests {
             TenantAdmins::parse(&domain, &["rawkode@waddle.social", "rawkode@waddle.social"]),
             Err(TenantAdminsError::Duplicate { .. })
         ));
+    }
+
+    #[test]
+    fn another_domain_is_unresolved_until_its_tenant_is_active() {
+        let own = domain("waddle.social");
+        let admins = TenantAdmins::parse(
+            &own,
+            &[
+                "rawkode@waddle.social",
+                "david@rawkode.academy",
+                "x@gone.example",
+            ],
+        )
+        .expect("admins");
+        let classes: Vec<_> = admins.admins().iter().map(TenantAdmin::class).collect();
+        assert_eq!(
+            classes,
+            [
+                AdminClass::Local,
+                AdminClass::Unresolved,
+                AdminClass::Unresolved
+            ]
+        );
+        // As read, only the tenant's own account administers.
+        assert!(admins.admits(&jid("rawkode@waddle.social")));
+        assert!(!admins.admits(&jid("david@rawkode.academy")));
+
+        let resolved = admins.resolved_against(|domain| domain == "rawkode.academy");
+        let classes: Vec<_> = resolved.admins().iter().map(TenantAdmin::class).collect();
+        assert_eq!(
+            classes,
+            [
+                AdminClass::Local,
+                AdminClass::CoHosted,
+                AdminClass::Unresolved
+            ]
+        );
+        assert!(resolved.admits(&jid("david@rawkode.academy")));
+        assert!(!resolved.admits(&jid("x@gone.example")));
+        assert_eq!(resolved.jids().len(), 2);
+        assert_eq!(resolved.admins().len(), 3);
+
+        // The home tenant going away makes the entry inert again.
+        let gone = resolved.resolved_against(|_| false);
+        assert!(!gone.admits(&jid("david@rawkode.academy")));
+        assert!(gone.admits(&jid("rawkode@waddle.social")));
     }
 
     #[test]

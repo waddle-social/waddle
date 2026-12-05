@@ -47,9 +47,14 @@ spec:
               admins:
                 description: |-
                   Canonical bare JIDs (`local@domain`, no resource) of the tenant's administrators
-                  (at least one). Each is an account of the tenant's own domain, written exactly as
-                  the account's address: lowercase, no trailing dot, nothing the server's identity
-                  profile would rewrite. An administrator holds deployment ownership of this tenant.
+                  (at least one), written exactly as the account's address: lowercase, no trailing
+                  dot, nothing the server's identity profile would rewrite. An administrator holds
+                  deployment ownership of this tenant. An entry is an account of the tenant's own
+                  domain, or of another tenant hosted by the same server (its `tenantId`); the
+                  latter is authenticated by that tenant's own accounts. The tenant's `muc.` and
+                  `spaces.` service domains have no accounts and are refused. An entry whose domain
+                  is neither this tenant nor a sibling `WaddleTenant` of the same `serverRef` is
+                  inert (status condition `AdminsResolved` is `False`, reason `UnresolvedAdminHome`).
                 items:
                   maxLength: 1277
                   minLength: 3
@@ -666,8 +671,8 @@ spec:
             - tenantId
             type: object
             x-kubernetes-validations:
-            - message: spec.admins entries must be accounts of the tenant's own domain (spec.tenantId)
-              rule: self.admins.all(admin, admin.endsWith('@' + self.tenantId))
+            - message: spec.admins entries must be bare JIDs that are not at the tenant's muc. or spaces. service domain
+              rule: self.admins.all(admin, admin.contains('@') && !admin.endsWith('@muc.' + self.tenantId) && !admin.endsWith('@spaces.' + self.tenantId))
           status:
             description: Observed status subresource for `WaddleTenant`.
             nullable: true

@@ -562,8 +562,8 @@ fn free_form_object_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schem
     json_path = ".metadata.creationTimestamp"
 ))]
 #[serde(rename_all = "camelCase")]
-#[x_kube(validation = Rule::new("self.admins.all(admin, admin.endsWith('@' + self.tenantId))")
-    .message("spec.admins entries must be accounts of the tenant's own domain (spec.tenantId)"))]
+#[x_kube(validation = Rule::new("self.admins.all(admin, admin.contains('@') && !admin.endsWith('@muc.' + self.tenantId) && !admin.endsWith('@spaces.' + self.tenantId))")
+    .message("spec.admins entries must be bare JIDs that are not at the tenant's muc. or spaces. service domain"))]
 pub struct WaddleTenantSpec {
     /// Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
     #[x_kube(validation = Rule::new("self == oldSelf").message("spec.serverRef is immutable"))]
@@ -583,9 +583,14 @@ pub struct WaddleTenantSpec {
     pub placement_mode: TenantPlacementMode,
 
     /// Canonical bare JIDs (`local@domain`, no resource) of the tenant's administrators
-    /// (at least one). Each is an account of the tenant's own domain, written exactly as
-    /// the account's address: lowercase, no trailing dot, nothing the server's identity
-    /// profile would rewrite. An administrator holds deployment ownership of this tenant.
+    /// (at least one), written exactly as the account's address: lowercase, no trailing
+    /// dot, nothing the server's identity profile would rewrite. An administrator holds
+    /// deployment ownership of this tenant. An entry is an account of the tenant's own
+    /// domain, or of another tenant hosted by the same server (its `tenantId`); the
+    /// latter is authenticated by that tenant's own accounts. The tenant's `muc.` and
+    /// `spaces.` service domains have no accounts and are refused. An entry whose domain
+    /// is neither this tenant nor a sibling `WaddleTenant` of the same `serverRef` is
+    /// inert (status condition `AdminsResolved` is `False`, reason `UnresolvedAdminHome`).
     #[schemars(length(min = 1, max = 64), inner(length(min = 3, max = 1277)))]
     pub admins: Vec<String>,
 
@@ -1073,8 +1078,8 @@ pub enum TenantValidationViolation {
     MultipleDefaultRooms,
     /// `admins` is empty: every tenant needs at least one administrator.
     MissingAdmins,
-    /// One or more `admins` entries are not canonical bare JIDs of the
-    /// tenant's own domain, or an entry is listed twice.
+    /// One or more `admins` entries are not canonical bare JIDs, are at the
+    /// tenant's `muc.` or `spaces.` service domain, or are listed twice.
     InvalidAdminJid,
     /// One or more `ingress.hostnames` entries failed canonical lower-case FQDN validation.
     InvalidIngressHostname,
@@ -1148,7 +1153,7 @@ impl fmt::Display for TenantValidationViolation {
                 f,
                 "spec.admins entries must be unique canonical bare JIDs (`local@domain`, no \
                  resource: lowercase, no trailing dot, nothing the identity profile would \
-                 change) at the tenant's own domain"
+                 change) outside the tenant's muc. and spaces. service domains"
             ),
             Self::InvalidIngressHostname => {
                 write!(
@@ -1348,18 +1353,46 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
 
 /// Whether `tenant_id` is a domain the server accepts as a tenant: a canonical DNS name
 /// whose derived component domains (`muc.<tenantId>`, ...) are canonical too.
-/// Whether `admins` are all canonical bare JIDs at the tenant's own domain,
-/// each listed once. Only accounts of the tenant's own domain administer it:
-/// that is the sole class of administrator the server resolves, so a JID at
-/// another domain (a `muc.<tenantId>` or `spaces.<tenantId>` service domain
-/// included) is refused here rather than rejected later by the server's
-/// whole-manifest parse.
+/// Whether `admins` are all canonical bare JIDs, each listed once, none at a
+/// service domain of the tenant (`muc.<tenantId>`, `spaces.<tenantId>`), which
+/// has no accounts: refused here rather than rejected later by the server's
+/// whole-manifest parse. A JID at another domain is valid; whether that
+/// domain is the tenant or a sibling of the same server is resolved by the
+/// tenant controller ([`admin_home_domain`]).
 fn admins_are_valid(tenant_id: &str, admins: &[String]) -> bool {
     let mut seen = BTreeSet::new();
     admins.iter().all(|admin| {
-        split_canonical_bare_jid(admin).is_some_and(|(_, domain)| domain == tenant_id)
-            && seen.insert(admin.as_str())
+        split_canonical_bare_jid(admin).is_some_and(|(_, domain)| {
+            domain != format!("muc.{tenant_id}") && domain != format!("spaces.{tenant_id}")
+        }) && seen.insert(admin.as_str())
     })
+}
+
+/// The `admins` entries of `spec` whose home is neither the tenant itself nor one of
+/// `hosted_tenant_ids`, the `tenantId`s of the tenants the same server hosts: entries the
+/// server cannot resolve to an account it authenticates, which therefore administer
+/// nothing. An entry that is not a canonical bare JID is reported too.
+#[must_use]
+pub fn unresolved_admins<'a>(
+    spec: &'a WaddleTenantSpec,
+    hosted_tenant_ids: &BTreeSet<&str>,
+) -> Vec<&'a str> {
+    spec.admins
+        .iter()
+        .map(String::as_str)
+        .filter(|admin| {
+            admin_home_domain(admin).is_none_or(|domain| {
+                domain != spec.tenant_id && !hosted_tenant_ids.contains(domain)
+            })
+        })
+        .collect()
+}
+
+/// The domain an `admins` entry's account lives at: the text after its `@`.
+/// `None` for an entry that is not a canonical bare JID.
+#[must_use]
+pub fn admin_home_domain(admin: &str) -> Option<&str> {
+    split_canonical_bare_jid(admin).map(|(_, domain)| domain)
 }
 
 fn is_canonical_tenant_id(tenant_id: &str) -> bool {
@@ -2408,13 +2441,9 @@ mod tests {
             "@waddle.social",
             "straße@waddle.social",
             "",
-            // A service domain of the tenant, another tenant's domain and a
-            // domain that merely ends like the tenant's are not the tenant's
-            // own accounts.
+            // The service domains of the tenant have no accounts.
             "rawkode@muc.waddle.social",
             "rawkode@spaces.waddle.social",
-            "rawkode@example.com",
-            "rawkode@notwaddle.social",
         ] {
             let mut spec = sample_tenant_spec();
             spec.admins = vec![bad.to_owned()];
@@ -2439,7 +2468,47 @@ mod tests {
     }
 
     #[test]
-    fn admins_cel_rule_requires_the_tenants_own_domain() {
+    fn admins_may_be_accounts_of_other_domains_but_not_the_tenants_services() {
+        for good in [
+            "rawkode@waddle.social",
+            "david@rawkode.academy",
+            "rawkode@notwaddle.social",
+            // Another tenant's service domain is no account domain, but only
+            // the tenant controller can tell; the tenant's own are refused.
+            "rawkode@muc.example.com",
+        ] {
+            let mut spec = sample_tenant_spec();
+            spec.admins = vec![good.to_owned()];
+            assert!(validate_tenant_spec(&spec).is_ok(), "{good:?} is valid");
+        }
+        assert_eq!(
+            admin_home_domain("david@rawkode.academy"),
+            Some("rawkode.academy")
+        );
+        assert_eq!(admin_home_domain("rawkode"), None);
+    }
+
+    #[test]
+    fn admins_of_unhosted_domains_are_unresolved() {
+        let mut spec = sample_tenant_spec();
+        spec.admins = vec![
+            "rawkode@waddle.social".to_owned(),
+            "david@rawkode.academy".to_owned(),
+            "someone@gone.example".to_owned(),
+        ];
+        let hosted: BTreeSet<&str> = ["rawkode.academy", "waddle.social"].into_iter().collect();
+        assert_eq!(
+            unresolved_admins(&spec, &hosted),
+            vec!["someone@gone.example"]
+        );
+        assert_eq!(
+            unresolved_admins(&spec, &BTreeSet::new()),
+            vec!["david@rawkode.academy", "someone@gone.example"]
+        );
+    }
+
+    #[test]
+    fn admins_cel_rule_refuses_only_the_tenants_service_domains() {
         assert!(
             WaddleTenant::new("waddle-social", sample_tenant_spec())
                 .validate_cel()
@@ -2447,9 +2516,19 @@ mod tests {
             "{:?}",
             WaddleTenant::new("waddle-social", sample_tenant_spec()).validate_cel()
         );
+        for good in ["david@rawkode.academy", "rawkode@example.com"] {
+            let mut spec = sample_tenant_spec();
+            spec.admins = vec![good.to_owned()];
+            assert!(
+                WaddleTenant::new("waddle-social", spec)
+                    .validate_cel()
+                    .is_ok(),
+                "{good} must pass CEL"
+            );
+        }
         for bad in [
-            "rawkode@example.com",
             "rawkode@muc.waddle.social",
+            "rawkode@spaces.waddle.social",
             "rawkode",
         ] {
             let mut spec = sample_tenant_spec();

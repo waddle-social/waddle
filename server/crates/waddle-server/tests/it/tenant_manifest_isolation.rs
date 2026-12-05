@@ -180,14 +180,14 @@ async fn a_manifest_without_admins_is_rejected_as_malformed() {
 }
 
 #[test]
-fn a_manifest_whose_admins_are_not_canonical_jids_of_its_domain_is_left_out() {
+fn a_manifest_whose_admins_are_not_canonical_account_jids_is_left_out() {
     for bad in [
         "admin",
         "Admin@bad.example",
         "admin@bad.example/phone",
         "admin@bad.example.",
         "admin@muc.bad.example",
-        "admin@good.example",
+        "admin@spaces.bad.example",
     ] {
         let mut broken = manifest("bad.example", &["bad.example"]);
         broken.admins = vec![bad.to_owned()];
@@ -207,6 +207,20 @@ fn a_manifest_whose_admins_are_not_canonical_jids_of_its_domain_is_left_out() {
             Some("good.example")
         );
     }
+
+    // An account of another domain is accepted as read: whether its home is
+    // a tenant this server hosts is decided when the admin is asked about.
+    let mut cohosted = manifest("cohosted.example", &["cohosted.example"]);
+    cohosted.admins = vec!["admin@good.example".to_owned()];
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[manifest("good.example", &["good.example"]), cohosted],
+    );
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!(
+        host_tenant(&resolver, "cohosted.example").as_deref(),
+        Some("cohosted.example")
+    );
 
     let mut twice = manifest("twice.example", &["twice.example"]);
     twice.admins = vec!["a@twice.example".to_owned(), "a@twice.example".to_owned()];

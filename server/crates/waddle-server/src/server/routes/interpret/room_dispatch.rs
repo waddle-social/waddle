@@ -13,6 +13,7 @@ use super::{
 };
 
 use crate::ingress::RoomManifestSnapshot;
+use crate::permissions::ForTenant;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_xmpp::ingress::{EntityGeneration, IngressEffectIntent};
 
@@ -227,7 +228,7 @@ pub(super) async fn dispatch_to_room(
         .declared_room(&room_jid)
         .is_some_and(|room| room.owners_post())
     {
-        !session_is_server_owner(state, deps.authenticated_principal).await
+        !session_is_server_owner(state, deps.authenticated_principal, &room_jid).await
     } else {
         false
     };
@@ -717,27 +718,63 @@ pub(super) fn normalize_thread_create_source(message: &mut Message) -> Option<St
     Some(thread_id)
 }
 
-/// Resolve the managed-room owner override against the deployment
-/// permission actor. Mirrors the legacy
-/// `session_is_server_owner` helper that lived on the legacy MUC
-/// bridge — kept here so the room handler chain can stay synchronous
-/// and the async permission-actor call lands in the interpreter.
+/// Resolve the managed-room owner override for `room`: whether the session
+/// owns the tenant that runs the room's MUC service. A configured
+/// administrator of that tenant does, including an account of another tenant
+/// of this server that the tenant's `admins` names; so does the holder of the
+/// deployment `owner` relation in that tenant's authorization store. The
+/// session's authenticated JID decides who asks; a tenant that does not run
+/// the room's service has no owner here.
 async fn session_is_server_owner(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
+    room: &BareJid,
 ) -> bool {
     let Some(principal) = principal else {
         return false;
     };
-    state
-        .deps
-        .app_state
+    let Ok(authenticated) = principal.authenticated_principal_ref() else {
+        return false;
+    };
+    account_owns_room_tenant(
+        &state.deps.app_state,
+        authenticated.bare_jid(),
+        &principal.user_jid,
+        room,
+    )
+    .await
+}
+
+/// Whether `account`, the authenticated JID of a session (`subject` is its
+/// authorization subject), owns the tenant that runs the MUC service of
+/// `room`: it is one of that tenant's configured administrators, an account
+/// of another tenant of this server included, or holds the deployment
+/// `owner` relation in that tenant's authorization store.
+pub(crate) async fn account_owns_room_tenant(
+    app_state: &crate::server::AppState,
+    account: &BareJid,
+    subject: &str,
+    room: &BareJid,
+) -> bool {
+    let Some(tenant) = app_state
+        .tenant_resolver
+        .tenant_for_muc_domain(room.domain().as_str())
+    else {
+        return false;
+    };
+    if app_state.tenant_scope(&tenant).admits_admin(account) {
+        return true;
+    }
+    app_state
         .permission_actor
-        .ask(CheckPermission {
-            object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-            subject: Subject::user(&principal.user_jid),
-            permission: Permission::Owner,
-        })
+        .ask(ForTenant::new(
+            tenant.tenant_id.clone(),
+            CheckPermission {
+                object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+                subject: Subject::user(subject),
+                permission: Permission::Owner,
+            },
+        ))
         .await
         .is_ok_and(|response| response.allowed)
 }

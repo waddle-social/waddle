@@ -169,6 +169,41 @@ Verify both Flux Kustomizations are `Ready`:
 flux get kustomizations -n flux-system infra-waddle-operator infra-waddle-next
 ```
 
+### Co-hosted tenant admins
+
+A tenant's `spec.admins` may list a bare JID of **another tenant the same server
+hosts**: `david@rawkode.academy` is an admin of `waddle.social`, `rawkode.chat`
+and `example.waddle.social`, in addition to administering `rawkode.academy`. The
+account is authenticated by its own tenant, so it is trusted; federated
+(remote-domain) admins are not supported.
+
+- An entry's domain must not be the tenant's own `muc.<tenantId>` or
+  `spaces.<tenantId>` (CRD validation). Any other domain is accepted by the CRD,
+  and the tenant controller sets `AdminsResolved` on the tenant:
+  `True` when every entry is at the tenant itself or a sibling `WaddleTenant` of
+  the same `serverRef`; `False` with reason `UnresolvedAdminHome` (listing the
+  entries) otherwise. An unresolved entry is inert, not an error:
+  `kubectl get waddletenant <name> -o jsonpath='{.status.conditions[?(@.type=="AdminsResolved")]}'`.
+- The server decides again each time it answers: an entry administers the tenant
+  only while its home tenant is active on the server (`TenantAdmins` class
+  `CoHosted`; otherwise `Unresolved`). Removing the home `WaddleTenant` makes
+  the entries naming it inert on the next tenants-directory reload, which also
+  revokes their owner tuple and Spaces Owner affiliations; re-adding it restores
+  them without editing the list.
+- The admin addresses commands to the **target** tenant's domain: the XEP-0050
+  admin commands (`channels:*`, `spaces:*`, `users:list`, XEP-0133 delete-user)
+  `to='waddle.social'` run in that tenant's runtime, and `disco#info` /
+  `disco#items` of `waddle.social` report `waddle#server_affiliation=owner`
+  (the chat client's `canManageCommunity`) for that admin. Being an admin of one
+  tenant gives no authority over another that does not list the account.
+- Removing a tenant's last reference to a co-hosted admin revokes its authority
+  at the next reload; the entry never grants anything to other accounts of the
+  admin's home domain (exact bare-JID match).
+- Known limit: the default tenant is provisioned (owner tuple, Spaces Owner
+  affiliations) once at startup, so a co-hosted admin of the default tenant
+  gets its tuple and affiliations only if the home tenant is loaded by then;
+  the command and disco gates apply regardless, as they read the live tenants.
+
 ---
 
 ## 3. Preview verification checklist (`https://next.apps.waddle.chat`)

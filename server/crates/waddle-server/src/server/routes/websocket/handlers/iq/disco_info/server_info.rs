@@ -99,7 +99,7 @@ pub(super) async fn handle_server_disco_info<'a>(
     {
         features.extend(waddle_xmpp::disco::info::call_features());
     }
-    let response = match server_affiliation_for_requester(state, principal).await {
+    let response = match server_affiliation_for_requester(state, principal, req.domain).await {
         Some(role) => build_disco_info_response_with_extensions(
             req.request_iq,
             &identities,

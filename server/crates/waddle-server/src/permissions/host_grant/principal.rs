@@ -37,6 +37,14 @@
 //!   honoured and no privileged standing or room moderation is. A real S2S
 //!   stream that claims such an account is refused.
 //!
+//! - A configured administrator of the served tenant (its manifest `admins`)
+//!   that is an account of another tenant this server hosts
+//!   ([`PrincipalPolicy::with_admins`]) is an account of the served tenant's
+//!   own authority, not a remote principal, when its request carries no
+//!   stream: its privilege is honoured as stored. The list is exact bare
+//!   JIDs, so no other account of its home domain gains anything, and a
+//!   real S2S stream that claims it is refused as for any co-hosted account.
+//!
 //! A principal the decision names without its request (a recipient of a
 //! groupchat, a seated occupant, a listed subject) has no stream evidence
 //! here, so a remote one holds no privileged authority or room moderation,
@@ -121,6 +129,9 @@ pub struct PrincipalPolicy {
     /// The account domains of the tenants this server hosts beside the
     /// served one that it federates with.
     co_hosted: BTreeSet<CanonicalDomain>,
+    /// The configured administrators of the served tenant that are accounts
+    /// of another tenant of this server, as exact bare JIDs.
+    admins: BTreeSet<BareJid>,
     /// The served tenant's own trusted homes, from its manifest. `None`
     /// reads the S2S snapshot's `admission.trusted_homes`, as a tenant
     /// served without a manifest does.
@@ -135,6 +146,7 @@ impl PrincipalPolicy {
             served,
             federation,
             co_hosted: BTreeSet::new(),
+            admins: BTreeSet::new(),
             own_trusted_homes: None,
         }
     }
@@ -168,6 +180,25 @@ impl PrincipalPolicy {
     pub fn with_co_hosted(mut self, homes: impl IntoIterator<Item = CanonicalDomain>) -> Self {
         self.co_hosted = homes.into_iter().collect();
         self
+    }
+
+    /// This policy admitting exactly the accounts `admins`: the active
+    /// configured administrators of the served tenant, which may be accounts
+    /// of another tenant this server hosts ([`TenantAdmins::jids`]). Each is
+    /// matched as an exact bare JID, so the rest of its home domain stays
+    /// what [`Self::with_co_hosted`] says it is.
+    ///
+    /// [`TenantAdmins::jids`]: crate::server::tenant_admins::TenantAdmins::jids
+    #[must_use]
+    pub fn with_admins(mut self, admins: impl IntoIterator<Item = BareJid>) -> Self {
+        self.admins = admins.into_iter().collect();
+        self
+    }
+
+    /// Whether `account` is exactly one of the configured administrators this
+    /// policy admits.
+    pub fn admits_admin(&self, account: &BareJid) -> bool {
+        self.admins.contains(account)
     }
 
     /// The account domains of the co-hosted tenants this policy admits.
@@ -224,7 +255,7 @@ impl PrincipalPolicy {
             PrincipalEvidence::Stream(stream) => Some(*stream),
         };
         let served = self.served.home_of(subject) == SubjectHome::Served;
-        if served && stream.is_none() {
+        if (served || self.admits_admin(subject)) && stream.is_none() {
             return PrincipalWitness::Served;
         }
         let mut witness = RemoteWitness {

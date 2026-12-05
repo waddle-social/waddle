@@ -17,6 +17,9 @@ spec:
     - rawkode@example.waddle.social
     - icepuma@example.waddle.social
     - randax@example.waddle.social
+    # An account of the rawkode.academy tenant hosted by the same server;
+    # inert (AdminsResolved=False) while that tenant is not hosted.
+    - david@rawkode.academy
   # Rooms this tenant's configuration defines: seeded by the server and
   # immutable to admins (no delete, destroy, rename or reconfigure). Admins
   # still create and manage every other room and Space. A room removed from

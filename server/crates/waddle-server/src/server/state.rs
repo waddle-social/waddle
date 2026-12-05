@@ -429,12 +429,29 @@ impl AppState {
         let trusted_homes = self
             .tenant_resolver
             .trusted_homes_of_account_domain(account_domain.as_str());
+        let admins = self.configured_admin_accounts(&account_domain);
         crate::permissions::host_grant::PrincipalPolicy::new(
             crate::permissions::host_grant::ServedAccountDomains::new([account_domain]),
             self.s2s_federation.clone(),
         )
         .with_co_hosted(co_hosted)
+        .with_admins(admins)
         .with_tenant_trusted_homes(trusted_homes)
+    }
+
+    /// The active configured administrators of the tenant whose accounts
+    /// live at `account_domain`, read from the live routing table: its
+    /// manifest `admins` whose home is the tenant itself or an active tenant
+    /// of this process. An entry whose home tenant is gone is inert and not
+    /// listed.
+    fn configured_admin_accounts(&self, account_domain: &CanonicalDomain) -> Vec<jid::BareJid> {
+        let Some(tenant) = self
+            .tenant_resolver
+            .tenant_for_account_domain(account_domain.as_str())
+        else {
+            return Vec::new();
+        };
+        self.tenant_scope(&tenant).admins.jids().to_vec()
     }
 
     /// The account domains of the tenants this process hosts that federate

@@ -46,7 +46,17 @@ impl Fixture {
             admins: vec![format!("rawkode@{TENANT}")],
             ..Default::default()
         };
-        let state = websocket_state_with_tenants(&[manifest]).await;
+        // `academy.test` is another tenant of the server; its `david` is also
+        // an administrator of `rawkode.chat`.
+        let mut manifest = manifest;
+        manifest.admins.push("david@academy.test".to_owned());
+        let academy = TenantManifestSpec {
+            tenant_id: "academy.test".to_owned(),
+            hostnames: vec!["chat.academy.test".to_owned()],
+            admins: vec!["david@academy.test".to_owned()],
+            ..Default::default()
+        };
+        let state = websocket_state_with_tenants(&[manifest, academy]).await;
         let data = tempfile::tempdir().expect("data dir");
         let app = &state.deps.app_state;
         let tenant = TenantId::parse(TENANT).expect("tenant id");
@@ -107,6 +117,11 @@ impl Fixture {
     }
 
     async fn delete(&self, caller: &str, accounts: &[&str]) -> CommandResult {
+        self.delete_to(caller, None, accounts).await
+    }
+
+    /// The Delete User command sent by `caller` to the server JID `to`.
+    async fn delete_to(&self, caller: &str, to: Option<&str>, accounts: &[&str]) -> CommandResult {
         let mut field = Field::new("accountjids", FieldType::JidMulti);
         for account in accounts {
             field = field.add_value(*account);
@@ -118,7 +133,12 @@ impl Fixture {
             .dispatch(CommandContext {
                 from: format!("{caller}/desk").parse().expect("caller"),
                 authenticated_user_id: Some(caller.to_owned()),
-                iq: xmpp_parsers::iq::Iq::from_get("delete", xmpp_parsers::ping::Ping),
+                iq: xmpp_parsers::iq::Iq::Get {
+                    from: None,
+                    to: to.map(|to| to.parse().expect("to")),
+                    id: "delete".to_owned(),
+                    payload: xmpp_parsers::ping::Ping.into(),
+                },
                 command: Command::new(NODE).with_form(form),
                 tenant_id: None,
                 placement_generation: None,
@@ -220,4 +240,65 @@ async fn a_tenant_with_its_own_database_is_retired_there_and_replicas_see_the_re
     assert!(jid_is_retired(&tenant_db, &jid("bob@rawkode.chat"))
         .await
         .expect("ledger readable"));
+}
+
+/// An administrator that is an account of another tenant the server hosts
+/// retires accounts of the tenant it administers by addressing the command to
+/// that tenant's domain: the retirement runs in that tenant's database. It is
+/// refused for an account of its own tenant and for a tenant that does not
+/// list it.
+#[tokio::test]
+async fn a_co_hosted_admin_retires_accounts_of_the_tenant_it_administers() {
+    let fixture = Fixture::start().await;
+
+    // The tenant the command is addressed to decides: with no address the
+    // command is for david's own tenant, which has no such account.
+    let unaddressed = fixture
+        .delete("david@academy.test", &["alice@rawkode.chat"])
+        .await;
+    assert!(matches!(unaddressed, CommandResult::Error(_)));
+    assert!(
+        !jid_is_retired(&fixture.tenant_db(), &jid("alice@rawkode.chat"))
+            .await
+            .expect("ledger readable")
+    );
+
+    // A stranger is forbidden, whoever it is and whatever it addresses.
+    let stranger = fixture
+        .delete_to(
+            "eve@academy.test",
+            Some("rawkode.chat"),
+            &["alice@rawkode.chat"],
+        )
+        .await;
+    assert!(matches!(stranger, CommandResult::Error(_)));
+    assert!(
+        !jid_is_retired(&fixture.tenant_db(), &jid("alice@rawkode.chat"))
+            .await
+            .expect("ledger readable")
+    );
+
+    // david administers rawkode.chat: its account is retired in rawkode.chat's
+    // database, an account of david's own tenant is not named by the command.
+    let wrong_domain = fixture
+        .delete_to(
+            "david@academy.test",
+            Some("rawkode.chat"),
+            &["bob@academy.test"],
+        )
+        .await;
+    assert!(matches!(wrong_domain, CommandResult::Error(_)));
+    let retired = fixture
+        .delete_to(
+            "david@academy.test",
+            Some("rawkode.chat"),
+            &["alice@rawkode.chat"],
+        )
+        .await;
+    assert!(matches!(retired, CommandResult::Completed { .. }));
+    assert!(
+        jid_is_retired(&fixture.tenant_db(), &jid("alice@rawkode.chat"))
+            .await
+            .expect("ledger readable")
+    );
 }

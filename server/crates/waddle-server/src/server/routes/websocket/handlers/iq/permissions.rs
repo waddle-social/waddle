@@ -186,25 +186,30 @@ pub(crate) async fn managed_channel_permission_allowed(
     Ok(false)
 }
 
-/// Derive the requester's server-level [`SpaceAffiliation`] from the
-/// same dynamic community-owner signal that gates every admin command.
+/// Derive the requester's server-level [`SpaceAffiliation`] for the tenant
+/// whose server JID is `domain` from the same dynamic community-owner signal
+/// that gates every admin command.
 ///
 /// The admin ACL is "PubSub-Owner row on the Spaces JID, or a configured
-/// administrator of the account's tenant" — see
+/// administrator of the tenant" — see
 /// [`crate::admin::is_tenant_community_owner`]. This helper drives the
 /// `waddle#server_affiliation` field emitted by server-targeted
 /// `disco#info` (see [`super::disco_info::server_info`]) so the chat
 /// client's `canManageCommunity` UI affordance flips on the same edge
-/// as the ACL. Previously the disco field was driven off the Zanzibar
-/// permission graph, which could disagree with the PubSub affiliation
-/// table for users promoted dynamically.
+/// as the ACL. The tenant is the one the disco is addressed to, so a
+/// configured administrator who is an account of another tenant of this
+/// server is `Owner` of the tenant it administers and of no other; the
+/// authenticated session decides who asks. Previously the disco field was
+/// driven off the Zanzibar permission graph, which could disagree with the
+/// PubSub affiliation table for users promoted dynamically.
 ///
 /// Returns:
 /// - `Some(Owner)` if [`is_tenant_community_owner`] returns `true` for the
-///   session's bare JID in the tenant of its account,
-/// - `None` otherwise (including unauthenticated callers and sessions
-///   whose JID cannot be derived — the disco field is then omitted
-///   rather than asserting a tier that wasn't earned).
+///   session's bare JID in the tenant at `domain`,
+/// - `None` otherwise (including unauthenticated callers, sessions
+///   whose JID cannot be derived and a `domain` no active tenant serves —
+///   the disco field is then omitted rather than asserting a tier that
+///   wasn't earned).
 ///
 /// The intermediate Zanzibar-derived tiers (`Publisher`, `Member`)
 /// previously surfaced here had no consumer on the chat side; the
@@ -216,14 +221,22 @@ pub(crate) async fn managed_channel_permission_allowed(
 pub(super) async fn server_affiliation_for_requester(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
+    domain: &str,
 ) -> Option<SpaceAffiliation> {
     let principal = principal?;
     let bare_jid = session_bare_jid(principal)?;
-    // The account's own tenant decides: the default tenant's owners hold no
-    // authority over another tenant's community, and an account at no active
-    // tenant's domain has none.
-    let scope = state.deps.app_state.tenant_scope_for_account(&bare_jid)?;
-    if crate::admin::is_tenant_community_owner(&state.deps.app_state, &scope, &bare_jid).await {
+    // The addressed tenant decides: the default tenant's owners hold no
+    // authority over another tenant's community, and a domain no active
+    // tenant serves has none. A session's own domain is its tenant's.
+    let app_state = &state.deps.app_state;
+    let scope = if bare_jid.domain().as_str() == domain {
+        app_state.tenant_scope_for_account(&bare_jid)?
+    } else {
+        app_state
+            .active_tenant_at_account_domain(domain)
+            .map(|tenant| app_state.tenant_scope(&tenant))?
+    };
+    if crate::admin::is_tenant_community_owner(app_state, &scope, &bare_jid).await {
         Some(SpaceAffiliation::Owner)
     } else {
         None
