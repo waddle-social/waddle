@@ -162,7 +162,9 @@ config:
   gifProxyOrigin: ""
   # Administrators of a single-tenant deployment that runs without a tenant
   # manifest: canonical bare JIDs (local@domain, no resource) of accounts of the
-  # server's XMPP domain. A tenant manifest's `admins` supersede this.
+  # server's XMPP domain (an entry at any other domain is inert without a
+  # tenant manifest, since no other tenant is hosted). A tenant manifest's
+  # `admins` supersede this.
   serverAdmins: []
   # Optional non-sensitive provider JSON (usually keep this empty and use secret.authProvidersJson).
   authProvidersJson: ""

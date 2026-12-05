@@ -124,6 +124,35 @@ fn command_result_to_stanza(
     )))
 }
 
+/// The domain of the other active tenant `iq` addresses with a command that
+/// administers a tenant, when it does: a command IQ sent to the bare server
+/// JID of an active tenant that is not `session_domain`. Such a command is
+/// answered here, by the handler that decides whether the session's
+/// authenticated JID administers that tenant, rather than refused at the
+/// boundary between tenants like any other stanza for their domain.
+pub(super) fn other_tenant_admin_command_target(
+    iq: &xmpp_parsers::iq::Iq,
+    state: &WebSocketState,
+    session_domain: &str,
+) -> Option<String> {
+    let xmpp_parsers::iq::Iq::Set { .. } = iq else {
+        return None;
+    };
+    let to = iq.to()?;
+    if to.resource().is_some() || to.node().is_some() || to.domain().as_str() == session_domain {
+        return None;
+    }
+    let command = parse_command_from_iq(iq).ok()?;
+    if !crate::admin::administers_addressed_tenant(&command.node) {
+        return None;
+    }
+    state
+        .deps
+        .app_state
+        .active_tenant_at_account_domain(to.domain().as_str())
+        .map(|tenant| tenant.xmpp_domain.as_str().to_owned())
+}
+
 pub(super) async fn handle_command_iq(
     request_iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
@@ -174,7 +203,19 @@ pub(super) async fn handle_command_iq(
         .unwrap_or_else(|| targets.domain.to_string());
     let boundary = CommandBoundary::classify(&node);
     let target_allowed = match boundary {
-        CommandBoundary::Server => target.as_str() == targets.domain,
+        // A command that administers a tenant may be addressed to any active
+        // tenant's server JID: its handler decides, from the session's
+        // authenticated JID, whether the sender administers that tenant.
+        // Every other server command answers at the session's own domain.
+        CommandBoundary::Server => {
+            target.as_str() == targets.domain
+                || (crate::admin::administers_addressed_tenant(&node)
+                    && state
+                        .deps
+                        .app_state
+                        .active_tenant_at_account_domain(&target)
+                        .is_some())
+        }
         CommandBoundary::Extensions => target.as_str() == targets.extensions_domain,
         CommandBoundary::PushService => target.as_str() == targets.push_domain,
         CommandBoundary::MucRoom => {

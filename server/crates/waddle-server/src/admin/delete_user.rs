@@ -23,7 +23,7 @@
 //! ## Where the rows live
 //!
 //! The account rows and the ledger of retired JIDs live in the database of
-//! the requester's tenant. The serving replicas, though, register their
+//! the tenant the command is addressed to. The serving replicas, though, register their
 //! leases and poll for requests only in the deployment database, and read a
 //! request together with the ledger row it names. The command therefore
 //! records the request, and a ledger row for the JID, in the deployment
@@ -32,16 +32,19 @@
 //!
 //! ## Authority
 //!
-//! Only a configured administrator of the tenant (its manifest `admins`,
-//! compared as exact bare JIDs by [`crate::server::tenant_scope::TenantScope::admits_admin`])
-//! may use the command; a holder of an affiliation on a Space is not one. A
-//! configured administrator, and the requester's own account, cannot be
-//! retired through it.
+//! The tenant is the one at the domain the command is addressed to (`to`; the
+//! requester's own when absent). Only a configured administrator of that
+//! tenant (its manifest `admins`, compared as exact bare JIDs by
+//! [`crate::server::tenant_scope::TenantScope::admits_admin`]) may use the
+//! command, and may be an account of another tenant this server hosts; a
+//! holder of an affiliation on a Space is not one. A configured
+//! administrator, and the requester's own account, cannot be retired through
+//! it.
 //!
 //! ## Errors
 //!
-//! - `forbidden`: the requester is not a configured administrator of their tenant,
-//!   or a JID is at another domain than the requester's.
+//! - `forbidden`: the requester is not a configured administrator of the
+//!   addressed tenant, or a JID is at another domain than that tenant's.
 //! - `not-allowed`: a JID is the requester's own account or a configured
 //!   administrator's.
 //! - `item-not-found`: a JID is neither a local account nor a retired one.
@@ -109,7 +112,9 @@ pub async fn register(registry: &CommandRegistry, app_state: Arc<AppState>) {
 async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
     // ctx.from is the transport-bound authenticated JID, never the wire 'from'.
     let caller = ctx.from.to_bare();
-    let Some(scope) = state.tenant_scope_for_account(&caller) else {
+    // The tenant is the one the command is addressed to; a configured
+    // administrator of it may be an account of another tenant of this server.
+    let Some(scope) = state.tenant_scope_for_command(ctx.iq.to(), &caller) else {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require a local account".to_owned(),
         )));
@@ -148,10 +153,10 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
     // does not serve names no account.
     if accounts
         .iter()
-        .any(|account| account.domain() != caller.domain())
+        .any(|account| account.domain().as_str() != scope.tenant.as_str())
     {
         return CommandResult::Error(XmppError::forbidden(Some(
-            "accountjids must be accounts of the requester's domain".to_owned(),
+            "accountjids must be accounts of the addressed tenant's domain".to_owned(),
         )));
     }
     if accounts
@@ -175,7 +180,7 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
     }
     let Some(runtime) = state.tenant_runtime_for_scope(&scope) else {
         return CommandResult::Error(XmppError::internal_server_error(Some(
-            "no runtime for the tenant of the caller".to_owned(),
+            "no runtime for the tenant the command is addressed to".to_owned(),
         )));
     };
     // The tenant's database holds the accounts and the ledger. The replicas
@@ -186,7 +191,7 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
         deployment: state.db_pool.global(),
         separate: !Arc::ptr_eq(&runtime.db, &state.db_pool),
     };
-    match all_known(&databases, &runtime, &accounts, &caller).await {
+    match all_known(&databases, &runtime, &accounts, scope.tenant.as_str()).await {
         Ok(None) => {}
         Ok(Some(error)) => return CommandResult::Error(error),
         Err(error) => {
@@ -233,12 +238,11 @@ async fn all_known(
     databases: &Databases<'_>,
     runtime: &crate::server::tenant_runtime::TenantRuntime,
     accounts: &[BareJid],
-    caller: &BareJid,
+    tenant_domain: &str,
 ) -> Result<Option<XmppError>, DeleteError> {
     for account in accounts {
         let exists =
-            local_account_jid_exists(runtime.db.global_actor(), account, caller.domain().as_str())
-                .await?;
+            local_account_jid_exists(runtime.db.global_actor(), account, tenant_domain).await?;
         // A retired account is known: submitting the form again finishes a
         // retirement that stopped after its commit.
         if !exists && !jid_is_retired(databases.tenant, account).await? {

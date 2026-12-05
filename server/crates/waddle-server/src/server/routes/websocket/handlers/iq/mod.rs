@@ -76,6 +76,7 @@ use crate::telemetry::mark_span_error;
 
 const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 
+mod administered_tenant;
 mod archive_inbox_upload;
 pub(crate) mod blocking;
 mod caps_result;
@@ -152,7 +153,7 @@ use archive_inbox_upload::handle_archive_inbox_upload_iq;
 use blocking::handle_blocking_iq;
 use caps_result::handle_caps_disco_info_result;
 use client_access::handle_client_access_iq;
-use commands::{handle_command_iq, CommandTargets};
+use commands::{handle_command_iq, other_tenant_admin_command_target, CommandTargets};
 use community_items::handle_community_items;
 use community_publish::handle_community_publish;
 use community_retract::handle_community_retract;

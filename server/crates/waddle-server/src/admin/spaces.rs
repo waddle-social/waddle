@@ -315,9 +315,11 @@ pub async fn register(registry: &waddle_xmpp::commands::CommandRegistry, app_sta
 /// compact `Result` without tripping `clippy::result_large_err`.
 type AdminErr = Box<CommandResult>;
 
-/// The caller and the tenant it administers: the tenant of its account,
-/// whose community owner it must be. An admin command acts on that tenant's
-/// Spaces service only.
+/// The caller and the tenant the command administers: the tenant at the
+/// domain the command is addressed to (its own when it names none), whose
+/// community owner the caller must be. The caller is the session's
+/// authenticated JID, never an address the stanza claims. An admin command
+/// acts on that tenant's Spaces service only, in that tenant's runtime.
 async fn caller_or_forbidden(
     ctx: &CommandContext,
     state: &AppState,
@@ -328,7 +330,7 @@ async fn caller_or_forbidden(
             "Admin commands require the community owner role".to_string(),
         ))))
     };
-    let Some(scope) = state.tenant_scope_for_account(&bare) else {
+    let Some(scope) = state.tenant_scope_for_command(ctx.iq.to(), &bare) else {
         return Err(forbidden());
     };
     if !is_tenant_community_owner(state, &scope, &bare).await {

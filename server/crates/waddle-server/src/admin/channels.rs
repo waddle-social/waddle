@@ -515,15 +515,17 @@ pub async fn register(
 
 type AdminErr = Box<CommandResult>;
 
-/// The caller and the tenant it administers: the tenant of its account,
-/// whose community owner it must be. An admin command acts on that tenant's
-/// rooms only.
+/// The caller and the tenant the command administers: the tenant at the
+/// domain the command is addressed to (its own when it names none), whose
+/// community owner the caller must be. The caller is the session's
+/// authenticated JID, never an address the stanza claims. An admin command
+/// acts on that tenant's rooms only, in that tenant's runtime.
 async fn caller_or_forbidden(
     ctx: &CommandContext,
     state: &AppState,
 ) -> Result<(BareJid, TenantScope), AdminErr> {
     let bare = ctx.from.to_bare();
-    let Some(scope) = state.tenant_scope_for_account(&bare) else {
+    let Some(scope) = state.tenant_scope_for_command(ctx.iq.to(), &bare) else {
         return Err(owner_role_required());
     };
     if !is_tenant_community_owner(state, &scope, &bare).await {

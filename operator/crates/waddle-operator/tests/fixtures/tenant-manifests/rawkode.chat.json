@@ -3,7 +3,8 @@
   "serverName": "waddle",
   "placementMode": "SharedPool",
   "admins": [
-    "rawkode@rawkode.chat"
+    "rawkode@rawkode.chat",
+    "david@rawkode.academy"
   ],
   "openfgaStoreId": "01FIXTURESTORE",
   "openfgaModelId": "01FIXTUREMODEL",

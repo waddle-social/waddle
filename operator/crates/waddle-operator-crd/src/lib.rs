@@ -47,7 +47,7 @@ pub use waddle_server::{
     WaddleServerPhase, WaddleServerSpec, WaddleServerStatus,
 };
 pub use waddle_tenant::{
-    first_shared_claim, tenant_claims, validate_tenant_ingress_against_server,
+    first_shared_claim, tenant_claims, unresolved_admins, validate_tenant_ingress_against_server,
     validate_tenant_spec, ResolvedIngressMode, ResolvedTenantIngress, TenantAuthProvider,
     TenantAuthProviderKind, TenantAuthSpec, TenantCallsSpec, TenantDeletionPolicy, TenantDnsRecord,
     TenantDnsRecordManagement, TenantExtensionModuleSpec, TenantExtensionsSpec,

@@ -107,9 +107,10 @@ pub async fn register(registry: &waddle_xmpp::commands::CommandRegistry, app_sta
 
 async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult {
     let caller_bare = ctx.from.to_bare();
-    // The tenant listed is the caller's, and so is the owner role the
-    // listing requires: an owner of one tenant holds none over another.
-    let Some(scope) = app_state.tenant_scope_for_account(&caller_bare) else {
+    // The tenant listed is the one the command is addressed to, and so is
+    // the owner role the listing requires: an owner of one tenant holds none
+    // over another.
+    let Some(scope) = app_state.tenant_scope_for_command(ctx.iq.to(), &caller_bare) else {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require a local account".to_string(),
         )));
@@ -119,7 +120,7 @@ async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult 
             "Admin commands require the community owner role".to_string(),
         )));
     }
-    let Ok(tenant_domain) = CanonicalDomain::from_domain(caller_bare.domain()) else {
+    let Ok(tenant_domain) = CanonicalDomain::parse_canonical(scope.tenant.as_str()) else {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require a local account".to_string(),
         )));
@@ -134,7 +135,7 @@ async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult 
 
     let Some(runtime) = app_state.tenant_runtime_for_scope(&scope) else {
         return CommandResult::Error(XmppError::internal_server_error(Some(
-            "no runtime for the tenant of the caller".to_string(),
+            "no runtime for the tenant the command is addressed to".to_string(),
         )));
     };
     let page = match run_users_list_query(

@@ -345,16 +345,21 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
         }
     }
     // `TenantAdmins::parse`: at least one admin, each an exact canonical bare
-    // JID at the tenant's own domain, each listed once.
+    // JID that is not at a service domain of the tenant (`muc.`, `spaces.`),
+    // each listed once. A JID at another domain is read as an unresolved
+    // administrator until the server finds its home tenant active.
     if manifest.admins.is_empty() {
         errors.push("no admins".to_owned());
     }
     let mut seen_admins = std::collections::BTreeSet::new();
     for admin in &manifest.admins {
-        let at_own_domain = admin.split_once('@').is_some_and(|(local, domain)| {
-            !admin.contains('/') && is_canonical_localpart(local) && domain == manifest.tenant_id
+        let account = admin.split_once('@').is_some_and(|(local, domain)| {
+            !admin.contains('/')
+                && is_canonical_localpart(local)
+                && domain != format!("muc.{}", manifest.tenant_id)
+                && domain != format!("spaces.{}", manifest.tenant_id)
         });
-        if !at_own_domain || !seen_admins.insert(admin.as_str()) {
+        if !account || !seen_admins.insert(admin.as_str()) {
             errors.push(format!("admin {admin}"));
         }
     }
@@ -837,8 +842,11 @@ fn values_the_server_rejects_never_pass_operator_validation() {
         ("admin that is not a canonical localpart", |wt| {
             wt.spec.admins = vec!["Rawkode@rawkode.chat".to_owned()];
         }),
-        ("admin at another domain", |wt| {
-            wt.spec.admins = vec!["rawkode@waddle.social".to_owned()];
+        ("admin at the tenant's muc service domain", |wt| {
+            wt.spec.admins = vec!["rawkode@muc.rawkode.chat".to_owned()];
+        }),
+        ("admin at the tenant's spaces service domain", |wt| {
+            wt.spec.admins = vec!["rawkode@spaces.rawkode.chat".to_owned()];
         }),
         ("admin with a resource", |wt| {
             wt.spec.admins = vec!["rawkode@rawkode.chat/phone".to_owned()];

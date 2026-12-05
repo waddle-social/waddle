@@ -191,9 +191,76 @@ impl AppState {
             tenant,
             muc_domain: self.muc_domain.clone(),
             spaces_jid: self.spaces_jid.clone(),
-            admins: default.admins,
+            admins: self.resolve_admins(&default.admins),
             rooms,
         }
+    }
+
+    /// `admins` classified against the tenants active now: an administrator
+    /// at another tenant's domain is [`AdminClass::CoHosted`] while that
+    /// tenant is active and inert otherwise. Only an exact account domain of
+    /// an active tenant counts; a single-tenant deployment hosts its own
+    /// domain only, whatever [`TenantHostResolver::tenant_for_account_domain`]
+    /// answers for an address it serves as the default tenant's.
+    ///
+    /// [`AdminClass::CoHosted`]: crate::server::tenant_admins::AdminClass::CoHosted
+    /// [`TenantHostResolver::tenant_for_account_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_account_domain
+    pub(crate) fn resolve_admins(&self, admins: &TenantAdmins) -> TenantAdmins {
+        if admins
+            .admins()
+            .iter()
+            .all(|admin| admin.class() == crate::server::tenant_admins::AdminClass::Local)
+        {
+            return admins.clone();
+        }
+        let hosted = self.active_account_domains();
+        admins.resolved_against(|domain| hosted.iter().any(|hosted| hosted.as_str() == domain))
+    }
+
+    /// The account domains of the active tenants.
+    pub(crate) fn active_account_domains(&self) -> Vec<DomainPart> {
+        self.tenant_resolver
+            .active_tenants()
+            .into_iter()
+            .map(|tenant| tenant.xmpp_domain)
+            .collect()
+    }
+
+    /// The active tenant whose account domain is exactly `domain`. Unlike
+    /// [`TenantHostResolver::tenant_for_account_domain`], a single-tenant
+    /// deployment names its own domain only.
+    ///
+    /// [`TenantHostResolver::tenant_for_account_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_account_domain
+    pub(crate) fn active_tenant_at_account_domain(&self, domain: &str) -> Option<ResolvedTenant> {
+        self.tenant_resolver
+            .active_tenants()
+            .into_iter()
+            .find(|tenant| tenant.xmpp_domain.as_str() == domain)
+    }
+
+    /// The tenant an admin command addresses: the one whose account domain
+    /// is the domain of the command's `to` (the server JID of that tenant),
+    /// or the caller's own tenant when the command names no address. `None`
+    /// when the domain is no active tenant's. The command carries the
+    /// caller's authority only for the tenant it names; whether the caller
+    /// holds any is the gate's to decide ([`crate::admin::is_tenant_community_owner`]).
+    pub(crate) fn tenant_scope_for_command(
+        &self,
+        to: Option<&jid::Jid>,
+        caller: &BareJid,
+    ) -> Option<TenantScope> {
+        // A single-tenant deployment serves one tenant for every address it
+        // serves: the command is that tenant's, whichever of its domains it
+        // names.
+        if !self.tenant_resolver.is_multi_tenant() {
+            return self.tenant_scope_for_account(caller);
+        }
+        let domain = match to {
+            Some(to) => to.domain().as_str().to_owned(),
+            None => caller.domain().as_str().to_owned(),
+        };
+        self.active_tenant_at_account_domain(&domain)
+            .map(|tenant| self.tenant_scope(&tenant))
     }
 
     /// The scope of `tenant`. The default tenant's is
@@ -207,7 +274,7 @@ impl AppState {
         TenantScope {
             muc_domain: tenant.muc_domain.clone(),
             spaces_jid: tenant.spaces_jid.clone(),
-            admins: tenant.admins.clone(),
+            admins: self.resolve_admins(&tenant.admins),
             rooms: self.tenant_resolver.declared_rooms(&tenant.tenant_id),
             tenant: key,
         }

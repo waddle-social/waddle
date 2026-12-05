@@ -35,7 +35,7 @@ use super::{
     route_unserved_request, unclassified_iq,
 };
 use super::{handle_channel_search_iq, handle_user_search_iq};
-use super::{handle_command_iq, CommandTargets};
+use super::{handle_command_iq, other_tenant_admin_command_target, CommandTargets};
 use super::{handle_link_preview_lookup_iq, is_link_preview_lookup_iq};
 use super::{handle_pin_query_iq, is_pin_query_iq};
 use super::{handle_private_storage_iq, handle_vcard_iq};
@@ -233,6 +233,36 @@ pub async fn handle_iq_with_conn_state(
             response_from,
         )
         .await;
+    }
+    // A tenant administered by an account of another tenant of this process
+    // answers that administrator's discovery and administration commands,
+    // which would otherwise be refused at the boundary between tenants. The
+    // handlers decide from the session's authenticated JID whether it
+    // administers the tenant; any other sender is refused as before.
+    if phase.bound_jid().is_some() {
+        if other_tenant_admin_command_target(&iq, state, domain).is_some() {
+            return handle_command_iq(
+                &iq,
+                state,
+                CommandTargets {
+                    domain,
+                    muc_domain,
+                    extensions_domain: &extensions_domain,
+                    push_domain: &push_domain,
+                },
+                authenticated_session.map(ResolvedPrincipal::from_authenticated_session),
+                phase.bound_jid(),
+                conn_state.active_inference_sessions.as_deref_mut(),
+            )
+            .await
+            .into();
+        }
+        if let Some(batch) =
+            super::administered_tenant::answer(&iq, state, phase, domain, authenticated_session)
+                .await
+        {
+            return batch;
+        }
     }
     // A request to an unserved domain never reaches a local handler that
     // could fabricate the remote entity's answer, whatever the stream phase.

@@ -500,7 +500,8 @@ async fn clear_owner_affiliations(
 }
 
 /// Provision `tenant`, a tenant other than the default: reconcile the
-/// authority of its manifest `admins`, the deployment roles of its existing
+/// authority of its active manifest `admins` (an account of another tenant of
+/// this server included, while that tenant is active), the deployment roles of its existing
 /// accounts in its authorization store, then seed its topology. `previous` is
 /// what the tenant was last provisioned with, when it was. Idempotent.
 pub(crate) async fn provision_tenant(
@@ -513,7 +514,7 @@ pub(crate) async fn provision_tenant(
     let topology = TenantTopology::for_tenant(state, tenant)?;
     let previous_admins = previous.map_or(&[][..], |previous| previous.admins.jids());
     provision_admin_authority(state, &pubsub_storage, &topology, previous_admins).await?;
-    let membership = BootstrapMembershipConfig::for_admins(tenant.admins.clone());
+    let membership = BootstrapMembershipConfig::for_admins(topology.scope.admins.clone());
     reconcile_tenant_accounts(
         state.db_pool.global_actor(),
         &state.permission_actor,
@@ -566,8 +567,11 @@ pub(crate) async fn provision_new_tenants(
         .collect();
     provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
     for tenant in active {
+        // The administrators as the active tenants resolve them now: an
+        // entry whose home tenant appears or goes away changes what is
+        // provisioned, so the tenant is provisioned again.
         let current = ProvisionedTenant {
-            admins: tenant.admins.clone(),
+            admins: state.tenant_scope(&tenant).admins,
             rooms: state.tenant_resolver.declared_rooms(&tenant.tenant_id),
         };
         if provisioned.get(&tenant.tenant_id) == Some(&current) {

@@ -230,6 +230,32 @@ async fn requester_has_group_dm_membership_tuple(
         .map(|response| response.allowed)
 }
 
+/// `disco#items` of the `commands` node of the server JID `domain` of
+/// another tenant of this process, for a session whose authenticated account
+/// administers that tenant: the commands that administer a tenant. `None`
+/// for any other query.
+pub(super) async fn administered_tenant_command_items(
+    iq: &xmpp_parsers::iq::Iq,
+    state: &WebSocketState,
+    domain: &str,
+) -> Option<Vec<String>> {
+    let query = parse_disco_items_query(iq).ok()?;
+    if query.node.as_deref() != Some(NODE_COMMANDS) {
+        return None;
+    }
+    let commands = state.deps.protocol.command_registry.list_commands().await;
+    let command_refs: Vec<(&str, &str)> =
+        command_refs_by_boundary(&commands, CommandBoundary::Server)
+            .into_iter()
+            .filter(|(node, _)| crate::admin::administers_addressed_tenant(node))
+            .collect();
+    Some(vec![iq_to_xml(build_command_items(
+        iq,
+        &command_refs,
+        domain,
+    ))])
+}
+
 pub(super) async fn handle_disco_items_iq(
     ctx: IqHandlerContext<'_>,
     state: &WebSocketState,

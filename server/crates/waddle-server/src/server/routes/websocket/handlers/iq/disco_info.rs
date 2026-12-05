@@ -138,6 +138,60 @@ pub(crate) async fn muc_disco_info_for_remote(
     })
 }
 
+/// `disco#info` of the server JID of another tenant of this process, for a
+/// session whose authenticated account administers that tenant: its
+/// features, its ad-hoc command nodes and the `waddle#server_affiliation`
+/// field of the tenant addressed. The caller decides that the session
+/// administers `tenant`; the answer names no other tenant's state.
+pub(super) async fn administered_tenant_disco_info(
+    iq: &xmpp_parsers::iq::Iq,
+    state: &WebSocketState,
+    phase: &ConnectionPhase,
+    tenant: &crate::server::routes::websocket::tenancy::TenantContext,
+    authenticated_session: Option<&Session>,
+) -> Vec<String> {
+    let target = iq.to().map(ToString::to_string);
+    let from = iq.from().map(ToString::to_string);
+    let Ok(query) = parse_disco_info_query(iq) else {
+        return disco_info_xml(DiscoInfoResponse::error(
+            iq.id(),
+            target.as_deref(),
+            from.as_deref(),
+            bad_request_iq_error("Malformed IQ payload."),
+        ));
+    };
+    let service = tenant.services();
+    let request = DiscoInfoRequest {
+        request_iq: iq,
+        id: iq.id(),
+        node: query.node.as_deref(),
+        target_to: target.as_deref(),
+        requester: phase.bound_jid(),
+        evidence: crate::permissions::host_grant::PrincipalEvidence::NoStream,
+        domain: tenant.domain(),
+        muc_domain: service.muc.as_str(),
+        upload_domain: service.upload.as_str(),
+        spaces_domain: service.spaces.as_str(),
+        community_domain: service.community.as_str(),
+        extensions_domain: service.extensions.as_str(),
+        push_domain: service.push.as_str(),
+        response_from: target.as_deref(),
+        response_to: from.as_deref(),
+    };
+    let response = match server_info::handle_command_disco_info(&request, state).await {
+        Some(response) => response,
+        None => {
+            server_info::handle_server_disco_info(
+                &request,
+                state,
+                authenticated_session.map(ResolvedPrincipal::from_authenticated_session),
+            )
+            .await
+        }
+    };
+    disco_info_xml(response)
+}
+
 pub(super) async fn handle_disco_info_iq(
     ctx: IqHandlerContext<'_>,
     state: &WebSocketState,

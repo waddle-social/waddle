@@ -102,7 +102,11 @@ It does not:
 2. **Retire the account** through the running server, with the XEP-0133
    "Delete User" ad-hoc command (XEP-0050) as a configured admin of the
    account's tenant (its manifest `admins`, exact bare JIDs; for a default
-   tenant without a manifest, `WADDLE_SERVER_ADMINS`). An owner of a Space is not one. There is no offline command: Turso takes an exclusive lock on a
+   tenant without a manifest, `WADDLE_SERVER_ADMINS`), addressing the command
+   to that tenant's domain (`to`). The admin may be an account of another
+   tenant the same server hosts if the target tenant lists it (see [co-hosted
+   tenant admins](../runbooks/waddle-next-cutover.md#co-hosted-tenant-admins)).
+   An owner of a Space is not one. There is no offline command: Turso takes an exclusive lock on a
    tenant's database file, so a second process cannot open it while the
    server runs, and the retirement needs the servers running to end the
    account's sessions.
