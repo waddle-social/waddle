@@ -3,7 +3,7 @@ import WaddleKit
 
 /// One feed row with everything the row view needs precomputed, so row
 /// bodies never scan the timeline.
-struct TimelineFeedEntry: Identifiable, Hashable {
+struct TimelineFeedEntry: Identifiable, Hashable, Sendable {
     var id: String { item.presentationID }
     let item: TimelineItem
     /// Start of the day when a day separator precedes this row.

@@ -6,6 +6,7 @@ import WaddleKit
 struct TimelineHistoryHeader: View {
     let state: HistoryState
     let header: ConversationHeaderText
+    var loadsOnAppear = true
     let onLoadOlder: () -> Void
 
     var body: some View {
@@ -15,7 +16,9 @@ struct TimelineHistoryHeader: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear(perform: onLoadOlder)
+        .onAppear {
+            if loadsOnAppear { onLoadOlder() }
+        }
     }
 
     @ViewBuilder
@@ -84,7 +87,7 @@ struct TimelineDaySeparator: View {
 /// social order. Gold, as web's new-messages divider.
 struct TimelineUnreadDivider: View {
     /// Which side of the divider the unread rows are on.
-    enum Edge: Hashable {
+    enum Edge: Hashable, Sendable {
         case unreadBelow
         case unreadAbove
     }

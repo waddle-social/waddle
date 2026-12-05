@@ -186,7 +186,7 @@ final class SampleSession {
     }
 
     /// `view` with everything a signed-in screen reads from the environment.
-    func host<V: View>(_ view: V) -> some View {
+    func host<V: View>(_ view: V, timelineKeepsNewestRowsLive: Bool = false) -> some View {
         view
             .environment(app)
             .environment(coordinator)
@@ -194,5 +194,6 @@ final class SampleSession {
             .environment(callStage)
             .environment(callLayout)
             .environment(\.sidebarAccountKey, sidebarAccountKey)
+            .environment(\.timelineKeepsNewestRowsLive, timelineKeepsNewestRowsLive)
     }
 }

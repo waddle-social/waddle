@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import WaddleKit
 
@@ -42,40 +43,219 @@ final class TimelineWindowModel {
     @ObservationIgnored private var hasRevealed = false
     @ObservationIgnored private var historyLoadWaits = false
 
+    @ObservationIgnored private(set) var mode = TimelineListMode.lazy
+    @ObservationIgnored private var projection = TimelineLiveProjection()
+    @ObservationIgnored private var enabled = false
+    @ObservationIgnored private var hasOpened = false
+    @ObservationIgnored private var firstPaintCount = 25
+    @ObservationIgnored private var resolving = false
+    @ObservationIgnored private var awaitsLazyMarker = false
+    @ObservationIgnored private var liveMarkerGeneration: Int?
+    /// Set on entering live mode until the list has come to rest at the live edge. A plain
+    /// stack is first laid out from its top, where the older end would look "reached".
+    @ObservationIgnored private var landingAttempts: Int?
+    /// After the switch to the lazy list, scrolls and scroll requests wait until that stack
+    /// exists and has been laid out: a scroll issued in the update that creates it goes nowhere.
+    @ObservationIgnored private(set) var awaitsLazyStack = false
+    private static let maxLandingAttempts = 5
+    // Effects and end markers observe this, not the feed's invalidation.
+    private(set) var scrollUpdate = 0
+    private let sizes: TimelineWindow.Sizes
     private let newestFirst: Bool
     private var invalidation = 0
 
     init(sizes: TimelineWindow.Sizes = .standard, newestFirst: Bool = false) {
         window = TimelineWindow(sizes: sizes)
+        self.sizes = sizes
         self.newestFirst = newestFirst
     }
 
+    var renderedRange: Range<Int> { mode == .live ? projection.range : window.range }
+    var chunks: [TimelineChunks.Chunk] { projection.partition.chunks }
+    var canFillLive: Bool {
+        mode == .live && isAtLiveEdge && !isScrollPending && liveMarkerGeneration == completedScrollGeneration
+            && projection.range.lowerBound > window.range.lowerBound
+    }
+    /// Read by views that must be re-evaluated with the list, whatever SwiftUI makes of their inputs.
+    var listUpdate: Int { invalidation }
     var isScrollPending: Bool { scroll != nil || !inFlight.isEmpty }
     var showsJump: Bool { !window.isEmpty && showsAway }
 
     func synchronize(
         with timeline: ConversationTimeline, protecting focus: String? = nil,
-        reveal request: String? = nil, unread anchor: String? = nil
+        reveal request: String? = nil, unread anchor: String? = nil, keepsNewestRowsLive: Bool = false
     ) {
         _ = invalidation
+        resolving = true
+        defer { resolving = false }
+        enabled = keepsNewestRowsLive
         let index = timeline.feedIndex
         let reveal = request != revealRequest ? request.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
         // A reveal is where the reader asked to be; an anchor that turns up later must not move them.
         let unread = request == nil && !hasRevealed && !newestFirst && anchor != unreadAnchor
             ? anchor.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
+        let seenReveal = revealRequest
+        let seenAnchor = unreadAnchor
         revealRequest = request
         unreadAnchor = anchor
 
-        if revision != timeline.revision {
+        let published = revision != timeline.revision
+        let oldWindowCount = window.range.count
+        let oldWindowFirst = published && mode == .live && !window.isEmpty
+            ? previousIndex?.id(at: window.range.lowerBound) : nil
+        let oldestRendered = projection.partition.chunks.first?.rowIDs.first
+        if published {
             updatePublication(timeline, protecting: focus, hasIncomingScroll: reveal != nil || unread != nil)
         }
-        if let reveal, window.include(reveal, in: index) {
+        let target = (reveal ?? unread).flatMap { index.position(of: $0) }
+        if !hasOpened {
+            hasOpened = !index.isEmpty
+            if eligible {
+                projection.reset(in: window.range, index: index, count: firstPaintCount)
+                mode = TimelineListMode.initial(eligible: true, renderedRange: projection.range, targetPosition: target)
+                if mode == .live { landingAttempts = 0 }
+                if mode == .lazy, target != nil {
+                    awaitsLazyMarker = true
+                    isAtLiveEdge = false
+                }
+            } else {
+                mode = .lazy
+        landingAttempts = nil
+            }
+        } else if mode == .live {
+            if published { projection.resolve(in: window.range, index: index, firstPaintCount: firstPaintCount) }
+            // Arrivals extend the newest end. Growing the older end is a lazy-list operation.
+            let grewOlder = window.range.count > oldWindowCount
+                && oldWindowFirst.flatMap { index.position(of: $0) }.map { $0 > window.range.lowerBound } == true
+            if TimelineListMode.mustLeave(
+                eligible: eligible, renderedRange: projection.range, targetPosition: target, windowGrew: grewOlder
+            ) {
+                leaveLive(
+                    keeping: target == nil && scroll == nil ? oldestRendered : nil,
+                    preservingFollow: target == nil && scroll != nil
+                )
+            }
+        }
+        if awaitsLazyStack, reveal != nil || unread != nil {
+            // Handle the request once the lazy stack is there, exactly as that list always has:
+            // widen its window, then scroll.
+            revealRequest = seenReveal
+            unreadAnchor = seenAnchor
+        } else if let reveal, includeTarget(reveal, in: index) {
             hasRevealed = true
             deferredKeyboardTarget = nil
             schedule(.reveal(reveal))
-        } else if let unread, window.include(unread, in: index) {
+        } else if let unread, includeTarget(unread, in: index) {
             schedule(.unread(unread))
         }
+        if published { reenterIfPossible() }
+    }
+
+    private func includeTarget(_ id: String, in index: TimelineFeedIndex) -> Bool {
+        if mode == .live, let position = index.position(of: id), projection.range.contains(position) {
+            return true
+        }
+        return window.include(id, in: index)
+    }
+
+    private var eligible: Bool {
+        TimelineListMode.eligible(
+            enabled: enabled, newestFirst: newestFirst, range: window.range,
+            indexCount: previousIndex?.count ?? 0, sizes: sizes
+        )
+    }
+
+    private func reenterIfPossible() {
+        guard mode == .lazy, !historyLoadWaits, let index = previousIndex, !index.isEmpty,
+              TimelineListMode.canReenter(eligible: eligible, isAtLiveEdge: isAtLiveEdge,
+                                         isScrollPending: isScrollPending) else { return }
+        mode = .live
+        landingAttempts = 0
+        awaitsLazyMarker = false
+        liveMarkerGeneration = nil
+        projection.reset(in: window.range, index: index, count: firstPaintCount)
+        schedule(.follow(animated: false))
+        if !resolving { invalidation += 1 }
+    }
+
+    private func leaveLive(keeping id: String?, preservingFollow: Bool = false) {
+        guard mode == .live else { return }
+        mode = .lazy
+        landingAttempts = nil
+        awaitsLazyStack = true
+        awaitsLazyMarker = true
+        // A stale edge report from the live stack must not undo the handoff.
+        let destination = scroll?.destination ?? inFlight.last?.destination
+        if preservingFollow {
+            switch destination {
+            case .latest, .follow: break
+            default: isAtLiveEdge = false
+            }
+        } else {
+            isAtLiveEdge = false
+        }
+        isMarkerOnScreen = false
+        if let id, let position = previousIndex?.position(of: id), window.range.contains(position) {
+            schedule(.keepPlace(id, atTop: true))
+        }
+        if !resolving { invalidation += 1 }
+    }
+
+    func reachedLiveOlderEnd(
+        range: Range<Int>, revision: UInt64, generation: Int,
+        controlVisible: Bool, historyActionable: Bool, explicit: Bool
+    ) {
+        guard mode == .live, landingAttempts == nil || explicit, !range.isEmpty, range == renderedRange,
+              revision == self.revision,
+              generation == completedScrollGeneration,
+              TimelineListMode.mustLeave(
+                eligible: eligible, renderedRange: range, olderControlVisible: controlVisible,
+                historyHeaderVisible: !controlVisible, historyActionable: historyActionable,
+                explicit: explicit, isScrollPending: isScrollPending
+              ) else { return }
+        // If both ends fit, the lazy header must still get its deferred load
+        // before the marker can bring the list back into live mode.
+        if !controlVisible, historyActionable { historyLoadWaits = true }
+        leaveLive(keeping: projection.partition.chunks.first?.rowIDs.first)
+    }
+
+    func liveMarker(onScreen: Bool, near: Bool, generation: Int) {
+        guard mode == .live, generation == completedScrollGeneration, !isScrollPending else { return }
+        if let attempts = landingAttempts {
+            if near {
+                landingAttempts = nil
+            } else if attempts < Self.maxLandingAttempts {
+                // The scroll issued with the first render ran before the stack had a layout.
+                landingAttempts = attempts + 1
+                schedule(.follow(animated: false))
+                scrollUpdate += 1
+                return
+            } else {
+                landingAttempts = nil
+            }
+        }
+        let fresh = liveMarkerGeneration != generation
+        liveMarkerGeneration = generation
+        setAtLiveEdge(near)
+        isMarkerOnScreen = onScreen
+        // A fill may resume only after geometry has described the completed scroll.
+        if fresh { scrollUpdate += 1 }
+    }
+
+    func estimateFirstPaint(viewport: Double, height: Double, count: Int) {
+        guard viewport > 0, height > 0, count > 0 else { return }
+        let estimate = (1.5 * viewport * Double(count) / height).rounded(.up)
+        guard estimate.isFinite, estimate > 0 else { return }
+        firstPaintCount = Int(min(Double(sizes.size), estimate))
+    }
+
+    /// Called on a later main-queue turn, only for the projection the view laid out.
+    func advanceLiveFill(range: Range<Int>, revision: UInt64) {
+        guard canFillLive, !resolving,
+              range == projection.range, revision == self.revision, let index = previousIndex else { return }
+        projection.fill(in: window.range, index: index)
+        schedule(.follow(animated: false))
+        invalidation += 1
     }
 
     func setAtLiveEdge(_ atLiveEdge: Bool) {
@@ -84,12 +264,15 @@ final class TimelineWindowModel {
         } else {
             isMarkerOnScreen = false
         }
+        let changed = isAtLiveEdge != atLiveEdge
         isAtLiveEdge = atLiveEdge
+        if changed, enabled, !newestFirst { scrollUpdate += 1 }
+        if changed { reenterIfPossible() }
         guard atLiveEdge else { return }
         unseenCount = 0
         if showsAway {
             showsAway = false
-            invalidation += 1
+            if mode == .live { scrollUpdate += 1 } else { invalidation += 1 }
         }
     }
 
@@ -97,11 +280,39 @@ final class TimelineWindowModel {
     func showLeftLiveEdge() {
         guard !isAtLiveEdge, !showsAway else { return }
         showsAway = true
-        invalidation += 1
+        if mode == .live { scrollUpdate += 1 } else { invalidation += 1 }
+    }
+
+    func lazyStackAppeared() {
+        guard awaitsLazyStack else { return }
+        // One more turn: the stack has appeared, its rows have not been laid out yet.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.awaitsLazyStack else { return }
+            self.awaitsLazyStack = false
+            self.invalidation += 1
+        }
+    }
+
+    /// A newly built lazy marker can appear before the keep-place or reveal lands.
+    func lazyMarkerAppeared() {
+        guard mode == .lazy, !awaitsLazyMarker else { return }
+        setAtLiveEdge(true)
     }
 
     func setMarkerOnScreen(_ visible: Bool, generation: Int) {
         guard generation == completedScrollGeneration else { return }
+        if awaitsLazyMarker, mode == .lazy {
+            guard visible else { return }
+            if isScrollPending {
+                // Only a scroll to the newest end can establish the edge before settling.
+                let destination = scroll?.destination ?? inFlight.last?.destination
+                switch destination {
+                case .latest, .follow: break
+                default: return
+                }
+            }
+            awaitsLazyMarker = false
+        }
         isMarkerOnScreen = visible
         // The lazy stack can report the marker gone while a list opens and not report it back.
         if visible, !isAtLiveEdge { setAtLiveEdge(true) }
@@ -114,7 +325,7 @@ final class TimelineWindowModel {
     /// `explicit`: the reader activated the button, rather than scrolling it into view.
     func grow(in index: TimelineFeedIndex, explicit: Bool = false) {
         // After a jump the trimmed list can rest at its older end until the scroll arrives.
-        guard !isScrollPending, !window.reachesOldest, explicit || !isArrivingAtLatest else { return }
+        guard mode == .lazy, !isScrollPending, !window.reachesOldest, explicit || !isArrivingAtLatest else { return }
         isArrivingAtLatest = false
         let first = index.id(at: window.range.lowerBound)
         guard window.grow(in: index) else { return }
@@ -137,14 +348,18 @@ final class TimelineWindowModel {
         }
         let latest = scroll?.destination ?? inFlight.last?.destination
         guard latest != .keyboard(id) else { return }
+        if mode == .live, TimelineListMode.mustLeave(eligible: eligible, renderedRange: projection.range, targetPosition: position) {
+            leaveLive(keeping: nil)
+        }
         schedule(.keyboard(id))
         invalidation += 1
     }
 
     #if os(macOS)
     func moveFocus(in timeline: ConversationTimeline) -> (id: String, rows: [String])? {
-        guard !isJumping, !window.reachesOldest,
-              let id = MessageFocus.rowID(beyond: window.range, in: timeline) else { return nil }
+        guard !isJumping, renderedRange.lowerBound > 0,
+              let id = MessageFocus.rowID(beyond: renderedRange, in: timeline) else { return nil }
+        if mode == .live { leaveLive(keeping: nil) }
         window.include(id, in: timeline.feedIndex)
         focus(id, in: timeline.feedIndex)
         let rows = timeline.feedItems(in: window.range).compactMap { MessageFocus.rowID(for: $0) }
@@ -186,10 +401,16 @@ final class TimelineWindowModel {
             deferredKeyboardTarget = nil
             if target == focused, !isJumping,
                let position = previousIndex?.position(of: target), window.range.contains(position) {
+                if mode == .live, TimelineListMode.mustLeave(
+                    eligible: eligible, renderedRange: projection.range, targetPosition: position
+                ) {
+                    leaveLive(keeping: nil)
+                }
                 schedule(.keyboard(target))
             }
         }
-        invalidation += 1
+        reenterIfPossible()
+        if mode == .live { scrollUpdate += 1 } else { invalidation += 1 }
     }
 
     private func hasScroll(where matches: (Scroll.Destination) -> Bool) -> Bool {
@@ -239,6 +460,15 @@ final class TimelineWindowModel {
         let wasAway = !isAtLiveEdge
         let firstPublication = previous?.isEmpty ?? true
         let hasNewNewest = firstPublication ? !index.isEmpty : !arrivals.isEmpty
+        if enabled, !newestFirst, mode == .lazy, !firstPublication, !wasAway, focus == nil,
+           !hasIncomingScroll, !isRevealing,
+           arrivals.contains(where: { $0.isMine && $0.tombstone == nil && ($0.message.isLive || $0.isLocalEcho) }) {
+            window.trimToLatest(in: index)
+            isArrivingAtLatest = true
+            unseenCount = 0
+            schedule(.follow(animated: false))
+            return
+        }
         if hasNewNewest, !wasAway, focus == nil, !hasIncomingScroll, followsOnly {
             unseenCount = 0
             // Not left to the scroll view: with the macOS 26 SDK it does not keep its end when
@@ -269,6 +499,7 @@ final class TimelineWindowModel {
 
     private func queueJump(in index: TimelineFeedIndex) {
         window.trimToLatest(in: index)
+        if mode == .live { projection.resolve(in: window.range, index: index, firstPaintCount: firstPaintCount) }
         isArrivingAtLatest = true
         deferredKeyboardTarget = nil
         unseenCount = 0
