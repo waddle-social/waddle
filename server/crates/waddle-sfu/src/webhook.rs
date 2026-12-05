@@ -127,6 +127,33 @@ pub fn verify_webhook_signature(
     Ok(event)
 }
 
+/// The room name a webhook body claims, read from the body **before** its
+/// signature is verified.
+///
+/// This exists for one purpose: choosing which secret to verify with when
+/// tenants may run their own SFUs. It authenticates nothing. The caller must
+/// verify the delivery against the secret of the tenant this name routes to,
+/// then require [`LiveKitWebhookEvent`]'s own room name to equal this one, so
+/// a body that parses differently here than in the verified decode (or that
+/// names another tenant's room) is rejected. Only `room.name` is read, the
+/// body is not otherwise trusted or retained, and any parse failure is
+/// `None`, which routes to the default tenant's secret.
+pub fn peek_unverified_room_name(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Peek {
+        room: Option<PeekRoom>,
+    }
+    #[derive(Deserialize)]
+    struct PeekRoom {
+        name: Option<String>,
+    }
+    serde_json::from_slice::<Peek>(body)
+        .ok()?
+        .room?
+        .name
+        .filter(|name| !name.is_empty())
+}
+
 fn strip_bearer(header: &str) -> Option<&str> {
     let trimmed = header.trim();
     if let Some(rest) = trimmed.strip_prefix("Bearer ") {
@@ -316,6 +343,25 @@ mod tests {
     use crate::config::ApiSecret;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
+
+    #[test]
+    fn peeking_reads_only_the_room_name() {
+        let named = br#"{"event":"room_started","room":{"name":"r@muc.a.example","sid":"RM_1"}}"#;
+        assert_eq!(
+            peek_unverified_room_name(named).as_deref(),
+            Some("r@muc.a.example")
+        );
+        for body in [
+            &br#"{"event":"x"}"#[..],
+            br#"{"room":{}}"#,
+            br#"{"room":{"name":""}}"#,
+            br#"{"room":{"name":7}}"#,
+            b"not json",
+            b"",
+        ] {
+            assert_eq!(peek_unverified_room_name(body), None);
+        }
+    }
 
     fn fixture_secret() -> ApiSecret {
         ApiSecret::from_text("test-secret-with-at-least-32-bytes-of-entropy")

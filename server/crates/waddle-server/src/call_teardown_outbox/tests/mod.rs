@@ -188,7 +188,7 @@ async fn state_with_executor(
         .expect("test state has one strong reference")
         .deps
         .protocol
-        .call_teardown_executor = Some(sfu.teardown_executor());
+        .call_teardown_executor = Some(sfu.teardown_executor().into());
     state
 }
 

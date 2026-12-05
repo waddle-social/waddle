@@ -40,6 +40,7 @@ pub mod tenant_routing;
 pub mod tenant_runtime;
 pub(crate) mod tenant_scope;
 pub mod tenant_services;
+pub mod tenant_sfu;
 pub mod tenant_storage;
 pub(crate) mod tenant_sweeps;
 #[cfg(feature = "test-support")]

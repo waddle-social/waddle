@@ -58,21 +58,155 @@ no participant is registered. Call-setup metrics count it as
 - Limits are checked against the registry at the moment of the request, so
   requests in flight at the same instant can overshoot a limit by a few.
 
-The tenant still shares the deployment's one SFU and its API key. Per-tenant SFU
-endpoints and credentials are not part of this block.
+Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
+key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
+sets `calls.sfu`, below.
+
+## Dedicated SFU
+
+A tenant may run its own LiveKit deployment. Its `calls` block then names it:
+
+```json
+{
+  "tenantId": "a.example",
+  "calls": {
+    "maxConcurrentRooms": 10,
+    "sfu": {
+      "wsUrl": "wss://livekit.a.example",
+      "apiKey": "APIa1b2c3",
+      "apiSecretFile": "livekit-api-secret",
+      "webhookSecretFile": "livekit-webhook-secret",
+      "turnHost": "turn.a.example",
+      "turnTlsPort": 443,
+      "turnUdpPort": 3478,
+      "turnSharedSecretFile": "livekit-turn-secret"
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `wsUrl` | required | Client-facing LiveKit URL; `wss://` only. The server derives the admin (Twirp) base URL from it. |
+| `apiKey` | required | The LiveKit API key: the public id, the `iss` of join tokens. Not a secret. |
+| `apiSecretFile` | required | File name of the API secret, at least 32 bytes. |
+| `webhookSecretFile` | the API secret | File name of the secret LiveKit signs webhooks with. LiveKit signs with the API key pair, so omit it unless your deployment separates them. At least 32 bytes. |
+| `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
+| `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
+| `turnSharedSecretFile` | required | File name of the TURN REST shared secret (coturn `static-auth-secret`). |
+
+The manifest never carries a secret. Each `*File` is a plain file name (no `/`,
+no `..`) read from `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`, the directory
+layout of [tenant-extension-config.md](tenant-extension-config.md) and
+[tenant-push-credentials.md](tenant-push-credentials.md); a link that leaves
+the tenant's directory is refused, so a manifest cannot name another tenant's
+secret:
+
+```
+/var/run/tenant-secrets/
+  a.example/
+    livekit-api-secret
+    livekit-webhook-secret
+    livekit-turn-secret
+```
+
+TURN is required because the SFU configuration mints XEP-0215 credentials from
+it; there is no fallback to the shared TURN service, which would hand the tenant
+credentials for another tenant's relay.
+
+### What runs on the dedicated SFU
+
+For a tenant with `calls.sfu`, everything about a call is on its SFU: the join
+token (`iss` is the tenant's `apiKey`, the URL in the token is its `wsUrl`), the
+TURN credentials, the registry the room and participant limits count, the
+teardown and the ghost reconciliation. Every consumer holds one router that
+sends a call to the SFU of the tenant its room belongs to (the rule the room
+limit uses: a MUC room on `muc.<tenant domain>`, a 1:1 call by its initiator's
+domain), and TURN credentials to the SFU of the requester's account. A call is
+therefore never minted on one SFU and torn down on another. `calls.enabled`,
+the limits and `tokenTtlSeconds` apply as before; `LIVEKIT_TOKEN_TTL_SECONDS`
+does not (a dedicated SFU's own token lifetime is 600 s). The shared `LIVEKIT_*`
+configuration remains required to enable calls on a server at all: it serves
+every tenant without `calls.sfu`.
+
+### Invalid configuration
+
+A `sfu` block that is invalid disables only its tenant (reason `invalid_calls`
+on `xmpp.tenancy.manifest.rejected`; the warning names the field): a `wsUrl`
+that is not `wss://`, an empty `apiKey` or `turnHost`, a file name with a path,
+a missing, unreadable, empty or (for the API and webhook secrets) shorter than
+32-byte secret file, or no `WADDLE_TENANT_SECRETS_DIR`. An unknown field makes
+the manifest unparseable. The tenant is never served from the shared SFU in
+their place.
+
+### Rollout
+
+1. Deploy the tenant's LiveKit (its own `livekit-server` and coturn) and note
+   its API key and secrets.
+2. Write the secret files under `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`
+   (for example from a Kubernetes Secret mounted there).
+3. Point the SFU's webhook at the server (below).
+4. Add `calls.sfu` to the manifest. Calls already in progress on the shared SFU
+   are not moved: a room belongs to the SFU named when its tenant's manifest was
+   in force. Do it when the tenant has no calls up, or accept that live calls
+   end when the routing changes.
+
+The server reads the secret files when the routing table is built, which is when
+the manifest changes. A reload that leaves `calls.sfu` and the secrets as they
+were keeps the running SFU and its registry; a changed key, secret, URL or TURN
+setting builds a new SFU, so calls registered on the old one are not tracked
+any more. Rotate a secret by updating the file and then touching the manifest
+(any change to it triggers a reload). A manifest that stops being valid
+disables its tenant, and with it the routing of its calls.
+
+### Webhook configuration
+
+The dedicated SFU posts to the same endpoint as the shared one,
+`/api/v1/livekit/webhook`, signed with its own key. In its Helm values:
+
+```yaml
+livekit:
+  keys:
+    APIa1b2c3: <value of livekit-api-secret>
+webhook:
+  api_key: APIa1b2c3
+  urls:
+    - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
+```
+
+If `webhookSecretFile` is set, it must hold the secret of the key named by
+`webhook.api_key`.
 
 ## Webhook routing
 
-LiveKit is one SFU with one webhook key, so every tenant's webhooks arrive at
-the one `/api/v1/livekit/webhook` endpoint. After the signature is verified,
-the server routes each delivery to its tenant by the room name LiveKit reports,
-the same rule the join-token check uses:
+Every SFU, shared or dedicated, posts to the one `/api/v1/livekit/webhook`
+endpoint. The server routes each delivery to its tenant by the room name
+LiveKit reports, the same rule the join-token check uses:
 
 | Room name | Tenant |
 | --- | --- |
 | `<room>@muc.<tenant domain>` | the tenant that runs that MUC service |
 | `<initiator bare JID>::<sid>` | the tenant whose accounts include the initiator |
 | absent, or neither shape | the default tenant |
+
+### Which secret verifies
+
+Each SFU signs with its own key, so the secret to verify with depends on the
+tenant. The server reads only `room.name` from the body before verifying (a
+hint, never trusted), finds the tenant that room belongs to, and verifies the
+delivery against that tenant's webhook secret and no other: the dedicated SFU's
+for a tenant with `calls.sfu`, the shared `LIVEKIT_WEBHOOK_SECRET` for every
+other tenant. There is no fallback between them, so:
+
+- a tenant's key cannot sign a delivery for another tenant's room, because that
+  room selects the other tenant's secret;
+- the shared key cannot sign a delivery for a dedicated tenant's room, nor a
+  dedicated key one for a shared tenant's.
+
+After verification, the room the typed event names must equal the room the
+secret was chosen for; otherwise the delivery is rejected as `signature_failed`
+(`401`). A delivery that names no room is verified with the default tenant's
+secret. A signature failure for any reason is counted with `tenant="unknown"`.
 
 Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
 own database, rows keyed by tenant). A delivery is deduplicated against its own

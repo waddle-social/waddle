@@ -1,0 +1,517 @@
+//! A tenant's dedicated SFU (`calls.sfu`): the manifest builds it from the
+//! tenant's secret files, an invalid block disables only its tenant, and the
+//! router sends a call's mint, registry, TURN and teardown to the one SFU its
+//! tenant uses.
+
+use std::path::Path;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use jid::{BareJid, DomainPart, FullJid};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use serde_json::json;
+use url::Url;
+use waddle_broker_core::identity::TenantId;
+use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
+use waddle_server::server::tenant_calls::InvalidTenantCalls;
+use waddle_server::server::tenant_routing::{
+    ResolvedTenant, TenantHostResolver, TenantRoutingError,
+};
+use waddle_server::server::tenant_sfu::{InvalidTenantSfu, TenantSfuEnvironment};
+use waddle_sfu::{
+    ApiKey, ApiSecret, CallId, CallRoomOwner, DedicatedSfus, Identity, LiveKitSfu,
+    MediaCapabilities, SfuConfig, SfuRouter, SfuService, TenantSfu, TurnHost, TurnSharedSecret,
+    WebsocketUrl,
+};
+
+const SHARED_KEY: &str = "APIshared";
+const SHARED_SECRET: &str = "shared-api-secret-0123456789-abcdef";
+const A_SECRET: &str = "tenant-a-api-secret-0123456789-abcd";
+const A_WEBHOOK_SECRET: &str = "tenant-a-webhook-secret-0123456789-ab";
+
+fn default_tenant() -> ResolvedTenant {
+    ResolvedTenant::from_static_defaults(
+        TenantId::parse("waddle.social").expect("tenant id"),
+        "https://next.apps.waddle.chat",
+        &Url::parse("wss://next.apps.waddle.chat/ws").expect("ws url"),
+        DomainPart::from_str("waddle.social").expect("domain"),
+        DomainPart::from_str("muc.waddle.social").expect("muc domain"),
+        BareJid::from_str("spaces.waddle.social").expect("spaces jid"),
+        Vec::new(),
+    )
+    .expect("default tenant")
+}
+
+fn sfu_block() -> serde_json::Value {
+    json!({
+        "wsUrl": "wss://livekit.a.example",
+        "apiKey": "APItenantA",
+        "apiSecretFile": "api-secret",
+        "turnHost": "turn.a.example",
+        "turnTlsPort": 5349,
+        "turnUdpPort": 3479,
+        "turnSharedSecretFile": "turn-secret",
+    })
+}
+
+fn manifest(tenant_id: &str, sfu: Option<serde_json::Value>) -> TenantManifestSpec {
+    let mut body = json!({"tenantId": tenant_id, "hostnames": [format!("chat.{tenant_id}")]});
+    if let Some(sfu) = sfu {
+        body["calls"] = json!({ "sfu": sfu });
+    }
+    serde_json::from_value(body).expect("manifest")
+}
+
+fn write_secret(dir: &Path, tenant: &str, file: &str, value: &str) {
+    let tenant_dir = dir.join(tenant);
+    std::fs::create_dir_all(&tenant_dir).expect("tenant dir");
+    std::fs::write(tenant_dir.join(file), value).expect("secret file");
+}
+
+fn secrets_for_a(dir: &Path) {
+    write_secret(dir, "a.example", "api-secret", A_SECRET);
+    write_secret(dir, "a.example", "turn-secret", "tenant-a-turn-secret");
+}
+
+fn shared_sfu() -> Arc<LiveKitSfu> {
+    let secret = ApiSecret::from_text(SHARED_SECRET).expect("secret");
+    Arc::new(
+        LiveKitSfu::try_new(SfuConfig {
+            api_key: ApiKey::new(SHARED_KEY),
+            api_secret: secret.clone(),
+            webhook_secret: secret,
+            ws_url: WebsocketUrl::try_new("wss://livekit.shared.example".parse().expect("url"))
+                .expect("ws url"),
+            turn_host: TurnHost::new("turn.shared.example"),
+            turn_tls_port: 443,
+            turn_udp_port: 3478,
+            turn_shared_secret: TurnSharedSecret::from_text("shared-turn-secret"),
+            token_ttl: chrono::Duration::seconds(600),
+            turn_ttl: chrono::Duration::seconds(3600),
+        })
+        .expect("shared SFU"),
+    )
+}
+
+fn resolver(
+    dir: &Path,
+    manifests: &[TenantManifestSpec],
+) -> (
+    Arc<TenantHostResolver>,
+    Vec<waddle_server::server::tenant_routing::RejectedTenant>,
+) {
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated_in(
+        default_tenant(),
+        manifests,
+        TenantSfuEnvironment::new(Some(dir.to_path_buf())),
+    );
+    (Arc::new(resolver), rejected)
+}
+
+fn router(shared: &Arc<LiveKitSfu>, resolver: &Arc<TenantHostResolver>) -> SfuRouter {
+    SfuRouter::new(
+        TenantSfu::new(Arc::clone(shared)),
+        Arc::clone(resolver) as Arc<dyn DedicatedSfus>,
+    )
+}
+
+fn call(room: &str) -> CallId {
+    CallId::try_new(room).expect("call id")
+}
+
+fn identity(jid: &str) -> Identity {
+    Identity::from_jid(FullJid::from_str(jid).expect("full jid"))
+}
+
+fn claims(jwt: &str, secret: &str) -> Option<serde_json::Value> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_aud = false;
+    decode::<serde_json::Value>(
+        jwt,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )
+    .ok()
+    .map(|data| data.claims)
+}
+
+#[test]
+fn a_dedicated_tenant_mints_with_its_own_key_and_url_and_others_use_the_shared_sfu() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let (resolver, rejected) = resolver(
+        dir.path(),
+        &[
+            manifest("a.example", Some(sfu_block())),
+            manifest("b.example", None),
+        ],
+    );
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let router = router(&shared_sfu(), &resolver);
+    let caps = MediaCapabilities::direct_call_peer();
+
+    let a = router
+        .issue_join_token(
+            &call("room@muc.a.example"),
+            &identity("alice@a.example/web"),
+            caps,
+        )
+        .expect("tenant a token");
+    assert_eq!(a.url.as_str(), "wss://livekit.a.example/");
+    let a_claims = claims(a.jwt.as_str(), A_SECRET).expect("signed with tenant a's secret");
+    assert_eq!(a_claims["iss"], "APItenantA");
+    assert!(
+        claims(a.jwt.as_str(), SHARED_SECRET).is_none(),
+        "a tenant's token never verifies under the shared secret"
+    );
+
+    let b = router
+        .issue_join_token(
+            &call("room@muc.b.example"),
+            &identity("bob@b.example/web"),
+            caps,
+        )
+        .expect("shared tenant token");
+    assert_eq!(b.url.as_str(), "wss://livekit.shared.example/");
+    assert_eq!(
+        claims(b.jwt.as_str(), SHARED_SECRET).expect("shared secret")["iss"],
+        SHARED_KEY
+    );
+    assert!(claims(b.jwt.as_str(), A_SECRET).is_none());
+
+    // A 1:1 call routes by its initiator's domain.
+    let one_to_one = router
+        .issue_join_token(
+            &call("alice@a.example::sid-1"),
+            &identity("alice@a.example/web"),
+            caps,
+        )
+        .expect("1:1 token");
+    assert_eq!(
+        claims(one_to_one.jwt.as_str(), A_SECRET).expect("tenant a")["iss"],
+        "APItenantA"
+    );
+}
+
+#[test]
+fn a_call_is_counted_registered_and_torn_down_on_the_sfu_it_was_minted_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let (resolver, _) = resolver(
+        dir.path(),
+        &[
+            manifest("a.example", Some(sfu_block())),
+            manifest("b.example", None),
+        ],
+    );
+    let shared = shared_sfu();
+    let router = router(&shared, &resolver);
+    let dedicated = resolver
+        .for_room(CallRoomOwner::parse("room@muc.a.example").as_ref())
+        .expect("tenant a's dedicated SFU");
+    let a_call = call("room@muc.a.example");
+    let b_call = call("room@muc.b.example");
+    let alice = identity("alice@a.example/web");
+    let bob = identity("bob@b.example/web");
+    let caps = MediaCapabilities::direct_call_peer();
+
+    router.issue_join_token(&a_call, &alice, caps).expect("a");
+    router.issue_join_token(&b_call, &bob, caps).expect("b");
+    router.register_call_participant(&a_call, &alice);
+    router.register_call_participant(&b_call, &bob);
+
+    assert!(dedicated.service.active_calls().contains(&a_call));
+    assert!(!dedicated.service.active_calls().contains(&b_call));
+    assert!(shared.active_calls().contains(&b_call));
+    assert!(!shared.active_calls().contains(&a_call));
+    let counted = router.active_calls();
+    assert!(counted.contains(&a_call) && counted.contains(&b_call));
+    assert_eq!(router.participants_for_call(&a_call), vec![alice.clone()]);
+    assert!(router.has_call_participant(&a_call, &alice));
+
+    // The durable teardown runs on the executor of the same SFU.
+    assert!(
+        resolver.for_room(None).is_none(),
+        "the default tenant has none"
+    );
+    assert!(dedicated
+        .teardown_executor
+        .current_generation(&a_call)
+        .is_some());
+    assert!(dedicated
+        .teardown_executor
+        .current_generation(&b_call)
+        .is_none());
+
+    router.unregister_call_participant(&a_call, &alice, None);
+    assert!(!router.has_call_participant(&a_call, &alice));
+    assert!(!dedicated.service.has_call_participant(&a_call, &alice));
+    assert!(router.has_call_participant(&b_call, &bob), "b is untouched");
+}
+
+#[test]
+fn turn_credentials_and_endpoint_come_from_the_requesters_tenant() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let (resolver, _) = resolver(
+        dir.path(),
+        &[
+            manifest("a.example", Some(sfu_block())),
+            manifest("b.example", None),
+        ],
+    );
+    let router = router(&shared_sfu(), &resolver);
+
+    let a = identity("alice@a.example/web");
+    let endpoint = router.turn_endpoint(&a).expect("endpoint");
+    assert_eq!(endpoint.host.as_str(), "turn.a.example");
+    assert_eq!((endpoint.tls_port, endpoint.udp_port), (5349, 3479));
+    router.issue_turn_credentials(&a).expect("credentials");
+
+    let b = router
+        .turn_endpoint(&identity("bob@b.example/web"))
+        .expect("endpoint");
+    assert_eq!(b.host.as_str(), "turn.shared.example");
+    assert_eq!((b.tls_port, b.udp_port), (443, 3478));
+}
+
+#[test]
+fn the_webhook_secret_is_the_room_tenants_and_defaults_to_the_api_secret() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    write_secret(dir.path(), "a.example", "hook-secret", A_WEBHOOK_SECRET);
+    let (with_default, _) = resolver(dir.path(), &[manifest("a.example", Some(sfu_block()))]);
+    let owner = |room: &str| CallRoomOwner::parse(room);
+    let router_default = router(&shared_sfu(), &with_default);
+    assert_eq!(
+        router_default
+            .webhook_secret_for_room(owner("room@muc.a.example").as_ref())
+            .as_bytes(),
+        A_SECRET.as_bytes()
+    );
+    assert_eq!(
+        router_default
+            .webhook_secret_for_room(owner("room@muc.b.example").as_ref())
+            .as_bytes(),
+        SHARED_SECRET.as_bytes()
+    );
+    assert_eq!(
+        router_default.webhook_secret_for_room(None).as_bytes(),
+        SHARED_SECRET.as_bytes(),
+        "no room: the default tenant, which has no dedicated SFU here"
+    );
+
+    let mut block = sfu_block();
+    block["webhookSecretFile"] = json!("hook-secret");
+    let (explicit, _) = resolver(dir.path(), &[manifest("a.example", Some(block))]);
+    let router_explicit = router(&shared_sfu(), &explicit);
+    assert_eq!(
+        router_explicit
+            .webhook_secret_for_room(owner("room@muc.a.example").as_ref())
+            .as_bytes(),
+        A_WEBHOOK_SECRET.as_bytes()
+    );
+}
+
+fn rejection_of<'a>(
+    rejected: &'a [waddle_server::server::tenant_routing::RejectedTenant],
+    tenant: &str,
+) -> &'a InvalidTenantSfu {
+    let rejection = rejected
+        .iter()
+        .find(|rejection| rejection.tenant_id == tenant)
+        .unwrap_or_else(|| panic!("{tenant} was not rejected: {rejected:?}"));
+    assert!(rejection.disabled);
+    match &rejection.error {
+        TenantRoutingError::InvalidCalls {
+            source: InvalidTenantCalls::Sfu(error),
+            ..
+        } => error,
+        other => panic!("unexpected rejection {other:?}"),
+    }
+}
+
+#[test]
+fn an_invalid_sfu_block_disables_only_its_own_tenant() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    write_secret(dir.path(), "short.example", "api-secret", "too-short");
+    write_secret(dir.path(), "short.example", "turn-secret", "turn");
+    write_secret(dir.path(), "path.example", "api-secret", A_SECRET);
+    write_secret(dir.path(), "path.example", "turn-secret", "turn");
+    write_secret(dir.path(), "ws.example", "api-secret", A_SECRET);
+    write_secret(dir.path(), "ws.example", "turn-secret", "turn");
+
+    let mut insecure = sfu_block();
+    insecure["wsUrl"] = json!("ws://livekit.ws.example");
+    let mut traversal = sfu_block();
+    traversal["apiSecretFile"] = json!("../a.example/api-secret");
+    let (resolver, rejected) = resolver(
+        dir.path(),
+        &[
+            manifest("a.example", Some(sfu_block())),
+            // No secret files at all.
+            manifest("missing.example", Some(sfu_block())),
+            manifest("short.example", Some(sfu_block())),
+            manifest("path.example", Some(traversal)),
+            manifest("ws.example", Some(insecure)),
+        ],
+    );
+
+    assert_eq!(rejected.len(), 4, "{rejected:?}");
+    assert!(
+        matches!(
+            rejection_of(&rejected, "missing.example"),
+            InvalidTenantSfu::SecretFile {
+                field: "apiSecretFile",
+                ..
+            }
+        ),
+        "a missing secret file disables the tenant"
+    );
+    assert_eq!(
+        rejection_of(&rejected, "short.example"),
+        &InvalidTenantSfu::WeakSecret {
+            field: "apiSecretFile",
+            minimum: 32
+        }
+    );
+    assert_eq!(
+        rejection_of(&rejected, "path.example"),
+        &InvalidTenantSfu::SecretFileName {
+            field: "apiSecretFile"
+        }
+    );
+    assert_eq!(
+        rejection_of(&rejected, "ws.example"),
+        &InvalidTenantSfu::WsUrl
+    );
+
+    // The tenant with a valid block is served, and the invalid ones are not:
+    // nothing falls back to the shared SFU for them.
+    let router = router(&shared_sfu(), &resolver);
+    let token = router
+        .issue_join_token(
+            &call("room@muc.a.example"),
+            &identity("alice@a.example/web"),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("tenant a");
+    assert_eq!(
+        claims(token.jwt.as_str(), A_SECRET).expect("tenant a's secret")["iss"],
+        "APItenantA"
+    );
+    for tenant in [
+        "missing.example",
+        "short.example",
+        "path.example",
+        "ws.example",
+    ] {
+        assert!(
+            resolver.tenant_for_account_domain(tenant).is_none(),
+            "{tenant} is disabled"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_without_a_secrets_directory_cannot_name_secret_files() {
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[manifest("a.example", Some(sfu_block()))],
+    );
+    assert!(matches!(
+        rejected.as_slice(),
+        [rejection] if matches!(
+            &rejection.error,
+            TenantRoutingError::InvalidCalls {
+                source: InvalidTenantCalls::Sfu(InvalidTenantSfu::SecretFile { .. }),
+                ..
+            }
+        )
+    ));
+    assert!(resolver.tenant_for_account_domain("a.example").is_none());
+}
+
+#[test]
+fn an_unknown_sfu_field_is_a_parse_error() {
+    let mut block = sfu_block();
+    block["apiSecret"] = json!("never-in-a-manifest");
+    let parsed = serde_json::from_value::<TenantManifestSpec>(json!({
+        "tenantId": "a.example",
+        "calls": {"sfu": block},
+    }));
+    let error = parsed.expect_err("unknown field").to_string();
+    assert!(error.contains("apiSecret"), "{error}");
+}
+
+#[test]
+fn debug_output_and_errors_never_print_secrets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let (resolver, _) = resolver(dir.path(), &[manifest("a.example", Some(sfu_block()))]);
+    let dedicated = resolver
+        .for_room(CallRoomOwner::parse("room@muc.a.example").as_ref())
+        .expect("dedicated SFU");
+    let table = resolver.snapshot().expect("table");
+    let rendered = format!(
+        "{table:?} {dedicated:?} {:?}",
+        router(&shared_sfu(), &resolver)
+    );
+    for secret in [A_SECRET, "tenant-a-turn-secret", SHARED_SECRET] {
+        assert!(!rendered.contains(secret), "Debug leaked a secret");
+    }
+
+    let weak = TenantHostResolver::multi_tenant_isolated_in(
+        default_tenant(),
+        &[manifest("a.example", Some(sfu_block()))],
+        TenantSfuEnvironment::new(Some({
+            let weak_dir = dir.path().join("weak");
+            write_secret(&weak_dir, "a.example", "api-secret", "short-secret-value");
+            write_secret(&weak_dir, "a.example", "turn-secret", "turn");
+            weak_dir
+        })),
+    )
+    .1;
+    let message = format!("{:?} {}", weak[0].error, weak[0].error);
+    assert!(!message.contains("short-secret-value"), "{message}");
+}
+
+#[test]
+fn an_unchanged_sfu_block_survives_a_reload_and_a_changed_one_is_rebuilt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let manifests = [manifest("a.example", Some(sfu_block()))];
+    let (resolver, _) = resolver(dir.path(), &manifests);
+    let shared = shared_sfu();
+    let router = router(&shared, &resolver);
+    let a_call = call("room@muc.a.example");
+    let alice = identity("alice@a.example/web");
+    router
+        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("token");
+    router.register_call_participant(&a_call, &alice);
+
+    let reload = |manifests: &[TenantManifestSpec]| {
+        let (table, rejected) = resolver.build_table_isolated(manifests);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        resolver.replace_table(table);
+    };
+    // A reload that leaves `calls.sfu` alone keeps the live registry.
+    let mut unrelated = manifests[0].clone();
+    unrelated.cors_origins = vec!["https://other.example".to_owned()];
+    reload(&[unrelated]);
+    assert!(router.has_call_participant(&a_call, &alice));
+
+    // A rotated secret is a changed SFU: it is rebuilt, new calls use the new
+    // key, and the old registry is gone.
+    let rotated = "tenant-a-rotated-secret-0123456789-";
+    write_secret(dir.path(), "a.example", "api-secret", rotated);
+    reload(&manifests);
+    assert!(!router.has_call_participant(&a_call, &alice));
+    let token = router
+        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("token");
+    assert!(claims(token.jwt.as_str(), rotated).is_some());
+    assert!(claims(token.jwt.as_str(), A_SECRET).is_none());
+}

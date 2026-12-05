@@ -56,7 +56,13 @@ pub(crate) async fn clear_muji_presence_only(
     if registration_exists() {
         return WebhookEffectOutcome::Stale;
     }
-    let Some(executor) = state.deps.protocol.call_teardown_executor.as_ref() else {
+    let Some(executor) = state
+        .deps
+        .protocol
+        .call_teardown_executor
+        .as_ref()
+        .map(|executors| executors.for_call(&call_id))
+    else {
         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
     };
     let connected = tokio::time::timeout(
@@ -572,7 +578,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(empty_ghost_probe_executor());
+            .call_teardown_executor = Some(empty_ghost_probe_executor().into());
         let session = create_test_server_owner_session(state.as_ref(), "alice").await;
         let room_jid: BareJid = "ghost-lookup-race@muc.example.com".parse().expect("room");
         let alice: FullJid = "alice@example.com/web".parse().expect("JID");

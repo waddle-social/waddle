@@ -35,9 +35,10 @@ use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    verify_webhook_signature, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent,
-    ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler,
-    SidObservationDisposition, TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
+    peek_unverified_room_name, verify_webhook_signature, CallCorrelationId, CallId, CallRoomOwner,
+    LiveKitWebhookEvent, ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid,
+    SfuReconciler, SidObservationDisposition, TeardownDisposition, WebhookVerifyError,
+    RECONCILE_GRACE_SECONDS,
 };
 use waddle_xmpp::telemetry::attributes::{
     MetricAttribute, TenantLabel, WebhookEventType, WebhookOutcome,
@@ -134,12 +135,37 @@ async fn livekit_webhook_handler(
         warn!("LiveKit webhook received but no SFU is configured; dropping");
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    let secret = sfu.webhook_secret();
+
+    // Which secret signed this delivery depends on which SFU sent it, and a
+    // tenant with a dedicated SFU has its own key. The room name in the body
+    // says whose SFU that is, but it is read BEFORE the signature is
+    // verified, so it is only a hint for choosing the secret:
+    //
+    // * Only `room.name` is read ([`peek_unverified_room_name`]); nothing else
+    //   of the unverified body is used.
+    // * The delivery is verified against the secret of exactly the tenant that
+    //   room belongs to, never a fallback: a tenant with a dedicated SFU is
+    //   verified with its key only (the shared key cannot forge its rooms),
+    //   and any other tenant with the shared key only (a dedicated key cannot
+    //   forge theirs). Naming another tenant's room therefore selects that
+    //   tenant's secret, which the sender does not hold.
+    // * The signed body hash binds the verified body to the bytes peeked here,
+    //   and after verification the typed event's room must equal the peeked
+    //   one, so a body that parses differently here and there is rejected
+    //   instead of being routed on one tenant's secret and applied to
+    //   another's room.
+    let peeked_room = peek_unverified_room_name(&body);
+    let secret = sfu.webhook_secret_for_room(
+        peeked_room
+            .as_deref()
+            .and_then(CallRoomOwner::parse)
+            .as_ref(),
+    );
 
     let auth = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    let event = match verify_webhook_signature(secret, auth, &body) {
+    let event = match verify_webhook_signature(&secret, auth, &body) {
         Ok(event) => event,
         Err(WebhookVerifyError::MissingAuthorization)
         | Err(WebhookVerifyError::MalformedAuthorization) => {
@@ -178,6 +204,16 @@ async fn livekit_webhook_handler(
         }
     };
 
+    if webhook_room_name(&event).is_some_and(|room| Some(room) != peeked_room.as_deref()) {
+        record_webhook_outcome(
+            TenantLabel::UNKNOWN,
+            WebhookEventType::Unknown,
+            WebhookOutcome::SignatureFailed,
+        );
+        warn!("LiveKit webhook room differs from the room its secret was chosen for; rejecting");
+        return StatusCode::UNAUTHORIZED;
+    }
+
     let event_type = webhook_event_type(&event);
     let correlation = webhook_room_name(&event).map(CallCorrelationId::for_room_name);
     let call_id_field = correlation
@@ -185,7 +221,9 @@ async fn livekit_webhook_handler(
         .map(CallCorrelationId::as_str)
         .unwrap_or("unknown");
 
-    let tenant = match webhook_tenant(&state, webhook_room_name(&event)) {
+    // The tenant is the one whose secret verified: the peeked room, which an
+    // event that names a room equals (checked above).
+    let tenant = match webhook_tenant(&state, peeked_room.as_deref()) {
         Ok(tenant) => tenant,
         Err(WebhookTenantError::Unknown) => {
             // Permanent: no retry can make an unserved tenant appear, and a
@@ -1151,7 +1189,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(probe.teardown_executor());
+            .call_teardown_executor = Some(probe.teardown_executor().into());
         let session = create_test_server_owner_session(state.as_ref(), "alice").await;
         let room_jid: BareJid = "ghost-summary-reload@muc.example.com"
             .parse()
@@ -1243,7 +1281,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(probe.teardown_executor());
+            .call_teardown_executor = Some(probe.teardown_executor().into());
         let session = create_test_server_owner_session(state.as_ref(), "alice").await;
         crate::server::routes::websocket::handlers::presence::handle_muc_join(
             state.as_ref(),
@@ -1340,7 +1378,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(probe.teardown_executor());
+            .call_teardown_executor = Some(probe.teardown_executor().into());
         let room_jid: BareJid = "ghost-summary-foreign@muc.example.com"
             .parse()
             .expect("room");
@@ -3156,3 +3194,7 @@ mod tests {
 #[cfg(test)]
 #[path = "livekit_webhook_tenant_tests.rs"]
 mod tenant_tests;
+
+#[cfg(test)]
+#[path = "livekit_webhook_dedicated_sfu_tests.rs"]
+mod dedicated_sfu_tests;

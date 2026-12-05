@@ -1,0 +1,228 @@
+//! A tenant's dedicated SFU: what a manifest's `calls.sfu` block builds.
+//!
+//! The manifest names the SFU and the secret files that hold its keys; the
+//! files are read, checked and the SFU built when the routing table is built,
+//! so a missing or weak secret or a malformed URL disables only that tenant
+//! (`InvalidCalls`), never silently moves its calls to the shared SFU. An
+//! unchanged `calls.sfu` keeps its running SFU across reloads, registry
+//! included; a changed one is rebuilt. See `docs/operations/tenant-calls.md`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use chrono::Duration;
+use waddle_broker_core::identity::TenantId;
+use waddle_sfu::{
+    ApiKey, ApiSecret, LiveKitSfu, SfuConfig, TeardownFailureSink, TenantSfu, TurnHost,
+    TurnSharedSecret, WebsocketUrl, DEFAULT_TOKEN_TTL_SECONDS,
+};
+
+use crate::server::tenancy_bootstrap::TenantSfuSpec;
+use crate::server::tenant_extensions::{read_tenant_secret, TenantSecretFileError};
+
+/// Default TURN-over-TLS and TURN-over-UDP ports, as the shared SFU's.
+const DEFAULT_TURN_TLS_PORT: u16 = 443;
+const DEFAULT_TURN_UDP_PORT: u16 = 3478;
+/// Lifetime of a TURN credential, as the shared SFU's default.
+const TURN_TTL_SECONDS: i64 = 3600;
+
+/// Why a manifest's `calls.sfu` block is refused.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidTenantSfu {
+    #[error("calls.sfu.wsUrl must be a wss:// URL with a host")]
+    WsUrl,
+    #[error("calls.sfu.apiKey must not be empty")]
+    ApiKey,
+    #[error("calls.sfu.turnHost must not be empty")]
+    TurnHost,
+    #[error("calls.sfu.{field}: {source}")]
+    SecretFile {
+        field: &'static str,
+        source: TenantSecretFileError,
+    },
+    #[error("calls.sfu.{field} must be a plain file name under the tenant's secrets directory")]
+    SecretFileName { field: &'static str },
+    #[error("calls.sfu.{field} holds a secret shorter than the {minimum}-byte minimum")]
+    WeakSecret { field: &'static str, minimum: usize },
+    #[error("the dedicated SFU cannot be built: {0}")]
+    Build(String),
+}
+
+/// What the routing table needs of the environment to build dedicated SFUs.
+pub struct TenantSfuEnvironment {
+    secrets_dir: Option<PathBuf>,
+    /// Where an SFU reports a teardown it could not run, bound once the
+    /// durable outbox exists. Dedicated SFUs are built earlier than the
+    /// outbox, so they hold the slot, not the sink.
+    teardown_failure_sink: Arc<OnceLock<TeardownFailureSink>>,
+}
+
+impl std::fmt::Debug for TenantSfuEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantSfuEnvironment")
+            .field("secrets_dir", &self.secrets_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TenantSfuEnvironment {
+    /// An environment reading secret files under `secrets_dir`
+    /// (`WADDLE_TENANT_SECRETS_DIR`; without it a manifest names no file).
+    pub fn new(secrets_dir: Option<PathBuf>) -> Self {
+        Self {
+            secrets_dir,
+            teardown_failure_sink: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Bind the sink every dedicated SFU reports unrunnable teardowns to,
+    /// as the shared SFU's is. Bound once; later calls are ignored.
+    pub fn bind_teardown_failure_sink(&self, sink: TeardownFailureSink) {
+        let _ = self.teardown_failure_sink.set(sink);
+    }
+
+    fn failure_sink(&self) -> TeardownFailureSink {
+        let slot = Arc::clone(&self.teardown_failure_sink);
+        Arc::new(move |intent| match slot.get() {
+            Some(sink) => sink(intent),
+            None => Box::pin(async move {
+                tracing::warn!(
+                    call_id = %intent.call_id,
+                    "a dedicated SFU reported a teardown before the outbox was bound; it is not persisted"
+                );
+            }),
+        })
+    }
+}
+
+/// A tenant's dedicated SFU with the configuration it was built from, so an
+/// unchanged manifest keeps it.
+#[derive(Debug)]
+pub struct DedicatedSfu {
+    config: SfuConfig,
+    pub sfu: Arc<TenantSfu>,
+}
+
+impl DedicatedSfu {
+    /// Whether `config` is what this SFU runs.
+    pub fn runs(&self, config: &SfuConfig) -> bool {
+        same_config(&self.config, config)
+    }
+}
+
+fn same_config(a: &SfuConfig, b: &SfuConfig) -> bool {
+    a.api_key.as_str() == b.api_key.as_str()
+        && a.api_secret.as_bytes() == b.api_secret.as_bytes()
+        && a.webhook_secret.as_bytes() == b.webhook_secret.as_bytes()
+        && a.ws_url == b.ws_url
+        && a.turn_host == b.turn_host
+        && a.turn_tls_port == b.turn_tls_port
+        && a.turn_udp_port == b.turn_udp_port
+        && a.turn_shared_secret.as_bytes() == b.turn_shared_secret.as_bytes()
+        && a.token_ttl == b.token_ttl
+        && a.turn_ttl == b.turn_ttl
+}
+
+/// The SFU configuration a manifest's `calls.sfu` block describes, with its
+/// secrets read from the tenant's files.
+pub fn sfu_config_from_spec(
+    environment: &TenantSfuEnvironment,
+    tenant_id: &TenantId,
+    spec: &TenantSfuSpec,
+) -> Result<SfuConfig, InvalidTenantSfu> {
+    let ws_url: url::Url = spec.ws_url.parse().map_err(|_| InvalidTenantSfu::WsUrl)?;
+    if ws_url.scheme() != "wss" || ws_url.host_str().is_none() {
+        return Err(InvalidTenantSfu::WsUrl);
+    }
+    let ws_url = WebsocketUrl::try_new(ws_url).map_err(|_| InvalidTenantSfu::WsUrl)?;
+    if spec.api_key.trim().is_empty() {
+        return Err(InvalidTenantSfu::ApiKey);
+    }
+    if spec.turn_host.trim().is_empty() {
+        return Err(InvalidTenantSfu::TurnHost);
+    }
+    let read = |field: &'static str, name: &str| {
+        secret_file(environment.secrets_dir.as_deref(), tenant_id, field, name)
+    };
+    let api_secret = read("apiSecretFile", &spec.api_secret_file)?;
+    let api_secret =
+        ApiSecret::from_text(&api_secret).map_err(|_| InvalidTenantSfu::WeakSecret {
+            field: "apiSecretFile",
+            minimum: waddle_sfu::MIN_API_SECRET_BYTES,
+        })?;
+    // LiveKit signs webhooks with the API key pair, so the API secret is the
+    // default.
+    let webhook_secret = match &spec.webhook_secret_file {
+        Some(name) => ApiSecret::from_text(&read("webhookSecretFile", name)?).map_err(|_| {
+            InvalidTenantSfu::WeakSecret {
+                field: "webhookSecretFile",
+                minimum: waddle_sfu::MIN_API_SECRET_BYTES,
+            }
+        })?,
+        None => api_secret.clone(),
+    };
+    let turn_shared_secret = TurnSharedSecret::from_text(&read(
+        "turnSharedSecretFile",
+        &spec.turn_shared_secret_file,
+    )?);
+    Ok(SfuConfig {
+        api_key: ApiKey::new(spec.api_key.trim()),
+        api_secret,
+        webhook_secret,
+        ws_url,
+        turn_host: TurnHost::new(spec.turn_host.trim()),
+        turn_tls_port: spec.turn_tls_port.unwrap_or(DEFAULT_TURN_TLS_PORT),
+        turn_udp_port: spec.turn_udp_port.unwrap_or(DEFAULT_TURN_UDP_PORT),
+        turn_shared_secret,
+        token_ttl: Duration::seconds(DEFAULT_TOKEN_TTL_SECONDS),
+        turn_ttl: Duration::seconds(TURN_TTL_SECONDS),
+    })
+}
+
+/// The content of `tenant_id`'s secret file `name`: a plain file name, so
+/// the manifest can only name a file of its own tenant's directory.
+fn secret_file(
+    secrets_dir: Option<&Path>,
+    tenant_id: &TenantId,
+    field: &'static str,
+    name: &str,
+) -> Result<String, InvalidTenantSfu> {
+    let plain =
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']);
+    if !plain {
+        return Err(InvalidTenantSfu::SecretFileName { field });
+    }
+    let root = secrets_dir.ok_or(InvalidTenantSfu::SecretFile {
+        field,
+        source: TenantSecretFileError::NoSecretsDir,
+    })?;
+    let path = root.join(tenant_id.as_str()).join(name);
+    let path = path
+        .to_str()
+        .ok_or(InvalidTenantSfu::SecretFileName { field })?;
+    read_tenant_secret(Some(root), tenant_id, path)
+        .map_err(|source| InvalidTenantSfu::SecretFile { field, source })
+}
+
+/// The dedicated SFU `config` describes: `previous` when it already runs
+/// exactly that, so a reload that did not touch `calls.sfu` keeps the SFU's
+/// registry of live calls; a new one otherwise.
+pub fn build_dedicated_sfu(
+    environment: &TenantSfuEnvironment,
+    config: SfuConfig,
+    previous: Option<&Arc<DedicatedSfu>>,
+) -> Result<Arc<DedicatedSfu>, InvalidTenantSfu> {
+    if let Some(previous) = previous.filter(|previous| previous.runs(&config)) {
+        return Ok(Arc::clone(previous));
+    }
+    let sfu = LiveKitSfu::new_with_observer(
+        config.clone(),
+        Arc::new(crate::server::http::LiveKitAdminFailureObserver),
+    )
+    .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?
+    .with_teardown_failure_sink(environment.failure_sink());
+    Ok(Arc::new(DedicatedSfu {
+        config,
+        sfu: Arc::new(TenantSfu::new(Arc::new(sfu))),
+    }))
+}

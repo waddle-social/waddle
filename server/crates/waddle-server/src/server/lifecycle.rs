@@ -193,9 +193,12 @@ pub async fn start_with_config(
     let mut tenant_manifests = match &manifest_set {
         Some(set) => {
             let (accepting, rejected) =
-                super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
+                super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
                     fallback_tenant.clone(),
                     &set.manifests,
+                    super::tenant_sfu::TenantSfuEnvironment::new(
+                        server_config.tenancy.tenant_secrets_dir.clone(),
+                    ),
                 );
             if let Some(file) = accepting.default_tenant_file_rejection(&set.rejected_files) {
                 return Err(anyhow::anyhow!(
@@ -262,10 +265,14 @@ pub async fn start_with_config(
         }
         // `tenant_manifests` holds the accepted manifests whose stores
         // provisioned, so nothing is rejected here.
-        let (resolver, rejected) = super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
-            fallback_tenant.clone(),
-            &tenant_manifests,
-        );
+        let (resolver, rejected) =
+            super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
+                fallback_tenant.clone(),
+                &tenant_manifests,
+                super::tenant_sfu::TenantSfuEnvironment::new(
+                    server_config.tenancy.tenant_secrets_dir.clone(),
+                ),
+            );
         for rejection in &rejected {
             rejection.record();
         }

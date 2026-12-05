@@ -341,7 +341,7 @@ pub fn resolve_tenant_secret_path(
 }
 
 /// The trimmed content of `tenant_id`'s secret file `path`.
-fn read_tenant_secret(
+pub(crate) fn read_tenant_secret(
     secrets_dir: Option<&Path>,
     tenant_id: &TenantId,
     path: &str,
