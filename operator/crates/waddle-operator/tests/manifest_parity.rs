@@ -46,6 +46,48 @@ struct ServerManifest {
     federation: ServerFederation,
     #[serde(default)]
     push: Option<ServerPush>,
+    #[serde(default)]
+    calls: Option<ServerCalls>,
+}
+
+/// Mirror of the server's `TenantCallsSpec`, which denies unknown fields.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ServerCalls {
+    #[serde(default)]
+    #[allow(dead_code)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    max_concurrent_rooms: Option<u32>,
+    #[serde(default)]
+    max_participants_per_room: Option<u32>,
+    #[serde(default)]
+    token_ttl_seconds: Option<u32>,
+    #[serde(default)]
+    sfu: Option<ServerSfu>,
+}
+
+/// Mirror of the server's `TenantSfuSpec`, which denies unknown fields.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct ServerSfu {
+    ws_url: String,
+    api_key: String,
+    api_secret_file: String,
+    #[serde(default)]
+    webhook_secret_file: Option<String>,
+    turn_host: String,
+    #[serde(default)]
+    turn_tls_port: Option<u16>,
+    #[serde(default)]
+    turn_udp_port: Option<u16>,
+    turn_shared_secret_file: String,
+}
+
+/// The server's `secret_file` name rule: a plain file name.
+fn server_secret_name_ok(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 /// Mirror of the server's `TenantPushSpec` (`tenancy_bootstrap.rs`).
@@ -345,6 +387,46 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push("push fcm".to_owned());
         }
     }
+    // `calls_policy_from_spec` and `dedicated_sfu_config`: an invalid block disables the tenant.
+    if let Some(calls) = &manifest.calls {
+        if calls.max_concurrent_rooms == Some(0) {
+            errors.push("calls.maxConcurrentRooms".to_owned());
+        }
+        if calls.max_participants_per_room.is_some_and(|n| n < 2) {
+            errors.push("calls.maxParticipantsPerRoom".to_owned());
+        }
+        if calls
+            .token_ttl_seconds
+            .is_some_and(|s| !(30..=3600).contains(&s))
+        {
+            errors.push("calls.tokenTtlSeconds".to_owned());
+        }
+        if let Some(sfu) = &calls.sfu {
+            let url_ok = url::Url::parse(&sfu.ws_url)
+                .is_ok_and(|u| u.scheme() == "wss" && u.host_str().is_some());
+            if !url_ok {
+                errors.push("calls.sfu.wsUrl".to_owned());
+            }
+            if sfu.api_key.trim().is_empty() {
+                errors.push("calls.sfu.apiKey".to_owned());
+            }
+            if sfu.turn_host.trim().is_empty() {
+                errors.push("calls.sfu.turnHost".to_owned());
+            }
+            let names = [
+                Some(sfu.api_secret_file.as_str()),
+                sfu.webhook_secret_file.as_deref(),
+                Some(sfu.turn_shared_secret_file.as_str()),
+            ];
+            if names
+                .into_iter()
+                .flatten()
+                .any(|n| !server_secret_name_ok(n))
+            {
+                errors.push("calls.sfu secret file".to_owned());
+            }
+        }
+    }
     let mut ids = HashSet::new();
     for provider in &manifest.auth_providers {
         for err in server_provider_errors(provider) {
@@ -583,6 +665,112 @@ fn push_values_the_server_refuses_fail_cel_and_operator_validation() {
         push[platform][field] = bad;
         let mut wt = base.clone();
         set_push(&mut wt, push);
+        let manifest = projected_manifest_unresolved(&wt);
+        assert!(
+            !server_manifest_errors(&manifest).is_empty(),
+            "{name}: the server mirror must reject it"
+        );
+        assert!(
+            validate_tenant_spec(&wt.spec).is_err(),
+            "{name}: the operator must reject what the server rejects"
+        );
+        assert!(
+            wt.validate_cel().is_err(),
+            "{name}: the CRD's CEL rules must reject what the server rejects"
+        );
+    }
+}
+
+fn valid_calls() -> serde_json::Value {
+    serde_json::json!({
+        "enabled": true,
+        "maxConcurrentRooms": 10,
+        "maxParticipantsPerRoom": 25,
+        "tokenTtlSeconds": 300,
+        "sfu": {
+            "wsUrl": "wss://livekit.rawkode.chat",
+            "apiKey": "APIa1b2c3",
+            "apiSecretFile": "livekit-api-secret",
+            "webhookSecretFile": "livekit-webhook-secret",
+            "turnHost": "turn.rawkode.chat",
+            "turnTlsPort": 443,
+            "turnUdpPort": 3478,
+            "turnSharedSecretFile": "livekit-turn-secret"
+        }
+    })
+}
+
+fn set_calls(wt: &mut WaddleTenant, calls: serde_json::Value) {
+    wt.spec.calls = Some(serde_json::from_value(calls).expect("calls spec"));
+}
+
+#[test]
+fn calls_are_projected_into_a_manifest_the_server_accepts() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    set_calls(&mut wt, valid_calls());
+    wt.validate_cel().expect("CEL accepts the calls block");
+    validate_tenant_spec(&wt.spec).expect("operator validation accepts the calls block");
+    let manifest = projected_manifest(&wt);
+    let errors = server_manifest_errors(&manifest);
+    assert!(errors.is_empty(), "server would reject: {errors:?}");
+    let value: serde_json::Value = serde_json::from_str(&manifest).expect("manifest json");
+    assert_eq!(
+        value["calls"],
+        valid_calls(),
+        "the manifest must carry calls: {manifest}"
+    );
+}
+
+#[test]
+fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
+    let (_, base) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    let edits: [(&str, Option<&str>, &str, serde_json::Value); 11] = [
+        ("zero rooms", None, "maxConcurrentRooms", 0.into()),
+        ("one participant", None, "maxParticipantsPerRoom", 1.into()),
+        ("short token ttl", None, "tokenTtlSeconds", 29.into()),
+        ("long token ttl", None, "tokenTtlSeconds", 3601.into()),
+        (
+            "ws url",
+            Some("sfu"),
+            "wsUrl",
+            "ws://livekit.example".into(),
+        ),
+        ("blank api key", Some("sfu"), "apiKey", "  ".into()),
+        ("blank turn host", Some("sfu"), "turnHost", "".into()),
+        (
+            "api secret path",
+            Some("sfu"),
+            "apiSecretFile",
+            "/etc/secret".into(),
+        ),
+        (
+            "webhook secret dot-dot",
+            Some("sfu"),
+            "webhookSecretFile",
+            "..".into(),
+        ),
+        (
+            "turn secret in a subdirectory",
+            Some("sfu"),
+            "turnSharedSecretFile",
+            "a/b".into(),
+        ),
+        ("empty api secret", Some("sfu"), "apiSecretFile", "".into()),
+    ];
+    for (name, parent, field, bad) in edits {
+        let mut calls = valid_calls();
+        match parent {
+            Some(parent) => calls[parent][field] = bad,
+            None => calls[field] = bad,
+        }
+        let mut wt = base.clone();
+        set_calls(&mut wt, calls);
         let manifest = projected_manifest_unresolved(&wt);
         assert!(
             !server_manifest_errors(&manifest).is_empty(),
@@ -900,6 +1088,7 @@ fn extension_catalog_parses_under_the_server_config_shape() {
         session_key_fingerprint: None,
         occupant_id_fingerprint: None,
         eso_api_version: Some(DiscoveredEsoVersion::V1),
+        tenant_secret_mounts: Vec::new(),
     };
     let cm = build_config_map(&ws, &bindings).expect("configmap");
     let raw = cm
@@ -953,4 +1142,19 @@ fn extension_catalog_parses_under_the_server_config_shape() {
             && limits.memory_bytes.is_none()
             && limits.http_max_request_bytes.is_none()
     );
+}
+
+#[test]
+fn a_zero_turn_port_is_refused_by_the_operator_even_though_the_server_accepts_it() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    for field in ["turnTlsPort", "turnUdpPort"] {
+        let mut calls = valid_calls();
+        calls["sfu"][field] = 0.into();
+        set_calls(&mut wt, calls);
+        assert!(validate_tenant_spec(&wt.spec).is_err(), "{field}");
+        assert!(wt.validate_cel().is_err(), "{field}");
+    }
 }

@@ -26,43 +26,76 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, State};
+use axum::extract::Extension;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
 use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
+use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    verify_webhook_signature, CallCorrelationId, CallId, LiveKitWebhookEvent, ObservedCallSids,
-    ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler, SidObservationDisposition,
-    TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
+    peek_unverified_room_name, verify_webhook_signature, CallCorrelationId, CallId, CallRoomOwner,
+    LiveKitWebhookEvent, ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid,
+    SfuReconciler, SidObservationDisposition, TeardownDisposition, WebhookVerifyError,
+    RECONCILE_GRACE_SECONDS,
 };
-use waddle_xmpp::telemetry::attributes::{MetricAttribute, WebhookEventType, WebhookOutcome};
+use waddle_xmpp::telemetry::attributes::{
+    MetricAttribute, TenantLabel, WebhookEventType, WebhookOutcome,
+};
 use waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped;
 
 use super::muc_muji_clear::{
     clear_muji_presence_for_departure, clear_muji_presence_only, enqueue_muji_presence_clear_only,
     WebhookEffectOutcome,
 };
-use super::webhook_delivery::{
-    DatabaseWebhookDeliveryStore, WebhookDeliveryObservation, WebhookDeliveryStore, WebhookEventId,
-};
+use super::webhook_delivery::{WebhookDeliveryObservation, WebhookDeliveryStore, WebhookEventId};
 use super::websocket::{note_participant_left_by_call_id, WebSocketState};
+use crate::server::tenant_runtime::TenantRuntime;
 
-#[derive(Clone)]
-struct WebhookRouterState {
-    deliveries: Arc<dyn WebhookDeliveryStore>,
-}
-
-/// The LiveKit webhook router, with its delivery ledger on the global database.
+/// The LiveKit webhook router. LiveKit is one shared SFU, so one endpoint
+/// serves every tenant; each delivery is routed to its tenant by room name
+/// and deduplicated in that tenant's own ledger.
 pub fn router(websocket_state: Arc<WebSocketState>) -> Router {
-    let database = websocket_state.deps.app_state.db_pool.global().clone();
-    let deliveries = Arc::new(DatabaseWebhookDeliveryStore::new(database));
     Router::new()
         .route("/api/v1/livekit/webhook", post(livekit_webhook_handler))
         .layer(Extension(websocket_state))
-        .with_state(WebhookRouterState { deliveries })
+}
+
+/// Why a delivery has no tenant ledger to run against.
+enum WebhookTenantError {
+    /// The room names a service no served tenant runs. Permanent: LiveKit
+    /// retrying the same delivery cannot make a tenant appear.
+    Unknown,
+    /// The tenant is routable but its runtime is not built yet (a routing
+    /// reload in flight). Transient: the retry finds it.
+    NotReady(TenantId),
+}
+
+/// The tenant a delivery belongs to, from the room name LiveKit reports: a
+/// MUC room's tenant is the one running its MUC service, a 1:1 call's the
+/// one whose accounts include the initiator. A delivery with no room name,
+/// or one that is neither shape, has no tenant of its own and runs against
+/// the default tenant.
+fn webhook_tenant(
+    state: &WebSocketState,
+    room_name: Option<&str>,
+) -> Result<Arc<TenantRuntime>, WebhookTenantError> {
+    let app_state = &state.deps.app_state;
+    let resolver = &app_state.tenant_resolver;
+    let tenant_id = match room_name.and_then(CallRoomOwner::parse) {
+        Some(CallRoomOwner::MucRoom(room)) => resolver
+            .tenant_for_muc_domain(room.domain().as_str())
+            .map(|tenant| tenant.tenant_id),
+        Some(CallRoomOwner::Initiator(initiator)) => resolver
+            .tenant_for_account_domain(initiator.domain().as_str())
+            .map(|tenant| tenant.tenant_id),
+        None => Some(state.default_tenant().tenant_id().clone()),
+    }
+    .ok_or(WebhookTenantError::Unknown)?;
+    app_state
+        .tenant_runtime(&tenant_id)
+        .ok_or(WebhookTenantError::NotReady(tenant_id))
 }
 
 /// Which LiveKit payload kind a delivery carried, as the closed
@@ -95,7 +128,6 @@ fn webhook_room_name(event: &LiveKitWebhookEvent) -> Option<&str> {
 
 async fn livekit_webhook_handler(
     Extension(state): Extension<Arc<WebSocketState>>,
-    State(router_state): State<WebhookRouterState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
@@ -103,33 +135,84 @@ async fn livekit_webhook_handler(
         warn!("LiveKit webhook received but no SFU is configured; dropping");
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    let secret = sfu.webhook_secret();
+
+    // Which secret signed this delivery depends on which SFU sent it, and a
+    // tenant with a dedicated SFU has its own key. The room name in the body
+    // says whose SFU that is, but it is read BEFORE the signature is
+    // verified, so it is only a hint for choosing the secret:
+    //
+    // * Only `room.name` is read ([`peek_unverified_room_name`]); nothing else
+    //   of the unverified body is used.
+    // * The delivery is verified against the secret of exactly the tenant that
+    //   room belongs to, never a fallback: a tenant with a dedicated SFU is
+    //   verified with its key only (the shared key cannot forge its rooms),
+    //   and any other tenant with the shared key only (a dedicated key cannot
+    //   forge theirs). Naming another tenant's room therefore selects that
+    //   tenant's secret, which the sender does not hold.
+    // * The signed body hash binds the verified body to the bytes peeked here,
+    //   and after verification the typed event's room must equal the peeked
+    //   one, so a body that parses differently here and there is rejected
+    //   instead of being routed on one tenant's secret and applied to
+    //   another's room.
+    let peeked_room = peek_unverified_room_name(&body);
+    let secret = sfu.webhook_secret_for_room(
+        peeked_room
+            .as_deref()
+            .and_then(CallRoomOwner::parse)
+            .as_ref(),
+    );
 
     let auth = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    let event = match verify_webhook_signature(secret, auth, &body) {
+    let event = match verify_webhook_signature(&secret, auth, &body) {
         Ok(event) => event,
         Err(WebhookVerifyError::MissingAuthorization)
         | Err(WebhookVerifyError::MalformedAuthorization) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::SignatureFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::SignatureFailed,
+            );
             return StatusCode::UNAUTHORIZED;
         }
         Err(WebhookVerifyError::Jwt(error)) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::SignatureFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::SignatureFailed,
+            );
             warn!(error = ?error, "LiveKit webhook JWT validation failed");
             return StatusCode::UNAUTHORIZED;
         }
         Err(WebhookVerifyError::MissingBodyHash) | Err(WebhookVerifyError::BodyHashMismatch) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::SignatureFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::SignatureFailed,
+            );
             return StatusCode::UNAUTHORIZED;
         }
         Err(WebhookVerifyError::BodyJson(error)) => {
-            record_webhook_outcome(WebhookEventType::Unknown, WebhookOutcome::DecodeFailed);
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::DecodeFailed,
+            );
             warn!(error = ?error, "LiveKit webhook body JSON parse failed");
             return StatusCode::BAD_REQUEST;
         }
     };
+
+    if webhook_room_name(&event).is_some_and(|room| Some(room) != peeked_room.as_deref()) {
+        record_webhook_outcome(
+            TenantLabel::UNKNOWN,
+            WebhookEventType::Unknown,
+            WebhookOutcome::SignatureFailed,
+        );
+        warn!("LiveKit webhook room differs from the room its secret was chosen for; rejecting");
+        return StatusCode::UNAUTHORIZED;
+    }
 
     let event_type = webhook_event_type(&event);
     let correlation = webhook_room_name(&event).map(CallCorrelationId::for_room_name);
@@ -138,10 +221,49 @@ async fn livekit_webhook_handler(
         .map(CallCorrelationId::as_str)
         .unwrap_or("unknown");
 
+    // The tenant is the one whose secret verified: the peeked room, which an
+    // event that names a room equals (checked above).
+    let tenant = match webhook_tenant(&state, peeked_room.as_deref()) {
+        Ok(tenant) => tenant,
+        Err(WebhookTenantError::Unknown) => {
+            // Permanent: no retry can make an unserved tenant appear, and a
+            // non-2xx would have LiveKit redeliver it for nothing. Ack it
+            // and count it, so a misrouted or removed tenant is visible.
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                event_type,
+                WebhookOutcome::UnknownTenant,
+            );
+            warn!(
+                event_id = ?event.event_id(),
+                event = %event_type.value(),
+                room = ?webhook_room_name(&event),
+                call.id = %call_id_field,
+                "LiveKit webhook names a room of no served tenant; acknowledging without effects",
+            );
+            return StatusCode::OK;
+        }
+        Err(WebhookTenantError::NotReady(tenant_id)) => {
+            warn!(
+                event = %event_type.value(),
+                call.id = %call_id_field,
+                "LiveKit webhook tenant has no runtime yet; asking LiveKit to retry",
+            );
+            record_webhook_outcome(
+                TenantLabel::of(&tenant_id),
+                event_type,
+                WebhookOutcome::RetryableFailure,
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
+    // Bounded: a served tenant's id or `unknown`, never the room name.
+    let tenant_label = TenantLabel::of(tenant.tenant_id());
+    let deliveries = tenant.webhook_deliveries();
     if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
-        match router_state.deliveries.observe(&event_id).await {
+        match deliveries.observe(&event_id).await {
             Ok(WebhookDeliveryObservation::Done) => {
-                record_webhook_outcome(event_type, WebhookOutcome::Duplicate);
+                record_webhook_outcome(tenant_label, event_type, WebhookOutcome::Duplicate);
                 debug!(
                     event_id = %event_id,
                     event = %event_type.value(),
@@ -158,12 +280,12 @@ async fn livekit_webhook_handler(
                     error = %error,
                     "failed to record LiveKit webhook delivery; asking LiveKit to retry"
                 );
-                record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+                record_webhook_outcome(tenant_label, event_type, WebhookOutcome::RetryableFailure);
                 return StatusCode::SERVICE_UNAVAILABLE;
             }
         }
     }
-    record_webhook_outcome(event_type, WebhookOutcome::Received);
+    record_webhook_outcome(tenant_label, event_type, WebhookOutcome::Received);
     // One disposition line per accepted delivery (#1452): what LiveKit
     // sent, which call it belongs to, and that we took it. Paired with
     // the `waddle.call.webhook.events` counter so a silent ingestion
@@ -309,7 +431,7 @@ async fn livekit_webhook_handler(
                 reason,
                 "LiveKit webhook effects were not completed; asking LiveKit to retry"
             );
-            record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+            record_webhook_outcome(tenant_label, event_type, WebhookOutcome::RetryableFailure);
             StatusCode::SERVICE_UNAVAILABLE
         }
         WebhookEffectOutcome::Completed
@@ -323,17 +445,21 @@ async fn livekit_webhook_handler(
                     reason,
                     "LiveKit webhook had a permanent effect failure; acknowledging delivery"
                 );
-                record_webhook_outcome(event_type, WebhookOutcome::PermanentFailure);
+                record_webhook_outcome(tenant_label, event_type, WebhookOutcome::PermanentFailure);
             }
             if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
-                if let Err(error) = router_state.deliveries.complete(&event_id).await {
+                if let Err(error) = deliveries.complete(&event_id).await {
                     warn!(
                         event_id = %event_id,
                         event = %event_type.value(),
                         error = %error,
                         "failed to complete LiveKit webhook delivery; asking LiveKit to retry"
                     );
-                    record_webhook_outcome(event_type, WebhookOutcome::RetryableFailure);
+                    record_webhook_outcome(
+                        tenant_label,
+                        event_type,
+                        WebhookOutcome::RetryableFailure,
+                    );
                     return StatusCode::SERVICE_UNAVAILABLE;
                 }
             }
@@ -342,18 +468,24 @@ async fn livekit_webhook_handler(
     }
 }
 
-fn record_webhook_outcome(event: WebhookEventType, outcome: WebhookOutcome) {
-    add_webhook_event(1, event, outcome);
+fn record_webhook_outcome(tenant: TenantLabel, event: WebhookEventType, outcome: WebhookOutcome) {
+    add_webhook_event(1, tenant, event, outcome);
 }
 
-fn add_webhook_event(count: u64, event: WebhookEventType, outcome: WebhookOutcome) {
+fn add_webhook_event(
+    count: u64,
+    tenant: TenantLabel,
+    event: WebhookEventType,
+    outcome: WebhookOutcome,
+) {
     waddle_xmpp::counter_add!(
         "waddle.call.webhook.events",
         "1",
-        "LiveKit webhook ingestion events by event type and outcome.",
+        "LiveKit webhook ingestion events by event type, outcome and tenant.",
         count,
         event,
         outcome,
+        tenant,
     );
 }
 
@@ -363,13 +495,16 @@ fn add_webhook_event(count: u64, event: WebhookEventType, outcome: WebhookOutcom
 /// `increase()` and would otherwise evaluate to no-data. Only the
 /// combinations the handler can actually emit are registered — a
 /// delivery that fails verification is never typed, and a typed event
-/// is never a verification failure.
+/// is never a verification failure. Only the `unknown` tenant series is
+/// registered (see `register_call_setup_counters`): the alerts read this
+/// family through `sum(...)`, and a tenant's own series appears with its
+/// first delivery.
 pub(crate) fn register_webhook_counters() {
     for outcome in [
         WebhookOutcome::SignatureFailed,
         WebhookOutcome::DecodeFailed,
     ] {
-        add_webhook_event(0, WebhookEventType::Unknown, outcome);
+        add_webhook_event(0, TenantLabel::UNKNOWN, WebhookEventType::Unknown, outcome);
     }
     for event in [
         WebhookEventType::ParticipantJoined,
@@ -384,7 +519,7 @@ pub(crate) fn register_webhook_counters() {
             WebhookOutcome::RetryableFailure,
             WebhookOutcome::PermanentFailure,
         ] {
-            add_webhook_event(0, event, outcome);
+            add_webhook_event(0, TenantLabel::UNKNOWN, event, outcome);
         }
     }
 }
@@ -751,8 +886,13 @@ async fn process_participant_left_for_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::routes::webhook_delivery::DatabaseWebhookDeliveryStore;
     use crate::server::routes::websocket::get_room_actor;
     use crate::server::routes::websocket::handlers::iq::handle_iq;
+    use crate::server::routes::websocket::test_state::{
+        create_test_websocket_state_with_extension_manager, empty_extension_manager,
+        TestStateOverrides,
+    };
     use crate::server::routes::websocket::tests::{
         create_test_server_owner_session, create_test_websocket_state_with_calls,
         create_test_websocket_state_with_sfu, snapshot_room, EmptyCallAdmin, RecordingSfu,
@@ -884,7 +1024,7 @@ mod tests {
         }
     }
 
-    fn signed_webhook_headers(secret: &[u8], body: &[u8]) -> HeaderMap {
+    pub(super) fn signed_webhook_headers(secret: &[u8], body: &[u8]) -> HeaderMap {
         let mut hasher = Sha256::new();
         hasher.update(body);
         let claims = json!({
@@ -908,16 +1048,15 @@ mod tests {
         headers
     }
 
-    fn test_router_state() -> WebhookRouterState {
-        WebhookRouterState {
-            deliveries: Arc::new(
-                super::super::webhook_delivery::InMemoryWebhookDeliveryStore::default(),
-            ),
-        }
-    }
-
-    fn test_router_state_with(deliveries: Arc<dyn WebhookDeliveryStore>) -> WebhookRouterState {
-        WebhookRouterState { deliveries }
+    /// The default tenant's webhook ledger: the one every delivery of a
+    /// single-tenant test state runs against.
+    fn default_ledger(state: &WebSocketState) -> Arc<DatabaseWebhookDeliveryStore> {
+        let runtime = state
+            .deps
+            .app_state
+            .tenant_runtime(state.default_tenant().tenant_id())
+            .expect("the default tenant has a runtime");
+        Arc::clone(runtime.webhook_deliveries())
     }
 
     fn active_muji() -> Muji {
@@ -1050,7 +1189,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(probe.teardown_executor());
+            .call_teardown_executor = Some(probe.teardown_executor().into());
         let session = create_test_server_owner_session(state.as_ref(), "alice").await;
         let room_jid: BareJid = "ghost-summary-reload@muc.example.com"
             .parse()
@@ -1142,7 +1281,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(probe.teardown_executor());
+            .call_teardown_executor = Some(probe.teardown_executor().into());
         let session = create_test_server_owner_session(state.as_ref(), "alice").await;
         crate::server::routes::websocket::handlers::presence::handle_muc_join(
             state.as_ref(),
@@ -1239,7 +1378,7 @@ mod tests {
             .expect("unique state")
             .deps
             .protocol
-            .call_teardown_executor = Some(probe.teardown_executor());
+            .call_teardown_executor = Some(probe.teardown_executor().into());
         let room_jid: BareJid = "ghost-summary-foreign@muc.example.com"
             .parse()
             .expect("room");
@@ -1359,24 +1498,17 @@ mod tests {
         }))
         .expect("serialize webhook body");
         let headers = signed_webhook_headers(&secret, &body);
-        let router_state = test_router_state();
 
         let first = livekit_webhook_handler(
             Extension(state.clone()),
-            State(router_state.clone()),
             headers.clone(),
             Bytes::from(body.clone()),
         )
         .await
         .into_response();
-        let duplicate = livekit_webhook_handler(
-            Extension(state),
-            State(router_state),
-            headers,
-            Bytes::from(body),
-        )
-        .await
-        .into_response();
+        let duplicate = livekit_webhook_handler(Extension(state), headers, Bytes::from(body))
+            .await
+            .into_response();
 
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(duplicate.status(), StatusCode::OK);
@@ -1433,14 +1565,9 @@ mod tests {
         .expect("serialize webhook body");
         let headers = signed_webhook_headers(&secret, &body);
 
-        let response = livekit_webhook_handler(
-            Extension(state),
-            State(test_router_state()),
-            headers,
-            Bytes::from(body),
-        )
-        .await
-        .into_response();
+        let response = livekit_webhook_handler(Extension(state), headers, Bytes::from(body))
+            .await
+            .into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
         let notes = recorder.note_with_sids_snapshot();
@@ -1477,14 +1604,10 @@ mod tests {
         .expect("serialize webhook body");
         let headers = signed_webhook_headers(&secret, &body);
 
-        let response = livekit_webhook_handler(
-            Extension(state.clone()),
-            State(test_router_state()),
-            headers,
-            Bytes::from(body),
-        )
-        .await
-        .into_response();
+        let response =
+            livekit_webhook_handler(Extension(state.clone()), headers, Bytes::from(body))
+                .await
+                .into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(recorder.note_with_sids_snapshot().is_empty());
@@ -1534,14 +1657,10 @@ mod tests {
         .expect("serialize webhook body");
         let headers = signed_webhook_headers(&secret, &body);
 
-        let response = livekit_webhook_handler(
-            Extension(state.clone()),
-            State(test_router_state()),
-            headers,
-            Bytes::from(body),
-        )
-        .await
-        .into_response();
+        let response =
+            livekit_webhook_handler(Extension(state.clone()), headers, Bytes::from(body))
+                .await
+                .into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
         let notes = recorder.note_with_sids_snapshot();
@@ -1571,8 +1690,7 @@ mod tests {
     async fn processing_delivery_redelivery_runs_effects_and_completes() {
         let recorder = Arc::new(RecordingSfu::default());
         let state = create_test_websocket_state_with_sfu(recorder.clone()).await;
-        let store =
-            Arc::new(super::super::webhook_delivery::InMemoryWebhookDeliveryStore::default());
+        let store = default_ledger(&state);
         assert_eq!(
             store
                 .observe(
@@ -1582,7 +1700,6 @@ mod tests {
                 .expect("seed processing delivery"),
             WebhookDeliveryObservation::Processing
         );
-        let router_state = test_router_state_with(store.clone());
         let body = serde_json::to_vec(&json!({
             "event": "participant_left",
             "id": "EV_processing_redelivery",
@@ -1601,7 +1718,6 @@ mod tests {
             .to_vec();
         let response = livekit_webhook_handler(
             Extension(state),
-            State(router_state),
             signed_webhook_headers(&secret, &body),
             Bytes::from(body),
         )
@@ -1615,6 +1731,7 @@ mod tests {
                 .status(
                     &WebhookEventId::try_new("EV_processing_redelivery").expect("test event id")
                 )
+                .await
                 .expect("delivery status"),
             Some(WebhookDeliveryObservation::Done)
         );
@@ -1623,6 +1740,7 @@ mod tests {
                 .attempt_count(
                     &WebhookEventId::try_new("EV_processing_redelivery").expect("test event id")
                 )
+                .await
                 .expect("attempt count"),
             Some(2)
         );
@@ -1641,9 +1759,8 @@ mod tests {
             .wait_for_shutdown()
             .await;
 
-        let store =
-            Arc::new(super::super::webhook_delivery::InMemoryWebhookDeliveryStore::default());
-        let router_state = test_router_state_with(store.clone());
+        let store = default_ledger(&first_state);
+        let first_state_pool = Arc::clone(&first_state.deps.app_state.db_pool);
         let body = serde_json::to_vec(&json!({
             "event": "participant_left",
             "id": "EV_retryable_participant_left",
@@ -1666,7 +1783,6 @@ mod tests {
             .to_vec();
         let first_response = livekit_webhook_handler(
             Extension(first_state),
-            State(router_state.clone()),
             signed_webhook_headers(&first_secret, &body),
             Bytes::from(body.clone()),
         )
@@ -1680,6 +1796,7 @@ mod tests {
                     &WebhookEventId::try_new("EV_retryable_participant_left")
                         .expect("test event id")
                 )
+                .await
                 .expect("processing status"),
             Some(WebhookDeliveryObservation::Processing)
         );
@@ -1689,12 +1806,23 @@ mod tests {
                     &WebhookEventId::try_new("EV_retryable_participant_left")
                         .expect("test event id")
                 )
+                .await
                 .expect("first attempt count"),
             Some(1)
         );
 
         let retry_recorder = Arc::new(RecordingSfu::default());
-        let retry_state = create_test_websocket_state_with_sfu(retry_recorder.clone()).await;
+        // The retry runs on a fresh node over the same tenant database, so it
+        // finds the first attempt's `processing` row.
+        let retry_state = create_test_websocket_state_with_extension_manager(
+            empty_extension_manager().await,
+            TestStateOverrides {
+                db_pool: Some(Arc::clone(&first_state_pool)),
+                call_sfu: Some(retry_recorder.clone()),
+                ..TestStateOverrides::default()
+            },
+        )
+        .await;
         let session = crate::server::routes::websocket::tests::create_test_server_owner_session(
             retry_state.as_ref(),
             "alice",
@@ -1727,7 +1855,6 @@ mod tests {
             .to_vec();
         let retry_response = livekit_webhook_handler(
             Extension(retry_state),
-            State(router_state),
             signed_webhook_headers(&retry_secret, &body),
             Bytes::from(body),
         )
@@ -1742,6 +1869,7 @@ mod tests {
                     &WebhookEventId::try_new("EV_retryable_participant_left")
                         .expect("test event id")
                 )
+                .await
                 .expect("done status"),
             Some(WebhookDeliveryObservation::Done)
         );
@@ -1751,6 +1879,7 @@ mod tests {
                     &WebhookEventId::try_new("EV_retryable_participant_left")
                         .expect("test event id")
                 )
+                .await
                 .expect("retry attempt count"),
             Some(2)
         );
@@ -1761,9 +1890,7 @@ mod tests {
         let generation = waddle_xmpp_core::OccupancySessionGeneration::mint();
         let recorder = Arc::new(RecordingSfu::default());
         let state = create_test_websocket_state_with_sfu(recorder.clone()).await;
-        let store =
-            Arc::new(super::super::webhook_delivery::InMemoryWebhookDeliveryStore::default());
-        let router_state = test_router_state_with(store.clone());
+        let store = default_ledger(&state);
         let body = serde_json::to_vec(&json!({
             "event": "participant_left",
             "id": "EV_absent_room_actor",
@@ -1790,7 +1917,6 @@ mod tests {
 
         let response = livekit_webhook_handler(
             Extension(state.clone()),
-            State(router_state),
             signed_webhook_headers(&secret, &body),
             Bytes::from(body),
         )
@@ -1802,6 +1928,7 @@ mod tests {
         assert_eq!(
             store
                 .status(&WebhookEventId::try_new("EV_absent_room_actor").expect("test event id"))
+                .await
                 .expect("delivery status"),
             Some(WebhookDeliveryObservation::Done)
         );
@@ -1826,9 +1953,7 @@ mod tests {
     async fn permanent_bad_participant_jid_is_acknowledged_and_completed() {
         let recorder = Arc::new(RecordingSfu::default());
         let state = create_test_websocket_state_with_sfu(recorder.clone()).await;
-        let store =
-            Arc::new(super::super::webhook_delivery::InMemoryWebhookDeliveryStore::default());
-        let router_state = test_router_state_with(store.clone());
+        let store = default_ledger(&state);
         let body = serde_json::to_vec(&json!({
             "event": "participant_left",
             "id": "EV_permanent_bad_jid",
@@ -1847,7 +1972,6 @@ mod tests {
             .to_vec();
         let response = livekit_webhook_handler(
             Extension(state),
-            State(router_state),
             signed_webhook_headers(&secret, &body),
             Bytes::from(body),
         )
@@ -1859,6 +1983,7 @@ mod tests {
         assert_eq!(
             store
                 .status(&WebhookEventId::try_new("EV_permanent_bad_jid").expect("test event id"))
+                .await
                 .expect("delivery status"),
             Some(WebhookDeliveryObservation::Done)
         );
@@ -1867,6 +1992,7 @@ mod tests {
                 .attempt_count(
                     &WebhookEventId::try_new("EV_permanent_bad_jid").expect("test event id")
                 )
+                .await
                 .expect("attempt count"),
             Some(1)
         );
@@ -1888,14 +2014,9 @@ mod tests {
         let body = b"{not-json";
         let headers = signed_webhook_headers(&secret, body);
 
-        let response = livekit_webhook_handler(
-            Extension(state),
-            State(test_router_state()),
-            headers,
-            Bytes::from_static(body),
-        )
-        .await
-        .into_response();
+        let response = livekit_webhook_handler(Extension(state), headers, Bytes::from_static(body))
+            .await
+            .into_response();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
@@ -1947,14 +2068,9 @@ mod tests {
         .expect("serialize webhook body");
         let headers = signed_webhook_headers(&secret, &body);
 
-        let response = livekit_webhook_handler(
-            Extension(state),
-            State(test_router_state()),
-            headers,
-            Bytes::from(body),
-        )
-        .await
-        .into_response();
+        let response = livekit_webhook_handler(Extension(state), headers, Bytes::from(body))
+            .await
+            .into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -2005,14 +2121,9 @@ mod tests {
         let body = b"{not-json";
         let headers = signed_webhook_headers(&secret, body);
 
-        let response = livekit_webhook_handler(
-            Extension(state),
-            State(test_router_state()),
-            headers,
-            Bytes::from_static(body),
-        )
-        .await
-        .into_response();
+        let response = livekit_webhook_handler(Extension(state), headers, Bytes::from_static(body))
+            .await
+            .into_response();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
@@ -2344,12 +2455,10 @@ mod tests {
             }
         }))
         .expect("serialize joined webhook body");
-        let store =
-            Arc::new(super::super::webhook_delivery::InMemoryWebhookDeliveryStore::default());
+        let store = default_ledger(&state);
 
         let response = livekit_webhook_handler(
             Extension(state),
-            State(test_router_state_with(store.clone())),
             signed_webhook_headers(&secret, &body),
             Bytes::from(body),
         )
@@ -2362,6 +2471,7 @@ mod tests {
                 .status(
                     &WebhookEventId::try_new("EV_room_rotation_pending").expect("test event id")
                 )
+                .await
                 .expect("processing status"),
             Some(WebhookDeliveryObservation::Processing),
             "the pending join must remain eligible for LiveKit redelivery"
@@ -2478,7 +2588,6 @@ mod tests {
         let secret = sfu.webhook_secret().as_bytes().to_vec();
         let response = livekit_webhook_handler(
             Extension(state.clone()),
-            State(test_router_state()),
             signed_webhook_headers(&secret, &body),
             Bytes::from(body),
         )
@@ -2596,10 +2705,8 @@ mod tests {
         }))
         .expect("body");
         let secret = sfu.webhook_secret().as_bytes().to_vec();
-        let router = test_router_state();
         let response = livekit_webhook_handler(
             Extension(state.clone()),
-            State(router.clone()),
             signed_webhook_headers(&secret, &body),
             Bytes::from(body),
         )
@@ -2607,8 +2714,7 @@ mod tests {
         .into_response();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            router
-                .deliveries
+            default_ledger(&state)
                 .observe(&event_id)
                 .await
                 .expect("delivery lookup"),
@@ -2754,7 +2860,6 @@ mod tests {
             .expect("webhook body");
             let response = livekit_webhook_handler(
                 Extension(state.clone()),
-                State(test_router_state()),
                 signed_webhook_headers(&secret, &body),
                 Bytes::from(body),
             )
@@ -2862,7 +2967,6 @@ mod tests {
         .expect("serialize joined webhook body");
         let joined_response = livekit_webhook_handler(
             Extension(state.clone()),
-            State(test_router_state()),
             signed_webhook_headers(&secret, &joined_body),
             Bytes::from(joined_body),
         )
@@ -2890,7 +2994,6 @@ mod tests {
         .expect("serialize old leave body");
         let stale_leave_response = livekit_webhook_handler(
             Extension(state.clone()),
-            State(test_router_state()),
             signed_webhook_headers(&secret, &stale_leave_body),
             Bytes::from(stale_leave_body),
         )
@@ -2928,7 +3031,6 @@ mod tests {
         .expect("serialize current leave body");
         let current_leave_response = livekit_webhook_handler(
             Extension(state.clone()),
-            State(test_router_state()),
             signed_webhook_headers(&secret, &current_leave_body),
             Bytes::from(current_leave_body),
         )
@@ -3088,3 +3190,11 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "livekit_webhook_tenant_tests.rs"]
+mod tenant_tests;
+
+#[cfg(test)]
+#[path = "livekit_webhook_dedicated_sfu_tests.rs"]
+mod dedicated_sfu_tests;

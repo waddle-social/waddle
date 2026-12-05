@@ -15,7 +15,7 @@ use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, P
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use waddle_operator_crd::{
-    tenant_claims, validate_tenant_spec, TenantAuthProvider, TenantDeletionPolicy,
+    tenant_claims, validate_tenant_spec, TenantAuthProvider, TenantCallsSpec, TenantDeletionPolicy,
     TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode, TenantPushSpec,
     TenantQuotasSpec, TenantRoomSpec, WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
 };
@@ -76,6 +76,9 @@ pub struct TenantProjectionSpec {
     /// The tenant's own APNs and FCM credentials (file references, never secrets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<TenantPushSpec>,
+    /// The tenant's calls policy and dedicated SFU (secret file names, never secrets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<TenantCallsSpec>,
     /// Optional tenant extension policy (not enforced by the server yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<TenantExtensionsSpec>,
@@ -112,6 +115,7 @@ impl TenantProjectionSpec {
             rooms: wt.spec.rooms.clone(),
             quotas: wt.spec.quotas.clone(),
             push: wt.spec.push.clone(),
+            calls: wt.spec.calls.clone(),
             extensions: wt.spec.extensions.clone(),
             hostnames,
         }
@@ -1099,6 +1103,86 @@ mod tests {
         ))
         .expect("manifest");
         assert!(manifest.get("push").is_none());
+    }
+
+    #[test]
+    fn calls_policy_and_dedicated_sfu_are_projected_into_the_manifest() {
+        let mut waddle = spec("waddle.social", &[]);
+        waddle["calls"] = json!({
+            "enabled": true,
+            "maxConcurrentRooms": 10,
+            "maxParticipantsPerRoom": 25,
+            "tokenTtlSeconds": 300,
+            "sfu": {
+                "wsUrl": "wss://livekit.waddle.social",
+                "apiKey": "APIa1b2c3",
+                "apiSecretFile": "livekit-api-secret",
+                "webhookSecretFile": "livekit-webhook-secret",
+                "turnHost": "turn.waddle.social",
+                "turnTlsPort": 443,
+                "turnUdpPort": 3478,
+                "turnSharedSecretFile": "livekit-turn-secret"
+            }
+        });
+        let wt = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &wt,
+            None,
+            None,
+            wt.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert_eq!(
+            manifest["calls"],
+            json!({
+                "enabled": true,
+                "maxConcurrentRooms": 10,
+                "maxParticipantsPerRoom": 25,
+                "tokenTtlSeconds": 300,
+                "sfu": {
+                    "wsUrl": "wss://livekit.waddle.social",
+                    "apiKey": "APIa1b2c3",
+                    "apiSecretFile": "livekit-api-secret",
+                    "webhookSecretFile": "livekit-webhook-secret",
+                    "turnHost": "turn.waddle.social",
+                    "turnTlsPort": 443,
+                    "turnUdpPort": 3478,
+                    "turnSharedSecretFile": "livekit-turn-secret"
+                }
+            })
+        );
+
+        // Only what is set is projected; calls default to enabled.
+        let mut partial = spec("rawkode.chat", &[]);
+        partial["calls"] = json!({ "maxConcurrentRooms": 2 });
+        let wt = tenant("rawkode-chat", "uid-c", "2026-01-01T00:00:00Z", partial);
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &wt,
+            None,
+            None,
+            wt.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert_eq!(
+            manifest["calls"],
+            json!({ "enabled": true, "maxConcurrentRooms": 2 })
+        );
+
+        // A tenant without a calls block projects none.
+        let plain = tenant(
+            "rawkode-chat",
+            "uid-b",
+            "2026-01-01T00:00:00Z",
+            spec("rawkode.chat", &[]),
+        );
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &plain,
+            None,
+            None,
+            plain.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert!(manifest.get("calls").is_none());
     }
 
     #[test]

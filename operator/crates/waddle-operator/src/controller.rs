@@ -227,6 +227,16 @@ pub async fn run_controller(
         move |slice| map_endpoint_slice(&slice, &ep_store),
     );
 
+    // The server pod mounts every tenant's `secretRef`, so a tenant being added, removed or
+    // re-pointed must reconcile its server's Deployment.
+    let tenant_to_server_store = store.clone();
+    controller = controller.watches_with(
+        scoped_api::<WaddleTenant>(&client, ns),
+        (),
+        watcher::Config::default(),
+        move |wt| map_tenant_to_server(&wt, &tenant_to_server_store),
+    );
+
     if capabilities.has_cnpg {
         let ar = external_crds::api_resource_cnpg();
         let api = scoped_dynamic_api(&client, ns, &ar);
@@ -500,6 +510,23 @@ fn map_server_to_tenants(
         .filter(|wt| wt.metadata.namespace.as_deref() == Some(ns))
         .filter(|wt| wt.spec.server_ref.name == server_name)
         .map(|wt| ObjectRef::from_obj(wt.as_ref()))
+        .collect()
+}
+
+fn map_tenant_to_server(
+    wt: &WaddleTenant,
+    store: &Store<WaddleServer>,
+) -> Vec<ObjectRef<WaddleServer>> {
+    let Some(ns) = wt.metadata.namespace.as_deref() else {
+        return Vec::new();
+    };
+
+    store
+        .state()
+        .into_iter()
+        .filter(|ws| ws.metadata.namespace.as_deref() == Some(ns))
+        .filter(|ws| ws.metadata.name.as_deref() == Some(wt.spec.server_ref.name.as_str()))
+        .map(|ws| ObjectRef::from_obj(ws.as_ref()))
         .collect()
 }
 

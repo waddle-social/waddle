@@ -11,7 +11,7 @@ use crate::server::tenancy_bootstrap::TenantCallsSpec;
 
 /// Why a manifest's `calls` block is refused. The tenant is disabled, as for
 /// any other invalid manifest value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidTenantCalls {
     #[error("calls.maxConcurrentRooms must be at least 1 (set calls.enabled to false to refuse every call)")]
     MaxConcurrentRooms,
@@ -19,6 +19,8 @@ pub enum InvalidTenantCalls {
     MaxParticipantsPerRoom,
     #[error("calls.tokenTtlSeconds must be {MIN_TENANT_TOKEN_TTL_SECONDS}..={MAX_TOKEN_TTL_SECONDS} seconds")]
     TokenTtlSeconds,
+    #[error(transparent)]
+    Sfu(#[from] crate::server::tenant_sfu::InvalidTenantSfu),
 }
 
 /// The policy a manifest's `calls` block sets: unrestricted when it is

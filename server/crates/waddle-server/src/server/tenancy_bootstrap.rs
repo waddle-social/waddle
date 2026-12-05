@@ -96,6 +96,38 @@ pub struct TenantCallsSpec {
     /// 3600. The SFU's own `LIVEKIT_TOKEN_TTL_SECONDS` still bounds it.
     #[serde(default)]
     pub token_ttl_seconds: Option<u32>,
+    /// A LiveKit SFU of this tenant's own. Without it the tenant's calls
+    /// run on the deployment's shared SFU (`LIVEKIT_*`).
+    #[serde(default)]
+    pub sfu: Option<TenantSfuSpec>,
+}
+
+/// The `calls.sfu` block of a tenant manifest: a dedicated SFU. Secrets are
+/// never in the manifest; each `*File` names a file under this tenant's
+/// directory of `WADDLE_TENANT_SECRETS_DIR` (`docs/operations/tenant-calls.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantSfuSpec {
+    /// Client-facing LiveKit URL (`wss://...`).
+    pub ws_url: String,
+    /// The LiveKit API key: the public id, the `iss` of join tokens.
+    pub api_key: String,
+    /// File holding the API secret (at least 32 bytes).
+    pub api_secret_file: String,
+    /// File holding the secret LiveKit signs webhooks with. Defaults to the
+    /// API secret, as LiveKit signs webhooks with the key pair.
+    #[serde(default)]
+    pub webhook_secret_file: Option<String>,
+    /// The SFU's TURN host.
+    pub turn_host: String,
+    /// TURN over TLS port (default 443).
+    #[serde(default)]
+    pub turn_tls_port: Option<u16>,
+    /// TURN over UDP port (default 3478).
+    #[serde(default)]
+    pub turn_udp_port: Option<u16>,
+    /// File holding the TURN shared secret.
+    pub turn_shared_secret_file: String,
 }
 
 fn calls_enabled_by_default() -> bool {

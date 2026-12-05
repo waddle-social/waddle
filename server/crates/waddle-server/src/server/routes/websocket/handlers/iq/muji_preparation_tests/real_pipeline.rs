@@ -212,7 +212,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
         .expect("unshared state")
         .deps
         .protocol
-        .call_teardown_executor = Some(sfu.teardown_executor());
+        .call_teardown_executor = Some(sfu.teardown_executor().into());
     let actor = state
         .deps
         .protocol

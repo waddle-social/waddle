@@ -1,5 +1,6 @@
 pub mod account_session_endings;
 mod acme;
+mod call_tenant_gauge;
 pub(crate) mod caps_resolution;
 mod config;
 pub mod declared_rooms;
@@ -40,6 +41,7 @@ pub mod tenant_routing;
 pub mod tenant_runtime;
 pub(crate) mod tenant_scope;
 pub mod tenant_services;
+pub mod tenant_sfu;
 pub mod tenant_storage;
 pub(crate) mod tenant_sweeps;
 #[cfg(feature = "test-support")]

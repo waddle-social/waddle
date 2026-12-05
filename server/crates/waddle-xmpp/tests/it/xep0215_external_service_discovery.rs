@@ -77,6 +77,7 @@ fn stanza_ctx<'a>(jid: &'a jid::FullJid) -> StanzaContext<'a> {
         full_jid: jid,
         occupant_session: None,
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+        tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: None,
     }
 }

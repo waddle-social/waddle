@@ -40,6 +40,46 @@ final class ConversationPerformanceTests: XCTestCase {
         }
     }
 
+    func testSwitchingBetweenLoadedRoomsWithLiveRowsToFirstScreen() throws {
+        let rows = TimelineRowProbe()
+        // Do not measure the geometry of all the alive rows.
+        rows.onlyRowID = ""
+        try withLoadedRooms(observeTimeline: true, liveRows: true, rowProbe: rows) { rooms in
+            let first = ConversationID.room(SampleSession.performanceRooms[0])
+            let second = ConversationID.room(SampleSession.performanceRooms[1])
+            let timeline = rooms.sample.coordinator.timelines.timeline(for: first)
+            let newest = try XCTUnwrap(timeline.feedIndex.ids.last)
+            let count = timeline.feedIndex.count
+            let range = (count - TimelineWindow.Sizes.standard.size)..<count
+
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
+                // Reset the other room before each sample, rather than timing a previous fill.
+                guard rooms.selectAndSettle(second) else {
+                    XCTFail("The preparation room did not finish reopening")
+                    return
+                }
+                let otherTimeline = rooms.sample.coordinator.timelines.timeline(for: second)
+                guard rooms.settleTimeline(otherTimeline, range: range, count: count, requiresLiveEdge: true) else {
+                    XCTFail("The preparation room did not finish filling")
+                    return
+                }
+                // The probe must describe the newly mounted row, not the previous visit.
+                guard !rows.frames.contains(where: { $0.id == newest }) else {
+                    XCTFail("The first room's previous row is still reported visible")
+                    return
+                }
+                rows.onlyRowID = newest
+                startMeasuring()
+                let opened = rooms.selectAndWaitForFirstScreen(first, newest: newest, rows: rows)
+                stopMeasuring()
+
+                XCTAssertTrue(opened, "The newest row did not appear on the first screen")
+                // Complete the fill outside the measurement.
+                XCTAssertTrue(rooms.settleTimeline(timeline, range: range, count: count, requiresLiveEdge: true))
+            }
+        }
+    }
+
     func testScrollingUpThroughUnbuiltRows() throws {
         try measureTimelineScrolling(.up)
     }
@@ -52,13 +92,41 @@ final class ConversationPerformanceTests: XCTestCase {
         try measureTimelineScrolling(.up, after: [.up, .down])
     }
 
+    func testScrollingUpWithLiveRows() throws {
+        try measureTimelineScrolling(.up, liveRows: true)
+    }
+
+    func testScrollingBackDownWithLiveRows() throws {
+        try measureTimelineScrolling(.down, after: [.up], liveRows: true)
+    }
+
+    func testScrollingBackUpWithLiveRows() throws {
+        try measureTimelineScrolling(.up, after: [.up, .down], liveRows: true)
+    }
+
     func testAppendingAMessageInTheVisibleRoom() throws {
-        try measureRoomFeedChanges { room, iteration in
+        try measurePlainArrival()
+    }
+
+    func testAppendingAMessageInTheVisibleRoomWithLiveRows() throws {
+        try measurePlainArrival(liveRows: true)
+    }
+
+    private func measurePlainArrival(liveRows: Bool = false) throws {
+        try measureRoomFeedChanges(liveRows: liveRows) { room, iteration in
             [SampleSession.performanceLiveMessage(in: room, index: iteration, body: "Build \(iteration) is green.")]
         }
     }
 
     func testAppendingAMarkdownMessageInTheVisibleRoom() throws {
+        try measureMarkdownArrival()
+    }
+
+    func testAppendingAMarkdownMessageInTheVisibleRoomWithLiveRows() throws {
+        try measureMarkdownArrival(liveRows: true)
+    }
+
+    private func measureMarkdownArrival(liveRows: Bool = false) throws {
         let draft = Draft(text: """
             **Release update**
 
@@ -68,7 +136,7 @@ final class ConversationPerformanceTests: XCTestCase {
             """)
         let composed = try XCTUnwrap(MessageComposer.compose(draft))
         XCTAssertFalse(composed.options.markupSpans.isEmpty)
-        try measureRoomFeedChanges { room, iteration in
+        try measureRoomFeedChanges(liveRows: liveRows) { room, iteration in
             [SampleSession.performanceLiveMessage(
                 in: room, index: iteration, body: composed.body, markupSpans: composed.options.markupSpans
             )]
@@ -150,13 +218,14 @@ final class ConversationPerformanceTests: XCTestCase {
     }
 
     private func measureTimelineScrolling(
-        _ direction: TimelineScrollSweep.Direction, after preparation: [TimelineScrollSweep.Direction] = []
+        _ direction: TimelineScrollSweep.Direction, after preparation: [TimelineScrollSweep.Direction] = [],
+        liveRows: Bool = false
     ) throws {
         // The newest 150 rows are about 8,690 pt even before text wraps: 150 single lines
         // with padding, 44 three-paragraph bodies, 18 images and 50 author headers.
         // The sweep needs at most 11 × 720 pt, including the screen visible at the live edge.
         let stepCount = 30
-        try withLoadedRooms(observeTimeline: true) { rooms in
+        try withLoadedRooms(observeTimeline: true, liveRows: liveRows) { rooms in
             let preferences = rooms.sample.app.preferences
             let previousOrder = preferences.messageOrder
             let wasCompact = preferences.compactMessages
@@ -174,7 +243,7 @@ final class ConversationPerformanceTests: XCTestCase {
             let range = (count - TimelineWindow.Sizes.standard.size)..<count
 
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
-                // Switching away destroys the list so each iteration starts with fresh lazy rows.
+                // Switching away destroys the list so each iteration starts with fresh rows.
                 guard rooms.selectAndSettle(other), rooms.selectAndSettle(conversation) else {
                     XCTFail("The performance room did not finish reopening")
                     return
@@ -196,8 +265,9 @@ final class ConversationPerformanceTests: XCTestCase {
                 for leg in preparation {
                     guard sweep.run(leg, steps: stepCount)
                         .checkNotClamped("Preparation \(leg)", allowingTheEnd: leg == .down) else { return }
-                    guard rooms.renderedTimeline(conversation)?.range == range else {
-                        XCTFail("Preparation \(leg) left the newest \(range.count) rows")
+                    let state = rooms.renderedTimeline(conversation)
+                    guard state?.range == range, !liveRows || state?.mode == .live else {
+                        XCTFail("Preparation \(leg) left the newest \(range.count) rows or the measured mode")
                         return
                     }
                 }
@@ -207,6 +277,7 @@ final class ConversationPerformanceTests: XCTestCase {
 
                 _ = result.checkNotClamped("Measured sweep \(direction)", allowingTheEnd: direction == .down)
                 XCTAssertEqual(rooms.renderedTimeline(conversation)?.range, range)
+                if liveRows { XCTAssertEqual(rooms.renderedTimeline(conversation)?.mode, .live) }
                 recordScrollSweep(result)
             }
         }
@@ -231,9 +302,9 @@ final class ConversationPerformanceTests: XCTestCase {
     }
 
     private func measureRoomFeedChanges(
-        prepending: Bool = false, messages: (BareJID, Int) -> [WireMessage]
+        prepending: Bool = false, liveRows: Bool = false, messages: (BareJID, Int) -> [WireMessage]
     ) throws {
-        try withLoadedRooms(observeTimeline: true) { rooms in
+        try withLoadedRooms(observeTimeline: true, liveRows: liveRows) { rooms in
             let room = SampleSession.performanceRooms[0]
             let timelines = rooms.sample.coordinator.timelines
             let timeline = timelines.timeline(for: .room(room))
@@ -290,7 +361,10 @@ final class ConversationPerformanceTests: XCTestCase {
         return sample
     }
 
-    private func withLoadedRooms(observeTimeline: Bool = false, _ body: (LoadedRooms) throws -> Void) throws {
+    private func withLoadedRooms(
+        observeTimeline: Bool = false, liveRows: Bool = false, rowProbe: TimelineRowProbe? = nil,
+        _ body: (LoadedRooms) throws -> Void
+    ) throws {
         let opens = OpenCounter()
         let sample = loadedSample(performanceSignposts: PerformanceSignposts { event in
             if event == .end(.openConversation) { opens.count += 1 }
@@ -300,6 +374,9 @@ final class ConversationPerformanceTests: XCTestCase {
         for conversation in [first, second] {
             XCTAssertEqual(sample.coordinator.timelines.timeline(for: conversation).feedItems.count, 2_000)
         }
+        let previousOrder = sample.app.preferences.messageOrder
+        if liveRows { sample.app.preferences.messageOrder = .chat }
+        defer { if liveRows { sample.app.preferences.messageOrder = previousOrder } }
         sample.navigation.selection = first
 
         let configuration = URLSessionConfiguration.ephemeral
@@ -310,6 +387,7 @@ final class ConversationPerformanceTests: XCTestCase {
         var renderedTimeline: (conversation: ConversationID, state: TimelineRenderState)?
         let window = HostedSplitShell.makeWindow(
             for: sample, imageStore: RemoteImageStore(session: imageSession),
+            timelineKeepsNewestRowsLive: liveRows, timelineRowProbe: rowProbe,
             timelineDidRender: observeTimeline ? { conversation, state, _ in
                 renderedTimeline = (conversation, state)
             } : nil
@@ -320,7 +398,7 @@ final class ConversationPerformanceTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         let rooms = LoadedRooms(
             sample: sample, content: content, opens: opens, renderedSelection: { renderedSelection },
-            observesTimeline: observeTimeline, renderedTimeline: { conversation in
+            observesTimeline: observeTimeline, liveRows: liveRows, renderedTimeline: { conversation in
                 guard let renderedTimeline, renderedTimeline.conversation == conversation else { return nil }
                 return renderedTimeline.state
             }
@@ -347,6 +425,7 @@ final class ConversationPerformanceTests: XCTestCase {
         let opens: OpenCounter
         let renderedSelection: () -> ConversationID?
         let observesTimeline: Bool
+        let liveRows: Bool
         let renderedTimeline: (ConversationID) -> TimelineRenderState?
 
         func selectAndSettle(_ conversation: ConversationID) -> Bool {
@@ -360,11 +439,32 @@ final class ConversationPerformanceTests: XCTestCase {
             }
         }
 
+        func selectAndWaitForFirstScreen(
+            _ conversation: ConversationID, newest: String, rows: TimelineRowProbe
+        ) -> Bool {
+            sample.navigation.selection = conversation
+            let deadline = ContinuousClock.now + .seconds(30)
+            // Unlike settleLayout, do not wait for quiet layout: older chunks are
+            // deliberately still being inserted after the first screen appears.
+            repeat {
+                HostedSplitShell.flushLayout(of: content)
+                if renderedSelection() == conversation,
+                   let state = renderedTimeline(conversation), state.mode == .live,
+                   state.renderedRange.upperBound == state.range.upperBound,
+                   state.rowIDs.last == newest,
+                   rows.frames.contains(where: { $0.id == newest }) {
+                    return true
+                }
+            } while ContinuousClock.now < deadline
+            return false
+        }
+
         func settleTimeline(
             _ timeline: ConversationTimeline, range: Range<Int>, count: Int, requiresLiveEdge: Bool = false
         ) -> Bool {
             HostedSplitShell.settleLayout(of: content) {
                 guard let state = renderedTimeline(timeline.conversation) else { return false }
+                if liveRows, state.mode != .live || state.renderedRange != range { return false }
                 return state.range == range && state.entryCount == range.count
                     && state.revision == timeline.revision && timeline.feedIndex.count == count
                     && !state.isScrollPending && (!requiresLiveEdge || state.isAtLiveEdge)

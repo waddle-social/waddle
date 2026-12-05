@@ -28,13 +28,16 @@ final class ThreadViewportMeasurements {
     private var positions: [String: ThreadViewport.Row] = [:]
     var rows: [ThreadViewport.Row] { Array(positions.values) }
     var isAtLatest = true
+    /// Hosted checks can inspect a row's environment without changing its layout.
+    var rowProbe: ((String) -> AnyView)?
 
+    @ViewBuilder
     func measure(
         _ row: some View, id: String, restoration: ThreadViewportRestoration?,
         restore: @escaping (ThreadViewportRestoration, ThreadViewport.Row) -> Void
     ) -> some View {
         let target = restoration?.row.id == id ? restoration : nil
-        return row
+        let measured = row
             .onGeometryChange(for: Measurement?.self) { geometry in
                 guard let row = viewportRow(geometry, id: id) else { return nil }
                 guard row.visibleFraction > 0 || target != nil else { return nil }
@@ -47,6 +50,11 @@ final class ThreadViewportMeasurements {
                 }
             }
             .onDisappear { self.positions[id] = nil }
+        if let rowProbe {
+            measured.background { rowProbe(id) }
+        } else {
+            measured
+        }
     }
 }
 

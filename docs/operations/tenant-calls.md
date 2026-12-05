@@ -58,5 +58,267 @@ no participant is registered. Call-setup metrics count it as
 - Limits are checked against the registry at the moment of the request, so
   requests in flight at the same instant can overshoot a limit by a few.
 
-The tenant still shares the deployment's one SFU and its API key. Per-tenant SFU
-endpoints and credentials are not part of this block.
+Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
+key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
+sets `calls.sfu`, below.
+
+## Dedicated SFU
+
+A tenant may run its own LiveKit deployment. Its `calls` block then names it:
+
+```json
+{
+  "tenantId": "a.example",
+  "calls": {
+    "maxConcurrentRooms": 10,
+    "sfu": {
+      "wsUrl": "wss://livekit.a.example",
+      "apiKey": "APIa1b2c3",
+      "apiSecretFile": "livekit-api-secret",
+      "webhookSecretFile": "livekit-webhook-secret",
+      "turnHost": "turn.a.example",
+      "turnTlsPort": 443,
+      "turnUdpPort": 3478,
+      "turnSharedSecretFile": "livekit-turn-secret"
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `wsUrl` | required | Client-facing LiveKit URL; `wss://` only. The server derives the admin (Twirp) base URL from it. |
+| `apiKey` | required | The LiveKit API key: the public id, the `iss` of join tokens. Not a secret. |
+| `apiSecretFile` | required | File name of the API secret, at least 32 bytes. |
+| `webhookSecretFile` | the API secret | File name of the secret LiveKit signs webhooks with. LiveKit signs with the API key pair, so omit it unless your deployment separates them. At least 32 bytes. |
+| `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
+| `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
+| `turnSharedSecretFile` | required | File name of the TURN REST shared secret (coturn `static-auth-secret`). |
+
+The manifest never carries a secret. Each `*File` is a plain file name (no `/`,
+no `..`) read from `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`, the directory
+layout of [tenant-extension-config.md](tenant-extension-config.md) and
+[tenant-push-credentials.md](tenant-push-credentials.md); a link that leaves
+the tenant's directory is refused, so a manifest cannot name another tenant's
+secret:
+
+```
+/var/run/tenant-secrets/
+  a.example/
+    livekit-api-secret
+    livekit-webhook-secret
+    livekit-turn-secret
+```
+
+TURN is required because the SFU configuration mints XEP-0215 credentials from
+it; there is no fallback to the shared TURN service, which would hand the tenant
+credentials for another tenant's relay.
+
+### Operator-managed tenants (`WaddleTenant.spec.calls`)
+
+On a cluster the manifest is rendered by the operator from the `WaddleTenant`.
+`spec.calls` has the same shape as the manifest `calls` block (including
+`sfu`) and is projected into it unchanged; a tenant without `spec.calls` gets no
+`calls` block, so calls stay on with no limit of its own, on the shared SFU.
+
+```yaml
+apiVersion: waddle.social/v1alpha1
+kind: WaddleTenant
+spec:
+  tenantId: a.example
+  calls:
+    maxConcurrentRooms: 10
+    tokenTtlSeconds: 300
+    sfu:
+      wsUrl: wss://livekit.a.example
+      apiKey: APIa1b2c3
+      apiSecretFile: livekit-api-secret
+      turnHost: turn.a.example
+      turnSharedSecretFile: livekit-turn-secret
+```
+
+The CRD rejects, in the API server and again in the operator, every value the
+server would refuse: `maxConcurrentRooms` below 1, `maxParticipantsPerRoom`
+below 2, `tokenTtlSeconds` outside 30 to 3600, a `wsUrl` that is not `wss://`,
+a blank `apiKey` or `turnHost`, and a `*File` that is not a plain file name. A
+CRD value the operator refuses is reported as the tenant spec being invalid
+(`InvalidCalls`) and is never written to the manifest, so one bad tenant cannot
+make the server refuse the whole tenants reload. `turnTlsPort` and
+`turnUdpPort` must be 1 to 65535.
+
+As for `spec.push`, the manifest carries file names only. Put
+`livekit-api-secret`, and the other files `spec.calls.sfu` names, in a
+Kubernetes Secret of the tenant's namespace and reference it with
+`spec.secretRef`; the operator mounts it as the tenant's directory of the
+server's `WADDLE_TENANT_SECRETS_DIR`
+(`/etc/waddle/tenant-secrets/<tenantId>/`), as described in
+[tenant-push-credentials.md](tenant-push-credentials.md#on-a-cluster-waddletenantspecsecretref):
+
+```yaml
+spec:
+  secretRef:
+    name: a-example-secrets
+```
+
+```sh
+kubectl -n waddle-next create secret generic a-example-secrets \
+  --from-literal=livekit-api-secret="$(openssl rand -hex 32)" \
+  --from-literal=livekit-webhook-secret="$(openssl rand -hex 32)" \
+  --from-literal=livekit-turn-secret="$(openssl rand -hex 32)"
+```
+
+(Use the values your tenant's `livekit-server` and coturn are configured with;
+the commands above only show the key names.) The `*File` names in `spec.calls.sfu`
+must be keys of the Secret: the operator reports `SecretsReady=False`
+(`SecretKeysMissing`) on the tenant when one is not. To rotate, update the
+Secret and then `kubectl -n waddle-next rollout restart deployment/waddle`, as
+described in the Rollout section below.
+
+### What runs on the dedicated SFU
+
+For a tenant with `calls.sfu`, everything about a call is on its SFU: the join
+token (`iss` is the tenant's `apiKey`, the URL in the token is its `wsUrl`), the
+TURN credentials, the registry the room and participant limits count, the
+teardown and the ghost reconciliation. Every consumer holds one router that
+sends a call to the SFU of the tenant its room belongs to (the rule the room
+limit uses: a MUC room on `muc.<tenant domain>`, a 1:1 call by its initiator's
+domain), and TURN credentials to the SFU of the requester's account. A call is
+therefore never minted on one SFU and torn down on another. `calls.enabled`,
+the limits and `tokenTtlSeconds` apply as before; `LIVEKIT_TOKEN_TTL_SECONDS`
+does not (a dedicated SFU's own token lifetime is 600 s). The shared `LIVEKIT_*`
+configuration remains required to enable calls on a server at all: it serves
+every tenant without `calls.sfu`.
+
+### Invalid configuration
+
+A `sfu` block that is invalid disables only its tenant (reason `invalid_calls`
+on `xmpp.tenancy.manifest.rejected`; the warning names the field): a `wsUrl`
+that is not `wss://`, an empty `apiKey` or `turnHost`, a file name with a path,
+a missing, unreadable, empty or (for the API and webhook secrets) shorter than
+32-byte secret file, or no `WADDLE_TENANT_SECRETS_DIR`. An unknown field makes
+the manifest unparseable. The tenant is never served from the shared SFU in
+their place.
+
+### Rollout
+
+1. Deploy the tenant's LiveKit (its own `livekit-server` and coturn) and note
+   its API key and secrets.
+2. Write the secret files under `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`
+   (for example from a Kubernetes Secret mounted there).
+3. Point the SFU's webhook at the server (below).
+4. Add `calls.sfu` to the manifest. Calls already in progress on the shared SFU
+   are not moved: a room belongs to the SFU named when its tenant's manifest was
+   in force. Do it when the tenant has no calls up, or accept that live calls
+   end when the routing changes.
+
+The server reads the secret files when the routing table is built, which is when
+the manifest changes. A reload that leaves `calls.sfu` and the secrets as they
+were keeps the running SFU and its registry; a changed key, secret, URL or TURN
+setting builds a new SFU, so calls registered on the old one are not tracked
+any more. Rotate a secret by updating the file and then touching the manifest
+(any change to it triggers a reload). On a cluster, update the Secret named by
+`spec.secretRef`, wait for kubelet to refresh the mounted files (about a minute
+and a half), then restart the server (`kubectl rollout restart
+deployment/<server>`) or change the tenant's manifest. A manifest that stops being valid
+disables its tenant, and with it the routing of its calls.
+
+### Webhook configuration
+
+The dedicated SFU posts to the same endpoint as the shared one,
+`/api/v1/livekit/webhook`, signed with its own key. In its Helm values:
+
+```yaml
+livekit:
+  keys:
+    APIa1b2c3: <value of livekit-api-secret>
+webhook:
+  api_key: APIa1b2c3
+  urls:
+    - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
+```
+
+If `webhookSecretFile` is set, it must hold the secret of the key named by
+`webhook.api_key`.
+
+## Webhook routing
+
+Every SFU, shared or dedicated, posts to the one `/api/v1/livekit/webhook`
+endpoint. The server routes each delivery to its tenant by the room name
+LiveKit reports, the same rule the join-token check uses:
+
+| Room name | Tenant |
+| --- | --- |
+| `<room>@muc.<tenant domain>` | the tenant that runs that MUC service |
+| `<initiator bare JID>::<sid>` | the tenant whose accounts include the initiator |
+| absent, or neither shape | the default tenant |
+
+### Which secret verifies
+
+Each SFU signs with its own key, so the secret to verify with depends on the
+tenant. The server reads only `room.name` from the body before verifying (a
+hint, never trusted), finds the tenant that room belongs to, and verifies the
+delivery against that tenant's webhook secret and no other: the dedicated SFU's
+for a tenant with `calls.sfu`, the shared `LIVEKIT_WEBHOOK_SECRET` for every
+other tenant. There is no fallback between them, so:
+
+- a tenant's key cannot sign a delivery for another tenant's room, because that
+  room selects the other tenant's secret;
+- the shared key cannot sign a delivery for a dedicated tenant's room, nor a
+  dedicated key one for a shared tenant's.
+
+After verification, the room the typed event names must equal the room the
+secret was chosen for; otherwise the delivery is rejected as `signature_failed`
+(`401`). A delivery that names no room is verified with the default tenant's
+secret. A signature failure for any reason is counted with `tenant="unknown"`.
+
+Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
+own database, rows keyed by tenant). A delivery is deduplicated against its own
+tenant's ledger only, so two tenants may receive the same LiveKit event id and
+each processes its own. There is no process-wide ledger.
+
+A delivery whose room belongs to no tenant this deployment serves (a tenant
+that was removed, or a room another deployment on the same SFU owns) is
+acknowledged with `200` and dropped without effects, counted as
+`waddle.call.webhook.events{outcome="unknown_tenant"}` and logged at `warn`.
+The condition is permanent, so a non-2xx would only make LiveKit retry it. A
+sustained rate means the SFU is shared with a deployment that does not post to
+the same webhook, or a manifest was removed while its calls were live. A
+delivery for a served tenant whose runtime is not built yet (a routing reload in
+flight) gets `503`, and LiveKit's retry finds it.
+
+The SFU reconciliation pass does not use the ledger and is unchanged.
+
+## Metrics
+
+Calls metrics carry the bounded `tenant` attribute described in
+`docs/operations/server-metrics.md`: a served tenant's id (at most 32 of them)
+or `unknown`, never a JID, room name, call id or event id. It reuses the shared
+`TenantLabel`, so a tenant past the label cap, a tenant a reload removed, and a
+delivery or request no tenant owns are all `unknown`.
+
+| Metric | Kind | Other attributes | Meaning |
+| --- | --- | --- | --- |
+| `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
+| `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
+| `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Deliveries that fail verification, and `unknown_tenant`, are `tenant="unknown"`. |
+| `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant. |
+| `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
+| `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
+
+The two active gauges are sampled every 15 s from the in-process SFU registry,
+attributing each call to a tenant by the rule the room limit uses. Every served
+tenant is published on every sample, zeros included, so an idle tenant reads 0
+rather than no data. They exist only where an SFU is configured, and each
+replica reports its own registry, so sum across pods for a deployment total.
+Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see how close a
+tenant is to its limit.
+
+Startup zero-registers only the `tenant="unknown"` series of the setup and
+webhook counters: the served set is published after startup and changes with
+manifest reloads, so a tenant's own series appears with its first call. The
+reliability alerts (`CallSetupFailureRate`, `LiveKitWebhookRejections`,
+`LiveKitWebhookSilent`) sum across `tenant` and remain deployment-wide; break
+them down by `tenant` when one fires. Per-tenant quota alerting is a follow-up:
+`sum by (tenant) (increase(waddle_call_setup_failed_total{reason="calls_quota_exceeded"}[1h]))`
+is the query to build it on once an operator picks a threshold.

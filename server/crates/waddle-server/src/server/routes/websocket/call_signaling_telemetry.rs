@@ -1,8 +1,10 @@
 use jid::BareJid;
 use waddle_sfu::CallCorrelationId;
 use waddle_xmpp::telemetry::attributes::{
-    CallSetupFailureReason, CallSignalEvent, MetricAttribute, SfuDenialReason,
+    CallSetupFailureReason, CallSignalEvent, MetricAttribute, SfuDenialReason, TenantLabel,
 };
+
+use super::WebSocketState;
 
 pub(crate) enum CallSignalTarget<'a> {
     Peer(&'a BareJid),
@@ -59,7 +61,26 @@ fn setup_failure_reason(reason: SfuDenialReason) -> CallSetupFailureReason {
     }
 }
 
-pub(crate) fn record_sfu_token_denial(room: &BareJid, user: &BareJid, reason: SfuDenialReason) {
+/// The bounded `tenant` label of the account domain a call request came
+/// from: the tenant running that account domain, or `unknown` when none does.
+/// For the gates that run before a connection's tenant is at hand.
+pub(crate) fn account_tenant_label(state: &WebSocketState, account_domain: &str) -> TenantLabel {
+    state
+        .deps
+        .app_state
+        .tenant_resolver
+        .tenant_for_account_domain(account_domain)
+        .map_or(TenantLabel::UNKNOWN, |tenant| {
+            TenantLabel::of(&tenant.tenant_id)
+        })
+}
+
+pub(crate) fn record_sfu_token_denial(
+    room: &BareJid,
+    user: &BareJid,
+    reason: SfuDenialReason,
+    tenant: TenantLabel,
+) {
     // For a Muji call the MUC room JID *is* the LiveKit room name, so
     // the same correlation key the client and the webhook derive is
     // available here without any new wire field.
@@ -72,7 +93,7 @@ pub(crate) fn record_sfu_token_denial(room: &BareJid, user: &BareJid, reason: Sf
         "SFU token request denied"
     );
     waddle_xmpp::telemetry::call::increment_sfu_token_denied(reason);
-    waddle_xmpp::telemetry::call::record_call_setup_rejected(setup_failure_reason(reason));
+    waddle_xmpp::telemetry::call::record_call_setup_rejected(setup_failure_reason(reason), tenant);
 }
 
 #[cfg(test)]

@@ -38,6 +38,7 @@ use waddle_xmpp::pubsub::PubSubStorage;
 use crate::channel_space_links::ChannelSpaceLinkStore;
 use crate::db::DatabasePool;
 use crate::permissions::PermissionActor;
+use crate::server::routes::webhook_delivery::DatabaseWebhookDeliveryStore;
 use crate::server::state::AppState;
 use crate::server::tenant_scope::TenantScope;
 use crate::server::tenant_services::TenantServices;
@@ -70,6 +71,8 @@ pub struct TenantRuntime {
     pub muc_domain: DomainPart,
     /// The tenant's permission actor handle.
     pub permission_actor: ActorRef<PermissionActor>,
+    /// The tenant's LiveKit webhook delivery ledger, on its database.
+    webhook_deliveries: Arc<DatabaseWebhookDeliveryStore>,
     /// The tenant's own services; `None` while it shares the deployment's.
     services: Option<Arc<TenantServices>>,
     /// The deployment's ingress-side stores, bound at startup; read when the
@@ -137,6 +140,12 @@ impl TenantRuntime {
             (None, Some(shared)) => Arc::clone(&shared.blocking_storage),
             _ => Arc::new(self.db.blocking_storage().clone()),
         }
+    }
+
+    /// The tenant's LiveKit webhook delivery ledger. Rows are keyed by tenant,
+    /// so a tenant still on the deployment's shared database has its own.
+    pub(crate) fn webhook_deliveries(&self) -> &Arc<DatabaseWebhookDeliveryStore> {
+        &self.webhook_deliveries
     }
 
     /// The tenant's own database-backed services, `None` while it shares the
@@ -303,9 +312,14 @@ impl TenantRuntimes {
     fn build(&self, input: &TenantRuntimeInput) -> Arc<TenantRuntime> {
         let shared = &self.shared;
         let own = input.services.as_deref();
+        let db = own.map_or_else(|| Arc::clone(&shared.db), |s| Arc::clone(&s.db));
         Arc::new(TenantRuntime {
             tenant_id: input.tenant_id.clone(),
-            db: own.map_or_else(|| Arc::clone(&shared.db), |s| Arc::clone(&s.db)),
+            webhook_deliveries: Arc::new(DatabaseWebhookDeliveryStore::new(
+                db.global().clone(),
+                input.tenant_id.clone(),
+            )),
+            db,
             inbox_storage: own.map_or_else(
                 || Arc::clone(&shared.inbox_storage),
                 |s| Arc::clone(&s.inbox_storage) as Arc<dyn InboxStorage>,

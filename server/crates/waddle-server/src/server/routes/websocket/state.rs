@@ -1606,7 +1606,7 @@ pub struct ProtocolServices {
     pub room_effect_arm_supervisor: RoomEffectArmSupervisor,
     /// Async LiveKit admin view of the concrete SFU, retained separately
     /// from the synchronous protocol service for the teardown janitor.
-    pub call_teardown_executor: Option<waddle_sfu::LiveKitTeardownExecutor>,
+    pub call_teardown_executor: Option<waddle_sfu::CallTeardownExecutors>,
     /// Durable derived projection of XEP-0492 notification settings from
     /// canonical XMPP state.
     pub notification_settings_projection: Arc<NotificationSettingsProjectionStore>,

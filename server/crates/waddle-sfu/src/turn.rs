@@ -38,6 +38,15 @@ impl TurnHost {
     }
 }
 
+/// Where a client reaches one SFU's TURN service: the host and the two ports
+/// XEP-0215 advertises.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEndpoint {
+    pub host: TurnHost,
+    pub tls_port: u16,
+    pub udp_port: u16,
+}
+
 /// TURN REST username, of the form `<unix_expiry>[:identity]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnUsername(String);
