@@ -205,6 +205,26 @@ pub struct TenantQuotasSpec {
     pub max_inference_spend_microcents: Option<u64>,
 }
 
+/// Directory inside the `waddle-server` pod under which the operator mounts each tenant's
+/// secret directory (`<root>/<tenantId>/`). The operator sets it as the container's
+/// `WADDLE_TENANT_SECRETS_DIR`.
+pub const TENANT_SECRETS_MOUNT_ROOT: &str = "/etc/waddle/tenant-secrets";
+
+/// Reference to the Kubernetes Secret whose keys become the files of a tenant's secret
+/// directory (`<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`). The Secret must live in the
+/// `WaddleTenant`'s own namespace, which is also the `WaddleServer`'s: cross-namespace
+/// references do not exist. The operator mounts it, read-only, into the server pod; it
+/// never copies a value into a CR, ConfigMap, event or log.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantSecretRef {
+    /// Name of the Secret in the tenant's namespace (an RFC 1123 subdomain). Each of its
+    /// keys is a file; the files `spec.push` and `spec.calls.sfu` name must be keys of it.
+    #[schemars(length(min = 1, max = 253))]
+    #[x_kube(validation = r#"self.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')"#)]
+    pub name: String,
+}
+
 /// A tenant's push provider credentials, projected into its manifest. Secrets are never
 /// carried here: each key is a file the server reads from this tenant's directory of its
 /// `WADDLE_TENANT_SECRETS_DIR`. A tenant without credentials for a platform has no delivery
@@ -625,6 +645,16 @@ pub struct WaddleTenantSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<TenantCallsSpec>,
 
+    /// Kubernetes Secret (same namespace) whose keys are mounted as the files of this
+    /// tenant's secret directory, `<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`: the APNs `.p8`,
+    /// the FCM service-account JSON and the LiveKit secrets `spec.push` and `spec.calls.sfu`
+    /// name. With a `secretRef`, `push` file paths must be
+    /// `/etc/waddle/tenant-secrets/<tenantId>/<key>`. The operator mounts the Secret into the
+    /// server pod; it never reads a value into the CR, the manifest or any log. Omitted:
+    /// nothing is mounted for this tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<TenantSecretRef>,
+
     /// Optional per-tenant extension and inference provider allowlists. Projected but not
     /// enforced by the server yet (`ExtensionPolicyEnforced=False`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -710,6 +740,74 @@ pub struct TenantRoomSpec {
 }
 
 impl WaddleTenantSpec {
+    /// This tenant's secret directory in the server pod: `<WADDLE_TENANT_SECRETS_DIR>/<tenantId>`.
+    #[must_use]
+    pub fn tenant_secret_dir(&self) -> String {
+        format!("{TENANT_SECRETS_MOUNT_ROOT}/{}", self.tenant_id)
+    }
+
+    /// The key of the `secretRef` Secret that a secret file path names: the part after the
+    /// tenant's secret directory, when it is one plain file name. `None` for any other path.
+    fn secret_key_of_path(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix(&format!("{}/", self.tenant_secret_dir()))?;
+        is_plain_secret_file_name(rest).then(|| rest.to_owned())
+    }
+
+    /// Whether `secretRef` is a valid Secret name and, with it, every `push` file is a key of
+    /// the mounted Secret (`/etc/waddle/tenant-secrets/<tenantId>/<key>`). Without a
+    /// `secretRef` nothing is mounted, so the paths are the deployment's own business.
+    #[must_use]
+    pub fn secret_ref_is_valid(&self) -> bool {
+        let Some(secret_ref) = &self.secret_ref else {
+            return true;
+        };
+        if ResourceName::try_new(&secret_ref.name).is_err() {
+            return false;
+        }
+        let Some(push) = &self.push else {
+            return true;
+        };
+        push.apns
+            .iter()
+            .all(|a| self.secret_key_of_path(&a.key_file).is_some())
+            && push
+                .fcm
+                .iter()
+                .all(|f| self.secret_key_of_path(&f.service_account_file).is_some())
+    }
+
+    /// Keys the `secretRef` Secret must hold: the files `push`, `calls.sfu` and the extension
+    /// modules name inside this tenant's secret directory. A Secret missing one leaves the
+    /// feature that names it without credentials.
+    #[must_use]
+    pub fn required_secret_keys(&self) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        if let Some(push) = &self.push {
+            if let Some(apns) = &push.apns {
+                keys.extend(self.secret_key_of_path(&apns.key_file));
+            }
+            if let Some(fcm) = &push.fcm {
+                keys.extend(self.secret_key_of_path(&fcm.service_account_file));
+            }
+        }
+        if let Some(sfu) = self.calls.as_ref().and_then(|c| c.sfu.as_ref()) {
+            keys.insert(sfu.api_secret_file.clone());
+            keys.extend(sfu.webhook_secret_file.clone());
+            keys.insert(sfu.turn_shared_secret_file.clone());
+        }
+        if let Some(extensions) = &self.extensions {
+            for module in extensions.modules.values() {
+                for path in module.config_secret_files.values() {
+                    keys.extend(self.secret_key_of_path(path));
+                }
+                for webhook in module.provider_webhooks.values() {
+                    keys.extend(self.secret_key_of_path(&webhook.secret_file));
+                }
+            }
+        }
+        keys
+    }
+
     /// Returns the effective ingress mode (`Auto` when `spec.ingress` is omitted).
     #[must_use]
     pub fn effective_ingress_mode(&self) -> TenantIngressMode {
@@ -981,6 +1079,9 @@ pub enum TenantValidationViolation {
     /// `calls` holds a limit, token lifetime, URL, identifier or secret file name the server
     /// refuses.
     InvalidCalls,
+    /// `secretRef.name` is not a valid Secret name, or `push` names a file outside
+    /// `/etc/waddle/tenant-secrets/<tenantId>/` or in a subdirectory of it.
+    InvalidSecretRef,
 }
 
 impl fmt::Display for TenantValidationViolation {
@@ -1067,6 +1168,11 @@ impl fmt::Display for TenantValidationViolation {
                  least 2, tokenTtlSeconds from 30 to 3600, and an sfu with a wss:// wsUrl, \
                  non-empty apiKey and turnHost, and plain secret file names"
             ),
+            Self::InvalidSecretRef => write!(
+                f,
+                "spec.secretRef.name must be a valid Secret name, and with a secretRef the \
+                 spec.push file paths must be /etc/waddle/tenant-secrets/<tenantId>/<key>"
+            ),
         }
     }
 }
@@ -1131,6 +1237,10 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
 
     if spec.calls.as_ref().is_some_and(|calls| !calls.is_valid()) {
         violations.push(TenantValidationViolation::InvalidCalls);
+    }
+
+    if !spec.secret_ref_is_valid() {
+        violations.push(TenantValidationViolation::InvalidSecretRef);
     }
 
     if spec
@@ -1477,6 +1587,7 @@ mod tests {
             }),
             push: None,
             calls: None,
+            secret_ref: None,
             extensions: Some(TenantExtensionsSpec {
                 enabled_plugins: vec!["ai".to_owned()],
                 approved_providers: vec!["openrouter".to_owned()],
@@ -1752,6 +1863,136 @@ mod tests {
         let mut unset = sample_tenant_spec();
         unset.gif_proxy_origin = None;
         assert!(validate_tenant_spec(&unset).is_ok());
+    }
+
+    #[test]
+    fn tenant_secret_ref_name_is_validated_by_cel_and_operator() {
+        for good in ["a-example-secrets", "tenant.secrets", "a1"] {
+            let mut spec = sample_tenant_spec();
+            spec.secret_ref = Some(TenantSecretRef {
+                name: good.to_owned(),
+            });
+            assert!(
+                validate_tenant_spec(&spec).is_ok(),
+                "{good} must be accepted"
+            );
+            assert!(
+                WaddleTenant::new("secret-ok", spec).validate_cel().is_ok(),
+                "{good} must pass CEL"
+            );
+        }
+        for bad in ["", "Upper", "-lead", "trail-", "a/b", "a_b", "ns/name"] {
+            let mut spec = sample_tenant_spec();
+            spec.secret_ref = Some(TenantSecretRef {
+                name: bad.to_owned(),
+            });
+            let report = validate_tenant_spec(&spec).expect_err("bad secretRef must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidSecretRef),
+                "{bad:?} must report InvalidSecretRef"
+            );
+            assert!(
+                WaddleTenant::new("secret-bad", spec)
+                    .validate_cel()
+                    .is_err(),
+                "{bad:?} must be rejected by CEL"
+            );
+        }
+    }
+
+    #[test]
+    fn tenant_secret_ref_requires_push_files_inside_the_tenant_directory() {
+        let push = |key_file: &str| TenantPushSpec {
+            apns: Some(TenantApnsSpec {
+                key_file: key_file.to_owned(),
+                team_id: "TEAMA00000".to_owned(),
+                key_id: "KEYA000000".to_owned(),
+                bundle_id: "social.a.app".to_owned(),
+            }),
+            fcm: None,
+        };
+        let mut spec = sample_tenant_spec();
+        spec.secret_ref = Some(TenantSecretRef {
+            name: "waddle-social-secrets".to_owned(),
+        });
+        spec.push = Some(push("/etc/waddle/tenant-secrets/waddle.social/apns.p8"));
+        assert!(validate_tenant_spec(&spec).is_ok());
+        assert_eq!(
+            spec.required_secret_keys(),
+            BTreeSet::from(["apns.p8".to_owned()])
+        );
+
+        for bad in [
+            "/etc/waddle/tenant-secrets/other.example/apns.p8",
+            "/etc/waddle/tenant-secrets/waddle.social/sub/apns.p8",
+            "/etc/waddle/tenant-secrets/waddle.social/",
+            "/var/run/tenant-secrets/waddle.social/apns.p8",
+        ] {
+            spec.push = Some(push(bad));
+            let report = validate_tenant_spec(&spec).expect_err("outside path must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidSecretRef),
+                "{bad} must report InvalidSecretRef"
+            );
+        }
+
+        // Without a secretRef nothing is mounted, so any absolute path stays the
+        // deployment's own business.
+        spec.secret_ref = None;
+        spec.push = Some(push("/var/run/tenant-secrets/waddle.social/apns.p8"));
+        assert!(validate_tenant_spec(&spec).is_ok());
+    }
+
+    #[test]
+    fn tenant_secret_ref_round_trips_through_the_crd_schema_and_json() {
+        let mut spec = sample_tenant_spec();
+        spec.secret_ref = Some(TenantSecretRef {
+            name: "waddle-social-secrets".to_owned(),
+        });
+        let json = serde_json::to_value(&spec).expect("serialize");
+        assert_eq!(json["secretRef"]["name"], "waddle-social-secrets");
+        let back: WaddleTenantSpec = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, spec);
+        let schema = serde_json::to_value(WaddleTenant::crd()).expect("crd");
+        let props = &schema["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]
+            ["spec"]["properties"]["secretRef"];
+        assert_eq!(props["type"], "object");
+        assert_eq!(props["properties"]["name"]["maxLength"], 253);
+        let mut unset = sample_tenant_spec();
+        unset.secret_ref = None;
+        assert!(serde_json::to_value(&unset).expect("serialize")["secretRef"].is_null());
+    }
+
+    #[test]
+    fn tenant_required_secret_keys_cover_push_and_sfu_files() {
+        let mut spec = sample_tenant_spec();
+        spec.secret_ref = Some(TenantSecretRef {
+            name: "s".to_owned(),
+        });
+        spec.calls = serde_json::from_value(serde_json::json!({
+            "sfu": {
+                "wsUrl": "wss://livekit.a.example",
+                "apiKey": "APIa1b2c3",
+                "apiSecretFile": "livekit-api-secret",
+                "webhookSecretFile": "livekit-webhook-secret",
+                "turnHost": "turn.a.example",
+                "turnSharedSecretFile": "livekit-turn-secret"
+            }
+        }))
+        .ok();
+        assert_eq!(
+            spec.required_secret_keys(),
+            BTreeSet::from([
+                "livekit-api-secret".to_owned(),
+                "livekit-turn-secret".to_owned(),
+                "livekit-webhook-secret".to_owned(),
+            ])
+        );
+        assert!(spec.secret_ref_is_valid());
     }
 
     #[test]

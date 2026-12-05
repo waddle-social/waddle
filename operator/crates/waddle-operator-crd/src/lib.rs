@@ -53,6 +53,7 @@ pub use waddle_tenant::{
     TenantDnsRecordManagement, TenantExtensionModuleSpec, TenantExtensionsSpec,
     TenantFederationSpec, TenantIngressError, TenantIngressMode, TenantIngressSpec,
     TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting,
-    TenantRoomSpec, TenantSfuSpec, TenantValidationReport, TenantValidationViolation, WaddleTenant,
-    WaddleTenantPhase, WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
+    TenantRoomSpec, TenantSecretRef, TenantSfuSpec, TenantValidationReport,
+    TenantValidationViolation, WaddleTenant, WaddleTenantPhase, WaddleTenantSpec,
+    WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS, TENANT_SECRETS_MOUNT_ROOT,
 };

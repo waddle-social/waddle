@@ -7,7 +7,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition as KubeCondition,
 use kube::api::{Api, Patch, PatchParams};
 use kube::runtime::controller::Action;
 use kube::runtime::events::{Event, EventType, Recorder};
-use kube::{Client, Resource};
+use kube::{Client, Resource, ResourceExt};
 use serde_json::json;
 use waddle_operator_crd::{
     validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
@@ -29,6 +29,7 @@ use crate::tenant_projection::{
     apply_projection_config_map, delete_projection_config_map, find_claim_conflict,
     sync_server_tenants_config_map, withdraw_projection_config_map, ServerTenantSnapshot,
 };
+use crate::tenant_secrets::{load_tenant_secret_plan, secret_key_names, SecretMountRefusal};
 use crate::tenant_tombstone::{
     load_tombstones, record_tombstone, remove_tombstone, TenantTombstone,
     ADOPT_RETAINED_DATA_ANNOTATION, CONFIRM_PURGED_ANNOTATION,
@@ -43,6 +44,8 @@ const FIELD_MANAGER_TENANT_STATUS: &str = "waddle-operator-tenant-status";
 const PENDING_REQUEUE_SECS: u64 = 10;
 const DEGRADED_REQUEUE_SECS: u64 = 15;
 const READY_REQUEUE_SECS: u64 = 300;
+/// Recheck interval while a tenant's Secret is missing or incomplete.
+const SECRETS_REQUEUE_SECS: u64 = 60;
 
 /// Shared dependencies injected into every `WaddleTenant` reconciliation.
 #[derive(Clone)]
@@ -561,6 +564,17 @@ pub async fn reconcile_tenant(
         conditions.push(scope.cond("DnsReady", status, reason, &message));
     }
     conditions.extend(enforcement_conditions(&wt, &scope));
+    let secrets_condition = tenant_secrets_condition(&ctx, &wt, ns, server_name, &scope).await?;
+    let secrets_missing = secrets_condition
+        .as_ref()
+        .filter(|c| c.status == "False")
+        .map(|c| (c.reason.clone(), c.message.clone()));
+    let requeue_secs = if secrets_missing.is_some() {
+        requeue_secs.min(SECRETS_REQUEUE_SECS)
+    } else {
+        requeue_secs
+    };
+    conditions.extend(secrets_condition);
 
     let status = build_tenant_status(phase, generation, status_fields, conditions)?;
     let patched = publish_status(&ctx, &wt, &status).await?;
@@ -587,7 +601,114 @@ pub async fn reconcile_tenant(
         .await;
     }
 
+    if let (true, Some((reason, message))) = (patched, secrets_missing) {
+        publish_tenant_event(
+            ctx.recorder.as_ref(),
+            &wt,
+            EventType::Warning,
+            &reason,
+            &message,
+        )
+        .await;
+    }
+
     Ok(Action::requeue(Duration::from_secs(requeue_secs)))
+}
+
+/// `SecretsReady` condition of a tenant with a `spec.secretRef`: whether the Secret exists and
+/// holds the files `push`, `calls.sfu` and the extension modules name. It reads the Secret's
+/// key names only and never reports a value. Tenants without a `secretRef` carry no condition.
+///
+/// The server pod mounts the Secret as optional, so a missing Secret or key never holds the
+/// pod back; the tenant simply has no such file and the server disables the feature that names
+/// it. This condition is how an operator learns about it.
+async fn tenant_secrets_condition(
+    ctx: &TenantControllerContext,
+    wt: &WaddleTenant,
+    ns: &str,
+    server_name: &str,
+    scope: &ConditionScope<'_>,
+) -> Result<Option<ConditionDraft>, OperatorError> {
+    let Some(secret_ref) = &wt.spec.secret_ref else {
+        return Ok(None);
+    };
+    let plan = load_tenant_secret_plan(&ctx.client, ns, server_name).await?;
+    if let Some(refusal) = plan.refused.get(&wt.name_any()) {
+        let message = match refusal {
+            SecretMountRefusal::InvalidSpec => {
+                "spec.secretRef is not mounted while the tenant spec is invalid".to_owned()
+            }
+            SecretMountRefusal::DuplicateTenantId => format!(
+                "spec.secretRef is not mounted: an older WaddleTenant of the server holds tenantId {}",
+                wt.spec.tenant_id
+            ),
+            SecretMountRefusal::SecretAlreadyUsed { holder } => format!(
+                "Secret {} is not mounted: it already backs tenant {holder}, and one Secret never backs two tenants",
+                secret_ref.name
+            ),
+        };
+        return Ok(Some(scope.cond(
+            "SecretsReady",
+            "False",
+            "SecretRefRefused",
+            &message,
+        )));
+    }
+
+    let secret = match Api::<Secret>::namespaced(ctx.client.clone(), ns)
+        .get_opt(&secret_ref.name)
+        .await
+    {
+        Ok(secret) => secret,
+        Err(err) => {
+            return Ok(Some(scope.cond(
+                "SecretsReady",
+                "False",
+                "SecretUnreadable",
+                &format!("Secret {} could not be read: {err}", secret_ref.name),
+            )));
+        }
+    };
+    let Some(secret) = secret else {
+        return Ok(Some(scope.cond(
+            "SecretsReady",
+            "False",
+            "SecretNotFound",
+            &format!(
+                "Secret {} not found in namespace {ns}; the tenant has no secret files until it exists",
+                secret_ref.name
+            ),
+        )));
+    };
+    let present = secret_key_names(&secret);
+    let missing: Vec<String> = wt
+        .spec
+        .required_secret_keys()
+        .into_iter()
+        .filter(|key| !present.contains(key))
+        .collect();
+    if missing.is_empty() {
+        return Ok(Some(scope.cond(
+            "SecretsReady",
+            "True",
+            "Mounted",
+            &format!(
+                "Secret {} holds every file the tenant names and is mounted at {}",
+                secret_ref.name,
+                wt.spec.tenant_secret_dir()
+            ),
+        )));
+    }
+    Ok(Some(scope.cond(
+        "SecretsReady",
+        "False",
+        "SecretKeysMissing",
+        &format!(
+            "Secret {} lacks the keys {}; features that name them have no credentials",
+            secret_ref.name,
+            missing.join(", ")
+        ),
+    )))
 }
 
 const fn server_phase_label(phase: WaddleServerPhase) -> &'static str {

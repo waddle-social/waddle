@@ -17,6 +17,7 @@ use waddle_operator::resources::{
     ANNOTATION_SPEC_HASH, KEY_DEPLOYMENT_UUID, KEY_OCCUPANT_ID_SECRET, KEY_SESSION_KEY,
     TENANTS_MOUNT_PATH,
 };
+use waddle_operator::tenant_secrets::{TenantSecretMount, ANNOTATION_TENANT_SECRETS_CHECKSUM};
 use waddle_operator::yolo::{
     generate_base64_secret_48, generate_ed25519_seed_base64, validate_keypair_pool, RedactedSecret,
 };
@@ -163,6 +164,7 @@ fn deployment_and_companion_manifests_match_waddle_server_contracts() {
             ContentDigest::try_new(&"c".repeat(64)).expect("64 hex chars valid"),
         ),
         eso_api_version: Some(DiscoveredEsoVersion::V1),
+        tenant_secret_mounts: Vec::new(),
     };
 
     let sa = build_service_account(&ws).expect("sa");
@@ -579,6 +581,7 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         session_key_fingerprint: None,
         occupant_id_fingerprint: None,
         eso_api_version: Some(DiscoveredEsoVersion::V1),
+        tenant_secret_mounts: Vec::new(),
     };
 
     let cm = build_config_map(&ws, &bindings).expect("configmap");
@@ -797,6 +800,7 @@ fn extensions_bindings() -> ResolvedRuntimeBindings {
         session_key_fingerprint: None,
         occupant_id_fingerprint: None,
         eso_api_version: Some(DiscoveredEsoVersion::V1),
+        tenant_secret_mounts: Vec::new(),
     }
 }
 
@@ -1082,4 +1086,117 @@ fn invalid_extension_modules_are_rejected_by_cel_and_operator_validation() {
             );
         }
     }
+}
+
+fn tenant_secret_deployment(
+    mounts: Vec<TenantSecretMount>,
+) -> (
+    k8s_openapi::api::apps::v1::Deployment,
+    BTreeMap<String, String>,
+) {
+    let ws: WaddleServer =
+        serde_json::from_value(extensions_server_json(json!({}))).expect("valid WaddleServer JSON");
+    let validated = validate_spec(&ws.spec).expect("spec must validate");
+    let mut bindings = extensions_bindings();
+    bindings.tenant_secret_mounts = mounts;
+    let cm = build_config_map(&ws, &bindings).expect("configmap");
+    let digest = config_map_digest(&cm).expect("digest");
+    let dep = build_deployment(&ws, &validated, &bindings, &digest).expect("deployment");
+    (dep, cm.data.expect("cm data"))
+}
+
+fn mount(tenant_id: &str, secret: &str) -> TenantSecretMount {
+    TenantSecretMount {
+        tenant_id: tenant_id.to_owned(),
+        secret_name: secret.to_owned(),
+    }
+}
+
+#[test]
+fn tenant_secrets_dir_is_always_set_but_no_secret_ref_adds_no_volume() {
+    let (dep, cm_data) = tenant_secret_deployment(Vec::new());
+    assert_eq!(
+        cm_data.get("WADDLE_TENANT_SECRETS_DIR").map(String::as_str),
+        Some("/etc/waddle/tenant-secrets")
+    );
+    let pod = dep
+        .spec
+        .as_ref()
+        .and_then(|d| d.template.spec.as_ref())
+        .expect("pod");
+    assert!(pod
+        .volumes
+        .iter()
+        .flatten()
+        .all(|v| !v.name.starts_with("tenant-secret-")));
+    let annotations = dep
+        .spec
+        .as_ref()
+        .and_then(|d| d.template.metadata.as_ref())
+        .and_then(|m| m.annotations.as_ref())
+        .expect("annotations");
+    assert!(!annotations.contains_key(ANNOTATION_TENANT_SECRETS_CHECKSUM));
+}
+
+#[test]
+fn each_tenant_secret_is_a_read_only_volume_at_its_own_directory() {
+    let a = mount("a.example", "a-secrets");
+    let b = mount("b.example", "b-secrets");
+    let (dep, _) = tenant_secret_deployment(vec![a.clone(), b.clone()]);
+    let template = &dep.spec.as_ref().expect("spec").template;
+    let pod = template.spec.as_ref().expect("pod");
+    let container = &pod.containers[0];
+
+    for (m, secret) in [(&a, "a-secrets"), (&b, "b-secrets")] {
+        let volume = pod
+            .volumes
+            .iter()
+            .flatten()
+            .find(|v| v.name == m.volume_name())
+            .expect("tenant volume");
+        let source = volume.secret.as_ref().expect("secret volume");
+        assert_eq!(source.secret_name.as_deref(), Some(secret));
+        assert_eq!(source.default_mode, Some(0o440));
+        assert_eq!(source.optional, Some(true));
+        assert!(source.items.is_none(), "whole Secret, no key projection");
+
+        let volume_mount = container
+            .volume_mounts
+            .iter()
+            .flatten()
+            .find(|vm| vm.name == m.volume_name())
+            .expect("tenant mount");
+        assert_eq!(volume_mount.mount_path, m.mount_path());
+        assert_eq!(volume_mount.read_only, Some(true));
+        assert!(
+            volume_mount.sub_path.is_none(),
+            "no subPath: kubelet refreshes in place"
+        );
+    }
+    assert_ne!(a.volume_name(), b.volume_name());
+    assert_eq!(
+        pod.security_context.as_ref().and_then(|c| c.fs_group),
+        Some(1000)
+    );
+    assert!(template
+        .metadata
+        .as_ref()
+        .and_then(|m| m.annotations.as_ref())
+        .is_some_and(|an| an.contains_key(ANNOTATION_TENANT_SECRETS_CHECKSUM)));
+}
+
+#[test]
+fn tenant_secret_set_changes_roll_the_deployment_deterministically() {
+    let spec_hash = |mounts: Vec<TenantSecretMount>| {
+        tenant_secret_deployment(mounts)
+            .0
+            .metadata
+            .annotations
+            .and_then(|a| a.get(ANNOTATION_SPEC_HASH).cloned())
+            .expect("spec hash")
+    };
+    let one = spec_hash(vec![mount("a.example", "a-secrets")]);
+    assert_eq!(one, spec_hash(vec![mount("a.example", "a-secrets")]));
+    assert_ne!(one, spec_hash(vec![mount("a.example", "a-secrets-v2")]));
+    assert_ne!(one, spec_hash(Vec::new()));
 }

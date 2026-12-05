@@ -1,6 +1,7 @@
 use waddle_operator_crd::{ContentDigest, RestrictedRuntimeSpec};
 
 use crate::external_crds::DiscoveredEsoVersion;
+use crate::tenant_secrets::TenantSecretMount;
 
 /// Resolved non-secret storage binding for pod manifests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,4 +108,7 @@ pub struct ResolvedRuntimeBindings {
     pub occupant_id_fingerprint: Option<ContentDigest>,
     /// Discovered ESO API version when managing an `ExternalSecret`.
     pub eso_api_version: Option<DiscoveredEsoVersion>,
+    /// Tenant Secrets mounted as per-tenant secret directories, ordered by tenant id.
+    /// Secret names only; values are never read.
+    pub tenant_secret_mounts: Vec<TenantSecretMount>,
 }

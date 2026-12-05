@@ -146,12 +146,33 @@ CRD value the operator refuses is reported as the tenant spec being invalid
 make the server refuse the whole tenants reload. `turnTlsPort` and
 `turnUdpPort` must be 1 to 65535.
 
-As for `spec.push`, the operator projects file references only. It does not
-create, mount or read the secret files: put `livekit-api-secret`, and the other
-files `spec.calls.sfu` names, in the tenant's directory of the server's
-`WADDLE_TENANT_SECRETS_DIR` (for example from a Kubernetes Secret mounted by the
-server's `WaddleServer` pod spec or an External Secrets projection), as
-described in [tenant-push-credentials.md](tenant-push-credentials.md).
+As for `spec.push`, the manifest carries file names only. Put
+`livekit-api-secret`, and the other files `spec.calls.sfu` names, in a
+Kubernetes Secret of the tenant's namespace and reference it with
+`spec.secretRef`; the operator mounts it as the tenant's directory of the
+server's `WADDLE_TENANT_SECRETS_DIR`
+(`/etc/waddle/tenant-secrets/<tenantId>/`), as described in
+[tenant-push-credentials.md](tenant-push-credentials.md#on-a-cluster-waddletenantspecsecretref):
+
+```yaml
+spec:
+  secretRef:
+    name: a-example-secrets
+```
+
+```sh
+kubectl -n waddle-next create secret generic a-example-secrets \
+  --from-literal=livekit-api-secret="$(openssl rand -hex 32)" \
+  --from-literal=livekit-webhook-secret="$(openssl rand -hex 32)" \
+  --from-literal=livekit-turn-secret="$(openssl rand -hex 32)"
+```
+
+(Use the values your tenant's `livekit-server` and coturn are configured with;
+the commands above only show the key names.) The `*File` names in `spec.calls.sfu`
+must be keys of the Secret: the operator reports `SecretsReady=False`
+(`SecretKeysMissing`) on the tenant when one is not. To rotate, update the
+Secret and then `kubectl -n waddle-next rollout restart deployment/waddle`, as
+described in the Rollout section below.
 
 ### What runs on the dedicated SFU
 
@@ -195,7 +216,10 @@ the manifest changes. A reload that leaves `calls.sfu` and the secrets as they
 were keeps the running SFU and its registry; a changed key, secret, URL or TURN
 setting builds a new SFU, so calls registered on the old one are not tracked
 any more. Rotate a secret by updating the file and then touching the manifest
-(any change to it triggers a reload). A manifest that stops being valid
+(any change to it triggers a reload). On a cluster, update the Secret named by
+`spec.secretRef`, wait for kubelet to refresh the mounted files (about a minute
+and a half), then restart the server (`kubectl rollout restart
+deployment/<server>`) or change the tenant's manifest. A manifest that stops being valid
 disables its tenant, and with it the routing of its calls.
 
 ### Webhook configuration
