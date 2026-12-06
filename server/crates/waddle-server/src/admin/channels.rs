@@ -5401,6 +5401,27 @@ async fn run_delete(
     Ok(())
 }
 
+/// Delete `room`, a room of `scope`'s tenant, exactly as `channels:delete`
+/// does, on the server's own behalf: the removal of the rooms of an
+/// identity-only tenant at startup ([`crate::server::topology`]). A declared
+/// room and a room of an enrolled host-grant scope are refused as there.
+pub(crate) async fn delete_tenant_room(
+    state: &AppState,
+    scope: &TenantScope,
+    room: &BareJid,
+) -> Result<(), XmppError> {
+    let args = ChannelsDeleteArgs {
+        channel_jid: room.clone(),
+        confirm: "yes".to_string(),
+    };
+    run_delete(state, scope, &args)
+        .await
+        .map_err(|result| match *result {
+            CommandResult::Error(error) => error,
+            _ => XmppError::internal("the room's deletion did not complete"),
+        })
+}
+
 /// A destroyed room lists no bots. A leftover row is harmless: the room's
 /// listing is gated on entering a room that no longer exists.
 pub(crate) async fn forget_extension_bot_room(state: &AppState, room: &BareJid) {

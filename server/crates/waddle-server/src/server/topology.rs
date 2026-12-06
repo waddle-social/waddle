@@ -126,7 +126,102 @@ pub(crate) async fn bootstrap_tenant_xmpp_topology(
     )
     .await;
 
+    if topology.scope.rooms.is_empty() {
+        remove_identity_only_tenant_rooms(state, topology).await;
+    }
+
     Ok(())
+}
+
+/// Remove every room and Space of a tenant that declares no rooms (an
+/// identity only tenant): a room its declaration once named, one an admin
+/// created, and the General Space included, each as `channels:delete`
+/// ([`crate::admin::channels::delete_tenant_room`]) and a PubSub deletion
+/// of the Space ([`crate::admin::spaces::delete_space`]) remove them. The
+/// group DMs of its accounts and its community nodes are not rooms or
+/// Spaces of the tenant and stay; so does a room or Space of an enrolled
+/// host-grant scope. A failure is logged and does not fail the seed; the
+/// next seed tries again. Idempotent.
+async fn remove_identity_only_tenant_rooms(state: &Arc<AppState>, topology: &TenantTopology) {
+    let scope = &topology.scope;
+    let tenant_id = scope.tenant.tenant_id();
+    let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
+        warn!(%tenant_id, "Identity-only tenant has no runtime; its rooms are not removed");
+        return;
+    };
+    let mut removed_rooms = 0_usize;
+    let mut removed_spaces = 0_usize;
+    let mut failures = 0_usize;
+
+    match list_xmpp_channels(runtime.db.global_actor().clone(), &scope.tenant, 10_000, 0).await {
+        Ok(channels) => {
+            for channel in channels
+                .iter()
+                .filter(|channel| channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM)
+            {
+                let removed =
+                    match waddle_xmpp::managed_room_jid(&channel.id, scope.muc_domain.as_str()) {
+                        Ok(room) => crate::admin::channels::delete_tenant_room(state, scope, &room)
+                            .await
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                match removed {
+                    Ok(()) => removed_rooms += 1,
+                    Err(error) => {
+                        failures += 1;
+                        warn!(
+                            %tenant_id,
+                            channel = %channel.id,
+                            %error,
+                            "Failed to remove a room of an identity-only tenant"
+                        );
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            failures += 1;
+            warn!(%tenant_id, %error, "Failed to list the rooms of an identity-only tenant");
+        }
+    }
+
+    let service =
+        crate::admin::spaces::SpaceService::of(&runtime, scope, topology.account_domain.as_str());
+    match runtime.pubsub_storage.list_nodes(&scope.spaces_jid).await {
+        Ok(nodes) => {
+            for node in nodes {
+                use crate::admin::spaces::SpaceDeletion;
+                match crate::admin::spaces::delete_space(state, service, &node).await {
+                    SpaceDeletion::Deleted => removed_spaces += 1,
+                    SpaceDeletion::NotFound => {}
+                    deletion @ (SpaceDeletion::Refused | SpaceDeletion::Failed) => {
+                        failures += 1;
+                        warn!(
+                            %tenant_id,
+                            space_node = %node,
+                            ?deletion,
+                            "Failed to remove a Space of an identity-only tenant"
+                        );
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            failures += 1;
+            warn!(%tenant_id, %error, "Failed to list the Spaces of an identity-only tenant");
+        }
+    }
+
+    if removed_rooms > 0 || removed_spaces > 0 || failures > 0 {
+        info!(
+            %tenant_id,
+            removed_rooms,
+            removed_spaces,
+            failures,
+            "Removed the rooms and Spaces of an identity-only tenant"
+        );
+    }
 }
 
 async fn seed_initial_xmpp_topology(
@@ -208,7 +303,8 @@ async fn seed_initial_xmpp_topology(
             .map_err(|error| anyhow::anyhow!("failed to seed channel {}: {error}", channel.id))?;
     }
 
-    if !general_enrolled {
+    // A tenant that declares no rooms (identity only) has no General Space either.
+    if !general_enrolled && !declared.is_empty() {
         pubsub_storage
             .get_or_create_node(spaces_jid, "general")
             .await
