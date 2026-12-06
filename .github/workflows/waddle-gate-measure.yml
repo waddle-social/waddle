@@ -1,0 +1,41 @@
+# Throwaway measurement of an incremental cargo gate on a Namespace runner. Not for merge.
+name: waddle-gate-measure
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/gate-measure-incremental]
+permissions:
+  contents: read
+jobs:
+  gate:
+    name: gate
+    runs-on: namespace-profile-linux-x86;container.privileged=true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Restore cargo registry and target on a Namespace volume
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9
+        with:
+          path: |-
+            /home/runner/.cargo/registry
+            /home/runner/.cargo/git
+            server/target
+      - name: Toolchain
+        working-directory: server
+        run: |
+          set -euo pipefail
+          v="$(python3 -c 'import tomllib;print(tomllib.load(open("rust-toolchain.toml","rb"))["toolchain"]["channel"])')"
+          rustup toolchain install "$v" --profile minimal --component clippy --no-self-update
+          echo "RUST_VERSION=$v" >> "$GITHUB_ENV"
+          nproc; free -g | head -2; df -h server | tail -1
+      - name: clippy all targets and features
+        working-directory: server
+        env:
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          start=$(date +%s)
+          cargo "+$RUST_VERSION" clippy --locked --workspace --all-targets --all-features -- -D warnings
+          echo "clippy seconds: $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
