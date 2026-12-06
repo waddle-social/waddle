@@ -73,6 +73,8 @@ schema.#Project & {
 			"tasks": [tasks.ciCheckCrdDrift]
 		}
 		default: {
+			// A push to main publishes or deploys: let a running one finish.
+			concurrency: cancelInProgress: false
 			when: {
 				branch: ["main"]
 				defaultBranch: true
