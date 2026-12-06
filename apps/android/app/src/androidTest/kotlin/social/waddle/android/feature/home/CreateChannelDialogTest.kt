@@ -86,6 +86,9 @@ class CreateChannelDialogTest {
         assertEquals("Design Reviews", patch.name)
         assertEquals("weekly crits", patch.description)
         assertEquals(true, patch.forum)
+        // The standard XEP-0045 defaults ride along: listed, not members-only.
+        assertEquals(true, patch.publicRoom)
+        assertEquals(false, patch.membersOnly)
 
         // Success navigates into the freshly created channel.
         composeRule.waitUntil(timeoutMillis = 10_000) { openedChannels.isNotEmpty() }

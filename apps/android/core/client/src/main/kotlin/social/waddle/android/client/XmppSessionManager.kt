@@ -45,6 +45,7 @@ import social.waddle.android.client.store.PeopleDirectorySnapshot
 import social.waddle.android.client.store.SessionStores
 import social.waddle.android.client.store.peopleDirectoryFlow
 import social.waddle.client.ffi.WaddleAccountServices
+import social.waddle.client.ffi.WaddleAdminChannelListEntry
 import social.waddle.client.ffi.WaddleAdminUsersPage
 import social.waddle.client.ffi.WaddleAvatar
 import social.waddle.client.ffi.WaddleChatState
@@ -722,7 +723,38 @@ class XmppSessionManager(
         nick: String,
         description: String? = null,
         forum: Boolean = false,
-    ): CreateRoomResult = roomAdmin.createRoom(name, nick, description, forum)
+        isPublic: Boolean? = null,
+        membersOnly: Boolean? = null,
+    ): CreateRoomResult = roomAdmin.createRoom(name, nick, description, forum, isPublic, membersOnly)
+
+    /** Admin-command channel create on a co-hosted tenant (`null` = home). */
+    suspend fun adminCreateChannel(
+        tenantDomain: String?,
+        name: String,
+        description: String? = null,
+        forum: Boolean = false,
+        isPublic: Boolean = true,
+        membersOnly: Boolean = false,
+    ): CreateRoomResult =
+        roomAdmin.adminCreateChannel(tenantDomain, name, description, forum, isPublic, membersOnly)
+
+    /** Admin-command channel edit on a co-hosted tenant (`null` = home). */
+    suspend fun adminUpdateChannel(
+        tenantDomain: String?,
+        roomJid: String,
+        name: String?,
+        description: String?,
+        isPublic: Boolean?,
+        membersOnly: Boolean?,
+    ): RoomAdminResult =
+        roomAdmin.adminUpdateChannel(tenantDomain, roomJid, name, description, isPublic, membersOnly)
+
+    /** One channel's admin-surface entry (prefill for remote-tenant settings). */
+    suspend fun adminChannelEntry(tenantDomain: String?, roomJid: String): WaddleAdminChannelListEntry? =
+        roomAdmin.adminChannelEntry(tenantDomain, roomJid)
+
+    /** Other co-hosted tenants this account administers. */
+    suspend fun administeredTenants(): List<String> = roomAdmin.administeredTenants()
 
     /** XEP-0045 §10.9: destroy a room (owner only); refreshes topology. */
     suspend fun destroyRoom(roomJid: String, reason: String? = null): RoomAdminResult =
@@ -770,7 +802,8 @@ class XmppSessionManager(
         roomAdmin.searchMentionUsers(conversationJid, query)
 
     /** Best-effort community-owner probe gating the admin UI entry. */
-    suspend fun isCommunityOwner(): Boolean = roomAdmin.isCommunityOwner()
+    suspend fun isCommunityOwner(tenantDomain: String? = null): Boolean =
+        roomAdmin.isCommunityOwner(tenantDomain)
 
     /** `urn:waddle:admin:users:list:0` page; `null` offline / refused. */
     suspend fun adminUsersList(

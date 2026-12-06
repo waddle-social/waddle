@@ -360,6 +360,9 @@
     <string name="create_channel_name">Name</string>
     <string name="create_channel_name_hint">general</string>
     <string name="create_channel_description">Description</string>
+    <string name="create_channel_tenant">Server</string>
+    <string name="channel_setting_public">Public (listed)</string>
+    <string name="channel_setting_members_only">Members only</string>
     <string name="create_channel_type">Kind of room</string>
     <string name="create_channel_type_text">Text</string>
     <string name="create_channel_type_forum">Forum</string>

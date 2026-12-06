@@ -5,12 +5,15 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
+import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.MessageSendExtras
 import social.waddle.android.client.NotifySettingsResult
 import social.waddle.android.client.SendResult
@@ -20,6 +23,7 @@ import social.waddle.android.client.canManageMembersOf
 import social.waddle.android.client.canModerateOf
 import social.waddle.android.client.isRoomOwnerOf
 import social.waddle.android.client.mentionCandidatesOf
+import social.waddle.android.client.tenantOfRoom
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.store.ConversationKind
 import social.waddle.android.feature.conversation.AttachmentUploader
@@ -90,6 +94,25 @@ class ChannelViewModel(
         .map { rooms -> isRoomOwnerOf(rooms[roomJid].orEmpty()) }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _adminTenant = MutableStateFlow<String?>(null)
+
+    /**
+     * The other co-hosted tenant this room belongs to when the account
+     * administers it (settings then edit through the admin command, which
+     * works without a MUC owner affiliation); `null` for home rooms.
+     */
+    val adminTenant: StateFlow<String?> = _adminTenant.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            sessionManager.connectionState.collect { state ->
+                if (state is ConnectionState.Ready && _adminTenant.value == null) {
+                    _adminTenant.value = tenantOfRoom(roomJid, sessionManager.administeredTenants())
+                }
+            }
+        }
+    }
 
     companion object {
         fun factory(graph: AppGraph, roomJid: String): ViewModelProvider.Factory =
