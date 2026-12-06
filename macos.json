@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29942963,
+    "build": 29942988,
     "version": "0.1.0",
-    "length": 54305768,
-    "edSignature": "q1nOnLnQ9Fct9ABv5/ZylCER+00gzIXdqW81ugP0YC4k2jQlDP1SxFzllZN3LxG7nx7W4F9Ib4XmGTIGCmHICQ==",
+    "length": 55310039,
+    "edSignature": "u00PLmSqMM6SZ9Qwo0nLMEUMBPUZ9oWUFfvwui/MGJlX2/42dlRlBW+DPJwNTiBWFXw4G4efZLjbQ8NMHegLAg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942963-10e08fb/waddle-macos.dmg",
-    "notes": "chore(server): remove unused dependencies (#3260)",
-    "publishedAt": "2026-12-06T17:31:11.840Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942988-9b4626e/waddle-macos.dmg",
+    "notes": "fix(server): drop ring from every first-party crate and ban it with cargo-deny (#3256)",
+    "publishedAt": "2026-12-06T17:56:59.016Z"
   }
 }
