@@ -9,7 +9,10 @@ permissions:
 jobs:
   gate:
     name: gate
-    runs-on: nscloud-ubuntu-24.04-amd64-16x32
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-cache-size-50gb
+      - nscloud-cache-tag-waddle-gate-cargo
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
