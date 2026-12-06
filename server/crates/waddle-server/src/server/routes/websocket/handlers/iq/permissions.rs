@@ -564,6 +564,7 @@ async fn muc_owner_authorized(
     let honoured =
         crate::server::routes::websocket::handlers::presence::honoured_legacy_affiliation(
             state,
+            room_jid,
             &account,
             evidence,
             Some(snapshot.room.affiliation(&account)),

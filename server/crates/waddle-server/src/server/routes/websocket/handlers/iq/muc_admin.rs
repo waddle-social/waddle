@@ -1411,7 +1411,9 @@ pub(super) async fn answer_admin_list_get(
             .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
             .await
         {
-            Ok(context) => honoured_admin_context(state, sender_jid, evidence, context),
+            Ok(context) => {
+                honoured_admin_context(state, &query.room_jid, sender_jid, evidence, context)
+            }
             Err(_) => return AdminListAnswer::Denied(AdminListDenial::Internal),
         };
         let has_admin_affiliation =
@@ -1478,6 +1480,7 @@ pub(super) async fn answer_admin_list_get(
 /// stream, and nothing for a domain that is not admitted.
 fn honoured_admin_context(
     state: &WebSocketState,
+    room_jid: &BareJid,
     sender_jid: &FullJid,
     evidence: &PrincipalEvidence,
     mut context: waddle_xmpp::muc::room_actor::AdminContext,
@@ -1489,10 +1492,15 @@ fn honoured_admin_context(
         return context;
     }
     let account = sender_jid.to_bare();
-    context.affiliation =
-        honoured_legacy_affiliation(state, &account, evidence, Some(context.affiliation))
-            .unwrap_or(Affiliation::None);
-    let moderation_honoured = principal_witness(state, &account, evidence)
+    context.affiliation = honoured_legacy_affiliation(
+        state,
+        room_jid,
+        &account,
+        evidence,
+        Some(context.affiliation),
+    )
+    .unwrap_or(Affiliation::None);
+    let moderation_honoured = principal_witness(state, room_jid, &account, evidence)
         .is_some_and(|witness| witness.privilege_honoured());
     if context.role == waddle_xmpp::Role::Moderator && !moderation_honoured {
         context.role = waddle_xmpp::Role::Participant;
@@ -1597,7 +1605,9 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
         // In a room no scope manages the standing the room holds for the
         // sender is what decides, as honoured for the request's evidence;
         // the room actor applies the request under that standing.
-        Ok(context) => honoured_admin_context(state, sender_jid, evidence, context),
+        Ok(context) => {
+            honoured_admin_context(state, &query.room_jid, sender_jid, evidence, context)
+        }
         Err(_) => {
             return vec![build_iq_error_xml_typed(
                 iq.id(),

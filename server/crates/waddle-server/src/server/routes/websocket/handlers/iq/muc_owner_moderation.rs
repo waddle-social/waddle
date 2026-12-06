@@ -1862,6 +1862,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     RoomGate::Unmanaged => matches!(context.role, waddle_xmpp::Role::Moderator)
                         && crate::server::routes::websocket::handlers::presence::principal_witness(
                             state,
+                            &room_jid,
                             &sender_jid.to_bare(),
                             evidence,
                         )

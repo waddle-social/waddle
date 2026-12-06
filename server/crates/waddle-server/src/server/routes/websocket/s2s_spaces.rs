@@ -525,8 +525,20 @@ struct Asked<'a> {
     snapshot: uuid::Uuid,
 }
 
-fn database(state: &WebSocketState) -> &Database {
-    state.deps.app_state.db_pool.global()
+/// The database of the tenant whose Spaces service `service` is: each
+/// tenant's Spaces settings and subscriptions are its own (ADR-0021).
+fn database(state: &WebSocketState, service: &BareJid) -> Database {
+    super::handlers::tenant_stores::db(state, service)
+        .global()
+        .clone()
+}
+
+/// The PubSub storage of the tenant whose Spaces service `service` is.
+fn pubsub(
+    state: &WebSocketState,
+    service: &BareJid,
+) -> Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
+    super::handlers::tenant_stores::pubsub(state, service)
 }
 
 /// Whether the Space `node` of `service` is open to other servers: its
@@ -537,7 +549,7 @@ pub(crate) async fn space_federated(
     service: &BareJid,
     node: &PubSubNode,
 ) -> Option<bool> {
-    FederatedSpaces::new(database(state).clone())
+    FederatedSpaces::new(database(state, service))
         .is_federated(service, &node.node_name, node.created_at.timestamp_millis())
         .await
         .ok()
@@ -557,7 +569,7 @@ pub(crate) async fn set_space_federated(
     node_created_at_ms: i64,
     federated: bool,
 ) -> bool {
-    let db = database(state);
+    let db = &database(state, service);
     if federated {
         let now_ms = chrono::Utc::now().timestamp_millis();
         return matches!(
@@ -594,12 +606,9 @@ async fn remove_remote_pubsub_subscriptions(
     service: &BareJid,
     node: &str,
 ) -> bool {
-    remove_remote_subscription_records(
-        &state.deps.protocol.pubsub_storage,
-        service,
-        node,
-        &|address| state.serves(address),
-    )
+    remove_remote_subscription_records(&pubsub(state, service), service, node, &|address| {
+        state.serves(address)
+    })
     .await
 }
 
@@ -645,7 +654,7 @@ pub(crate) async fn forget_remote_subscription(
     if state.serves(account) {
         return true;
     }
-    SpaceSubscriptions::new(database(state).clone())
+    SpaceSubscriptions::new(database(state, service))
         .remove(service, node, account)
         .await
         .is_ok()
@@ -822,8 +831,8 @@ impl Asked<'_> {
         answer(build_pubsub_error(self.iq, error))
     }
 
-    fn storage(&self) -> &Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
-        &self.state.deps.protocol.pubsub_storage
+    fn storage(&self) -> Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
+        pubsub(self.state, &self.service)
     }
 
     /// The Space `node`, when this asker is answered about it; `Ok(None)`
@@ -835,7 +844,7 @@ impl Asked<'_> {
     /// reached only for a name whose setting is on. Nothing else about the
     /// node, the asker's standing in it included, is looked at before that.
     async fn space(&self, node: &str) -> Result<Option<OpenSpace>, Undecided> {
-        let enabled_for = FederatedSpaces::new(database(self.state).clone())
+        let enabled_for = FederatedSpaces::new(database(self.state, &self.service))
             .enabled_for(&self.service, node)
             .await
             .map_err(|_| Undecided)?;
@@ -1104,7 +1113,7 @@ impl Asked<'_> {
         if let Some(node) = query.node {
             return self.children(node, query.rsm.as_ref()).await;
         }
-        let Ok(mut federated) = FederatedSpaces::new(database(self.state).clone())
+        let Ok(mut federated) = FederatedSpaces::new(database(self.state, &self.service))
             .list(&self.service, MAX_LISTED_SPACES.saturating_add(1))
             .await
         else {
@@ -1390,7 +1399,7 @@ impl Asked<'_> {
             Ok(None) => return Some(SpaceReply::Ordinary(self.refuse(no_such_node()))),
             Err(_) => return Some(SpaceReply::Ordinary(self.refuse(internal()))),
         };
-        let subscriptions = SpaceSubscriptions::new(database(self.state).clone());
+        let subscriptions = SpaceSubscriptions::new(database(self.state, &self.service));
         let recorded = subscriptions
             .record_protected(
                 &self.service,
@@ -1462,7 +1471,7 @@ impl Asked<'_> {
         if !reads(space.node.config.access_model, space.affiliation) {
             return self.refuse(forbidden("You may not subscribe to this Space."));
         }
-        let subscriptions = SpaceSubscriptions::new(database(self.state).clone());
+        let subscriptions = SpaceSubscriptions::new(database(self.state, &self.service));
         let PrincipalEvidence::Stream(evidence) = self.evidence else {
             // A request without a stream is no remote principal's.
             return self.refuse(internal());
@@ -1549,7 +1558,7 @@ impl Asked<'_> {
         // Closing the Space removes the remote subscription records it
         // finds. One written after that ran is found here, by reading the
         // setting again, and removed with this account's row.
-        let still_open = FederatedSpaces::new(database(self.state).clone())
+        let still_open = FederatedSpaces::new(database(self.state, &self.service))
             .is_federated(&self.service, node, space.created_at_ms())
             .await;
         if !matches!(still_open, Ok(true)) {
@@ -1632,7 +1641,7 @@ impl Asked<'_> {
             .host_grants
             .space_subscribe_remote(&key, principal, self.iq)
             .await?;
-        let subscriptions = SpaceSubscriptions::new(database(self.state).clone());
+        let subscriptions = SpaceSubscriptions::new(database(self.state, &self.service));
         match subscriptions
             .remove_protected(
                 &self.service,
@@ -1666,7 +1675,7 @@ impl Asked<'_> {
             .storage()
             .unsubscribe(&self.service, node, &subscriber, subid.as_ref())
             .await;
-        let forgotten = SpaceSubscriptions::new(database(self.state).clone())
+        let forgotten = SpaceSubscriptions::new(database(self.state, &self.service))
             .remove(&self.service, node, &self.account)
             .await;
         if let Err(refused) = open {
@@ -1752,7 +1761,11 @@ impl LocalSpaces for WebSocketLocalSpaces {
         // The D1 decision where the effect happens: a domain the snapshot
         // this replica runs does not admit, or a stream below host policy's
         // strength, is refused whatever a Space holds for the account.
-        let Some(witness) = principal_witness(&state, &account, &evidence)
+        let host = iq.to().map_or_else(
+            || BareJid::from(state.default_tenant().account_domain().clone()),
+            Jid::to_bare,
+        );
+        let Some(witness) = principal_witness(&state, &host, &account, &evidence)
             .filter(PrincipalWitness::grants_honoured)
         else {
             telemetry::not_admitted();
@@ -1767,7 +1780,11 @@ impl LocalSpaces for WebSocketLocalSpaces {
             .to()
             .filter(|to| to.node().is_none() && to.resource().is_none())
             .map(Jid::to_bare)
-            .filter(|to| to.as_str() == state.deps.default_services.spaces)
+            .filter(|to| {
+                state
+                    .tenant_for_address(to)
+                    .is_some_and(|tenant| tenant.services().spaces == to.domain().as_str())
+            })
         else {
             return SpaceReply::Ordinary(refuse(iq, unavailable()));
         };
@@ -1979,7 +1996,7 @@ pub(crate) async fn notify_remote_subscribers(
         bookmark_version,
     } = publication;
     let created_at_ms = *created_at_ms;
-    let db = database(state).clone();
+    let db = database(state, service);
     let grants = &state.deps.app_state.host_grants;
     let Ok(enrolled) = grants.space_enrolled_at(service, node_name).await else {
         return 0;
@@ -1999,13 +2016,7 @@ pub(crate) async fn notify_remote_subscribers(
     }
     // The node as it is now: the publication is decided after its
     // publisher was answered, and a Space deleted since tells nothing.
-    let node = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_node(service, node_name)
-        .await
-    {
+    let node = match pubsub(state, service).get_node(service, node_name).await {
         Ok(Some(node)) if node.created_at.timestamp_millis() == created_at_ms => node,
         Ok(_) => return 0,
         Err(_) => {
@@ -2109,10 +2120,7 @@ pub(crate) async fn notify_remote_subscribers(
     // The service's own record, read for this publication just before the
     // first hand-over: a subscription removed, or an account banned, since
     // the remote subscription was recorded receives nothing.
-    let Ok(deliverable) = state
-        .deps
-        .protocol
-        .pubsub_storage
+    let Ok(deliverable) = pubsub(state, service)
         .list_deliverable_subscribers(service, node_name)
         .await
     else {
@@ -2176,7 +2184,7 @@ impl CoHostedAudience {
         event: &Message,
     ) -> Option<Self> {
         let created_at_ms = node.created_at.timestamp_millis();
-        let subscriptions = SpaceSubscriptions::new(database(state).clone())
+        let subscriptions = SpaceSubscriptions::new(database(state, service).clone())
             .of_node(
                 service,
                 &node.node_name,
@@ -2237,15 +2245,12 @@ async fn subscriber_reads(
     account: &BareJid,
     evidence: &PrincipalEvidence,
 ) -> bool {
-    let Some(witness) =
-        principal_witness(state, account, evidence).filter(PrincipalWitness::grants_honoured)
+    let Some(witness) = principal_witness(state, service, account, evidence)
+        .filter(PrincipalWitness::grants_honoured)
     else {
         return false;
     };
-    let Ok(stored) = state
-        .deps
-        .protocol
-        .pubsub_storage
+    let Ok(stored) = pubsub(state, service)
         .affiliation(service, &node.node_name, account)
         .await
     else {
