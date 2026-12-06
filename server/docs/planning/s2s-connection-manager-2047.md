@@ -216,7 +216,7 @@ replaced the pair's stream or was refused with `conflict`.
   stream for a pair, and a pooled or clustered peer opens several, for
   example ejabberd with `max_s2s_connections` above one, or two replicas of
   another Waddle deployment. Up to `max_inbound_streams_per_peer` (4 by
-  default, ceiling 8) verified inbound streams for one directional pair are
+  default, ceiling 32) verified inbound streams for one directional pair are
   registered side by side, and each delivers the stanzas it carries to the
   sink. Each is admitted (D1), verified and registered on its own, and each
   counts against the stream and peer caps and is subject to eviction for
@@ -262,13 +262,25 @@ replaced the pair's stream or was refused with `conflict`.
 ## Resource model
 
 Configuration may set any value from one up to its ceiling, never beyond.
-Rates and most caps default to their ceilings, so they can only be lowered;
-the unauthenticated sockets per source address (2, ceiling 4), the
-negotiating streams per remote domain (3, ceiling 4), the inbound streams
-per directional pair (4, ceiling 8) and the router's pair queues (64,
-ceiling 256) default below them, as do the idle timeout,
-connection age, eviction idle time, replacement interval and the two
-backoff durations, and can be raised to them. The input
+The ceilings are absolute bounds sized for a federation of thousands of
+peers (up to 10,000 remote domains with an established stream); the
+defaults are sized for a few hundred peers (256), and every cap, rate and
+deadline is configurable in the `[limits]` table of the S2S configuration
+document, including the tracked source addresses (`max_tracked_addresses`).
+The idle timeout, connection age, eviction idle time, replacement interval
+and the two backoff durations also default below their ceilings and can be
+raised to them. The ceilings themselves satisfy the consistency rules
+below, so a configuration at every ceiling loads. Per-peer shares (the
+negotiating streams per remote domain, ceiling 8, and the inbound streams
+per directional pair, ceiling 32) stay far below the global caps they share,
+and a test holds them to a hundredth of them. Raising a cap raises what it
+can cost: each established stream's worst-case decoder memory is about
+9 MiB (see the codec ceilings), so an operator who raises `max_streams` also
+sizes the process's memory and its open-file limit (one descriptor per
+socket) for it; the input rates, not the stream cap, bound how many streams
+can have a stanza in flight at once.
+
+The input
 rates (`input_per_second`, `input_burst`, `input_per_socket_per_second`,
 `input_per_socket_burst`) also have a floor of 32 KiB/s, at which a stanza
 at the 512 KiB ceiling arrives in 16 seconds, within the 30-second bound on
@@ -277,25 +289,40 @@ established streams plus unauthenticated sockets above the socket cap, a
 peer cap not below the inbound socket cap, or a global input rate or burst
 below the per-socket one. The values are bounds, not measured capacity.
 
+**Scaling.** Admission, eviction and expiry cost the logarithm of the
+table they work on, not its size, so that a full table at the ceilings does
+not make each new connection or failed dial scan it. The stream registry
+keeps streams in key order (a pair's streams, and whether a pair carries a
+stream, are ranges), keeps the stream and peer counts, and keeps ordered
+indexes by last traffic for choosing the stream or peer to evict; traffic
+is recorded lock-free by the connections, so an index entry is a lower bound
+that is moved to its true place when it comes to the front (amortised
+logarithmic per recorded traffic). The outbound backoff and no-endpoint
+tables and the tracked source addresses expire and replace through ordered
+indexes by time. The router's pair queues are a hash map with constant-time
+lookup, opening and retiring. The behaviour is unchanged: the same stream,
+peer, backoff entry or address is chosen as when every entry was scanned
+(ties between equally quiet entries are broken arbitrarily, as before).
+
 | Resource | Value | On exhaustion |
 | --- | --- | --- |
-| Open sockets, all stages | 32 (16 inbound, 16 outbound) | Inbound: only a socket every other accept limit admits can find the inbound cap full. Then the established inbound stream without traffic the longest is evicted if it has had none for the eviction idle time (30 s), and the new socket takes its place under the same lock; otherwise the socket is closed at accept, no byte read. A stream outside the reserve is evicted first; in `open` mode a new socket, whose peer is unknown at accept, never evicts a reserved peer's stream. Outbound: the same with outbound streams, but only once the attempt's own TCP connection is open (G6), and an attempt to a reserved peer may evict a reserved peer's stream when no other can be evicted; otherwise the attempt fails, no backoff. Dialback verification connections are outside these counts and never evict. |
-| Unauthenticated inbound sockets | 8 globally, 2 per source address (ceiling 4) | Closed at accept. |
-| Tracked source addresses | 256, idle entries expire after 60 s | A new address is closed at accept while full. |
-| Accept rate | 8/s burst 8 globally; 2/s burst 4 per address | Closed at accept. Every per-address limit is checked before a global token is spent, so a source over its own limits cannot drain the allowance others share. |
-| TLS handshakes | 4 inbound, 2 outbound, separately | Inbound closes without XML (after `<proceed/>`, TLS cannot carry an error); outbound fails without backoff. |
+| Open sockets, all stages | 2,048 (1,024 inbound, 1,024 outbound); ceiling 40,960 (20,480 each) | Inbound: only a socket every other accept limit admits can find the inbound cap full. Then the established inbound stream without traffic the longest is evicted if it has had none for the eviction idle time (30 s), and the new socket takes its place under the same lock; otherwise the socket is closed at accept, no byte read. A stream outside the reserve is evicted first; in `open` mode a new socket, whose peer is unknown at accept, never evicts a reserved peer's stream. Outbound: the same with outbound streams, but only once the attempt's own TCP connection is open (G6), and an attempt to a reserved peer may evict a reserved peer's stream when no other can be evicted; otherwise the attempt fails, no backoff. Dialback verification connections are outside these counts and never evict. |
+| Unauthenticated inbound sockets | 256 globally (ceiling 4,096), 2 per source address (ceiling 16) | Closed at accept. |
+| Tracked source addresses (`max_tracked_addresses`) | 4,096 (ceiling 65,536), idle entries expire after 60 s | A new address is closed at accept while full. |
+| Accept rate | 128/s burst 256 globally (ceiling 2,048/s burst 4,096); 2/s burst 4 per address (ceiling 32/s burst 64) | Closed at accept. Every per-address limit is checked before a global token is spent, so a source over its own limits cannot drain the allowance others share. |
+| TLS handshakes | 64 inbound, 32 outbound, separately (ceiling 512 and 256) | Inbound closes without XML (after `<proceed/>`, TLS cannot carry an error); outbound fails without backoff. |
 | Verifier workers | One per handshake slot and as many waiters, per direction, and one per verification slot for verification connections | A waiting handshake is bounded by its stage deadline; a refused one is treated like an exhausted handshake cap. Inbound handshakes, outbound handshakes and verification handshakes can never occupy each other's workers. |
-| Established streams | 24: the socket cap less the unauthenticated cap, so negotiation always has sockets. In `open` mode, 18 (all but a quarter) for peers that are neither allowlisted nor trusted homes | Evict the stream without traffic the longest if it has had none for the eviction idle time. A peer outside the reserve evicts only streams outside it, whether its general share or the whole cap is full. Otherwise refuse the new stream with `resource-constraint`. |
-| Peers (remote domains with an established stream) | 12, below each direction's socket cap. In `open` mode, 9 for peers that are neither allowlisted nor trusted homes | Evict every stream of the peer whose latest traffic is oldest if none of its streams has had traffic for the eviction idle time, as for streams, and a peer outside the reserve only a peer outside it; otherwise refuse with `resource-constraint`. |
-| Inbound streams per directional pair (`max_inbound_streams_per_peer`) | 4 (ceiling 8); outbound, always one per pair | Evict the pair's inbound stream without traffic the longest if it has had none for the eviction idle time, closing it with `resource-constraint`; otherwise refuse the new stream with `resource-constraint` before SASL succeeds (`resource="peer_streams"`). See [Streams per pair](#streams-per-pair). |
-| Negotiating streams per remote domain | 3 in each direction (ceiling 4), counted separately | An inbound connection counts only once TLS has verified the remote domain, and is closed with `resource-constraint` if the domain's inbound budget is full. Outbound: the attempt fails. |
-| Outbound attempts in progress | 8, one per directional pair | `ConnectError::Busy` or `InProgress`. |
-| New outbound connections | 4/s burst 8, outbound attempts only; the token is taken before the endpoints are looked up | `ConnectError::RateLimited`. No backoff. A domain whose lookup found no endpoint is answered from memory for 30 s without a token (G6). |
-| Dialback verification connections | 4 in progress (ceiling 4); 2/s burst 4 new ones (ceilings); slot and token taken before the Authoritative Server is looked up; outside the socket and handshake caps above, on their own verifier workers | The inbound key is answered `type='error'` with `resource-constraint`. Ordinary connections are never refused or evicted for a verification ([dialback design](s2s-dialback-2047.md#wire-profile)). |
-| Outbound backoff | Failing remote domains only; 1 s doubling to 300 s; 256 entries | A domain without an entry is never refused. An entry is kept until its wait has passed: when the table is full, a new failure replaces the entry updated longest ago among those whose wait has passed, and is not recorded when every entry is still waiting (G6). |
-| Input rate | 64 KiB/s burst 128 KiB per socket; 512 KiB/s burst 1 MiB globally; each at least 32 KiB/s | Reads pause (backpressure); the connection is not closed for its rate. Deadlines still bound a throttled negotiation; the incomplete-element deadline adds back the time reads waited for the rates (see [Deadlines](#deadlines)). |
+| Established streams | 1,024 (ceiling 32,768), with the unauthenticated cap within the socket cap so negotiation always has sockets. In `open` mode, 768 (all but a quarter) for peers that are neither allowlisted nor trusted homes | Evict the stream without traffic the longest if it has had none for the eviction idle time. A peer outside the reserve evicts only streams outside it, whether its general share or the whole cap is full. Otherwise refuse the new stream with `resource-constraint`. |
+| Peers (remote domains with an established stream) | 256 (ceiling 10,000), below each direction's socket cap. In `open` mode, 192 for peers that are neither allowlisted nor trusted homes | Evict every stream of the peer whose latest traffic is oldest if none of its streams has had traffic for the eviction idle time, as for streams, and a peer outside the reserve only a peer outside it; otherwise refuse with `resource-constraint`. |
+| Inbound streams per directional pair (`max_inbound_streams_per_peer`) | 4 (ceiling 32); outbound, always one per pair | Evict the pair's inbound stream without traffic the longest if it has had none for the eviction idle time, closing it with `resource-constraint`; otherwise refuse the new stream with `resource-constraint` before SASL succeeds (`resource="peer_streams"`). See [Streams per pair](#streams-per-pair). |
+| Negotiating streams per remote domain | 3 in each direction (ceiling 8), counted separately | An inbound connection counts only once TLS has verified the remote domain, and is closed with `resource-constraint` if the domain's inbound budget is full. Outbound: the attempt fails. |
+| Outbound attempts in progress | 64 (ceiling 1,024), one per directional pair | `ConnectError::Busy` or `InProgress`. |
+| New outbound connections | 32/s burst 64 (ceiling 512/s burst 1,024), outbound attempts only; the token is taken before the endpoints are looked up | `ConnectError::RateLimited`. No backoff. A domain whose lookup found no endpoint is answered from memory for 30 s without a token (G6). |
+| Dialback verification connections | 32 in progress (ceiling 512); 16/s burst 32 new ones (ceiling 256/s burst 512); slot and token taken before the Authoritative Server is looked up; outside the socket and handshake caps above, on their own verifier workers | The inbound key is answered `type='error'` with `resource-constraint`. Ordinary connections are never refused or evicted for a verification ([dialback design](s2s-dialback-2047.md#wire-profile)). |
+| Outbound backoff | Failing remote domains only; 1 s doubling to 300 s; 4,096 entries (ceiling 65,536) | A domain without an entry is never refused. An entry is kept until its wait has passed: when the table is full, a new failure replaces the entry updated longest ago among those whose wait has passed, and is not recorded when every entry is still waiting (G6). |
+| Input rate | 64 KiB/s burst 128 KiB per socket (ceiling 1 MiB/s burst 2 MiB); 16 MiB/s burst 32 MiB globally (ceiling 128 MiB/s burst 256 MiB); each at least 32 KiB/s | Reads pause (backpressure); the connection is not closed for its rate. Deadlines still bound a throttled negotiation; the incomplete-element deadline adds back the time reads waited for the rates (see [Deadlines](#deadlines)). |
 | Output | rustls buffer limit 64 KiB per connection; each batch written within the 1 s write deadline | Close. |
-| Router pair queues (`max_pair_queues`) | 64 (ceiling 256): the directional domain pairs the S2S router keeps a queue of outbound stanzas for. Half may be opened by what remote senders ask for | The router's, not the connection manager's: a stanza for a pair without a queue is refused, a reply to a remote sender is dropped and a remote occupant's join is refused with `resource-constraint` ([routing](s2s-routing-2047.md#egress), [inbound MUC](s2s-routing-2047.md#inbound-muc-w6a)). |
+| Router pair queues (`max_pair_queues`) | 1,024 (ceiling 32,768): the directional domain pairs the S2S router keeps a queue of outbound stanzas for. Half may be opened by what remote senders ask for | The router's, not the connection manager's: a stanza for a pair without a queue is refused, a reply to a remote sender is dropped and a remote occupant's join is refused with `resource-constraint` ([routing](s2s-routing-2047.md#egress), [inbound MUC](s2s-routing-2047.md#inbound-muc-w6a)). |
 
 **Per-peer budgets.** A remote domain's budget is spent only by
 connections that have proven it: an inbound connection counts against the

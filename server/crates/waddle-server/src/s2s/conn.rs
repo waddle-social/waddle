@@ -32,6 +32,7 @@
 //! at a time.
 
 mod admission;
+mod backoff;
 mod capacity;
 mod endpoints;
 mod local;
@@ -42,6 +43,7 @@ mod service;
 mod session;
 mod sink;
 mod startup;
+mod stream_table;
 mod telemetry;
 mod transport;
 mod verification;

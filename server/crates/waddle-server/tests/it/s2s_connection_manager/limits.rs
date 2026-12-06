@@ -206,8 +206,7 @@ async fn shutdown_tells_negotiating_peers_and_joins_every_task() {
 async fn unverified_claims_never_use_a_peers_negotiation_budget() {
     let pki = Pki::new();
     // Every socket here comes from one address; its unauthenticated cap is
-    // raised to its ceiling so that it admits the claims and the real
-    // home-a together.
+    // raised so that it admits the claims and the real home-a together.
     let (a, b) = pair(&pki, |spec| {
         spec.limits = vec!["max_unauthenticated_per_address = 4".to_owned()];
     })
@@ -418,15 +417,22 @@ async fn a_quiet_stream_is_evicted_for_a_new_socket_at_the_default_caps() {
     ];
     let pki = Pki::new();
     let defaults = ResourceLimits::default();
-    assert_eq!(SPOKES.len() * LOCALS.len(), defaults.max_inbound_sockets);
+    // A small inbound socket cap, which sixteen streams fill, in place of
+    // the default of 1,024; the peer cap stays below it.
+    const INBOUND_SOCKETS: usize = 16;
+    assert_eq!(SPOKES.len() * LOCALS.len(), INBOUND_SOCKETS);
 
     let (listener_b, address_b) = listener().await;
     let mut spec_b = Spec::new(HOME_B, HOME_A);
     spec_b.local = LOCALS.to_vec();
     spec_b.allow = [SPOKES.as_slice(), &[HOME_A]].concat();
     spec_b.private = spec_b.allow.clone();
-    // Every cap keeps its default; only the eviction idle time is short.
-    spec_b.limits = vec!["eviction_idle_ms = 200".to_owned()];
+    // Every other cap keeps its default; the eviction idle time is short.
+    spec_b.limits = vec![
+        "eviction_idle_ms = 200".to_owned(),
+        format!("max_inbound_sockets = {INBOUND_SOCKETS}"),
+        "max_peers = 8".to_owned(),
+    ];
     let b = start(&pki, &spec_b, listener_b).await;
 
     let mut spec_spokes = Spec::new(SPOKES[0], HOME_B);
@@ -460,7 +466,7 @@ async fn a_quiet_stream_is_evicted_for_a_new_socket_at_the_default_caps() {
             holds_streams(&b, opened).await;
         }
     }
-    assert_eq!(b.handle.open_sockets(), defaults.max_inbound_sockets);
+    assert_eq!(b.handle.open_sockets(), INBOUND_SOCKETS);
     assert!(b.handle.streams().len() < defaults.max_streams);
 
     // Once the streams have carried nothing for the eviction time, a new
@@ -472,14 +478,14 @@ async fn a_quiet_stream_is_evicted_for_a_new_socket_at_the_default_caps() {
         .expect("a stream that evicts a quiet one");
     assert!(
         eventually(WAIT, || spokes.handle.streams().len()
-            == defaults.max_inbound_sockets - 1)
+            == INBOUND_SOCKETS - 1)
         .await
     );
     // The new stream registers on home-b once home-b reads its last
     // header, which can be just after home-a's `connect` returned.
     assert!(
         eventually(WAIT, || remotes(&b).contains(HOME_A)
-            && b.handle.streams().len() == defaults.max_inbound_sockets)
+            && b.handle.streams().len() == INBOUND_SOCKETS)
         .await,
         "{:?}",
         remotes(&b)

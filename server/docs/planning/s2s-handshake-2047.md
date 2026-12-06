@@ -350,7 +350,7 @@ cancellation; no unbounded spawned-task or logging queue is allowed.
 | Resource | Ceiling / deadline |
 | --- | --- |
 | Open S2S sockets, all stages | 32 per process; 16 inbound and 16 outbound. |
-| Unauthenticated inbound sockets | 8 globally; 2 per source address (ceiling 4), before header parsing, as [the connection-manager design](s2s-connection-manager-2047.md#resource-model) sets them (gate G7). |
+| Unauthenticated inbound sockets | 256 globally (ceiling 4,096); 2 per source address (ceiling 16), before header parsing, as [the connection-manager design](s2s-connection-manager-2047.md#resource-model) sets them (gate G7). |
 | Concurrent expensive handshakes | 4 inbound and 2 outbound TLS handshakes, separately, each direction on its own verifier workers; the per-address and per-peer limits also apply ([connection-manager design](s2s-connection-manager-2047.md#resource-model), gate G7). |
 | Established streams | 1 per exact directional pair; a new authenticated stream replaces the incumbent, rate limited (see [decisions after the G4 review](#decisions-after-the-g4-review)). |
 | Inbound accept rate | Token bucket 8/second, burst 8 globally; 2/second, burst 4 per source IP. |
