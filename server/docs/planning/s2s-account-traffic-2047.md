@@ -1108,4 +1108,4 @@ account side's quotas and bounds apply per sending domain.
 Not carried over the loopback: a room's or Space's traffic (reached
 in-process, `co_hosted`), seats, Spaces events and deletions. With S2S
 disabled there is no router, and one tenant's accounts cannot reach
-another's. Jingle SFU credentials are never forwarded to another tenant.
+another's.
