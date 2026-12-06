@@ -184,61 +184,12 @@ pub async fn handle_iq_with_conn_state(
     let response_from = to.as_deref();
     let response_to = from.as_deref();
 
-    // RFC 6120 §10: classify the destination before any namespace handler can
-    // answer for it. Results and errors are routed by address alone, so a
-    // peer reply cannot be consumed by a handler or by a server-issued CAPS
-    // query whose ID it happens to share.
-    // A request for a room service of another tenant of this process is
-    // that tenant's room host's to answer, as a remote occupant's; a result
-    // or error for it answers nothing this server asked and is dropped.
-    if let Some(sender) = phase.bound_jid() {
-        if let Some(target) = crate::server::routes::websocket::co_hosted_rooms::co_hosted_target(
-            state,
-            sender,
-            iq.to(),
-        ) {
-            if !matches!(
-                &iq,
-                xmpp_parsers::iq::Iq::Get { .. } | xmpp_parsers::iq::Iq::Set { .. }
-            ) {
-                return ResponseBatch::default();
-            }
-            return crate::server::routes::websocket::co_hosted_rooms::offer(
-                state,
-                sender,
-                *conn_state.occupancy_session,
-                target,
-                waddle_xmpp::Stanza::Iq(Box::new(iq)),
-            )
-            .await
-            .iter()
-            .map(stanza_to_xml)
-            .collect::<Vec<_>>()
-            .into();
-        }
-    }
-    let Some(destination) = classify_iq_destination(&iq, conn_state.tenant, state) else {
-        return unclassified_iq(&iq, response_from);
-    };
-    if matches!(
-        &iq,
-        xmpp_parsers::iq::Iq::Result { .. } | xmpp_parsers::iq::Iq::Error { .. }
-    ) {
-        return route_iq_response(
-            iq,
-            destination,
-            state,
-            phase,
-            conn_state.ordered_relay_origin.clone(),
-            response_from,
-        )
-        .await;
-    }
     // A tenant administered by an account of another tenant of this process
     // answers that administrator's discovery and administration commands,
-    // which would otherwise be refused at the boundary between tenants. The
+    // which would otherwise be answered as any other tenant's would be. The
     // handlers decide from the session's authenticated JID whether it
-    // administers the tenant; any other sender is refused as before.
+    // administers the tenant; any other sender is answered as a remote
+    // server's account is.
     if phase.bound_jid().is_some() {
         if other_tenant_admin_command_target(&iq, state, domain).is_some() {
             return handle_command_iq(
@@ -263,6 +214,55 @@ pub async fn handle_iq_with_conn_state(
         {
             return batch;
         }
+    }
+    // A request for the server domain or a service of another tenant of this
+    // process is answered as a remote server's would be, by what answers a
+    // remote principal's (`co_hosted`); a result or error for it answers
+    // nothing this server asked and is dropped.
+    if let Some(sender) = phase.bound_jid() {
+        if let Some(target) =
+            crate::server::routes::websocket::co_hosted::co_hosted_target(state, sender, iq.to())
+        {
+            if !matches!(
+                &iq,
+                xmpp_parsers::iq::Iq::Get { .. } | xmpp_parsers::iq::Iq::Set { .. }
+            ) {
+                return ResponseBatch::default();
+            }
+            return crate::server::routes::websocket::co_hosted::offer(
+                state,
+                sender,
+                *conn_state.occupancy_session,
+                target,
+                waddle_xmpp::Stanza::Iq(Box::new(iq)),
+            )
+            .await
+            .iter()
+            .map(stanza_to_xml)
+            .collect::<Vec<_>>()
+            .into();
+        }
+    }
+    // RFC 6120 §10: classify the destination before any namespace handler can
+    // answer for it. Results and errors are routed by address alone, so a
+    // peer reply cannot be consumed by a handler or by a server-issued CAPS
+    // query whose ID it happens to share.
+    let Some(destination) = classify_iq_destination(&iq, conn_state.tenant, state) else {
+        return unclassified_iq(&iq, response_from);
+    };
+    if matches!(
+        &iq,
+        xmpp_parsers::iq::Iq::Result { .. } | xmpp_parsers::iq::Iq::Error { .. }
+    ) {
+        return route_iq_response(
+            iq,
+            destination,
+            state,
+            phase,
+            conn_state.ordered_relay_origin.clone(),
+            response_from,
+        )
+        .await;
     }
     // A request to an unserved domain never reaches a local handler that
     // could fabricate the remote entity's answer, whatever the stream phase.

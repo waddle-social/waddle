@@ -786,7 +786,7 @@ async fn multi_tenant_websocket_state_with(
         || std::future::ready(None),
     )
     .await;
-    crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&state);
+    crate::server::routes::websocket::co_hosted::CoHosted::attach(&state);
     state
 }
 

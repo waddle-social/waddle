@@ -281,6 +281,19 @@ impl WebSocketLocalSpaces {
         }
     }
 
+    /// A host that only answers requests: it starts no notification task
+    /// and takes no publication, for accounts of other tenants of this
+    /// process, whose subscriptions are not notified through the S2S
+    /// router (`co_hosted`).
+    pub(crate) fn without_notifications(state: &Arc<WebSocketState>) -> Self {
+        let (publications, _closed) = tokio::sync::mpsc::channel(1);
+        Self {
+            state: Arc::downgrade(state),
+            publications,
+            budget: std::sync::Mutex::new(EventBudget::default()),
+        }
+    }
+
     /// Take one publication of the Space's allowance; `false` when it is
     /// spent, or the allowances cannot be read.
     fn within_allowance(&self, publication: &SpacePublication) -> bool {

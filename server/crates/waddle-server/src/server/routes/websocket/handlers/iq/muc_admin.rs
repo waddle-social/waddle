@@ -105,7 +105,7 @@ fn managed_affiliation_targets_are_accounts(
 }
 
 /// Whether every target of a managed room's affiliation change is an account
-/// of the room's own tenant, of a co-hosted tenant it federates with, or of
+/// of the room's own tenant, of another tenant of this process, or of
 /// another server. A channel affiliation is a
 /// tuple whose subject is the account, kept in the store of the account's
 /// tenant, so a change for an account of another local tenant would rewrite
@@ -126,9 +126,9 @@ fn managed_affiliation_targets_in_room_tenant(
         match resolver.tenant_for_account_domain(jid.domain().as_str()) {
             Some(tenant) => {
                 Some(resolver.tenant_key(&tenant)) == room_tenant
-                    || room_tenant.as_ref().is_some_and(|room| {
-                        resolver.co_hosted_federation(&tenant.tenant_id, room.tenant_id())
-                    })
+                    || room_tenant
+                        .as_ref()
+                        .is_some_and(|room| resolver.co_hosted(&tenant.tenant_id, room.tenant_id()))
             }
             None => true,
         }
@@ -156,8 +156,7 @@ fn managed_room_tenant(
 }
 
 /// Whether `jid` may hold an affiliation in the managed room `room_jid`:
-/// an account of the room's own tenant, of a co-hosted tenant it federates
-/// with, or of another server. An account of any other local tenant is
+/// an account of the room's own tenant, of another tenant of this process, or of another server. An account of any other local tenant is
 /// refused, as are all accounts when no tenant runs the room's MUC service.
 pub(in crate::server::routes::websocket::handlers) fn managed_affiliation_target_allowed(
     resolver: &crate::server::tenant_routing::TenantHostResolver,

@@ -516,7 +516,7 @@ where
             sasl2_test_capability,
             room_listings: Default::default(),
             muji_session_rooms: Default::default(),
-            co_hosted_rooms: Default::default(),
+            co_hosted: Default::default(),
         tenants: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {

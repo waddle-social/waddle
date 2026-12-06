@@ -62,12 +62,12 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
     if let Some(sender) = context.phase.bound_jid() {
         // A room of another tenant of this process is reached as a remote
         // room: through that tenant's room host, as its remote occupant.
-        if let Some(target) = crate::server::routes::websocket::co_hosted_rooms::co_hosted_target(
+        if let Some(target) = crate::server::routes::websocket::co_hosted::co_hosted_target(
             context.state,
             sender,
             presence.to.as_ref(),
         ) {
-            return crate::server::routes::websocket::co_hosted_rooms::offer(
+            return crate::server::routes::websocket::co_hosted::offer(
                 context.state,
                 sender,
                 *context.occupancy_session,

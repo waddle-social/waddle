@@ -14,13 +14,12 @@ use tokio::sync::mpsc::OwnedPermit;
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
+use waddle_xmpp::disco::DISCO_INFO_NS;
 use waddle_xmpp::identity::{enforce_stanza_addresses, CanonicalDomain};
 use waddle_xmpp::s2s::into_client_content;
 use waddle_xmpp::telemetry::attributes::S2sOutcome;
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
-use xmpp_parsers::disco::{DiscoInfoResult, DiscoItemsResult, Feature, Identity};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
@@ -48,6 +47,7 @@ use super::room_delivery::{AccountTraffic, InboundTraffic, Placed, RoomQueues, R
 use super::rooms::{self, Asked, Change, RoomEgress, VerificationAnswer};
 use super::seats::{SeatIndex, SeatStore};
 use super::served::ServedTenants;
+use super::server_answers;
 use super::telemetry;
 use crate::destination::{
     without_server_minted_credentials, InvalidDestination, RemoteOutbound, RemoteRoute,
@@ -3086,7 +3086,7 @@ impl Inner {
             InboundReach::ServerDiscoInfo => self.answer_disco_info(stream, &stanza, &home),
             InboundReach::ServerDiscoItems => self.answer_disco_items(stream, &stanza, &home),
             InboundReach::ServerPing => {
-                if let Some(result) = server_result(&stanza, None) {
+                if let Some(result) = server_answers::ping(&stanza) {
                     self.reply(stream, result);
                 }
             }
@@ -3113,12 +3113,8 @@ impl Inner {
                 tracing::debug!(?refusal, "refusing a stanza from an s2s stream");
                 // RFC 6121 §8.5.1 and ADR-0020 D10: refused presence is
                 // ignored, never answered.
-                if !matches!(stanza, Stanza::Presence(_)) {
-                    if let Some(reply) =
-                        replies::error_reply(&stanza, replies::service_unavailable(&home))
-                    {
-                        self.reply(stream, reply);
-                    }
+                if let Some(reply) = server_answers::refusal(&stanza, &home) {
+                    self.reply(stream, reply);
                 }
             }
         }
@@ -3219,30 +3215,14 @@ impl Inner {
         }
     }
 
-    /// XEP-0030 §3.1: the server domain's identity and the one feature a
-    /// remote entity can rely on here. Further features are advertised to
-    /// remote askers only once verification has shown them (gate G21).
+    /// XEP-0030 §3.1 ([`server_answers::disco_info`]).
     fn answer_disco_info(
         self: &Arc<Self>,
         stream: &VerifiedPeerStream,
         stanza: &Stanza,
         home: &DomainRef,
     ) {
-        if has_node(stanza) {
-            return self.answer_item_not_found(stream, stanza, home);
-        }
-        let result = DiscoInfoResult {
-            node: None,
-            identities: vec![Identity {
-                category: "server".to_owned(),
-                type_: "im".to_owned(),
-                lang: None,
-                name: None,
-            }],
-            features: vec![Feature::new(DISCO_INFO_NS)],
-            extensions: Vec::new(),
-        };
-        if let Some(reply) = server_result(stanza, Some(Element::from(result))) {
+        if let Some(reply) = server_answers::disco_info(stanza, home) {
             self.reply(stream, reply);
         }
     }
@@ -3255,14 +3235,11 @@ impl Inner {
         stanza: &Stanza,
         home: &DomainRef,
     ) {
-        if has_node(stanza) {
-            return self.answer_item_not_found(stream, stanza, home);
-        }
         // A service is listed once remote senders reach it on this replica:
         // the MUC service, while rooms are hosted for remote occupants, and
         // the Spaces PubSub service, while Spaces are.
         let reachable = self.reachable();
-        let items = [
+        let services = [
             (reachable.rooms, ServedService::Muc),
             (reachable.spaces, ServedService::Spaces),
         ]
@@ -3272,35 +3249,8 @@ impl Inner {
             self.served
                 .services_beside(stream.local().as_domain_ref(), service)
         })
-        .map(|domain| xmpp_parsers::disco::Item {
-            jid: Jid::from(BareJid::from_parts(None, &domain)),
-            node: None,
-            name: None,
-        })
         .collect();
-        let result = DiscoItemsResult {
-            node: None,
-            items,
-            rsm: None,
-        };
-        if let Some(reply) = server_result(stanza, Some(Element::from(result))) {
-            self.reply(stream, reply);
-        }
-    }
-
-    fn answer_item_not_found(
-        self: &Arc<Self>,
-        stream: &VerifiedPeerStream,
-        stanza: &Stanza,
-        home: &DomainRef,
-    ) {
-        let error = replies::error(
-            home,
-            ErrorType::Cancel,
-            DefinedCondition::ItemNotFound,
-            "No such node.",
-        );
-        if let Some(reply) = replies::error_reply(stanza, error) {
+        if let Some(reply) = server_answers::disco_items(stanza, home, services) {
             self.reply(stream, reply);
         }
     }
@@ -3505,33 +3455,6 @@ fn response_key(outbound: &RemoteOutbound, iq: &Iq) -> CorrelationKey {
         remote: outbound.destination().address().clone(),
         id: iq.id().to_owned(),
     }
-}
-
-/// Whether an IQ request's query names a node.
-fn has_node(stanza: &Stanza) -> bool {
-    match stanza {
-        Stanza::Iq(iq) => match iq.as_ref() {
-            Iq::Get { payload, .. } | Iq::Set { payload, .. } => {
-                payload.attr("node").is_some()
-                    && (payload.is("query", DISCO_INFO_NS) || payload.is("query", DISCO_ITEMS_NS))
-            }
-            Iq::Result { .. } | Iq::Error { .. } => false,
-        },
-        Stanza::Message(_) | Stanza::Presence(_) => false,
-    }
-}
-
-/// The result answering an IQ request with `payload`, from its recipient.
-fn server_result(stanza: &Stanza, payload: Option<Element>) -> Option<Stanza> {
-    let Stanza::Iq(iq) = stanza else {
-        return None;
-    };
-    Some(Stanza::Iq(Box::new(Iq::Result {
-        from: iq.to().cloned(),
-        to: iq.from().cloned(),
-        id: iq.id().to_owned(),
-        payload,
-    })))
 }
 
 /// Until shutdown: answer expired requests, release those another replica
