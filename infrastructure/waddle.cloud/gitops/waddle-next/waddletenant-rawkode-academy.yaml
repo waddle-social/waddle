@@ -18,6 +18,11 @@ spec:
     - david@rawkode.academy
   corsOrigins:
     - https://waddle.chat
+  # Accounts of waddle.social join this tenant's federated rooms (and the
+  # reverse) as remote occupants; both tenants must list each other.
+  federation:
+    peers:
+      - waddle.social
   gifProxyOrigin: https://waddle.chat
   rooms:
     - id: chat
