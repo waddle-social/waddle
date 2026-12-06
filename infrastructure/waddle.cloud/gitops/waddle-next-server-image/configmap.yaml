@@ -1,5 +1,5 @@
 # Template only: the waddle-server default pipeline fills every value with
-# the image digest and commit it built and the ai-chatbot and jev-judgments
+# the image digest and commit it built and the ai-chatbot, github and jev-judgments
 # extension module digests (the latter from observer-release.json), then publishes this directory as
 # oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image. It
 # refuses to publish the all-zero placeholders, and the operator rejects an
@@ -19,4 +19,5 @@ data:
   WADDLE_NEXT_SERVER_IMAGE_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
   WADDLE_NEXT_SERVER_GIT_SHA: "0000000000000000000000000000000000000000"
   WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  WADDLE_NEXT_EXT_GITHUB_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
   WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
