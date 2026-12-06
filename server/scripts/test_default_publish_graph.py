@@ -12,15 +12,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/waddle-server-default.yml"
-RUNNER = (
-    "${{ fromJSON(fromJSON(toJSON(needs)).fmt.result == '' "
-    "&& '[\"nscloud-ubuntu-24.04-amd64-32x64-with-features\","
-    "\"namespace-features:container.privileged=true;job.priority=1\"]' "
-    "|| '[\"namespace-profile-linux-x86;container.privileged=true\"]') }}"
-)
-# The runner expression gives the 32-core builder to fmt, the sole root job.
-# Each of these waits for fmt alone and runs on the normal profile.
-PROFILE_GATES = {
+RUNNER = "namespace-profile-linux-x86;container.privileged=true"
+# All six gates run immediately in parallel on the privileged profile runner.
+PUBLISH_GATES = {
     "mainChecks",
     "mainClippy",
     "mainTest",
@@ -28,15 +22,13 @@ PROFILE_GATES = {
     "mainBuildImageStream",
     "mainBuildExtensionModules",
 }
-PUBLISH_GATES = {"fmt"} | PROFILE_GATES
 PUBLISH = "publishContainerImage"
-# waddle-next follows the image publishContainerImage pushed. It waits for fmt
-# only so the runner selector gives it the normal profile.
+# waddle-next follows the image publishContainerImage pushed.
 NEXT_PUBLISH = "publishWaddleNextServerImage"
 # The short gates that share the mainChecks job.
 BATCHED_CHECKS = [
+    "nixFmt",
     "checkCiDrift",
-    "checkSwitchableAlternativeProgram",
     "checkAlertRules",
     "checkXmppClientFfiBindings",
     "renderDeployment",
@@ -132,16 +124,15 @@ def validate(workflow, tasks, helper_script):
 
     jobs = workflow.get("jobs", {})
     require(set(jobs) == PUBLISH_GATES | {PUBLISH, NEXT_PUBLISH}, "unexpected job inventory")
-    require(not needs(jobs["fmt"]), "fmt unexpectedly has dependencies")
-    for name in PROFILE_GATES:
-        require(needs(jobs[name]) == {"fmt"}, f"gate must wait for fmt alone: {name}")
+    for name in PUBLISH_GATES:
+        require(not needs(jobs[name]), f"gate unexpectedly has dependencies: {name}")
     require(
         needs(jobs[PUBLISH]) == PUBLISH_GATES,
         "publication must directly require every gate",
     )
     require(
-        needs(jobs[NEXT_PUBLISH]) == {"fmt", PUBLISH},
-        "waddle-next must follow the published image on the normal runner",
+        needs(jobs[NEXT_PUBLISH]) == {PUBLISH},
+        "waddle-next must follow the published image",
     )
     for name, job in jobs.items():
         require(job.get("runs-on") == RUNNER, f"unexpected runner selector: {name}")
@@ -275,30 +266,34 @@ class PublishGraphTests(unittest.TestCase):
 
     def test_missing_or_added_dependency_is_rejected(self):
         for source, target, add in (
-            ("mainTest", "fmt", False),
-            ("publishContainerImage", "fmt", False),
+            ("mainTest", "mainChecks", True),
             ("publishContainerImage", "mainChecks", False),
+            ("publishContainerImage", "mainClippy", False),
             ("publishContainerImage", "mainTest", False),
             ("publishContainerImage", "nixTestLocal", True),
             ("publishWaddleNextServerImage", "publishContainerImage", False),
-            ("publishWaddleNextServerImage", "fmt", False),
+            ("publishWaddleNextServerImage", "mainTest", True),
             ("mainChecks", "nixTestLocal", True),
         ):
             with self.subTest(source=source, target=target, add=add):
                 workflow = copy.deepcopy(self.workflow)
-                dependencies = workflow["jobs"][source].setdefault("needs", [])
+                raw = workflow["jobs"][source].get("needs", [])
+                dependencies = [raw] if isinstance(raw, str) else list(raw)
                 if add:
                     dependencies.append(target)
                 else:
                     dependencies.remove(target)
+                workflow["jobs"][source]["needs"] = dependencies
                 with self.assertRaises(ValueError):
                     self.check(workflow=workflow)
 
     def test_added_or_removed_job_is_rejected(self):
-        workflow = copy.deepcopy(self.workflow)
-        workflow["jobs"]["nixTestLocal"] = copy.deepcopy(workflow["jobs"]["fmt"])
-        with self.assertRaises(ValueError):
-            self.check(workflow=workflow)
+        for extra in ("fmt", "nixTestLocal"):
+            with self.subTest(extra=extra):
+                workflow = copy.deepcopy(self.workflow)
+                workflow["jobs"][extra] = copy.deepcopy(workflow["jobs"]["mainTest"])
+                with self.assertRaises(ValueError):
+                    self.check(workflow=workflow)
         workflow = copy.deepcopy(self.workflow)
         del workflow["jobs"]["mainChecks"]
         workflow["jobs"]["publishContainerImage"]["needs"].remove("mainChecks")
@@ -306,7 +301,7 @@ class PublishGraphTests(unittest.TestCase):
             self.check(workflow=workflow)
 
     def test_permissive_conditions_and_error_tolerance_are_rejected(self):
-        for name in ("fmt", "mainChecks", "mainTest", "publishContainerImage", "publishWaddleNextServerImage"):
+        for name in ("mainChecks", "mainClippy", "mainTest", "publishContainerImage", "publishWaddleNextServerImage"):
             for field, value in (("if", "${{ always() }}"), ("continue-on-error", True)):
                 with self.subTest(name=name, field=field):
                     workflow = copy.deepcopy(self.workflow)
@@ -322,7 +317,7 @@ class PublishGraphTests(unittest.TestCase):
 
     def test_changed_runner_or_test_command_is_rejected(self):
         workflow = copy.deepcopy(self.workflow)
-        workflow["jobs"]["fmt"]["runs-on"] = "namespace-profile-linux-x86"
+        workflow["jobs"]["mainTest"]["runs-on"] = "ubuntu-24.04"
         with self.assertRaises(ValueError):
             self.check(workflow=workflow)
         for task, argument in (("nixTestLocal", "scripts/other.sh"), ("nixTestShards", "scripts/other.sh")):

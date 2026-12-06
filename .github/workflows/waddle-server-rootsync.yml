@@ -36,16 +36,16 @@ on:
     - .github/workflows/waddle-server-rusttests.yml/**
     - .github/workflows/waddle-server-xmppcompliance.yml
     - .github/workflows/waddle-server-xmppcompliance.yml/**
-    - .github/workflows/waddle-server-xmppservercompliance.yml
-    - .github/workflows/waddle-server-xmppservercompliance.yml/**
     - .gitignore
     - .gitignore/**
     - .rules.cue
     - .rules.cue/**
     - apps/android/**
     - apps/apple/**
+    - apps/apple/WaddleKit/Tests/**
     - apps/linux/Cargo.toml
     - apps/linux/Cargo.toml/**
+    - chat/tests/**
     - ci/*.cue
     - ci/contributors/**
     - ci/contributors/*.cue
@@ -62,6 +62,15 @@ on:
     - cue.mod/module.cue/**
     - cuenv.lock
     - cuenv.lock/**
+    - docs/evidence/**
+    - docs/planning/switchable-alternative.md
+    - docs/planning/switchable-alternative.md/**
+    - docs/product/critical-journeys.json
+    - docs/product/critical-journeys.json/**
+    - docs/product/gate-evidence.json
+    - docs/product/gate-evidence.json/**
+    - docs/product/performance-profile.json
+    - docs/product/performance-profile.json/**
     - env.cue
     - env.cue/**
     - infrastructure/waddle.cloud/rules/mimir/**
@@ -83,7 +92,12 @@ on:
     - server/*.cue
     - server/Cargo.toml
     - server/Cargo.toml/**
+    - server/capabilities.toml
+    - server/capabilities.toml/**
     - server/crates/**
+    - server/crates/waddle-server/src/server/routes/websocket/tests/**
+    - server/crates/waddle-server/tests/it/server_capability_manifest.rs
+    - server/crates/waddle-server/tests/it/server_capability_manifest.rs/**
     - server/deployment.cue
     - server/deployment.cue/**
     - server/env.cue
@@ -92,6 +106,7 @@ on:
     - server/scripts/test_ci_trigger_inputs.py/**
     - server/scripts/test_default_publish_graph.py
     - server/scripts/test_default_publish_graph.py/**
+    - tests/**
   workflow_dispatch: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -112,17 +127,12 @@ jobs:
       uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
       with:
         extra-conf: accept-flake-config = true
-    - name: Setup Hestia Nix Cache
-      uses: Mic92/hestia@fb239a2f72d4b6e26eec5425f289dea23b27a527
-      with:
-        drain-timeout: '900'
-        upstream-cache-filter: 'true'
-        version: v2.0.0
     - name: Setup Cachix
       uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
       with:
-        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-        name: ${{ vars.CACHIX_CACHE_NAME }}
+        authToken: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && secrets.CACHIX_AUTH_TOKEN || '' }}
+        name: waddle-social
+        pushFilter: (-source$|-dummy-src$|-vendor-staging$|waddle-member-|waddle-ci-sandbox-probe)
         skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
     - name: Setup Namespace Bazel Remote Cache
       run: |-

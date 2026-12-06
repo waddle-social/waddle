@@ -94,7 +94,7 @@ def probe(args):
         # The Determinate installer appends its own substituter to nix.conf.
         # Scope every Nix client in this measurement to the upstream cache.
         config = os.environ.get("NIX_CONFIG", "")
-        os.environ["NIX_CONFIG"] = config + "\nsubstituters = https://cache.nixos.org/\n"
+        os.environ["NIX_CONFIG"] = config + "\nsubstituters = https://cache.nixos.org/\naccept-flake-config = false\n"
         if args.edit != (args.phase != "seed"):
             raise ValueError("invalid mutation selection")
         unedited_path = volume.evaluate(LANE)

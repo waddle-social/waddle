@@ -53,9 +53,19 @@ removed on 2026-11-26.
 
 ## Cachix
 
-Server jobs also use the Cachix cache named by the `CACHIX_CACHE_NAME`
-organization variable through the `#Cachix`
-contributor in `ci/contributors/nix.cue`. It is a read substituter on every run
-and is pushed to only on pushes to `main`, using the `CACHIX_AUTH_TOKEN`
-organization secret. Runs without that secret (forks) stay read-only. Hestia
-and the Namespace Bazel remote cache remain; FlakeHub Cache is not used.
+`server` and `operator` jobs use the `waddle-social` Cachix cache through the
+`#Cachix` contributor in `ci/contributors/nix.cue`, replacing `#Hestia` there so
+Cachix owns Nix's scalar `post-build-hook` without being overwritten. It pushes
+to `waddle-social` only on pushes to `main`, using the `CACHIX_AUTH_TOKEN`
+secret (gated so `authToken` is empty on non-`main` runs), with a `pushFilter`
+that skips throwaway `-source`, `-dummy-src`, `-vendor-staging`, `waddle-member-`,
+and `waddle-ci-sandbox-probe` store paths.
+
+`flake.nix` also declares `waddle-social.cachix.org` in top-level `nixConfig`
+(`extra-substituters` and `extra-trusted-public-keys`), so read-only workflows
+such as `waddle-server-rustTests`, `waddle-ci-runner-benchmark`, and
+`apps/linux` substitute from Cachix without installing `cachix-action` or
+handling `CACHIX_AUTH_TOKEN`. Hestia remains enabled for non-Cachix workflows
+(`chat`, `colony`, `design`, `website`, `apps/android`, and
+`infrastructure/waddle.cloud`), alongside the Namespace Bazel remote cache;
+FlakeHub Cache is not used.

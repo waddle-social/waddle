@@ -53,7 +53,7 @@ schema.#Project & {
 	ci: providers: ["github"]
 	ci: contributors: [
 		wc.#Nix,
-		wc.#Hestia,
+		wc.#Cachix,
 		wc.#CuenvRelease,
 		wc.#NamespaceBazelCache,
 	]

@@ -60,5 +60,106 @@ class ImportPolicyTests(unittest.TestCase):
         self.assertEqual(len(structure.violations(source)), 1)
 
 
+class DoctestGuardTests(unittest.TestCase):
+    def test_non_runnable_fences_are_allowed(self):
+        source = "\n".join([
+            "//! ```text",
+            "//! hello",
+            "//! ```",
+            "/// ```ignore",
+            "/// let x = 1;",
+            "/// ```",
+            "/// ```no_run",
+            "/// let y = 2;",
+            "/// ```",
+            "/// ```compile_fail",
+            "/// broken();",
+            "/// ```",
+            "/// ```sql",
+            "/// SELECT 1;",
+            "/// ```",
+            "//! ```json",
+            '//! {"ok": true}',
+            "//! ```",
+        ])
+        self.assertEqual(structure.doctest_violations(source), [])
+
+    def test_runnable_doctest_fences_are_rejected_and_closers_ignored(self):
+        source = "\n".join([
+            "/// ```",
+            "/// let a = 1;",
+            "/// ```",
+            "/// ```rust",
+            "/// let b = 2;",
+            "/// ```",
+            "/// ```rust,should_panic",
+            "/// panic!();",
+            "/// ```",
+        ])
+        failures = structure.doctest_violations(source)
+        self.assertEqual([line for line, _ in failures], [1, 4, 7])
+
+    def test_block_doc_comments_tilde_fences_and_indented_blocks_are_caught(self):
+        source = "\n".join([
+            "/**",
+            " * ```rust",
+            " * assert_eq!(1, 1);",
+            " * ```",
+            " */",
+            "/*!",
+            " * ~~~",
+            " * assert_eq!(2, 2);",
+            " * ~~~",
+            " */",
+            "/// Summary.",
+            "///",
+            "///     assert_eq!(3, 3);",
+            "///     assert_eq!(4, 4);",
+            "/// ~~~rust",
+            "/// ```",
+            "/// ~~~",
+        ])
+        failures = structure.doctest_violations(source)
+        self.assertEqual([line for line, _ in failures], [2, 7, 13, 15])
+
+    def test_strings_non_doc_comments_and_list_continuations_are_ignored(self):
+        source = "\n".join([
+            'const FIXTURE: &str = r##"',
+            "/// ```rust",
+            '/// assert!(true);',
+            "/// ```",
+            '"##;',
+            "//// ```rust",
+            "//// ```",
+            "/* /** ```rust",
+            " * ```",
+            " */",
+            "/*** ```rust",
+            " * panic!();",
+            " */",
+            "/// 1. List item",
+            "///     wrapped list continuation",
+            "///     ```rust",
+            "///     panic!();",
+            "///     ```",
+        ])
+        self.assertEqual(structure.doctest_violations(source), [])
+
+    def test_indented_fence_and_mixed_tab_after_blank_line_are_rejected(self):
+        source = "\n".join([
+            "/// Intro paragraph.",
+            "///",
+            "///     ```text",
+            "///     not a fence",
+            "///     ```",
+            "///",
+            "///  \tpanic!();",
+        ])
+        self.assertEqual(
+            [line_no for line_no, _ in structure.doctest_violations(source)],
+            [3, 7],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
