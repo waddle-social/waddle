@@ -118,9 +118,7 @@ private struct AccountCommand: View {
     let shortcut: Int?
 
     var body: some View {
-        // Read here, so a call's changes redraw this item and not every command.
         let item = Toggle(title, isOn: Binding(get: { tile.isSelected }, set: { _ in show() }))
-            .disabled(!appState.canSwitchAccounts && !tile.isSelected)
         if let shortcut, let key = "\(shortcut)".first {
             item.keyboardShortcut(KeyEquivalent(key), modifiers: .command)
         } else {

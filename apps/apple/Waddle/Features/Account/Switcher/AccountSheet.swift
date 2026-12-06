@@ -12,7 +12,7 @@ struct AccountSheet: View {
         AccountSheetContent {
             // Any row closes the sheet, as on Android: also the shown account's.
             AccountsSection(
-                tiles: app.accountTiles, canSwitch: app.canSwitchAccounts, showsHeader: false,
+                tiles: app.accountTiles, showsHeader: false,
                 select: { key in
                     dismiss()
                     await app.switchAccount(to: key)

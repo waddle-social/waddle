@@ -8,7 +8,6 @@ import WaddleKit
 /// show it, or add another; the others stay connected.
 struct AccountsSection: View {
     let tiles: [AccountTile]
-    var canSwitch = true
     var showsHeader = true
     let select: (AccountKey) async -> Void
     let add: () -> Void
@@ -20,16 +19,12 @@ struct AccountsSection: View {
                 AccountTileRow(tile: tile, isSwitching: switching == tile.id) {
                     switchTo(tile)
                 }
-                .disabled(!canSwitch || switching != nil)
+                .disabled(switching != nil)
             }
             FormActionButton(title: "Add account", symbol: "person.crop.circle.badge.plus", action: add)
                 .disabled(switching != nil)
         } header: {
             if showsHeader { FormSectionHeader("Accounts") }
-        } footer: {
-            if !canSwitch {
-                FormSectionFooter("End the call to switch accounts.")
-            }
         }
     }
 
@@ -47,7 +42,7 @@ extension AccountsSection {
     /// The app's own accounts.
     init(app: AppState, showsHeader: Bool = true) {
         self.init(
-            tiles: app.accountTiles, canSwitch: app.canSwitchAccounts, showsHeader: showsHeader,
+            tiles: app.accountTiles, showsHeader: showsHeader,
             select: { await app.switchAccount(to: $0) },
             add: { Task { await app.beginAddAccount() } })
     }
