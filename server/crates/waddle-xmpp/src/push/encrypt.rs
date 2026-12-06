@@ -19,8 +19,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::Aes128Gcm;
 use hkdf::Hkdf;
 use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use rand::RngExt;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -63,13 +62,13 @@ pub fn encrypt(
 
     // 1. Fresh ephemeral AS keypair (RFC 8291 §3.1). `EphemeralSecret` zeroes
     //    on drop; never stored, never copied.
-    let as_secret = EphemeralSecret::random(&mut OsRng);
+    let as_secret = <EphemeralSecret as p256::elliptic_curve::Generate>::generate();
     let as_public = as_secret.public_key();
-    let as_public_uncompressed = as_public.to_encoded_point(false);
+    let as_public_uncompressed = as_public.to_sec1_point(false);
     let as_public_bytes = as_public_uncompressed.as_bytes();
     debug_assert_eq!(as_public_bytes.len(), P256_UNCOMPRESSED_POINT_LEN);
 
-    let ua_public_uncompressed = subscription.p256dh.to_encoded_point(false);
+    let ua_public_uncompressed = subscription.p256dh.to_sec1_point(false);
     let ua_public_bytes = ua_public_uncompressed.as_bytes();
     debug_assert_eq!(ua_public_bytes.len(), P256_UNCOMPRESSED_POINT_LEN);
 
@@ -228,8 +227,8 @@ mod tests {
     #[test]
     fn rfc_8291_section_5_known_answer_vector() {
         use super::super::constants::AES128GCM_RS_LEN;
-        use p256::elliptic_curve::sec1::FromEncodedPoint;
-        use p256::EncodedPoint;
+        use p256::elliptic_curve::sec1::FromSec1Point;
+        use p256::Sec1Point;
         use sha2::Sha256;
 
         // ---- RFC 8291 §5 inputs ------------------------------------------
@@ -248,8 +247,8 @@ mod tests {
         );
 
         let ua_public_bytes = URL_SAFE_NO_PAD.decode(ua_public_b64).unwrap();
-        let ua_pub_point = EncodedPoint::from_bytes(&ua_public_bytes).unwrap();
-        let ua_public = p256::PublicKey::from_encoded_point(&ua_pub_point).unwrap();
+        let ua_pub_point = Sec1Point::from_bytes(&ua_public_bytes).unwrap();
+        let ua_public = p256::PublicKey::from_sec1_point(&ua_pub_point).unwrap();
         let auth = URL_SAFE_NO_PAD.decode(auth_b64).unwrap();
         let as_private_scalar = URL_SAFE_NO_PAD.decode(as_private_b64).unwrap();
         let as_private = p256::SecretKey::from_slice(&as_private_scalar).unwrap();
@@ -340,8 +339,8 @@ mod tests {
         auth_secret: &[u8; 16],
         body: &[u8],
     ) -> Vec<u8> {
-        use p256::elliptic_curve::sec1::FromEncodedPoint;
-        use p256::EncodedPoint;
+        use p256::elliptic_curve::sec1::FromSec1Point;
+        use p256::Sec1Point;
         use sha2::Sha256;
         assert!(
             body.len() > AES128GCM_HEADER_LEN + AES128GCM_TAG_LEN,
@@ -353,9 +352,8 @@ mod tests {
         let keyid_start = AES128GCM_SALT_LEN + AES128GCM_RS_LEN + AES128GCM_IDLEN_FIELD_LEN;
         let as_public_bytes = &body[keyid_start..keyid_start + idlen];
         let ciphertext = &body[AES128GCM_HEADER_LEN..];
-        let as_pub_point = EncodedPoint::from_bytes(as_public_bytes).expect("as public");
-        let as_public =
-            p256::PublicKey::from_encoded_point(&as_pub_point).expect("as public valid");
+        let as_pub_point = Sec1Point::from_bytes(as_public_bytes).expect("as public");
+        let as_public = p256::PublicKey::from_sec1_point(&as_pub_point).expect("as public valid");
 
         let shared = elliptic_curve::ecdh::diffie_hellman(
             ua_private.to_nonzero_scalar(),
@@ -363,7 +361,7 @@ mod tests {
         );
         let dh = shared.raw_secret_bytes();
 
-        let ua_public_encoded = ua_private.public_key().to_encoded_point(false);
+        let ua_public_encoded = ua_private.public_key().to_sec1_point(false);
         let ua_public_bytes = ua_public_encoded.as_bytes();
         let prk_key = Hkdf::<Sha256>::new(Some(auth_secret), dh);
         let mut key_info =
@@ -408,8 +406,8 @@ mod tests {
     /// only validates the inline reimplementation.
     #[test]
     fn encrypt_output_decrypts_under_rfc_8291_section_5_ua_keys() {
-        use p256::elliptic_curve::sec1::FromEncodedPoint;
-        use p256::EncodedPoint;
+        use p256::elliptic_curve::sec1::FromSec1Point;
+        use p256::Sec1Point;
         let ua_private_b64 = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94";
         let ua_public_b64 = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
         let auth_b64 = "BTBZMqHH6r4Tts7J_aSIgg";
@@ -417,8 +415,8 @@ mod tests {
         let ua_private_bytes = URL_SAFE_NO_PAD.decode(ua_private_b64).unwrap();
         let ua_private = p256::SecretKey::from_slice(&ua_private_bytes).expect("ua private");
         let ua_public_bytes = URL_SAFE_NO_PAD.decode(ua_public_b64).unwrap();
-        let ua_pub_point = EncodedPoint::from_bytes(&ua_public_bytes).unwrap();
-        let ua_public = p256::PublicKey::from_encoded_point(&ua_pub_point).unwrap();
+        let ua_pub_point = Sec1Point::from_bytes(&ua_public_bytes).unwrap();
+        let ua_public = p256::PublicKey::from_sec1_point(&ua_pub_point).unwrap();
         let auth_bytes = URL_SAFE_NO_PAD.decode(auth_b64).unwrap();
         let auth: [u8; 16] = auth_bytes.try_into().expect("16-byte auth");
 
@@ -438,8 +436,8 @@ mod tests {
     }
 
     fn sample_subscription() -> SubscriptionKeys {
-        let secret = p256::SecretKey::random(&mut OsRng);
-        let pk = secret.public_key().to_encoded_point(false);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
+        let pk = secret.public_key().to_sec1_point(false);
         let p256dh = URL_SAFE_NO_PAD.encode(pk.as_bytes());
         let auth = URL_SAFE_NO_PAD.encode([0xAAu8; 16]);
         SubscriptionKeys::from_base64url(&p256dh, &auth).expect("valid")

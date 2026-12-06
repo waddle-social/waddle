@@ -3,7 +3,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::rand_core::OsRng;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -100,9 +99,9 @@ fn encode_form(params: &[(&str, &str)]) -> String {
 }
 
 fn create_dpop_proof(method: &str, htu: &str) -> Result<String, AuthError> {
-    let signing_key = SigningKey::random(&mut OsRng);
+    let signing_key = <SigningKey as p256::elliptic_curve::Generate>::generate();
     let verifying_key = signing_key.verifying_key();
-    let point = verifying_key.to_encoded_point(false);
+    let point = verifying_key.to_sec1_point(false);
     let x = point
         .x()
         .ok_or_else(|| AuthError::TokenExchangeFailed("missing EC x coordinate".to_string()))?;

@@ -20,7 +20,6 @@ use chrono::Utc;
 use jid::BareJid;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::rand_core::OsRng;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tls_provider::{read_http_request, LoopbackTlsServer};
@@ -197,12 +196,8 @@ async fn gate4_member_ai_chatbot_full_e2e_lifecycle() {
     let account_id = AccountId::new_v4();
 
     let device_keys = Arc::new(DeviceKeyRegistry::new());
-    let sk = SigningKey::random(&mut OsRng);
-    let pk = sk
-        .verifying_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec();
+    let sk = <SigningKey as p256::elliptic_curve::Generate>::generate();
+    let pk = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
     let jkt = p256_jwk_thumbprint(&pk).expect("jkt");
     let dev_id = Uuid::new_v4();
     let now = Utc::now().timestamp_millis();

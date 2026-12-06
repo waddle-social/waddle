@@ -8,6 +8,14 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # `chrono` and `chrono-tz` are unmaintained with no safe upgrade; the
+    # advisory is a maintenance notice, not a vulnerability. Replacing them
+    # (jiff is the suggested alternative) is a workspace-wide time-type
+    # migration tracked separately.
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
+]
 
 [bans]
 multiple-versions = "allow"

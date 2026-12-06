@@ -13,7 +13,7 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use std::env;
 use std::process::Command;
 use waddle_server::db::Database;
@@ -248,7 +248,7 @@ async fn fresh_boot_generates_and_persists_keypair() {
     let kid = signer.current_kid();
     let pk_bytes = signer
         .current_public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     assert_eq!(pk_bytes.len(), 65);
@@ -261,7 +261,7 @@ async fn fresh_boot_generates_and_persists_keypair() {
     assert_eq!(signer2.current_kid(), kid);
     let pk_bytes2 = signer2
         .current_public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     assert_eq!(pk_bytes2, pk_bytes);
@@ -303,7 +303,7 @@ async fn env_var_bootstrap_persists_without_mutating_environment() {
     let expected_pk = p256::SecretKey::from_slice(&scalar)
         .expect("env scalar")
         .public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let got_pk: Vec<u8> = row.get(1).expect("stored public key");
