@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29942865,
+    "build": 29942888,
     "version": "0.1.0",
-    "length": 54308017,
-    "edSignature": "C9CNYVjdqholKV72mLuMdJsySa7rC13pZYyyNPhPDHUmX4klqmKHYfzPhwiinANmsPFUx2IpjIZhE6Dob3GxAw==",
+    "length": 54308118,
+    "edSignature": "AWij3v+9jMhtNKJXBkdddA2p7jJ9uxeV1olAUv2xwES4kCcaGfrC0HeL8FZF/tjxuPKT8ZVBoJh7MsBpQdB1Ag==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942865-181e841/waddle-macos.dmg",
-    "notes": "fix(server): negotiate post-quantum TLS key exchange via aws-lc-rs (#3244)",
-    "publishedAt": "2026-12-06T15:52:48.084Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942888-4b91a32/waddle-macos.dmg",
+    "notes": "perf(ci): restore cachix caching, drop 32x64 waste, and narrow nix scopes (#3240)",
+    "publishedAt": "2026-12-06T16:17:04.534Z"
   }
 }
