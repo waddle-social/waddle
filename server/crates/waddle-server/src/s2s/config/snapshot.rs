@@ -5,7 +5,9 @@
 //! check runs at load: a snapshot that loads is internally consistent, and
 //! one that does not stops S2S from starting. Nothing re-reads the files
 //! afterwards, so changing them changes nothing until the process restarts
-//! with a new snapshot.
+//! with a new snapshot. The one exception is the certificate and key files
+//! of `credentials`, which [`S2sConfig::reload_credentials`] re-reads while
+//! the process runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -15,17 +17,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, UnixTime};
+use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, UnixTime};
 use rustls::sign::CertifiedKey;
-use rustls::InconsistentKeys;
 use uuid::Uuid;
 use waddle_xmpp::identity::CanonicalDomain;
 
 use super::admission::{is_test_domain, AdmissionMode, AdmissionPolicy, PeerScope};
+use super::credentials::CredentialStore;
 use super::document::{
-    AdmissionDocument, CredentialDocument, DialbackDocument, DiscoveryDocument, Document,
-    EndpointDocument, EndpointTransportDocument, LimitsDocument, ModeDocument, PeerScopeDocument,
-    PrivateCaDocument,
+    AdmissionDocument, DialbackDocument, DiscoveryDocument, Document, EndpointDocument,
+    EndpointTransportDocument, LimitsDocument, ModeDocument, PeerScopeDocument, PrivateCaDocument,
 };
 use super::error::{ConfigError, ConfigSection};
 use super::limits::{
@@ -38,8 +39,8 @@ use super::profile_requests::{profile_requests, ProfileRequestLimits};
 use crate::s2s::dialback::DialbackSecret;
 use crate::s2s::discovery::address::{AddressBlock, BlockedAddresses};
 use crate::s2s::verify::{
-    OutboundTransport, PrivateCaMaterial, PrivateCaProfile, PublicRoots, TlsConfigError,
-    TlsSettings, TrustInventory, TrustProfileKind,
+    OutboundTransport, PrivateCaMaterial, PrivateCaProfile, PublicRoots, TlsSettings,
+    TrustInventory, TrustProfileKind,
 };
 
 /// The shortest dialback secret accepted, in bytes.
@@ -98,7 +99,7 @@ pub struct S2sConfig {
     generation: Uuid,
     listen: Option<SocketAddr>,
     local_domains: Vec<CanonicalDomain>,
-    credentials: BTreeMap<CanonicalDomain, Arc<CertifiedKey>>,
+    credentials: CredentialStore,
     admission: Arc<AdmissionPolicy>,
     trust: Arc<TrustInventory>,
     endpoints: BTreeMap<CanonicalDomain, Vec<ConfiguredEndpoint>>,
@@ -174,7 +175,7 @@ impl S2sConfig {
             .map(|address| socket_address(address, ConfigSection::Listen, scope))
             .transpose()?;
         let credentials =
-            credentials(&document.credentials, &local_domains, reader, &settings).await?;
+            CredentialStore::load(&document.credentials, &local_domains, reader, &settings).await?;
         let trust =
             trust_inventory(&document.private_ca, &local, reader, &settings, now, scope).await?;
         let admission = require_private_ca(admission, &document.admission, &trust, scope)?;
@@ -230,7 +231,7 @@ impl S2sConfig {
 
     /// Whether `domain` is a local domain of this snapshot.
     pub fn is_local(&self, domain: &CanonicalDomain) -> bool {
-        self.credentials.contains_key(domain)
+        self.credentials.contains(domain)
     }
 
     /// The domain named in an error-carrying response header whose
@@ -239,9 +240,18 @@ impl S2sConfig {
         self.local_domains.first()
     }
 
+    /// Re-read the certificate and key files of every `credentials` entry
+    /// and use what loads from the next stream on. A file that no longer
+    /// loads keeps the credentials already in use, so a renewal that is
+    /// half written, or a Secret that is briefly absent, never takes a
+    /// served domain down. Returns the domains whose credentials changed.
+    pub async fn reload_credentials(&self) -> Vec<CanonicalDomain> {
+        self.credentials.reload(&self.settings).await
+    }
+
     /// The credentials `domain` presents, when it is local.
     pub fn credentials(&self, domain: &CanonicalDomain) -> Option<Arc<CertifiedKey>> {
-        self.credentials.get(domain).cloned()
+        self.credentials.get(domain)
     }
 
     /// Peer admission.
@@ -534,76 +544,6 @@ fn socket_address(
         return Err(ConfigError::NotLoopback(section));
     }
     Ok(address)
-}
-
-async fn credentials(
-    documents: &[CredentialDocument],
-    local_domains: &[CanonicalDomain],
-    reader: &mut MaterialReader,
-    settings: &TlsSettings,
-) -> Result<BTreeMap<CanonicalDomain, Arc<CertifiedKey>>, ConfigError> {
-    let section = ConfigSection::Credentials;
-    if documents.len() > MAX_LOCAL_DOMAINS {
-        return Err(ConfigError::TooManyEntries(section));
-    }
-    let mut credentials = BTreeMap::new();
-    for (index, document) in documents.iter().enumerate() {
-        let domain = CanonicalDomain::prepare(&document.domain).map_err(|error| {
-            ConfigError::InvalidDomain {
-                section,
-                index,
-                error,
-            }
-        })?;
-        if !local_domains.contains(&domain) {
-            return Err(ConfigError::UnservedCredentials { index });
-        }
-        if credentials.contains_key(&domain) {
-            return Err(ConfigError::Duplicate { section, index });
-        }
-        let chain_pem = reader.read(&document.certificate_chain, section).await?;
-        let chain = CertificateDer::pem_slice_iter(&chain_pem[..])
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| ConfigError::NoPem {
-                section,
-                expected: "certificate",
-            })?;
-        if chain.is_empty() {
-            return Err(ConfigError::EmptyCertificateChain { index });
-        }
-        let key_pem = reader.read(&document.private_key, section).await?;
-        let key = PrivateKeyDer::from_pem_slice(&key_pem[..])
-            .map_err(|_| ConfigError::InvalidPrivateKey { index })?;
-        let signing_key = settings
-            .provider()
-            .key_provider
-            .load_private_key(key)
-            .map_err(|_| ConfigError::InvalidPrivateKey { index })?;
-        let certified = CertifiedKey::new(chain, signing_key);
-        match certified.keys_match() {
-            Ok(()) | Err(rustls::Error::InconsistentKeys(InconsistentKeys::Unknown)) => {}
-            Err(rustls::Error::InconsistentKeys(InconsistentKeys::KeyMismatch)) => {
-                return Err(ConfigError::Credentials {
-                    index,
-                    error: TlsConfigError::KeyMismatch,
-                })
-            }
-            Err(error) => {
-                return Err(ConfigError::Credentials {
-                    index,
-                    error: TlsConfigError::Credentials(error),
-                })
-            }
-        }
-        credentials.insert(domain, Arc::new(certified));
-    }
-    if let Some(index) = local_domains
-        .iter()
-        .position(|domain| !credentials.contains_key(domain))
-    {
-        return Err(ConfigError::MissingCredentials { index });
-    }
-    Ok(credentials)
 }
 
 async fn trust_inventory(

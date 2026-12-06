@@ -208,3 +208,43 @@ async fn the_tenant_registry_attests_one_boundary_for_every_store() {
         &[(DurableStore::Tenant, LineageStatus::EpochLineageMismatch)]
     );
 }
+
+#[tokio::test]
+async fn a_tenant_that_never_served_enrolls_itself_without_the_one_shot_action() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = tenant_database(dir.path()).await;
+    assert!(verify_tenant(&db, &config(None)).await.is_err());
+
+    assert!(super::enroll_if_never_activated(&db, &config(None))
+        .await
+        .expect("enroll"));
+    verify_tenant(&db, &config(None)).await.expect("verified");
+    // Already enrolled: the lineage is kept and nothing is replaced.
+    let before = verify_tenant(&db, &config(None)).await.expect("verify");
+    assert!(super::enroll_if_never_activated(&db, &config(None))
+        .await
+        .expect("again"));
+    assert_eq!(
+        verify_tenant(&db, &config(None)).await.expect("verify"),
+        before
+    );
+}
+
+#[tokio::test]
+async fn a_tenant_with_an_activated_epoch_and_no_lineage_is_left_for_an_operator() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = tenant_database(dir.path()).await;
+    {
+        let conn = db.guard().await.expect("guard");
+        conn.execute(
+            "UPDATE ingress_protocol_epoch SET epoch = 1, lineage_uuid = '00000000-0000-4000-8000-000000000001' WHERE id = 1",
+            (),
+        )
+        .await
+        .expect("activate");
+    }
+    assert!(!super::enroll_if_never_activated(&db, &config(None))
+        .await
+        .expect("refused"));
+    assert!(verify_tenant(&db, &config(None)).await.is_err());
+}

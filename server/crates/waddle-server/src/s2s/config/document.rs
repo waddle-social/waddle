@@ -179,6 +179,12 @@ pub(super) struct CredentialDocument {
     pub(super) domain: String,
     pub(super) certificate_chain: PathBuf,
     pub(super) private_key: PathBuf,
+    /// Start without these credentials, and serve the domain only once a
+    /// reload finds them, when the files are missing or unusable. One
+    /// tenant waiting for its certificate then does not stop S2S for the
+    /// others. Off by default: the snapshot fails to load instead.
+    #[serde(default)]
+    pub(super) optional: bool,
 }
 
 /// A private-CA trust profile and the remote domains that use it.
