@@ -79,6 +79,7 @@ fun ChannelScreen(
     val session by graph.currentSession.collectAsStateWithLifecycle()
     val sessionOrigin by graph.sessionOrigin.collectAsStateWithLifecycle()
     val isRoomOwner by viewModel.isRoomOwner.collectAsStateWithLifecycle()
+    val adminTenant by viewModel.adminTenant.collectAsStateWithLifecycle()
     var roomSettingsOpen by remember { mutableStateOf(false) }
 
     val callState by graph.sessionManager.callStore.state.collectAsStateWithLifecycle()
@@ -205,8 +206,9 @@ fun ChannelScreen(
             )
             // XEP-0045 §10 owner use cases: settings entry is owner-gated
             // by the self-presence affiliation; the server enforces
-            // ownership on every config IQ anyway.
-            if (isRoomOwner) {
+            // ownership on every config IQ anyway. An admin of the room's
+            // co-hosted tenant edits through the admin command instead.
+            if (isRoomOwner || adminTenant != null) {
                 DropdownMenuItem(
                     text = { Text(text = stringResource(R.string.room_settings_title)) },
                     leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
@@ -232,8 +234,8 @@ fun ChannelScreen(
 
     if (roomSettingsOpen) {
         val settingsViewModel: RoomSettingsViewModel = viewModel(
-            key = "room-settings:$roomJid",
-            factory = RoomSettingsViewModel.factory(graph, roomJid),
+            key = "room-settings:$roomJid:$adminTenant",
+            factory = RoomSettingsViewModel.factory(graph, roomJid, adminTenant),
         )
         RoomSettingsSheet(
             viewModel = settingsViewModel,
