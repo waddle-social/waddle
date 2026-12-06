@@ -22,14 +22,10 @@ multiple-versions = "allow"
 wildcards = "allow"
 
 # `ring` has no post-quantum key exchange (rustls 0.23.48 deprecates its
-# provider). Waddle's own TLS and crypto use aws-lc-rs. ring stays in the
-# graph only as an optional backend that third-party crates enable on rustls
-# and rustls-webpki: `tonic` 0.12 (via `prescience`, the SpiceDB client) turns
-# on tokio-rustls' ring feature, and webpki certificate-path code can use it.
-# Direct dependents other than those two fail the check.
+# provider). Waddle's own TLS and crypto use aws-lc-rs, and the vendored
+# `prescience` (SpiceDB client) runs on tonic 0.14, whose TLS is aws-lc-rs.
 [[bans.deny]]
 crate = "ring"
-wrappers = ["rustls", "rustls-webpki"]
 reason = "no post-quantum support; use aws-lc-rs"
 
 [sources]
