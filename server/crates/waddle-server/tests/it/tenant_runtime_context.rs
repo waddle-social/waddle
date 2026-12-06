@@ -680,10 +680,10 @@ fn error_condition(stanza: &Element) -> Option<String> {
 }
 
 /// Accounts of one tenant reach another tenant's services as remote
-/// principals do, which for a tenant that is not the default one means
-/// refused (its rooms and Spaces host no guests yet, and upload is not
-/// enabled for remote principals), and its accounts are domains with no
-/// route. Nothing is offered to S2S for any of them.
+/// principals do: its room and Spaces services answer a guest (a room that
+/// is not federated looks absent), upload is not enabled for remote
+/// principals, and its accounts are domains with no route. Nothing is
+/// offered to S2S for any of them.
 #[tokio::test]
 async fn a_tenant_reaches_nothing_of_another_tenant() {
     let server = Server::start().await;
@@ -702,10 +702,9 @@ async fn a_tenant_reaches_nothing_of_another_tenant() {
         ("x-upload", "upload.rawkode.chat", query(NS_DISCO_INFO)),
     ] {
         let answer = alice.iq("get", Some(to), id, payload).await;
-        assert_eq!(answer.attr("type"), Some("error"), "{to}: {answer:?}");
         assert_eq!(
             error_condition(&answer).as_deref(),
-            Some("service-unavailable"),
+            guest_answer(to),
             "{to}: {answer:?}"
         );
     }
@@ -730,6 +729,17 @@ async fn a_tenant_reaches_nothing_of_another_tenant() {
     );
     let leaked = bob.receives(QUIET, |stanza| body(stanza).is_some()).await;
     assert!(leaked.is_none(), "nothing reaches bob: {leaked:?}");
+}
+
+/// The error condition a guest of another tenant gets for `to` at the
+/// non-default tenant, or `None` when the service answers it.
+fn guest_answer(to: &str) -> Option<&'static str> {
+    match to {
+        "upload.rawkode.chat" => Some("service-unavailable"),
+        "bob@rawkode.chat" => Some("remote-server-not-found"),
+        ROOM => Some("item-not-found"),
+        _ => None,
+    }
 }
 
 /// A personal mention of an account of the room's tenant that is not in an
@@ -922,7 +932,7 @@ async fn a_tenant_space_serves_its_own_accounts() {
         .await;
     assert_eq!(
         error_condition(&refused).as_deref(),
-        Some("service-unavailable"),
+        Some("item-not-found"),
         "{refused:?}"
     );
 }
@@ -1173,14 +1183,9 @@ async fn nothing_for_another_tenant_is_offered_to_the_remote_route() {
         ("o-account", "bob@rawkode.chat", query(NS_DISCO_INFO)),
     ] {
         let answer = alice.iq("get", Some(to), id, payload).await;
-        let expected = if to == "bob@rawkode.chat" {
-            "remote-server-not-found"
-        } else {
-            "service-unavailable"
-        };
         assert_eq!(
             error_condition(&answer).as_deref(),
-            Some(expected),
+            guest_answer(to),
             "{to}: {answer:?}"
         );
     }
