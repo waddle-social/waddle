@@ -569,7 +569,30 @@ pub(crate) async fn set_space_federated(
     node_created_at_ms: i64,
     federated: bool,
 ) -> bool {
-    let db = &database(state, service);
+    apply_space_federated(
+        &database(state, service),
+        &pubsub(state, service),
+        service,
+        node,
+        node_created_at_ms,
+        federated,
+        &|address| state.serves(address),
+    )
+    .await
+}
+
+/// [`set_space_federated`] for a caller that holds the tenant's database and
+/// PubSub storage, and `serves`, the test of which addresses this deployment
+/// answers for (the others are accounts at other servers).
+pub(crate) async fn apply_space_federated(
+    db: &Database,
+    storage: &Arc<dyn waddle_xmpp::pubsub::PubSubStorage>,
+    service: &BareJid,
+    node: &str,
+    node_created_at_ms: i64,
+    federated: bool,
+    serves: &(dyn Fn(&BareJid) -> bool + Send + Sync),
+) -> bool {
     if federated {
         let now_ms = chrono::Utc::now().timestamp_millis();
         return matches!(
@@ -582,7 +605,7 @@ pub(crate) async fn set_space_federated(
     if close_space(db, service, node).await.is_err() {
         return false;
     }
-    remove_remote_pubsub_subscriptions(state, service, node).await
+    remove_remote_subscription_records(storage, service, node, serves).await
 }
 
 /// Close the Space `node` of `service` to other servers: its `federated`
@@ -594,22 +617,6 @@ pub(crate) async fn close_space(
     node: &str,
 ) -> Result<(), crate::db::s2s_spaces::SpaceStoreError> {
     FederatedSpaces::new(db.clone()).close(service, node).await
-}
-
-/// Remove the PubSub service's subscription records of `node` held for
-/// addresses this deployment does not serve: they were made by remote
-/// accounts, or recorded for one by an owner, and nothing is sent for them
-/// once the Space is closed to other servers. `false` when one could not be
-/// read or removed.
-async fn remove_remote_pubsub_subscriptions(
-    state: &WebSocketState,
-    service: &BareJid,
-    node: &str,
-) -> bool {
-    remove_remote_subscription_records(&pubsub(state, service), service, node, &|address| {
-        state.serves(address)
-    })
-    .await
 }
 
 /// Remove the subscription records `storage` holds for `node` of `service`

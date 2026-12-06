@@ -93,3 +93,35 @@ pub const NODE_ADMIN_CHANNELS_KICK: &str = "urn:waddle:admin:channels:kick:0";
 /// Literal value the delete commands require in their `confirm`
 /// field; mirrors the server-side guard.
 pub const CONFIRM_YES: &str = "yes";
+
+/// The supplied tenant domain is not a bare domain.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("tenant domain `{0}` is not a bare domain")]
+pub struct InvalidTenantDomain(pub String);
+
+/// The server domain an admin command is addressed to: the bare domain of
+/// the co-hosted tenant to administer, or `home_domain` when none is named.
+///
+/// The server accepts these commands addressed to the server JID of another
+/// tenant of the same deployment for that tenant's configured administrators
+/// (`waddle#administered_tenants` of the home server's disco#info lists the
+/// tenants an account may name). An empty value names no tenant.
+///
+/// # Errors
+///
+/// Returns [`InvalidTenantDomain`] when `tenant_domain` is not a bare
+/// domain: a JID with a localpart or resource, or a malformed domain.
+pub fn admin_command_domain(
+    home_domain: &str,
+    tenant_domain: Option<&str>,
+) -> Result<String, InvalidTenantDomain> {
+    let Some(tenant_domain) = tenant_domain
+        .map(str::trim)
+        .filter(|domain| !domain.is_empty())
+    else {
+        return Ok(home_domain.to_owned());
+    };
+    jid::DomainPart::new(tenant_domain)
+        .map(|domain| domain.as_str().to_owned())
+        .map_err(|_| InvalidTenantDomain(tenant_domain.to_owned()))
+}

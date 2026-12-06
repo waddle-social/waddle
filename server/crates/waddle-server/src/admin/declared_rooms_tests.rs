@@ -261,6 +261,7 @@ async fn an_admin_cannot_reconfigure_a_declared_room() {
             channel_type: None,
             is_public: None,
             members_only: None,
+            federated: None,
         },
         None,
     )

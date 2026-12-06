@@ -198,6 +198,8 @@ pub struct ChannelListEntry {
     pub channel_type: ChannelType,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether accounts at other servers may reach the room.
+    pub federated: bool,
     pub occupant_count: u32,
     pub affiliation_owner_count: u32,
     pub affiliation_admin_count: u32,
@@ -223,6 +225,9 @@ pub struct ChannelsCreateArgs {
     /// XEP-0045 `muc#roomconfig_membersonly`. When omitted during create,
     /// hidden rooms default to members-only and public rooms default to open.
     pub members_only: Option<bool>,
+    /// Whether accounts at other servers may reach the room. When omitted
+    /// during create, the deployment's setting for new rooms applies.
+    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +238,8 @@ pub struct ChannelRef {
     pub channel_type: ChannelType,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether accounts at other servers may reach the room.
+    pub federated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +250,9 @@ pub struct ChannelsUpdateArgs {
     pub channel_type: Option<ChannelType>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
+    /// Whether accounts at other servers may reach the room; omitted
+    /// keeps the room's setting.
+    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1026,7 +1036,7 @@ fn parse_optional_bare_jid(form: &DataForm, var: &str) -> Result<Option<BareJid>
         .map_err(|error| format!("'{var}' is not a bare JID in canonical form: {error}"))
 }
 
-fn parse_optional_bool(form: &DataForm, var: &str) -> Result<Option<bool>, String> {
+pub(super) fn parse_optional_bool(form: &DataForm, var: &str) -> Result<Option<bool>, String> {
     let Some(raw) = form.value(var) else {
         return Ok(None);
     };
@@ -1127,6 +1137,7 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<ChannelsCreateArgs, 
     // XEP-0045 public-room discovery visibility defaults true.
     let is_public = parse_optional_bool(form, "is_public")?.unwrap_or(true);
     let members_only = parse_optional_bool(form, "members_only")?;
+    let federated = parse_optional_bool(form, "federated")?;
     Ok(ChannelsCreateArgs {
         space_jid,
         space_node,
@@ -1135,6 +1146,7 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<ChannelsCreateArgs, 
         channel_type,
         is_public,
         members_only,
+        federated,
     })
 }
 
@@ -1192,6 +1204,7 @@ pub fn parse_update_args(form: Option<&DataForm>) -> Result<ChannelsUpdateArgs, 
     let channel_type = parse_optional_channel_type(form, "channel_type")?;
     let is_public = parse_optional_bool(form, "is_public")?;
     let members_only = parse_optional_bool(form, "members_only")?;
+    let federated = parse_optional_bool(form, "federated")?;
     Ok(ChannelsUpdateArgs {
         channel_jid,
         name,
@@ -1199,6 +1212,7 @@ pub fn parse_update_args(form: Option<&DataForm>) -> Result<ChannelsUpdateArgs, 
         channel_type,
         is_public,
         members_only,
+        federated,
     })
 }
 
@@ -1395,6 +1409,7 @@ async fn run_list(
                 channel_type,
                 is_public: config.public_room,
                 members_only: config.members_only,
+                federated: config.federated,
                 occupant_count: 0,
                 affiliation_owner_count: 0,
                 affiliation_admin_count: 0,
@@ -2353,9 +2368,12 @@ async fn run_create(
     apply_channel_type(&mut config, args.channel_type);
     config.max_occupants = 0;
     config.enable_logging = true;
-    // A new channel starts with the deployment's federated setting; its
-    // owner changes it in the room's configuration.
-    config.federated = state.federates_new_rooms();
+    // A new channel starts with the deployment's federated setting unless
+    // the administrator names one; its owner changes it in the room's
+    // configuration.
+    config.federated = args
+        .federated
+        .unwrap_or_else(|| state.federates_new_rooms());
     let config = config.normalized();
 
     runtime
@@ -2479,6 +2497,7 @@ async fn run_create(
         channel_type: args.channel_type,
         is_public: args.is_public,
         members_only: config.members_only,
+        federated: config.federated,
     })
 }
 
@@ -4754,6 +4773,7 @@ async fn run_update(
     let new_topic = args.topic.clone().or(existing.description.clone());
     let new_members_only = args.members_only.unwrap_or(existing.members_only);
     let new_public_room = args.is_public.unwrap_or(existing.public_room);
+    let new_federated = args.federated.unwrap_or(existing.federated);
     let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid)
         .ok_or_else(|| bad_request("channel_jid must be a managed MUC room JID"))?;
     let catalog_snapshot = get_xmpp_channel(
@@ -4772,6 +4792,7 @@ async fn run_update(
         description: new_topic.clone(),
         members_only: new_members_only,
         public_room: new_public_room,
+        federated: new_federated,
         ..existing.clone()
     };
     apply_channel_type(&mut updated, new_channel_type);
@@ -5101,6 +5122,13 @@ async fn run_update(
     }
     config_reservation.clear();
 
+    // A room that stops being open to accounts at other servers keeps none
+    // of them: each remote occupant is removed and told (XEP-0045 §11.1,
+    // status 333), once the change is committed. Same as the muc#owner path.
+    if existing.federated && !updated.federated {
+        connections.close_foreign_room(&args.channel_jid);
+    }
+
     Ok(ChannelRef {
         channel_jid: args.channel_jid.clone(),
         name: new_name,
@@ -5108,6 +5136,7 @@ async fn run_update(
         channel_type: new_channel_type,
         is_public: new_public_room,
         members_only: updated.members_only,
+        federated: updated.federated,
     })
 }
 
@@ -6176,6 +6205,7 @@ pub fn build_list_form(result: &ChannelsListResult) -> DataForm {
         .add_reported(Field::new("channel_type", FieldType::TextSingle).with_label("Type"))
         .add_reported(Field::new("is_public", FieldType::Boolean).with_label("Public"))
         .add_reported(Field::new("members_only", FieldType::Boolean).with_label("Members only"))
+        .add_reported(Field::new("federated", FieldType::Boolean).with_label("Federated"))
         .add_reported(Field::new("occupant_count", FieldType::TextSingle).with_label("Occupants"))
         .add_reported(Field::new("owner_count", FieldType::TextSingle).with_label("Owners"))
         .add_reported(Field::new("admin_count", FieldType::TextSingle).with_label("Admins"))
@@ -6192,6 +6222,7 @@ pub fn build_list_form(result: &ChannelsListResult) -> DataForm {
                 .with_value(entry.channel_type.as_str()),
             Field::boolean("is_public", entry.is_public),
             Field::boolean("members_only", entry.members_only),
+            Field::boolean("federated", entry.federated),
             Field::new("occupant_count", FieldType::TextSingle)
                 .with_value(entry.occupant_count.to_string()),
             Field::new("owner_count", FieldType::TextSingle)
@@ -6224,7 +6255,8 @@ pub fn build_channel_form(channel: &ChannelRef) -> DataForm {
         .add_field(Field::text_single(
             "members_only",
             bool_str(channel.members_only),
-        ));
+        ))
+        .add_field(Field::text_single("federated", bool_str(channel.federated)));
     if let Some(topic) = channel.topic.as_ref() {
         form = form.add_field(Field::text_single("topic", topic));
     }
@@ -6600,6 +6632,7 @@ mod tests {
                 channel_type: ChannelType::Text,
                 is_public: true,
                 members_only: false,
+                federated: true,
                 occupant_count: 7,
                 affiliation_owner_count: 1,
                 affiliation_admin_count: 2,
@@ -6610,7 +6643,7 @@ mod tests {
         };
         let form = build_list_form(&result);
         assert!(matches!(form.form_type, FormType::Result));
-        assert_eq!(form.reported.len(), 11);
+        assert_eq!(form.reported.len(), 12);
         assert_eq!(form.items.len(), 1);
     }
 
@@ -6623,10 +6656,74 @@ mod tests {
             channel_type: ChannelType::Text,
             is_public: true,
             members_only: true,
+            federated: true,
         };
         let form = build_channel_form(&channel);
+        assert_eq!(form.value("federated"), Some("1"));
         assert_eq!(form.value("is_public"), Some("1"));
         assert_eq!(form.value("members_only"), Some("1"));
+    }
+
+    #[test]
+    fn create_and_update_args_read_the_optional_federated_field() {
+        let create = |federated: Option<&str>| {
+            let mut form = DataForm::new(FormType::Submit)
+                .add_field(Field::form_type(NODE_CREATE))
+                .add_field(Field::text_single("name", "general"));
+            if let Some(value) = federated {
+                form = form.add_field(Field::text_single("federated", value));
+            }
+            parse_create_args(Some(&form)).expect("create args")
+        };
+        assert_eq!(create(None).federated, None);
+        assert_eq!(create(Some("1")).federated, Some(true));
+        assert_eq!(create(Some("false")).federated, Some(false));
+
+        let update = |federated: Option<&str>| {
+            let mut form = DataForm::new(FormType::Submit)
+                .add_field(Field::form_type(NODE_UPDATE))
+                .add_field(Field::text_single("channel_jid", "general@muc.localhost"));
+            if let Some(value) = federated {
+                form = form.add_field(Field::text_single("federated", value));
+            }
+            parse_update_args(Some(&form)).expect("update args")
+        };
+        assert_eq!(update(None).federated, None);
+        assert_eq!(update(Some("0")).federated, Some(false));
+
+        let malformed = DataForm::new(FormType::Submit)
+            .add_field(Field::form_type(NODE_CREATE))
+            .add_field(Field::text_single("name", "general"))
+            .add_field(Field::text_single("federated", "maybe"));
+        assert!(parse_create_args(Some(&malformed)).is_err());
+    }
+
+    #[test]
+    fn build_list_form_row_carries_the_federated_flag() {
+        let result = ChannelsListResult {
+            entries: vec![ChannelListEntry {
+                channel_jid: "general@muc.localhost".parse().expect("jid"),
+                name: "General".to_string(),
+                topic: None,
+                channel_type: ChannelType::Text,
+                is_public: true,
+                members_only: false,
+                federated: true,
+                occupant_count: 0,
+                affiliation_owner_count: 0,
+                affiliation_admin_count: 0,
+                affiliation_member_count: 0,
+                affiliation_outcast_count: 0,
+            }],
+            next_cursor: None,
+        };
+        let form = build_list_form(&result);
+        let row = form.items.first().expect("a row");
+        let federated = row
+            .iter()
+            .find(|field| field.var.as_deref() == Some("federated"))
+            .expect("federated column");
+        assert_eq!(federated.value(), Some("1"));
     }
 
     #[test]
@@ -8461,6 +8558,7 @@ mod group_dm_durable_reconciliation_tests {
                     channel_type: None,
                     is_public: None,
                     members_only: None,
+                    federated: None,
                 },
                 None,
             )
@@ -9953,6 +10051,7 @@ mod group_dm_durable_reconciliation_tests {
                     channel_type: None,
                     is_public: None,
                     members_only: None,
+                    federated: None,
                 },
                 None,
             )

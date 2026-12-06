@@ -69,6 +69,8 @@ pub struct AdminSpaceListEntry {
     pub channel_count: u32,
     /// Number of users with member affiliation.
     pub member_count: u32,
+    /// Whether accounts at other servers may reach the space.
+    pub federated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +91,9 @@ pub struct AdminSpacesCreateArgs {
     pub description: Option<String>,
     /// URL of the icon displayed for this route or profile.
     pub icon_url: Option<String>,
+    /// Whether accounts at other servers may reach the new space; omitted
+    /// leaves it closed to them.
+    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +109,8 @@ pub struct AdminSpaceRef {
     pub description: Option<String>,
     /// URL of the icon displayed for this route or profile.
     pub icon_url: Option<String>,
+    /// Whether accounts at other servers may reach the space.
+    pub federated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +126,9 @@ pub struct AdminSpacesUpdateArgs {
     pub description: Option<String>,
     /// URL of the icon displayed for this route or profile.
     pub icon_url: Option<String>,
+    /// Whether accounts at other servers may reach the space; omitted
+    /// keeps the setting.
+    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +227,8 @@ pub struct AdminChannelListEntry {
     pub is_public: bool,
     /// Whether the room requires membership before joining.
     pub members_only: bool,
+    /// Whether accounts at other servers may reach the room.
+    pub federated: bool,
     /// Number of current room occupants.
     pub occupant_count: u32,
     /// Number of users with owner affiliation.
@@ -258,6 +270,9 @@ pub struct AdminChannelsCreateArgs {
     /// Optional XEP-0045 `muc#roomconfig_membersonly`; omitted lets the
     /// server derive the default from `is_public`.
     pub members_only: Option<bool>,
+    /// Whether accounts at other servers may reach the room; omitted lets
+    /// the server apply its default for new rooms.
+    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +290,8 @@ pub struct AdminChannelRef {
     pub is_public: bool,
     /// Whether the room requires membership before joining.
     pub members_only: bool,
+    /// Whether accounts at other servers may reach the room.
+    pub federated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +309,9 @@ pub struct AdminChannelsUpdateArgs {
     pub is_public: Option<bool>,
     /// Whether the room requires membership before joining.
     pub members_only: Option<bool>,
+    /// Whether accounts at other servers may reach the room; omitted keeps
+    /// the room's setting.
+    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

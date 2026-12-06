@@ -95,6 +95,50 @@ No DNS record, certificate or S2S setting is needed for this. The
 prerequisites below are needed only to federate with servers *outside* this
 process.
 
+## Managing a co-hosted tenant from a client
+
+A tenant's `admins` may name an account of another tenant of the process,
+such as `david@rawkode.academy` for `rawkode.chat`. A guest never creates a
+room, so that administrator is how a room of the other tenant comes to
+exist. The admin client (Android, Apple, Linux, and web through wasm) does
+it with the ordinary admin commands, addressed to the other tenant:
+
+- **Finding the tenants.** The home server's `disco#info` (the administrator's
+  own server JID) carries `waddle#administered_tenants`, a `list-multi` field
+  of the extended-info form `urn:waddle:server-info:0` (XEP-0128): the server
+  domains of the other tenants of the process whose configured `admins` name
+  the authenticated account. It is advertised to that session only, on its
+  own server's answer: an account that administers no other tenant, or that
+  asks about another tenant's server, sees no such field. Clients read it
+  with `administeredTenants()` (FFI) or `administered_tenants()` (wasm).
+- **Addressing a tenant.** `isCommunityOwner`, `adminUsersList` and every
+  `admin*` method of the FFI take an optional `tenantDomain` (a bare domain,
+  default the account's own server), and the wasm methods read an optional
+  `tenant_domain` from their `args` object (a trailing parameter of
+  `admin_users_list` and `is_community_owner`). It becomes the `to` of the
+  XEP-0050 command, which the server decides from the session's
+  authenticated JID: a non-administrator of that tenant is refused
+  `forbidden`.
+- **Creating a channel or Space.** `urn:waddle:admin:channels:create:0` and
+  `urn:waddle:admin:spaces:create:0` take an optional boolean `federated`.
+  Without it a channel gets the deployment's setting for new rooms and a
+  Space starts closed to other servers.
+- **Turning it on or off.** `urn:waddle:admin:channels:update:0` and
+  `urn:waddle:admin:spaces:update:0` take `federated` as well; leaving it out
+  keeps the setting. It does what the owner's form does: turning a room's
+  setting off removes every occupant from other servers (status 333), and
+  turning a Space's off forgets the subscriptions of accounts at other
+  servers. Rooms of an enrolled host-grant scope and rooms the tenant's
+  configuration declares are refused, as for every admin command.
+- **Reading it back.** The list entries and the result of create and update
+  carry `federated`.
+
+For example, to open a channel of `rawkode.chat` to guests of `waddle.social`
+from an Android session of `david@rawkode.academy`: read
+`administeredTenants()`, then `adminChannelsCreate(args)` with
+`tenantDomain = "rawkode.chat"` and `federated = true`. Turn it off later with
+`adminChannelsUpdate` and `federated = false`.
+
 ## Federation with other servers (not done)
 
 Real S2S for a tenant would need all of the following. None of it is

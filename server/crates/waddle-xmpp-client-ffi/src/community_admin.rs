@@ -50,6 +50,10 @@ pub struct WaddleAdminSpacesListArgs {
     pub prefix: Option<String>,
     pub page_size: Option<u32>,
     pub after_cursor: Option<String>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -61,6 +65,8 @@ pub struct WaddleAdminSpaceEntry {
     pub icon_url: Option<String>,
     pub channel_count: u32,
     pub member_count: u32,
+    /// Whether accounts at other servers may reach it.
+    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -74,6 +80,14 @@ pub struct WaddleAdminSpacesCreateArgs {
     pub name: String,
     pub description: Option<String>,
     pub icon_url: Option<String>,
+    /// Whether accounts at other servers may reach it; omitted keeps the
+    /// setting (create: the server's default).
+    #[uniffi(default = None)]
+    pub federated: Option<bool>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -83,6 +97,8 @@ pub struct WaddleAdminSpaceRef {
     pub name: String,
     pub description: Option<String>,
     pub icon_url: Option<String>,
+    /// Whether accounts at other servers may reach it.
+    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -92,6 +108,14 @@ pub struct WaddleAdminSpacesUpdateArgs {
     pub name: Option<String>,
     pub description: Option<String>,
     pub icon_url: Option<String>,
+    /// Whether accounts at other servers may reach it; omitted keeps the
+    /// setting (create: the server's default).
+    #[uniffi(default = None)]
+    pub federated: Option<bool>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -100,6 +124,10 @@ pub struct WaddleAdminSpacesMembersArgs {
     pub space_node: Option<String>,
     pub page_size: Option<u32>,
     pub after_cursor: Option<String>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -127,6 +155,10 @@ pub struct WaddleAdminChannelsListArgs {
     pub prefix: Option<String>,
     pub page_size: Option<u32>,
     pub after_cursor: Option<String>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -143,6 +175,8 @@ pub struct WaddleAdminChannelListEntry {
     pub admin_count: u32,
     pub member_count: u32,
     pub outcast_count: u32,
+    /// Whether accounts at other servers may reach it.
+    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -160,6 +194,14 @@ pub struct WaddleAdminChannelsCreateArgs {
     pub space_node: Option<String>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
+    /// Whether accounts at other servers may reach it; omitted keeps the
+    /// setting (create: the server's default).
+    #[uniffi(default = None)]
+    pub federated: Option<bool>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -170,6 +212,8 @@ pub struct WaddleAdminChannelRef {
     pub channel_type: String,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether accounts at other servers may reach it.
+    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -180,6 +224,14 @@ pub struct WaddleAdminChannelsUpdateArgs {
     pub channel_type: Option<String>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
+    /// Whether accounts at other servers may reach it; omitted keeps the
+    /// setting (create: the server's default).
+    #[uniffi(default = None)]
+    pub federated: Option<bool>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -187,6 +239,10 @@ pub struct WaddleAdminChannelsOccupantsArgs {
     pub channel_jid: String,
     pub page_size: Option<u32>,
     pub after_cursor: Option<String>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -210,6 +266,10 @@ pub struct WaddleAdminChannelsAffiliationsArgs {
     pub filter: Option<WaddleMucAffiliation>,
     pub page_size: Option<u32>,
     pub after_cursor: Option<String>,
+    /// Bare domain of the co-hosted tenant the command administers; omitted
+    /// administers the account's own (home) server.
+    #[uniffi(default = None)]
+    pub tenant_domain: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -309,6 +369,7 @@ fn space_entry_to_ffi(entry: core::AdminSpaceListEntry) -> WaddleAdminSpaceEntry
         icon_url: entry.icon_url,
         channel_count: entry.channel_count,
         member_count: entry.member_count,
+        federated: entry.federated,
     }
 }
 
@@ -319,6 +380,7 @@ fn space_ref_to_ffi(space: core::AdminSpaceRef) -> WaddleAdminSpaceRef {
         name: space.name,
         description: space.description,
         icon_url: space.icon_url,
+        federated: space.federated,
     }
 }
 
@@ -330,6 +392,7 @@ fn channel_entry_to_ffi(entry: core::AdminChannelListEntry) -> WaddleAdminChanne
         channel_type: entry.channel_type,
         is_public: entry.is_public,
         members_only: entry.members_only,
+        federated: entry.federated,
         occupant_count: entry.occupant_count,
         owner_count: entry.owner_count,
         admin_count: entry.admin_count,
@@ -346,6 +409,7 @@ fn channel_ref_to_ffi(channel: core::AdminChannelRef) -> WaddleAdminChannelRef {
         channel_type: channel.channel_type,
         is_public: channel.is_public,
         members_only: channel.members_only,
+        federated: channel.federated,
     }
 }
 
@@ -364,6 +428,13 @@ impl WaddleClient {
     pub(crate) fn server_domain(&self) -> String {
         jid_domain(&self.config.jid).to_string()
     }
+
+    /// The server domain an admin command is addressed to: the co-hosted
+    /// tenant named by `tenant_domain`, else the account's own server.
+    fn admin_domain(&self, tenant_domain: Option<&str>) -> Result<String, WaddleError> {
+        core::admin_command_domain(&self.server_domain(), tenant_domain)
+            .map_err(|_| WaddleError::InvalidArgument)
+    }
 }
 
 // ── Exported commands ────────────────────────────────────────────────
@@ -376,31 +447,51 @@ impl WaddleClient {
     /// failures) resolves to `false`: the probe is best-effort
     /// gating for the admin UI entry point, never an authorization
     /// mechanism — the server re-checks every actual command.
-    pub async fn is_community_owner(&self) -> bool {
+    #[uniffi::method(default(tenant_domain = None))]
+    pub async fn is_community_owner(&self, tenant_domain: Option<String>) -> bool {
+        let Ok(domain) = self.admin_domain(tenant_domain.as_deref()) else {
+            return false;
+        };
         let args = core::AdminUsersListArgs {
             prefix: None,
             page_size: Some(1),
             after_cursor: None,
         };
-        let iq = core::build_admin_users_list_iq(&self.server_domain(), &args);
+        let iq = core::build_admin_users_list_iq(&domain, &args);
         self.send_admin_command(iq).await.is_ok()
+    }
+
+    /// The server domains of the other co-hosted tenants this account
+    /// administers, from `waddle#administered_tenants` of the home server's
+    /// `disco#info`. Pass one as `tenant_domain` to the admin methods to
+    /// create channels and Spaces there and change their `federated`
+    /// setting. Empty when the account administers no other tenant.
+    pub async fn administered_tenants(&self) -> Result<Vec<String>, WaddleError> {
+        let iq = waddle_xmpp_client::discovery::build_disco_info_iq(&self.server_domain(), None);
+        let result = self.send_admin_command(iq).await?;
+        waddle_xmpp_client::discovery::parse_disco_info_result(&result, &self.server_domain())
+            .map(|info| info.administered_tenants())
+            .ok_or(WaddleError::MalformedResponse)
     }
 
     /// `urn:waddle:admin:users:list:0`: paginated user directory for
     /// the community owner. Non-owners receive a `forbidden` stanza
     /// error.
+    #[uniffi::method(default(tenant_domain = None))]
     pub async fn admin_users_list(
         &self,
         prefix: Option<String>,
         page_size: Option<u32>,
         after_cursor: Option<String>,
+        tenant_domain: Option<String>,
     ) -> Result<WaddleAdminUsersPage, WaddleError> {
+        let domain = self.admin_domain(tenant_domain.as_deref())?;
         let args = core::AdminUsersListArgs {
             prefix,
             page_size,
             after_cursor,
         };
-        let iq = core::build_admin_users_list_iq(&self.server_domain(), &args);
+        let iq = core::build_admin_users_list_iq(&domain, &args);
         let result = self.send_admin_command(iq).await?;
         core::parse_admin_users_list_result(&result)
             .map(users_page_to_ffi)
@@ -412,12 +503,13 @@ impl WaddleClient {
         &self,
         args: WaddleAdminSpacesListArgs,
     ) -> Result<WaddleAdminSpacesListPage, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminSpacesListArgs {
             prefix: args.prefix,
             page_size: args.page_size,
             after_cursor: args.after_cursor,
         };
-        let iq = core::build_admin_spaces_list_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_spaces_list_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let page = core::parse_admin_spaces_list_result(&result).map_err(admin_parse_error)?;
         Ok(WaddleAdminSpacesListPage {
@@ -431,12 +523,14 @@ impl WaddleClient {
         &self,
         args: WaddleAdminSpacesCreateArgs,
     ) -> Result<WaddleAdminSpaceRef, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminSpacesCreateArgs {
             name: args.name,
             description: args.description,
             icon_url: args.icon_url,
+            federated: args.federated,
         };
-        let iq = core::build_admin_spaces_create_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_spaces_create_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         core::parse_admin_space_ref_result(&result)
             .map(space_ref_to_ffi)
@@ -448,14 +542,16 @@ impl WaddleClient {
         &self,
         args: WaddleAdminSpacesUpdateArgs,
     ) -> Result<WaddleAdminSpaceRef, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminSpacesUpdateArgs {
             space_jid: args.space_jid,
             space_node: args.space_node,
             name: args.name,
             description: args.description,
             icon_url: args.icon_url,
+            federated: args.federated,
         };
-        let iq = core::build_admin_spaces_update_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_spaces_update_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         core::parse_admin_space_ref_result(&result)
             .map(space_ref_to_ffi)
@@ -467,17 +563,20 @@ impl WaddleClient {
     /// confirmation: the server-required `confirm="yes"` literal is
     /// supplied here, so UIs MUST show their own confirm dialog
     /// first.
+    #[uniffi::method(default(tenant_domain = None))]
     pub async fn admin_spaces_delete(
         &self,
         space_jid: String,
         space_node: Option<String>,
+        tenant_domain: Option<String>,
     ) -> Result<(), WaddleError> {
+        let domain = self.admin_domain(tenant_domain.as_deref())?;
         let core_args = core::AdminSpacesDeleteArgs {
             space_jid,
             space_node,
             confirm: core::CONFIRM_YES.to_string(),
         };
-        let iq = core::build_admin_spaces_delete_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_spaces_delete_iq(&domain, &core_args);
         self.send_admin_command(iq).await.map(|_| ())
     }
 
@@ -486,13 +585,14 @@ impl WaddleClient {
         &self,
         args: WaddleAdminSpacesMembersArgs,
     ) -> Result<WaddleAdminSpacesMembersPage, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminSpacesMembersArgs {
             space_jid: args.space_jid,
             space_node: args.space_node,
             page_size: args.page_size,
             after_cursor: args.after_cursor,
         };
-        let iq = core::build_admin_spaces_members_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_spaces_members_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let page = core::parse_admin_spaces_members_result(&result).map_err(admin_parse_error)?;
         let entries = page
@@ -512,20 +612,23 @@ impl WaddleClient {
     }
 
     /// `urn:waddle:admin:spaces:set-role:0`.
+    #[uniffi::method(default(tenant_domain = None))]
     pub async fn admin_spaces_set_role(
         &self,
         space_jid: String,
         space_node: Option<String>,
         member_jid: String,
         role: WaddleSpaceRole,
+        tenant_domain: Option<String>,
     ) -> Result<WaddleAdminSpacesSetRoleResult, WaddleError> {
+        let domain = self.admin_domain(tenant_domain.as_deref())?;
         let core_args = core::AdminSpacesSetRoleArgs {
             space_jid,
             space_node,
             member_jid,
             role: space_role_wire(role).to_string(),
         };
-        let iq = core::build_admin_spaces_set_role_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_spaces_set_role_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let payload =
             core::parse_admin_spaces_set_role_result(&result).map_err(admin_parse_error)?;
@@ -540,6 +643,7 @@ impl WaddleClient {
         &self,
         args: WaddleAdminChannelsListArgs,
     ) -> Result<WaddleAdminChannelsListPage, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsListArgs {
             space_jid: args.space_jid,
             space_node: args.space_node,
@@ -547,7 +651,7 @@ impl WaddleClient {
             page_size: args.page_size,
             after_cursor: args.after_cursor,
         };
-        let iq = core::build_admin_channels_list_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_list_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let page = core::parse_admin_channels_list_result(&result).map_err(admin_parse_error)?;
         Ok(WaddleAdminChannelsListPage {
@@ -561,6 +665,7 @@ impl WaddleClient {
         &self,
         args: WaddleAdminChannelsCreateArgs,
     ) -> Result<WaddleAdminChannelRef, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsCreateArgs {
             name: args.name,
             topic: args.topic,
@@ -569,8 +674,9 @@ impl WaddleClient {
             space_node: args.space_node,
             is_public: args.is_public,
             members_only: args.members_only,
+            federated: args.federated,
         };
-        let iq = core::build_admin_channels_create_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_create_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         core::parse_admin_channel_ref_result(&result)
             .map(channel_ref_to_ffi)
@@ -582,6 +688,7 @@ impl WaddleClient {
         &self,
         args: WaddleAdminChannelsUpdateArgs,
     ) -> Result<WaddleAdminChannelRef, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsUpdateArgs {
             channel_jid: args.channel_jid,
             name: args.name,
@@ -589,8 +696,9 @@ impl WaddleClient {
             channel_type: args.channel_type,
             is_public: args.is_public,
             members_only: args.members_only,
+            federated: args.federated,
         };
-        let iq = core::build_admin_channels_update_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_update_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         core::parse_admin_channel_ref_result(&result)
             .map(channel_ref_to_ffi)
@@ -600,12 +708,18 @@ impl WaddleClient {
     /// `urn:waddle:admin:channels:delete:0` — destroys the MUC room.
     /// Calling this export is the confirmation (see
     /// [`Self::admin_spaces_delete`]).
-    pub async fn admin_channels_delete(&self, channel_jid: String) -> Result<(), WaddleError> {
+    #[uniffi::method(default(tenant_domain = None))]
+    pub async fn admin_channels_delete(
+        &self,
+        channel_jid: String,
+        tenant_domain: Option<String>,
+    ) -> Result<(), WaddleError> {
+        let domain = self.admin_domain(tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsDeleteArgs {
             channel_jid,
             confirm: core::CONFIRM_YES.to_string(),
         };
-        let iq = core::build_admin_channels_delete_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_delete_iq(&domain, &core_args);
         self.send_admin_command(iq).await.map(|_| ())
     }
 
@@ -614,12 +728,13 @@ impl WaddleClient {
         &self,
         args: WaddleAdminChannelsOccupantsArgs,
     ) -> Result<WaddleAdminChannelsOccupantsPage, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsOccupantsArgs {
             channel_jid: args.channel_jid,
             page_size: args.page_size,
             after_cursor: args.after_cursor,
         };
-        let iq = core::build_admin_channels_occupants_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_occupants_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let page =
             core::parse_admin_channels_occupants_result(&result).map_err(admin_parse_error)?;
@@ -646,6 +761,7 @@ impl WaddleClient {
         &self,
         args: WaddleAdminChannelsAffiliationsArgs,
     ) -> Result<WaddleAdminChannelsAffiliationsPage, WaddleError> {
+        let domain = self.admin_domain(args.tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsAffiliationsArgs {
             channel_jid: args.channel_jid,
             filter: args
@@ -654,7 +770,7 @@ impl WaddleClient {
             page_size: args.page_size,
             after_cursor: args.after_cursor,
         };
-        let iq = core::build_admin_channels_affiliations_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_affiliations_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let page =
             core::parse_admin_channels_affiliations_result(&result).map_err(admin_parse_error)?;
@@ -676,20 +792,23 @@ impl WaddleClient {
     }
 
     /// `urn:waddle:admin:channels:set-affiliation:0`.
+    #[uniffi::method(default(tenant_domain = None))]
     pub async fn admin_channels_set_affiliation(
         &self,
         channel_jid: String,
         member_jid: String,
         affiliation: WaddleMucAffiliation,
         reason: Option<String>,
+        tenant_domain: Option<String>,
     ) -> Result<WaddleAdminChannelsSetAffiliationResult, WaddleError> {
+        let domain = self.admin_domain(tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsSetAffiliationArgs {
             channel_jid,
             member_jid,
             affiliation: muc_affiliation_wire(affiliation).to_string(),
             reason,
         };
-        let iq = core::build_admin_channels_set_affiliation_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_set_affiliation_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let payload = core::parse_admin_channels_set_affiliation_result(&result)
             .map_err(admin_parse_error)?;
@@ -701,18 +820,21 @@ impl WaddleClient {
 
     /// `urn:waddle:admin:channels:kick:0` — operator kick by full
     /// occupant JID (server-side XEP-0045 §8.2 role→none).
+    #[uniffi::method(default(tenant_domain = None))]
     pub async fn admin_channels_kick(
         &self,
         channel_jid: String,
         occupant_jid: String,
         reason: Option<String>,
+        tenant_domain: Option<String>,
     ) -> Result<WaddleAdminChannelsKickResult, WaddleError> {
+        let domain = self.admin_domain(tenant_domain.as_deref())?;
         let core_args = core::AdminChannelsKickArgs {
             channel_jid,
             occupant_jid,
             reason,
         };
-        let iq = core::build_admin_channels_kick_iq(&self.server_domain(), &core_args);
+        let iq = core::build_admin_channels_kick_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
         let payload = core::parse_admin_channels_kick_result(&result).map_err(admin_parse_error)?;
         Ok(WaddleAdminChannelsKickResult {
