@@ -272,7 +272,7 @@ extension AppDelegate: UIApplicationDelegate {
 
     func applicationWillTerminate(_: UIApplication) {
         var finished = false
-        let shouldWait = appState?.session?.coordinator.beginCallTermination { finished = true } ?? false
+        let shouldWait = appState?.calls.session?.coordinator.beginCallTermination { finished = true } ?? false
         guard shouldWait else { return }
 
         // UIKit needs this callback to return. If it arrived on the main
@@ -307,7 +307,7 @@ extension AppDelegate: NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isWaitingForCallTermination { return .terminateLater }
-        let shouldWait = appState?.session?.coordinator.beginCallTermination {
+        let shouldWait = appState?.calls.session?.coordinator.beginCallTermination {
             sender.reply(toApplicationShouldTerminate: true)
         } ?? false
         guard shouldWait else { return .terminateNow }

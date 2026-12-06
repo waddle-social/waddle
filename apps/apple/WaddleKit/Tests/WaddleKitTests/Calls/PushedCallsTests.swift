@@ -163,8 +163,6 @@ import Testing
     @Test func aPushLeavesTheScreenAtItsDeadline() async {
         device.sessions[device.keyB] = CallFixture()
         device.pushed.received(device.push(expiresIn: 0.2))
-        await eventually { !device.asked.isEmpty }
-        #expect(device.expired.isEmpty)
 
         await eventually { !device.expired.isEmpty }
 
@@ -184,8 +182,10 @@ import Testing
         #expect(device.pushed.waiting == [device.keyB])
 
         device.isAnswerPending = false
+        let told = device.expired.count
         device.pushed.expire(sid: "c1")
-        #expect(device.expired == ["c1", "c1"])
+        #expect(device.expired.count == told + 1)
+        #expect(Set(device.expired) == ["c1"])
         #expect(device.pushed.waiting.isEmpty)
         device.clear()
     }

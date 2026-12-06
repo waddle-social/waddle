@@ -50,7 +50,7 @@ extension VoIPPushRegistry: PKPushRegistryDelegate {
             let push = CallPush(userInfo: payload.dictionaryPayload)
             let name = push.map { DirectoryStore().title(for: .direct($0.conversation)) }
                 ?? NSLocalizedString("Incoming voice call", comment: "")
-            AppState.shared.receiveCallPush(push, callerName: name, completion: { completion() })
+            AppState.shared.calls.receive(push, callerName: name, completion: { completion() })
         }
     }
 }
