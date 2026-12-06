@@ -134,10 +134,31 @@ class DoctestGuardTests(unittest.TestCase):
             "/* /** ```rust",
             " * ```",
             " */",
+            "/*** ```rust",
+            " * panic!();",
+            " */",
             "/// 1. List item",
             "///     wrapped list continuation",
+            "///     ```rust",
+            "///     panic!();",
+            "///     ```",
         ])
         self.assertEqual(structure.doctest_violations(source), [])
+
+    def test_indented_fence_and_mixed_tab_after_blank_line_are_rejected(self):
+        source = "\n".join([
+            "/// Intro paragraph.",
+            "///",
+            "///     ```text",
+            "///     not a fence",
+            "///     ```",
+            "///",
+            "///  \tpanic!();",
+        ])
+        self.assertEqual(
+            [line_no for line_no, _ in structure.doctest_violations(source)],
+            [3, 7],
+        )
 
 
 if __name__ == "__main__":

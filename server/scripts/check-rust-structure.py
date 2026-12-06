@@ -161,7 +161,7 @@ def violations(source: str) -> list[tuple[int, str]]:
     return failures
 
 
-DOCTEST_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+DOCTEST_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 RUNNABLE_DOCTEST_TOKENS = frozenset({
     "rust",
     "should_panic",
@@ -220,7 +220,7 @@ def doc_comment_blocks(source: str) -> list[list[tuple[int, str]]]:
             flush()
             start_line = line
             is_doc_block = source.startswith("/*!", cursor) or (
-                source.startswith("/**", cursor) and not source.startswith("/**/", cursor)
+                source.startswith("/**", cursor) and not source.startswith(("/**/", "/***"), cursor)
             )
             depth = 1
             body_start = cursor + 3
@@ -307,7 +307,7 @@ def doctest_violations(source: str) -> list[tuple[int, str]]:
             if not body.strip():
                 prev_blank = True
                 in_indented = False
-            elif body.startswith(("    ", "\t")):
+            elif re.match(r"^(?: {4}| {0,3}\t)", body):
                 if prev_blank and not in_indented:
                     in_indented = True
                     failures.append((line_no, message))
