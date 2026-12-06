@@ -67,7 +67,7 @@ mod frame;
 pub(crate) use frame::handle_xmpp_frame_with_admission;
 pub(crate) mod frame_backstop;
 pub use frame_backstop::{spawn_decoupled_streaming_inference, StreamingInferenceSession};
-pub(crate) mod co_hosted_rooms;
+pub(crate) mod co_hosted;
 pub(crate) mod interpret_loop;
 pub(crate) mod link_preview_refs;
 pub(crate) mod link_preview_telemetry;

@@ -679,9 +679,11 @@ fn error_condition(stanza: &Element) -> Option<String> {
         .map(|condition| condition.name().to_owned())
 }
 
-/// Accounts of one tenant reach nothing of another tenant that does not
-/// federate with it: its rooms, its Spaces service and its accounts are
-/// domains with no route, and nothing is offered to S2S for them.
+/// Accounts of one tenant reach another tenant's services as remote
+/// principals do, which for a tenant that is not the default one means
+/// refused (its rooms and Spaces host no guests yet, and upload is not
+/// enabled for remote principals), and its accounts are domains with no
+/// route. Nothing is offered to S2S for any of them.
 #[tokio::test]
 async fn a_tenant_reaches_nothing_of_another_tenant() {
     let server = Server::start().await;
@@ -703,7 +705,7 @@ async fn a_tenant_reaches_nothing_of_another_tenant() {
         assert_eq!(answer.attr("type"), Some("error"), "{to}: {answer:?}");
         assert_eq!(
             error_condition(&answer).as_deref(),
-            Some("remote-server-not-found"),
+            Some("service-unavailable"),
             "{to}: {answer:?}"
         );
     }
@@ -920,7 +922,7 @@ async fn a_tenant_space_serves_its_own_accounts() {
         .await;
     assert_eq!(
         error_condition(&refused).as_deref(),
-        Some("remote-server-not-found"),
+        Some("service-unavailable"),
         "{refused:?}"
     );
 }
@@ -1171,9 +1173,14 @@ async fn nothing_for_another_tenant_is_offered_to_the_remote_route() {
         ("o-account", "bob@rawkode.chat", query(NS_DISCO_INFO)),
     ] {
         let answer = alice.iq("get", Some(to), id, payload).await;
+        let expected = if to == "bob@rawkode.chat" {
+            "remote-server-not-found"
+        } else {
+            "service-unavailable"
+        };
         assert_eq!(
             error_condition(&answer).as_deref(),
-            Some("remote-server-not-found"),
+            Some(expected),
             "{to}: {answer:?}"
         );
     }

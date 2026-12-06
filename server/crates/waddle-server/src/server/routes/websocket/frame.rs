@@ -1367,7 +1367,7 @@ async fn handle_xmpp_frame_impl(
             // that tenant's room host's to decide, as a remote occupant's.
             let co_hosted_message = match (stanza.as_ref(), phase.bound_jid()) {
                 (Stanza::Message(message), Some(sender)) => {
-                    super::co_hosted_rooms::co_hosted_target(state, sender, message.to.as_ref())
+                    super::co_hosted::co_hosted_target(state, sender, message.to.as_ref())
                         .map(|target| (target, sender.clone()))
                 }
                 _ => None,
@@ -1459,7 +1459,7 @@ async fn handle_xmpp_frame_impl(
                     }
 
                     Stanza::Message(message) => match (co_hosted_message, unserved_message) {
-                        (Some((target, sender)), _) => super::co_hosted_rooms::offer(
+                        (Some((target, sender)), _) => super::co_hosted::offer(
                             state,
                             &sender,
                             *occupancy_session,

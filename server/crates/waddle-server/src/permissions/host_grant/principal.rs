@@ -28,8 +28,8 @@
 //!   honoured.
 //! - While S2S is off the replica runs no snapshot and admits no remote
 //!   domain, so no remote principal's grant contributes anything.
-//! - An account of another tenant this server process hosts, with which the
-//!   served tenant federates ([`PrincipalPolicy::with_co_hosted`]), is a
+//! - An account of another tenant this server process hosts
+//!   ([`PrincipalPolicy::with_co_hosted`]), is a
 //!   remote principal admitted whatever the S2S snapshot says: no stream
 //!   carries its requests, because this process authenticated the account
 //!   itself, and its evidence is [`StreamEvidence::co_hosted`]. Its home is
@@ -127,7 +127,7 @@ pub struct PrincipalPolicy {
     served: ServedAccountDomains,
     federation: Option<FederationSnapshot>,
     /// The account domains of the tenants this server hosts beside the
-    /// served one that it federates with.
+    /// served one.
     co_hosted: BTreeSet<CanonicalDomain>,
     /// The configured administrators of the served tenant that are accounts
     /// of another tenant of this server, as exact bare JIDs.
@@ -174,8 +174,8 @@ impl PrincipalPolicy {
     }
 
     /// This policy, admitting the accounts of `homes`: the account domains
-    /// of tenants this server process hosts that federate with the served
-    /// tenant. A served domain among them stays served.
+    /// of the other tenants this server process hosts. A served domain among
+    /// them stays served.
     #[must_use]
     pub fn with_co_hosted(mut self, homes: impl IntoIterator<Item = CanonicalDomain>) -> Self {
         self.co_hosted = homes.into_iter().collect();
@@ -277,8 +277,8 @@ impl PrincipalPolicy {
             witness.admission = Err(RemoteRefusal::ServedDomainOnStream);
             return PrincipalWitness::Remote(witness);
         }
-        // A federating tenant of this process: admitted by the tenants'
-        // federation, not by the S2S snapshot, and never carried by a real
+        // Another tenant of this process: admitted as a tenant of this
+        // process, not by the S2S snapshot, and never carried by a real
         // stream. Host policy's strength requirement is about streams, which
         // its requests never travel on.
         if CanonicalDomain::parse_canonical(subject.domain().as_str())

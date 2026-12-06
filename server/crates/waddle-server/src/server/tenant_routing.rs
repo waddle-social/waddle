@@ -354,7 +354,6 @@ struct ResolvedManifest {
     tenant_id: TenantId,
     hosts: Vec<(String, ResolvedTenant)>,
     auth_providers: Option<Arc<ProviderRegistry>>,
-    federation_peers: HashSet<TenantId>,
     declared_rooms: Option<Arc<DeclaredRooms>>,
     sfu: Option<Arc<DedicatedSfu>>,
 }
@@ -368,10 +367,6 @@ pub struct TenantRoutingTable {
     /// with the host map so a request never sees hosts and providers from
     /// different manifest generations.
     auth_providers: HashMap<TenantId, Arc<ProviderRegistry>>,
-    /// The tenants each tenant's manifest lists as federation peers
-    /// (`federation.peers`). Two tenants federate only when each lists the
-    /// other; see [`TenantHostResolver::co_hosted_federation`].
-    federation_peers: HashMap<TenantId, HashSet<TenantId>>,
     /// The rooms each tenant's manifest declares (`rooms`). A tenant absent
     /// here declares none and has [`DeclaredRooms::builtin`].
     declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>>,
@@ -418,12 +413,6 @@ impl TenantRoutingTable {
         self.declared_rooms
             .get(tenant_id)
             .map_or_else(DeclaredRooms::builtin, Arc::clone)
-    }
-
-    fn lists_federation_peer(&self, from: &TenantId, to: &TenantId) -> bool {
-        self.federation_peers
-            .get(from)
-            .is_some_and(|peers| peers.contains(to))
     }
 
     /// `fallback`, the default tenant, with the administrators, quotas and
@@ -544,7 +533,6 @@ impl TenantHostResolver {
                 by_host,
                 tenants,
                 auth_providers: HashMap::new(),
-                federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
                 sfus: HashMap::new(),
                 specs: HashMap::new(),
@@ -597,7 +585,6 @@ impl TenantHostResolver {
                 by_host: HashMap::new(),
                 tenants: HashSet::new(),
                 auth_providers: HashMap::new(),
-                federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
                 sfus: HashMap::new(),
                 specs: HashMap::new(),
@@ -635,7 +622,6 @@ impl TenantHostResolver {
                 by_host: HashMap::new(),
                 tenants: HashSet::new(),
                 auth_providers: HashMap::new(),
-                federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
                 sfus: HashMap::new(),
                 specs: HashMap::new(),
@@ -939,7 +925,6 @@ impl TenantHostResolver {
         let mut by_host: HashMap<String, ResolvedTenant> = HashMap::new();
         let mut tenants: HashSet<TenantId> = HashSet::new();
         let mut auth_providers: HashMap<TenantId, Arc<ProviderRegistry>> = HashMap::new();
-        let mut federation_peers: HashMap<TenantId, HashSet<TenantId>> = HashMap::new();
         let mut declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>> = HashMap::new();
         let mut sfus: HashMap<TenantId, Arc<DedicatedSfu>> = HashMap::new();
         let mut specs: HashMap<TenantId, TenantManifestSpec> = HashMap::new();
@@ -996,9 +981,6 @@ impl TenantHostResolver {
             if let Some(providers) = manifest.auth_providers {
                 auth_providers.insert(manifest.tenant_id.clone(), providers);
             }
-            if !manifest.federation_peers.is_empty() {
-                federation_peers.insert(manifest.tenant_id.clone(), manifest.federation_peers);
-            }
             if let Some(rooms) = manifest.declared_rooms {
                 declared_rooms.insert(manifest.tenant_id.clone(), rooms);
             }
@@ -1021,7 +1003,6 @@ impl TenantHostResolver {
                 by_host,
                 tenants,
                 auth_providers,
-                federation_peers,
                 declared_rooms,
                 sfus,
                 specs,
@@ -1141,7 +1122,7 @@ impl TenantHostResolver {
             Some(Arc::new(registry))
         };
 
-        let federation_peers = federation_peers_of(spec, &tenant_id)?;
+        validate_federation_peers(spec, &tenant_id)?;
         trusted_homes_of(spec, &xmpp_domain, &muc_domain, &spaces_jid)?;
 
         let declared_rooms = match &spec.rooms {
@@ -1206,7 +1187,6 @@ impl TenantHostResolver {
             tenant_id,
             hosts,
             auth_providers,
-            federation_peers,
             declared_rooms,
             sfu,
         })
@@ -1229,50 +1209,35 @@ impl TenantHostResolver {
     }
 }
 
-/// Federation between the tenants this server hosts ("co-hosted" tenants).
+/// Co-hosted tenants: the tenants one server process hosts.
 ///
-/// A tenant's accounts reach another tenant of the same process only as
-/// remote principals of that tenant, never as its accounts: see
-/// `server::routes::websocket::co_hosted_rooms`.
+/// To a tenant, every other tenant of its process is a remote server: its
+/// accounts reach the other tenant's server domain, Spaces service and
+/// rooms as remote principals do over S2S, which runs in open admission
+/// mode and so needs no list of peers. See
+/// `server::routes::websocket::co_hosted`.
 impl TenantHostResolver {
-    /// Whether the tenants `a` and `b` federate: they are distinct active
-    /// tenants of this multi-tenant server and each lists the other in its
-    /// manifest's `federation.peers`.
-    pub fn co_hosted_federation(&self, a: &TenantId, b: &TenantId) -> bool {
+    /// Whether `a` and `b` are distinct active tenants of this
+    /// multi-tenant server.
+    pub fn co_hosted(&self, a: &TenantId, b: &TenantId) -> bool {
         if !self.multi_tenant || a == b {
             return false;
         }
         let Ok(table) = self.snapshot() else {
             return false;
         };
-        table.tenants.contains(a)
-            && table.tenants.contains(b)
-            && table.lists_federation_peer(a, b)
-            && table.lists_federation_peer(b, a)
+        table.tenants.contains(a) && table.tenants.contains(b)
     }
 
-    /// Whether either of the tenants `a` and `b` lists the other in its
-    /// manifest's `federation.peers`, whether or not the other lists it
-    /// back: a pair neither names stays outside co-hosted federation.
-    pub fn co_hosted_federation_listed(&self, a: &TenantId, b: &TenantId) -> bool {
-        if !self.multi_tenant || a == b {
-            return false;
-        }
-        let Ok(table) = self.snapshot() else {
-            return false;
-        };
-        table.lists_federation_peer(a, b) || table.lists_federation_peer(b, a)
-    }
-
-    /// The active tenants `tenant` federates with
-    /// ([`Self::co_hosted_federation`]).
-    pub fn co_hosted_peers(&self, tenant: &TenantId) -> Vec<ResolvedTenant> {
+    /// The active tenants of this process other than `tenant`: those whose
+    /// accounts reach `tenant` as remote principals.
+    pub fn co_hosted_tenants_of(&self, tenant: &TenantId) -> Vec<ResolvedTenant> {
         if !self.multi_tenant {
             return Vec::new();
         }
         self.active_tenants()
             .into_iter()
-            .filter(|peer| self.co_hosted_federation(tenant, &peer.tenant_id))
+            .filter(|other| self.co_hosted(tenant, &other.tenant_id))
             .collect()
     }
 }
@@ -1325,7 +1290,7 @@ fn trusted_home_set(spec: &TenantManifestSpec) -> std::collections::BTreeSet<Can
 
 /// The trusted homes `spec` lists: canonical, fully qualified DNS names
 /// that name none of the tenant's own domains. A tenant of the same server
-/// is not a trusted home; it federates through `federation.peers`.
+/// is not a trusted home; its accounts are remote principals of this one.
 fn trusted_homes_of(
     spec: &TenantManifestSpec,
     xmpp_domain: &DomainPart,
@@ -1355,18 +1320,19 @@ fn trusted_homes_of(
     Ok(())
 }
 
-/// The federation peers `spec` lists, each a canonical tenant id other than
-/// the tenant's own.
-fn federation_peers_of(
+/// Check the federation peers `spec` lists, each a canonical tenant id
+/// other than the tenant's own. Co-hosted tenants no longer need them to
+/// reach one another, so nothing reads them; a malformed entry is still
+/// refused, as it always was.
+fn validate_federation_peers(
     spec: &TenantManifestSpec,
     tenant_id: &TenantId,
-) -> Result<HashSet<TenantId>, TenantRoutingError> {
+) -> Result<(), TenantRoutingError> {
     let invalid = |peer: &str, reason: String| TenantRoutingError::InvalidFederationPeer {
         tenant_id: spec.tenant_id.clone(),
         peer: peer.to_owned(),
         reason,
     };
-    let mut peers = HashSet::new();
     for raw in &spec.federation.peers {
         let peer = TenantId::parse(raw).map_err(|err| invalid(raw, err.to_string()))?;
         if peer.as_str() != raw {
@@ -1378,9 +1344,8 @@ fn federation_peers_of(
                 "a tenant does not federate with itself".to_owned(),
             ));
         }
-        peers.insert(peer);
     }
-    Ok(peers)
+    Ok(())
 }
 
 fn build_tenant_urls(canonical_host: &str, fallback: &ResolvedTenant) -> (Url, Url) {

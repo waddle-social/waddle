@@ -406,7 +406,9 @@ impl WebSocketState {
     /// Where a stanza of a session of `tenant` addressed to `to` goes. The
     /// session's own tenant's domains are served; a domain of another
     /// tenant of this process is [`InvalidDestination::OtherTenant`]: it is
-    /// never offered to the remote route, whose peers are other servers.
+    /// never offered to the remote route, whose peers are other servers
+    /// (its server domain and services are answered in-process first, by
+    /// `co_hosted`).
     /// `None` when the tenant's domains are not canonical, which startup
     /// refuses.
     pub(crate) fn classify_destination(
@@ -433,7 +435,7 @@ impl WebSocketState {
     /// Whether `a` and `b` are accounts of two different tenants of this
     /// process. Accounts of different tenants reach one another only as
     /// remote principals, never in-process: a roster row naming one is not
-    /// a local contact to deliver to (see `co_hosted_rooms`).
+    /// a local contact to deliver to (see `co_hosted`).
     pub(crate) fn at_different_tenants(&self, a: &BareJid, b: &BareJid) -> bool {
         match (self.tenant_for_address(a), self.tenant_for_address(b)) {
             (Some(a), Some(b)) => a.tenant_id() != b.tenant_id(),

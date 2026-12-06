@@ -50,7 +50,7 @@ use crate::destination::{
 /// another tenant of this process is never the remote route's: it is
 /// [`crate::destination::InvalidDestination::OtherTenant`], refused as a
 /// domain with no route, unless the in-process path for the other tenant's
-/// rooms (`co_hosted_rooms`) took the stanza first.
+/// server domain and services (`co_hosted`) took the stanza first.
 ///
 /// Every message and presence a client sends with a `to` passes here, so a
 /// domain spelled exactly as one of the tenant's is recognised as served
