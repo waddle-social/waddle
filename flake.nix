@@ -1764,6 +1764,19 @@
           };
         in
         {
+          # Small shell for scripts/quality/run.sh: the analysis tools only, no
+          # Rust toolchain or cluster tooling. Uses the host cargo and bun.
+          quality = pkgs.mkShell {
+            packages = [
+              pkgs.python3
+              pkgs.cargo-deny
+              pkgs.cargo-machete
+              pkgs.cargo-modules
+              pkgs.cargo-llvm-cov
+              pkgs.cargo-fuzz
+              pkgs.rust-code-analysis
+            ];
+          };
           default = pkgs.mkShell {
             buildInputs = [
               pkgs.openssl
