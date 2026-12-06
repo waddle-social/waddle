@@ -341,7 +341,7 @@ Prerequisites:
 - An enrolled P-256 device key and enrolled OpenRouter credential before invoking `/ai` or `jev-judgments`.
 
 1. Enroll a test OpenRouter API key via the broker's client-sealed `urn:waddle:credential:1` server-domain IQ flow:
-   - Fetch the broker's active P-256 ECDH encryption subkey bundle:
+   - Fetch the broker's active hybrid P-256 + ML-KEM-768 encryption subkey bundle (signed by the pinned ML-DSA-65 Root BKSK):
      `<iq type="get" to="waddle.social"><get-subkey xmlns="urn:waddle:credential:1"/></iq>` (returns `<subkey-bundle/>`).
    - Enroll the client's P-256 device signing key (with proof-of-possession and `<idp-proof/>`):
      `<iq type="set" to="waddle.social"><enroll-device xmlns="urn:waddle:credential:1" ...>...</enroll-device></iq>`.
