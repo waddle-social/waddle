@@ -17,7 +17,6 @@ futures = { workspace = true }
 # Web Framework
 axum = { workspace = true }
 tungstenite = { version = "0.29", default-features = false }
-axum-extra = { workspace = true }
 tower-http = { workspace = true }
 
 # Database
@@ -128,7 +127,6 @@ base64 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 lru = { workspace = true }
-percent-encoding = "2.3"
 urlencoding = "2.1"
 html-escape = "0.2"
 # Used by `state_inventory_metrics::read_process_rss_bytes` to query
