@@ -8,6 +8,10 @@ metadata:
   namespace: waddle-next
 spec:
   secretName: waddle-xmpp-tls
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
   issuerRef:
     name: letsencrypt-production
     kind: ClusterIssuer
