@@ -1,18 +1,25 @@
-//! Client-pinned Root Broker-Key-Signing Key (BKSK, P-256 ECDSA), rotatable
-//! Broker Encryption Subkeys (BESK, P-256 ECDH), and client-side envelope
-//! sealing (`ECDH-ES + HKDF-SHA256 + AES-256-GCM`) decrypted solely at the
-//! broker.
+//! Client-pinned Root Broker-Key-Signing Key (BKSK, ML-DSA-65), rotatable
+//! hybrid Broker Encryption Subkeys (BESK, P-256 ECDH + ML-KEM-768), and
+//! client-side envelope sealing (`P-256 ECDH-ES + ML-KEM-768 + HKDF-SHA256 +
+//! AES-256-GCM`) decrypted solely at the broker.
+//!
+//! The hybrid KEM concatenates the ML-KEM-768 and P-256 ECDH shared secrets
+//! into HKDF-SHA256; the HKDF info and AES-GCM AAD bind the algorithm token,
+//! the full hybrid subkey public key and the full encapsulation (ephemeral
+//! P-256 key and ML-KEM ciphertext), so the seal stays confidential while
+//! either component holds.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use aws_lc_rs::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{KeyPair, ParsedPublicKey, PqdsaKeyPair, ML_DSA_65, ML_DSA_65_SIGNING};
 use hkdf::Hkdf;
 use p256::ecdh::diffie_hellman;
-use p256::ecdsa::signature::{Signer, Verifier};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +29,24 @@ use zeroize::Zeroizing;
 
 use crate::error::{CryptoError, SealError};
 use crate::secret::SecretBytes;
+
+/// Subkey algorithm token signed into every bundle (`SubkeyAlg::P256MlKem768`).
+const SUBKEY_ALG: &[u8] = b"p256-mlkem768";
+/// Seal algorithm token bound into every envelope AAD.
+const SEAL_ALG: &[u8] = b"p256-mlkem768-hkdf-sha256-aes256gcm";
+
+const P256_SEC1_LEN: usize = 65;
+const ML_KEM_768_EK_LEN: usize = 1184;
+const ML_KEM_768_CT_LEN: usize = 1088;
+const ML_DSA_65_SIG_LEN: usize = 3309;
+const ML_DSA_65_PUBLIC_LEN: usize = 1952;
+
+/// Length of a hybrid BESK public key: P-256 SEC1 uncompressed point followed
+/// by the ML-KEM-768 encapsulation key.
+pub const HYBRID_SUBKEY_PUBLIC_LEN: usize = P256_SEC1_LEN + ML_KEM_768_EK_LEN;
+/// Length of a hybrid encapsulation: ephemeral P-256 SEC1 uncompressed point
+/// followed by the ML-KEM-768 ciphertext.
+pub const HYBRID_ENCAPSULATION_LEN: usize = P256_SEC1_LEN + ML_KEM_768_CT_LEN;
 
 fn encode_len_prefixed(parts: &[&[u8]]) -> Vec<u8> {
     let total: usize = parts.iter().map(|p| 4 + p.len()).sum();
@@ -47,9 +72,22 @@ fn generate_p256_secret_key() -> Result<SecretKey, SealError> {
     Err(SealError::Crypto(CryptoError::RngFailure))
 }
 
-/// Computes the 16-hex-char `root_kid = hex(SHA-256(public_key_sec1))[..16]`.
-pub fn compute_root_kid(public_key_sec1: &[u8]) -> String {
-    let digest = Sha256::digest(public_key_sec1);
+/// Uncompressed SEC1 encoding, matching [`P256_SEC1_LEN`].
+fn p256_sec1(pk: &PublicKey) -> Vec<u8> {
+    pk.to_sec1_point(false).as_bytes().to_vec()
+}
+
+/// Parses a fixed-length uncompressed SEC1 P-256 point.
+fn parse_p256_sec1(bytes: &[u8]) -> Result<PublicKey, SealError> {
+    if bytes.len() != P256_SEC1_LEN || bytes[0] != 0x04 {
+        return Err(SealError::InvalidPublicKey);
+    }
+    PublicKey::from_sec1_bytes(bytes).map_err(|_| SealError::InvalidPublicKey)
+}
+
+/// Computes the 16-hex-char `root_kid = hex(SHA-256(root_public_key))[..16]`.
+pub fn compute_root_kid(root_public_key: &[u8]) -> String {
+    let digest = Sha256::digest(root_public_key);
     hex::encode(&digest[..8])
 }
 
@@ -62,8 +100,10 @@ pub struct SignedSubkeyBundle {
     pub key_epoch: u64,
     pub not_before_ms: i64,
     pub not_after_ms: i64,
-    pub subkey_public_sec1: Vec<u8>,
-    /// Raw 64-byte `r || s` P-256 ECDSA signature by the offline Root BKSK.
+    /// Hybrid public key: uncompressed SEC1 P-256 point (65 bytes) followed by
+    /// the ML-KEM-768 encapsulation key (1184 bytes).
+    pub subkey_public_key: Vec<u8>,
+    /// ML-DSA-65 signature (3309 bytes) by the offline Root BKSK.
     pub root_signature: Vec<u8>,
 }
 
@@ -71,12 +111,12 @@ impl SignedSubkeyBundle {
     /// Canonical length-prefixed TBS payload signed by the Root BKSK.
     pub fn to_be_signed(&self) -> Vec<u8> {
         encode_len_prefixed(&[
-            b"waddle-broker-subkey-v1",
+            b"waddle-broker-subkey-v2",
             self.trust_domain.as_bytes(),
             self.root_kid.as_bytes(),
             self.subkey_id.as_bytes(),
-            b"p256-ecdh",
-            &self.subkey_public_sec1,
+            SUBKEY_ALG,
+            &self.subkey_public_key,
             &self.not_before_ms.to_be_bytes(),
             &self.not_after_ms.to_be_bytes(),
             &self.key_epoch.to_be_bytes(),
@@ -88,35 +128,24 @@ impl SignedSubkeyBundle {
 /// subkey bundles.
 pub struct RootBkskSigner {
     root_kid: String,
-    signing_key: SigningKey,
+    key_pair: PqdsaKeyPair,
 }
 
 impl RootBkskSigner {
     pub fn generate() -> Result<Self, SealError> {
-        let sk = generate_p256_secret_key()?;
-        let signing_key = SigningKey::from(&sk);
-        let pub_sec1 = signing_key
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
-        let root_kid = compute_root_kid(&pub_sec1);
-        Ok(Self {
-            root_kid,
-            signing_key,
-        })
+        let key_pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+            .map_err(|_| SealError::Crypto(CryptoError::RngFailure))?;
+        let root_kid = compute_root_kid(key_pair.public_key().as_ref());
+        Ok(Self { root_kid, key_pair })
     }
 
     pub fn root_kid(&self) -> &str {
         &self.root_kid
     }
 
-    pub fn public_key_sec1(&self) -> Vec<u8> {
-        self.signing_key
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec()
+    /// Raw ML-DSA-65 public key (1952 bytes) clients pin.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.key_pair.public_key().as_ref().to_vec()
     }
 
     pub fn sign_subkey(
@@ -126,8 +155,8 @@ impl RootBkskSigner {
         key_epoch: u64,
         not_before_ms: i64,
         not_after_ms: i64,
-        subkey_public_sec1: Vec<u8>,
-    ) -> SignedSubkeyBundle {
+        subkey_public_key: Vec<u8>,
+    ) -> Result<SignedSubkeyBundle, SealError> {
         let mut bundle = SignedSubkeyBundle {
             trust_domain: trust_domain.into(),
             root_kid: self.root_kid.clone(),
@@ -135,30 +164,59 @@ impl RootBkskSigner {
             key_epoch,
             not_before_ms,
             not_after_ms,
-            subkey_public_sec1,
+            subkey_public_key,
             root_signature: Vec::new(),
         };
-        let tbs = bundle.to_be_signed();
-        let sig: Signature = self.signing_key.sign(&tbs);
-        bundle.root_signature = sig.to_bytes().to_vec();
-        bundle
+        let mut sig = vec![0u8; ML_DSA_65_SIG_LEN];
+        let len = self
+            .key_pair
+            .sign(&bundle.to_be_signed(), &mut sig)
+            .map_err(|_| SealError::Crypto(CryptoError::EncryptFailed))?;
+        sig.truncate(len);
+        bundle.root_signature = sig;
+        Ok(bundle)
+    }
+}
+
+/// Verified hybrid BESK public key.
+struct HybridSubkeyPublic {
+    ecdh: PublicKey,
+    kem: EncapsulationKey,
+}
+
+impl HybridSubkeyPublic {
+    fn parse(bytes: &[u8]) -> Result<Self, SealError> {
+        if bytes.len() != HYBRID_SUBKEY_PUBLIC_LEN {
+            return Err(SealError::InvalidPublicKey);
+        }
+        let (ecdh, kem) = bytes.split_at(P256_SEC1_LEN);
+        Ok(Self {
+            ecdh: parse_p256_sec1(ecdh)?,
+            kem: EncapsulationKey::new(&ML_KEM_768, kem)
+                .map_err(|_| SealError::InvalidPublicKey)?,
+        })
     }
 }
 
 /// Client-side compile-time pinned Root BKSK keyset (supports 1–2 pinned roots
 /// for zero-downtime root rollover + anti-rollback `key_epoch` tracking).
 pub struct RootBkskPinSet {
-    roots: HashMap<String, VerifyingKey>,
+    roots: HashMap<String, ParsedPublicKey>,
     last_seen_epoch: RwLock<u64>,
 }
 
 impl RootBkskPinSet {
-    pub fn new(pinned_public_keys_sec1: &[Vec<u8>]) -> Result<Self, SealError> {
+    /// Builds a pin set from raw ML-DSA-65 root public keys.
+    pub fn new(pinned_public_keys: &[Vec<u8>]) -> Result<Self, SealError> {
         let mut roots = HashMap::new();
-        for pk in pinned_public_keys_sec1 {
-            let vk = VerifyingKey::from_sec1_bytes(pk).map_err(|_| SealError::InvalidPublicKey)?;
-            let kid = compute_root_kid(pk);
-            roots.insert(kid, vk);
+        for pk in pinned_public_keys {
+            // Raw keys only: an SPKI-wrapped pin would get a second root_kid.
+            if pk.len() != ML_DSA_65_PUBLIC_LEN {
+                return Err(SealError::InvalidPublicKey);
+            }
+            let parsed =
+                ParsedPublicKey::new(&ML_DSA_65, pk).map_err(|_| SealError::InvalidPublicKey)?;
+            roots.insert(compute_root_kid(pk), parsed);
         }
         Ok(Self {
             roots,
@@ -168,14 +226,14 @@ impl RootBkskPinSet {
 
     /// Verifies `bundle` against the pinned root keyset, trust domain, validity
     /// window, and monotonic `key_epoch`. Rejects unsigned, wrong-root-signed,
-    /// expired, or rolled-back subkeys.
-    pub fn verify_subkey_bundle(
+    /// expired, rolled-back, or malformed subkeys.
+    fn verify_subkey_bundle_key(
         &self,
         bundle: &SignedSubkeyBundle,
         expected_trust_domain: &str,
         now_ms: i64,
-    ) -> Result<PublicKey, SealError> {
-        let root_vk = self
+    ) -> Result<HybridSubkeyPublic, SealError> {
+        let root = self
             .roots
             .get(&bundle.root_kid)
             .ok_or_else(|| SealError::UnknownRootKid(bundle.root_kid.clone()))?;
@@ -186,14 +244,9 @@ impl RootBkskPinSet {
         if now_ms < bundle.not_before_ms || now_ms > bundle.not_after_ms {
             return Err(SealError::SubkeyValidityWindow);
         }
-
-        let tbs = bundle.to_be_signed();
-        let sig = Signature::from_slice(&bundle.root_signature)
-            .or_else(|_| Signature::from_der(&bundle.root_signature))
+        root.verify_sig(&bundle.to_be_signed(), &bundle.root_signature)
             .map_err(|_| SealError::InvalidRootSignature)?;
-        root_vk
-            .verify(&tbs, &sig)
-            .map_err(|_| SealError::InvalidRootSignature)?;
+        let subkey = HybridSubkeyPublic::parse(&bundle.subkey_public_key)?;
 
         let mut seen = self
             .last_seen_epoch
@@ -206,9 +259,18 @@ impl RootBkskPinSet {
             });
         }
         *seen = bundle.key_epoch;
+        Ok(subkey)
+    }
 
-        PublicKey::from_sec1_bytes(&bundle.subkey_public_sec1)
-            .map_err(|_| SealError::InvalidPublicKey)
+    /// Verifies `bundle`; see [`seal_credential_for_broker`] for sealing to it.
+    pub fn verify_subkey_bundle(
+        &self,
+        bundle: &SignedSubkeyBundle,
+        expected_trust_domain: &str,
+        now_ms: i64,
+    ) -> Result<(), SealError> {
+        self.verify_subkey_bundle_key(bundle, expected_trust_domain, now_ms)
+            .map(drop)
     }
 }
 
@@ -226,12 +288,18 @@ pub struct ClientSealContext {
 }
 
 impl ClientSealContext {
-    fn encode_seal_aad(&self, subkey_id: Uuid, eph_pk_sec1: &[u8]) -> Vec<u8> {
+    fn encode_seal_aad(
+        &self,
+        subkey_id: Uuid,
+        subkey_public_key: &[u8],
+        encapsulation: &[u8],
+    ) -> Vec<u8> {
         let account_str = self.account_id.map(|a| a.to_string()).unwrap_or_default();
         let version_str = self.version.to_string();
         let subkey_str = subkey_id.to_string();
         encode_len_prefixed(&[
-            b"waddle-cred-seal-v1",
+            b"waddle-cred-seal-v2",
+            SEAL_ALG,
             version_str.as_bytes(),
             self.trust_domain.as_bytes(),
             self.tenant_id.as_str().as_bytes(),
@@ -241,7 +309,8 @@ impl ClientSealContext {
             self.nonce.as_bytes(),
             &self.expires_at_ms.to_be_bytes(),
             subkey_str.as_bytes(),
-            eph_pk_sec1,
+            subkey_public_key,
+            encapsulation,
         ])
     }
 }
@@ -250,18 +319,24 @@ impl ClientSealContext {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientSealedBlob {
     pub subkey_id: Uuid,
-    pub ephemeral_public_sec1: Vec<u8>,
+    /// Hybrid encapsulation: ephemeral uncompressed SEC1 P-256 point (65
+    /// bytes) followed by the ML-KEM-768 ciphertext (1088 bytes).
+    pub encapsulation: Vec<u8>,
     pub ciphertext: Vec<u8>,
 }
 
 fn derive_seal_cek_and_nonce(
-    shared_secret: &[u8],
+    kem_secret: &[u8],
+    ecdh_secret: &[u8],
     nonce_salt: &[u8],
     seal_aad: &[u8],
 ) -> Result<(Zeroizing<[u8; 32]>, [u8; 12]), SealError> {
-    let hk = Hkdf::<Sha256>::new(Some(nonce_salt), shared_secret);
-    let mut info = Vec::with_capacity(b"waddle-cred-seal-key-v1".len() + seal_aad.len());
-    info.extend_from_slice(b"waddle-cred-seal-key-v1");
+    let mut ikm = Zeroizing::new(Vec::with_capacity(kem_secret.len() + ecdh_secret.len()));
+    ikm.extend_from_slice(kem_secret);
+    ikm.extend_from_slice(ecdh_secret);
+    let hk = Hkdf::<Sha256>::new(Some(nonce_salt), &ikm);
+    let mut info = Vec::with_capacity(b"waddle-cred-seal-key-v2".len() + seal_aad.len());
+    info.extend_from_slice(b"waddle-cred-seal-key-v2");
     info.extend_from_slice(seal_aad);
 
     let mut okm = Zeroizing::new([0u8; 44]);
@@ -274,8 +349,9 @@ fn derive_seal_cek_and_nonce(
     Ok((cek, iv))
 }
 
-/// Client-side sealing: verifies `bundle` against `pins`, performs ephemeral
-/// `P-256` ECDH + `HKDF-SHA256` + `AES-256-GCM` bound to `ctx`.
+/// Client-side sealing: verifies `bundle` against `pins`, then performs
+/// ephemeral `P-256` ECDH + `ML-KEM-768` encapsulation + `HKDF-SHA256` +
+/// `AES-256-GCM` bound to `ctx`.
 pub fn seal_credential_for_broker(
     pins: &RootBkskPinSet,
     bundle: &SignedSubkeyBundle,
@@ -286,15 +362,22 @@ pub fn seal_credential_for_broker(
     if ctx.expires_at_ms <= now_ms {
         return Err(SealError::EnvelopeExpired);
     }
-    let broker_pk = pins.verify_subkey_bundle(bundle, &ctx.trust_domain, now_ms)?;
+    let broker_pk = pins.verify_subkey_bundle_key(bundle, &ctx.trust_domain, now_ms)?;
 
     let eph_sk = generate_p256_secret_key()?;
-    let eph_pk = eph_sk.public_key();
-    let eph_pk_sec1 = eph_pk.to_sec1_bytes().to_vec();
-    let shared = diffie_hellman(eph_sk.to_nonzero_scalar(), broker_pk.as_affine());
-    let seal_aad = ctx.encode_seal_aad(bundle.subkey_id, &eph_pk_sec1);
+    let mut encapsulation = p256_sec1(&eph_sk.public_key());
+    let ecdh = diffie_hellman(eph_sk.to_nonzero_scalar(), broker_pk.ecdh.as_affine());
+    drop(eph_sk);
+    let (kem_ct, kem_ss) = broker_pk
+        .kem
+        .encapsulate()
+        .map_err(|_| SealError::Crypto(CryptoError::EncryptFailed))?;
+
+    encapsulation.extend_from_slice(kem_ct.as_ref());
+    let seal_aad = ctx.encode_seal_aad(bundle.subkey_id, &bundle.subkey_public_key, &encapsulation);
     let (cek, iv) = derive_seal_cek_and_nonce(
-        &shared.raw_secret_bytes()[..],
+        kem_ss.as_ref(),
+        &ecdh.raw_secret_bytes()[..],
         ctx.nonce.as_bytes(),
         &seal_aad,
     )?;
@@ -311,21 +394,26 @@ pub fn seal_credential_for_broker(
         )
         .map_err(|_| SealError::Crypto(CryptoError::EncryptFailed))?;
 
-    // Explicitly drop ephemeral secret so it cannot linger in scope.
-    drop(eph_sk);
-
     Ok(ClientSealedBlob {
         subkey_id: bundle.subkey_id,
-        ephemeral_public_sec1: eph_pk_sec1,
+        encapsulation,
         ciphertext,
     })
 }
 
-/// Broker-side ring of rotatable `P-256` ECDH encryption subkeys (BESK).
+/// Broker-side BESK subkey: P-256 ECDH secret, ML-KEM-768 decapsulation key and
+/// the signed bundle that published them.
+struct BrokerSubkey {
+    ecdh: SecretKey,
+    kem: DecapsulationKey,
+    bundle: SignedSubkeyBundle,
+}
+
+/// Broker-side ring of rotatable hybrid encryption subkeys (BESK).
 pub struct BrokerSubkeyRing {
     trust_domain: String,
     active_subkey_id: RwLock<Option<Uuid>>,
-    subkeys: RwLock<HashMap<Uuid, (SecretKey, SignedSubkeyBundle)>>,
+    subkeys: RwLock<HashMap<Uuid, BrokerSubkey>>,
 }
 
 impl BrokerSubkeyRing {
@@ -346,8 +434,15 @@ impl BrokerSubkeyRing {
         not_before_ms: i64,
         not_after_ms: i64,
     ) -> Result<SignedSubkeyBundle, SealError> {
-        let sk = generate_p256_secret_key()?;
-        let pub_sec1 = sk.public_key().to_sec1_bytes().to_vec();
+        let ecdh = generate_p256_secret_key()?;
+        let kem = DecapsulationKey::generate(&ML_KEM_768)
+            .map_err(|_| SealError::Crypto(CryptoError::RngFailure))?;
+        let kem_pub = kem
+            .encapsulation_key()
+            .and_then(|ek| ek.key_bytes())
+            .map_err(|_| SealError::Crypto(CryptoError::RngFailure))?;
+        let mut subkey_public_key = p256_sec1(&ecdh.public_key());
+        subkey_public_key.extend_from_slice(kem_pub.as_ref());
         let subkey_id = Uuid::now_v7();
         let bundle = root_signer.sign_subkey(
             self.trust_domain.clone(),
@@ -355,14 +450,21 @@ impl BrokerSubkeyRing {
             key_epoch,
             not_before_ms,
             not_after_ms,
-            pub_sec1,
-        );
+            subkey_public_key,
+        )?;
 
         let mut guard = self
             .subkeys
             .write()
             .map_err(|_| SealError::UnknownSubkey(subkey_id))?;
-        guard.insert(subkey_id, (sk, bundle.clone()));
+        guard.insert(
+            subkey_id,
+            BrokerSubkey {
+                ecdh,
+                kem,
+                bundle: bundle.clone(),
+            },
+        );
         let mut active = self
             .active_subkey_id
             .write()
@@ -375,7 +477,7 @@ impl BrokerSubkeyRing {
         let active_id = *self.active_subkey_id.read().ok()?;
         let id = active_id?;
         let guard = self.subkeys.read().ok()?;
-        guard.get(&id).map(|(_, b)| b.clone())
+        guard.get(&id).map(|k| k.bundle.clone())
     }
 
     /// Permanently removes/retires an old subkey after its overlap grace window.
@@ -395,32 +497,37 @@ impl BrokerSubkeyRing {
         if ctx.expires_at_ms <= now_ms {
             return Err(SealError::EnvelopeExpired);
         }
+        if blob.encapsulation.len() != HYBRID_ENCAPSULATION_LEN {
+            return Err(SealError::InvalidPublicKey);
+        }
+        let (eph_sec1, kem_ct) = blob.encapsulation.split_at(P256_SEC1_LEN);
+        let eph_pk = parse_p256_sec1(eph_sec1)?;
 
-        let (sk_scalar, not_before_ms, not_after_ms) = {
-            let guard = self
-                .subkeys
-                .read()
-                .map_err(|_| SealError::UnknownSubkey(blob.subkey_id))?;
-            let (sk, bundle) = guard
-                .get(&blob.subkey_id)
-                .ok_or(SealError::UnknownSubkey(blob.subkey_id))?;
-            (
-                sk.to_nonzero_scalar(),
-                bundle.not_before_ms,
-                bundle.not_after_ms,
-            )
-        };
-
-        if now_ms < not_before_ms || now_ms > not_after_ms {
+        let guard = self
+            .subkeys
+            .read()
+            .map_err(|_| SealError::UnknownSubkey(blob.subkey_id))?;
+        let subkey = guard
+            .get(&blob.subkey_id)
+            .ok_or(SealError::UnknownSubkey(blob.subkey_id))?;
+        if now_ms < subkey.bundle.not_before_ms || now_ms > subkey.bundle.not_after_ms {
             return Err(SealError::SubkeyValidityWindow);
         }
 
-        let eph_pk = PublicKey::from_sec1_bytes(&blob.ephemeral_public_sec1)
-            .map_err(|_| SealError::InvalidPublicKey)?;
-        let shared = diffie_hellman(sk_scalar, eph_pk.as_affine());
-        let seal_aad = ctx.encode_seal_aad(blob.subkey_id, &blob.ephemeral_public_sec1);
+        let ecdh = diffie_hellman(subkey.ecdh.to_nonzero_scalar(), eph_pk.as_affine());
+        let kem_ss = subkey
+            .kem
+            .decapsulate(Ciphertext::from(kem_ct))
+            .map_err(|_| SealError::Crypto(CryptoError::DecryptFailed))?;
+        let seal_aad = ctx.encode_seal_aad(
+            blob.subkey_id,
+            &subkey.bundle.subkey_public_key,
+            &blob.encapsulation,
+        );
+        drop(guard);
         let (cek, iv) = derive_seal_cek_and_nonce(
-            &shared.raw_secret_bytes()[..],
+            kem_ss.as_ref(),
+            &ecdh.raw_secret_bytes()[..],
             ctx.nonce.as_bytes(),
             &seal_aad,
         )?;

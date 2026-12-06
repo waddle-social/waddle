@@ -203,15 +203,27 @@ applies and what the wire commitment is.
   (XEP-0334 hints are bypassed on bare/server JIDs) and never carried in
   XEP-0050 forms on `extensions.<domain>`.
 - **Operations & Args**:
-  - `<get-subkey/>` (`IQ-get`): fetches the broker's active rotatable P-256
-    ECDH subkey bundle (`<subkey-bundle/>`) signed by the client-pinned Root
-    Broker-Key-Signing Key (BKSK).
+  - `<get-subkey/>` (`IQ-get`): fetches the broker's active rotatable hybrid
+    subkey bundle (`<subkey-bundle alg='p256-mlkem768'/>`: a 65-byte
+    uncompressed P-256 point followed by a 1184-byte ML-KEM-768 encapsulation
+    key) signed by the client-pinned Root Broker-Key-Signing Key (BKSK) with
+    ML-DSA-65 (`<root-signature alg='ml-dsa-65'/>`, raw 1952-byte pinned
+    public key). Root and device signature algorithms are disjoint closed
+    enums, so a bundle cannot claim `p256-ecdsa` and a device key cannot claim
+    `ml-dsa-65`.
   - `<enroll-device/>` (`IQ-set`): enrolls a P-256 device signing key with
     mandatory independent IdP proof (`Colony` JWT `cnf.jkt` or WebAuthn) and
     proof-of-possession signature.
   - `<enroll-credential/>`, `<rotate-credential/>`, `<revoke-credential/>`
-    (`IQ-set`): client-sealed (`ECDH-ES + HKDF-SHA256 + AES-256-GCM`)
-    credential custody mutations with single-use XEP-0198 replay nonces.
+    (`IQ-set`): client-sealed credential custody mutations with single-use
+    XEP-0198 replay nonces. `<sealed-payload alg='p256-mlkem768-hkdf-sha256-aes256gcm'/>`
+    carries `<encapsulation/>` (ephemeral P-256 point followed by the
+    1088-byte ML-KEM-768 ciphertext; any other length is rejected) and
+    `<ciphertext/>`. The ML-KEM-768 and P-256 ECDH shared secrets are
+    concatenated into HKDF-SHA256, whose info and the AES-256-GCM AAD bind the
+    algorithm, the full hybrid subkey key and the full encapsulation, so a
+    recorded enrollment stays confidential unless both components break.
+    There is no classical-only fallback.
   - `<credential-status/>` (`IQ-get`): lists opaque credential metadata only.
   - `<mutate-policy/>` (`IQ-set`): tenant/room inference policy mutation
     requiring broker-verified IdP admin proof.
@@ -228,7 +240,7 @@ applies and what the wire commitment is.
 - **Advert**: `Feature::waddle_credential()` in `waddle-xmpp-core`, advertised
   only when broker custody is configured.
 - **Why a Waddle namespace?** No XEP defines client-pinned root-signed broker
-  subkeys, ECDH-ES sealed inference credential enrollment with XEP-0198
+  subkeys, hybrid post-quantum sealed inference credential enrollment with XEP-0198
   idempotent nonces, or broker-custodied inference policy mutations.
 - **Tests**: `waddle-xmpp-core::waddle_credential` unit tests,
   `waddle-broker` crypto/KMS/IdP/restore suites, and `waddle-server`

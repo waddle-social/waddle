@@ -19,7 +19,7 @@ use waddle_broker::{
     CellAssertedAdminFlags, ClientSealContext, ColonyBrokerClaims, ColonyJwtVerifier,
     ConfirmationClaim, DeviceKeyRegistry, EnrollDeviceKeyInput, RegisteredWebAuthnKey,
     RootBkskPinSet, RootBkskSigner, SealError, SecretBytes, SignedDeviceCommand,
-    WebAuthnAssertionInput, WebAuthnVerifier,
+    WebAuthnAssertionInput, WebAuthnVerifier, HYBRID_ENCAPSULATION_LEN, HYBRID_SUBKEY_PUBLIC_LEN,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 
@@ -340,8 +340,8 @@ fn broker_subkey_pinning_rotation_and_anti_rollback() {
     let root_next = RootBkskSigner::generate().expect("root2");
     let attacker_root = RootBkskSigner::generate().expect("attacker root");
 
-    let pins = RootBkskPinSet::new(&[root_current.public_key_sec1(), root_next.public_key_sec1()])
-        .expect("pin set");
+    let pins =
+        RootBkskPinSet::new(&[root_current.public_key(), root_next.public_key()]).expect("pin set");
 
     let ring = BrokerSubkeyRing::new("waddle.social");
     let now_ms = 1_760_000_000_000i64;
@@ -387,7 +387,7 @@ fn broker_subkey_pinning_rotation_and_anti_rollback() {
 #[test]
 fn sealed_envelope_client_to_broker_only_decryption() {
     let root = RootBkskSigner::generate().expect("root");
-    let pins = RootBkskPinSet::new(&[root.public_key_sec1()]).expect("pins");
+    let pins = RootBkskPinSet::new(&[root.public_key()]).expect("pins");
     let ring = BrokerSubkeyRing::new("waddle.social");
 
     let now_ms = 1_760_000_000_000i64;
@@ -432,6 +432,104 @@ fn sealed_envelope_client_to_broker_only_decryption() {
     assert!(matches!(
         ring.unseal_client_envelope(&blob, &ctx, now_ms),
         Err(SealError::UnknownSubkey(_))
+    ));
+}
+
+#[test]
+fn hybrid_seal_rejects_tampering_of_every_component() {
+    let root = RootBkskSigner::generate().expect("root");
+    let pins = RootBkskPinSet::new(&[root.public_key()]).expect("pins");
+    let ring = BrokerSubkeyRing::new("waddle.social");
+    let now_ms = 1_760_000_000_000i64;
+    let bundle = ring
+        .rotate_subkey(&root, 1, now_ms - 1_000, now_ms + 86_400_000)
+        .expect("subkey");
+    assert_eq!(bundle.subkey_public_key.len(), HYBRID_SUBKEY_PUBLIC_LEN);
+    assert_eq!(bundle.root_signature.len(), 3309);
+
+    let ctx = ClientSealContext {
+        trust_domain: "waddle.social".to_owned(),
+        tenant_id: tenant("alpha.waddle.social"),
+        account_id: None,
+        provider: "openrouter".to_owned(),
+        purpose: "member-inference".to_owned(),
+        nonce: "seal-nonce-tamper".to_owned(),
+        expires_at_ms: now_ms + 60_000,
+        version: 1,
+    };
+    let secret = SecretBytes::from_slice(b"sk-hybrid-tamper").expect("secret");
+    let blob = seal_credential_for_broker(&pins, &bundle, &ctx, &secret, now_ms).expect("seal");
+    assert_eq!(blob.encapsulation.len(), HYBRID_ENCAPSULATION_LEN);
+    assert_eq!(
+        ring.unseal_client_envelope(&blob, &ctx, now_ms)
+            .expect("unseal"),
+        secret
+    );
+
+    // Each encapsulation component and the ciphertext are bound: a flip in
+    // the ephemeral P-256 point (index 1..65) or the ML-KEM ciphertext
+    // (index 65..) or the AEAD ciphertext fails closed.
+    for idx in [1, 64, 65, 600, HYBRID_ENCAPSULATION_LEN - 1] {
+        let mut t = blob.clone();
+        t.encapsulation[idx] ^= 0x01;
+        assert!(
+            ring.unseal_client_envelope(&t, &ctx, now_ms).is_err(),
+            "encapsulation byte {idx} tamper must fail"
+        );
+    }
+    let mut t = blob.clone();
+    t.ciphertext[0] ^= 0x01;
+    assert!(matches!(
+        ring.unseal_client_envelope(&t, &ctx, now_ms),
+        Err(SealError::Crypto(_))
+    ));
+
+    // Wrong lengths and a compressed point are rejected before any crypto.
+    for len in [
+        0,
+        65,
+        HYBRID_ENCAPSULATION_LEN - 1,
+        HYBRID_ENCAPSULATION_LEN + 1,
+    ] {
+        let mut t = blob.clone();
+        t.encapsulation.resize(len, 0);
+        assert!(matches!(
+            ring.unseal_client_envelope(&t, &ctx, now_ms),
+            Err(SealError::InvalidPublicKey)
+        ));
+    }
+    let mut t = blob.clone();
+    t.encapsulation[0] = 0x02;
+    assert!(matches!(
+        ring.unseal_client_envelope(&t, &ctx, now_ms),
+        Err(SealError::InvalidPublicKey)
+    ));
+
+    // The hybrid subkey public key (both halves) is under the root signature.
+    for idx in [1, HYBRID_SUBKEY_PUBLIC_LEN - 1] {
+        let mut t = bundle.clone();
+        t.subkey_public_key[idx] ^= 0x01;
+        assert!(matches!(
+            seal_credential_for_broker(&pins, &t, &ctx, &secret, now_ms),
+            Err(SealError::InvalidRootSignature)
+        ));
+    }
+
+    // Pins must be raw 1952-byte ML-DSA-65 keys.
+    let p256_pin = gen_p256_key()
+        .public_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    assert!(matches!(
+        RootBkskPinSet::new(&[p256_pin]),
+        Err(SealError::InvalidPublicKey)
+    ));
+    let mut short = root.public_key();
+    short.pop();
+    assert!(matches!(
+        RootBkskPinSet::new(&[short]),
+        Err(SealError::InvalidPublicKey)
     ));
 }
 
@@ -528,7 +626,7 @@ fn jwt_boundary_rejects_expired_wrong_aud_alg_none_unknown_kid_and_expired_subke
 
     // 7. Expired broker subkey rejected.
     let root = RootBkskSigner::generate().expect("root");
-    let pins = RootBkskPinSet::new(&[root.public_key_sec1()]).expect("pins");
+    let pins = RootBkskPinSet::new(&[root.public_key()]).expect("pins");
     let ring = BrokerSubkeyRing::new("waddle.social");
     let now_ms = (now * 1000) as i64;
     let expired_subkey = ring
