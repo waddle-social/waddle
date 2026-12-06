@@ -754,7 +754,7 @@ async fn broadcast_presence_to_subscribers(
 
     let (remote_candidates, local_candidates): (Vec<BareJid>, Vec<BareJid>) = candidates
         .into_iter()
-        .partition(|subscriber| super::remote::is_remote_contact(state, subscriber));
+        .partition(|subscriber| super::remote::is_remote_contact(state, &sender_bare, subscriber));
 
     // A subscriber that is an account of another tenant of this process is
     // not a local contact: its roster row, kept from an earlier deployment,
@@ -791,6 +791,7 @@ async fn broadcast_presence_to_subscribers(
     }
 
     let sender_blocklist_ref = &sender_blocklist;
+    let sender_bare_ref = &sender_bare;
     futures::stream::iter(targets)
         .for_each_concurrent(PRESENCE_FANOUT_CONCURRENCY, |subscriber_bare| {
             // Each branch is its own re-entrancy scope: branches share one task,
@@ -806,7 +807,7 @@ async fn broadcast_presence_to_subscribers(
                 // A remote contact's server receives the presence through the
                 // remote route (RFC 6121 §4.2.2, §4.4.2; gate G18). A refusal, such
                 // as a full queue for the contact's domain, drops it.
-                if super::remote::is_remote_contact(state, &subscriber_bare) {
+                if super::remote::is_remote_contact(state, sender_bare_ref, &subscriber_bare) {
                     let _ = super::remote::offer_presence(state, relayed).await;
                     return;
                 }

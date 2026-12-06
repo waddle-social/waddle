@@ -240,11 +240,6 @@ impl HostedDomains {
         self.tenant_for_domain(address.domain()).is_some()
     }
 
-    /// The default tenant.
-    pub(crate) fn default_tenant(&self) -> &TenantContext {
-        &self.index.default
-    }
-
     /// The domains of every tenant of this process, which tell an address
     /// of this deployment from a remote one whichever tenant a stanza is
     /// for.
