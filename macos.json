@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29942659,
+    "build": 29942696,
     "version": "0.1.0",
-    "length": 54300824,
-    "edSignature": "ytehkjY3jcaqlYlJ/52l3wo6zk6U8VmPgw7aOC8r/OjlXPMEjFMtb3cH1Iq0WgmcBZoPHIzSZQXVVw3kKr66DQ==",
+    "length": 54300764,
+    "edSignature": "aPOD3y8Yc39xYjGu5kVMjDm7I55OtbVg5CeQ3ZOZo1VCTPMKD9/xCN/cSluQu6gl1X+dOc6UmK5wUNRNDB6DAA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942659-955dd2e/waddle-macos.dmg",
-    "notes": "perf(server): use jemalloc as the global allocator (#3242)",
-    "publishedAt": "2026-12-06T12:27:16.684Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942696-cc56e07/waddle-macos.dmg",
+    "notes": "revert(server): drop jemalloc until it builds in the nix sandbox (#3245)",
+    "publishedAt": "2026-12-06T13:04:31.297Z"
   }
 }
