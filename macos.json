@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29941838,
+    "build": 29942424,
     "version": "0.1.0",
-    "length": 54252290,
-    "edSignature": "irggLgFi03G87TQqZZOvfDdGQBNl9X8onThc9PQLZZdJG5424FCBbGoxgQynC3sY+kt4NWWlcTiKI76zArTFAQ==",
+    "length": 54379685,
+    "edSignature": "s0lIqGPf+khDDNGx3/uLZAIsjeKPZ/QhRG2e0zU1naXBvZHIdoZDKLw7MzgDc4UThdwtqXXuISlZvSIyIooZAw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29941838-0857200/waddle-macos.dmg",
-    "notes": "feat(apple): keep every account's session running (#3202)",
-    "publishedAt": "2026-12-05T22:47:22.244Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942424-fdb8b0e/waddle-macos.dmg",
+    "notes": "feat(apple): let each account own its calls (#3214)",
+    "publishedAt": "2026-12-06T08:33:15.381Z"
   }
 }
