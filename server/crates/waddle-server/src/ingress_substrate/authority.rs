@@ -1,11 +1,9 @@
-use super::substrate::acquire_supported_epoch_lock_first;
-use super::substrate::{
-    acquire_supported_epoch_in_prepared_transaction,
-    lock_message_for_child_in_prepared_transaction, PreparedAttestedReceiptWriter,
-};
+use super::substrate::lock_message_for_child_in_prepared_transaction;
 use super::{
+    acquire_supported_epoch_in_prepared_transaction, acquire_supported_epoch_lock_first,
     decode_stored_alias, discard_database_error, Database, IngressOrdinal, IngressSubstrateError,
-    MessageKey, SemanticDigest, SmIngressId, Transaction, Uuid, WireHandledCount,
+    MessageKey, PreparedAttestedReceiptWriter, SemanticDigest, SmIngressId, Transaction, Uuid,
+    WireHandledCount,
 };
 use crate::ingress::room_manifest::{FrozenRoomManifest, StoredRoomManifest};
 use crate::ingress_substrate::EnteredTransaction;
@@ -806,7 +804,7 @@ pub async fn record_receipt_pooled(
     kind: EffectReceiptKind,
     hash: &[u8; 32],
 ) -> Result<(), IngressSubstrateError> {
-    let mut tx = super::typed_entry::begin_unattested_receipt_writer(db).await?;
+    let mut tx = super::begin_unattested_receipt_writer(db).await?;
     record_receipt(&mut tx, key, kind, hash).await?;
     tx.commit().await.map_err(discard_database_error)
 }

@@ -59,18 +59,7 @@ pub(crate) enum SendAttemptStatus {
 /// Bound uncertainty independently of the short pre-invocation reservation.
 const STARTED_GRACE_MS: i64 = 60_000;
 
-/// SQL shared by custody and fanout boundaries. Completion never expires;
-/// either in-flight phase excludes competing sinks only until its deadline.
-pub(crate) fn send_attempt_blocks_delivery(driver: DatabaseDriver) -> String {
-    let clock = database_clock(driver);
-    format!("(state = 2 OR expires_at_ms > {clock})")
-}
-
-pub(crate) fn database_clock(_driver: DatabaseDriver) -> &'static str {
-    {
-        "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
-    }
-}
+pub(crate) use waddle_db::ingress_retry::database_clock;
 
 /// Transaction-scoped queue exclusion, independent of delivery authorization.
 ///

@@ -7630,6 +7630,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "waddle-db"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "futures",
+ "jid",
+ "kameo",
+ "minidom",
+ "opentelemetry",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "uuid",
+ "waddle-tenancy",
+ "waddle-xmpp",
+ "waddle-xmpp-core",
+]
+
+[[package]]
 name = "waddle-ecdysis"
 version = "0.1.0"
 dependencies = [
@@ -7745,9 +7769,11 @@ dependencies = [
  "uuid",
  "waddle-broker",
  "waddle-broker-core",
+ "waddle-db",
  "waddle-ecdysis",
  "waddle-extensions",
  "waddle-sfu",
+ "waddle-sm",
  "waddle-tenancy",
  "waddle-ws-test-support",
  "waddle-xmpp",
@@ -7784,6 +7810,33 @@ dependencies = [
  "uuid",
  "waddle-xmpp-core",
  "zeroize",
+]
+
+[[package]]
+name = "waddle-sm"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "hex",
+ "jid",
+ "kameo",
+ "minidom",
+ "opentelemetry",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
+ "waddle-db",
+ "waddle-tenancy",
+ "waddle-xmpp",
+ "waddle-xmpp-core",
+ "xmpp-parsers",
 ]
 
 [[package]]
