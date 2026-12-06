@@ -1,5 +1,7 @@
 # `waddle-next` Preview Verification, Cutover, and Decommission Runbook
 
+> **Status:** the cutover (section 4) and the removal of the legacy `waddle` namespace and the `next.apps.waddle.chat` preview host (section 5) are done in gitops. Production is `xmpp.waddle.social`; the preview-host steps below are kept as the record of how the cutover was run.
+
 This runbook covers bringing up the side-by-side `waddle-next` deployment
 (managed by `waddle-operator` on **Turso + OpenFGA on SQLite + Credential Broker
 with Scaleway KMS**), verifying it on the preview URL

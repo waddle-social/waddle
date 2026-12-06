@@ -24,7 +24,6 @@ spec:
             name: cloudflare-api-token
             key: api-token
     domainFilters:
-      - apps.waddle.chat
       - waddle.chat
       - waddle.social
       - rawkode.chat
