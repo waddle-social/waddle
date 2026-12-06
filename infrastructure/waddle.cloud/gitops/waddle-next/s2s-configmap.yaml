@@ -6,12 +6,14 @@ metadata:
   namespace: waddle-next
 data:
   s2s.toml: |
-    generation = "2202d50d-605f-4715-9525-77007b6582ab"
+    generation = "ed36ca65-3638-49cc-bea4-85c4b83a6240"
     listen = "0.0.0.0:5269"
-    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat"]
+    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat", "rawkode.academy", "muc.rawkode.academy", "spaces.rawkode.academy"]
     peer_scope = "public"
 
-    # Peers verify the certificate against the domain they dialled (RFC 6120
+    # `optional = true` leaves a tenant whose certificate is not issued yet
+    # unserved without stopping S2S for the others; the server re-reads the
+    # files every minute. Peers verify the certificate against the domain they dialled (RFC 6120
     # section 13.7.2), so each tenant has its own certificate naming the
     # tenant domain and its muc. and spaces. components. The operator issues it
     # (WaddleServer spec.s2s.tlsClusterIssuer) and mounts the Secret at
@@ -62,6 +64,24 @@ data:
     domain = "spaces.rawkode.chat"
     certificate_chain = "/etc/waddle/s2s-tls/rawkode.chat/tls.crt"
     private_key = "/etc/waddle/s2s-tls/rawkode.chat/tls.key"
+
+    [[credentials]]
+    domain = "rawkode.academy"
+    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
+    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
+    optional = true
+
+    [[credentials]]
+    domain = "muc.rawkode.academy"
+    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
+    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
+    optional = true
+
+    [[credentials]]
+    domain = "spaces.rawkode.academy"
+    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
+    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
+    optional = true
 
     [admission]
     mode = "open"
