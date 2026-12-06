@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Sun, 06 Dec 2026 08:50:13 GMT</pubDate>
-      <sparkle:version>29942441</sparkle:version>
+      <pubDate>Sun, 06 Dec 2026 12:27:16 GMT</pubDate>
+      <sparkle:version>29942659</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[feat(apple): switch accounts from the shell (#3213)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29942441-c4c133f/waddle-macos.dmg" length="54300737" type="application/octet-stream" sparkle:edSignature="X5jo20cNf6sI+PRds+T0hAKhrZeanbqsXULGIk81M1h68G4XxT+Elc++Wb1mLrfSFd/pX+G5OjmTlOU/9TWvBA=="/>
+      <description><![CDATA[perf(server): use jemalloc as the global allocator (#3242)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29942659-955dd2e/waddle-macos.dmg" length="54300824" type="application/octet-stream" sparkle:edSignature="ytehkjY3jcaqlYlJ/52l3wo6zk6U8VmPgw7aOC8r/OjlXPMEjFMtb3cH1Iq0WgmcBZoPHIzSZQXVVw3kKr66DQ=="/>
     </item>
   </channel>
 </rss>

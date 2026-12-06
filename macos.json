@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29942441,
+    "build": 29942659,
     "version": "0.1.0",
-    "length": 54300737,
-    "edSignature": "X5jo20cNf6sI+PRds+T0hAKhrZeanbqsXULGIk81M1h68G4XxT+Elc++Wb1mLrfSFd/pX+G5OjmTlOU/9TWvBA==",
+    "length": 54300824,
+    "edSignature": "ytehkjY3jcaqlYlJ/52l3wo6zk6U8VmPgw7aOC8r/OjlXPMEjFMtb3cH1Iq0WgmcBZoPHIzSZQXVVw3kKr66DQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942441-c4c133f/waddle-macos.dmg",
-    "notes": "feat(apple): switch accounts from the shell (#3213)",
-    "publishedAt": "2026-12-06T08:50:13.863Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942659-955dd2e/waddle-macos.dmg",
+    "notes": "perf(server): use jemalloc as the global allocator (#3242)",
+    "publishedAt": "2026-12-06T12:27:16.684Z"
   }
 }
