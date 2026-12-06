@@ -862,8 +862,9 @@ async fn other_services_and_accounts_of_another_tenant_are_not_reached() {
         Some("service-unavailable"),
         "{upload:?}"
     );
-    // An account of the other tenant is a domain with no route: nothing of
-    // its roster, vCard or inbox is read for the request.
+    // An account of the other tenant answers a vCard read as an account of
+    // a remote server does (`service-unavailable` while it has no card),
+    // and nothing else of it is reached.
     let vcard = guest
         .get(
             "alice@example.com",
@@ -873,8 +874,20 @@ async fn other_services_and_accounts_of_another_tenant_are_not_reached() {
         .await;
     assert_eq!(
         error_condition(&vcard).as_deref(),
-        Some("remote-server-not-found"),
+        Some("service-unavailable"),
         "{vcard:?}"
+    );
+    let roster = guest
+        .get(
+            "alice@example.com",
+            "roster",
+            Element::builder("query", "jabber:iq:roster").build(),
+        )
+        .await;
+    assert_eq!(
+        error_condition(&roster).as_deref(),
+        Some("remote-server-not-found"),
+        "{roster:?}"
     );
 }
 
@@ -1885,4 +1898,123 @@ async fn a_non_default_tenants_spaces_service_lists_its_open_spaces_to_every_oth
             "{other:?}"
         );
     }
+}
+
+const NS_VCARD: &str = "vcard-temp";
+
+fn vcard_request() -> Element {
+    Element::builder("vCard", NS_VCARD).build()
+}
+
+fn photo_card() -> Element {
+    let text = |name: &str, value: &str| {
+        Element::builder(name, NS_VCARD)
+            .append(value)
+            .build()
+    };
+    Element::builder("vCard", NS_VCARD)
+        .append(text("FN", "Stefan Ruzitschka"))
+        .append(
+            Element::builder("PHOTO", NS_VCARD)
+                .append(text("TYPE", "image/png"))
+                .append(text("BINVAL", "iVBORw0KGgo="))
+                .build(),
+        )
+        .build()
+}
+
+async fn store_card(server: &Server, account: &str) {
+    let account: jid::BareJid = account.parse().expect("an account JID");
+    let db = server.state.deps.app_state.db_pool.global().clone();
+    waddle_server::vcard::VCardStore::new(Arc::new(db))
+        .set(&account, &photo_card())
+        .await
+        .expect("a stored vCard");
+}
+
+#[tokio::test]
+async fn an_account_reads_the_profile_photo_of_an_account_of_another_tenant() {
+    for (host, reader_home) in directions() {
+        let server = Server::hosting().await;
+        let mut stefan = server.account_of(&host, "stefan").await;
+        let stefan_jid = ["stefan@", host.domain].concat();
+        store_card(&server, &stefan_jid).await;
+        let mut gus = server.account_of(&reader_home, "gus").await;
+
+        let answer = gus.get(&stefan_jid, "card", vcard_request()).await;
+        let from = (host.domain, reader_home.domain);
+        assert_eq!(answer.attr("type"), Some("result"), "{from:?}: {answer:?}");
+        assert_eq!(answer.attr("from"), Some(stefan_jid.as_str()), "{from:?}");
+        let binval = answer
+            .get_child("vCard", NS_VCARD)
+            .and_then(|card| card.get_child("PHOTO", NS_VCARD))
+            .and_then(|photo| photo.get_child("BINVAL", NS_VCARD))
+            .map(Element::text);
+        assert_eq!(
+            binval.as_deref(),
+            Some("iVBORw0KGgo="),
+            "{from:?}: {answer:?}"
+        );
+
+        // The account the card belongs to does not see the read.
+        assert!(
+            stefan.receives(QUIET, |_| true).await.is_none(),
+            "{from:?}: the read is answered on the account's behalf"
+        );
+
+        // A nonexistent account is `service-unavailable`, as over S2S.
+        let missing = gus
+            .get(
+                &["nobody@", host.domain].concat(),
+                "missing",
+                vcard_request(),
+            )
+            .await;
+        assert_eq!(
+            error_condition(&missing).as_deref(),
+            Some("service-unavailable"),
+            "{from:?}: {missing:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_blocks_a_reader_of_another_tenant_shows_it_no_photo() {
+    let server = Server::hosting().await;
+    let mut stefan = server.account_of(&RAWKODE, "stefan").await;
+    store_card(&server, "stefan@rawkode.chat").await;
+    let mut gus = server.account_of(&DEFAULT, "gus").await;
+    stefan
+        .send(
+            Element::builder("iq", "jabber:client")
+                .attr(attr!("type"), "set")
+                .attr(attr!("id"), "block")
+                .append(
+                    Element::builder("block", "urn:xmpp:blocking")
+                        .append(
+                            Element::builder("item", "urn:xmpp:blocking")
+                                .attr(attr!("jid"), "gus@example.com")
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        )
+        .await;
+    let blocked = stefan
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "iq" && stanza.attr("id") == Some("block")
+        })
+        .await
+        .expect("the answer to the block");
+    assert_eq!(blocked.attr("type"), Some("result"), "{blocked:?}");
+
+    let answer = gus
+        .get("stefan@rawkode.chat", "card", vcard_request())
+        .await;
+    assert_eq!(
+        error_condition(&answer).as_deref(),
+        Some("service-unavailable"),
+        "{answer:?}"
+    );
 }
