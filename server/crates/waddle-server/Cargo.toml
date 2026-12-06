@@ -150,6 +150,7 @@ mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 waddle-db = { path = "../waddle-db", features = ["test-support"] }
+waddle-sm = { path = "../waddle-sm", features = ["test-support"] }
 waddle-extensions = { path = "../waddle-extensions", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = "0.26"

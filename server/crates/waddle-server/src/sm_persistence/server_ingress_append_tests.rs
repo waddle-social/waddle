@@ -1,106 +1,14 @@
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
-use jid::FullJid;
-use waddle_xmpp::ingress::MessageKey;
-use waddle_xmpp::pending_delivery::SmSessionId;
+use waddle_sm::test_support::{
+    append_for, fixed_time, fixture_session, fixture_unacked, snapshot_db,
+};
 use waddle_xmpp::stream_management::persistence::{
-    IngressCustodyDisposition, KeyedSnapshotOutcome, PersistedIngressAppend, PersistedSession,
-    PersistedUnackedStanza, SmPersistenceError, SmPersistenceStorage,
+    KeyedSnapshotOutcome, SmPersistenceError, SmPersistenceStorage,
 };
 use waddle_xmpp::stream_management::{SmIngressAppendKey, SmIngressReceiptKind};
-use waddle_xmpp::Stanza;
-use xmpp_parsers::presence::Show;
 
-use crate::db::{Database, Value};
 use crate::sm_persistence::DatabaseSmPersistence;
-
-fn full(s: &str) -> FullJid {
-    s.parse().unwrap()
-}
-
-fn fixed_time() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 5, 1, 12, 30, 0).unwrap()
-}
-
-fn fixed_occupancy_session() -> waddle_xmpp_core::OccupancySessionGeneration {
-    waddle_xmpp_core::OccupancySessionGeneration::from_uuid(
-        uuid::Uuid::parse_str("11111111-2222-3333-4444-555555555555").expect("uuid"),
-    )
-}
-
-fn fixture_session(stream_id: &str) -> PersistedSession {
-    PersistedSession {
-        stream_id: SmSessionId::new(stream_id),
-        user_id: "alice".to_string(),
-        jid: full("alice@example.com/web"),
-        occupancy_session: fixed_occupancy_session(),
-        inbound_count: 7,
-        outbound_count: 12,
-        last_acked: 10,
-        replay_gap_through: Some(9),
-        max_resume_time: Some(60),
-        detached_at: fixed_time(),
-        max_resume_duration: Duration::from_secs(60),
-        carbons_enabled: true,
-        roster_interested: true,
-        blocklist_interested: true,
-        presence_available: true,
-        presence_show: Some(Show::Chat),
-        presence_status: Some("at the keyboard".to_string()),
-        presence_priority: 5,
-        presence_payloads: Vec::new(),
-    }
-}
-
-fn fixture_unacked(stream_id: &str, sequence: u32) -> PersistedUnackedStanza {
-    let mut message = xmpp_parsers::message::Message::new(None::<jid::Jid>);
-    message
-        .bodies
-        .insert(xmpp_parsers::message::Lang::new(), format!("m{sequence}"));
-    PersistedUnackedStanza {
-        provenance: Default::default(),
-        ingress_receipts: Vec::new(),
-        stream_id: SmSessionId::new(stream_id),
-        sequence,
-        stanza: Box::new(Stanza::Message(message)).into(),
-        original_receipt_at: fixed_time(),
-    }
-}
-
-fn append_for(session: &PersistedSession) -> PersistedIngressAppend {
-    PersistedIngressAppend {
-        key: SmIngressAppendKey {
-            message_key: MessageKey::new(),
-            kind: SmIngressReceiptKind::from_storage(3),
-            semantic_identity_hash: [7; 32],
-            resource: session.jid.clone(),
-        },
-        accepting_stream: session.stream_id.clone(),
-        sequence: 12,
-        payload: fixture_unacked(session.stream_id.as_str(), 12)
-            .stanza
-            .into_stanza(),
-        original_receipt_at: fixed_time(),
-        disposition: IngressCustodyDisposition::Pending,
-        appended_at: fixed_time(),
-    }
-}
-
-async fn snapshot(db: &Database, stream: &SmSessionId) -> Vec<Vec<Value>> {
-    let conn = db.guard().await.expect("guard");
-    let mut values = Vec::new();
-    for (sql, count) in [
-        ("SELECT user_id, full_jid, occupancy_session, inbound_count, outbound_count, last_acked, max_resume_secs, detached_at_ms, max_resume_duration_ms, carbons_enabled, roster_interested, blocklist_interested, presence_available, presence_show, presence_status, presence_priority, replay_gap_through, presence_payloads FROM sm_sessions WHERE stream_id = ?", 18),
-        ("SELECT sequence, stanza_xml, original_receipt_at_ms, ingress_receipts FROM sm_unacked WHERE stream_id = ? ORDER BY sequence", 4),
-    ] {
-        let mut rows = conn.query(sql, crate::db_params![stream.to_string()]).await.expect("schema query");
-        while let Some(row) = rows.next().await.expect("row fetch") {
-            values.push((0..count).map(|index| row.value(index).expect("column decode")).collect());
-        }
-    }
-    values
-}
 
 /// The canonical lock arbitrates live queue attempts against *new* detached
 /// delivery, while accepted frames retain their independent custody path.
@@ -124,7 +32,7 @@ async fn live_attempt_interlock(
             )
             .await
             .expect("baseline");
-        let before = snapshot(&fixture.db, &session.stream_id).await;
+        let before = snapshot_db(&fixture.db, &session.stream_id).await;
         let intent = IngressEffectIntent::RouteDirect {
             prepared: None,
             recipient: session.jid.to_bare(),
@@ -191,7 +99,7 @@ async fn live_attempt_interlock(
             matches!(result, Err(SmPersistenceError::IngressDeliveryBlocked)),
             "live state {state} must not accept detached delivery: {result:?}"
         );
-        assert_eq!(snapshot(&fixture.db, &session.stream_id).await, before);
+        assert_eq!(snapshot_db(&fixture.db, &session.stream_id).await, before);
         assert!(storage
             .get_ingress_append(&append.key)
             .await
@@ -232,7 +140,7 @@ async fn live_attempt_interlock(
                 ),
                 "expiry never clears an attempted delivery"
             );
-            assert_eq!(snapshot(&fixture.db, &session.stream_id).await, before);
+            assert_eq!(snapshot_db(&fixture.db, &session.stream_id).await, before);
             assert_eq!(
                 storage
                     .store_session_atomic_with_ingress_append(
@@ -317,7 +225,7 @@ async fn completed_handoff_blocks_stale_detached_append(
             )
             .await
             .expect("prior snapshot");
-        let before = snapshot(&fixture.db, &session.stream_id).await;
+        let before = snapshot_db(&fixture.db, &session.stream_id).await;
         let intent = IngressEffectIntent::RouteDirect {
             prepared: None,
             recipient: session.jid.to_bare(),
@@ -445,7 +353,7 @@ async fn completed_handoff_blocks_stale_detached_append(
             KeyedSnapshotOutcome::ObligationAlreadyResolved
         );
         assert_eq!(
-            snapshot(&fixture.db, &session.stream_id).await,
+            snapshot_db(&fixture.db, &session.stream_id).await,
             before,
             "rejected speculative clone cannot replace prior queue/counters"
         );

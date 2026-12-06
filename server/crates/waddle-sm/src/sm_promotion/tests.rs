@@ -4,16 +4,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::Utc;
-use jid::{BareJid, FullJid};
-use kameo::actor::{ActorRef, Spawn};
+use jid::BareJid;
 use waddle_xmpp::pending_delivery::storage::InMemoryPendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::QuotaPolicy;
 use waddle_xmpp::protocol::session_state::Blocklist;
-use waddle_xmpp::registry::{
-    ConnectionRegistry, OutboundStanza, RegisterUserResource, UserRegistryActor,
-};
-use waddle_xmpp::stream_management::DetachedSession;
+use waddle_xmpp::registry::ConnectionRegistry;
 use waddle_xmpp::Stanza;
 
 use super::{
@@ -22,49 +18,10 @@ use super::{
     TerminalOverflowPromotionDeps,
 };
 
-fn full(s: &str) -> FullJid {
-    s.parse().unwrap()
-}
-
-fn bare(s: &str) -> BareJid {
-    s.parse().unwrap()
-}
-
-fn fixed_occupancy_session() -> waddle_xmpp_core::OccupancySessionGeneration {
-    waddle_xmpp_core::OccupancySessionGeneration::from_uuid(
-        uuid::Uuid::parse_str("99999999-8888-7777-6666-555555555555").expect("uuid"),
-    )
-}
-
-/// A fresh, empty actor-authoritative registry for `promote_session_unacked`
-/// / `promote_displaced_sessions` tests (ADR-0017 Phase 3 Slice 9). Tests
-/// that need a live resource register it through this actor directly (the
-/// same `RegisterUserResource` path production dual-registration uses).
-fn test_user_registry() -> ActorRef<UserRegistryActor> {
-    UserRegistryActor::spawn(UserRegistryActor::new())
-}
-
-/// Register `jid` on BOTH the DashMap `ConnectionRegistry` and the
-/// actor-authoritative `UserRegistryActor`, sharing the SAME
-/// `ConnectionEntry` — mirrors production dual-registration
-/// (`server::dual_registration::mirror_register`) so a later
-/// `registry.update_presence(...)` mutates atomics the actor's cloned entry
-/// also observes. ADR-0017 Phase 3 Slice 9: bare-JID selection now reads
-/// the actor alone, so tests exercising live delivery must register on
-/// both trees, not just the DashMap.
-async fn dual_register(
-    registry: &ConnectionRegistry,
-    user_registry: &ActorRef<UserRegistryActor>,
-    jid: FullJid,
-    sender: tokio::sync::mpsc::Sender<OutboundStanza>,
-) {
-    registry.register(jid.clone(), sender);
-    let entry = registry.entry(&jid).expect("just registered on DashMap");
-    user_registry
-        .ask(RegisterUserResource { jid, entry })
-        .await
-        .expect("register on actor tree");
-}
+use crate::test_support::{
+    bare, detached_session_with_unacked, dm_xml, dual_register, fixed_occupancy_session, full,
+    test_user_registry, FlakyPending,
+};
 
 fn direct_target(
     wire_id: &str,
@@ -75,49 +32,6 @@ fn direct_target(
         wire_id: wire_id.to_string(),
         author: bare(author),
         archive: bare(archive),
-    }
-}
-
-fn detached_session_with_unacked(
-    stream_id: &str,
-    jid: FullJid,
-    unacked_xml: Vec<String>,
-) -> DetachedSession {
-    let now = Utc::now();
-    DetachedSession {
-        promotion_custody: waddle_xmpp::stream_management::PromotionCaptureCustody::never_claimed(),
-        stream_id: stream_id.to_string(),
-        user_id: "alice".to_string(),
-        jid,
-        occupancy_session: fixed_occupancy_session(),
-        inbound_count: 0,
-        outbound_count: unacked_xml.len() as u32,
-        last_acked: 0,
-        replay_gap_through: None,
-        unacked_stanzas: unacked_xml
-            .into_iter()
-            .enumerate()
-            .map(
-                |(i, xml)| waddle_xmpp::stream_management::DetachedUnackedStanza {
-                    provenance: Default::default(),
-                    ingress_receipts: Vec::new(),
-                    sequence: i as u32 + 1,
-                    stanza_xml: xml,
-                    original_receipt_at: now,
-                },
-            )
-            .collect(),
-        max_resume_time: Some(60),
-        detached_at: Instant::now(),
-        carbons_enabled: false,
-        roster_interested: false,
-        blocklist_interested: false,
-        presence_available: false,
-        presence_show: None,
-        presence_status: None,
-        presence_priority: 0,
-        presence_payloads: Vec::new(),
-        pending_subscribes_flushed: false,
     }
 }
 
@@ -291,18 +205,6 @@ impl PendingDeliveryStorage for AlwaysFailingPending {
     ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
         Ok(0)
     }
-}
-
-fn dm_xml(from: &str, to: &str, body: &str) -> String {
-    let mut m = xmpp_parsers::message::Message::new(Some(to.parse::<jid::Jid>().unwrap()));
-    m.from = Some(from.parse::<jid::Jid>().unwrap());
-    m.type_ = xmpp_parsers::message::MessageType::Chat;
-    m.bodies
-        .insert(xmpp_parsers::message::Lang::new(), body.to_string());
-    let element: xmpp_parsers::minidom::Element = m.into();
-    let mut buf = Vec::new();
-    element.write_to(&mut buf).unwrap();
-    String::from_utf8(buf).unwrap()
 }
 
 fn senderless_server_message_xml(recipient: &str) -> String {
@@ -2388,222 +2290,6 @@ async fn retraction_landing_after_tombstone_snapshot_still_scrubs_promoted_rows(
          must still scrub the promoted pending row before the drain is \
          confirmed"
     );
-}
-
-/// Fault-injecting pending storage backed by real in-memory rows. Tests
-/// choose a single insert failure, a persistent outage, or quota rejection
-/// followed by recovered capacity.
-struct FlakyPending {
-    inner: InMemoryPendingDeliveryStorage,
-    armed: std::sync::atomic::AtomicBool,
-    insert_calls: std::sync::atomic::AtomicU32,
-    fail_on_call: Option<u32>,
-    quota_on_failure: bool,
-}
-
-impl FlakyPending {
-    fn failing_on(call: u32) -> Self {
-        Self {
-            inner: InMemoryPendingDeliveryStorage::unlimited(),
-            armed: std::sync::atomic::AtomicBool::new(true),
-            insert_calls: std::sync::atomic::AtomicU32::new(0),
-            fail_on_call: Some(call),
-            quota_on_failure: false,
-        }
-    }
-
-    fn disarm(&self) {
-        self.armed.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-#[async_trait::async_trait]
-impl PendingDeliveryStorage for FlakyPending {
-    async fn notification_recovery_high_water(
-        &self,
-    ) -> Result<
-        Option<waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryOrdinal>,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        self.inner.notification_recovery_high_water().await
-    }
-
-    async fn list_unoutboxed_archived_after(
-        &self,
-        after: Option<waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryOrdinal>,
-        through: Option<waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryOrdinal>,
-        limit: usize,
-    ) -> Result<
-        Vec<waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryRow>,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        self.inner
-            .list_unoutboxed_archived_after(after, through, limit)
-            .await
-    }
-
-    fn notification_custody_mode(
-        &self,
-    ) -> waddle_xmpp::pending_delivery::storage::PendingNotificationCustodyMode {
-        self.inner.notification_custody_mode()
-    }
-
-    async fn mark_notification_outboxed(
-        &self,
-        id: &waddle_xmpp::pending_delivery::PendingRowId,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.mark_notification_outboxed(id).await
-    }
-
-    fn quota_policy(&self) -> waddle_xmpp::pending_delivery::QuotaPolicy {
-        self.inner.quota_policy()
-    }
-
-    async fn insert(
-        &self,
-        row: waddle_xmpp::pending_delivery::PendingRow,
-    ) -> Result<
-        waddle_xmpp::pending_delivery::InsertOutcome,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        // This fixture models recipient capacity recovering while the
-        // sender's queue remains full. The return error cannot settle the
-        // source, so shutdown must retry the original rather than succeed by
-        // durably returning a rejection. Count original admissions only.
-        if self.quota_on_failure
-            && matches!(&row.payload, waddle_xmpp::pending_delivery::PendingPayload::Transient(message)
-                if message.type_ == xmpp_parsers::message::MessageType::Error)
-        {
-            return Ok(waddle_xmpp::pending_delivery::InsertOutcome::QuotaExceeded);
-        }
-        let call = self
-            .insert_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        if self.armed.load(std::sync::atomic::Ordering::SeqCst)
-            && self
-                .fail_on_call
-                .is_none_or(|failed_call| call == failed_call)
-        {
-            if self.quota_on_failure {
-                return Ok(waddle_xmpp::pending_delivery::InsertOutcome::QuotaExceeded);
-            }
-            return Err(
-                waddle_xmpp::pending_delivery::storage::PendingStorageError::Other(
-                    "simulated transient backend failure".into(),
-                ),
-            );
-        }
-        self.inner.insert(row).await
-    }
-    async fn list(
-        &self,
-        recipient: &BareJid,
-    ) -> Result<
-        Vec<waddle_xmpp::pending_delivery::PendingRow>,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        self.inner.list(recipient).await
-    }
-    async fn claim_for_session(
-        &self,
-        recipient: &BareJid,
-        session: &waddle_xmpp::pending_delivery::SmSessionId,
-    ) -> Result<
-        Vec<waddle_xmpp::pending_delivery::PendingRow>,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        self.inner.claim_for_session(recipient, session).await
-    }
-    async fn claim_batch_for_session(
-        &self,
-        recipient: &BareJid,
-        session: &waddle_xmpp::pending_delivery::SmSessionId,
-        after: Option<&waddle_xmpp::pending_delivery::PendingRowId>,
-        limit: usize,
-    ) -> Result<
-        Vec<waddle_xmpp::pending_delivery::PendingRow>,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        self.inner
-            .claim_batch_for_session(recipient, session, after, limit)
-            .await
-    }
-    async fn delete_claimed(
-        &self,
-        session: &waddle_xmpp::pending_delivery::SmSessionId,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.delete_claimed(session).await
-    }
-    async fn delete_row(
-        &self,
-        id: &waddle_xmpp::pending_delivery::PendingRowId,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.delete_row(id).await
-    }
-    async fn release_claim(
-        &self,
-        session: &waddle_xmpp::pending_delivery::SmSessionId,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.release_claim(session).await
-    }
-    async fn release_row(
-        &self,
-        id: &waddle_xmpp::pending_delivery::PendingRowId,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.release_row(id).await
-    }
-    async fn record_pushed_at(
-        &self,
-        id: &waddle_xmpp::pending_delivery::PendingRowId,
-        sequence: u32,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.record_pushed_at(id, sequence).await
-    }
-    async fn delete_acked_in_window(
-        &self,
-        session: &waddle_xmpp::pending_delivery::SmSessionId,
-        from_exclusive: u32,
-        to_inclusive: u32,
-        authority: waddle_xmpp::pending_delivery::storage::PendingAckAuthority<'_>,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner
-            .delete_acked_in_window(session, from_exclusive, to_inclusive, authority)
-            .await
-    }
-    async fn list_orphaned_claims(
-        &self,
-        live_sessions: &[waddle_xmpp::pending_delivery::SmSessionId],
-        claimed_before_ms: i64,
-    ) -> Result<
-        Vec<(
-            waddle_xmpp::pending_delivery::PendingRowId,
-            waddle_xmpp::pending_delivery::SmSessionId,
-        )>,
-        waddle_xmpp::pending_delivery::storage::PendingStorageError,
-    > {
-        self.inner
-            .list_orphaned_claims(live_sessions, claimed_before_ms)
-            .await
-    }
-    async fn count(
-        &self,
-        recipient: &BareJid,
-    ) -> Result<u32, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.count(recipient).await
-    }
-    async fn delete_older_than(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.delete_older_than(cutoff).await
-    }
-    async fn scrub_for_tombstone(
-        &self,
-        target: &waddle_xmpp::tombstone::TombstoneTarget,
-    ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-        self.inner.scrub_for_tombstone(target).await
-    }
 }
 
 #[tokio::test]

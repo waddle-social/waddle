@@ -728,26 +728,26 @@
               testCheck = self.checks.${system}.waddle-server-test;
               archiveOutput = (mkServerTestArchive lane).${"shard${toString partition}"};
             in
-            pkgs.stdenvNoCC.mkDerivation {
-              # Execute compiled archives without inheriting Crane compiler,
-              # vendoring hooks, or development outputs. Retain test fixtures
-              # and the exact database/environment setup from the full lane.
-              inherit (testCheck)
-                version
-                src
-                strictDeps
-                postUnpack
-                preBuild
-                preCheck
-                SSL_CERT_FILE
-                WADDLE_CERTS_EPHEMERAL
-                WADDLE_TEST_FIXED_ACCOUNT_ENABLED
-                WADDLE_TEST_FIXED_ACCOUNT_PASSWORD
-                WADDLE_UPLOAD_DIR
-                RUST_BACKTRACE
-                RUST_MIN_STACK
-                NEXTEST_SHOW_PROGRESS
-                ;
+            pkgs.stdenvNoCC.mkDerivation (
+              {
+                # Execute compiled archives without inheriting Crane compiler,
+                # vendoring hooks, or development outputs. Retain test fixtures
+                # and the exact database/environment setup from the full lane.
+                inherit (testCheck)
+                  version
+                  src
+                  strictDeps
+                  postUnpack
+                  preBuild
+                  SSL_CERT_FILE
+                  WADDLE_CERTS_EPHEMERAL
+                  WADDLE_TEST_FIXED_ACCOUNT_ENABLED
+                  WADDLE_TEST_FIXED_ACCOUNT_PASSWORD
+                  WADDLE_UPLOAD_DIR
+                  RUST_BACKTRACE
+                  RUST_MIN_STACK
+                  ;
+                preCheck = testCheck.preCheck or "";
               pname = "waddle-server-test-shard-${toString partition}";
               dontConfigure = true;
               doCheck = true;
@@ -809,7 +809,11 @@
                 take_junit_report junit-shared.xml
                 runHook postCheck
               '';
-            };
+              }
+              // lib.optionalAttrs (testCheck ? NEXTEST_SHOW_PROGRESS) {
+                inherit (testCheck) NEXTEST_SHOW_PROGRESS;
+              }
+            );
           mkServerTestShard = mkServerTestShardFor productionShardLane;
           serverPackageSrc = lib.fileset.toSource {
             root = ./server;

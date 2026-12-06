@@ -15,4 +15,4 @@ pub use waddle_sm::sm_promotion::{
 };
 
 #[cfg(test)]
-mod tests;
+mod server_tests;

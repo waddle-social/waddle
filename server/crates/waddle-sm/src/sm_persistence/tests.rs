@@ -1,68 +1,16 @@
 use super::KeyedSnapshotOutcome;
 use super::{
-    schema, Arc, DatabaseSmPersistence, DateTime, FullJid, IngressCustodyDisposition,
-    PersistedIngressAppend, PersistedSession, PersistedUnackedStanza, PromotionAppendOutcome, Show,
+    schema, Arc, DatabaseSmPersistence, DateTime, IngressCustodyDisposition,
+    PersistedIngressAppend, PersistedSession, PersistedUnackedStanza, PromotionAppendOutcome,
     SmAckWindow, SmPersistenceError, SmPersistenceStorage, SmSessionId, Stanza, Utc,
 };
 
-use chrono::TimeZone;
 use std::time::Duration;
 use waddle_xmpp::auth::{
     AuthContextId, AuthContextVersion, AuthenticatedPrincipalRef, PrincipalAuthEpoch,
 };
 
-fn full(s: &str) -> FullJid {
-    s.parse().unwrap()
-}
-
-fn fixed_time() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 5, 1, 12, 30, 0).unwrap()
-}
-
-fn fixed_occupancy_session() -> waddle_xmpp_core::OccupancySessionGeneration {
-    waddle_xmpp_core::OccupancySessionGeneration::from_uuid(
-        uuid::Uuid::parse_str("11111111-2222-3333-4444-555555555555").expect("uuid"),
-    )
-}
-
-fn fixture_session(stream_id: &str) -> PersistedSession {
-    PersistedSession {
-        stream_id: SmSessionId::new(stream_id),
-        user_id: "alice".to_string(),
-        jid: full("alice@example.com/web"),
-        occupancy_session: fixed_occupancy_session(),
-        inbound_count: 7,
-        outbound_count: 12,
-        last_acked: 10,
-        replay_gap_through: Some(9),
-        max_resume_time: Some(60),
-        detached_at: fixed_time(),
-        max_resume_duration: Duration::from_secs(60),
-        carbons_enabled: true,
-        roster_interested: true,
-        blocklist_interested: true,
-        presence_available: true,
-        presence_show: Some(Show::Chat),
-        presence_status: Some("at the keyboard".to_string()),
-        presence_priority: 5,
-        presence_payloads: Vec::new(),
-    }
-}
-
-fn fixture_unacked(stream_id: &str, sequence: u32) -> PersistedUnackedStanza {
-    let mut message = xmpp_parsers::message::Message::new(None::<jid::Jid>);
-    message
-        .bodies
-        .insert(xmpp_parsers::message::Lang::new(), format!("m{sequence}"));
-    PersistedUnackedStanza {
-        provenance: Default::default(),
-        ingress_receipts: Vec::new(),
-        stream_id: SmSessionId::new(stream_id),
-        sequence,
-        stanza: Box::new(Stanza::Message(message)).into(),
-        original_receipt_at: fixed_time(),
-    }
-}
+use crate::test_support::{fixed_time, fixture_session, fixture_unacked, full};
 
 fn fixture_principal() -> AuthenticatedPrincipalRef {
     AuthenticatedPrincipalRef::new(

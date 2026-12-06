@@ -28,6 +28,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+tempfile = { version = "3.27", optional = true }
 
 [dev-dependencies]
 waddle-db = { path = "../waddle-db", features = ["test-support"] }
@@ -36,6 +37,9 @@ waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
 tokio = { workspace = true, features = ["test-util"] }
 opentelemetry = { workspace = true }
 tempfile = "3.27"
+
+[features]
+test-support = ["dep:tempfile"]
 
 [lints]
 workspace = true

@@ -1,31 +1,12 @@
 use super::{
     fixed_time, fixture_principal, fixture_session, fixture_unacked, DatabaseSmPersistence,
     DateTime, IngressCustodyDisposition, KeyedSnapshotOutcome, PersistedIngressAppend,
-    PersistedSession, SmPersistenceError, SmPersistenceStorage, SmSessionId, Stanza, Utc,
+    SmPersistenceError, SmPersistenceStorage, SmSessionId, Stanza, Utc,
 };
 use std::sync::Arc;
 use waddle_db::Value;
-use waddle_xmpp::ingress::MessageKey;
-use waddle_xmpp::stream_management::{SmIngressAppendKey, SmIngressReceiptKind};
 
-fn append_for(session: &PersistedSession) -> PersistedIngressAppend {
-    PersistedIngressAppend {
-        key: SmIngressAppendKey {
-            message_key: MessageKey::new(),
-            kind: SmIngressReceiptKind::from_storage(3),
-            semantic_identity_hash: [7; 32],
-            resource: session.jid.clone(),
-        },
-        accepting_stream: session.stream_id.clone(),
-        sequence: 12,
-        payload: fixture_unacked(session.stream_id.as_str(), 12)
-            .stanza
-            .into_stanza(),
-        original_receipt_at: fixed_time(),
-        disposition: IngressCustodyDisposition::Pending,
-        appended_at: fixed_time(),
-    }
-}
+use crate::test_support::{append_for, snapshot_db};
 
 /// The pre-check cannot serialize callers, so the database constraint has to.
 ///
@@ -103,17 +84,7 @@ async fn concurrent_allocation(url: &str) {
 }
 
 async fn snapshot(storage: &DatabaseSmPersistence, stream: &SmSessionId) -> Vec<Vec<Value>> {
-    let mut values = Vec::new();
-    for (sql, count) in [
-        ("SELECT user_id, full_jid, occupancy_session, inbound_count, outbound_count, last_acked, max_resume_secs, detached_at_ms, max_resume_duration_ms, carbons_enabled, roster_interested, blocklist_interested, presence_available, presence_show, presence_status, presence_priority, replay_gap_through, presence_payloads FROM sm_sessions WHERE stream_id = ?", 18),
-        ("SELECT sequence, stanza_xml, original_receipt_at_ms, ingress_receipts FROM sm_unacked WHERE stream_id = ? ORDER BY sequence", 4),
-    ] {
-        let mut rows = storage.query(sql, waddle_db::db_params![stream.to_string()]).await.expect("schema query");
-        while let Some(row) = rows.next().await.expect("row fetch") {
-            values.push((0..count).map(|index| row.value(index).expect("column decode")).collect());
-        }
-    }
-    values
+    snapshot_db(&storage.database(), stream).await
 }
 
 async fn allocation_and_duplicate(storage: &DatabaseSmPersistence) {
