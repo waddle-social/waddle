@@ -133,6 +133,22 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     navigate({ id: "members" });
   }
 
+  /** Navigate to the Admin view (`/admin/users`). Same shape as `openMembers()`. */
+  function openAdmin() {
+    cancelPendingRoute();
+    clearPendingChannelRoomJidSelection();
+    ui.showMobileNav.value = false;
+    ui.showMobileDetails.value = false;
+    ui.activePage.value = "admin";
+    ui.activeCommunitySurface.value = null;
+    waddles.activeChannelId.value = null;
+    dmConversations.closeDm();
+    activeRightPanel.value = null;
+    activeThreadStack.value = [];
+    activeExtensionRouteKey.value = null;
+    navigate({ id: "admin", params: { panel: "users" } });
+  }
+
   /**
    * Navigate to a community surface — Feed / Events. These
    * are first-class routes (`/feed`, `/events`) but they
@@ -232,6 +248,7 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     openUnread,
     openRooms,
     openMembers,
+    openAdmin,
     openCommunitySurface,
     openHome,
     openDmList,

@@ -144,6 +144,7 @@ const stubClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 24
         </div>
         <div id="admin-header-actions" :class="actionsClass" />
       </header>
+      <slot name="tenant" />
       <nav aria-label="Admin sections" :class="segClass">
         <button
           v-for="panel in NAV"

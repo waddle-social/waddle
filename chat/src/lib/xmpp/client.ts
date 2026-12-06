@@ -71,7 +71,7 @@ import {
   roomActivityEventFromMessage,
   type DmCallActivityHydrationOptions,
 } from "./client-mam";
-import { MucAdmin, type AdminUsersPage } from "./client-muc-admin";
+import { MucAdmin, type AdminTenantScope, type AdminUsersPage } from "./client-muc-admin";
 import { PresenceManager } from "./client-presence";
 import { VCardManager } from "./client-vcard";
 import {
@@ -3589,22 +3589,23 @@ export class BrowserXmppClient {
   async listRoomMembers(channelId: string, options?: ListRoomMembersOptions): Promise<MemberSummary[]> { this.assertRoomIdAvailable(channelId); return this.mucAdmin.listRoomMembers(channelId, options); }
   async listRoomBots(channelId: string, options?: ListRoomMembersOptions): Promise<RoomBotSummary[]> { this.assertRoomIdAvailable(channelId); return this.mucAdmin.listRoomBots(channelId, options); }
   async setRoomAffiliation(channelId: string, jid: string, affiliation: MemberSummary["affiliation"]): Promise<void> { return this.mucAdmin.setRoomAffiliation(channelId, jid, affiliation); }
-  async isCommunityOwner(): Promise<boolean> { return this.mucAdmin.isCommunityOwner(); }
-  async adminUsersList(opts: { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<AdminUsersPage> { return this.mucAdmin.adminUsersList(opts); }
-  async adminSpacesList(opts: { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminSpacesListResult> { return this.mucAdmin.adminSpacesList(opts); }
-  async adminSpacesCreate(opts: { name: string; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> { return this.mucAdmin.adminSpacesCreate(opts); }
-  async adminSpacesUpdate(opts: { spaceJid: string; spaceNode?: string | null; name?: string | null; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> { return this.mucAdmin.adminSpacesUpdate(opts); }
-  async adminSpacesDelete(opts: { spaceJid: string; spaceNode?: string | null }): Promise<boolean> { return this.mucAdmin.adminSpacesDelete(opts); }
-  async adminSpacesMembers(opts: { spaceJid: string; spaceNode?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminSpacesMembersResult> { return this.mucAdmin.adminSpacesMembers(opts); }
-  async adminSpacesSetRole(opts: { spaceJid: string; spaceNode?: string | null; memberJid: string; role: "owner" | "admin" | "member" | "none" }): Promise<WasmAdminSpacesSetRoleResult> { return this.mucAdmin.adminSpacesSetRole(opts); }
-  async adminChannelsList(opts: { spaceJid?: string | null; spaceNode?: string | null; prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminChannelsListResult> { return this.mucAdmin.adminChannelsList(opts); }
-  async adminChannelsCreate(opts: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null }): Promise<WasmAdminChannelRef> { return this.mucAdmin.adminChannelsCreate(opts); }
-  async adminChannelsUpdate(opts: { channelJid: string; name?: string | null; topic?: string | null; channelType?: WasmAdminChannelType | null; isPublic?: boolean | null; membersOnly?: boolean | null }): Promise<WasmAdminChannelRef> { return this.mucAdmin.adminChannelsUpdate(opts); }
-  async adminChannelsDelete(opts: { channelJid: string }): Promise<boolean> { return this.mucAdmin.adminChannelsDelete(opts); }
-  async adminChannelsOccupants(opts: { channelJid: string; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsOccupantsResult> { return this.mucAdmin.adminChannelsOccupants(opts); }
-  async adminChannelsAffiliations(opts: { channelJid: string; filter?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsAffiliationsResult> { return this.mucAdmin.adminChannelsAffiliations(opts); }
-  async adminChannelsSetAffiliation(opts: { channelJid: string; memberJid: string; affiliation: "owner" | "admin" | "member" | "none" | "outcast"; reason?: string | null }): Promise<WasmAdminChannelsSetAffiliationResult> { return this.mucAdmin.adminChannelsSetAffiliation(opts); }
-  async adminChannelsKick(opts: { channelJid: string; occupantJid: string; reason?: string | null }): Promise<WasmAdminChannelsKickResult> { return this.mucAdmin.adminChannelsKick(opts); }
+  async isCommunityOwner(tenantDomain?: string | null): Promise<boolean> { return this.mucAdmin.isCommunityOwner(tenantDomain); }
+  async administeredTenants(): Promise<string[]> { return this.mucAdmin.administeredTenants(); }
+  async adminUsersList(opts: AdminTenantScope & { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<AdminUsersPage> { return this.mucAdmin.adminUsersList(opts); }
+  async adminSpacesList(opts: AdminTenantScope & { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminSpacesListResult> { return this.mucAdmin.adminSpacesList(opts); }
+  async adminSpacesCreate(opts: AdminTenantScope & { name: string; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> { return this.mucAdmin.adminSpacesCreate(opts); }
+  async adminSpacesUpdate(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null; name?: string | null; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> { return this.mucAdmin.adminSpacesUpdate(opts); }
+  async adminSpacesDelete(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null }): Promise<boolean> { return this.mucAdmin.adminSpacesDelete(opts); }
+  async adminSpacesMembers(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminSpacesMembersResult> { return this.mucAdmin.adminSpacesMembers(opts); }
+  async adminSpacesSetRole(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null; memberJid: string; role: "owner" | "admin" | "member" | "none" }): Promise<WasmAdminSpacesSetRoleResult> { return this.mucAdmin.adminSpacesSetRole(opts); }
+  async adminChannelsList(opts: AdminTenantScope & { spaceJid?: string | null; spaceNode?: string | null; prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminChannelsListResult> { return this.mucAdmin.adminChannelsList(opts); }
+  async adminChannelsCreate(opts: AdminTenantScope & { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null }): Promise<WasmAdminChannelRef> { return this.mucAdmin.adminChannelsCreate(opts); }
+  async adminChannelsUpdate(opts: AdminTenantScope & { channelJid: string; name?: string | null; topic?: string | null; channelType?: WasmAdminChannelType | null; isPublic?: boolean | null; membersOnly?: boolean | null }): Promise<WasmAdminChannelRef> { return this.mucAdmin.adminChannelsUpdate(opts); }
+  async adminChannelsDelete(opts: AdminTenantScope & { channelJid: string }): Promise<boolean> { return this.mucAdmin.adminChannelsDelete(opts); }
+  async adminChannelsOccupants(opts: AdminTenantScope & { channelJid: string; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsOccupantsResult> { return this.mucAdmin.adminChannelsOccupants(opts); }
+  async adminChannelsAffiliations(opts: AdminTenantScope & { channelJid: string; filter?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsAffiliationsResult> { return this.mucAdmin.adminChannelsAffiliations(opts); }
+  async adminChannelsSetAffiliation(opts: AdminTenantScope & { channelJid: string; memberJid: string; affiliation: "owner" | "admin" | "member" | "none" | "outcast"; reason?: string | null }): Promise<WasmAdminChannelsSetAffiliationResult> { return this.mucAdmin.adminChannelsSetAffiliation(opts); }
+  async adminChannelsKick(opts: AdminTenantScope & { channelJid: string; occupantJid: string; reason?: string | null }): Promise<WasmAdminChannelsKickResult> { return this.mucAdmin.adminChannelsKick(opts); }
   async searchUsers(query: string): Promise<UserSearchResult[]> {
     if (!query.trim()) return [];
     const xmpp = await this.requireConnectedXmpp();
