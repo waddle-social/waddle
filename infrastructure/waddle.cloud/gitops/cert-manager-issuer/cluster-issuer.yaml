@@ -18,6 +18,8 @@ spec:
           dnsZones:
             - waddle.chat
             - waddle.social
+            - rawkode.chat
+            - rawkode.academy
       - http01:
           gatewayHTTPRoute:
             parentRefs:

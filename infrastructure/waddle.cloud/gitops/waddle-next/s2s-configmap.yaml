@@ -1,6 +1,4 @@
-# Server-to-server configuration for the waddle.social tenant. Other tenants
-# join the served domains (and need a certificate each) when they federate
-# over S2S.
+# Server-to-server configuration for every tenant of the server.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,13 +6,13 @@ metadata:
   namespace: waddle-next
 data:
   s2s.toml: |
-    generation = "6f1d3a52-8b0e-4c47-9a1e-2d5b7c9e4f10"
+    generation = "b3a97c1e-5d24-4f08-8e6a-1c0d9f27a845"
     listen = "0.0.0.0:5269"
-    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social"]
+    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat", "rawkode.academy", "muc.rawkode.academy", "spaces.rawkode.academy"]
     peer_scope = "public"
 
-    # One certificate covers every served domain (RFC 6120 section 13.7.2:
-    # peers verify the domain they dialled).
+    # One certificate (waddle-xmpp-tls) names every served domain (RFC 6120
+    # section 13.7.2: peers verify the domain they dialled).
     [[credentials]]
     domain = "waddle.social"
     certificate_chain = "/etc/waddle/tls/tls.crt"
@@ -27,6 +25,51 @@ data:
 
     [[credentials]]
     domain = "spaces.waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "example.waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "muc.example.waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "spaces.example.waddle.social"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "rawkode.chat"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "muc.rawkode.chat"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "spaces.rawkode.chat"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "rawkode.academy"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "muc.rawkode.academy"
+    certificate_chain = "/etc/waddle/tls/tls.crt"
+    private_key = "/etc/waddle/tls/tls.key"
+
+    [[credentials]]
+    domain = "spaces.rawkode.academy"
     certificate_chain = "/etc/waddle/tls/tls.crt"
     private_key = "/etc/waddle/tls/tls.key"
 
