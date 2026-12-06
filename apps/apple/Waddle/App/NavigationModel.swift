@@ -48,6 +48,8 @@ enum SheetRoute: Identifiable, Hashable {
     case browseServer
     case profile
     case settings
+    /// The iPhone's account switcher.
+    case accounts
     case search(ConversationID)
     case peer(PeerProfileRoute)
 

@@ -554,11 +554,6 @@ final class AppState {
 
     // MARK: - Accounts
 
-    /// Whether another account can be shown: always, also during a call,
-    /// which stays on its own account and in the dock. Kept for the
-    /// switchers that still ask.
-    var canSwitchAccounts: Bool { true }
-
     /// Shows `key`'s account. Every session keeps running, a call
     /// included; a paused account is connected. False for an unknown account.
     @discardableResult
@@ -572,6 +567,8 @@ final class AppState {
         fenceSessionRestore()
         cancelSignIn()
         isAddingAccount = false
+        // The sheet the switch was made from must not come back with the account.
+        previous?.navigation.sheet = nil
         accounts.select(key)
         shownAccountChanged(from: previous)
         await show(account)

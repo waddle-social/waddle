@@ -6,38 +6,45 @@ import WaddleKit
 /// on one server and `rawkode@rawkode.chat` on another. Each shows its
 /// tenant, whether it is connected and what is unread there. Tap one to
 /// show it, or add another; the others stay connected.
-struct SettingsAccountsSection: View {
-    let app: AppState
+struct AccountsSection: View {
+    let tiles: [AccountTile]
+    var showsHeader = true
+    let select: (AccountKey) async -> Void
+    let add: () -> Void
     @State private var switching: AccountKey?
 
     var body: some View {
         Section {
-            ForEach(app.accountTiles) { tile in
+            ForEach(tiles) { tile in
                 AccountTileRow(tile: tile, isSwitching: switching == tile.id) {
                     switchTo(tile)
                 }
-                .disabled(!app.canSwitchAccounts || switching != nil)
+                .disabled(switching != nil)
             }
-            FormActionButton(title: "Add account", symbol: "person.crop.circle.badge.plus") {
-                Task { await app.beginAddAccount() }
-            }
-            .disabled(switching != nil)
+            FormActionButton(title: "Add account", symbol: "person.crop.circle.badge.plus", action: add)
+                .disabled(switching != nil)
         } header: {
-            FormSectionHeader("Accounts")
-        } footer: {
-            if !app.canSwitchAccounts {
-                FormSectionFooter("End the call to switch accounts.")
-            }
+            if showsHeader { FormSectionHeader("Accounts") }
         }
     }
 
     private func switchTo(_ tile: AccountTile) {
-        guard !tile.isSelected else { return }
-        switching = tile.id
+        // The shown account is chosen too: a sheet closes on it.
+        if !tile.isSelected { switching = tile.id }
         Task {
-            await app.switchAccount(to: tile.id)
+            await select(tile.id)
             switching = nil
         }
+    }
+}
+
+extension AccountsSection {
+    /// The app's own accounts.
+    init(app: AppState, showsHeader: Bool = true) {
+        self.init(
+            tiles: app.accountTiles, showsHeader: showsHeader,
+            select: { await app.switchAccount(to: $0) },
+            add: { Task { await app.beginAddAccount() } })
     }
 }
 
@@ -90,7 +97,7 @@ struct AccountTileRow: View {
     }
 }
 
-private extension AccountStatus {
+extension AccountStatus {
     /// The web rail's dot: green connected, amber connecting, red when the
     /// account must sign in again, muted otherwise.
     var dotColor: Color {

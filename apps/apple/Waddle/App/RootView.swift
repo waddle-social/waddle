@@ -24,7 +24,9 @@ struct RootView: View {
             } else {
                 switch app.phase {
                 case .launching, .signedIn:
+                    // A call on an account that is not shown yet is still seen.
                     LaunchView()
+                        .safeAreaInset(edge: .top) { CallDock(isInSheet: true) }
                 case .signedOut, .authorizing:
                     SignInView()
                 }
@@ -169,6 +171,8 @@ private struct SheetHost: View {
             NavigationStack { ProfileView() }
         case .settings:
             NavigationStack { SettingsView() }
+        case .accounts:
+            AccountSheet()
         case let .search(conversation):
             SearchSheet(conversation: conversation)
         case let .peer(profile):
