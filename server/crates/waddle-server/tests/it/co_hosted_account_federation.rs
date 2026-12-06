@@ -309,6 +309,7 @@ async fn a_call_offer_and_its_finish_cross_tenants() {
         .receives(ARRIVES, |stanza| stanza.attr("id") == Some("jmi-finish"))
         .await;
     assert!(finished.is_some(), "alice receives the finish");
+}
 
 #[tokio::test]
 async fn a_pep_notification_reaches_a_subscribed_contact_of_another_tenant() {
