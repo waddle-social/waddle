@@ -171,6 +171,33 @@ Verify both Flux Kustomizations are `Ready`:
 flux get kustomizations -n flux-system infra-waddle-operator infra-waddle-next
 ```
 
+### Substitution keys and publish ordering
+
+`infra-waddle-next` applies the waddle-next bundle with `postBuild.substituteFrom`
+the `waddle-next-server-image` ConfigMap (`flux-system`). The server pipeline
+(`waddle-server-default`, task `publishWaddleNextServerImage`) publishes that
+ConfigMap as `oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image:latest`;
+the cloud pipeline publishes the bundle independently.
+
+Rule: a new `${WADDLE_NEXT_*}` key in `infrastructure/waddle.cloud/gitops/waddle-next/`
+must be published by the server pipeline before a bundle that consumes it can
+publish. A key without a default that is absent from the published ConfigMap
+substitutes empty, and Flux's dry-run then rejects the whole bundle (for example
+`spec.extensions.modules[1].digest: Invalid value: null`).
+
+The cloud `gitopsPush` task enforces this. Before pushing it pulls the published
+ConfigMap and runs `infrastructure/waddle.cloud/scripts/check_published_substitutions.py`,
+which fails naming every referenced `${WADDLE_NEXT_*}` variable that is missing,
+empty or an all-zero placeholder. `${VAR:-default}` references and variables
+outside `WADDLE_NEXT_*` are not checked. It also fails if the artifact does not
+exist yet (fresh environment).
+
+Recovery: when `gitopsPush` fails this way nothing was published. Wait for
+`waddle-server-default` (`publishWaddleNextServerImage`) to succeed on `main`
+(re-run it if it failed), then re-run the failed cloud job. Add the key to
+`gitops/waddle-next-server-image/configmap.yaml` and the server publish task in
+the same change as the consumer.
+
 ### Co-hosted tenant admins
 
 A tenant's `spec.admins` may list a bare JID of **another tenant the same server
