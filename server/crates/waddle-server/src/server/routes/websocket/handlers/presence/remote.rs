@@ -513,18 +513,27 @@ pub(crate) async fn forget_request(
 
 // --- outbound --------------------------------------------------------------
 
-/// The remote destination of `to`, when it is at a domain this deployment
-/// does not serve.
-fn remote_destination(state: &WebSocketState, to: &Jid) -> Option<RemoteDestination> {
-    match unserved_destination(Some(to), &state.default_tenant(), state)? {
+/// The remote destination of `to` for the account `from`, when it is at a
+/// domain the account's own tenant does not serve.
+fn remote_destination(
+    state: &WebSocketState,
+    from: &BareJid,
+    to: &Jid,
+) -> Option<RemoteDestination> {
+    match unserved_destination(Some(to), &state.tenant_of(from), state)? {
         UnservedDestination::Remote(remote) => Some(remote),
         UnservedDestination::Invalid(_) => None,
     }
 }
 
-/// Whether `contact` is at a domain this deployment does not serve.
-pub(crate) fn is_remote_contact(state: &WebSocketState, contact: &BareJid) -> bool {
-    remote_destination(state, &Jid::from(contact.clone())).is_some()
+/// Whether `contact` is remote to `account`: at a domain the account's own
+/// tenant does not serve.
+pub(crate) fn is_remote_contact(
+    state: &WebSocketState,
+    account: &BareJid,
+    contact: &BareJid,
+) -> bool {
+    remote_destination(state, account, &Jid::from(contact.clone())).is_some()
 }
 
 /// Offer presence the server sends on an account's behalf to a remote JID.
@@ -533,7 +542,10 @@ pub(crate) async fn offer_presence(state: &WebSocketState, presence: Presence) -
     let Some(to) = presence.to.clone() else {
         return false;
     };
-    let Some(remote) = remote_destination(state, &to) else {
+    let Some(from) = presence.from.as_ref().map(Jid::to_bare) else {
+        return false;
+    };
+    let Some(remote) = remote_destination(state, &from, &to) else {
         return false;
     };
     offer_presence_to(state.deps.remote_route.as_ref(), remote, presence).await
@@ -609,7 +621,7 @@ pub(crate) async fn route_remote_subscription(
     let account = sender.to_bare();
     let contact = remote.address().to_bare();
     // RFC 6121 §3.1.2: a request to a full JID is for the bare JID.
-    let remote = remote_destination(state, &Jid::from(contact.clone())).unwrap_or(remote);
+    let remote = remote_destination(state, &account, &Jid::from(contact.clone())).unwrap_or(remote);
     presence.from = Some(Jid::from(account.clone()));
     presence.to = Some(Jid::from(contact.clone()));
     let _lock = lock_account(&account).await;
@@ -794,32 +806,42 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
         return;
     }
     let hosted = state.hosted();
-    let app_state = Arc::clone(&state.deps.app_state);
+    // The account's own tenant decides which domains are not remote, and
+    // holds its roster and blocking list.
+    let Some(served) = state.tenant_of(account).served_domains().cloned() else {
+        return;
+    };
+    let roster = super::super::tenant_stores::roster(state, account);
+    let blocking = super::super::tenant_stores::blocking(state, account);
     let route = Arc::clone(&state.deps.remote_route);
     let account = account.clone();
     tokio::spawn(
-        async move { probe_remote_contacts(&app_state, route.as_ref(), &hosted, &account).await }
-            .instrument(tracing::Span::current()),
+        async move {
+            probe_remote_contacts(
+                route.as_ref(),
+                &hosted,
+                &served,
+                &roster,
+                &blocking,
+                &account,
+            )
+            .await
+        }
+        .instrument(tracing::Span::current()),
     );
 }
 
 async fn probe_remote_contacts(
-    app_state: &crate::server::AppState,
     route: &dyn RemoteRoute,
     hosted: &crate::server::routes::websocket::tenancy::HostedDomains,
+    served: &crate::destination::ServedDomains,
+    roster: &crate::db::roster::DatabaseRosterStorage,
+    blocking: &crate::db::blocking::DatabaseBlockingStorage,
     account: &BareJid,
 ) {
     // A contact at any tenant of this process is not remote: it is never
     // probed over S2S.
-    let Some(served) = hosted.default_tenant().served_domains() else {
-        return;
-    };
-    let subscribed = match app_state
-        .db_pool
-        .roster_storage()
-        .get_presence_subscription_jids(account)
-        .await
-    {
+    let subscribed = match roster.get_presence_subscription_jids(account).await {
         Ok(subscribed) => subscribed,
         Err(error) => {
             warn!(%error, "reading the roster to probe remote contacts failed");
@@ -842,12 +864,7 @@ async fn probe_remote_contacts(
     if contacts.is_empty() {
         return;
     }
-    let blocked = match app_state
-        .db_pool
-        .blocking_storage()
-        .load_blocklist(account)
-        .await
-    {
+    let blocked = match blocking.load_blocklist(account).await {
         Ok(blocklist) => blocklist,
         Err(error) => {
             warn!(%error, "reading the blocking list to probe remote contacts failed");

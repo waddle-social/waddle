@@ -121,11 +121,11 @@ impl WebSocketLocalAccounts {
 
 #[async_trait]
 impl LocalAccounts for WebSocketLocalAccounts {
-    fn admits(&self, principal: &RemotePrincipal) -> bool {
+    fn admits(&self, principal: &RemotePrincipal, to: &BareJid) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
-        if admits(&state, principal) {
+        if admits_at(&state, to, principal) {
             return true;
         }
         telemetry::not_admitted();
@@ -478,23 +478,6 @@ pub(crate) fn s2s_enabled(state: &WebSocketState) -> bool {
     state.deps.app_state.s2s_federation.is_some()
 }
 
-/// Whether `principal`'s domain is admitted now (ADR-0020 D1), a
-/// denylisted parent domain included, under the snapshot the replica
-/// runs.
-pub(crate) fn admits(state: &WebSocketState, principal: &RemotePrincipal) -> bool {
-    let Ok(domain) = CanonicalDomain::parse_canonical(state.deps.auth_state.xmpp_domain.as_str())
-    else {
-        return false;
-    };
-    let witness = state.deps.app_state.grant_principals(domain).witness(
-        principal.account().as_bare_jid(),
-        &PrincipalEvidence::of(principal),
-    );
-    witness
-        .remote()
-        .is_some_and(|remote| remote.admission().is_ok())
-}
-
 /// Whether the S2S snapshot the replica runs admits `domain` now.
 pub(crate) fn admits_domain(state: &WebSocketState, domain: &jid::DomainRef) -> bool {
     snapshot_admits(&state.deps.app_state, domain)
@@ -590,6 +573,7 @@ async fn stored_sender(archive: &Arc<dyn MamStorage>, payload: &PendingPayload) 
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn database(state: &WebSocketState) -> Option<Database> {
     match state
         .deps
@@ -1044,9 +1028,11 @@ async fn targets_own_message(
 /// acceptance of a remote sender's message decides its domain again.
 fn admission_policy(
     state: &WebSocketState,
+    recipient: &BareJid,
 ) -> Option<crate::permissions::host_grant::PrincipalPolicy> {
     let domain =
-        CanonicalDomain::parse_canonical(state.deps.auth_state.xmpp_domain.as_str()).ok()?;
+        CanonicalDomain::parse_canonical(state.tenant_of(recipient).account_domain().as_str())
+            .ok()?;
     Some(state.deps.app_state.grant_principals(domain))
 }
 
@@ -1096,7 +1082,7 @@ async fn receive_direct(
         telemetry::direct_refused();
         return;
     }
-    let Some(admission) = admission_policy(state) else {
+    let Some(admission) = admission_policy(state, account) else {
         return;
     };
     let target = match message.to.as_ref() {

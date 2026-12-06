@@ -156,6 +156,7 @@ pub(in crate::server::routes::websocket::handlers::iq::roster) async fn handle_r
     let remote_contact = crate::server::routes::websocket::s2s_accounts::s2s_enabled(state)
         && crate::server::routes::websocket::handlers::presence::is_remote_contact(
             state,
+            user_jid,
             &requested.jid,
         );
     if !requested.subscription.is_remove() && !remote_contact {
@@ -196,6 +197,7 @@ pub(in crate::server::routes::websocket::handlers::iq::roster) async fn handle_r
     // been sent.
     let remote_lock = if crate::server::routes::websocket::handlers::presence::is_remote_contact(
         state,
+        user_jid,
         &requested.jid,
     ) {
         Some(crate::server::routes::websocket::s2s_accounts::lock_account(user_jid).await)
