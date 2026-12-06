@@ -498,6 +498,9 @@ pub async fn start_with_config(
     // With S2S enabled, the router is the remote route of local entities
     // and the stanza sink of inbound streams. Its pending IQ correlations
     // live in the global database, which every replica shares.
+    if let Some(config) = s2s_config.as_ref() {
+        spawn_s2s_credential_reload(Arc::clone(config), stop_token.clone());
+    }
     let s2s_router = match s2s_config.as_ref() {
         Some(config) => Some(start_s2s_router(
             Arc::clone(config),
@@ -825,6 +828,35 @@ fn router_limits(config: &crate::s2s::config::S2sConfig) -> crate::s2s::route::R
         reply_queues: (pairs / 2).max(1),
         ..crate::s2s::route::RouterLimits::default()
     }
+}
+
+/// How often the S2S certificate and key files are re-read. Renewals happen
+/// weeks before expiry, so a minute is prompt, and it is the order of the
+/// time kubelet takes to refresh a mounted Secret.
+const S2S_CREDENTIAL_RELOAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Re-read the S2S credentials until `stop` fires, so a renewed certificate,
+/// or one that was not issued yet when the process started, is served without
+/// a restart.
+fn spawn_s2s_credential_reload(
+    config: Arc<crate::s2s::config::S2sConfig>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(S2S_CREDENTIAL_RELOAD_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                _ = interval.tick() => {}
+            }
+            let changed = config.reload_credentials().await;
+            if !changed.is_empty() {
+                tracing::info!(domains = changed.len(), "S2S credentials reloaded");
+            }
+        }
+    });
 }
 
 /// The S2S router for an enabled S2S configuration: the destinations the

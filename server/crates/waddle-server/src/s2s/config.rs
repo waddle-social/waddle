@@ -10,8 +10,9 @@
 //! principals' grants only on `pkix` streams
 //! ([`S2sConfig::grants_require_pkix`]). A configuration that is
 //! contradictory or incomplete fails to load and S2S does not start. A
-//! change takes effect when the process restarts with a new snapshot; there
-//! is no reload.
+//! change takes effect when the process restarts with a new snapshot. Only
+//! the certificate and key files of `credentials` are re-read while the
+//! process runs ([`S2sConfig::reload_credentials`]).
 //!
 //! Configured endpoints are reached with STARTTLS or, when configured so,
 //! XEP-0368 direct TLS. DNS discovery ([`S2sConfig::discovery_enabled`])
@@ -24,6 +25,7 @@
 //! [`PeerScope::Public`] lifts that restriction (ADR-0020 gate G6).
 
 mod admission;
+mod credentials;
 mod document;
 mod error;
 mod limits;

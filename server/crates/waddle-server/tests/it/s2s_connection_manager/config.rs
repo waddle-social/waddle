@@ -924,3 +924,74 @@ async fn dialback_and_trusted_home_lists_never_admit_a_domain() {
     assert!(!admission.permits_dialback(&domain("dialback.test")));
     assert!(!admission.is_trusted_home(&domain("trusted.test"), TrustProfileKind::PrivateCa));
 }
+
+const SECOND: &str = "muc.home-a.test";
+
+fn two_domain_text(pki: &Pki, second_optional: bool) -> String {
+    let mut spec = Spec::new(HOME_A, HOME_B);
+    spec.local = vec![HOME_A, SECOND];
+    let text = spec.toml(pki);
+    if second_optional {
+        text.replace(
+            &format!("domain = {SECOND:?}\n"),
+            &format!("domain = {SECOND:?}\noptional = true\n"),
+        )
+    } else {
+        text
+    }
+}
+
+#[tokio::test]
+async fn an_optional_domain_without_files_does_not_stop_the_others() {
+    let pki = Pki::new();
+    let text = two_domain_text(&pki, true);
+    std::fs::remove_file(pki.dir.path().join(format!("{SECOND}.chain.pem"))).expect("remove");
+
+    let config = load_text(&pki, &text).await.expect("loads without it");
+    assert!(config.is_local(&domain(HOME_A)));
+    assert!(!config.is_local(&domain(SECOND)));
+    assert!(config.credentials(&domain(SECOND)).is_none());
+    assert!(config.reload_credentials().await.is_empty());
+
+    // The certificate is issued later: the next reload serves the domain.
+    pki.credentials(SECOND, &[SECOND]);
+    assert_eq!(config.reload_credentials().await, vec![domain(SECOND)]);
+    assert!(config.is_local(&domain(SECOND)));
+    assert!(config.credentials(&domain(SECOND)).is_some());
+}
+
+#[tokio::test]
+async fn a_required_domain_without_files_still_fails_the_snapshot() {
+    let pki = Pki::new();
+    let text = two_domain_text(&pki, false);
+    std::fs::remove_file(pki.dir.path().join(format!("{SECOND}.chain.pem"))).expect("remove");
+    assert!(matches!(
+        load_text(&pki, &text).await,
+        Err(ConfigError::MaterialUnreadable(ConfigSection::Credentials))
+    ));
+}
+
+#[tokio::test]
+async fn a_renewed_certificate_is_served_after_a_reload_and_a_broken_one_is_not() {
+    let pki = Pki::new();
+    let config = load_text(&pki, &two_domain_text(&pki, false))
+        .await
+        .expect("loads");
+    let before = config.credentials(&domain(HOME_A)).expect("credentials");
+    assert!(
+        config.reload_credentials().await.is_empty(),
+        "nothing changed"
+    );
+
+    // The issuer renews: new files at the same paths.
+    pki.credentials(HOME_A, &[HOME_A]);
+    assert_eq!(config.reload_credentials().await, vec![domain(HOME_A)]);
+    let renewed = config.credentials(&domain(HOME_A)).expect("credentials");
+    assert_ne!(before.cert[0], renewed.cert[0]);
+
+    // A half-written renewal keeps the certificate already in use.
+    pki.file(&format!("{HOME_A}.chain.pem"), "not a certificate");
+    assert!(config.reload_credentials().await.is_empty());
+    let kept = config.credentials(&domain(HOME_A)).expect("credentials");
+    assert_eq!(kept.cert[0], renewed.cert[0]);
+}
