@@ -263,7 +263,6 @@ fn members_only_channel(id: &str) -> crate::server::xmpp_channels::XmppChannelRe
         pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
         members_only: true,
         public_room: false,
-        federated: true,
         created_at: "2026-06-21T00:00:00Z".to_owned(),
         updated_at: None,
     }

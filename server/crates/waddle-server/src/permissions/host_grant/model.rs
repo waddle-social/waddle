@@ -355,7 +355,6 @@ pub struct BindSpace {
     pub lifecycle: ScopeLifecycleId,
     pub expected_generation: GrantGeneration,
     pub owner: GrantSubject,
-    pub federated: bool,
 }
 
 impl BindSpace {
@@ -364,7 +363,6 @@ impl BindSpace {
         fingerprint.text(&self.lifecycle.to_storage());
         fingerprint.number(self.expected_generation.value());
         fingerprint.text(self.owner.as_str());
-        fingerprint.number(i64::from(self.federated));
         fingerprint.finish()
     }
 }

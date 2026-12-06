@@ -53,7 +53,7 @@ pub(crate) use recovery_receipts::{
     RecoveryReceiptRepository,
 };
 mod send_attempts;
-pub(crate) use send_attempts::{send_attempt_blocks_delivery, SendAttemptStatus};
+pub(crate) use send_attempts::SendAttemptStatus;
 pub use send_attempts::{SendAttemptRepository, SendClaim, SendLease, SendObligation};
 mod projections;
 pub(crate) use projections::ProjectionRepository;

@@ -26,7 +26,7 @@ use waddle_xmpp::protocol::handlers::jingle::MIXER_LOCALPART;
 
 use super::state::XmppServiceDomains;
 use super::WebSocketState;
-use crate::destination::{Destination, InvalidDestination, ServedDomains};
+use crate::destination::{Destination, ServedDomains};
 use crate::s2s::route::ServedTenants;
 use crate::server::tenant_routing::{ResolvedTenant, TenantRoutingTable};
 
@@ -231,18 +231,8 @@ impl HostedDomains {
     }
 
     /// Whether `address` is at a domain of any tenant of this process.
-    pub(crate) fn serves(&self, address: &BareJid) -> bool {
-        self.tenant_for_domain(address.domain()).is_some()
-    }
-
-    /// Whether `address` is at a domain of any tenant of this process.
     pub(crate) fn serves_jid(&self, address: &jid::Jid) -> bool {
         self.tenant_for_domain(address.domain()).is_some()
-    }
-
-    /// The default tenant.
-    pub(crate) fn default_tenant(&self) -> &TenantContext {
-        &self.index.default
     }
 
     /// The domains of every tenant of this process, which tell an address
@@ -404,27 +394,18 @@ impl WebSocketState {
     }
 
     /// Where a stanza of a session of `tenant` addressed to `to` goes. The
-    /// session's own tenant's domains are served; a domain of another
-    /// tenant of this process is [`InvalidDestination::OtherTenant`]: it is
-    /// never offered to the remote route, whose peers are other servers
+    /// session's own tenant's domains are served; a domain of another tenant
+    /// of this process is a remote one, reached through the S2S router's
+    /// in-process loopback exactly as a server of another deployment is
     /// (its server domain and services are answered in-process first, by
-    /// `co_hosted`).
-    /// `None` when the tenant's domains are not canonical, which startup
-    /// refuses.
+    /// `co_hosted`). `None` when the tenant's domains are not canonical,
+    /// which startup refuses.
     pub(crate) fn classify_destination(
         &self,
         tenant: &TenantContext,
         to: Option<&jid::Jid>,
     ) -> Option<Destination> {
-        Some(match tenant.served_domains()?.classify(to) {
-            Destination::Remote(remote) if self.serves_jid(remote.address()) => {
-                Destination::Invalid {
-                    address: remote.address().clone(),
-                    reason: InvalidDestination::OtherTenant,
-                }
-            }
-            destination => destination,
-        })
+        Some(tenant.served_domains()?.classify(to))
     }
 
     /// Whether `address` is at a domain of any tenant of this process.

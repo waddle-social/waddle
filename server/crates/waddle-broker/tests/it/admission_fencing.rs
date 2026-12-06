@@ -10,7 +10,6 @@ use std::time::Duration;
 use chrono::Utc;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::rand_core::OsRng;
 use tempfile::TempDir;
 use tokio::sync::Barrier;
 use uuid::Uuid;
@@ -88,10 +87,10 @@ fn enroll_test_device(
     tenant: &TenantId,
     account_id: AccountId,
 ) -> (Uuid, SigningKey) {
-    let signing_key = SigningKey::random(&mut OsRng);
+    let signing_key = <SigningKey as p256::elliptic_curve::Generate>::generate();
     let pubkey_sec1 = signing_key
         .verifying_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let jkt = p256_jwk_thumbprint(&pubkey_sec1).expect("jkt");

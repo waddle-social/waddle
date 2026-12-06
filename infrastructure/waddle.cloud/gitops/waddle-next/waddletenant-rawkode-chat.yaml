@@ -29,9 +29,6 @@ spec:
       name: Chat
       description: General member chat
       default: true
-      # Open to other servers, so accounts of waddle.social and
-      # rawkode.academy can browse and join it.
-      federated: true
     - id: announcements
       name: Announcements
       description: Owner-posted announcements
@@ -53,7 +50,7 @@ spec:
     - https://rawkode.chat
   # GIF search goes through the rawkode.chat web client's /api/giphy proxy.
   gifProxyOrigin: https://rawkode.chat
-  # Accounts of rawkode.chat join federated rooms of waddle.social (and the
+  # Accounts of rawkode.chat join public rooms of waddle.social (and the
   # reverse) as remote occupants; both tenants must list each other.
   federation:
     peers:

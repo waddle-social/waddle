@@ -30,8 +30,14 @@
 //! ([`reduced_presence`], [`reduced_message`]): what is not named there
 //! does not reach the room's pipeline, whose handlers act on payloads.
 //!
-//! A room is reached at all only while its `federated` setting is on; any
-//! other room answers as one that does not exist ([`no_such_room`]).
+//! Which rooms a remote principal reaches follows XEP-0045 alone, as for a
+//! local account: every room but a group conversation of this
+//! deployment's accounts may be addressed and joined, subject to the
+//! room's own admission (members-only, password, bans); only a public room
+//! is listed in `disco#items`. A group conversation, and an address with
+//! no room, answers as one that does not exist ([`no_such_room`]). The
+//! room's host decides nothing more for a remote principal than peer
+//! admission and, for a room an enrolled scope manages, its grants.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -315,10 +321,6 @@ impl waddle_xmpp::registry::ForeignDelivery for SeatDelivery {
     fn offer(&self, recipient: &FullJid, stanza: Stanza) -> Result<(), Box<Stanza>> {
         self.0.offer_to_seat(recipient, stanza)
     }
-
-    fn close_room(&self, room: &BareJid) {
-        self.0.close_room_seats(room);
-    }
 }
 
 /// One request, as its handlers read it.
@@ -351,9 +353,9 @@ fn unavailable() -> StanzaError {
 }
 
 /// The answer for a room a remote asker may not learn about: one that does
-/// not exist, a group conversation of this deployment's accounts, and one
-/// whose `federated` setting is off. They are answered alike, in
-/// condition, type and text, so the answer says nothing about which.
+/// not exist, and a group conversation of this deployment's accounts. They
+/// are answered alike, in condition, type and text, so the answer says
+/// nothing about which.
 fn no_such_room() -> StanzaError {
     error(
         ErrorType::Cancel,
@@ -730,23 +732,10 @@ impl Asked<'_> {
         self.to.node().map(|_| self.to.to_bare())
     }
 
-    /// Whether accounts at other servers may reach `room` at all: it
-    /// exists, it is not a group conversation of this deployment's
-    /// accounts, and its `federated` setting is on. A room an enrolled
-    /// scope manages needs the setting like any other; its grants decide
-    /// who enters once it is on. `None` when that cannot be told now.
-    ///
-    /// The setting is read from the room's actor when this replica holds
-    /// one, and otherwise from the channel catalog, which a room's
-    /// configuration keeps in step. A room with neither is not found: no
-    /// room is created for a remote principal.
-    ///
-    /// A room whose actor cannot be reached now (it is being restored, or
-    /// its claim is moving) is "cannot be told" only when it may be open:
-    /// its catalog row says so, or it has no row while this deployment
-    /// opens its new rooms to other servers. Any other address is not
-    /// found, as before the actor was unreachable, so the retryable answer
-    /// never tells a closed room from one that does not exist.
+    /// Whether accounts at other servers may reach `room` at all
+    /// ([`room_open_to_other_servers`]): it exists and is not a group
+    /// conversation of this deployment's accounts. `None` when that cannot
+    /// be told now.
     async fn open_to_other_servers(&self, room: &BareJid) -> Option<bool> {
         room_open_to_other_servers(self.state, room).await
     }
@@ -1698,29 +1687,59 @@ impl LocalRooms for WebSocketLocalRooms {
     }
 }
 
-/// Whether accounts at other servers may reach `room` at all, as the room
-/// host decides it for every request and as a Space decides whether to tell
-/// a remote principal of the room: it exists, it is not a group
-/// conversation of this deployment's accounts, and its `federated` setting
-/// is on. `None` when that cannot be told now.
+/// How a room of this deployment appears to accounts at other servers,
+/// under XEP-0045 alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteRoomView {
+    /// No room, or a group conversation of this deployment's accounts:
+    /// answered as one that does not exist.
+    Absent,
+    /// A room that is not public (`muc#roomconfig_publicroom` off): it is
+    /// not listed, but may be addressed and joined subject to its own
+    /// admission.
+    Hidden,
+    /// A public room: listed in `disco#items`, and joined subject to its
+    /// own admission.
+    Listed,
+}
+
+impl RemoteRoomView {
+    fn of(public_room: bool, group_dm: bool) -> Self {
+        match (group_dm, public_room) {
+            (true, _) => Self::Absent,
+            (false, false) => Self::Hidden,
+            (false, true) => Self::Listed,
+        }
+    }
+}
+
+/// How `room` appears to accounts at other servers ([`RemoteRoomView`]),
+/// as the room host decides it for every request and as a Space decides
+/// whether to tell a remote principal of the room. `None` when that cannot
+/// be told now.
 ///
-/// The setting is read from the room's actor when this replica holds one,
-/// and otherwise from the channel catalog, which a room's configuration
-/// keeps in step. A room whose actor cannot be reached now is "cannot be
-/// told" only when it may be open: its catalog row says so, or it has no
-/// row while this deployment opens its new rooms to other servers.
-pub(crate) async fn room_open_to_other_servers(
+/// It is read from the room's actor when this replica holds one, and
+/// otherwise from the channel catalog, which a room's configuration keeps
+/// in step. A room with neither is absent: no room is created for a remote
+/// principal. A room whose actor cannot be reached now (it is being
+/// restored, or its claim is moving) is "cannot be told" unless its
+/// catalog row names a group conversation, so the retryable answer never
+/// tells a group conversation from an address with no room.
+pub(crate) async fn remote_room_view(
     state: &WebSocketState,
     room: &BareJid,
-) -> Option<bool> {
+) -> Option<RemoteRoomView> {
     if !is_muc_room_jid(state, room).await {
-        return Some(false);
+        return Some(RemoteRoomView::Absent);
     }
     let read_catalog = || async {
         let channel = get_managed_channel_for_room(state, room).await.ok()?;
         // `None` for an address without a row.
         Some(channel.map(|channel| {
-            channel.federated && channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM
+            RemoteRoomView::of(
+                channel.public_room,
+                channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM,
+            )
         }))
     };
     match get_room_actor_result(state, room).await {
@@ -1730,18 +1749,36 @@ pub(crate) async fn room_open_to_other_servers(
                 .reply_timeout(ROOM_ASK_TIMEOUT)
                 .await
                 .ok()?;
-            Some(config.federated && !config.group_dm)
+            Some(RemoteRoomView::of(config.public_room, config.group_dm))
         }
-        Ok(None) => Some(read_catalog().await?.unwrap_or(false)),
-        Err(_) => {
-            let may_be_open = read_catalog()
-                .await?
-                .unwrap_or_else(|| state.deps.app_state.federates_new_rooms());
-            if may_be_open {
-                None
-            } else {
-                Some(false)
-            }
-        }
+        Ok(None) => Some(read_catalog().await?.unwrap_or(RemoteRoomView::Absent)),
+        Err(_) => match read_catalog().await? {
+            Some(RemoteRoomView::Absent) => Some(RemoteRoomView::Absent),
+            _ => None,
+        },
     }
+}
+
+/// Whether accounts at other servers may reach `room` at all: it exists
+/// and is not a group conversation of this deployment's accounts
+/// ([`remote_room_view`]). `None` when that cannot be told now.
+pub(crate) async fn room_open_to_other_servers(
+    state: &WebSocketState,
+    room: &BareJid,
+) -> Option<bool> {
+    remote_room_view(state, room)
+        .await
+        .map(|view| view != RemoteRoomView::Absent)
+}
+
+/// Whether `room` is listed to accounts at other servers, as a child of a
+/// Space or in `disco#items`: it is public and no group conversation
+/// ([`remote_room_view`]). `None` when that cannot be told now.
+pub(crate) async fn room_listed_to_other_servers(
+    state: &WebSocketState,
+    room: &BareJid,
+) -> Option<bool> {
+    remote_room_view(state, room)
+        .await
+        .map(|view| view == RemoteRoomView::Listed)
 }

@@ -89,15 +89,20 @@ class HomeViewModel(
         viewModelScope.launch { sessionManager.ensureRoomJoined(roomJid, nick) }
     }
 
-    private val _canCreateChannel = MutableStateFlow(false)
+    private val _createTargets = MutableStateFlow<List<ChannelTenant>>(emptyList())
 
     /**
-     * Web `canManageChannels` (owner-only) reduced to the best-effort
-     * community-owner probe: Android has no topology roles yet, so a
-     * space-owner-but-not-community-owner sees no create affordance
-     * (documented parity gap). UI gating only — room creation is
-     * re-authorized server-side.
+     * Tenants the account may create channels on: its own server when it
+     * is the community owner there, plus every other co-hosted tenant it
+     * administers (an admin of another tenant, e.g. `david@rawkode.academy`
+     * on `rawkode.chat`). UI gating only — the server re-authorizes every
+     * create. The dialog shows a tenant picker when there is more than one.
      */
+    val createTargets: StateFlow<List<ChannelTenant>> = _createTargets.asStateFlow()
+
+    private val _canCreateChannel = MutableStateFlow(false)
+
+    /** True when the account may create a channel on at least one tenant. */
     val canCreateChannel: StateFlow<Boolean> = _canCreateChannel.asStateFlow()
 
     /**
@@ -121,26 +126,62 @@ class HomeViewModel(
             // a transient IQ failure retries on the next reconnect.
             sessionManager.connectionState.collect { state ->
                 if (state is ConnectionState.Ready && !_canCreateChannel.value) {
-                    _canCreateChannel.value = sessionManager.isCommunityOwner()
+                    probeCreateTargets()
                 }
             }
         }
     }
 
+    private suspend fun probeCreateTargets() {
+        val targets = buildList {
+            if (sessionManager.isCommunityOwner()) {
+                add(ChannelTenant(tenantDomain = null, label = accountDomain.orEmpty()))
+            }
+            sessionManager.administeredTenants().forEach { tenant ->
+                if (sessionManager.isCommunityOwner(tenant)) add(ChannelTenant(tenant, tenant))
+            }
+        }
+        _createTargets.value = targets
+        _canCreateChannel.value = targets.isNotEmpty()
+    }
+
     /**
-     * XEP-0045 §10.1 create + configure (web `muc` intent parity):
-     * naive name slug as localpart, initial config carries
-     * name/description/forum. The result event carries the room JID
-     * so the screen can navigate into the new channel.
+     * Create a channel on [tenantDomain] (`null` = the account's own
+     * server). Home keeps the XEP-0045 §10.1 create + configure path (web
+     * `muc` intent parity); another tenant goes through the admin-command
+     * `channels:create`, since a guest of that tenant cannot MUC create.
+     * The result event carries the room JID so the screen can navigate
+     * into the new channel.
      */
-    fun createChannel(name: String, description: String, forum: Boolean) {
+    fun createChannel(
+        name: String,
+        description: String,
+        forum: Boolean,
+        isPublic: Boolean = true,
+        membersOnly: Boolean = false,
+        tenantDomain: String? = null,
+    ) {
         viewModelScope.launch {
-            val result = sessionManager.createRoom(
-                name = name,
-                nick = nick,
-                description = description.trim().takeIf { it.isNotEmpty() },
-                forum = forum,
-            )
+            val trimmed = description.trim().takeIf { it.isNotEmpty() }
+            val result = if (tenantDomain == null) {
+                sessionManager.createRoom(
+                    name = name,
+                    nick = nick,
+                    description = trimmed,
+                    forum = forum,
+                    isPublic = isPublic,
+                    membersOnly = membersOnly,
+                )
+            } else {
+                sessionManager.adminCreateChannel(
+                    tenantDomain = tenantDomain,
+                    name = name,
+                    description = trimmed,
+                    forum = forum,
+                    isPublic = isPublic,
+                    membersOnly = membersOnly,
+                )
+            }
             _createEvents.trySend(result)
         }
     }
@@ -156,6 +197,9 @@ class HomeViewModel(
         }
     }
 }
+
+/** A tenant a channel can be created on; [tenantDomain] `null` = the account's own server. */
+data class ChannelTenant(val tenantDomain: String?, val label: String)
 
 /** Peer DMs plus group DMs (which live on the DM surface): the DMs tab badge. */
 internal fun dmUnreadOf(peers: List<String>, groupDms: List<WaddleChannel>, counts: Map<String, Int>): Int =

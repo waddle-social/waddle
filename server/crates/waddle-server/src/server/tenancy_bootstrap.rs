@@ -325,9 +325,10 @@ pub struct TenantQuotasSpec {
 /// process (`docs/operations/co-hosted-tenant-federation.md`).
 ///
 /// Two tenants federate only when each lists the other in `peers`. Their
-/// accounts then reach each other's rooms whose `federated` setting is on,
-/// as remote occupants: the room's tenant decides every request on its own
-/// membership, ban and moderation rules, and neither tenant reads the
+/// accounts then reach each other's rooms and Spaces as remote principals,
+/// under standard XEP-0045 and XEP-0060 rules: public rooms and Spaces are
+/// listed, and the room's or Space's tenant decides every request on its
+/// own membership, ban and moderation rules. Neither tenant reads the
 /// other's accounts, sessions or stores.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

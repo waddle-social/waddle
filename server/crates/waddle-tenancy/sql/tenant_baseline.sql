@@ -368,7 +368,6 @@ CREATE TABLE channels (
     pin_permission TEXT NOT NULL DEFAULT 'admins-only',
     members_only INTEGER NOT NULL DEFAULT 1,
     public_room INTEGER NOT NULL DEFAULT 1,
-    federated INTEGER NOT NULL DEFAULT 0,
     -- XEP-0045 §7.2.1: Argon2id PHC hash of the room's entry password; NULL for an unsecured room.
     room_secret_hash TEXT,
     PRIMARY KEY (tenant_id, id)
@@ -1369,16 +1368,6 @@ CREATE TABLE webhook_deliveries (
 -- ---------------------------------------------------------------------------
 -- Server-to-server federation
 -- ---------------------------------------------------------------------------
-
-CREATE TABLE s2s_federated_spaces (
-    service_jid TEXT NOT NULL,
-    node_name TEXT NOT NULL,
-    node_created_at_ms INTEGER NOT NULL,
-    enabled_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (service_jid, node_name),
-    CONSTRAINT s2s_federated_spaces_service_jid CHECK (length(CAST(service_jid AS BLOB)) BETWEEN 1 AND 1023),
-    CONSTRAINT s2s_federated_spaces_node_name CHECK (length(CAST(node_name AS BLOB)) BETWEEN 1 AND 1023)
-);
 
 CREATE TABLE s2s_iq_correlation_owners (
     owner_id TEXT PRIMARY KEY,

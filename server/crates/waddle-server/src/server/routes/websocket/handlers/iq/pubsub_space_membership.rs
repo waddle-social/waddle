@@ -425,8 +425,6 @@ fn configuration_payload_setting(
             {
                 return None
             }
-            // Understood but not settable through this path.
-            crate::server::routes::websocket::s2s_spaces::FIELD_SPACE_FEDERATED => return None,
             _ => {}
         }
     }

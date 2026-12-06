@@ -670,9 +670,9 @@ impl Session {
 
     pub async fn admin_delete_space(&self, space: &WaddleAdminSpaceEntry) -> Result<(), String> {
         let (jid, node) = (space.space_jid.clone(), space.space_node.clone());
-        self.admin_call(
-            move |client| async move { client.admin_spaces_delete(jid, Some(node), None).await },
-        )
+        self.admin_call(move |client| async move {
+            client.admin_spaces_delete(jid, Some(node), None).await
+        })
         .await
     }
 
@@ -748,9 +748,9 @@ impl Session {
     }
 
     pub async fn admin_delete_channel(&self, channel_jid: String) -> Result<(), String> {
-        self.admin_call(
-            move |client| async move { client.admin_channels_delete(channel_jid, None).await },
-        )
+        self.admin_call(move |client| async move {
+            client.admin_channels_delete(channel_jid, None).await
+        })
         .await
     }
 

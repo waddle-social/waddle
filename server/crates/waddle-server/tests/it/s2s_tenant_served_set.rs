@@ -421,3 +421,116 @@ async fn tenants_of_a_resolver_do_not_see_each_others_domains() {
         Destination::Remote(_)
     ));
 }
+
+/// An account side that records who sent what to which account.
+#[derive(Default)]
+struct Received(std::sync::Mutex<Vec<(jid::Jid, jid::Jid, String)>>);
+
+#[async_trait::async_trait]
+impl waddle_server::s2s::route::LocalAccounts for Received {
+    fn admits(
+        &self,
+        _principal: &waddle_server::s2s::route::RemotePrincipal,
+        _to: &jid::BareJid,
+    ) -> bool {
+        true
+    }
+
+    async fn receive(
+        &self,
+        principal: &waddle_server::s2s::route::RemotePrincipal,
+        to: &jid::Jid,
+        stanza: waddle_xmpp::Stanza,
+        _work: &waddle_server::s2s::route::AccountWork,
+    ) -> Vec<waddle_xmpp::Stanza> {
+        let id = match &stanza {
+            waddle_xmpp::Stanza::Iq(iq) => iq.id().to_owned(),
+            waddle_xmpp::Stanza::Message(m) => {
+                m.id.as_ref().map(|i| i.0.clone()).unwrap_or_default()
+            }
+            waddle_xmpp::Stanza::Presence(p) => p.id.clone().unwrap_or_default(),
+        };
+        if let Ok(mut received) = self.0.lock() {
+            received.push((jid::Jid::from(principal.address().clone()), to.clone(), id));
+        }
+        Vec::new()
+    }
+
+    async fn admits_request(
+        &self,
+        _principal: &waddle_server::s2s::route::RemotePrincipal,
+        _to: &jid::FullJid,
+        _room_occupant: bool,
+    ) -> bool {
+        true
+    }
+
+    async fn answer_bare_request(
+        &self,
+        _principal: &waddle_server::s2s::route::RemotePrincipal,
+        _to: &jid::BareJid,
+        _iq: Iq,
+        _request: waddle_server::s2s::route::ProfileRequest,
+    ) -> Option<Iq> {
+        None
+    }
+
+    async fn may_send(&self, _account: &jid::BareJid) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_reaches_another_tenant_of_the_process_through_the_loopback() {
+    let pki = Pki::new();
+    let tenants = ServedTenants::fixed([tenant(HOME_A), tenant(TENANT_B)]);
+    // The S2S transport is attached, as in every real deployment: a
+    // co-hosted pair must still never be dialled.
+    let (a, _b, captured) = deployment(&pki, &[HOME_A, TENANT_B], tenants.clone()).await;
+    let accounts = Arc::new(Received::default());
+    assert!(a.router.attach_accounts(accounts.clone()));
+
+    let to_b = match tenant(HOME_A).classify(Some(&jid("bob@tenant-b.test"))) {
+        Destination::Remote(remote) => remote,
+        other => panic!("tenant B is remote to tenant A, not {other:?}"),
+    };
+    let home: DomainPart = HOME_A.parse().expect("a domain");
+    let offer = offer_iq(
+        &a.router,
+        to_b,
+        ping(
+            "alice@home-a.test/phone",
+            "bob@tenant-b.test/laptop",
+            "loop-ab",
+        ),
+        &home,
+        REMOTE_ROUTE_OFFER_TIMEOUT,
+    )
+    .await;
+    assert!(matches!(offer, IqOffer::Accepted), "{offer:?}");
+    // The request reaches the receiving tenant's account handling as the
+    // sender's principal, and never the wire.
+    let delivered = wait_for(ARRIVES, || {
+        let delivered = a.delivery.iqs("loop-ab");
+        (!delivered.is_empty()).then_some(delivered)
+    })
+    .await
+    .expect("tenant B's inbound handling answers the request");
+    // Tenant B's handling answered as tenant B (a request for a full JID
+    // needs a presence subscription the sender lacks), and the answer came
+    // back to the sending resource over the same loopback.
+    let (to, answer) = &delivered[0];
+    assert_eq!(to, &support::full("alice@home-a.test/phone"));
+    match answer {
+        Iq::Error { from, error, .. } => {
+            assert_eq!(from, &Some(jid("bob@tenant-b.test")));
+            assert_eq!(error.by, Some(jid("tenant-b.test")));
+        }
+        other => panic!("expected tenant B's refusal, got {other:?}"),
+    }
+    assert!(accounts.0.lock().map(|r| r.is_empty()).unwrap_or(false));
+    assert!(
+        captured.with_id("loop-ab").is_empty(),
+        "a co-hosted stanza never leaves the process"
+    );
+}

@@ -210,7 +210,6 @@ mod tests {
     use std::thread;
 
     use jsonwebtoken::{DecodingKey, Validation};
-    use p256::elliptic_curve::rand_core::OsRng;
     use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
     use serde::Deserialize;
 
@@ -239,7 +238,7 @@ mod tests {
     }
 
     fn signer() -> (CachingApnsTokenSigner, Arc<ManualClock>, DecodingKey) {
-        let secret = p256::SecretKey::random(&mut OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         let pem = secret.to_pkcs8_pem(Default::default()).expect("pkcs8 pem");
         let public_pem = secret
             .public_key()

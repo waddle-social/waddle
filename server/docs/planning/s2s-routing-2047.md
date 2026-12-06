@@ -103,12 +103,12 @@ not run until verification (D9):
   `s2s_stream_addresses.rs`, `s2s_pre_authentication.rs` and
   `s2s_codec.rs`: stanzas on established streams, U-label addresses, the
   delivery of refused spellings and the content namespace mapping;
-- `crates/waddle-server/tests/xep0503_s2s_inbound_spaces.rs`: a federated
-  Space listed and described to a remote asker, a Space that is not
-  federated and a private Space answered exactly as a missing node in
-  every operation, the rooms a Space lists reduced to those open to other
-  servers, a read that writes nothing, peer admission at the request, and
-  the owner's `federated` field;
+- `crates/waddle-server/tests/xep0503_s2s_inbound_spaces.rs`: a public
+  Space listed and described to a remote asker with no opt-in, a private
+  Space answered exactly as a missing node in every operation, the rooms a
+  Space lists reduced to its public rooms, a read that writes nothing, peer
+  admission at the request, an owner form with no field for other servers,
+  and a deleted Space's remote subscriptions forgotten;
 - `crates/waddle-server/tests/xep0060_s2s_inbound_spaces_pubsub.rs`: a
   remote account's subscription and its bounds, the request share of one
   account, event notifications to remote subscribers and each condition
@@ -142,8 +142,7 @@ the room host `server/routes/websocket/s2s_rooms.rs`, the delivery hook of
 `route/router/spaces.rs`, the Spaces host
 `server/routes/websocket/s2s_spaces.rs` with
 `handlers/iq/spaces_remote.rs`, the hook in the PubSub fan-out, the stores
-in `db/s2s_spaces.rs` and migrations 2012 (`s2s_federated_spaces`) and 2013
-(`s2s_space_subscriptions`).
+in `db/s2s_spaces.rs` and the `s2s_space_subscriptions` table.
 
 ## The router
 
@@ -1107,58 +1106,59 @@ remote principal the host passes one that names the remote account and
 nothing else: it is no credential, is stored nowhere and authorizes
 nothing, and the join's decisions name the stream's evidence.
 
-**Which rooms are reached.** A room is reached by remote principals only
-while its `federated` setting is on (`RoomConfig::federated`). The setting
-is off for every room that existed before it did, and for a new room
-unless the S2S snapshot's host policy says otherwise
-(`[host_policy] federate_new_rooms`, off by default; it applies when a
-room is created by its first occupant or by the channel-creation command,
-and never to a room that exists). An owner sets it in the room's
-configuration form (`{urn:waddle:roomconfig}federated`, a boolean field of
-the `muc#owner` form). A room an enrolled scope manages needs the setting
-like any other; its grants decide who enters once it is on. A group
-conversation of this deployment's accounts is never federated.
+**Which rooms are reached.** Remote principals reach rooms under the
+standard XEP-0045 rules; there is no per-room switch for other servers.
+Every room of the service that exists is open to an admitted remote
+principal except a group conversation of this deployment's accounts, which
+is never reached from another server. Whether the principal enters is then
+decided by the room itself, as for a local account: a members-only room
+refuses a non-member with `registration-required`, a password-protected
+room checks the password, and an outcast is refused with `forbidden`
+(XEP-0045 §7.2). A hidden room (`muc#roomconfig_publicroom` off) is not
+listed in the service's `disco#items`, but it is joined by its address,
+as XEP-0045 §6.1 allows. A room an enrolled scope manages is reached like
+any other; its grants decide who enters.
 
 The host decides this before anything else about a room, the sender's
-grants and standing included. A room that is not open to other servers
-answers `disco#info`, a join, a XEP-0313 query and every administration
-request with `item-not-found`, in the condition, type and text of the
-answer for a room that does not exist, so the answer does not tell the two
-apart. The
+grants and standing included. A room that does not exist, and a group
+conversation, answer `disco#info`, a join, a XEP-0313 query and every
+administration request with `item-not-found`, in the condition, type and
+text of the answer for a room that does not exist, so the answer does not
+tell the two apart. The
 requests that are answered alike for every address stay so: a ping of a
 room's bare JID is an empty result, its `disco#items` an empty list, a message
 from a sender without a seat `not-acceptable`, and presence from such a
 sender that asks for no seat is ignored.
 
-The setting is read from the room's actor where the replica holds one, and
-otherwise from the channel catalog (`channels.federated`, migration 2009),
-which the room's configuration and the channel commands keep in step. A
-room with neither is not found: no room is created for a remote principal.
-While the setting cannot be read the answer is `internal-server-error`
-(type `wait`), and a seat the sender holds is left as it is.
+Whether the room exists, whether it is a group conversation and whether it
+is public are read from the room's actor where the replica holds one, and
+otherwise from the channel catalog (`channels.public_room`,
+`channels.channel_type`), which the room's configuration and the channel
+commands keep in step. A room with neither is not found: no room is created
+for a remote principal. While the catalog cannot be read the answer is
+`internal-server-error` (type `wait`), and a seat the sender holds is left
+as it is.
 
-Turning the setting off removes the room's remote occupants once the change
-is committed: each seat ends, the occupant is sent its own unavailable
-presence with statuses 110 and 333, and those who stay see it leave with
-status 333 (XEP-0045 §11.1). A request of an occupant the room still seats
-then is refused as above and removes it.
+Making a room hidden ends no seat: a hidden room is still joined by its
+address. Bans and the room's membership rules apply to remote occupants as
+to local ones.
 
 **What the host answers.**
 
 | Operation | Addressed to | Answer |
 | --- | --- | --- |
-| `disco#info` | The service or a room | The description local sessions get, reduced to its identities and to the features `disco#info`, `disco#items`, `http://jabber.org/protocol/muc` and a room's XEP-0045 type flags (`muc_*`); no extension form. A room an enrolled scope manages is described to an asker its grants admit and is `item-not-found` to any other. A room that does not exist or is not federated, and any `node`, is `item-not-found`. A description that could not be built is `internal-server-error` (type `wait`), which a peer does not cache as a statement about the address |
+| `disco#info` | The service or a room | The description local sessions get, reduced to its identities and to the features `disco#info`, `disco#items`, `http://jabber.org/protocol/muc` and a room's XEP-0045 type flags (`muc_*`); no extension form. A room an enrolled scope manages is described to an asker its grants admit and is `item-not-found` to any other. A room that does not exist, a group conversation, and any `node`, are `item-not-found`; a hidden room is described like any other. A description that could not be built is `internal-server-error` (type `wait`), which a peer does not cache as a statement about the address |
 | `disco#items` | The service | The rooms the asker may reach and be told of, by their plain JIDs, at most 256 in one answer and paged with XEP-0059, with no count when the listing left a room out ([MUC fallback](#muc-fallback-w7b)). `internal-server-error` (type `wait`) when the listing cannot be built. A query that is not well formed is `bad-request` |
 | `disco#items` | A room | An empty list, the same for every room address: a room's occupants are not listed to remote askers (XEP-0045 §6.5 allows it). A `node` or an occupant JID is `item-not-found` |
 | Ping | The service or a room's bare JID | An empty result |
 | Ping | The sender's own occupant JID | The XEP-0410 self-ping, answered from the sender's seat, the room's grants and its occupancy: a result while joined, `not-acceptable` otherwise, `remote-server-timeout` (the error XEP-0410 §4 has a client take no decision from) while a managed room's grants cannot be read, the room's actor cannot be reached or it does not answer |
 | Ping | Another occupant's JID | `service-unavailable`: relaying it would reach an account (D7) |
-| XEP-0313 query | A room's bare JID | Admitted as entry to the room is, for the asker and the evidence of the stream that carried the query, before the archive is read and for a managed room again after it; the results, from the room's bare JID to the asker, then the `<fin/>`. `forbidden` when not admitted, `item-not-found` for a room that does not exist or is not federated, `service-unavailable` for an occupant JID |
+| XEP-0313 query | A room's bare JID | Admitted as entry to the room is, for the asker and the evidence of the stream that carried the query, before the archive is read and for a managed room again after it; the results, from the room's bare JID to the asker, then the `<fin/>`. `forbidden` when not admitted, `item-not-found` for a room that does not exist or is a group conversation, `service-unavailable` for an occupant JID |
 | Presence without a type | An occupant JID | A join when the sender holds no seat in the room, otherwise a change of availability or nickname |
 | Unavailable presence | An occupant JID | A leave, for a sender that holds a seat |
 | `groupchat` message | A room's bare JID | From a sender that holds a seat, what it carries of the standard extensions is accepted (below); `not-acceptable` from any other sender (XEP-0045 §7.4). A subject change is put to the room only where the room lets every occupant change it or the sender's moderator standing is honoured for the stream, and is `forbidden` otherwise (§8.1), or `internal-server-error` (type `wait`) while the room's configuration cannot be read. `resource-constraint` (type `wait`) once the account has spent its allowance of archived messages. A message that carries nothing a room relays is neither relayed nor answered |
 | Any other message | A room or an occupant | `feature-not-implemented`: private messages, invitations, voice requests and declines. A headline, and a message of any type that carries only a chat state or a marker, is neither taken nor answered |
-| `muc#admin` request | A room's bare JID | The affiliation and role lists and changes to them (kick, ban, role, affiliation), decided for the requester on its stream's evidence (below). `forbidden` without a standing the effect boundary honours, `not-allowed` for a change D8 does not issue, `item-not-found` for a room that is not federated |
+| `muc#admin` request | A room's bare JID | The affiliation and role lists and changes to them (kick, ban, role, affiliation), decided for the requester on its stream's evidence (below). `forbidden` without a standing the effect boundary honours, `not-allowed` for a change D8 does not issue, `item-not-found` for a room that does not exist or is a group conversation |
 | `muc#owner` request | A room's bare JID | The configuration form, a configuration change and the room's destruction, for an owner whose standing is honoured; `forbidden` otherwise. A managed room is configured by its grants' `manage` and never destroyed by a request |
 | XEP-0425 `moderate` request | A room's bare JID | A moderator's retraction of another occupant's message, for a requester whose room moderation is honoured; `forbidden` otherwise, `bad-request` for an element that asks to retract nothing |
 | Error presence or message | A room or an occupant | From a seated occupant's address with a delivery-related condition of XEP-0045 §17.1.2 (`gone`, `item-not-found`, `recipient-unavailable`, `redirect`, `remote-server-not-found`, `remote-server-timeout`): the seat ends. Otherwise ignored, `service-unavailable` included (below) |
@@ -1343,7 +1343,6 @@ sender of the request it answers.
 | A stanza of the room cannot be queued for the seat, no stream can be established for it, or the stream does not take it | The seat ends at once, so nothing more is queued for it; the room removes the occupant with status 333; the occupant is sent its own unavailable presence with statuses 110 and 333 if a place is free for it |
 | The occupant's server answers the room with a delivery error | The room removes the occupant with status 333 (§17.1.2, "ghost users") |
 | A stanza of the occupant arrives on a stream that proved something else | As for a stanza that cannot be queued |
-| The room's `federated` setting is turned off | Every seat of the room ends once the change is committed: the room removes the occupant with status 333 and the occupant is sent its own unavailable presence with statuses 110 and 333 |
 | The host refuses a request of a seated occupant in a way that ends its occupancy (its domain is no longer admitted, its room is not open to it any more, its leave could not be answered) | The seat ends, the room is told to remove the occupant, with status 333 for those who stay, and the occupant is sent its own unavailable presence with statuses 110 and 333 after the refusal. Where the request was presence that entered the room again and the room refused that join, the refusal itself tells the occupant that it is not in the room, and it is not told again |
 | The host does not decide a join within the per-item budget (5 s) | The join is answered with `internal-server-error` (type `wait`); the seat opened for it, and one the occupant gave up to enter again, end without a further notice, and the room removes the occupant if it seated it. Any other request the host does not decide in time is answered as its kind is answered when it is refused before it is taken: an IQ, or a message that carries something, with `internal-server-error` (type `wait`), presence that enters the room from a sender without a seat with error presence, and nothing else; a seated occupant's presence is not answered, so its seat stands. A request whose durable effect the host had begun (a message's commit, an administration, configuration or moderation change) is answered only if it is an IQ, with `internal-server-error` saying that it may have been applied; a message is not answered, since the room may have accepted it and the ingress authority recovers its effects |
 | The room no longer seats the occupant (its actor ended, or it removed the occupant without its presence passing the router) | Every 60 s a pass asks each room with seats, once, for the occupants it seats and their generations, and releases the seats the room does not name; the occupant is sent its own unavailable presence with statuses 110 and 333. A pass runs on a task of its own, takes at most 256 rooms and 60 s, and the next goes on where it stopped |
@@ -1536,19 +1535,16 @@ other evidence ends the seat as on a single replica. A carried stanza is
 never carried again; a holder that no longer owns the room says so, and
 the carrying replica looks the owner up once more.
 
-A room is carried only when it may be open to other servers: its row of
-the channel catalog says so, or it has no row while the deployment opens
-its new rooms to other servers (`[host_policy] federate_new_rooms`). A
-room the catalog says is not federated, a group conversation, and, while
-that default is off, an address without a row are not carried: the replica
+A room is carried only when it may be reached from other servers: it has
+a row of the channel catalog that names no group conversation. A group
+conversation and an address without a row are not carried: the replica
 the stanza reached answers them as a room that does not exist, whatever
-the state of the room's holder, so a remote sender cannot tell a closed
-room from a missing one by whether a holder answers and cannot make a
-replica ask another for any address it names. The same holds where the
-room's actor cannot be reached on the replica that decides (it is being
+the state of the room's holder, so a remote sender cannot make a replica
+ask another for any address it names. The same holds where the room's
+actor cannot be reached on the replica that decides (it is being
 restored, or its claim is moving): the answer is `internal-server-error`
-(type `wait`) only for a room that may be open, and `item-not-found` for
-any other address.
+(type `wait`) only for a room that may be reached, and `item-not-found`
+for any other address.
 
 What this leaves: a room without a catalog row that an owner opened by
 hand in its configuration form, in a deployment whose default for new
@@ -1608,8 +1604,8 @@ following is applied to a remote principal on top of them:
 - no room is created: a join for a room that has neither a live actor nor a
   channel row is `item-not-found`, since creating a room makes its creator
   the owner;
-- a group conversation of this deployment's accounts is never federated,
-  so it is not found;
+- a group conversation of this deployment's accounts is never reached
+  from another server, so it is not found;
 - D8 where the seat is taken: a stored owner or admin entry counts only for
   a trusted home on a `pkix` stream (`honoured_legacy_affiliation`). An
   entry that is not honoured contributes nothing, and since the room actor
@@ -1656,7 +1652,7 @@ following is applied to a remote principal on top of them:
 - a remote principal's entry never repairs the permission graph;
 - everything else is the room's own: members-only rooms admit a remote
   account only with a stored membership, a ban stands on every stream, and
-  a federated room that is not members-only admits any account of an
+  a room that is not members-only admits any account of an
   admitted domain as a participant and serves it the archive.
 
 A mention is not among the payloads carried from a remote occupant, so
@@ -1859,21 +1855,13 @@ and requests nothing the item names.
 
 ### Inbound: the Spaces of this deployment
 
-**Which Spaces are reached.** A Space is reached by remote principals only
-while its `federated` setting is on. The setting is off for every Space
-that existed before it did and for every new one; there is no deployment
-default that turns it on. A Space's owner reads and sets it in the node's
-configuration form (`{urn:waddle:spaces}federated`, a boolean field of the
-`pubsub#owner` configure form on the Spaces service). It is stored apart
-from the PubSub node (`s2s_federated_spaces`, migration 2012), as a row
-that exists while the setting is on and names the creation time of the node
-it was turned on for: a Space deleted and created again under the same name
-is not federated, whatever row its predecessor left. Deleting a Space
-through PubSub or the admin command removes the row.
-
-The setting is kept out of the PubSub node's own row because that table
-belongs to the PubSub storage, which creates and verifies its own schema
-and may live in a database of its own.
+**Which Spaces are reached.** Remote principals reach Spaces under the
+XEP-0060 access models; there is no per-Space switch for other servers. A
+public Space (`pubsub#access_model` `open`) is open to every admitted
+remote principal, and a private one (`whitelist`) to one that holds an
+affiliation in it honoured for its stream. A Space's rooms are listed by
+the room rule (below): a child room is told of only where it is public
+and no group conversation.
 
 **The order of decisions.** Each request is decided in this order, and
 nothing later is looked at before the earlier step has passed:
@@ -1891,24 +1879,22 @@ nothing later is looked at before the earlier step has passed:
    an `<unsubscribe/>` for one is `forbidden` (§6.2.3.3), and a request to
    create a node is `forbidden`. These are decided before any node is
    looked at, so they are the same for every node name.
-4. *Whether the node is a Space open to this asker.* The `federated`
-   setting is read first, by the node's name alone. Then: no enrolled
-   host-grant scope owns the node; the node exists and is the one the
-   setting was turned on for; and the Space is public, or the asker holds
-   an affiliation in it that is honoured for its stream and admits it.
+4. *Whether the node is a Space open to this asker.* No enrolled
+   host-grant scope owns the node, the node exists, and the Space is
+   public, or the asker holds an affiliation in it that is honoured for
+   its stream and admits it.
 5. *The operation*, for an open Space.
 
 **No existence leak.** A node that fails step 4 is answered with
 `item-not-found` (type `cancel`, one fixed text, no application condition)
-in every operation: a node that does not exist, a Space whose setting is
-off, the Space of an enrolled scope, and a private Space in which the asker
+in every operation: a node that does not exist, the Space of an enrolled
+scope, and a private Space in which the asker
 holds no honoured affiliation. The session handlers answer several of these
 cases differently (`not-subscribed` for an `<unsubscribe/>`, `forbidden`
 for an owner request); none of them is reached before step 4. `disco#items`
 of the service lists only the Spaces the asker would be answered about.
-While the setting cannot be read, the answer is `internal-server-error`
-(type `wait`) for every name alike; a later read that fails is reached only
-for a name whose setting is on.
+While the node cannot be read, the answer is `internal-server-error`
+(type `wait`).
 
 **Standing (D8).** A PubSub affiliation of a remote principal is honoured
 as the effect boundary honours any standing (`honoured` in the host):
@@ -1926,11 +1912,11 @@ as the effect boundary honours any standing (`honoured` in the host):
 | --- | --- |
 | `disco#info` of the service | The identity `pubsub`/`service` and the features `disco#info`, `disco#items` and `http://jabber.org/protocol/pubsub`. The further features XEP-0503 has a Spaces service advertise are not told to remote askers until their use across servers has been shown (gate G21) |
 | `disco#info` of a node | The identity `pubsub`/`leaf` and a `pubsub#meta-data` form with `pubsub#type` (`urn:xmpp:spaces:0`, which is how XEP-0503 recognises a Space) and the title. The owners, the creator, the creation date, the access model and the asker's affiliation are not told: they are accounts and policy of this deployment. `forbidden` for an account banned from a public Space |
-| `disco#items` of the service | The Spaces the asker would be answered about, of at most 256 federated Spaces, sorted by node and paged with XEP-0059 |
+| `disco#items` of the service | The Spaces the asker would be answered about, of at most 256 Spaces, sorted by node and paged with XEP-0059 |
 | `disco#items` of a node | The rooms the Space lists that the asker may be told of (below), as XEP-0060 §5.5 lists published items: the service's address, and the item ID, the room's JID, as the name; at most 256 of the Space's items are read, sorted by item ID and paged with XEP-0059 ([MUC fallback](#muc-fallback-w7b)). `forbidden` for an account that may not read the Space, as for `<items/>` |
 | Ping of the service | An empty result |
 | `<items/>` | The XEP-0402 bookmarks of the rooms the asker may be told of (below) and the Space's avatar and banner items, at most 256, without the publisher's address. `forbidden` for an account that may not read the Space. The store is read and nothing is written: a session's read also publishes bookmarks a Space lacks and repairs a room's parent, and a remote principal's read does neither |
-| `<subscribe/>` | For the sender's own account, named by its bare JID or one of its full JIDs: recorded in the PubSub service's subscriptions and in `s2s_space_subscriptions` with what the stream proved, within the bounds (below); `resource-constraint` (type `wait`) beyond one. The service keeps one subscription for an account, under its bare JID, as it does for sessions; the answer names that bare JID and notifications are addressed to it. A Space closed to other servers while the request was decided answers `item-not-found`, and neither record is left |
+| `<subscribe/>` | For the sender's own account, named by its bare JID or one of its full JIDs: recorded in the PubSub service's subscriptions and in `s2s_space_subscriptions` with what the stream proved, within the bounds (below); `resource-constraint` (type `wait`) beyond one. The service keeps one subscription for an account, under its bare JID, as it does for sessions; the answer names that bare JID and notifications are addressed to it. A subscription is recorded only for the node the request was decided for: a Space deleted, or deleted and created again, meanwhile answers `item-not-found`, and neither record is left |
 | `<unsubscribe/>` | For the sender's own account: both records removed; `unexpected-request` (type `cancel`) with the PubSub condition `<not-subscribed/>` when the account holds no subscription (XEP-0060 §6.2.3.2). Leaving only reduces what an account receives, so the records are removed even for a node that is no longer a Space open to the account; the answer is then `item-not-found`, as for every other request about such a node |
 | `<publish/>`, `<retract/>` and every `pubsub#owner` request | `forbidden` unless the principal's privilege is honoured (a trusted home on a `pkix` stream); then decided by the checks a session's request meets, for the remote account as their subject (below) |
 | `<create/>` | `forbidden`: no Space is created for a remote principal, since creating one makes its creator the owner |
@@ -1968,8 +1954,7 @@ session's request runs through (`spaces_change_for_remote`):
 
 - The `pubsub#owner` requests (the configuration form and its change,
   purge, deletion, the affiliations and the subscriptions) are decided by
-  the node's Owner affiliation. They are made without a session, so they
-  neither read nor change whether the Space is federated. A trusted home's
+  the node's Owner affiliation. A trusted home's
   owner holds every other power a session's owner holds through PubSub
   ([what a remote owner of a Space can do](#what-a-remote-owner-of-a-space-can-do)).
 - A publish or a retract places a room in the Space or takes it out, which
@@ -2064,8 +2049,7 @@ alike. Every other item id names a room and keeps the bookmark rules.
 
 An account of a trusted home that holds a Space's Owner affiliation, on a
 `pkix` stream, holds every power a session's owner holds through PubSub
-(ADR-0020 D8): it reads and changes the configuration form (the
-`federated` field aside, which only a session reads or changes), purges
+(ADR-0020 D8): it reads and changes the configuration form, purges
 the Space's items, deletes the Space, and reads and changes its
 affiliations, under D8 issuance, and its subscriptions. It creates no
 Space, and places no room in one: a publish is decided by the Space's
@@ -2076,9 +2060,8 @@ Space, and places no room in one: a publish is decided by the Space's
   (`admin::spaces::delete_space`). Before anything changes, a Space, or a
   room it names, of an enrolled host-grant scope refuses the whole
   deletion with `forbidden`. Then, under the Space's deletion lock (below):
-  the Space is closed to other servers (its `federated` row and its remote
-  subscription rows, in one transaction, and then the service's
-  subscription records of accounts at other servers); every room the
+  the Space's remote subscription rows are removed, and then the
+  service's subscription records of accounts at other servers; every room the
   Space's links or items name loses its parent grant on the Space and its
   link to it; the items, which are the rooms' bookmarks in the Space, are
   retracted; the Space's own relations (`owner`, `admin`, `moderator`,
@@ -2087,8 +2070,7 @@ Space, and places no room in one: a publish is decided by the Space's
   its occupants and its own grants. A Space created again under the name
   inherits none of it. A failure part-way puts back the links, parent
   grants and items it removed and answers `internal-server-error`, and
-  leaves the Space closed to other servers, which its owner turns on again
-  in a session; a failure after the node is gone is completed by
+  leaves the remote subscriptions ended; a failure after the node is gone is completed by
   `spaces:delete`, since the PubSub request then answers `item-not-found`.
 - **Only the admin command `spaces:delete` destroys rooms.** It runs the
   same deletion, and destroys, with its catalog row, every room whose
@@ -2106,9 +2088,8 @@ Space, and places no room in one: a publish is decided by the Space's
   when the other deleted it.
 - **Purging a Space's items** takes the rooms they name out of the Space
   first (each loses its parent grant on the Space and its link to it, as a
-  retract does); the rooms stay. A purge leaves nothing of S2S behind: the
-  `federated` setting and the remote subscriptions name the node, which
-  remains.
+  retract does); the rooms stay. A purge leaves the remote subscriptions in
+  place: they name the node, which remains.
 - A remote owner can empty and delete a Space of this deployment, which
   leaves its rooms standing alone. Listing a home as trusted is the
   operator's decision to give its accounts that power over the Spaces they
@@ -2156,8 +2137,8 @@ replica's state goes away are never decided, and are counted by
 `waddle.s2s.spaces.publications.discarded`. A notification leaves for an address at another
 server only where all of this holds when it is handed over:
 
-- the replica serves its Spaces to remote principals, the Space is
-  federated, and its node is still the one the publication was made to;
+- the replica serves its Spaces to remote principals, and the Space's
+  node is still the one the publication was made to;
 - the remote account made the subscription itself over an inbound stream
   (a row of `s2s_space_subscriptions` bound to this node, made or made
   again within the last thirty days), and the PubSub service's own record
@@ -2226,15 +2207,12 @@ database pool: a transaction that waited for a second connection while
 holding its own and the lock could stall every subscription when the pool
 is taken by waiters.
 
-Turning the `federated` setting off removes the setting's row and every
-remote subscription row of the Space in one transaction, under the
-Space's lock (below), and then the service's subscription records of every
-address this deployment does not serve, an owner's record for one
-included. A subscription being recorded at the same time re-reads the
-setting under that lock and is refused when it is off; one whose service
-record is written after the records were removed reads the setting once
-more and removes its own. Either way no record of a remote subscriber
-outlives the setting.
+Deleting a Space removes every remote subscription row of the Space in
+one transaction, under the Space's lock (below), before the node and the
+service's subscription records go. A subscription being recorded at the
+same time re-reads the node's creation time under that lock and is refused
+when the node is gone or was created again, so no row of a remote
+subscriber outlives the node it was made for.
 
 **Bounds.**
 
@@ -2333,7 +2311,7 @@ privilege, and then only to addresses that subscribed themselves.
   from it either: no grant of a scope is a Space's, so nobody's standing in
   it can be decided
   ([host-grant design](host-grant-authority-2047.md#not-decided-here)).
-- Creating a Space, and reading or changing its `federated` setting.
+- Creating a Space.
 - The `authorize` access model, pending subscriptions and their approval:
   Spaces are public (`open`) or private (`whitelist`).
 - Subscription options, retrieval of the asker's own subscriptions and
@@ -2365,13 +2343,10 @@ an asker when all of these hold:
 - the room is public: a hidden room (`muc#roomconfig_publicroom` off) is
   listed to nobody, as §6.3 says;
 - it is no group conversation of this deployment's accounts;
-- for an account at another server, its `federated` setting is on, read
-  from the channel catalog for a room with a catalog row, which the room's
-  configuration keeps in step, and from the room's actor for an instant
-  room. The room's Space adds and removes nothing: a federated room in a
-  Space that is not open to other servers is listed and entered like any
-  other, and a room that is not federated is not listed whatever its
-  Space's setting says (D4);
+- for an account at another server, nothing more: the same public rooms
+  are listed to it as to a session, with no opt-in for other servers. The
+  room's Space adds and removes nothing: a public room in a private Space
+  is listed and entered like any other (D4);
 - for a room an enrolled host-grant scope manages, the asker's canonical
   grants allow `view`: for a session, decided without stream evidence, as
   channel search decides it; for an account at another server, on the
@@ -2528,7 +2503,7 @@ the cases unchanged since ran at `e559ebd57` in the run10 head logs too):
 
 - `crates/waddle-server/tests/xep0030_s2s_inbound_muc_discovery.rs`: the
   service lists its open rooms and a room no occupants; no room a remote
-  asker may not reach (not federated, hidden, a group conversation) while
+  asker may not be listed (hidden, a group conversation) while
   a session is still told of the rooms its rules list; paging, with the
   count of the asker's listing and an anchor placed by its order; backward
   paging and an index; an anchor naming a hidden room, or one not open to
@@ -2602,9 +2577,7 @@ not S2S is on, and are listed below with the others.
 Spaces change nothing for remote senders while S2S is disabled: no router
 exists, so no Spaces host is attached, the pass that notifies subscribers
 at other servers returns before it reads anything, and migrations 2012 and
-2013 create two tables that stay empty unless an owner turns a Space's
-`federated` setting on. The
-setting can be set while S2S is off and takes effect once it is on. Three of
+the `s2s_space_subscriptions` table stays empty. Three of
 its changes apply whether or not S2S is on, and are listed below.
 
 The MUC fallback changes nothing for remote senders while S2S is
@@ -2658,8 +2631,6 @@ runbook (G24):
   admin commands that delete a channel, update one or delete a Space) is
   notified to the Space's local subscribers as a retract, where nobody was
   told before; the retract itself already notified them.
-- A Space owner's configuration form on the Spaces service carries one
-  more field, `{urn:waddle:spaces}federated`, off by default.
 - A privileged standing on a Space is no longer written for an account at
   a domain the deployment does not serve: `spaces:set-role` refuses the
   owner and admin roles, the PubSub `<affiliations/>` change refuses the
@@ -2726,16 +2697,6 @@ runbook (G24):
 - The admin command that sets a room affiliation
   (`channels:set-affiliation`) refuses an owner or admin affiliation for
   such an account the same way. Before, it wrote one for any JID.
-- Migration 2009 adds `channels.federated` on both engines, zero for every
-  row. The owner's configuration form of every room offers a new boolean
-  field, `{urn:waddle:roomconfig}federated`, off for every room; setting it
-  has no effect while S2S is off, since no remote principal reaches a room.
-  A configuration change that turns it on or off is announced to the
-  room's occupants as any other change that is not a privacy change
-  (status 104). `[host_policy] federate_new_rooms` is a new key of the S2S
-  snapshot, which is not read while S2S is off; a binary that predates it
-  refuses a snapshot that holds it, so replicas run the new image before
-  the snapshot uses the key, and a rollback removes it first.
 - The inbox and activity projections write only for an address at a domain
   the deployment serves. Before, a room's durable member at another domain
   got an inbox row for each message, and a join, a leave, a chat state or a
@@ -2876,9 +2837,6 @@ behaviour of the chat app, for the same runbook):
   window in which another device's write is lost: PEP publishes carry no
   compare-and-set. Before, it unsubscribed and wrote `follow` off, undoing
   that follow.
-- Changing a Space's `federated` setting sends its `pubsub#max_items` back
-  unchanged. Before, the change omitted it and the Spaces service reset it
-  to unlimited.
 
 ## Restrictions and risks
 
@@ -2984,38 +2942,32 @@ behaviour of the chat app, for the same runbook):
   cannot admit what the holder's snapshot refuses, but a compromised
   replica could assert evidence for any remote address, as it could
   already assert any session's.
-- **Federated rooms are open to every admitted domain.** A federated room
-  that is not members-only admits any account of any admitted domain as a
-  participant and serves it the room's archive, without the account being
-  known to this deployment. With D1 in `allowlist` mode that is the listed
-  peers; under `open` it is every domain that authenticates. A room is
-  federated only when its owner, or the deployment's default for new
-  rooms, says so, and the setting is one for all admitted domains: it does
-  not name which.
+- **Rooms are open to every admitted domain.** A room that is not
+  members-only admits any account of any admitted domain as a participant
+  and serves it the room's archive, without the account being known to
+  this deployment, as XEP-0045 has any open room do. With D1 in
+  `allowlist` mode that is the listed peers; under `open` it is every
+  domain that authenticates. Hiding a room only keeps it out of listings:
+  an owner who wants to keep other servers out makes the room
+  members-only.
 - **An archive names its authors.** The rooms are non-anonymous: a remote
-  asker that may read a federated room's archive receives each message
+  asker that may read a room's archive receives each message
   with its sender's real JID, as a local reader does.
-- **The setting is read where the room is.** A room's `federated` setting
-  is read from its actor, or from the channel catalog while no replica
-  holds one. A room without a catalog row whose actor no replica holds (a
-  room its first occupant created, after every replica restarted) is not
-  found until a local occupant enters it again.
+- **A room is read where it is.** Whether a room exists, is public and is
+  a group conversation is read from its actor, or from the channel catalog
+  while no replica holds one. A room without a catalog row whose actor no
+  replica holds (a room its first occupant created, after every replica
+  restarted) is not found until a local occupant enters it again.
 - **A room without a catalog row can be told from a missing one while its
   holder cannot take requests.** A room its first occupant created has no
-  catalog row, so a replica that does not hold it cannot read its setting
-  and carries a request for it. While the holder is busy, out of reach,
-  moving or predates the relay message, the asker receives the retryable
-  error where a room that does not exist answers `item-not-found`, whether
-  or not the room is federated. Rooms with a catalog row are answered
+  catalog row, so a replica that does not hold it carries a request for
+  it. While the holder is busy, out of reach, moving or predates the relay
+  message, the asker receives the retryable error where a room that does
+  not exist answers `item-not-found`. Rooms with a catalog row are answered
   where the request arrived and do not differ. The same holds on one
-  replica while a room's setting cannot be read (`internal-server-error`).
-- **The deployment default applies where a room is created by a request.**
-  `federate_new_rooms` sets the setting of a room its first occupant
-  creates and of a channel the channel-creation command creates. Channels
-  made any other way (the topology bootstrap, a Space's own channels)
-  start with the setting off.
+  replica while a room cannot be read (`internal-server-error`).
 - **What an admitted domain can make this deployment store.** Its
-  accounts' messages are archived by the federated rooms that accept them,
+  accounts' messages are archived by the rooms that accept them,
   at most at the domain's request rate and, for each account, at the
   account's archive allowance. The seat bounds are per room, per domain and
   per account; the request rate is per domain, so one admitted domain can
@@ -3233,7 +3185,7 @@ behaviour of the chat app, for the same runbook):
 - **Spaces: what one request can read.** The bounds limit how many
   requests are taken, not what each reads. `disco#items` of the service
   reads the node, the asker's affiliation and the title for each of up to
-  256 federated Spaces, so one request costs up to about 770 reads, and a
+  256 Spaces, so one request costs up to about 770 reads, and a
   remote domain's allowance of 50 requests a second can ask for that many
   listings. A notification reads one affiliation for each of up to 256
   remote subscribers, on the Spaces host's notification task rather than in
@@ -3290,9 +3242,8 @@ behaviour of the chat app, for the same runbook):
   power over the Spaces they are made owners of; the recovery path is the
   admin command `spaces:set-role`.
 - **Spaces: a private Space's existence under storage errors.** A read that
-  fails after the `federated` setting was read answers
-  `internal-server-error`, which a missing node never does. It is reached
-  only for a name whose setting is on.
+  fails after the node was found answers `internal-server-error`, which a
+  missing node never does.
 - **Metrics.** The router counts dropped unusable presence, dropped room
   traffic and abandoned room deliveries, and for hosted rooms the requests
   that waited, were given up or timed out at the host, were not taken for
@@ -3302,8 +3253,7 @@ behaviour of the chat app, for the same runbook):
   be, whose holder did not answer in time, the stanzas refused at the
   effect boundary, the chat states and markers dropped, the presence for
   an earlier occupancy dropped, the joins refused for want of a queue, the
-  seats ended by a lost stream, an undeliverable stanza, a room that
-  stopped being federated, a room that no longer seated the occupant or a
+  seats ended by a lost stream, an undeliverable stanza, a room that no longer seated the occupant or a
   take-over from a stopped replica, the rows reclaimed, and the messages
   refused for an account's archive allowance, all with no attribute; its
   other decisions are logged with codes only, never with an address.
@@ -3334,10 +3284,6 @@ behaviour of the chat app, for the same runbook):
   service's listing, page through a listing that does not fit in one
   answer, and take one that tells no count as incomplete
   (`chat/src/lib/xmpp/discovery.ts` reads only the items).
-- Spaces, a federated setting for single peers: the setting opens a Space
-  to every admitted domain.
-- Spaces, the web client: offer the `federated` field in a Space's
-  settings.
 - Spaces, the further features XEP-0503 has a Spaces service advertise:
   with capability advertisement (W11).
 - Inbound MUC, several replicas: route a domain pair's egress through one
@@ -3358,11 +3304,6 @@ behaviour of the chat app, for the same runbook):
   traffic rules, and mediated invitations to remote accounts.
 - Inbound MUC, a per-account share of the request rate, and an archive
   allowance that survives a restart or a claim move.
-- Inbound MUC, federation per peer: the `federated` setting opens a room to
-  every admitted domain; a room that names the domains it is open to needs
-  a setting of its own.
-- Inbound MUC, the web client: offer the `federated` field in the room
-  settings.
 - Inbound MUC, an unmanaged room's occupants at a domain the snapshot no
   longer admits: remove them when the replica starts with the new
   snapshot, as the revocation sweep does for a managed room.

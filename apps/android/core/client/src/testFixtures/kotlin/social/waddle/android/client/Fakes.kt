@@ -690,9 +690,9 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     override suspend fun searchUsers(query: String): List<WaddleUserSearchEntry> =
         directory.searchUsers(query)
 
-    override suspend fun isCommunityOwner(tenantDomain: String?): Boolean = directory.communityOwner
+    override suspend fun isCommunityOwner(tenantDomain: String?): Boolean = directory.isOwner(tenantDomain)
 
-    override suspend fun administeredTenants(): List<String> = emptyList()
+    override suspend fun administeredTenants(): List<String> = directory.administeredTenants
 
     override suspend fun adminUsersList(
         prefix: String?,
@@ -717,13 +717,13 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     ): WaddleAdminSpacesSetRoleResult = unused()
 
     override suspend fun adminChannelsList(args: WaddleAdminChannelsListArgs): WaddleAdminChannelsListPage =
-        unused()
+        directory.adminChannelsList(args)
 
     override suspend fun adminChannelsCreate(args: WaddleAdminChannelsCreateArgs): WaddleAdminChannelRef =
-        unused()
+        directory.adminChannelCreate(args)
 
     override suspend fun adminChannelsUpdate(args: WaddleAdminChannelsUpdateArgs): WaddleAdminChannelRef =
-        unused()
+        directory.adminChannelUpdate(args)
 
     override suspend fun adminChannelsDelete(channelJid: String, tenantDomain: String?) = unused()
     override suspend fun adminChannelsOccupants(

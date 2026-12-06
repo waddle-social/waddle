@@ -4,9 +4,11 @@ exclude = ["vendor/kameo", "vendor/minidom"]
 members = [
     "crates/waddle-broker",
     "crates/waddle-broker-core",
+    "crates/waddle-db",
     "crates/waddle-ecdysis",
     "crates/waddle-server",
     "crates/waddle-sfu",
+    "crates/waddle-sm",
     "crates/waddle-tenancy",
     "crates/waddle-xmpp",
     "crates/waddle-extensions",
@@ -110,8 +112,8 @@ hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
 subtle = "2"
-p256 = { version = "0.13", features = ["ecdsa", "ecdh", "jwk", "pem", "pkcs8"] }
-elliptic-curve = { version = "0.13", features = ["jwk"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pem", "pkcs8", "getrandom"] }
+elliptic-curve = { version = "0.14", features = ["ecdh"] }
 argon2 = "0.5"
 zeroize = { version = "1", features = ["derive"] }
 aes-gcm = "0.10"
@@ -187,3 +189,4 @@ debug = "line-tables-only"
 [patch.crates-io]
 kameo = { path = "vendor/kameo" }
 minidom = { path = "vendor/minidom" }
+prescience = { path = "vendor/prescience" }

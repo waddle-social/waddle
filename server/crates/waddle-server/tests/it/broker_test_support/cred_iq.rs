@@ -8,7 +8,7 @@ use jsonwebtoken::jwk::{
     EllipticCurveKeyType, Jwk, JwkSet, KeyAlgorithm, PublicKeyUse,
 };
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use p256::SecretKey;
 use uuid::Uuid;
@@ -39,7 +39,7 @@ fn gen_p256() -> SecretKey {
 
 fn make_jwk(kid: &str) -> (Jwk, EncodingKey) {
     let sk = gen_p256();
-    let pt = sk.public_key().to_encoded_point(false);
+    let pt = sk.public_key().to_sec1_point(false);
     let jwk = Jwk {
         common: CommonParameters {
             public_key_use: Some(PublicKeyUse::Signature),

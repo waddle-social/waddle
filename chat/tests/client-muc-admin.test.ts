@@ -132,7 +132,7 @@ describe("MucAdmin admin V2 wrappers", () => {
 
     await admin.adminSpacesList({ prefix: "dev", pageSize: 10, afterCursor: "c1" });
 
-    expect(calls).toEqual([{ prefix: "dev", page_size: 10, after_cursor: "c1" }]);
+    expect(calls).toEqual([{ tenant_domain: null, prefix: "dev", page_size: 10, after_cursor: "c1" }]);
   });
 
   test("missing bindings reject with an explicit error instead of silently no-oping", async () => {

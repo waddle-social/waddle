@@ -97,7 +97,8 @@ loaded tenant", driven by the manifest list.
    attach DDL, exact-DDL checks and `__new`/RENAME rebuilds.
 3. WAL; MVCC off (see Why). Revisit per tenant after a benchmark.
 4. Pool: `ensure_tenant` goes through the pool and fd accounting; startup
-   migrations are version-checked so startup does not scale with tenants;
+   migrations are version-checked so startup does not scale with tenants
+   (an older tenant file migrates forward on open, see Tenant schema versions);
    eviction checkpoints do not run inline on a hot caller.
 5. Data migration: offline `waddle-server migrate-control-db`, row counts
    verified. Tenant derives from JID domain, never from `tenant_id` columns;
@@ -106,6 +107,32 @@ loaded tenant", driven by the manifest list.
    through their owners. Transient auth tables are dropped. Needs volume
    headroom for a full copy. Once a tenant file takes writes, `control.db` is
    stale (no rollback). Never open a live tenant file with `sqlite3`.
+
+## Tenant schema versions
+
+A tenant file stamps its schema in the singleton `schema_version` table.
+`TENANT_BASELINE_SQL` (`waddle-tenancy/sql/tenant_baseline.sql`) is the
+current schema and `TENANT_SCHEMA_VERSION` its version; templates are built
+from it. `TENANT_MIGRATIONS` (`waddle-tenancy/src/tenant_schema.rs`, SQL in
+`waddle-tenancy/sql/migrations/`) is an ordered chain of `{ from, to, sql }`
+steps. Opening a tenant with `with_expected_schema_version` applies the steps
+from the stored version up to the expected one, each in its own
+`BEGIN IMMEDIATE` transaction that re-reads the version under the write lock,
+runs the step and stamps `to`, so a concurrent opener of the same file skips a
+step already applied. A file with no `schema_version`, a newer version, or a
+gap in the chain is refused without writing.
+
+Any change to the baseline bumps `TENANT_SCHEMA_VERSION` and adds the
+migration from the previous version. `waddle-tenancy/tests/tenant_schema.rs`
+builds the previous baseline from a fixture, migrates it and compares its
+tables, columns, foreign keys, indexes and triggers with a fresh template;
+update the fixture to the previous baseline with each bump.
+
+| Version | Change |
+| --- | --- |
+| 1 | consolidated baseline |
+| 2 | drops `channels.federated` and `s2s_federated_spaces` (federated room setting removed, #3284) |
+| 3 | adds `channels.room_secret_hash` (password-protected rooms, XEP-0045 §7.2.1) |
 
 ## Gate results (turso 0.8.4, `waddle-tenancy/tests/turso_gate.rs`)
 

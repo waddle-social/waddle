@@ -13,7 +13,7 @@ use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
-use p256::EncodedPoint;
+use p256::Sec1Point;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -383,7 +383,7 @@ impl WebAuthnVerifier {
 /// uncompressed SEC1 P-256 public key.
 pub fn p256_jwk_thumbprint(public_key_sec1: &[u8]) -> Result<String, AuthError> {
     let point =
-        EncodedPoint::from_bytes(public_key_sec1).map_err(|_| AuthError::InvalidDeviceSignature)?;
+        Sec1Point::from_bytes(public_key_sec1).map_err(|_| AuthError::InvalidDeviceSignature)?;
     let x = point.x().ok_or(AuthError::InvalidDeviceSignature)?;
     let y = point.y().ok_or(AuthError::InvalidDeviceSignature)?;
     let canonical = format!(

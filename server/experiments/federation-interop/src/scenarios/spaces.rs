@@ -25,24 +25,23 @@ fn room_item(name: &str) -> Element {
     stanza::bookmark(name, "harness")
 }
 
-/// Open the Space `node` on a Waddle Spaces `service` to accounts at
-/// other servers, as its owner does with the Space configuration field
-/// `{urn:waddle:spaces}federated`: a Waddle Space is closed to them until
-/// then.
-async fn federate_space(owner: &mut Session, service: &str, node: &str) -> Result<()> {
+/// Make the Space `node` on a Waddle Spaces `service` public
+/// (`pubsub#access_model` `open`, XEP-0060 section 4.5), which is all it
+/// takes for accounts at other servers to reach it.
+async fn open_space(owner: &mut Session, service: &str, node: &str) -> Result<()> {
     let configured = ask(
         owner,
         stanza::pubsub_configure(
             &support::id("configure"),
             service,
             node,
-            &[(ns::WADDLE_SPACE_FEDERATED, "1")],
+            &[("pubsub#access_model", "open")],
         ),
     )
     .await?;
     anyhow::ensure!(
         is_result(&configured),
-        "opening the Space to other servers refused: {}",
+        "making the Space public refused: {}",
         describe(&configured)
     );
     Ok(())
@@ -62,7 +61,7 @@ async fn waddle_space(owner: &mut Session, node: &str, rooms: &[String]) -> Resu
         "Space creation refused: {}",
         describe(&created)
     );
-    federate_space(owner, &service, node).await?;
+    open_space(owner, &service, node).await?;
     for room in rooms {
         let published = ask(
             owner,
@@ -434,9 +433,10 @@ pub async fn space_on_peer_pubsub(h: &mut Harness, peer: Peer) -> Result<Outcome
     );
     let room = [support::id("room").as_str(), "@", &Harness::peer_muc(peer)].concat();
     if peer == Peer::Waddle {
-        // A Waddle Space lists rooms of its own deployment that exist, and
-        // other servers reach both only once their owner opens them.
-        federate_space(&mut owner, &service, &node).await?;
+        // A Waddle Space lists rooms of its own deployment that exist; a
+        // public Space and its public rooms are reached by other servers
+        // with no further opt-in.
+        open_space(&mut owner, &service, &node).await?;
         muc::join(&mut owner, &room, "owner").await?;
     } else {
         configure_stock_space(&mut owner, &service, &node, &mut outcome).await?;
@@ -605,7 +605,7 @@ pub async fn community_admin(h: &mut Harness, _peer: Peer) -> Result<Outcome> {
     };
     outcome.check(
         "the remote owner reads the configuration (section 8.2)",
-        is_result(&form) && field("pubsub#access_model") && !field(ns::WADDLE_SPACE_FEDERATED),
+        is_result(&form) && field("pubsub#access_model") && !field("{urn:waddle:spaces}federated"),
         describe(&form),
     );
     let listed = ask(

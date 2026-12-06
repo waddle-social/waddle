@@ -1,55 +1,36 @@
-//! Durable XEP-0198 session authority.
-//!
-//! The store in this module owns the lifecycle, owner fence, counters and
-//! retained frames of a stream-management session, as fixed by
-//! `docs/planning/2139-durable-sm-session-model.md`. The pure decisions live
-//! in `waddle_xmpp::stream_management::durable`; this module loads the stored
-//! record under its row lock, applies the decision and commits the result.
-//!
-//! `sm_durable_sessions` is the authority record. A detached session's
-//! resource snapshot is its `sm_sessions` row and its retained frames are its
-//! `sm_unacked` rows, both keyed by the session key and written only inside
-//! the transaction that holds the authority row lock.
+//! Facade re-exporting durable XEP-0198 session authority from `waddle-sm`
+//! and adapting [`PrincipalResolution`](crate::auth::session::PrincipalResolution)
+//! to [`PrincipalStanding`](waddle_xmpp::stream_management::durable::PrincipalStanding).
 
-mod custody;
-mod detached;
-mod enable;
-mod error;
-mod inline;
-mod legacy_drain;
-mod lifecycle;
-mod operations;
-mod record;
-mod resume;
-mod schema;
-mod selection;
-mod store;
+use waddle_xmpp::stream_management::durable::PrincipalStanding;
 
-pub use custody::{
+use crate::auth::session::PrincipalResolution;
+
+pub use waddle_sm::sm_authority::{
+    bootstrap_durable_sm_owner_schema, check_durable_sm_mode, check_durable_sm_mode_env,
+    decide_bind2, drain_legacy_sm_sessions, granted_resume_window, inline_results, plan_inline,
     AckSettlement, AdmissionAuthority, AdmissionError, AdmissionFrame, AdmissionRejection,
-    AdmissionRequest, CommittedObligation, OwnerError, OwnerRejection, RetainedFrame,
+    AdmissionRequest, Bind2Decision, Bind2EnableOutcome, Bind2StreamManagement,
+    CommittedObligation, DetachSnapshot, DetachedDurableSession, DurableDetachedRecipients,
+    DurableSessionRecord, DurableSmError, DurableSmSelection, DurableSmStore, EnableError,
+    EnableOperation, EnableRejection, EnableRequest, EnableResolution, EnabledCommit,
+    FreshBindPermit, HydrationTail, InlineOutcomeUnknown, InlinePlan, InlineResumeAttempt,
+    InlineResumeFailed, InlineResumeOutcome, InlineResumeRequest, InlineSession,
+    InvalidDurableSmMode, LegacyDrainError, LegacyDrainReport, LifecycleError, LifecycleRejection,
+    OwnerError, OwnerRejection, RecordedClaim, ResumeCandidate, ResumeError, ResumeOperation,
+    ResumeRejection, ResumeRejectionReason, ResumeRequest, ResumeResolution, ResumedCommit,
+    RetainedFrame, TerminalSession, DURABLE_SM_MODE_ENV,
 };
-pub use detached::{DetachedDurableSession, DurableDetachedRecipients};
-pub use enable::{
-    EnableError, EnableOperation, EnableRejection, EnableRequest, EnableResolution, EnabledCommit,
-};
-pub use error::DurableSmError;
-pub use inline::{
-    decide_bind2, granted_resume_window, inline_results, plan_inline, principal_standing,
-    Bind2Decision, Bind2EnableOutcome, Bind2StreamManagement, InlineOutcomeUnknown, InlinePlan,
-    InlineResumeAttempt, InlineResumeFailed, InlineResumeOutcome, InlineResumeRequest,
-    InlineSession,
-};
-pub use legacy_drain::{drain_legacy_sm_sessions, LegacyDrainError, LegacyDrainReport};
-pub use lifecycle::{DetachSnapshot, LifecycleError, LifecycleRejection, TerminalSession};
-pub use record::{DurableSessionRecord, RecordedClaim};
-pub use resume::{
-    FreshBindPermit, HydrationTail, ResumeCandidate, ResumeError, ResumeOperation, ResumeRejection,
-    ResumeRejectionReason, ResumeRequest, ResumeResolution, ResumedCommit,
-};
-pub use schema::bootstrap_schema_owner as bootstrap_durable_sm_owner_schema;
-pub use selection::{
-    check_durable_sm_mode, check_durable_sm_mode_env, DurableSmSelection, InvalidDurableSmMode,
-    DURABLE_SM_MODE_ENV,
-};
-pub use store::DurableSmStore;
+
+/// How the stored principal reference of a resume candidate stands, from
+/// the session authority's resolution of it. A storage failure is not a
+/// standing: the caller fails the resume with
+/// [`InlineResumeFailed::standing_unavailable`].
+pub fn principal_standing(resolution: &PrincipalResolution) -> Option<PrincipalStanding> {
+    match resolution {
+        PrincipalResolution::Resolved(_) => Some(PrincipalStanding::Current),
+        PrincipalResolution::Missing => Some(PrincipalStanding::Missing),
+        PrincipalResolution::Mismatched => Some(PrincipalStanding::Diverged),
+        PrincipalResolution::StorageError(_) => None,
+    }
+}

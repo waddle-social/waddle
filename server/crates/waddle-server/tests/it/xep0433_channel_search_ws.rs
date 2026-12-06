@@ -21,8 +21,8 @@ async fn seed_channel(
     server
         .sql_execute(
             "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, \
-             pin_permission, members_only, public_room, federated, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, 0, 0, 'anyone', ?, ?, 0, '2000-01-01T00:00:00+00:00', \
+             pin_permission, members_only, public_room, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, 0, 0, 'anyone', ?, ?, '2000-01-01T00:00:00+00:00', \
              '2000-01-01T00:00:00+00:00')",
             &sql_params![
                 "localhost",

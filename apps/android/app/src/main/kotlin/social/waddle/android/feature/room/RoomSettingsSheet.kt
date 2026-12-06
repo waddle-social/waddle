@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import social.waddle.android.R
 import social.waddle.android.client.RoomAdminResult
+import social.waddle.android.feature.home.SettingSwitch
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.ChoiceOption
 import social.waddle.android.ui.HuddleFieldShape
@@ -158,11 +159,30 @@ private fun RoomSettingsForm(
                 .fillMaxWidth()
                 .testTag(RoomSettingsTestTags.DESCRIPTION_FIELD),
         )
-        KickerText(
-            text = stringResource(R.string.room_settings_pin_permission),
-            modifier = Modifier.padding(top = Waddle.space.xs),
-        )
-        PinPermissionSelector(selected = state.pinPermission, onSelect = viewModel::setPinPermission)
+        state.isPublic?.let { value ->
+            SettingSwitch(
+                label = stringResource(R.string.channel_setting_public),
+                checked = value,
+                onCheckedChange = viewModel::setPublic,
+                tag = RoomSettingsTestTags.PUBLIC_SWITCH,
+            )
+        }
+        state.membersOnly?.let { value ->
+            SettingSwitch(
+                label = stringResource(R.string.channel_setting_members_only),
+                checked = value,
+                onCheckedChange = viewModel::setMembersOnly,
+                tag = RoomSettingsTestTags.MEMBERS_ONLY_SWITCH,
+            )
+        }
+        // The admin command carries no pin policy; only MUC-configured rooms edit it.
+        if (!state.remoteTenant) {
+            KickerText(
+                text = stringResource(R.string.room_settings_pin_permission),
+                modifier = Modifier.padding(top = Waddle.space.xs),
+            )
+            PinPermissionSelector(selected = state.pinPermission, onSelect = viewModel::setPinPermission)
+        }
         // A refused save/destroy must never fail silently — a demoted
         // owner's `forbidden` renders here (the server is the authority).
         state.lastFailure?.let { failure ->
@@ -188,14 +208,16 @@ private fun RoomSettingsForm(
                 .heightIn(min = Waddle.control.touch)
                 .testTag(RoomSettingsTestTags.SAVE_BUTTON),
         )
-        TextButton(
-            onClick = onDestroyRequest,
-            enabled = !state.saving,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(RoomSettingsTestTags.DESTROY_BUTTON),
-        ) {
-            Text(text = stringResource(R.string.room_destroy_action), color = colors.dangerText)
+        if (!state.remoteTenant) {
+            TextButton(
+                onClick = onDestroyRequest,
+                enabled = !state.saving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(RoomSettingsTestTags.DESTROY_BUTTON),
+            ) {
+                Text(text = stringResource(R.string.room_destroy_action), color = colors.dangerText)
+            }
         }
     }
 }
@@ -222,6 +244,8 @@ private val LOADING_HEIGHT = 120.dp
 object RoomSettingsTestTags {
     const val NAME_FIELD = "room-settings-name"
     const val DESCRIPTION_FIELD = "room-settings-description"
+    const val PUBLIC_SWITCH = "room-settings-public"
+    const val MEMBERS_ONLY_SWITCH = "room-settings-members-only"
     const val SAVE_BUTTON = "room-settings-save"
     const val DESTROY_BUTTON = "room-settings-destroy"
 }

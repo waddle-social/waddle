@@ -22,14 +22,20 @@
 //!   Spaces services beside it;
 //! - the Spaces service is [`WebSocketLocalSpaces`]: which Spaces it lists,
 //!   and their rooms, are decided for the principal as for a remote one;
-//! - the MUC service is [`WebSocketLocalRooms`]: a room is reached only
-//!   while its own `federated` setting is on, otherwise it answers as a
+//! - the MUC service is [`WebSocketLocalRooms`]: rooms follow XEP-0045 as
+//!   for any remote principal, so a public room is listed, any room but a
+//!   group conversation may be joined subject to its own admission
+//!   (members-only, password, bans), and a group conversation answers as a
 //!   room that does not exist;
 //! - every other service (upload, push, community, extensions, calls) is
 //!   refused as it is to a remote principal, with `service-unavailable`, and
 //!   so is any request of the server domain beyond discovery and ping;
-//! - an account of the other tenant, its bare or full JID, is not reached:
-//!   an address there is answered as a domain with no route.
+//! - an account of the other tenant, its bare or full JID, is not answered
+//!   here: its stanzas are the remote route's, which in a process running
+//!   S2S is the router's in-process loopback into the same inbound handling
+//!   a remote server's stanzas get (`s2s_accounts`), so messages, presence
+//!   subscriptions, requests and XEP-0191 blocks behave across tenants as
+//!   they do across servers.
 //!
 //! The sender is a [`RemotePrincipal`] of its own home, with
 //! [`StreamEvidence::co_hosted`] evidence: no stream carried it, because
@@ -81,7 +87,6 @@ use xmpp_parsers::presence::Type as PresenceType;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 use super::cleanup::get_room_actor_result;
-use super::s2s_accounts;
 use super::s2s_rooms::{refuse, WebSocketLocalRooms};
 use super::s2s_spaces::WebSocketLocalSpaces;
 use super::WebSocketState;
@@ -89,9 +94,9 @@ use crate::destination::{Destination, ServedDomains, ServedService};
 use crate::permissions::host_grant::StreamEvidence;
 use crate::s2s::conn::AuthenticationStrength;
 use crate::s2s::route::{
-    reach, server_answers, InboundReach, LocalRooms, LocalSpaces, LocalTarget, ProfileRequest,
-    Reachable, RemotePrincipal, RoomOperation, RoomRequest, Seat, SeatChange, SpaceOperation,
-    SpaceReply, SpaceRequest, Taken, MAX_SPACE_REPLIES,
+    reach, server_answers, InboundReach, LocalRooms, LocalSpaces, LocalTarget, Reachable,
+    RemotePrincipal, RoomOperation, RoomRequest, Seat, SeatChange, SpaceOperation, SpaceReply,
+    SpaceRequest, Taken, MAX_SPACE_REPLIES,
 };
 
 /// Longest the room host takes for one request of a co-hosted occupant,
@@ -169,76 +174,6 @@ pub(crate) fn co_hosted_target(
         served: served.clone(),
         local: LocalTarget::of(&destination)?,
     })
-}
-
-/// A profile read of an account of another tenant of this process: an IQ
-/// `get` to its bare JID that is exactly one of the reviewed shapes of
-/// [`ProfileRequest`] (the XEP-0054 vCard, the XEP-0292 vCard4 node, the
-/// XEP-0172 nickname node). Answering these is what lets a person see the
-/// photo and name of someone at a neighbouring tenant; nothing else of an
-/// account is reached (an address there is otherwise a domain with no
-/// route).
-pub(crate) fn profile_read_of(
-    state: &WebSocketState,
-    sender: &FullJid,
-    iq: &Iq,
-) -> Option<(BareJid, ProfileRequest)> {
-    let to = iq.to()?;
-    to.resource().is_none().then_some(())?;
-    to.node()?;
-    let other = state.tenant_for_domain(to.domain().as_str())?;
-    let home = state.tenant_for_domain(sender.domain().as_str())?;
-    if other.tenant_id() == home.tenant_id() {
-        return None;
-    }
-    let stanza = Stanza::Iq(Box::new(iq.clone()));
-    match reach(LocalTarget::AccountBare, &stanza, Reachable::default()) {
-        InboundReach::AccountRequest(request) => Some((to.to_bare(), request)),
-        _ => None,
-    }
-}
-
-/// Answer `iq`, a profile read ([`profile_read_of`]) from `sender`, as the
-/// account's tenant answers a remote server: decided for `sender` as a
-/// co-hosted principal, `service-unavailable` for a nonexistent, retired or
-/// blocking account.
-pub(crate) async fn answer_profile_read(
-    state: &WebSocketState,
-    sender: &FullJid,
-    iq: Iq,
-    account: BareJid,
-    request: ProfileRequest,
-) -> Vec<Stanza> {
-    let stanza = Stanza::Iq(Box::new(iq.clone()));
-    let Ok(principal) = RemotePrincipal::co_hosted(sender) else {
-        return refuse(&stanza, unavailable());
-    };
-    let answered = tokio::time::timeout(
-        REQUEST_TIMEOUT,
-        s2s_accounts::answer_profile_read(
-            state,
-            &principal,
-            &account,
-            from_sender_iq(iq, sender),
-            request,
-        ),
-    )
-    .await;
-    match answered {
-        Ok(Some(reply)) => vec![Stanza::Iq(Box::new(reply))],
-        Ok(None) => refuse(&stanza, unavailable()),
-        Err(_) => {
-            tracing::warn!("a co-hosted profile read timed out");
-            refuse(&stanza, internal())
-        }
-    }
-}
-
-fn from_sender_iq(iq: Iq, sender: &FullJid) -> Iq {
-    match from_sender(Stanza::Iq(Box::new(iq)), sender) {
-        Stanza::Iq(iq) => *iq,
-        _ => unreachable!("from_sender keeps the stanza kind"),
-    }
 }
 
 /// Whether the accounts at `domain` reach other tenants of this process,

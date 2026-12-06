@@ -10,7 +10,7 @@ use waddle_tenancy::tenant_params;
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 
 /// Every table of the baseline plus `schema_version`. Update deliberately when
-/// the baseline changes (and bump `TENANT_SCHEMA_VERSION`).
+/// the baseline changes (and bump `TENANT_SCHEMA_VERSION` and add a migration).
 const EXPECTED_TABLES: &[&str] = &[
     "account_last_activity",
     "account_resource_bindings",
@@ -99,7 +99,6 @@ const EXPECTED_TABLES: &[&str] = &[
     "retired_account_jids",
     "roster_items",
     "roster_versions",
-    "s2s_federated_spaces",
     "s2s_iq_correlation_owners",
     "s2s_iq_correlations",
     "s2s_local_room_seats",
@@ -393,4 +392,130 @@ async fn raise_abort_triggers_reject_writes() {
         )
         .await;
     assert!(mutate.is_err(), "ordinal change must abort");
+}
+
+/// The baseline as stamped version 1, before the federated room setting was
+/// removed (`git show a57f65485^:server/crates/waddle-tenancy/sql/tenant_baseline.sql`).
+const TENANT_BASELINE_V1_SQL: &str = include_str!("fixtures/tenant_baseline_v1.sql");
+
+/// The baseline as stamped version 2, before password-protected rooms added
+/// `channels.room_secret_hash` (`git show origin/main:...` at #3289).
+const TENANT_BASELINE_V2_SQL: &str = include_str!("fixtures/tenant_baseline_v2.sql");
+
+/// Everything a migration must reproduce: each table's columns and foreign
+/// keys, and the SQL of every index, trigger and view.
+async fn schema_shape(db: &TenantDb) -> Vec<String> {
+    let mut shape = Vec::new();
+    for table in table_names(db).await {
+        for pragma in ["table_info", "foreign_key_list"] {
+            let rows = db
+                .query(format!("PRAGMA {pragma}({table})"), tenant_params![])
+                .await
+                .expect("pragma");
+            for row in rows {
+                let values: Vec<String> = row.values().iter().map(|v| format!("{v:?}")).collect();
+                shape.push(format!("{table} {pragma} {}", values.join(" ")));
+            }
+        }
+    }
+    let rows = db
+        .query(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master \
+             WHERE type IN ('index', 'trigger', 'view') \
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__turso_internal_%' \
+             ORDER BY type, name",
+            tenant_params![],
+        )
+        .await
+        .expect("master");
+    for row in rows {
+        shape.push(format!(
+            "{} {} on {}: {:?}",
+            row.text(0).expect("type"),
+            row.text(1).expect("name"),
+            row.text(2).expect("tbl_name"),
+            row.value(3),
+        ));
+    }
+    shape
+}
+
+#[tokio::test]
+async fn a_version_one_database_migrates_to_the_current_baseline() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v1.db");
+    build_template(&old, TENANT_BASELINE_V1_SQL, 1)
+        .await
+        .expect("v1 template");
+    {
+        let v1 = TenantDb::open(&old, TenantDbOptions::default())
+            .await
+            .expect("open v1");
+        v1.execute(
+            "INSERT INTO s2s_federated_spaces \
+             (service_jid, node_name, node_created_at_ms, enabled_at_ms) \
+             VALUES ('pubsub.example.org', 'space', 1, 2)",
+            tenant_params![],
+        )
+        .await
+        .expect("v1 row");
+        v1.close().await.expect("close v1");
+    }
+
+    let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let migrated = TenantDb::open(&old, opts.clone())
+        .await
+        .expect("migrate v1");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
+    assert_eq!(table_names(&migrated).await, table_names(&fresh).await);
+    migrated.close().await.expect("close");
+
+    let reopened = TenantDb::open(&old, opts).await.expect("reopen is a no-op");
+    reopened
+        .ensure_schema_version(TENANT_SCHEMA_VERSION)
+        .await
+        .expect("current version");
+    reopened.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn the_version_one_fixture_still_has_the_removed_objects() {
+    assert!(TENANT_BASELINE_V1_SQL.contains("federated INTEGER NOT NULL DEFAULT 0"));
+    assert!(TENANT_BASELINE_V1_SQL.contains("CREATE TABLE s2s_federated_spaces"));
+}
+
+#[tokio::test]
+async fn a_version_two_database_migrates_to_the_current_baseline() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v2.db");
+    build_template(&old, TENANT_BASELINE_V2_SQL, 2)
+        .await
+        .expect("v2 template");
+    {
+        let v2 = TenantDb::open(&old, TenantDbOptions::default())
+            .await
+            .expect("open v2");
+        v2.execute(
+            "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
+            tenant_params![],
+        )
+        .await
+        .expect("v2 row");
+        v2.close().await.expect("close v2");
+    }
+
+    let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let migrated = TenantDb::open(&old, opts).await.expect("migrate v2");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
+    let rows = migrated
+        .query(
+            "SELECT room_secret_hash FROM channels WHERE id = 'room'",
+            tenant_params![],
+        )
+        .await
+        .expect("secret column");
+    assert_eq!(rows.len(), 1, "the existing room survives the migration");
+    migrated.close().await.expect("close");
 }

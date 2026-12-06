@@ -18,11 +18,13 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp_core::xep0359::OriginId;
 
 use super::substrate::{
-    decode_stored_alias, discard_database_error, validate_stored_alias_identity,
-    validate_stored_alias_identity_at, AliasStorageKey, IngressSubstrateError,
-    PreparedAttestedReceiptWriter,
+    decode_stored_alias, validate_stored_alias_identity, validate_stored_alias_identity_at,
+    AliasStorageKey,
 };
-use super::{authority, CanonicalSourceBinding, MessageEnvelope};
+use super::{
+    authority, discard_database_error, CanonicalSourceBinding, IngressSubstrateError,
+    MessageEnvelope, PreparedAttestedReceiptWriter,
+};
 use crate::db::{DatabaseDriver, Row};
 use crate::ingress_uow::{
     IngressUowError, IngressUowTransaction, PrincipalAssertion, PrincipalRepository,

@@ -44,7 +44,6 @@ pub(super) struct SpaceStanding {
     pub lifecycle: ScopeLifecycleId,
     pub generation: GrantGeneration,
     pub affiliation_generation: GrantGeneration,
-    pub federated: bool,
     pub recorded: Affiliation,
     pub effective: Affiliation,
     pub issuance_basis: IssuanceBasis,
@@ -286,7 +285,7 @@ async fn space_standing_in_tx(
         return Err(HostGrantError::IncarnationChanged);
     }
     let mut rows = tx.query(
-        "SELECT b.lifecycle_id, b.federated, g.affiliation, g.effective_affiliation, g.issuance_basis, g.changed_generation \
+        "SELECT b.lifecycle_id, g.affiliation, g.effective_affiliation, g.issuance_basis, g.changed_generation \
          FROM host_grant_space_bindings b \
          JOIN host_grant_scope_lifecycles l ON l.lifecycle_id = b.lifecycle_id \
          JOIN pubsub_nodes p ON p.owner_jid = b.service_jid AND p.node_name = b.space_node \
@@ -306,19 +305,18 @@ async fn space_standing_in_tx(
     };
     let lifecycle =
         ScopeLifecycleId::from_storage(&row.get::<String>(0)?).ok_or(corrupt("Space lifecycle"))?;
-    let federated = row.get(1)?;
     let recorded = row
-        .get::<String>(2)?
+        .get::<String>(1)?
         .parse()
         .map_err(|_| corrupt("Space affiliation"))?;
     let effective = row
-        .get::<String>(3)?
+        .get::<String>(2)?
         .parse()
         .map_err(|_| corrupt("effective Space affiliation"))?;
-    let issuance_basis = IssuanceBasis::from_storage(&row.get::<String>(4)?)
+    let issuance_basis = IssuanceBasis::from_storage(&row.get::<String>(3)?)
         .ok_or(corrupt("Space issuance basis"))?;
     let affiliation_generation =
-        GrantGeneration::new(row.get::<i64>(5)?).ok_or(corrupt("Space affiliation generation"))?;
+        GrantGeneration::new(row.get::<i64>(4)?).ok_or(corrupt("Space affiliation generation"))?;
     drop(rows);
     let scope = load_scope(tx, lifecycle, false)
         .await?
@@ -328,7 +326,6 @@ async fn space_standing_in_tx(
             lifecycle,
             generation: scope.generation,
             affiliation_generation,
-            federated,
             recorded,
             effective,
             issuance_basis,

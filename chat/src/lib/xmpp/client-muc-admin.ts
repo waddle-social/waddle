@@ -41,6 +41,15 @@ export interface AdminUsersPage {
   next_cursor?: string | null;
 }
 
+/**
+ * Optional scope for every admin call: the bare domain of a co-hosted
+ * tenant (one of `administeredTenants()`) the command is addressed to
+ * instead of the account's home server.
+ */
+export interface AdminTenantScope {
+  tenantDomain?: string | null;
+}
+
 export class RoomMemberListUnavailableError extends Error {
   constructor(message = "Member list is temporarily unavailable.") {
     super(message);
@@ -156,10 +165,21 @@ export class MucAdmin {
    * failures (server-side errors). The admin route treats `false` as
    * "show the empty state" in both cases.
    */
-  async isCommunityOwner(): Promise<boolean> {
+  async isCommunityOwner(tenantDomain?: string | null): Promise<boolean> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.is_community_owner) return false;
-    try { return await xmpp.is_community_owner(); } catch { return false; }
+    try { return await xmpp.is_community_owner(tenantDomain ?? null); } catch { return false; }
+  }
+
+  /**
+   * Server domains of the other co-hosted tenants this account is
+   * advertised as administering. Advertisement is not authority: probe
+   * each with `isCommunityOwner(domain)` before offering it.
+   */
+  async administeredTenants(): Promise<string[]> {
+    const xmpp = await this.deps.requireConnectedXmpp();
+    if (!xmpp.administered_tenants) return [];
+    try { return (await xmpp.administered_tenants()) ?? []; } catch { return []; }
   }
 
   /**
@@ -169,12 +189,12 @@ export class MucAdmin {
    * a previous call. Rejects on stanza error so the UI can render an
    * explicit failure state.
    */
-  async adminUsersList(opts: { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<AdminUsersPage> {
+  async adminUsersList(opts: AdminTenantScope & { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<AdminUsersPage> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_users_list) {
       throw new Error("admin_users_list binding missing — server does not support admin V1");
     }
-    return await xmpp.admin_users_list(opts.prefix ?? null, opts.pageSize ?? null, opts.afterCursor ?? null);
+    return await xmpp.admin_users_list(opts.prefix ?? null, opts.pageSize ?? null, opts.afterCursor ?? null, opts.tenantDomain ?? null);
   }
 
   /**
@@ -183,32 +203,35 @@ export class MucAdmin {
    * The wasm method consumes a serde-typed `WaddleAdminSpacesListArgs`
    * struct, so this wrapper must pass snake_case keys verbatim.
    */
-  async adminSpacesList(opts: { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminSpacesListResult> {
+  async adminSpacesList(opts: AdminTenantScope & { prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminSpacesListResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_spaces_list) {
       throw new Error("admin_spaces_list binding missing — server does not support admin V2");
     }
     return await xmpp.admin_spaces_list({
+      tenant_domain: opts.tenantDomain ?? null,
       prefix: opts.prefix ?? null,
       page_size: opts.pageSize ?? null,
       after_cursor: opts.afterCursor ?? null,
     });
   }
 
-  async adminSpacesCreate(opts: { name: string; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> {
+  async adminSpacesCreate(opts: AdminTenantScope & { name: string; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_spaces_create) throw new Error("admin_spaces_create binding missing");
     return await xmpp.admin_spaces_create({
+      tenant_domain: opts.tenantDomain ?? null,
       name: opts.name,
       description: opts.description ?? null,
       icon_url: opts.iconUrl ?? null,
     });
   }
 
-  async adminSpacesUpdate(opts: { spaceJid: string; spaceNode?: string | null; name?: string | null; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> {
+  async adminSpacesUpdate(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null; name?: string | null; description?: string | null; iconUrl?: string | null }): Promise<WasmAdminSpaceRef> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_spaces_update) throw new Error("admin_spaces_update binding missing");
     return await xmpp.admin_spaces_update({
+      tenant_domain: opts.tenantDomain ?? null,
       space_jid: opts.spaceJid,
       space_node: opts.spaceNode ?? null,
       name: opts.name ?? null,
@@ -217,20 +240,22 @@ export class MucAdmin {
     });
   }
 
-  async adminSpacesDelete(opts: { spaceJid: string; spaceNode?: string | null }): Promise<boolean> {
+  async adminSpacesDelete(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null }): Promise<boolean> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_spaces_delete) throw new Error("admin_spaces_delete binding missing");
     return await xmpp.admin_spaces_delete({
+      tenant_domain: opts.tenantDomain ?? null,
       space_jid: opts.spaceJid,
       space_node: opts.spaceNode ?? null,
       confirm: "yes",
     });
   }
 
-  async adminSpacesMembers(opts: { spaceJid: string; spaceNode?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminSpacesMembersResult> {
+  async adminSpacesMembers(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminSpacesMembersResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_spaces_members) throw new Error("admin_spaces_members binding missing");
     return await xmpp.admin_spaces_members({
+      tenant_domain: opts.tenantDomain ?? null,
       space_jid: opts.spaceJid,
       space_node: opts.spaceNode ?? null,
       page_size: opts.pageSize ?? null,
@@ -238,10 +263,11 @@ export class MucAdmin {
     });
   }
 
-  async adminSpacesSetRole(opts: { spaceJid: string; spaceNode?: string | null; memberJid: string; role: "owner" | "admin" | "member" | "none" }): Promise<WasmAdminSpacesSetRoleResult> {
+  async adminSpacesSetRole(opts: AdminTenantScope & { spaceJid: string; spaceNode?: string | null; memberJid: string; role: "owner" | "admin" | "member" | "none" }): Promise<WasmAdminSpacesSetRoleResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_spaces_set_role) throw new Error("admin_spaces_set_role binding missing");
     return await xmpp.admin_spaces_set_role({
+      tenant_domain: opts.tenantDomain ?? null,
       space_jid: opts.spaceJid,
       space_node: opts.spaceNode ?? null,
       member_jid: opts.memberJid,
@@ -249,10 +275,11 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsList(opts: { spaceJid?: string | null; spaceNode?: string | null; prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminChannelsListResult> {
+  async adminChannelsList(opts: AdminTenantScope & { spaceJid?: string | null; spaceNode?: string | null; prefix?: string | null; pageSize?: number | null; afterCursor?: string | null } = {}): Promise<WasmAdminChannelsListResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_list) throw new Error("admin_channels_list binding missing");
     return await xmpp.admin_channels_list({
+      tenant_domain: opts.tenantDomain ?? null,
       space_jid: opts.spaceJid ?? null,
       space_node: opts.spaceNode ?? null,
       prefix: opts.prefix ?? null,
@@ -261,10 +288,11 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsCreate(opts: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null; password?: string | null }): Promise<WasmAdminChannelRef> {
+  async adminChannelsCreate(opts: AdminTenantScope & { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null; password?: string | null }): Promise<WasmAdminChannelRef> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_create) throw new Error("admin_channels_create binding missing");
     return await xmpp.admin_channels_create({
+      tenant_domain: opts.tenantDomain ?? null,
       name: opts.name,
       topic: opts.topic ?? null,
       channel_type: opts.channelType ?? null,
@@ -276,10 +304,11 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsUpdate(opts: { channelJid: string; name?: string | null; topic?: string | null; channelType?: WasmAdminChannelType | null; isPublic?: boolean | null; membersOnly?: boolean | null; /** Omitted keeps the password; "" removes password protection. */ password?: string | null }): Promise<WasmAdminChannelRef> {
+  async adminChannelsUpdate(opts: AdminTenantScope & { channelJid: string; name?: string | null; topic?: string | null; channelType?: WasmAdminChannelType | null; isPublic?: boolean | null; membersOnly?: boolean | null; /** Omitted keeps the password; "" removes password protection. */ password?: string | null }): Promise<WasmAdminChannelRef> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_update) throw new Error("admin_channels_update binding missing");
     return await xmpp.admin_channels_update({
+      tenant_domain: opts.tenantDomain ?? null,
       channel_jid: opts.channelJid,
       name: opts.name ?? null,
       topic: opts.topic ?? null,
@@ -290,26 +319,28 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsDelete(opts: { channelJid: string }): Promise<boolean> {
+  async adminChannelsDelete(opts: AdminTenantScope & { channelJid: string }): Promise<boolean> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_delete) throw new Error("admin_channels_delete binding missing");
-    return await xmpp.admin_channels_delete({ channel_jid: opts.channelJid, confirm: "yes" });
+    return await xmpp.admin_channels_delete({ tenant_domain: opts.tenantDomain ?? null, channel_jid: opts.channelJid, confirm: "yes" });
   }
 
-  async adminChannelsOccupants(opts: { channelJid: string; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsOccupantsResult> {
+  async adminChannelsOccupants(opts: AdminTenantScope & { channelJid: string; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsOccupantsResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_occupants) throw new Error("admin_channels_occupants binding missing");
     return await xmpp.admin_channels_occupants({
+      tenant_domain: opts.tenantDomain ?? null,
       channel_jid: opts.channelJid,
       page_size: opts.pageSize ?? null,
       after_cursor: opts.afterCursor ?? null,
     });
   }
 
-  async adminChannelsAffiliations(opts: { channelJid: string; filter?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsAffiliationsResult> {
+  async adminChannelsAffiliations(opts: AdminTenantScope & { channelJid: string; filter?: string | null; pageSize?: number | null; afterCursor?: string | null }): Promise<WasmAdminChannelsAffiliationsResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_affiliations) throw new Error("admin_channels_affiliations binding missing");
     return await xmpp.admin_channels_affiliations({
+      tenant_domain: opts.tenantDomain ?? null,
       channel_jid: opts.channelJid,
       filter: opts.filter ?? null,
       page_size: opts.pageSize ?? null,
@@ -317,10 +348,11 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsSetAffiliation(opts: { channelJid: string; memberJid: string; affiliation: "owner" | "admin" | "member" | "none" | "outcast"; reason?: string | null }): Promise<WasmAdminChannelsSetAffiliationResult> {
+  async adminChannelsSetAffiliation(opts: AdminTenantScope & { channelJid: string; memberJid: string; affiliation: "owner" | "admin" | "member" | "none" | "outcast"; reason?: string | null }): Promise<WasmAdminChannelsSetAffiliationResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_set_affiliation) throw new Error("admin_channels_set_affiliation binding missing");
     return await xmpp.admin_channels_set_affiliation({
+      tenant_domain: opts.tenantDomain ?? null,
       channel_jid: opts.channelJid,
       member_jid: opts.memberJid,
       affiliation: opts.affiliation,
@@ -328,10 +360,11 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsKick(opts: { channelJid: string; occupantJid: string; reason?: string | null }): Promise<WasmAdminChannelsKickResult> {
+  async adminChannelsKick(opts: AdminTenantScope & { channelJid: string; occupantJid: string; reason?: string | null }): Promise<WasmAdminChannelsKickResult> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_kick) throw new Error("admin_channels_kick binding missing");
     return await xmpp.admin_channels_kick({
+      tenant_domain: opts.tenantDomain ?? null,
       channel_jid: opts.channelJid,
       occupant_jid: opts.occupantJid,
       reason: opts.reason ?? null,

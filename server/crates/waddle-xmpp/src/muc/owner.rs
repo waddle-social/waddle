@@ -20,10 +20,6 @@ use super::RoomConfig;
 /// permission policy (#415).
 pub const FIELD_PIN_PERMISSION: &str = "{urn:waddle:roomconfig}pinpermission";
 
-/// XEP-0045 owner-config form field var for whether accounts at other
-/// servers may reach the room ([`super::RoomConfig::federated`]).
-pub const FIELD_FEDERATED: &str = "{urn:waddle:roomconfig}federated";
-
 /// XEP-0045 §10.1.2 `muc#roomconfig_passwordprotectedroom`: whether a
 /// password is required to enter the room.
 pub const FIELD_PASSWORD_PROTECTED: &str = "muc#roomconfig_passwordprotectedroom";
@@ -137,10 +133,6 @@ pub fn build_config_form(room: &MucRoom) -> Element {
                     "Anyone",
                     PinPermission::Anyone.as_form_value(),
                 )),
-        )
-        .add_field(
-            Field::boolean(FIELD_FEDERATED, room.config.federated)
-                .with_label("Open the Room to Accounts at Other Servers"),
         )
         .to_element()
 }

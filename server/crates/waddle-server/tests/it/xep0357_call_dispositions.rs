@@ -39,7 +39,7 @@ impl ApnsSender for NeverSend {
 }
 
 fn with_apns(store: DatabasePushServiceStore) -> DatabasePushServiceStore {
-    let pem = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    let pem = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(Default::default())
         .expect("test key");
     let tokens = CachingApnsTokenSigner::from_pkcs8_pem(
