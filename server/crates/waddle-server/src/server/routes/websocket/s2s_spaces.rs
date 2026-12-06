@@ -2184,7 +2184,7 @@ impl CoHostedAudience {
         event: &Message,
     ) -> Option<Self> {
         let created_at_ms = node.created_at.timestamp_millis();
-        let subscriptions = SpaceSubscriptions::new(database(state).clone())
+        let subscriptions = SpaceSubscriptions::new(database(state, service).clone())
             .of_node(
                 service,
                 &node.node_name,
