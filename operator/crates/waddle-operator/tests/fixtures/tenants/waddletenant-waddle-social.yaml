@@ -67,7 +67,7 @@ spec:
     # not this server: listing it made upload slots and other
     # tenant-derived URLs point at https://waddle.social.
     hostnames:
-      - next.apps.waddle.chat
+      - xmpp.waddle.social
   quotas:
     maxConcurrentConnections: 2000
     maxRooms: 1000

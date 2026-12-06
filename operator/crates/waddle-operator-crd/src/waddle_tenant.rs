@@ -210,6 +210,10 @@ pub struct TenantQuotasSpec {
 /// `WADDLE_TENANT_SECRETS_DIR`.
 pub const TENANT_SECRETS_MOUNT_ROOT: &str = "/etc/waddle/tenant-secrets";
 
+/// Directory in the server pod under which each tenant's S2S TLS Secret is mounted, at
+/// `<root>/<tenantId>/` (`tls.crt`, `tls.key`). `s2s.toml` credentials name these files.
+pub const TENANT_S2S_TLS_MOUNT_ROOT: &str = "/etc/waddle/s2s-tls";
+
 /// Reference to the Kubernetes Secret whose keys become the files of a tenant's secret
 /// directory (`<WADDLE_TENANT_SECRETS_DIR>/<tenantId>/`). The Secret must live in the
 /// `WaddleTenant`'s own namespace, which is also the `WaddleServer`'s: cross-namespace

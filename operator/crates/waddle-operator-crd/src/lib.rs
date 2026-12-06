@@ -12,7 +12,7 @@ mod waddle_tenant;
 
 pub use canonical::{
     is_canonical_dns_name, is_canonical_federation_domain, is_canonical_localpart,
-    TENANT_COMPONENT_PREFIXES,
+    TENANT_COMPONENT_PREFIXES, TENANT_S2S_COMPONENT_PREFIXES,
 };
 pub use dependencies::{
     AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerKmsSpec, BrokerSpec,
@@ -55,5 +55,6 @@ pub use waddle_tenant::{
     TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting,
     TenantRoomSpec, TenantSecretRef, TenantSfuSpec, TenantValidationReport,
     TenantValidationViolation, WaddleTenant, WaddleTenantPhase, WaddleTenantSpec,
-    WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS, TENANT_SECRETS_MOUNT_ROOT,
+    WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS, TENANT_S2S_TLS_MOUNT_ROOT,
+    TENANT_SECRETS_MOUNT_ROOT,
 };
