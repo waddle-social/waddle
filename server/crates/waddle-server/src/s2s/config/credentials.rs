@@ -154,7 +154,7 @@ impl CredentialStore {
     fn read(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<CanonicalDomain, Arc<CertifiedKey>>> {
         self.live
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
     }
 
     fn write(
@@ -162,7 +162,7 @@ impl CredentialStore {
     ) -> std::sync::RwLockWriteGuard<'_, BTreeMap<CanonicalDomain, Arc<CertifiedKey>>> {
         self.live
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
     }
 }
 
