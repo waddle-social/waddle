@@ -544,6 +544,9 @@ fn with_request_id(mut replies: Vec<Stanza>, id: Option<&str>) -> Vec<Stanza> {
 /// - XEP-0444 `reactions`, XEP-0461 `reply` and the XEP-0428 `fallback`
 ///   that marks the part of a body standing in for either.
 /// - XEP-0333 markers and XEP-0085 chat states.
+/// - XEP-0447 `file-sharing`, which is how a client posts an attachment
+///   (an empty body and the file's metadata and sources); see
+///   [`file_sharing_carried`].
 ///
 /// Everything else is dropped before the room plans the message: this
 /// deployment's own payloads (pins, forum actions, framework envelopes),
@@ -557,6 +560,7 @@ fn carried_in_message(payload: &Element) -> bool {
         || payload.is("reactions", NS_REACTIONS)
         || payload.is("reply", NS_REPLY)
         || payload.is("fallback", NS_FALLBACK)
+        || file_sharing_carried(payload)
         || (payload.ns() == NS_CHAT_MARKERS
             && matches!(
                 payload.name(),
@@ -567,6 +571,41 @@ fn carried_in_message(payload: &Element) -> bool {
                 payload.name(),
                 "active" | "composing" | "paused" | "inactive" | "gone"
             ))
+}
+
+/// The most a remote occupant's `file-sharing` payload may serialise to.
+const FILE_SHARING_MAX_BYTES: usize = 8 * 1024;
+
+/// Whether `payload` is a XEP-0447 `file-sharing` a room carries for a
+/// remote occupant: file metadata (XEP-0446) is present, it is no larger
+/// than [`FILE_SHARING_MAX_BYTES`], and every `url-data` source, plain or
+/// inside an encrypted source (XEP-0448), is an `https` URL. The room only
+/// relays it: the file stays at the host the sender's own server named.
+fn file_sharing_carried(payload: &Element) -> bool {
+    if !waddle_xmpp::xep::xep0447::is_file_sharing_element(payload) {
+        return false;
+    }
+    if String::from(payload).len() > FILE_SHARING_MAX_BYTES {
+        return false;
+    }
+    if !payload
+        .children()
+        .any(waddle_xmpp::xep::xep0446::is_file_metadata_element)
+    {
+        return false;
+    }
+    fn https_sources(element: &Element) -> bool {
+        element.children().all(|child| {
+            let url_ok = child.name() != "url-data"
+                || child.attr("target").is_some_and(|target| {
+                    target
+                        .get(..8)
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+                });
+            url_ok && https_sources(child)
+        })
+    }
+    https_sources(payload)
 }
 
 /// A remote occupant's message as the room sees it: its text, its subject,
@@ -582,6 +621,7 @@ fn reduced_message(message: &Message) -> Option<Message> {
     reduced.thread = message.thread.clone();
     for payload in message.payloads.iter().filter(|p| carried_in_message(p)) {
         let repeated = !payload.is("fallback", NS_FALLBACK)
+            && !waddle_xmpp::xep::xep0447::is_file_sharing_element(payload)
             && reduced
                 .payloads
                 .iter()
