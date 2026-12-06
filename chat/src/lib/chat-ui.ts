@@ -355,15 +355,25 @@ export interface CreateSpaceFormData {
 }
 
 /** Create a standalone MUC (not attached to any Space). */
-export interface CreateMucFormData {
+export interface CreateMucFormData extends MucAccessFormData {
   intent: "muc";
   name: string;
   description: string;
   muc_type: MucSubtype;
 }
 
+/** Who may find and enter a room (standard muc#owner access fields). */
+export interface MucAccessFormData {
+  /** Listed in discovery (`muc#roomconfig_publicroom`). Unset keeps the server default. */
+  is_public?: boolean;
+  /** Only members may enter (`muc#roomconfig_membersonly`). */
+  members_only?: boolean;
+  /** Entry password to set. Write-only: never prefilled from the server. */
+  password?: string;
+}
+
 /** Create a MUC inside an existing Space. */
-export interface CreateSpaceMucFormData {
+export interface CreateSpaceMucFormData extends MucAccessFormData {
   intent: "space-muc";
   /** PubSub node id of the target Space (not a bare JID). */
   space_node: string;
@@ -373,7 +383,7 @@ export interface CreateSpaceMucFormData {
 }
 
 /** Create a new Space together with its first MUC in one action. */
-export interface CreateSpaceWithMucFormData {
+export interface CreateSpaceWithMucFormData extends MucAccessFormData {
   intent: "space-with-muc";
   space_name: string;
   space_description: string;
@@ -431,7 +441,11 @@ export interface CreateMucResult {
 /** Discriminated union of all possible create results. */
 export type CreateChannelResult = CreateSpaceResult | CreateMucResult;
 
-export interface ChannelEditFormData {
+export interface ChannelEditFormData extends MucAccessFormData {
+  /** The room has an entry password. Read from the room's owner form. */
+  password_protected?: boolean;
+  /** Remove the entry password on save. */
+  remove_password?: boolean;
   name: string;
   description: string;
   position: number;

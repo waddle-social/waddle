@@ -7,11 +7,12 @@ use super::namespaces::{
 use super::{
     build_chat_state_message, build_correction_message, build_displayed_message,
     build_in_call_reaction_message, build_moderation_message, build_muc_join_presence,
-    build_outbound_message, build_pinned_message, build_reaction_message, build_retraction_message,
-    build_unpinned_message, is_muc_join_presence, parse, BroadcastMention, BroadcastSpan,
-    InCallReactionEmoji, InCallReactionRecipient, InCallSessionId, InCallSignal, LinkPreviewToken,
-    MarkupSpanData, MarkupSpanType, MentionDirectory, MentionTarget, MessagingEvent,
-    MucAffiliation, MucRole, ReferenceData, SendMessageOptions, SharedFile, SharedFileDisposition,
+    build_muc_join_presence_with_password, build_outbound_message, build_pinned_message,
+    build_reaction_message, build_retraction_message, build_unpinned_message, is_muc_join_presence,
+    parse, BroadcastMention, BroadcastSpan, InCallReactionEmoji, InCallReactionRecipient,
+    InCallSessionId, InCallSignal, LinkPreviewToken, MarkupSpanData, MarkupSpanType,
+    MentionDirectory, MentionTarget, MessagingEvent, MucAffiliation, MucRole, ReferenceData,
+    SendMessageOptions, SharedFile, SharedFileDisposition,
 };
 use crate::error::ClientError;
 use crate::request::StanzaId;
@@ -2985,6 +2986,28 @@ fn build_muc_join_presence_requests_no_history() {
         .get_child("history", "http://jabber.org/protocol/muc")
         .expect("<history/> child present");
     assert_eq!(history.attr("maxstanzas"), Some("0"));
+}
+
+/// XEP-0045 §7.2.1: a password-protected room is entered with
+/// `<password/>` inside the join presence's `<x/>`.
+#[test]
+fn build_muc_join_presence_carries_the_room_password() {
+    let room: jid::BareJid = "room@muc.example".parse().expect("valid room JID");
+    let ns = "http://jabber.org/protocol/muc";
+    let with =
+        build_muc_join_presence_with_password(&room, "alice", Some("s3cret")).expect("valid nick");
+    let x = with.get_child("x", ns).expect("muc <x/> child present");
+    assert_eq!(
+        x.get_child("password", ns).map(|password| password.text()),
+        Some("s3cret".to_owned())
+    );
+    assert!(x.get_child("history", ns).is_some());
+    let without = build_muc_join_presence_with_password(&room, "alice", None).expect("valid nick");
+    assert!(without
+        .get_child("x", ns)
+        .expect("muc <x/> child present")
+        .get_child("password", ns)
+        .is_none());
 }
 
 #[test]

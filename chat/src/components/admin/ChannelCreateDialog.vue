@@ -19,7 +19,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  submit: [payload: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null }];
+  submit: [payload: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null; password?: string | null }];
 }>();
 
 const name = ref("");
@@ -33,6 +33,7 @@ const channelType = ref<WasmAdminChannelType>("text");
 const spaceNode = ref("");
 const isPublic = ref(true);
 const membersOnly = ref(false);
+const password = ref("");
 
 watch(open, (isOpen) => {
   if (isOpen) {
@@ -42,6 +43,7 @@ watch(open, (isOpen) => {
     spaceNode.value = "";
     isPublic.value = true;
     membersOnly.value = false;
+    password.value = "";
   }
 });
 
@@ -65,6 +67,7 @@ function onSubmit() {
     spaceNode: selectedSpace?.space_node ?? null,
     isPublic: isPublic.value,
     membersOnly: membersOnly.value,
+    password: password.value || null,
   });
 }
 </script>
@@ -119,6 +122,16 @@ function onSubmit() {
           <AppSelect v-model="channelType" :options="CHANNEL_TYPE_OPTIONS" :class="a.input" />
         </label>
       </div>
+      <label :class="a.field">
+        Password (optional)
+        <input
+          v-model="password"
+          :class="a.input"
+          type="password"
+          autocomplete="new-password"
+          placeholder="Anyone entering must know it"
+        />
+      </label>
       <div :class="a.checks">
         <label>
           <input v-model="isPublic" type="checkbox" @change="handlePublicToggleChange" />

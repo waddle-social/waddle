@@ -294,23 +294,42 @@ pub fn build_retraction_message(
 ///
 /// Returns `CoreError::BadRequest` if `nick` cannot be used as the room JID resource.
 pub fn build_muc_join_presence(room: &jid::BareJid, nick: &str) -> ClientResult<Element> {
+    build_muc_join_presence_with_password(room, nick, None)
+}
+
+/// [`build_muc_join_presence`] carrying the room's entry password in
+/// `<x xmlns='http://jabber.org/protocol/muc'><password/></x>` (XEP-0045
+/// §7.2.1) when one is given.
+///
+/// # Errors
+///
+/// Returns `CoreError::BadRequest` if `nick` cannot be used as the room JID resource.
+pub fn build_muc_join_presence_with_password(
+    room: &jid::BareJid,
+    nick: &str,
+    password: Option<&str>,
+) -> ClientResult<Element> {
     let occupant = room
         .with_resource_str(nick)
         .map_err(|err| CoreError::bad_request(Some(format!("invalid MUC nick {nick:?}: {err}"))))?;
+    let mut x = Element::builder("x", NS_MUC).append(
+        Element::builder("history", NS_MUC)
+            .attr(minidom::rxml::xml_ncname!("maxstanzas").to_owned(), "0")
+            .build(),
+    );
+    if let Some(password) = password {
+        x = x.append(
+            Element::builder("password", NS_MUC)
+                .append(password)
+                .build(),
+        );
+    }
     Ok(Element::builder("presence", NS_CLIENT)
         .attr(
             minidom::rxml::xml_ncname!("to").to_owned(),
             occupant.to_string(),
         )
-        .append(
-            Element::builder("x", NS_MUC)
-                .append(
-                    Element::builder("history", NS_MUC)
-                        .attr(minidom::rxml::xml_ncname!("maxstanzas").to_owned(), "0")
-                        .build(),
-                )
-                .build(),
-        )
+        .append(x.build())
         .build())
 }
 

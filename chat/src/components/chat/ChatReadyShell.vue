@@ -788,6 +788,16 @@ const contextCard = cardClasses("quiet");
 const noOnePickedClass = cx(empty(), css({ flex: 1, justifyContent: "center", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}" } }));
 const seeEventsClass = cx(btn({ size: "sm" }), css({ alignSelf: "flex-start" }));
 
+/** Answer a password-protected room's `not-authorized` with the entered password, then load the room. */
+async function joinActiveRoomWithPassword(password: string) {
+  const client = xmppClient.value;
+  const channel = activeRoomChannel.value;
+  const roomJid = activeChannelRoomJid.value;
+  if (!client || !channel || !roomJid) throw new Error("XMPP session is not ready.");
+  await client.joinRoomWithPassword(roomJid, password);
+  await selectChannel(channel.id, { roomJid, intent: "explicit-navigation" });
+}
+
 async function recoverSupersededFromShell() {
   await xmppClient.value?.recoverSupersededSession();
 }
@@ -1029,6 +1039,8 @@ async function recoverSupersededFromShell() {
               :xmpp-status="messaging.xmppStatus.value"
               :action-error="activeActionError"
               :channel-access-required="!!activeRoomAccessRequirement"
+              :channel-access-condition="activeRoomAccessRequirement?.condition ?? null"
+              :join-with-password="joinActiveRoomWithPassword"
               :error-action-label="activeErrorActionLabel"
               :update-available="appUpdate.updateAvailable.value"
               :is-applying-update="appUpdate.isApplyingUpdate.value"

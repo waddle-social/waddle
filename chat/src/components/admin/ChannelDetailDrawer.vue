@@ -52,6 +52,10 @@ const CHANNEL_TYPE_OPTIONS: Array<{ value: WasmAdminChannelType; label: string }
 const editChannelType = ref<WasmAdminChannelType>(props.channel.channel_type);
 const editIsPublic = ref(props.channel.is_public);
 const editMembersOnly = ref(props.channel.members_only);
+// The secret is write-only: the server reports only that one is set.
+const passwordProtected = ref(props.channel.password_protected ?? false);
+const newPassword = ref("");
+const removePassword = ref(false);
 const editing = ref(false);
 const editError = ref("");
 
@@ -78,6 +82,9 @@ watch(() => props.channel, (c) => {
   editChannelType.value = c.channel_type;
   editIsPublic.value = c.is_public;
   editMembersOnly.value = c.members_only;
+  passwordProtected.value = c.password_protected ?? false;
+  newPassword.value = "";
+  removePassword.value = false;
   void loadAffiliations();
   void loadOccupants();
 }, { immediate: false });
@@ -138,7 +145,16 @@ async function saveConfig() {
       channelType: editChannelType.value,
       isPublic: editIsPublic.value,
       membersOnly: editMembersOnly.value,
+      // Omitted keeps the password; "" removes it.
+      ...(newPassword.value
+        ? { password: newPassword.value }
+        : removePassword.value
+          ? { password: "" }
+          : {}),
     });
+    passwordProtected.value = newPassword.value ? true : removePassword.value ? false : passwordProtected.value;
+    newPassword.value = "";
+    removePassword.value = false;
     emit("changed");
   } catch (err: unknown) {
     editError.value = err instanceof Error ? err.message : "Failed to update channel.";
@@ -261,6 +277,24 @@ const occupantCountLabel = computed(() => {
           Type
           <AppSelect v-model="editChannelType" :options="CHANNEL_TYPE_OPTIONS" :class="a.input" />
         </label>
+        <label :class="a.field">
+          {{ passwordProtected ? "Change password" : "Password (optional)" }}
+          <span v-if="passwordProtected" :class="a.sub">Password protected</span>
+          <input
+            v-model="newPassword"
+            :class="a.input"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="passwordProtected ? 'Enter a new password' : 'Anyone entering must know it'"
+            @input="removePassword = false"
+          />
+        </label>
+        <div v-if="passwordProtected" :class="a.checks">
+          <label>
+            <input v-model="removePassword" type="checkbox" :disabled="!!newPassword" />
+            Remove password
+          </label>
+        </div>
         <div :class="a.checks">
           <label>
             <input v-model="editIsPublic" type="checkbox" @change="handlePublicToggleChange" />

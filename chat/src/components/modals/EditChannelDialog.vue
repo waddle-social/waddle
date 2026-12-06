@@ -4,6 +4,7 @@ import { ref, watch } from "vue";
 import { X } from "lucide-vue-next";
 import { btn, iconbtn } from "styled-system/recipes";
 import { css } from "styled-system/css";
+import RoomAccessFields from "@/components/modals/RoomAccessFields.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import { dialogParts } from "@/ui/part-classes";
 import { formClasses as f } from "@/components/modals/form-classes";
@@ -106,6 +107,17 @@ const strong = css({ color: "fg", fontWeight: 700 });
           @update:model-value="$emit('update:form', { ...form, pinPermission: $event })"
         />
       </div>
+
+      <!-- Standard muc#owner access fields; shown once the owner form
+           has been read, so an unread value is never overwritten. -->
+      <RoomAccessFields
+        v-if="form.is_public !== undefined"
+        id-prefix="edit-channel"
+        :value="form"
+        :password-protected="form.password_protected"
+        :remove-password="form.remove_password"
+        @update="$emit('update:form', { ...form, ...$event })"
+      />
 
       <!-- XEP-0503 Space membership. Distinct from name/description
            because the server-side change goes through a PubSub
