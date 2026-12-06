@@ -2587,7 +2587,7 @@ impl Inner {
     /// Decide whether a local entity's stanza may go to its remote
     /// destination, and on which pair's queue.
     fn plan(&self, outbound: &RemoteOutbound) -> Result<(Pair, Purpose), UnroutableReason> {
-        if self.transport.get().is_none() || self.shutdown.is_cancelled() {
+        if self.shutdown.is_cancelled() {
             return Err(UnroutableReason::EgressBusy);
         }
         let remote =
@@ -2597,19 +2597,30 @@ impl Inner {
         if let Some(reason) = InvalidDestination::for_kind(remote.kind()) {
             return Err(UnroutableReason::InvalidDestination(reason));
         }
-        // A served domain is never routed to a peer (RFC 6120 §10.5).
-        if self.served.serves(remote.as_domain_ref()) || self.config.is_local(&remote) {
-            return Err(UnroutableReason::RefusedByPolicy);
-        }
-        if self.config.admission().decide(&remote).is_err() {
-            return Err(UnroutableReason::PeerNotAdmitted);
-        }
         let local = CanonicalDomain::from_domain(outbound.sender().domain())
             .map_err(|_| UnroutableReason::RefusedByPolicy)?;
-        // A local sender is one the snapshot holds credentials for and an
-        // active tenant serves now.
-        if !self.config.is_local(&local) || !self.served.serves(local.as_domain_ref()) {
-            return Err(UnroutableReason::RefusedByPolicy);
+        // Another tenant of this process is reached as a remote server is,
+        // through the in-process loopback: no transport, no certificate and
+        // no snapshot admission, which co-hosted principals never need.
+        let co_hosted = self
+            .served
+            .co_hosted(local.as_domain_ref(), remote.as_domain_ref());
+        if !co_hosted {
+            if self.transport.get().is_none() {
+                return Err(UnroutableReason::EgressBusy);
+            }
+            // A served domain is never routed to a peer (RFC 6120 §10.5).
+            if self.served.serves(remote.as_domain_ref()) || self.config.is_local(&remote) {
+                return Err(UnroutableReason::RefusedByPolicy);
+            }
+            if self.config.admission().decide(&remote).is_err() {
+                return Err(UnroutableReason::PeerNotAdmitted);
+            }
+            // A local sender is one the snapshot holds credentials for and
+            // an active tenant serves now.
+            if !self.config.is_local(&local) || !self.served.serves(local.as_domain_ref()) {
+                return Err(UnroutableReason::RefusedByPolicy);
+            }
         }
         let purpose = match outbound.stanza() {
             Stanza::Iq(iq) => match iq.as_ref() {
@@ -3077,6 +3088,13 @@ impl Inner {
             }
         }
         match reach(target, &stanza, self.reachable()) {
+            // The rooms and Spaces of another tenant of this process are
+            // reached in-process (`co_hosted`), never through the loopback.
+            InboundReach::Room(_) | InboundReach::Space(_) if stream.is_loopback() => {
+                if let Some(reply) = server_answers::refusal(&stanza, &home) {
+                    self.reply(stream, reply);
+                }
+            }
             InboundReach::Room(operation) => {
                 return self.room_request(stream, principal, operation, stanza);
             }
@@ -3601,10 +3619,24 @@ impl PairWorker {
     }
 
     /// The pair's stream, dialled on demand.
-    async fn stream(&mut self, transport: &S2sHandle) -> Result<VerifiedPeerStream, Failure> {
+    async fn stream(
+        &mut self,
+        transport: Option<&S2sHandle>,
+    ) -> Result<VerifiedPeerStream, Failure> {
         if let Some(stream) = &self.stream {
             return Ok(stream.clone());
         }
+        // A co-hosted pair has no connection to dial: its stream is the
+        // loopback into the receiving tenant's inbound handling.
+        let Some(transport) = transport else {
+            let stream = VerifiedPeerStream::loopback(
+                self.pair.remote.clone(),
+                self.pair.local.clone(),
+                self.router.config.generation(),
+            );
+            self.stream = Some(stream.clone());
+            return Ok(stream);
+        };
         let connect = transport.connect(&self.pair.local, &self.pair.remote);
         let stream = tokio::select! {
             () = self.router.shutdown.cancelled() => return Err(Failure::Timeout),
@@ -3642,9 +3674,28 @@ impl PairWorker {
             }
             return;
         }
-        let Some(transport) = self.router.transport.get().cloned() else {
+        let loopback = self.router.served.co_hosted(
+            self.pair.local.as_domain_ref(),
+            self.pair.remote.as_domain_ref(),
+        );
+        let transport = self.router.transport.get().cloned();
+        if transport.is_none() && !loopback {
             return self.router.answer(queued, Failure::Timeout, false).await;
-        };
+        }
+        // Only a request, a response and the traffic of accounts cross the
+        // loopback: seats, Spaces events and deletions are other tenants'
+        // services, which are reached in-process (`co_hosted`).
+        if loopback
+            && matches!(
+                queued.purpose,
+                Purpose::Seat { .. }
+                    | Purpose::SpaceEvent { .. }
+                    | Purpose::Publication { .. }
+                    | Purpose::Verify { .. }
+            )
+        {
+            return;
+        }
         // A local response leaves only if it completes a pending remote
         // request, and that is settled before anything is dialled. If the
         // stream then cannot be established the response is lost, as it
@@ -3682,13 +3733,13 @@ impl PairWorker {
                     .seats
                     .get(room, occupant)
                     .is_some_and(|seat| seat.session == *session);
-                if !self.router.admits(&self.pair.remote) || !(*last || held) {
+                if !self.router.admits(&self.pair) || !(*last || held) {
                     telemetry::seat_traffic_refused();
                     return;
                 }
             }
             Purpose::RoomReply | Purpose::Notice { .. } => {
-                if !self.router.admits(&self.pair.remote) {
+                if !self.router.admits(&self.pair) {
                     telemetry::seat_traffic_refused();
                     return;
                 }
@@ -3696,7 +3747,7 @@ impl PairWorker {
             // An event notification leaves only for a domain peer admission
             // admits now, whatever admitted its subscription.
             Purpose::SpaceEvent { .. } => {
-                if !self.router.admits(&self.pair.remote) {
+                if !self.router.admits(&self.pair) {
                     telemetry::space_event_dropped();
                     return;
                 }
@@ -3711,7 +3762,7 @@ impl PairWorker {
             | Purpose::Publication { .. }
             | Purpose::Verify { .. } => {}
         }
-        let mut stream = match self.stream(&transport).await {
+        let mut stream = match self.stream(transport.as_ref()).await {
             Ok(stream) => stream,
             Err(failure) => {
                 self.router.answer(queued, failure, false).await;
@@ -3805,14 +3856,22 @@ impl PairWorker {
                     grant: Some(grant), ..
                 } = &queued.purpose
                 {
-                    if !self.router.admits(&self.pair.remote) {
+                    if !self.router.admits(&self.pair) {
                         return Err(TransmitError::AuthorizationExpired);
                     }
-                    transport
-                        .transmit_space_effect(&stream, element, Arc::clone(grant))
-                        .await
+                    match &transport {
+                        Some(transport) => {
+                            transport
+                                .transmit_space_effect(&stream, element, Arc::clone(grant))
+                                .await
+                        }
+                        None => Err(TransmitError::AuthorizationExpired),
+                    }
                 } else {
-                    transport.transmit(&stream, element).await
+                    match &transport {
+                        Some(transport) => transport.transmit(&stream, element).await,
+                        None => self.router.loopback_transmit(&stream, element).await,
+                    }
                 }
             };
             let written = tokio::time::timeout(deadline, transmit).await;
@@ -3822,7 +3881,7 @@ impl PairWorker {
                     self.stream = None;
                     offered_again = true;
                     element = returned;
-                    stream = match self.stream(&transport).await {
+                    stream = match self.stream(transport.as_ref()).await {
                         Ok(stream) => stream,
                         Err(failure) => {
                             return self.router.answer(queued, failure, registered).await

@@ -421,3 +421,34 @@ async fn tenants_of_a_resolver_do_not_see_each_others_domains() {
         Destination::Remote(_)
     ));
 }
+
+#[tokio::test]
+async fn a_tenant_reaches_another_tenant_of_the_process_through_the_loopback() {
+    let pki = Pki::new();
+    let tenants = ServedTenants::fixed([tenant(HOME_A), tenant(TENANT_B)]);
+    let (a, _b, captured) = deployment(&pki, &[HOME_A, TENANT_B], tenants.clone()).await;
+    let home = |domain: &str| -> DomainPart { domain.parse().expect("a domain") };
+    // From the sending tenant's point of view the other tenant's domain is
+    // a remote one; from the same tenant's it is served.
+    let other = |own: ServedDomains, address: &str| match own.classify(Some(&jid(address))) {
+        Destination::Remote(remote) => Some(remote),
+        _ => None,
+    };
+
+    // Another tenant of the process is taken by the router with no
+    // transport to it: nothing reaches the wire.
+    let to_b = other(tenant(HOME_A), "tenant-b.test").expect("tenant B is remote to tenant A");
+    let offer = offer_iq(
+        &a.router,
+        to_b,
+        ping("alice@home-a.test/phone", "tenant-b.test", "loop-ab"),
+        &home(HOME_A),
+        REMOTE_ROUTE_OFFER_TIMEOUT,
+    )
+    .await;
+    assert!(matches!(offer, IqOffer::Accepted), "{offer:?}");
+    assert!(
+        captured.with_id("loop-ab").is_empty(),
+        "a co-hosted stanza never leaves the process"
+    );
+}
