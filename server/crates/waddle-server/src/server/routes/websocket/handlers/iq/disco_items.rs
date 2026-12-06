@@ -15,7 +15,7 @@ use crate::permissions::host_grant::{
 };
 use crate::permissions::ListSubjects;
 use crate::server::tenant_scope::TenantKey;
-use crate::server::xmpp_channels::list_listed_federated_xmpp_channels;
+use crate::server::xmpp_channels::list_public_xmpp_channels;
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -1189,10 +1189,6 @@ enum RoomListingFor<'a> {
 }
 
 impl<'a> RoomListingFor<'a> {
-    fn is_remote(self) -> bool {
-        matches!(self, Self::Remote { .. })
-    }
-
     /// The subject whose grants decide a managed room, and the evidence
     /// they are decided on; `None` for a session without a bound account,
     /// which is listed no managed room.
@@ -1216,8 +1212,6 @@ pub(crate) struct ListedRoom {
     /// Whether the room has a catalog row. A room an enrolled scope manages
     /// is listed only from its row.
     catalogued: bool,
-    /// Whether accounts at other servers may reach the room (`federated`).
-    federated: bool,
 }
 
 /// The rooms of one listing for one asker, before its answer is built:
@@ -1341,7 +1335,7 @@ async fn decide_views<T>(
 /// Whom one build of the rooms the MUC service may list is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CandidateAudience {
-    /// Accounts at other servers: only rooms open to other servers.
+    /// Accounts at other servers: only the public catalog rows are read.
     Remote,
     /// Sessions of this deployment.
     Session,
@@ -1360,14 +1354,14 @@ type CandidatesBuild = Result<Candidates, RoomListingError>;
 /// The rooms the MUC service may list (XEP-0045 §6.3) to `audience` before
 /// any asker's grants are read, sorted by room JID: the public catalog
 /// rows that are no group conversation, and the live instant rooms whose
-/// actors describe them so by `deadline`; for accounts at other servers,
-/// only the rooms open to other servers.
+/// actors describe them so by `deadline`. Accounts at other servers are
+/// listed exactly the rooms sessions are (XEP-0045 §6.3).
 ///
 /// A session's build reads every catalog row, public or not, within
 /// [`MUC_DISCO_ITEMS_FETCH_BOUND`], so the instant-room scan sets
 /// catalog-backed rooms aside in memory. A build for accounts at other
 /// servers reads only the rows it may list, within
-/// [`REMOTE_LISTING_FETCH_BOUND`], so no hidden, closed or group
+/// [`REMOTE_LISTING_FETCH_BOUND`], so no hidden or group
 /// conversation's row takes the bound's places; its scan then checks every
 /// live room whose address names a channel against the catalog, so that a
 /// room with a catalog row is never listed from its actor's configuration.
@@ -1397,7 +1391,7 @@ async fn room_candidates(
     let read = async {
         match audience {
             CandidateAudience::Remote => {
-                list_listed_federated_xmpp_channels(db, &catalog, bound.saturating_add(1)).await
+                list_public_xmpp_channels(db, &catalog, bound.saturating_add(1), 0).await
             }
             CandidateAudience::Session => {
                 list_xmpp_channels(db, &catalog, bound.saturating_add(1), 0).await
@@ -1425,15 +1419,12 @@ async fn room_candidates(
         every_row: audience == CandidateAudience::Session && omission.complete(),
         catalog,
     };
-    let remote = audience == CandidateAudience::Remote;
     // The query for accounts at other servers reads only these rows; each
     // is checked again here, so the listing never rests on the query alone.
     let mut rooms: Vec<ListedRoom> = channels
         .into_iter()
         .filter(|channel| {
-            channel.public_room
-                && channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM
-                && (!remote || channel.federated)
+            channel.public_room && channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM
         })
         .filter_map(|channel| {
             let jid = waddle_xmpp::managed_room_jid(&channel.id, muc_domain).ok()?;
@@ -1441,7 +1432,6 @@ async fn room_candidates(
                 jid,
                 name: channel.name,
                 catalogued: true,
-                federated: channel.federated,
             })
         })
         .collect();
@@ -1450,7 +1440,7 @@ async fn room_candidates(
     // rooms.
     let (instant, scanned) =
         instant_room_candidates(state, muc_domain, &channel_backed, deadline).await;
-    rooms.extend(instant.into_iter().filter(|room| !remote || room.federated));
+    rooms.extend(instant);
     rooms.sort_by(|a, b| a.jid.as_str().cmp(b.jid.as_str()));
     rooms.dedup_by(|a, b| a.jid == b.jid);
     Ok(Candidates {
@@ -1462,10 +1452,9 @@ async fn room_candidates(
 /// Of `candidates`, the rooms the MUC service lists to `audience`, before
 /// the answer is built ([`ViewDecisions::still_viewable`]).
 ///
-/// For an account at another server a room must be open to other servers
-/// (its `federated` setting), read from the catalog for a catalog-backed
-/// room and from the room's actor for an instant one; the room's Space, if
-/// it has one, adds and removes nothing (ADR-0020 D4). Whether a room is
+/// An account at another server is listed the public rooms a session is;
+/// the room's Space, if it has one, adds and removes nothing (ADR-0020 D4).
+/// Whether a room is
 /// managed is read now, from the replica's enrolled set: a room an enrolled
 /// host-grant scope manages is listed only from its catalog row, and only
 /// to a subject whose canonical grants allow it `view`, on the evidence of
@@ -1477,14 +1466,10 @@ async fn rooms_listed_to(
     audience: RoomListingFor<'_>,
     deadline: Instant,
 ) -> Result<ViewDecisions<ListedRoom>, RoomListingError> {
-    let reachable: Vec<&ListedRoom> = candidates
-        .iter()
-        .filter(|room| !audience.is_remote() || room.federated)
-        .collect();
     let gate = &state.deps.app_state.host_grants;
     let mut unmanaged = Vec::new();
     let mut managed = Vec::new();
-    for room in reachable {
+    for room in candidates {
         // Enrollment is read by the room's address, never by a channel
         // identifier another tenant may share.
         let enrollment =
@@ -2073,7 +2058,6 @@ async fn instant_room(state: &WebSocketState, room_jid: BareJid) -> InstantRoom 
         jid: room_jid,
         name,
         catalogued: false,
-        federated: config.federated,
     })
 }
 

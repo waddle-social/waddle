@@ -26,13 +26,15 @@ authenticated the account itself.
   `disco#info`, as to a remote server. `disco#items` lists the MUC and Spaces
   services. A ping answers. A node of the server domain is `item-not-found`,
   and every other request is `service-unavailable`.
-- **Spaces service.** Discovery, listing the Spaces open to other servers
-  and their rooms, and the other reviewed operations are decided for the guest
-  as for a remote principal. A Space is reached only while its `federated`
-  setting is on, and is otherwise `item-not-found`.
-- **Room opt-in.** A room is reached only while its `federated` setting
-  (`{urn:waddle:roomconfig}federated`, "Federated" in room settings) is on.
-  Any other room answers `item-not-found`, like a room that does not exist.
+- **Spaces service.** Discovery, listing Spaces and their rooms, and the
+  other reviewed operations are decided for the guest as for a remote
+  principal. A public Space is open to the guest; a private Space only to a
+  guest that holds an affiliation in it, and is otherwise `item-not-found`.
+  A Space lists the guest only its public rooms.
+- **Which rooms.** There is no opt-in for other tenants or servers. The MUC
+  service lists the guest its public rooms (`muc#roomconfig_publicroom`).
+  A hidden room is not listed but is joined by its address. A group
+  conversation answers `item-not-found`, like a room that does not exist.
   A guest never creates a room.
 - **The room's rules apply.** Bans and members-only are enforced, and member
   affiliations granted to the guest's bare JID are honoured. Owner, admin and
@@ -85,11 +87,11 @@ authenticated the account itself.
 
 ## Enabling it for `rawkode.chat` and `waddle.social`
 
-Nothing needs configuring: tenants of one process reach each other as soon as
-the process hosts them. An owner of each room that should accept guests turns
-its "Federated" setting on (room settings, or a `muc#owner` form submitting
-`{urn:waddle:roomconfig}federated=1`), and the owner of each Space that
-should be listed does the same for the Space.
+Nothing needs configuring: tenants of one process reach each other's public
+rooms and Spaces under the standard XEP-0045 and XEP-0060 rules as soon as the
+process hosts them. An owner keeps guests out of a room
+by making it members-only, and keeps a room out of listings by making it
+hidden (which does not stop a join by address).
 
 No DNS record, certificate or S2S setting is needed for this. The
 prerequisites below are needed only to federate with servers *outside* this

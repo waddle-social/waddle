@@ -37,8 +37,8 @@ mod s2s_inbound_muc_support;
 
 use minidom::Element;
 use s2s_inbound_muc_support::{
-    error_condition, error_of, jid, local_groupchat, local_receives, not_federating,
-    room_with_remote_occupant, Hosted, ARRIVES, BOB, ROOM,
+    error_condition, error_of, jid, local_groupchat, local_receives, room_with_remote_occupant,
+    Hosted, ARRIVES, BOB, ROOM,
 };
 use waddle_server::s2s::route::RouterLimits;
 use xmpp_parsers::iq::Iq;
@@ -211,19 +211,17 @@ async fn a_query_for_a_room_that_does_not_exist_or_an_occupant_jid_is_refused() 
 }
 
 #[tokio::test]
-async fn the_archive_of_a_room_that_is_not_federated_is_not_found() {
-    let hosted = Hosted::start(RouterLimits::default(), not_federating).await;
-    let mut alice = hosted.room_creator("alice", "desk").await;
-    s2s_inbound_muc_support::local_join(&mut alice, ROOM, "alice").await;
-    local_groupchat(&mut alice, ROOM, "m1", "not for other servers").await;
-    local_receives(&mut alice, ARRIVES, |stanza| {
-        stanza.name() == "message" && stanza.attr("id") == Some("m1")
-    })
-    .await
-    .expect("the sender's reflection");
-    // The room is open to any local account; its archive is refused to an
-    // asker at another server as that of a room that does not exist.
-    hosted.peer_sends(query(BOB, ROOM, "q5", "page-5")).await;
+async fn the_archive_of_a_group_conversation_is_not_found() {
+    let hosted = Hosted::start(RouterLimits::default(), |_| {}).await;
+    hosted
+        .catalogued_room("conversation", false, "group-dm")
+        .await;
+    // A group conversation of this deployment's accounts is never reached
+    // by an asker at another server: its archive is refused as that of a
+    // room that does not exist.
+    hosted
+        .peer_sends(query(BOB, "conversation@muc.example.com", "q5", "page-5"))
+        .await;
     let closed = hosted.answered("q5").await;
     hosted
         .peer_sends(query(BOB, "nowhere@muc.example.com", "q6", "page-6"))

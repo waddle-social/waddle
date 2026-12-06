@@ -1105,15 +1105,6 @@ impl SeatIndex {
             .contains_key(&(room_domain.to_owned(), occupant_domain.to_owned()))
     }
 
-    /// Every seat held here in `room`.
-    pub fn of_room(&self, room: &BareJid) -> Vec<Seat> {
-        self.held()
-            .rooms
-            .get(room)
-            .map(|seats| seats.values().map(|held| held.seat.clone()).collect())
-            .unwrap_or_default()
-    }
-
     /// Every seat held here in `room` whose join is answered.
     pub fn settled_of_room(&self, room: &BareJid) -> Vec<Seat> {
         self.held()

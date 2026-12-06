@@ -770,11 +770,6 @@ async fn apply_muc_owner_config_form(
                     config.pin_permission = pin_permission;
                 }
             }
-            // Whether accounts at other servers may reach the room.
-            if let Some(federated) = data_form_bool(form, waddle_xmpp::muc::owner::FIELD_FEDERATED)
-            {
-                config.federated = federated;
-            }
             // #1265 item 7: honor muc#roomconfig_maxusers on submit.
             // The registrar value "none" and 0 both mean unlimited.
             if let Some(value) = data_form_value(form, "muc#roomconfig_maxusers") {
@@ -1016,16 +1011,6 @@ async fn apply_muc_owner_config_form(
         }
     };
     cancelled_commit_recovery.disarm();
-    // A room that stops being open to accounts at other servers keeps none
-    // of them: each remote occupant is removed and told (XEP-0045 §11.1,
-    // status 333), once the change is committed.
-    if previous_config.federated && !config.federated {
-        state
-            .deps
-            .protocol
-            .connection_registry
-            .close_foreign_room(room_jid);
-    }
     let config_status_codes =
         waddle_xmpp::muc::config_change_status_codes(&previous_config, &config);
     let mut config_reservation = CommittedConfigReservationGuard::new(state, config_reservation);
@@ -1109,8 +1094,8 @@ async fn apply_muc_owner_config_form(
     if let Err(error) = actor
         .ask(DbExecute {
             sql: r#"
-                INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, federated, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+                INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
                 ON CONFLICT(tenant_id, id) DO UPDATE SET
                     name = excluded.name,
                     description = excluded.description,
@@ -1118,7 +1103,6 @@ async fn apply_muc_owner_config_form(
                     pin_permission = excluded.pin_permission,
                     members_only = excluded.members_only,
                     public_room = excluded.public_room,
-                    federated = excluded.federated,
                     updated_at = excluded.updated_at
             "#
             .to_string(),
@@ -1131,7 +1115,6 @@ async fn apply_muc_owner_config_form(
                 config.pin_permission.as_form_value().into(),
                 config.members_only.into(),
                 config.public_room.into(),
-                config.federated.into(),
                 now.clone().into(),
                 now.into(),
             ],

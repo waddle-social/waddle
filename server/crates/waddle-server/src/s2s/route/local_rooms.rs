@@ -193,9 +193,6 @@ pub enum SeatEnd {
     /// other than the seat's stream did: the seat no longer stands for the
     /// evidence it was admitted under.
     EvidenceChanged,
-    /// The room stopped being open to accounts at other servers: its
-    /// `federated` setting was turned off.
-    RoomClosed,
     /// The host refused a request of the occupant in a way that ends its
     /// occupancy: its domain is no longer admitted, its room is not open
     /// to it any more, or its leave could not be answered.

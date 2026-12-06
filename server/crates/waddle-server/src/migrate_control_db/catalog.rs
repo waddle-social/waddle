@@ -407,7 +407,10 @@ pub const CATALOG: &[TableSpec] = &[
         "delivery de-duplication window of the provider webhooks; carries no tenant",
     ),
     // Server-to-server
-    copy("s2s_federated_spaces", &[jid(&["service_jid"])]),
+    control_only(
+        "s2s_federated_spaces",
+        "the per-Space federated setting was removed; a Space is open to other servers by its access model",
+    ),
     copy("s2s_local_room_seats", &[jid(&["room_jid"])]),
     copy("s2s_pending_subscriptions", &[jid(&["account_jid"])]),
     copy("s2s_remote_offline_admissions", &[jid(&["account_jid"])]),

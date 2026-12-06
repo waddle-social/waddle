@@ -12,13 +12,16 @@
 //! tenant by the HTTP `Host` of its upgrade.
 //!
 //! The server domain answers discovery and ping and lists the services it
-//! offers, the Spaces service lists the Spaces open to other servers, and
-//! `rawkode@rawkode.chat` enters a `federated` room of `example.com` under
-//! its own address, is seen by the room's occupants, and sends and receives
-//! the room's messages. The room's own rules decide it as for any remote
-//! occupant: a room that is not federated is not found, a ban and a
-//! members-only room keep it out, and it never gains moderation. Every other
-//! service is refused and no account of the host tenant is reached.
+//! offers, the Spaces service lists its public Spaces, and
+//! `rawkode@rawkode.chat` enters a room of `example.com` under its own
+//! address, is seen by the room's occupants, and sends and receives the
+//! room's messages. Nothing opts a room or a Space in to other servers:
+//! standard XEP-0045 and XEP-0060 rules decide it as for any remote
+//! occupant. A public room is listed and a hidden one is not, though it is
+//! joined by its address; a ban and a members-only room keep the guest
+//! out, a group conversation is never reached, and the guest never gains
+//! moderation. Every other service is refused and no account of the host
+//! tenant is reached.
 #![cfg(feature = "test-support")]
 
 /// An attribute name for an element builder.
@@ -167,15 +170,16 @@ impl Server {
     }
 
     /// `alice@example.com/desk`, an owner of the deployment, who creates
-    /// [`ROOM`] and sets its `federated` setting to `federated`.
-    async fn room_owner(&self, federated: bool) -> Client {
+    /// [`ROOM`], public in service discovery or hidden (XEP-0045
+    /// `muc#roomconfig_publicroom`).
+    async fn room_owner(&self, public: bool) -> Client {
         make_deployment_owner(&self.state, "alice").await;
         let mut alice = self
             .client("example.com", "example.com", "alice", "desk")
             .await;
         let own = alice.join(ROOM, "alice").await;
         assert_eq!(own.attr("type"), None, "{own:?}");
-        let answer = alice.set(ROOM, "config", federated_form(federated)).await;
+        let answer = alice.set(ROOM, "config", public_form(public)).await;
         assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
         alice
     }
@@ -360,11 +364,10 @@ fn owner_form(fields: &[(&str, &str)]) -> Element {
         .build()
 }
 
-fn federated_form(federated: bool) -> Element {
-    owner_form(&[(
-        "{urn:waddle:roomconfig}federated",
-        if federated { "1" } else { "0" },
-    )])
+/// An owner's configuration submission that makes the room public in
+/// service discovery or hidden (XEP-0045 `muc#roomconfig_publicroom`).
+fn public_form(public: bool) -> Element {
+    owner_form(&[("muc#roomconfig_publicroom", if public { "1" } else { "0" })])
 }
 
 fn affiliation(jid: &str, affiliation: &str) -> Element {
@@ -423,7 +426,7 @@ async fn guest_in_room(server: &Server, alice: &mut Client) -> (Client, Element)
 }
 
 #[tokio::test]
-async fn a_guest_joins_a_federated_room_under_its_own_address() {
+async fn a_guest_joins_a_public_room_under_its_own_address_with_no_opt_in() {
     let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let mut guest = server.guest().await;
@@ -631,14 +634,20 @@ async fn messages_flow_both_ways_between_a_guest_and_the_room() {
     assert_eq!(at_guest.attr("to"), Some(GUEST));
 }
 
+/// XEP-0045 §6.3: a hidden room is not listed to the guest, but is joined
+/// by its address as a local account joins it; a guest creates no room.
 #[tokio::test]
-async fn a_room_that_is_not_federated_is_not_found() {
+async fn a_hidden_room_is_not_listed_but_is_joined_by_its_address() {
     let server = Server::hosting().await;
     let _alice = server.room_owner(false).await;
     let mut guest = server.guest().await;
-    let refused = guest.join(ROOM, "rawkode").await;
-    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
-    assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
+    let listed = guest
+        .get("muc.example.com", "hidden-items", disco_items())
+        .await;
+    assert_eq!(listed.attr("type"), Some("result"), "{listed:?}");
+    assert!(item_jids(&listed).is_empty(), "{listed:?}");
+    let own = guest.join(ROOM, "rawkode").await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
     // A guest creates no room of another tenant.
     let mut guest_b = server.guest().await;
     let missing = guest_b.join("nowhere@muc.example.com", "rawkode").await;
@@ -649,10 +658,54 @@ async fn a_room_that_is_not_federated_is_not_found() {
     );
 }
 
+/// A group conversation of the host tenant's accounts is never reached by
+/// a guest: it is not listed, and its join is answered as one to a room
+/// that does not exist.
+#[tokio::test]
+async fn a_group_conversation_is_never_reached_by_a_guest() {
+    let server = Server::hosting().await;
+    let now = chrono::Utc::now().to_rfc3339();
+    server
+        .state
+        .deps
+        .app_state
+        .db_pool
+        .global_actor()
+        .ask(waddle_server::db::actor::DbExecute {
+            sql: "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, \
+                  is_default, pin_permission, members_only, public_room, created_at, \
+                  updated_at) VALUES (?, ?, ?, NULL, 'group-dm', 0, 0, 'anyone', 1, 1, ?, ?)"
+                .to_owned(),
+            params: vec![
+                "example.com".into(),
+                "conversation".into(),
+                "conversation".into(),
+                now.clone().into(),
+                now.into(),
+            ],
+        })
+        .await
+        .expect("the group conversation's catalog row");
+    let mut guest = server.guest().await;
+    let listed = guest
+        .get("muc.example.com", "dm-items", disco_items())
+        .await;
+    assert!(
+        !item_jids(&listed).contains(&"conversation@muc.example.com".to_owned()),
+        "{listed:?}"
+    );
+    let refused = guest.join("conversation@muc.example.com", "rawkode").await;
+    assert_eq!(
+        error_condition(&refused).as_deref(),
+        Some("item-not-found"),
+        "{refused:?}"
+    );
+}
+
 #[tokio::test]
 async fn tenants_need_no_peers_to_reach_one_another() {
-    // No tenant lists a peer, and the third tenant reaches the federated
-    // room as the second does.
+    // No tenant lists a peer, and the third tenant reaches the public room
+    // as the second does.
     let server = Server::hosting().await;
     let _alice = server.room_owner(true).await;
     let mut eve = server
@@ -769,39 +822,29 @@ async fn another_tenants_server_domain_answers_as_to_a_remote_peer() {
     );
 }
 
+/// A public Space of one tenant is listed to a guest of another with no
+/// opt-in for other servers; a private Space the guest holds nothing in is
+/// not.
 #[tokio::test]
-async fn another_tenants_spaces_service_lists_the_spaces_open_to_other_servers() {
-    use waddle_server::db::s2s_spaces::FederatedSpaces;
+async fn another_tenants_spaces_service_lists_its_public_spaces() {
     use waddle_xmpp::pubsub::NodeConfig;
 
     let server = Server::hosting().await;
     let spaces: jid::BareJid = "spaces.example.com".parse().expect("spaces jid");
     let storage = &server.state.deps.protocol.pubsub_storage;
-    for node in ["open", "closed"] {
+    for (node, config) in [
+        ("open", NodeConfig::spaces_public()),
+        ("closed", NodeConfig::spaces_private()),
+    ] {
         storage
             .get_or_create_node(&spaces, node)
             .await
             .expect("the Space node");
         storage
-            .update_node_config(&spaces, node, &NodeConfig::spaces_public())
+            .update_node_config(&spaces, node, &config)
             .await
             .expect("the Space's configuration");
     }
-    let created = storage
-        .get_node(&spaces, "open")
-        .await
-        .expect("the node is read")
-        .expect("the Space exists");
-    let enabled = FederatedSpaces::new(server.state.deps.app_state.db_pool.global().clone())
-        .enable(
-            &spaces,
-            "open",
-            created.created_at.timestamp_millis(),
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-        .expect("the setting is written");
-    assert!(enabled);
 
     let mut guest = server.guest().await;
     let info = guest
@@ -819,7 +862,7 @@ async fn another_tenants_spaces_service_lists_the_spaces_open_to_other_servers()
         .filter(|child| child.name() == "item")
         .filter_map(|item| item.attr("node").map(str::to_owned))
         .collect();
-    // A Space not open to other servers is not listed to them.
+    // A private Space the guest holds nothing in is not listed to it.
     assert_eq!(nodes, vec!["open".to_owned()], "{items:?}");
     let ping = guest
         .get(
@@ -924,10 +967,7 @@ async fn a_members_only_room_admits_only_its_member_guests() {
         .set(
             ROOM,
             "members-only",
-            owner_form(&[
-                ("{urn:waddle:roomconfig}federated", "1"),
-                ("muc#roomconfig_membersonly", "1"),
-            ]),
+            owner_form(&[("muc#roomconfig_membersonly", "1")]),
         )
         .await;
     assert_eq!(closed.attr("type"), Some("result"), "{closed:?}");
@@ -1021,7 +1061,7 @@ async fn a_guest_reaches_no_account_of_the_host_tenant() {
         Some("service-unavailable"),
         "{upload:?}"
     );
-    // The federated room itself answers.
+    // The public room itself answers.
     let room = guest.get(ROOM, "room-info", disco_info()).await;
     assert_eq!(room.attr("type"), Some("result"), "{room:?}");
     assert!(features(&room).contains(&NS_MUC.to_owned()), "{room:?}");
@@ -1183,13 +1223,12 @@ fn space_event(stanza: &Element, to: &str, child: &str) -> bool {
             .any(|named| named.name() == child && named.attr("id") == Some(ROOM))
 }
 
-/// A Space of the default tenant that is open to other servers, whose owner
-/// `alice` lists [`ROOM`] in it (a federated room) once asked to.
-async fn federated_space(server: &Server, room_federated: bool) -> Client {
-    use waddle_server::db::s2s_spaces::FederatedSpaces;
+/// A public Space of the default tenant, whose owner `alice` lists
+/// [`ROOM`] in it (a public room, or a hidden one) once asked to.
+async fn public_space(server: &Server, room_public: bool) -> Client {
     use waddle_xmpp::pubsub::NodeConfig;
 
-    let alice = server.room_owner(room_federated).await;
+    let alice = server.room_owner(room_public).await;
     let spaces: jid::BareJid = SPACES.parse().expect("spaces jid");
     let storage = &server.state.deps.protocol.pubsub_storage;
     storage
@@ -1200,21 +1239,6 @@ async fn federated_space(server: &Server, room_federated: bool) -> Client {
         .update_node_config(&spaces, SPACE, &NodeConfig::spaces_public())
         .await
         .expect("the Space's configuration");
-    let created = storage
-        .get_node(&spaces, SPACE)
-        .await
-        .expect("the node is read")
-        .expect("the Space exists");
-    let enabled = FederatedSpaces::new(server.state.deps.app_state.db_pool.global().clone())
-        .enable(
-            &spaces,
-            SPACE,
-            created.created_at.timestamp_millis(),
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-        .expect("the setting is written");
-    assert!(enabled);
     alice
 }
 
@@ -1228,7 +1252,7 @@ async fn subscribed(guest: &mut Client, id: &str) {
 #[tokio::test]
 async fn a_subscribed_guest_is_notified_of_what_a_space_lists_and_withdraws() {
     let server = Server::hosting().await;
-    let mut alice = federated_space(&server, true).await;
+    let mut alice = public_space(&server, true).await;
     let mut guest = server.guest().await;
     let mut bystander = server
         .client("waddle.rawkode.chat", "rawkode.chat", "bystander", "web")
@@ -1264,9 +1288,9 @@ async fn a_subscribed_guest_is_notified_of_what_a_space_lists_and_withdraws() {
 }
 
 #[tokio::test]
-async fn a_guest_is_not_told_of_a_room_that_is_not_open_to_other_servers() {
+async fn a_guest_is_not_told_of_a_hidden_room_a_space_lists() {
     let server = Server::hosting().await;
-    let mut alice = federated_space(&server, false).await;
+    let mut alice = public_space(&server, false).await;
     let mut guest = server.guest().await;
     subscribed(&mut guest, "subscribe").await;
 
@@ -1278,14 +1302,14 @@ async fn a_guest_is_not_told_of_a_room_that_is_not_open_to_other_servers() {
                 && stanza.attr("from") == Some(SPACES))
             .await
             .is_none(),
-        "a room that is not federated was told to a guest"
+        "a hidden room was told to a guest"
     );
 }
 
 #[tokio::test]
 async fn a_guest_that_unsubscribed_is_notified_of_nothing() {
     let server = Server::hosting().await;
-    let mut alice = federated_space(&server, true).await;
+    let mut alice = public_space(&server, true).await;
     let mut guest = server.guest().await;
     subscribed(&mut guest, "subscribe").await;
     let answer = guest
@@ -1308,7 +1332,7 @@ async fn a_guest_that_unsubscribed_is_notified_of_nothing() {
 #[tokio::test]
 async fn a_guest_that_closed_every_resource_is_forgotten_by_the_space() {
     let server = Server::hosting().await;
-    let mut alice = federated_space(&server, true).await;
+    let mut alice = public_space(&server, true).await;
     let mut guest = server.guest().await;
     subscribed(&mut guest, "subscribe").await;
     drop(guest);
@@ -1526,8 +1550,8 @@ impl Tenant {
 
 impl Server {
     /// `alice` of `tenant`, an owner of the tenant's server, who creates its
-    /// `lounge` room and sets its `federated` setting.
-    async fn owner_of(&self, tenant: &Tenant, federated: bool) -> Client {
+    /// `lounge` room, public or hidden.
+    async fn owner_of(&self, tenant: &Tenant, public: bool) -> Client {
         make_deployment_owner_of(&self.state, tenant).await;
         let mut alice = self
             .client(tenant.host, tenant.domain, "alice", "desk")
@@ -1535,7 +1559,7 @@ impl Server {
         let room = tenant.room();
         let own = alice.join(&room, "alice").await;
         assert_eq!(own.attr("type"), None, "{own:?}");
-        let answer = alice.set(&room, "config", federated_form(federated)).await;
+        let answer = alice.set(&room, "config", public_form(public)).await;
         assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
         alice
     }
@@ -1564,7 +1588,7 @@ fn directions() -> Vec<(Tenant, Tenant)> {
         .collect()
 }
 
-/// A guest of `guest_home` joins the federated `lounge` of `host`, and chat
+/// A guest of `guest_home` joins the public `lounge` of `host`, and chat
 /// flows both ways. `Err` names the step that did not hold.
 async fn guest_chats_in_room_of(host: Tenant, guest_home: Tenant) -> Result<(), String> {
     let server = Server::hosting().await;
@@ -1632,7 +1656,7 @@ async fn guest_chats_in_room_of(host: Tenant, guest_home: Tenant) -> Result<(), 
 }
 
 #[tokio::test]
-async fn a_guest_of_any_tenant_joins_a_federated_room_of_any_other_tenant() {
+async fn a_guest_of_any_tenant_joins_a_public_room_of_any_other_tenant() {
     let mut failures = Vec::new();
     for (host, guest_home) in directions() {
         if let Err(why) = guest_chats_in_room_of(host, guest_home).await {
@@ -1643,21 +1667,15 @@ async fn a_guest_of_any_tenant_joins_a_federated_room_of_any_other_tenant() {
 }
 
 #[tokio::test]
-async fn a_room_of_a_non_default_tenant_that_is_not_federated_looks_absent() {
+async fn a_hidden_room_of_a_non_default_tenant_is_joined_by_its_address() {
     for guest_home in [DEFAULT, STRANGER] {
         let server = Server::hosting().await;
         let _alice = server.owner_of(&RAWKODE, false).await;
         let mut guest = server.account_of(&guest_home, "gus").await;
-        let refused = guest.join(&RAWKODE.room(), "gus").await;
-        assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+        let own = guest.join(&RAWKODE.room(), "gus").await;
+        assert_eq!(own.attr("type"), None, "{own:?}");
         let absent = guest.join("nowhere@muc.rawkode.chat", "gus").await;
-        // A room that is not open answers as a room that does not exist.
-        assert_eq!(
-            error_condition(&refused),
-            error_condition(&absent),
-            "{refused:?} / {absent:?}"
-        );
-        assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
+        assert_eq!(error_condition(&absent).as_deref(), Some("item-not-found"));
     }
 }
 
@@ -1686,10 +1704,7 @@ async fn a_non_default_tenants_room_applies_its_own_bans_and_membership() {
         .set(
             &room,
             "members-only",
-            owner_form(&[
-                ("{urn:waddle:roomconfig}federated", "1"),
-                ("muc#roomconfig_membersonly", "1"),
-            ]),
+            owner_form(&[("muc#roomconfig_membersonly", "1")]),
         )
         .await;
     assert_eq!(closed.attr("type"), Some("result"), "{closed:?}");
@@ -1715,39 +1730,34 @@ async fn a_non_default_tenants_room_applies_its_own_bans_and_membership() {
 }
 
 #[tokio::test]
-async fn a_rooms_federation_is_decided_by_the_tenant_that_hosts_it() {
-    // Both tenants have a `lounge`. Only the non-default tenant's is
-    // federated: the guest finds that one and not the other, and a ban in
-    // one is no ban in the other.
+async fn a_rooms_admission_is_decided_by_the_tenant_that_hosts_it() {
+    // Both tenants have a `lounge`. Only the default tenant's is made
+    // members-only: the guest enters the other and not that one, and the
+    // non-default tenant's settings change nothing of the default's.
     let server = Server::hosting().await;
-    let mut rawkode_owner = server.owner_of(&RAWKODE, true).await;
-    let mut default_owner = server.owner_of(&DEFAULT, false).await;
+    let _rawkode_owner = server.owner_of(&RAWKODE, true).await;
+    let mut default_owner = server.owner_of(&DEFAULT, true).await;
+    let members_only = default_owner
+        .set(
+            &DEFAULT.room(),
+            "members-only",
+            owner_form(&[("muc#roomconfig_membersonly", "1")]),
+        )
+        .await;
+    assert_eq!(
+        members_only.attr("type"),
+        Some("result"),
+        "{members_only:?}"
+    );
     let mut guest = server.account_of(&STRANGER, "gus").await;
     let own = guest.join(&RAWKODE.room(), "gus").await;
     assert_eq!(own.attr("type"), None, "{own:?}");
-    let closed = guest.join(&DEFAULT.room(), "gus").await;
+    let refused = guest.join(&DEFAULT.room(), "gus").await;
     assert_eq!(
-        error_condition(&closed).as_deref(),
-        Some("item-not-found"),
-        "{closed:?}"
+        error_condition(&refused).as_deref(),
+        Some("registration-required"),
+        "{refused:?}"
     );
-    // Opening the default tenant's room is its own owner's decision.
-    let opened = default_owner
-        .set(&DEFAULT.room(), "open", federated_form(true))
-        .await;
-    assert_eq!(opened.attr("type"), Some("result"), "{opened:?}");
-    let own = guest.join(&DEFAULT.room(), "gus").await;
-    assert_eq!(own.attr("type"), None, "{own:?}");
-    // Closing the non-default tenant's room does not close the other.
-    let closed = rawkode_owner
-        .set(&RAWKODE.room(), "close", federated_form(false))
-        .await;
-    assert_eq!(closed.attr("type"), Some("result"), "{closed:?}");
-    let mut other = server.account_of(&DEFAULT, "bob").await;
-    let refused = other.join(&RAWKODE.room(), "bob").await;
-    assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
-    let own = other.join(&DEFAULT.room(), "bob").await;
-    assert_eq!(own.attr("type"), None, "{own:?}");
 }
 
 #[tokio::test]
@@ -1793,13 +1803,13 @@ async fn a_non_default_tenants_server_domain_and_services_answer_every_other_ten
 }
 
 #[tokio::test]
-async fn a_non_default_tenants_rooms_listed_to_a_guest_are_only_the_federated_ones() {
+async fn a_non_default_tenants_rooms_listed_to_a_guest_are_only_the_public_ones() {
     let server = Server::hosting().await;
     let mut alice = server.owner_of(&RAWKODE, true).await;
-    let closed = "private@muc.rawkode.chat";
-    let own = alice.join(closed, "alice").await;
+    let hidden = "private@muc.rawkode.chat";
+    let own = alice.join(hidden, "alice").await;
     assert_eq!(own.attr("type"), None, "{own:?}");
-    let answer = alice.set(closed, "config", federated_form(false)).await;
+    let answer = alice.set(hidden, "config", public_form(false)).await;
     assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
     let mut guest = server.account_of(&STRANGER, "gus").await;
     let rooms = guest.get("muc.rawkode.chat", "rooms", disco_items()).await;
@@ -1808,39 +1818,26 @@ async fn a_non_default_tenants_rooms_listed_to_a_guest_are_only_the_federated_on
 }
 
 #[tokio::test]
-async fn a_non_default_tenants_spaces_service_lists_its_open_spaces_to_every_other_tenant() {
-    use waddle_server::db::s2s_spaces::FederatedSpaces;
+async fn a_non_default_tenants_spaces_service_lists_its_public_spaces_to_every_other_tenant() {
     use waddle_xmpp::pubsub::NodeConfig;
 
     for guest_home in [DEFAULT, STRANGER] {
         let server = Server::hosting().await;
         let spaces: jid::BareJid = RAWKODE.spaces.parse().expect("spaces jid");
         let storage = &server.state.deps.protocol.pubsub_storage;
-        for node in ["open", "closed"] {
+        for (node, config) in [
+            ("open", NodeConfig::spaces_public()),
+            ("closed", NodeConfig::spaces_private()),
+        ] {
             storage
                 .get_or_create_node(&spaces, node)
                 .await
                 .expect("the Space node");
             storage
-                .update_node_config(&spaces, node, &NodeConfig::spaces_public())
+                .update_node_config(&spaces, node, &config)
                 .await
                 .expect("the Space's configuration");
         }
-        let created = storage
-            .get_node(&spaces, "open")
-            .await
-            .expect("the node is read")
-            .expect("the Space exists");
-        let enabled = FederatedSpaces::new(server.state.deps.app_state.db_pool.global().clone())
-            .enable(
-                &spaces,
-                "open",
-                created.created_at.timestamp_millis(),
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .await
-            .expect("the setting is written");
-        assert!(enabled);
 
         let mut guest = server.account_of(&guest_home, "gus").await;
         let info = guest.get(RAWKODE.spaces, "spaces-info", disco_info()).await;
@@ -1871,8 +1868,8 @@ async fn a_non_default_tenants_spaces_service_lists_its_open_spaces_to_every_oth
             Some("item-not-found"),
             "{closed:?}"
         );
-        // A Space of the default tenant's service of the same name is not
-        // the one the non-default tenant opened.
+        // The default tenant's Spaces service holds no Space: the
+        // non-default tenant's are its own.
         let other = guest
             .get(DEFAULT.spaces, "default-items", disco_items())
             .await;

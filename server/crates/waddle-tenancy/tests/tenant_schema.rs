@@ -99,7 +99,6 @@ const EXPECTED_TABLES: &[&str] = &[
     "retired_account_jids",
     "roster_items",
     "roster_versions",
-    "s2s_federated_spaces",
     "s2s_iq_correlation_owners",
     "s2s_iq_correlations",
     "s2s_local_room_seats",
