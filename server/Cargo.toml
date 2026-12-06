@@ -187,3 +187,4 @@ debug = "line-tables-only"
 [patch.crates-io]
 kameo = { path = "vendor/kameo" }
 minidom = { path = "vendor/minidom" }
+prescience = { path = "vendor/prescience" }
