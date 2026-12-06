@@ -119,10 +119,11 @@ impl CoHosted {
     /// Host the rooms and Spaces of `state` for the accounts of the other
     /// tenants. Only the first attachment counts.
     pub(crate) fn attach(state: &Arc<WebSocketState>) {
-        let _ = state
-            .co_hosted
-            .rooms
-            .set(Arc::new(WebSocketLocalRooms::new(state, None)));
+        let _ = state.co_hosted.rooms.set(Arc::new(WebSocketLocalRooms::new(
+            state,
+            None,
+            &crate::s2s::route::RouterLimits::default(),
+        )));
         let _ = state
             .co_hosted
             .spaces

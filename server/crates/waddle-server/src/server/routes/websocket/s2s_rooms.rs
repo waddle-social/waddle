@@ -122,12 +122,6 @@ const MAX_LISTED_ROOMS: usize = 256;
 /// Longest the effects of one accepted room message may take.
 const MESSAGE_EFFECTS_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Messages one remote account may have archived, on average each second.
-const ARCHIVE_WRITE_RATE: f64 = 5.0;
-
-/// Messages one remote account may have archived at once.
-const ARCHIVE_WRITE_BURST: f64 = 30.0;
-
 /// Remote accounts whose archive allowance is kept. An account that finds
 /// the table full of accounts still spending theirs is refused, so the
 /// table never grows with the accounts a domain mints.
@@ -142,12 +136,25 @@ struct ArchiveAllowance {
 /// The archive allowances of remote accounts on this replica, keyed by
 /// `(TenantId, BareJid)` so spending an allowance in one tenant never throttles
 /// the same remote account in a sibling tenant.
-#[derive(Default)]
-struct ArchiveAllowances(
-    Mutex<HashMap<waddle_broker_core::tenant_cache::TenantKey<BareJid>, ArchiveAllowance>>,
-);
+struct ArchiveAllowances {
+    allowances:
+        Mutex<HashMap<waddle_broker_core::tenant_cache::TenantKey<BareJid>, ArchiveAllowance>>,
+    /// Messages one remote account may have archived at once.
+    burst: f64,
+    /// Messages one remote account may have archived, on average each
+    /// second.
+    rate: f64,
+}
 
 impl ArchiveAllowances {
+    fn new(limits: &crate::s2s::route::RouterLimits) -> Self {
+        Self {
+            allowances: Mutex::default(),
+            burst: f64::from(limits.archive_write_burst),
+            rate: f64::from(limits.archive_writes_per_second),
+        }
+    }
+
     /// Take one archived message of `account`'s allowance within `tenant_id`:
     /// `false` when it is spent, or when the table holds no place for the key.
     fn take(&self, tenant_id: &waddle_broker_core::identity::TenantId, account: &BareJid) -> bool {
@@ -155,25 +162,25 @@ impl ArchiveAllowances {
             waddle_broker_core::tenant_cache::TenantKey::new(tenant_id.clone(), account.clone());
         let now = Instant::now();
         let mut allowances = self
-            .0
+            .allowances
             .lock()
             .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         if allowances.len() >= ARCHIVE_WRITERS && !allowances.contains_key(&key) {
             // An account whose allowance has refilled needs no entry.
             allowances.retain(|_, allowance| {
-                now.duration_since(allowance.refilled).as_secs_f64() * ARCHIVE_WRITE_RATE
-                    < ARCHIVE_WRITE_BURST - allowance.tokens
+                now.duration_since(allowance.refilled).as_secs_f64() * self.rate
+                    < self.burst - allowance.tokens
             });
             if allowances.len() >= ARCHIVE_WRITERS {
                 return false;
             }
         }
         let allowance = allowances.entry(key).or_insert(ArchiveAllowance {
-            tokens: ARCHIVE_WRITE_BURST,
+            tokens: self.burst,
             refilled: now,
         });
-        let refill = now.duration_since(allowance.refilled).as_secs_f64() * ARCHIVE_WRITE_RATE;
-        allowance.tokens = (allowance.tokens + refill).min(ARCHIVE_WRITE_BURST);
+        let refill = now.duration_since(allowance.refilled).as_secs_f64() * self.rate;
+        allowance.tokens = (allowance.tokens + refill).min(self.burst);
         allowance.refilled = now;
         if allowance.tokens >= 1.0 {
             allowance.tokens -= 1.0;
@@ -225,10 +232,14 @@ pub struct WebSocketLocalRooms {
 impl WebSocketLocalRooms {
     /// Host the rooms of `state` for remote occupants, carrying a request
     /// for a room another replica holds through `carrier`.
-    pub fn new(state: &Arc<WebSocketState>, carrier: Option<Arc<dyn RoomCarrier>>) -> Self {
+    pub fn new(
+        state: &Arc<WebSocketState>,
+        carrier: Option<Arc<dyn RoomCarrier>>,
+        limits: &crate::s2s::route::RouterLimits,
+    ) -> Self {
         Self {
             state: Arc::downgrade(state),
-            archive_writes: ArchiveAllowances::default(),
+            archive_writes: ArchiveAllowances::new(limits),
             carrier,
         }
     }
@@ -271,7 +282,7 @@ pub(crate) fn host_rooms_carrying(
     carrier: Option<Arc<dyn RoomCarrier>>,
 ) {
     router.attach_rooms(
-        Arc::new(WebSocketLocalRooms::new(state, carrier)),
+        Arc::new(WebSocketLocalRooms::new(state, carrier, &router.limits())),
         Arc::new(crate::s2s::route::SqlSeatStore::new(global)),
     );
     state

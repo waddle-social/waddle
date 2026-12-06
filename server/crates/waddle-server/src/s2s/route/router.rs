@@ -301,6 +301,12 @@ pub struct RouterLimits {
     /// behalf, may hold at once; a further one for that pair is refused as
     /// the full queue would refuse it. Each pair has its own share.
     pub account_queue_per_sender: usize,
+    /// Room messages one remote account may have archived at once. A
+    /// message beyond the allowance is refused with `resource-constraint`.
+    pub archive_write_burst: u32,
+    /// Room messages one remote account may have archived on average each
+    /// second once its burst is spent; `0` never refills it.
+    pub archive_writes_per_second: u32,
     /// Requests one remote domain may address to the Spaces PubSub service,
     /// on average each second. A request beyond the domain's allowance is
     /// answered with `resource-constraint` within an allowance of such
@@ -388,6 +394,8 @@ impl Default for RouterLimits {
             account_requests_per_peer: 256,
             account_request_ttl: Duration::from_secs(60),
             account_queue_per_sender: 32,
+            archive_write_burst: 30,
+            archive_writes_per_second: 5,
             space_request_rate: 50,
             space_request_burst: 200,
             space_request_rate_per_account: 10,
@@ -981,6 +989,11 @@ impl S2sRouter {
     /// without one, the process stop itself.
     pub fn service_stop(router: Option<&Self>, stop: &CancellationToken) -> CancellationToken {
         router.map_or_else(|| stop.clone(), Self::drained)
+    }
+
+    /// The bounds this router runs under.
+    pub fn limits(&self) -> RouterLimits {
+        self.inner.limits
     }
 
     /// Host rooms for remote occupants: `host` decides what remote
