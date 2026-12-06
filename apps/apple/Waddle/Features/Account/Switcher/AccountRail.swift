@@ -101,14 +101,14 @@ private struct AccountRailTile: View {
             .frame(width: AccountRail.tile, height: AccountRail.tile)
             .background(shape.fill(Theme.Colors.surface))
             .overlay(shape.fill(isHovered && canSwitch ? Theme.State.hover : Color.clear))
-            .overlay(shape.strokeBorder(outline, lineWidth: 2))
+            .overlay(shape.strokeBorder(outline, lineWidth: WaddleTokens.BorderWidth.strong))
     }
 
     private var dot: some View {
         Circle()
             .fill(tile.status.dotColor)
             .frame(width: 12, height: 12)
-            .overlay(Circle().strokeBorder(Theme.Colors.bgRail, lineWidth: 2))
+            .overlay(Circle().strokeBorder(Theme.Colors.bgRail, lineWidth: WaddleTokens.BorderWidth.strong))
             .offset(x: 2, y: 2)
     }
 
@@ -142,7 +142,9 @@ private struct AccountRailTile: View {
 
     private var help: String {
         guard canSwitch else { return "End the call to switch accounts." }
-        return shortcut.map { "\(tile.label) (⌘\($0))" } ?? tile.label
+        // The dot's colour is not the only word on the connection.
+        let name = "\(tile.label) · \(tile.status.title)"
+        return shortcut.map { "\(name) (⌘\($0))" } ?? name
     }
 }
 
@@ -157,7 +159,7 @@ private struct AddAccountTile: View {
                 .foregroundStyle(Theme.Colors.fgMuted)
                 .frame(width: AccountRail.tile, height: AccountRail.tile)
                 .background(shape.fill(isHovered ? Theme.State.hover : Color.clear))
-                .overlay(shape.strokeBorder(Theme.Colors.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                .overlay(shape.strokeBorder(Theme.Colors.borderStrong, style: StrokeStyle(lineWidth: WaddleTokens.BorderWidth.hair, dash: [4, 3])))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

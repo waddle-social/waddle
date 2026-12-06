@@ -801,6 +801,8 @@ final class AppState {
         fenceSessionRestore()
         cancelSignIn()
         isAddingAccount = false
+        // The sheet the switch was made from must not come back with the account.
+        previous?.navigation.sheet = nil
         accounts.select(key)
         shownAccountChanged(from: previous)
         await show(account)

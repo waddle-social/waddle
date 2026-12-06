@@ -49,14 +49,12 @@ struct WaddleCommands: Commands {
             // The registry alone: a menu shows no connection or unread count.
             let switcher = AccountSwitcher(tiles: AccountTile.tiles(in: appState.accounts) { _ in .init() })
             ForEach(switcher.tiles) { tile in
-                AccountCommand(tile: tile, shortcut: switcher.shortcut(for: tile.id)) {
-                    Task { await appState.switchAccount(to: tile.id) }
-                }
-                .disabled(!appState.canSwitchAccounts && !tile.isSelected)
+                AccountCommand(appState: appState, tile: tile, shortcut: switcher.shortcut(for: tile.id))
             }
             Divider()
+            // Signed out, the sign-in screen is already up.
             Button("Add Account…") { Task { await appState.beginAddAccount() } }
-                .disabled(!appState.hasSignedInAccount)
+                .disabled(appState.session == nil)
         }
 
         #if WADDLE_UPDATER
@@ -115,17 +113,23 @@ struct WaddleCommands: Commands {
 /// An account in the Account menu: its address, a tick on the one shown,
 /// and Command with its place in the list, for the first nine.
 private struct AccountCommand: View {
+    let appState: AppState
     let tile: AccountTile
     let shortcut: Int?
-    let show: () -> Void
 
     var body: some View {
+        // Read here, so a call's changes redraw this item and not every command.
         let item = Toggle(title, isOn: Binding(get: { tile.isSelected }, set: { _ in show() }))
+            .disabled(!appState.canSwitchAccounts && !tile.isSelected)
         if let shortcut, let key = "\(shortcut)".first {
             item.keyboardShortcut(KeyEquivalent(key), modifiers: .command)
         } else {
             item
         }
+    }
+
+    private func show() {
+        Task { await appState.switchAccount(to: tile.id) }
     }
 
     /// The server too when two accounts share an address.

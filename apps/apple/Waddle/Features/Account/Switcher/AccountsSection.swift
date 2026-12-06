@@ -34,8 +34,8 @@ struct AccountsSection: View {
     }
 
     private func switchTo(_ tile: AccountTile) {
-        guard !tile.isSelected else { return }
-        switching = tile.id
+        // The shown account is chosen too: a sheet closes on it.
+        if !tile.isSelected { switching = tile.id }
         Task {
             await select(tile.id)
             switching = nil
