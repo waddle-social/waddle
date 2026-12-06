@@ -1,3 +1,4 @@
+use futures::StreamExt;
 use jid::{BareJid, FullJid, Jid};
 use std::collections::HashSet;
 use tracing::warn;
@@ -97,16 +98,35 @@ pub(super) async fn roster_caps_fan_out(
     let unblocked_by_owner: Vec<BareJid> = presence_subscribers
         .into_iter()
         .filter(|contact_bare| !owner_blocklist.contains(contact_bare))
-        // A contact at another tenant of this process is remote to the
-        // publisher: its blocklist is in its own tenant's store, which this
-        // pass does not read, so nothing is delivered to it from here.
-        .filter(|contact_bare| !state.at_different_tenants(owner, contact_bare))
         .filter(|contact_bare| {
             roster_allowed
                 .as_ref()
                 .is_none_or(|allowed| allowed.contains(contact_bare))
         })
         .collect();
+    if unblocked_by_owner.is_empty() {
+        return metrics;
+    }
+
+    // A contact at another server, or at another tenant of this process, is
+    // sent the notification to its bare JID through the remote route
+    // (XEP-0163 §4.3); its own side decides which resources receive it and
+    // whether it blocks the publisher (XEP-0191 §3.3).
+    let (remote_contacts, unblocked_by_owner): (Vec<BareJid>, Vec<BareJid>) =
+        unblocked_by_owner.into_iter().partition(|contact| {
+            crate::server::routes::websocket::handlers::presence::is_remote_contact(
+                state, owner, contact,
+            )
+        });
+    futures::stream::iter(remote_contacts)
+        .for_each_concurrent(16, |contact| async move {
+            let mut event = ctx.event.clone();
+            event.to = Some(Jid::from(contact));
+            let _ =
+                crate::server::routes::websocket::handlers::presence::offer_message(state, event)
+                    .await;
+        })
+        .await;
     if unblocked_by_owner.is_empty() {
         return metrics;
     }

@@ -10,6 +10,7 @@ import {
   Inbox,
   MessagesSquare,
   Search,
+  Shield,
   SquarePen,
   Users,
 } from "lucide-vue-next";
@@ -51,6 +52,8 @@ const {
   openHome,
   openUnread,
   openMembers,
+  openAdmin,
+  canAdmin,
   openRooms,
   openCommunitySurface,
   openUserSettings,
@@ -63,14 +66,23 @@ const {
   handleToggleMessageSounds,
 } = props.controller;
 
-type ViewId = "home" | "inbox" | "calendar" | "people";
+type ViewId = "home" | "inbox" | "calendar" | "people" | "admin";
 
-const views: { id: ViewId; label: string; icon: typeof House; href: string; go: () => void }[] = [
+const baseViews: { id: ViewId; label: string; icon: typeof House; href: string; go: () => void }[] = [
   { id: "home", label: "Home", icon: House, href: buildHref({ id: "home" } as RouteMatch), go: () => openHome() },
   { id: "inbox", label: "Inbox", icon: Inbox, href: buildHref({ id: "unread" } as RouteMatch), go: () => openUnread() },
   { id: "calendar", label: "Calendar", icon: CalendarDays, href: buildHref({ id: "events" } as RouteMatch), go: () => openCommunitySurface("events") },
   { id: "people", label: "People", icon: Users, href: buildHref({ id: "members" } as RouteMatch), go: () => openMembers() },
 ];
+const adminView: (typeof baseViews)[number] = {
+  id: "admin",
+  label: "Admin",
+  icon: Shield,
+  href: buildHref({ id: "admin", params: { panel: "users" } } as RouteMatch),
+  go: () => openAdmin(),
+};
+/** Admin is offered only to accounts that own a server or administer a tenant. */
+const views = computed(() => (canAdmin.value ? [...baseViews, adminView] : baseViews));
 
 const activeView = computed<ViewId | null>(() => {
   if (ui.activeCommunitySurface.value === "events") return "calendar";
@@ -80,6 +92,7 @@ const activeView = computed<ViewId | null>(() => {
     case "unread":
     case "threads": return "inbox";
     case "members": return "people";
+    case "admin": return "admin";
     default: return null;
   }
 });

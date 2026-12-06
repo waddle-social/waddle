@@ -12,7 +12,7 @@ export type {
   UserBookmarkItem,
 } from "./client-pubsub";
 export { RoomMemberListUnavailableError } from "./client-muc-admin";
-export type { AdminUserEntry, AdminUsersPage } from "./client-muc-admin";
+export type { AdminTenantScope, AdminUserEntry, AdminUsersPage } from "./client-muc-admin";
 // Admin V2 — types re-exported for consumption by SpacesPanel,
 // ChannelsPanel, and their detail drawers. The `*Ref` /
 // `*SetRoleResult` / `*SetAffiliationResult` / `*KickResult` shapes

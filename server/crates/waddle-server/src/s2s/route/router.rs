@@ -2651,6 +2651,27 @@ impl Inner {
                     },
                 )?
             }
+            // A PEP event notification leaves from the account's bare JID to
+            // a contact's bare JID (XEP-0163 §4.3): account traffic.
+            Stanza::Message(message)
+                if self.accounts_attached()
+                    && message.type_ == xmpp_parsers::message::MessageType::Headline
+                    && message.payloads.iter().any(|payload| {
+                        payload.is("event", waddle_xmpp::pubsub::NS_PUBSUB_EVENT)
+                    }) =>
+            {
+                let sender = outbound.sender();
+                if sender.node().is_none() || !self.served.is_account_domain(sender.domain()) {
+                    return Err(UnroutableReason::RefusedByPolicy);
+                }
+                self.account_purpose(
+                    &Jid::from(sender.to_bare()),
+                    &Pair {
+                        local: local.clone(),
+                        remote: remote.clone(),
+                    },
+                )?
+            }
             // Other messages and presence leave from a bound resource of a
             // local account: room traffic for a room it occupies or is
             // joining, and otherwise account traffic, which only an

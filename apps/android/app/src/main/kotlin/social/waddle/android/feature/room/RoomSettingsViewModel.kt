@@ -33,6 +33,15 @@ data class RoomSettingsUiState(
     val description: String = "",
     /** Current server-side policy; `null` when the field was not offered. */
     val pinPermission: WaddlePinPermission? = null,
+    /** Listed publicly; `null` when the server did not offer the field. */
+    val isPublic: Boolean? = null,
+    /** Members-only access; `null` when the server did not offer the field. */
+    val membersOnly: Boolean? = null,
+    /**
+     * The room is on a co-hosted tenant the account administers: edited
+     * through the admin command, which carries no pin policy and no destroy.
+     */
+    val remoteTenant: Boolean = false,
     val saving: Boolean = false,
     /**
      * The last refused/failed save or destroy, rendered inline in the
@@ -46,12 +55,18 @@ data class RoomSettingsUiState(
  * Owner room settings: XEP-0045 §10.2 GET (prefill) → edited patch →
  * GET-merge-SET submit, plus the §10.9 destroy. Entry is owner-gated
  * by the channel screen; the server enforces ownership regardless.
+ *
+ * A non-null [tenantDomain] means the room belongs to another co-hosted
+ * tenant the account administers (a guest there cannot MUC-configure):
+ * prefill and save then go through the `urn:waddle:admin:channels:*`
+ * commands addressed to that tenant.
  */
 class RoomSettingsViewModel(
     private val sessionManager: XmppSessionManager,
     private val roomJid: String,
+    private val tenantDomain: String? = null,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(RoomSettingsUiState())
+    private val _uiState = MutableStateFlow(RoomSettingsUiState(remoteTenant = tenantDomain != null))
     val uiState: StateFlow<RoomSettingsUiState> = _uiState.asStateFlow()
 
     private val _events = MutableSharedFlow<RoomSettingsEvent>(extraBufferCapacity = 4)
@@ -62,6 +77,10 @@ class RoomSettingsViewModel(
     }
 
     private suspend fun load() {
+        if (tenantDomain != null) {
+            loadFromAdmin(tenantDomain)
+            return
+        }
         val config = sessionManager.fetchRoomConfig(roomJid)
         _uiState.update { state ->
             if (config == null) {
@@ -73,10 +92,34 @@ class RoomSettingsViewModel(
                     name = config.name.orEmpty(),
                     description = config.description.orEmpty(),
                     pinPermission = config.pinPermission,
+                    isPublic = config.publicRoom,
+                    membersOnly = config.membersOnly,
                 )
             }
         }
     }
+
+    private suspend fun loadFromAdmin(tenant: String) {
+        val entry = sessionManager.adminChannelEntry(tenant, roomJid)
+        _uiState.update { state ->
+            if (entry == null) {
+                state.copy(loading = false, loadFailed = true)
+            } else {
+                state.copy(
+                    loading = false,
+                    loadFailed = false,
+                    name = entry.name,
+                    description = entry.topic.orEmpty(),
+                    isPublic = entry.isPublic,
+                    membersOnly = entry.membersOnly,
+                )
+            }
+        }
+    }
+
+    fun setPublic(value: Boolean) = _uiState.update { it.copy(isPublic = value) }
+
+    fun setMembersOnly(value: Boolean) = _uiState.update { it.copy(membersOnly = value) }
 
     fun setName(value: String) = _uiState.update { it.copy(name = value) }
 
@@ -97,18 +140,29 @@ class RoomSettingsViewModel(
         if (name.isEmpty() || state.saving) return
         _uiState.update { it.copy(saving = true, lastFailure = null) }
         viewModelScope.launch {
-            val result = sessionManager.submitRoomConfig(
-                roomJid,
-                WaddleRoomConfigPatch(
+            val result = if (tenantDomain != null) {
+                sessionManager.adminUpdateChannel(
+                    tenantDomain = tenantDomain,
+                    roomJid = roomJid,
                     name = name,
                     description = state.description.trim(),
-                    forum = null,
-                    pinPermission = state.pinPermission,
-                    membersOnly = null,
-                    publicRoom = null,
-                    persistentRoom = null,
-                ),
-            )
+                    isPublic = state.isPublic,
+                    membersOnly = state.membersOnly,
+                )
+            } else {
+                sessionManager.submitRoomConfig(
+                    roomJid,
+                    WaddleRoomConfigPatch(
+                        name = name,
+                        description = state.description.trim(),
+                        forum = null,
+                        pinPermission = state.pinPermission,
+                        membersOnly = state.membersOnly,
+                        publicRoom = state.isPublic,
+                        persistentRoom = null,
+                    ),
+                )
+            }
             if (result == RoomAdminResult.Ok) {
                 _uiState.update { it.copy(saving = false) }
                 _events.tryEmit(RoomSettingsEvent.Saved)
@@ -134,9 +188,13 @@ class RoomSettingsViewModel(
     }
 
     companion object {
-        fun factory(graph: AppGraph, roomJid: String): ViewModelProvider.Factory =
+        fun factory(graph: AppGraph, roomJid: String, tenantDomain: String? = null): ViewModelProvider.Factory =
             viewModelFactoryOf {
-                RoomSettingsViewModel(sessionManager = graph.sessionManager, roomJid = roomJid)
+                RoomSettingsViewModel(
+                    sessionManager = graph.sessionManager,
+                    roomJid = roomJid,
+                    tenantDomain = tenantDomain,
+                )
             }
     }
 }

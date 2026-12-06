@@ -6,6 +6,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import social.waddle.android.client.session.ActiveSession
 import social.waddle.android.client.store.SessionStores
+import social.waddle.client.ffi.WaddleAdminChannelListEntry
+import social.waddle.client.ffi.WaddleAdminChannelsCreateArgs
+import social.waddle.client.ffi.WaddleAdminChannelsListArgs
+import social.waddle.client.ffi.WaddleAdminChannelsUpdateArgs
 import social.waddle.client.ffi.WaddleAdminUsersPage
 import social.waddle.client.ffi.WaddleClientInterface
 import social.waddle.client.ffi.WaddleException
@@ -19,6 +23,19 @@ import social.waddle.client.ffi.WaddleUserSearchEntry
 /** Web `createChannel` slug parity: lowercase, whitespace → hyphens. */
 fun channelLocalpartOf(name: String): String =
     name.trim().lowercase().replace(Regex("\\s+"), "-")
+
+/**
+ * The administered co-hosted tenant a room belongs to, or `null` for a
+ * room on the account's own (home) server. A room belongs to a tenant when
+ * its domain is the tenant's domain or a subdomain of it (`muc.<tenant>`).
+ */
+fun tenantOfRoom(roomJid: String, administeredTenants: List<String>): String? {
+    val domain = bareJid(roomJid).substringAfter('@', "").lowercase()
+    return administeredTenants.firstOrNull { tenant ->
+        val t = tenant.lowercase()
+        domain == t || domain.endsWith(".$t")
+    }
+}
 
 /**
  * Room lifecycle + member management passthroughs (XEP-0045 §8/§9/§10,
@@ -150,6 +167,8 @@ internal class RoomAdminVerbs(
         nick: String,
         description: String?,
         forum: Boolean,
+        isPublic: Boolean? = null,
+        membersOnly: Boolean? = null,
     ): CreateRoomResult {
         val lease = activeSession.captureOwnerLease() ?: return CreateRoomResult.NotConnected
         val localpart = channelLocalpartOf(name)
@@ -159,8 +178,8 @@ internal class RoomAdminVerbs(
             description = description?.trim()?.takeIf { it.isNotEmpty() },
             forum = forum,
             pinPermission = null,
-            membersOnly = null,
-            publicRoom = null,
+            membersOnly = membersOnly,
+            publicRoom = isPublic,
             persistentRoom = null,
         )
         val roomJid = try {
@@ -188,6 +207,116 @@ internal class RoomAdminVerbs(
             return CreateRoomResult.Rejected
         }
         return if (refreshTopology(lease)) CreateRoomResult.Created(roomJid) else CreateRoomResult.NotConnected
+    }
+
+    /**
+     * `urn:waddle:admin:channels:create:0` against [tenantDomain] (`null`
+     * = the account's own server): the way an admin of a co-hosted tenant
+     * creates a channel there, since a guest of that tenant cannot MUC
+     * create. [description] travels as the channel topic. On success the
+     * topology is re-discovered and the new channel's JID returned.
+     */
+    suspend fun adminCreateChannel(
+        tenantDomain: String?,
+        name: String,
+        description: String?,
+        forum: Boolean,
+        isPublic: Boolean,
+        membersOnly: Boolean,
+    ): CreateRoomResult {
+        val lease = activeSession.captureOwnerLease() ?: return CreateRoomResult.NotConnected
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return CreateRoomResult.InvalidName
+        val args = WaddleAdminChannelsCreateArgs(
+            name = trimmed,
+            topic = description?.trim()?.takeIf { it.isNotEmpty() },
+            channelType = if (forum) "forum" else "text",
+            spaceJid = null,
+            spaceNode = null,
+            isPublic = isPublic,
+            membersOnly = membersOnly,
+            tenantDomain = tenantDomain,
+        )
+        val roomJid = try {
+            when (val result = activeSession.invokeIfCurrent(lease) { it.adminChannelsCreate(args) }) {
+                ActiveSession.LeaseInvocation.Stale,
+                ActiveSession.LeaseInvocation.NotConnected,
+                -> return CreateRoomResult.NotConnected
+                is ActiveSession.LeaseInvocation.Completed -> result.value.channelJid
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: WaddleException) {
+            return when (error) {
+                is WaddleException.NotConnected -> CreateRoomResult.NotConnected
+                is WaddleException.Stanza ->
+                    if (error.condition in PERMISSION_CONDITIONS) {
+                        CreateRoomResult.NotPermitted
+                    } else {
+                        CreateRoomResult.Rejected
+                    }
+                else -> CreateRoomResult.Rejected
+            }
+        } catch (_: Throwable) {
+            return CreateRoomResult.Rejected
+        }
+        // The new room is on another tenant's muc service, so it may not
+        // appear in this account's topology; creation succeeded regardless.
+        refreshTopology(lease)
+        return CreateRoomResult.Created(roomJid)
+    }
+
+    /**
+     * `urn:waddle:admin:channels:update:0`: edit name, description (topic),
+     * public and members-only of a channel on [tenantDomain] (`null` = home).
+     */
+    suspend fun adminUpdateChannel(
+        tenantDomain: String?,
+        roomJid: String,
+        name: String?,
+        description: String?,
+        isPublic: Boolean?,
+        membersOnly: Boolean?,
+    ): RoomAdminResult = adminCallForCurrent { client ->
+        client.adminChannelsUpdate(
+            WaddleAdminChannelsUpdateArgs(
+                channelJid = bareJid(roomJid),
+                name = name,
+                topic = description,
+                channelType = null,
+                isPublic = isPublic,
+                membersOnly = membersOnly,
+                tenantDomain = tenantDomain,
+            ),
+        )
+    }
+
+    /**
+     * The admin-surface entry for one channel of [tenantDomain] (paged
+     * `channels:list`), used to prefill settings for a tenant whose MUC
+     * config a guest cannot read. `null` offline / not admin / not found.
+     */
+    suspend fun adminChannelEntry(tenantDomain: String?, roomJid: String): WaddleAdminChannelListEntry? {
+        val lease = activeSession.captureOwnerLease() ?: return null
+        val target = bareJid(roomJid)
+        var cursor: String? = null
+        repeat(MAX_CHANNEL_LIST_PAGES) {
+            val page = activeSession.fetchIfCurrent(lease) { client ->
+                client.adminChannelsList(
+                    WaddleAdminChannelsListArgs(
+                        spaceJid = null,
+                        spaceNode = null,
+                        prefix = null,
+                        pageSize = CHANNEL_LIST_PAGE_SIZE,
+                        afterCursor = cursor,
+                        tenantDomain = tenantDomain,
+                    ),
+                )
+            } ?: return null
+            page.entries.firstOrNull { bareJid(it.channelJid) == target }?.let { return it }
+            cursor = page.nextCursor ?: return null
+        }
+        return null
     }
 
     /** XEP-0045 §10.9 destroy; refreshes the topology on success. */
@@ -343,10 +472,20 @@ internal class RoomAdminVerbs(
      * server re-authorizes every actual command, so a false positive
      * cannot escalate anything.
      */
-    suspend fun isCommunityOwner(): Boolean =
+    suspend fun isCommunityOwner(tenantDomain: String? = null): Boolean =
         activeSession.captureOwnerLease()?.let { lease ->
-            activeSession.fetchIfCurrent(lease) { it.isCommunityOwner() }
+            activeSession.fetchIfCurrent(lease) { it.isCommunityOwner(tenantDomain) }
         } ?: false
+
+    /**
+     * The other co-hosted tenants this account administers (home-server
+     * `disco#info` `waddle#administered_tenants`); the account's own
+     * tenant is never listed. Empty offline / on failure.
+     */
+    suspend fun administeredTenants(): List<String> =
+        activeSession.captureOwnerLease()?.let { lease ->
+            activeSession.fetchIfCurrent(lease) { it.administeredTenants() }
+        }.orEmpty()
 
     /** V1 admin users page; `null` offline / not owner / failed. */
     suspend fun adminUsersList(
@@ -407,6 +546,9 @@ internal class RoomAdminVerbs(
 
         /** RFC 6120 conditions meaning "insufficient privileges". */
         val PERMISSION_CONDITIONS = setOf("forbidden", "not-allowed")
+
+        const val MAX_CHANNEL_LIST_PAGES = 10
+        val CHANNEL_LIST_PAGE_SIZE: UInt = 100u
     }
 }
 

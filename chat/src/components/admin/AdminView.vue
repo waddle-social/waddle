@@ -9,6 +9,8 @@ import AdminLayout from "@/components/admin/AdminLayout.vue";
 import UsersPanel from "@/components/admin/UsersPanel.vue";
 import SpacesPanel from "@/components/admin/SpacesPanel.vue";
 import ChannelsPanel from "@/components/admin/ChannelsPanel.vue";
+import AppSelect from "@/components/ui/AppSelect.vue";
+import { defaultAdminTenant, resolveAdminTargets, scopeAdminToTenant } from "@/components/admin/admin-tenants";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { AdminPanel } from "@/router";
 
@@ -28,6 +30,11 @@ const emit = defineEmits<{
 }>();
 
 const roleState = ref<RoleCheckState>("loading");
+/** Co-hosted tenants the account owns besides its home server. */
+const tenants = ref<string[]>([]);
+/** Tenant the panels administer; `null` is the home server. */
+const tenant = ref<string | null>(null);
+const homeOwned = ref(false);
 
 async function checkRole(): Promise<void> {
   if (!props.xmppClient) {
@@ -35,8 +42,11 @@ async function checkRole(): Promise<void> {
     return;
   }
   try {
-    const isOwner = await props.xmppClient.isCommunityOwner();
-    roleState.value = isOwner ? "owner" : "denied";
+    const targets = await resolveAdminTargets(props.xmppClient);
+    homeOwned.value = targets.home;
+    tenants.value = targets.tenants;
+    tenant.value = defaultAdminTenant(targets);
+    roleState.value = targets.home || targets.tenants.length > 0 ? "owner" : "denied";
   } catch {
     roleState.value = "error";
   }
@@ -45,11 +55,28 @@ async function checkRole(): Promise<void> {
 async function loadUsers(opts: { prefix?: string | null; afterCursor?: string | null }) {
   if (!props.xmppClient) throw new Error("XMPP client is not connected");
   return await props.xmppClient.adminUsersList({
+    tenantDomain: tenant.value,
     prefix: opts.prefix ?? null,
     pageSize: 50,
     afterCursor: opts.afterCursor ?? null,
   });
 }
+
+// Panels get a client whose admin calls already name the selected tenant.
+const scopedClient = computed(() =>
+  props.xmppClient ? scopeAdminToTenant(props.xmppClient, tenant.value) : null,
+);
+const showTenantSelect = computed(() => tenants.value.length > 0);
+const tenantOptions = computed(() => [
+  ...(homeOwned.value ? [{ value: "", label: "This server" }] : []),
+  ...tenants.value.map((domain) => ({ value: domain, label: domain })),
+]);
+const tenantValue = computed({
+  get: () => tenant.value ?? "",
+  set: (value: string) => {
+    tenant.value = value || null;
+  },
+});
 
 const isLoading = computed(() => roleState.value === "loading");
 const isOwner = computed(() => roleState.value === "owner");
@@ -65,6 +92,7 @@ const deniedMessage = computed(() =>
 const centreClass = css({ display: "flex", alignItems: "center", justifyContent: "center", gap: "3", flex: 1, minHeight: 0, padding: "{spacing.8} {spacing.4}", boxSizing: "border-box", bg: "bg", color: "fg.muted", fontSize: "15px" });
 const deniedClass = cx(empty(), css({ maxWidth: "420px", color: "fg", "& h1": { margin: 0, font: "700 24px/1.25 {fonts.display}" } }));
 const backClass = btn();
+const tenantBarClass = css({ display: "flex", alignItems: "center", gap: "2", padding: "{spacing.2} {spacing.4}", fontSize: "14px", color: "fg.muted", "& label": { flex: "none" }, "& select, & button": { maxWidth: "280px" } });
 
 onMounted(() => {
   void checkRole();
@@ -99,14 +127,20 @@ onMounted(() => {
     @navigate="(path: string) => emit('navigate', path)"
     @back="emit('back')"
   >
+    <template v-if="showTenantSelect" #tenant>
+      <div :class="tenantBarClass">
+        <label for="admin-tenant">Administering</label>
+        <AppSelect id="admin-tenant" v-model="tenantValue" :options="tenantOptions" aria-label="Server to administer" />
+      </div>
+    </template>
     <template #users>
-      <UsersPanel :load-page="loadUsers" />
+      <UsersPanel :key="tenant ?? ''" :load-page="loadUsers" />
     </template>
     <template #spaces>
-      <SpacesPanel :xmpp-client="xmppClient" />
+      <SpacesPanel :key="tenant ?? ''" :xmpp-client="scopedClient" />
     </template>
     <template #channels>
-      <ChannelsPanel :xmpp-client="xmppClient" />
+      <ChannelsPanel :key="tenant ?? ''" :xmpp-client="scopedClient" />
     </template>
   </AdminLayout>
 </template>

@@ -1,0 +1,45 @@
+[package]
+name = "waddle-sm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Durable stream management and pending delivery storage for Waddle"
+
+[dependencies]
+waddle-db = { path = "../waddle-db" }
+waddle-tenancy = { path = "../waddle-tenancy" }
+waddle-xmpp = { path = "../waddle-xmpp" }
+waddle-xmpp-core = { path = "../waddle-xmpp-core" }
+
+tokio = { workspace = true }
+kameo = { workspace = true }
+jid = { workspace = true }
+dashmap = { workspace = true }
+minidom = { workspace = true }
+xmpp-parsers = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = "0.1"
+tracing = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tempfile = { version = "3.27", optional = true }
+
+[dev-dependencies]
+waddle-db = { path = "../waddle-db", features = ["test-support"] }
+waddle-xmpp = { path = "../waddle-xmpp", features = ["test-utils"] }
+waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
+tokio = { workspace = true, features = ["test-util"] }
+opentelemetry = { workspace = true }
+tempfile = "3.27"
+
+[features]
+test-support = ["dep:tempfile"]
+
+[lints]
+workspace = true

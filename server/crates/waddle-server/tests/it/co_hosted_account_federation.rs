@@ -309,4 +309,95 @@ async fn a_call_offer_and_its_finish_cross_tenants() {
         .receives(ARRIVES, |stanza| stanza.attr("id") == Some("jmi-finish"))
         .await;
     assert!(finished.is_some(), "alice receives the finish");
+
+#[tokio::test]
+async fn a_pep_notification_reaches_a_subscribed_contact_of_another_tenant() {
+    let server = Server::hosting().await;
+    let mut alice = alice(&server).await;
+    let mut bob = bob(&server).await;
+    befriend(&mut alice, &mut bob).await;
+
+    // XEP-0163 §4.3: the publisher's service notifies the contact's bare
+    // JID, as it would a contact at another server.
+    let nick = Element::builder("pubsub", "http://jabber.org/protocol/pubsub")
+        .append(
+            Element::builder("publish", "http://jabber.org/protocol/pubsub")
+                .attr(attr!("node"), "http://jabber.org/protocol/nick")
+                .append(
+                    Element::builder("item", "http://jabber.org/protocol/pubsub")
+                        .attr(attr!("id"), "current")
+                        .append(
+                            Element::builder("nick", "http://jabber.org/protocol/nick")
+                                .append("Alice")
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        )
+        .build();
+    let published = to_server(&mut alice, "set", "pub", nick).await;
+    assert_eq!(published.attr("type"), Some("result"), "{published:?}");
+    let event = bob
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message"
+                && stanza.attr("from") == Some(ALICE)
+                && stanza.children().any(|child| {
+                    child.name() == "event"
+                        && child.ns() == "http://jabber.org/protocol/pubsub#event"
+                })
+        })
+        .await;
+    assert!(event.is_some(), "bob is notified of alice's nick");
+}
+
+#[tokio::test]
+async fn a_blocked_contact_of_another_tenant_gets_no_pep_notification() {
+    let server = Server::hosting().await;
+    let mut alice = alice(&server).await;
+    let mut bob = bob(&server).await;
+    befriend(&mut alice, &mut bob).await;
+    // Bob blocks Alice: his side drops what she sends, notifications too.
+    let blocked = to_server(
+        &mut bob,
+        "set",
+        "block",
+        Element::builder("block", NS_BLOCKING)
+            .append(
+                Element::builder("item", NS_BLOCKING)
+                    .attr(attr!("jid"), ALICE)
+                    .build(),
+            )
+            .build(),
+    )
+    .await;
+    assert_eq!(blocked.attr("type"), Some("result"), "{blocked:?}");
+    let nick = Element::builder("pubsub", "http://jabber.org/protocol/pubsub")
+        .append(
+            Element::builder("publish", "http://jabber.org/protocol/pubsub")
+                .attr(attr!("node"), "http://jabber.org/protocol/nick")
+                .append(
+                    Element::builder("item", "http://jabber.org/protocol/pubsub")
+                        .attr(attr!("id"), "current")
+                        .append(
+                            Element::builder("nick", "http://jabber.org/protocol/nick")
+                                .append("Alice B")
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        )
+        .build();
+    let published = to_server(&mut alice, "set", "pub2", nick).await;
+    assert_eq!(published.attr("type"), Some("result"), "{published:?}");
+    let leaked = bob
+        .receives(QUIET, |stanza| {
+            stanza.name() == "message" && stanza.attr("from") == Some(ALICE)
+        })
+        .await;
+    assert!(
+        leaked.is_none(),
+        "a blocked publisher reaches nobody: {leaked:?}"
+    );
 }

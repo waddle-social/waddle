@@ -11,7 +11,14 @@
 //! A tenant whose manifest declares no `rooms` (and a single-tenant
 //! deployment) has the built-in set [`DeclaredRooms::builtin`]: `chat`,
 //! `announcements` and `github-actions`. A room removed from a declaration
-//! is not deleted; it becomes an ordinary room administrators manage.
+//! that still names at least one room is not deleted; it becomes an ordinary
+//! room administrators manage.
+//!
+//! A tenant that declares an empty list (`rooms: []`) is identity only: it
+//! has accounts and JIDs but no rooms or Spaces of its own. Its seed creates
+//! neither rooms nor the General Space, and removes every room and Space it
+//! has, the group DMs of its accounts excepted
+//! ([`crate::server::topology`]).
 
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
@@ -218,6 +225,11 @@ impl DeclaredRooms {
         self.rooms.iter()
     }
 
+    /// Whether the tenant declares no room at all (an identity-only tenant).
+    pub fn is_empty(&self) -> bool {
+        self.rooms.is_empty()
+    }
+
     pub fn ids(&self) -> Vec<&str> {
         self.rooms.iter().map(|room| room.id.as_str()).collect()
     }
@@ -264,6 +276,13 @@ mod tests {
             .for_room(&"staff@muc.example.com".parse().expect("jid"))
             .is_some());
         assert!(rooms.get("random").is_none());
+    }
+
+    #[test]
+    fn an_empty_declaration_declares_no_room() {
+        let rooms = DeclaredRooms::from_specs(&[]).expect("empty declaration");
+        assert!(rooms.is_empty());
+        assert!(!DeclaredRooms::builtin().is_empty());
     }
 
     #[test]

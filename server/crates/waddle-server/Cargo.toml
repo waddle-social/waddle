@@ -25,6 +25,8 @@ tower-http = { workspace = true }
 kameo = { workspace = true }
 
 # XMPP Server
+waddle-db = { path = "../waddle-db" }
+waddle-sm = { path = "../waddle-sm" }
 waddle-xmpp = { path = "../waddle-xmpp" }
 waddle-xmpp-core = { path = "../waddle-xmpp-core" }
 waddle-broker = { path = "../waddle-broker" }
@@ -147,6 +149,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+waddle-db = { path = "../waddle-db", features = ["test-support"] }
+waddle-sm = { path = "../waddle-sm", features = ["test-support"] }
 waddle-extensions = { path = "../waddle-extensions", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = "0.26"

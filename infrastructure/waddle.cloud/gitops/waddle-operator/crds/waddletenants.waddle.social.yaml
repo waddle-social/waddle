@@ -572,9 +572,13 @@ spec:
                   keeps them immutable: administrators can neither delete, destroy,
                   rename nor reconfigure them (affiliations and moderation inside them
                   still work), while other rooms and Spaces stay theirs to create and
-                  manage. A room removed from this list is not deleted: it becomes an
-                  ordinary administrator-managed room. When omitted, the server's
-                  built-in rooms (`chat`, `announcements`, `github-actions`) apply.
+                  manage. A room removed from a list that still names a room is not
+                  deleted: it becomes an ordinary administrator-managed room. An empty
+                  list makes the tenant identity only: it has accounts and JIDs but no
+                  rooms or Spaces of its own, and the server removes any rooms and Spaces
+                  it has (the group DMs of its accounts excepted). When omitted, the
+                  server's built-in rooms (`chat`, `announcements`, `github-actions`)
+                  apply.
                 items:
                   description: A room a `WaddleTenant` defines.
                   properties:

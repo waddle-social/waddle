@@ -16,6 +16,7 @@ use crate::tenant_db::error::TenantDbError;
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
 use crate::tenant_db::value::{Row, Value};
+use crate::tenant_schema::{migration_chain, TenantMigration};
 
 pub(crate) type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
@@ -125,7 +126,7 @@ impl Worker {
         worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
         worker.ensure_autocommit()?;
         if let Some(expected) = opts.expected_schema_version {
-            worker.check_schema_version(expected)?;
+            worker.migrate_schema(expected, opts.migrations)?;
         }
         Ok(worker)
     }
@@ -506,6 +507,62 @@ impl Worker {
                 found,
             })
         }
+    }
+
+    /// Bring an older database forward to `expected` through `migrations`,
+    /// one write transaction per step, then verify the version. A missing
+    /// version, a newer one or a gap in the chain refuses without writing.
+    pub(crate) fn migrate_schema(
+        &mut self,
+        expected: i64,
+        migrations: &[TenantMigration],
+    ) -> Result<(), TenantDbError> {
+        let found = self.read_schema_version()?;
+        let chain = match found {
+            Some(current) if current < expected => migration_chain(migrations, current, expected),
+            _ => None,
+        };
+        let Some(chain) = chain else {
+            return self.check_schema_version(expected);
+        };
+        for step in chain {
+            let path = self.path.clone();
+            let applied = self.run_tx(|tx| {
+                // Another owner of the file may have migrated it since the
+                // version was read; the write lock makes this read current.
+                let rows = tx.query(
+                    "SELECT version FROM schema_version WHERE singleton = 1",
+                    Vec::<Value>::new(),
+                )?;
+                let current = rows.first().map(|r| r.i64(0)).transpose()?;
+                match current {
+                    Some(v) if v == step.from => {}
+                    Some(v) if v >= step.to => return Ok(false),
+                    _ => {
+                        return Err(TenantDbError::SchemaVersion {
+                            path,
+                            expected,
+                            found: current,
+                        })
+                    }
+                }
+                tx.execute_batch(step.sql)?;
+                tx.execute(
+                    "UPDATE schema_version SET version = ?1 WHERE singleton = 1",
+                    vec![Value::Integer(step.to)],
+                )?;
+                Ok(true)
+            })?;
+            if applied {
+                tracing::info!(
+                    path = %self.path.display(),
+                    from = step.from,
+                    to = step.to,
+                    "migrated tenant database schema"
+                );
+            }
+        }
+        self.check_schema_version(expected)
     }
 
     fn read_schema_version(&mut self) -> Result<Option<i64>, TenantDbError> {
