@@ -1,12 +1,11 @@
 //! Managed-room affiliations across tenants of one server process.
 //!
 //! The server hosts `example.com` (the default tenant), `rawkode.chat` and
-//! `stranger.test`; `example.com` and `rawkode.chat` federate. A channel
-//! affiliation is a tuple about the room's channel and belongs in the
-//! authorization store of the tenant running the room, whichever home the
-//! account has. An account of another local tenant the room's tenant does not
-//! federate with is refused: that tenant keeps its own grants on its own
-//! channel of the same id.
+//! `stranger.test`. Every tenant of the process is a remote server to the
+//! others, so a channel affiliation is a tuple about the room's channel and
+//! belongs in the authorization store of the tenant running the room,
+//! whichever home the account has: that tenant keeps its own grants on its
+//! own channel of the same id.
 
 use super::{
     execute_muc_membership, EffectOutcome, GetSnapshot, MucMembershipMutation, WebSocketState,
@@ -181,74 +180,22 @@ async fn a_federated_tenant_account_is_recorded_in_the_room_tenant_store() {
 }
 
 #[tokio::test]
-async fn an_account_of_another_local_tenant_is_refused() {
+async fn an_account_of_another_local_tenant_is_recorded_in_the_room_tenant_store() {
     let state = tenant_stores_state().await;
-    // `stranger.test` does not federate with either tenant.
-    for (room, account) in [
-        ("chan@muc.rawkode.chat", "eve@stranger.test"),
-        ("chan@muc.example.com", "eve@stranger.test"),
+    for (room, tenant) in [
+        ("chan@muc.rawkode.chat", "rawkode.chat"),
+        ("chan@muc.example.com", "example.com"),
     ] {
-        assert!(
-            grant(&state, room, account).await.is_err(),
-            "{account} in {room}"
-        );
-    }
-    for tenant in ["example.com", "rawkode.chat", "stranger.test"] {
-        assert!(
-            holders(&state, tenant, "member").await.is_empty(),
-            "{tenant} holds no grant"
-        );
-    }
-}
-
-#[tokio::test]
-async fn an_invite_never_admits_an_account_of_another_local_tenant() {
-    let state = tenant_stores_state().await;
-    let room: jid::BareJid = "chan@muc.rawkode.chat".parse().expect("room");
-    let invitee: jid::BareJid = "eve@stranger.test".parse().expect("invitee");
-    let actor = state
-        .deps
-        .protocol
-        .room_registry
-        .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
-            room_jid: room.clone(),
-            waddle_id: "w".to_owned(),
-            channel_id: "chan".to_owned(),
-            config: waddle_xmpp::muc::RoomConfig {
-                members_only: true,
-                ..waddle_xmpp::muc::RoomConfig::default()
-            },
-        })
-        .await
-        .expect("members-only room");
-    let deps = crate::server::routes::websocket::interpret_loop::build_interpret_deps(&state, None);
-    let outcome = execute_muc_membership(
-        MucMembershipMutation {
-            room,
-            invitee: invitee.clone(),
-            actor: actor.clone(),
-            previous_affiliation: waddle_xmpp::Affiliation::None,
-        },
-        &deps,
-    )
-    .await;
-    assert!(
-        matches!(outcome, EffectOutcome::Unavailable),
-        "the invite grants nothing"
-    );
-    assert_eq!(
-        actor
-            .ask(GetSnapshot)
+        grant(&state, room, "eve@stranger.test")
             .await
-            .expect("snapshot")
-            .room
-            .affiliation(&invitee),
-        waddle_xmpp::Affiliation::None,
-        "the room actor keeps no membership for the refused account"
-    );
-    for tenant in ["example.com", "rawkode.chat", "stranger.test"] {
-        assert!(holders(&state, tenant, "member").await.is_empty());
+            .expect("grant");
+        assert_eq!(
+            holders(&state, tenant, "member").await,
+            ["eve@stranger.test"],
+            "{room}"
+        );
     }
+    assert!(holders(&state, "stranger.test", "member").await.is_empty());
 }
 
 /// What a write for a room of a non-default tenant leaves must be what the
