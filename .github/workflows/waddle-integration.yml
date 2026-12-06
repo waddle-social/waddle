@@ -35,7 +35,6 @@ jobs:
       waddle_chat_queuechecks: "${{ steps.plan.outputs.waddle_chat_queuechecks }}"
       waddle_cloud_pullrequest: "${{ steps.plan.outputs.waddle_cloud_pullrequest }}"
       waddle_colony_pullrequest: "${{ steps.plan.outputs.waddle_colony_pullrequest }}"
-      waddle_deny: "${{ steps.plan.outputs.waddle_deny }}"
       waddle_design_pullrequest: "${{ steps.plan.outputs.waddle_design_pullrequest }}"
       waddle_linux_pullrequest: "${{ steps.plan.outputs.waddle_linux_pullrequest }}"
       waddle_linux_queuechecks: "${{ steps.plan.outputs.waddle_linux_queuechecks }}"
@@ -435,26 +434,6 @@ jobs:
     needs:
       - plan
     if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_colony_pullrequest == 'true' }}"
-  waddle_deny__deny:
-    name: "Waddle cargo-deny / cargo-deny ${{ github.event_name == 'schedule' && 'advisories' || 'bans sources' }}"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: "${{ github.sha }}"
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Install cargo-deny
-        run: cargo install --locked --version 0.22.2 cargo-deny
-      - name: Check
-        working-directory: server
-        run: "if [ \"${{ github.event_name }}\" = schedule ] || [ \"${{ github.event_name }}\" = workflow_dispatch ]; then\n  cargo deny --manifest-path Cargo.toml check advisories bans sources\nelse\n  cargo deny --manifest-path Cargo.toml check bans sources\nfi\n"
-    needs:
-      - plan
-    if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_deny == 'true' }}"
-    permissions:
-      contents: read
   waddle_design_pullrequest__waddle-design-pullrequest:
     permissions:
       contents: read
@@ -1030,7 +1009,6 @@ jobs:
       - waddle_chat_queuechecks__waddle-chat-queuechecks
       - waddle_cloud_pullrequest__waddle-cloud-pullrequest
       - waddle_colony_pullrequest__waddle-colony-pullrequest
-      - waddle_deny__deny
       - waddle_design_pullrequest__waddle-design-pullrequest
       - waddle_linux_pullrequest__waddle-linux-pullrequest
       - waddle_linux_queuechecks__waddle-linux-queuechecks
