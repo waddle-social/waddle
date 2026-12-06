@@ -1,9 +1,10 @@
 use super::super::HOME_FEDERATION_FEATURE;
 use super::{
-    build_disco_info_response, build_disco_info_response_with_extensions, build_server_role_form,
-    command_name_by_boundary, extension_features_for_disco, item_not_found_iq_error,
-    server_affiliation_for_requester, CommandBoundary, DiscoInfoRequest, DiscoInfoResponse,
-    Feature, Identity, WebSocketState, DATA_FORMS_NS, NODE_COMMANDS,
+    administered_tenants_for_requester, build_disco_info_response,
+    build_disco_info_response_with_extensions, build_server_info_form, command_name_by_boundary,
+    extension_features_for_disco, item_not_found_iq_error, server_affiliation_for_requester,
+    CommandBoundary, DiscoInfoRequest, DiscoInfoResponse, Feature, Identity, WebSocketState,
+    DATA_FORMS_NS, NODE_COMMANDS,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
 
@@ -99,13 +100,15 @@ pub(super) async fn handle_server_disco_info<'a>(
     {
         features.extend(waddle_xmpp::disco::info::call_features());
     }
-    let response = match server_affiliation_for_requester(state, principal, req.domain).await {
-        Some(role) => build_disco_info_response_with_extensions(
+    let role = server_affiliation_for_requester(state, principal, req.domain).await;
+    let administered = administered_tenants_for_requester(state, principal, req.domain).await;
+    let response = match build_server_info_form(role, &administered) {
+        Some(form) => build_disco_info_response_with_extensions(
             req.request_iq,
             &identities,
             &features,
             None,
-            &[build_server_role_form(role)],
+            &[form],
         ),
         None => build_disco_info_response(req.request_iq, &identities, &features, None),
     };
