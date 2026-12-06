@@ -288,7 +288,7 @@ export class MucAdmin {
     });
   }
 
-  async adminChannelsCreate(opts: AdminTenantScope & { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null }): Promise<WasmAdminChannelRef> {
+  async adminChannelsCreate(opts: AdminTenantScope & { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null; password?: string | null }): Promise<WasmAdminChannelRef> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_create) throw new Error("admin_channels_create binding missing");
     return await xmpp.admin_channels_create({
@@ -300,10 +300,11 @@ export class MucAdmin {
       space_node: opts.spaceNode ?? null,
       is_public: opts.isPublic ?? null,
       members_only: opts.membersOnly ?? null,
+      password: opts.password ?? null,
     });
   }
 
-  async adminChannelsUpdate(opts: AdminTenantScope & { channelJid: string; name?: string | null; topic?: string | null; channelType?: WasmAdminChannelType | null; isPublic?: boolean | null; membersOnly?: boolean | null }): Promise<WasmAdminChannelRef> {
+  async adminChannelsUpdate(opts: AdminTenantScope & { channelJid: string; name?: string | null; topic?: string | null; channelType?: WasmAdminChannelType | null; isPublic?: boolean | null; membersOnly?: boolean | null; /** Omitted keeps the password; "" removes password protection. */ password?: string | null }): Promise<WasmAdminChannelRef> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.admin_channels_update) throw new Error("admin_channels_update binding missing");
     return await xmpp.admin_channels_update({
@@ -314,6 +315,7 @@ export class MucAdmin {
       channel_type: opts.channelType ?? null,
       is_public: opts.isPublic ?? null,
       members_only: opts.membersOnly ?? null,
+      password: opts.password ?? null,
     });
   }
 

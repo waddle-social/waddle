@@ -17,8 +17,8 @@ mod tests;
 
 pub use outbound::OutboundMucPresence;
 pub use parser::{
-    parse_muc_presence, HistoryRequest, MucJoinRequest, MucLeaveRequest, MucPresenceAction,
-    MucPresenceUpdateRequest, NS_MUC,
+    join_presence_password, parse_muc_presence, HistoryRequest, MucJoinRequest, MucLeaveRequest,
+    MucPresenceAction, MucPresenceUpdateRequest, NS_MUC,
 };
 
 mod implementation;

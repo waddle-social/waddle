@@ -17,6 +17,7 @@ fn muc_room_disco_advertises_mam_extended_for_supported_id_filters() {
         waddle_xmpp_core::disco::info::RoomMembership::MembersOnly,
         waddle_xmpp_core::disco::info::RoomVisibility::Public,
         waddle_xmpp_core::types::Moderation::Unmoderated,
+        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
     );
 
     assert!(features.contains(&Feature::mam()));

@@ -125,9 +125,20 @@ pub struct RoomConfig {
     pub federation_policy: FederatedPermissionPolicy,
     /// Legacy federation-affiliation configuration retained for serialized room configs.
     pub federated_affiliation_config: FederatedAffiliationConfig,
+    /// XEP-0045 §7.2.1 password protection: the Argon2id hash of the
+    /// password a joiner must supply, set from the owner-config form's
+    /// `muc#roomconfig_roomsecret` (§10.1.2). `None` is an unsecured room.
+    /// The cleartext is never stored, and the form never echoes it.
+    #[serde(default)]
+    pub room_secret: Option<super::room_secret::RoomSecretHash>,
 }
 
 impl RoomConfig {
+    /// Whether entering the room requires a password (XEP-0045 §7.2.1).
+    pub const fn password_protected(&self) -> bool {
+        self.room_secret.is_some()
+    }
+
     /// Whether admission requires at least Member affiliation.
     ///
     /// Group DMs are always membership-scoped, even if an untrusted or
@@ -140,6 +151,8 @@ impl RoomConfig {
     pub fn normalized(mut self) -> Self {
         if self.group_dm {
             self.members_only = true;
+            // A group DM admits its members only; it has no password gate.
+            self.room_secret = None;
         }
         self
     }
@@ -163,6 +176,7 @@ impl Default for RoomConfig {
             allow_pm: AllowPm::default(),
             federation_policy: FederatedPermissionPolicy::default(),
             federated_affiliation_config: FederatedAffiliationConfig::open_member(),
+            room_secret: None,
         }
     }
 }

@@ -378,11 +378,12 @@ async fn group_dm_construction_normalizes_members_only_before_admission() {
 
     let outcome = actor
         .ask(JoinWithAffiliation {
+            password: Box::new(crate::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("stranger"),
             nick: "stranger".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: snapshot.admission_revision,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })

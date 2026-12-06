@@ -145,11 +145,12 @@ mod sm_expiry_tests {
             .admission_revision;
         actor
             .ask(JoinWithAffiliation {
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "example.com".to_string(),
+                local_domain: "example.com".into(),
                 admission_revision,
                 session: generation,
             })
@@ -774,11 +775,12 @@ mod room_dormancy_tests {
         let alice = full_jid("alice@example.com/r1");
         actor
             .ask(JoinWithAffiliation {
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "example.com".to_string(),
+                local_domain: "example.com".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -840,11 +842,12 @@ mod room_dormancy_tests {
         let alice = full_jid("alice@example.com/r1");
         actor
             .ask(JoinWithAffiliation {
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "example.com".to_string(),
+                local_domain: "example.com".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -894,11 +897,12 @@ mod room_dormancy_tests {
             .actor_ref;
         respawned
             .ask(JoinWithAffiliation {
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "example.com".to_string(),
+                local_domain: "example.com".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })

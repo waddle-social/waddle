@@ -260,11 +260,12 @@ async fn link_preview_lookup_for_muc_scope_allows_current_occupant_before_resolv
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bound_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: 0,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -5708,11 +5709,12 @@ async fn create_members_only_room_with_member(
     .actor_ref;
     actor
         .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: member_jid.clone(),
             nick: "member".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: 0,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })

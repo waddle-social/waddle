@@ -669,6 +669,8 @@ export interface WasmAdminChannelListEntry {
   channel_type: WasmAdminChannelType;
   is_public: boolean;
   members_only: boolean;
+  /** Whether entering the room requires a password (never returned). */
+  password_protected?: boolean;
   occupant_count: number;
   owner_count: number;
   admin_count: number;
@@ -688,6 +690,8 @@ export interface WasmAdminChannelRef {
   channel_type: WasmAdminChannelType;
   is_public: boolean;
   members_only: boolean;
+  /** Whether entering the room requires a password (never returned). */
+  password_protected?: boolean;
 }
 
 export interface WasmAdminChannelOccupantEntry {

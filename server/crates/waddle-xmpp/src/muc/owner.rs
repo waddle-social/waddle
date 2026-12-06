@@ -20,6 +20,14 @@ use super::RoomConfig;
 /// permission policy (#415).
 pub const FIELD_PIN_PERMISSION: &str = "{urn:waddle:roomconfig}pinpermission";
 
+/// XEP-0045 §10.1.2 `muc#roomconfig_passwordprotectedroom`: whether a
+/// password is required to enter the room.
+pub const FIELD_PASSWORD_PROTECTED: &str = "muc#roomconfig_passwordprotectedroom";
+
+/// XEP-0045 §10.1.2 `muc#roomconfig_roomsecret` (`text-private`): the
+/// password. The form never carries its value, only a submission does.
+pub const FIELD_ROOM_SECRET: &str = "muc#roomconfig_roomsecret";
+
 use crate::xep::xep0004::{self, DataForm, Field, FieldOption, FieldType, FormType, ToElement};
 use crate::xep::FIELD_FORUM_MODE;
 
@@ -83,6 +91,14 @@ pub fn build_config_form(room: &MucRoom) -> Element {
             )
             .with_label("Allow Occupants to Change Subject"),
         )
+        .add_field(
+            Field::boolean(FIELD_PASSWORD_PROTECTED, room.config.password_protected())
+                .with_label("Password Required to Enter?"),
+        )
+        // The stored value is a hash and the cleartext is not kept, so the
+        // field is offered empty: submitting it sets a new password, and
+        // leaving it empty keeps the current one.
+        .add_field(Field::new(FIELD_ROOM_SECRET, FieldType::TextPrivate).with_label("Password"))
         .add_field(Field::boolean(FIELD_FORUM_MODE, room.config.forum).with_label("Forum Mode"))
         .add_field(
             Field::new("muc#roomconfig_allowpm", FieldType::ListSingle)

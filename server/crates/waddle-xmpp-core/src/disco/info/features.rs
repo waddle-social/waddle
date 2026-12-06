@@ -374,6 +374,12 @@ impl Feature {
         Self::new("muc_temporary")
     }
 
+    /// Create a discovery feature advertisement for `muc_passwordprotected`.
+    #[must_use]
+    pub fn muc_passwordprotected() -> Self {
+        Self::new("muc_passwordprotected")
+    }
+
     /// Create a discovery feature advertisement for `muc_unsecured`.
     #[must_use]
     pub fn muc_unsecured() -> Self {

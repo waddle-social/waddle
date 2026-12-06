@@ -398,6 +398,10 @@ async fn raise_abort_triggers_reject_writes() {
 /// removed (`git show a57f65485^:server/crates/waddle-tenancy/sql/tenant_baseline.sql`).
 const TENANT_BASELINE_V1_SQL: &str = include_str!("fixtures/tenant_baseline_v1.sql");
 
+/// The baseline as stamped version 2, before password-protected rooms added
+/// `channels.room_secret_hash` (`git show origin/main:...` at #3289).
+const TENANT_BASELINE_V2_SQL: &str = include_str!("fixtures/tenant_baseline_v2.sql");
+
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
 async fn schema_shape(db: &TenantDb) -> Vec<String> {
@@ -479,4 +483,39 @@ async fn a_version_one_database_migrates_to_the_current_baseline() {
 async fn the_version_one_fixture_still_has_the_removed_objects() {
     assert!(TENANT_BASELINE_V1_SQL.contains("federated INTEGER NOT NULL DEFAULT 0"));
     assert!(TENANT_BASELINE_V1_SQL.contains("CREATE TABLE s2s_federated_spaces"));
+}
+
+#[tokio::test]
+async fn a_version_two_database_migrates_to_the_current_baseline() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v2.db");
+    build_template(&old, TENANT_BASELINE_V2_SQL, 2)
+        .await
+        .expect("v2 template");
+    {
+        let v2 = TenantDb::open(&old, TenantDbOptions::default())
+            .await
+            .expect("open v2");
+        v2.execute(
+            "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
+            tenant_params![],
+        )
+        .await
+        .expect("v2 row");
+        v2.close().await.expect("close v2");
+    }
+
+    let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let migrated = TenantDb::open(&old, opts).await.expect("migrate v2");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
+    let rows = migrated
+        .query(
+            "SELECT room_secret_hash FROM channels WHERE id = 'room'",
+            tenant_params![],
+        )
+        .await
+        .expect("secret column");
+    assert_eq!(rows.len(), 1, "the existing room survives the migration");
+    migrated.close().await.expect("close");
 }

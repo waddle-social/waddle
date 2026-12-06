@@ -32,6 +32,7 @@ pub use implementation::DiscoInfoResponse;
 pub use implementation::Identity;
 pub use implementation::RoomMembership;
 pub use implementation::RoomPersistence;
+pub use implementation::RoomSecurity;
 pub use implementation::RoomVisibility;
 pub use implementation::DISCO_INFO_NS;
 use implementation::NS_CHATSTATES;

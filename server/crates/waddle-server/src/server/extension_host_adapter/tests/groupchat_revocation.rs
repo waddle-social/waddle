@@ -34,6 +34,7 @@ async fn revoked_after_bot_planning(f: IngressFixture, leftover: bool) {
         fixture
             .actor
             .ask(JoinWithAffiliation {
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bot.clone(),
                 nick: "leftover".into(),

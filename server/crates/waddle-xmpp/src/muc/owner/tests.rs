@@ -93,3 +93,96 @@ fn a_group_dm_config_is_normalized_to_members_only() {
     .normalized();
     assert!(group_dm.members_only);
 }
+
+fn field_of<'a>(form: &'a minidom::Element, var: &str) -> &'a minidom::Element {
+    form.children()
+        .find(|child| child.name() == "field" && child.attr("var") == Some(var))
+        .unwrap_or_else(|| panic!("form lacks {var}"))
+}
+
+/// XEP-0045 §10.1.2: the form offers `muc#roomconfig_passwordprotectedroom`
+/// (boolean) and `muc#roomconfig_roomsecret` (text-private). The secret is
+/// stored hashed and is never put back in the form, whatever the room holds.
+#[test]
+fn config_form_offers_password_fields_and_never_echoes_the_secret() {
+    use super::super::{RoomPassword, RoomSecretHash};
+    use super::{FIELD_PASSWORD_PROTECTED, FIELD_ROOM_SECRET};
+
+    let open = MucRoom::new(
+        "room@muc.example.com".parse().unwrap(),
+        "waddle-123".to_string(),
+        "channel-456".to_string(),
+        RoomConfig::default(),
+    );
+    let form = build_config_form(&open);
+    let protected = field_of(&form, FIELD_PASSWORD_PROTECTED);
+    assert_eq!(protected.attr("type"), Some("boolean"));
+    assert_eq!(
+        protected
+            .get_child("value", DATA_FORMS_NS)
+            .map(|v| v.text()),
+        Some("0".to_string())
+    );
+
+    let password = RoomPassword::new("cauldronburn").expect("password");
+    let secured = MucRoom::new(
+        "room@muc.example.com".parse().unwrap(),
+        "waddle-123".to_string(),
+        "channel-456".to_string(),
+        RoomConfig {
+            room_secret: Some(RoomSecretHash::hash(&password).expect("hash")),
+            ..Default::default()
+        },
+    );
+    let form = build_config_form(&secured);
+    assert_eq!(
+        field_of(&form, FIELD_PASSWORD_PROTECTED)
+            .get_child("value", DATA_FORMS_NS)
+            .map(|v| v.text()),
+        Some("1".to_string())
+    );
+    let secret = field_of(&form, FIELD_ROOM_SECRET);
+    assert_eq!(secret.attr("type"), Some("text-private"));
+    assert!(secret.get_child("value", DATA_FORMS_NS).is_none());
+    let xml = String::from(&form);
+    assert!(!xml.contains("cauldronburn"));
+    assert!(
+        !xml.contains("argon2"),
+        "the stored hash is not offered either"
+    );
+}
+
+/// A configuration stored before password protection existed reads as
+/// unsecured; a group DM never carries a password.
+#[test]
+fn a_stored_room_config_without_a_secret_is_unsecured() {
+    use super::super::{RoomPassword, RoomSecretHash};
+
+    let mut value =
+        serde_json::to_value(RoomConfig::default()).expect("default RoomConfig serializes");
+    let obj = value.as_object_mut().expect("object");
+    assert!(obj.remove("room_secret").is_some());
+    let config: RoomConfig =
+        serde_json::from_value(value).expect("RoomConfig without room_secret must deserialize");
+    assert!(!config.password_protected());
+
+    let hash =
+        RoomSecretHash::hash(&RoomPassword::new("cauldronburn").expect("password")).expect("hash");
+    let round_trip: RoomConfig = serde_json::from_value(
+        serde_json::to_value(RoomConfig {
+            room_secret: Some(hash),
+            ..Default::default()
+        })
+        .expect("serializes"),
+    )
+    .expect("deserializes");
+    assert!(round_trip.password_protected());
+
+    let group_dm = RoomConfig {
+        group_dm: true,
+        room_secret: round_trip.room_secret,
+        ..Default::default()
+    }
+    .normalized();
+    assert!(!group_dm.password_protected());
+}

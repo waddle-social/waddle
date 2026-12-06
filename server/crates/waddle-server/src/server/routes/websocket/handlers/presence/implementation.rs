@@ -198,6 +198,7 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
                 ordered_relay_origin: context.ordered_relay_origin,
                 evidence: crate::permissions::host_grant::PrincipalEvidence::NoStream,
                 owned_state: None,
+                password: waddle_xmpp::muc::join_presence_password(&presence),
             },
         )
         .await;

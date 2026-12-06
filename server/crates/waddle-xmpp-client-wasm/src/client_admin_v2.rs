@@ -18,8 +18,8 @@
 //!
 //! Channels (8):
 //! - `admin_channels_list` — paginated read with optional space filter.
-//! - `admin_channels_create` — name + optional topic / space / XEP-0045 visibility policy.
-//! - `admin_channels_update` — patch name / topic / XEP-0045 visibility policy.
+//! - `admin_channels_create` — name + optional topic / space / XEP-0045 visibility policy / entry password.
+//! - `admin_channels_update` — patch name / topic / XEP-0045 visibility policy / entry password (`""` clears).
 //! - `admin_channels_delete` — destroy a MUC room.
 //! - `admin_channels_occupants` — live occupancy snapshot.
 //! - `admin_channels_affiliations` — persistent affiliation list,

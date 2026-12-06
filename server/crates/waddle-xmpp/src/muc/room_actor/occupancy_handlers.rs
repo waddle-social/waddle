@@ -19,7 +19,7 @@ use crate::muc::durable::{
     ChannelId, OccupancyLeaveCause, RoomDurableMutation, RoomProjection, RoomProjectionKind,
     WaddleId,
 };
-use crate::muc::RoomConfig;
+use crate::muc::{RoomConfig, RoomPassword};
 use crate::types::{Affiliation, Role};
 
 /// The affiliation a join request carries into the room, typed by
@@ -53,13 +53,29 @@ pub struct JoinWithAffiliation {
     pub sender_jid: FullJid,
     pub nick: String,
     pub affiliation_grant: JoinAffiliationGrant,
-    pub local_domain: String,
+    pub local_domain: Box<str>,
     pub admission_revision: u64,
     pub session: OccupancySessionGeneration,
     /// Whether the joiner is an account of the tenant whose MUC service
     /// hosts the room, which decides the nick it is seated under (see
     /// [`join_nick`]).
     pub joiner_domain: JoinerDomain,
+    /// Whether the join answers the room's password gate (XEP-0045 §7.2.1).
+    pub password: Box<JoinPassword>,
+}
+
+/// The password a join presents to a password-protected room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinPassword {
+    /// An occupant's own entry: the `<password/>` its presence carried, if
+    /// any. A password-protected room admits it only when the password
+    /// matches, whatever the occupant's affiliation (XEP-0045 §7.2.1 makes
+    /// no exception).
+    Presented(Option<RoomPassword>),
+    /// The server seats the occupant on a decision it has already taken
+    /// (a bot, an invitation, the re-seating of an occupant admitted
+    /// earlier), so there is no joiner to challenge.
+    NotChallenged,
 }
 
 /// Where a joiner's account lives relative to the room: the caller resolves
@@ -164,6 +180,36 @@ impl kameo::message::Message<JoinWithAffiliation> for RoomActor {
 }
 
 impl RoomActor {
+    /// XEP-0045 §7.2.1: a password-protected room denies a joiner whose
+    /// presence carries no password or a wrong one. A session the room
+    /// already seats re-enters without being challenged again.
+    async fn check_join_password(&self, msg: &JoinWithAffiliation) -> Result<(), RoomActorError> {
+        let Some(secret) = self.room.config.room_secret.clone() else {
+            return Ok(());
+        };
+        let JoinPassword::Presented(presented) = msg.password.as_ref() else {
+            return Ok(());
+        };
+        let already_seated = self.room.find_nick_by_real_jid(&msg.sender_jid).is_some();
+        if already_seated {
+            return Ok(());
+        }
+        let verified = match presented.clone() {
+            // Argon2 is memory-hard: keep it off the executor thread.
+            Some(password) => tokio::task::spawn_blocking(move || secret.verify(&password))
+                .await
+                .unwrap_or(false),
+            None => false,
+        };
+        if verified {
+            Ok(())
+        } else {
+            Err(RoomActorError::JoinForbidden {
+                reason: JoinDenialReason::PasswordRequired,
+            })
+        }
+    }
+
     /// Seat a joiner. `admission`, when given, is asked before the join
     /// changes anything.
     async fn join_with_affiliation(
@@ -284,6 +330,7 @@ impl RoomActor {
                 };
                 return Err(RoomActorError::JoinForbidden { reason });
             }
+            self.check_join_password(&msg).await?;
             let mut msg = msg;
             msg.nick = join_nick(msg.nick, &joining_bare_jid, msg.joiner_domain)?;
             // #1107: the same FULL JID must never hold two occupancies.
@@ -423,7 +470,7 @@ impl RoomActor {
                 let new_occupant = actor.room.add_occupant_with_affiliation(
                     msg.sender_jid,
                     msg.nick.clone(),
-                    Some(msg.local_domain.as_str()),
+                    Some(&*msg.local_domain),
                     joined_at,
                     msg.session,
                 );

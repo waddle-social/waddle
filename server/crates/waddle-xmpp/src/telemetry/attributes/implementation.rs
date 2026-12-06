@@ -2071,6 +2071,9 @@ pub enum MucJoinDenyReason {
     /// The room is locked until its owner configures it (XEP-0045
     /// §10.1.1).
     RoomLocked,
+    /// The room is password-protected and the joiner supplied no password
+    /// or a wrong one (XEP-0045 §7.2.1).
+    RoomPasswordRequired,
 }
 
 impl sealed::Sealed for MucJoinDenyReason {}
@@ -2104,6 +2107,7 @@ impl MetricAttribute for MucJoinDenyReason {
             Self::NickConflict => "nick_conflict",
             Self::NickLocked => "nick_locked",
             Self::RoomLocked => "room_locked",
+            Self::RoomPasswordRequired => "room_password_required",
         }
     }
 }

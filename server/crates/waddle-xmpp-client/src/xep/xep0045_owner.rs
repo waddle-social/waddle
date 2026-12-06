@@ -43,6 +43,11 @@ pub const FIELD_ROOM_DESC: &str = "muc#roomconfig_roomdesc";
 pub const FIELD_MEMBERS_ONLY: &str = "muc#roomconfig_membersonly";
 /// XEP-0045 registrar: publicly searchable room flag.
 pub const FIELD_PUBLIC_ROOM: &str = "muc#roomconfig_publicroom";
+/// XEP-0045 registrar: whether a password is required to enter the room.
+pub const FIELD_PASSWORD_PROTECTED: &str = "muc#roomconfig_passwordprotectedroom";
+/// XEP-0045 registrar (`text-private`): the room password. The service
+/// never returns its value; a submission sets it.
+pub const FIELD_ROOM_SECRET: &str = "muc#roomconfig_roomsecret";
 /// XEP-0045 registrar: moderated room flag.
 pub const FIELD_MODERATED_ROOM: &str = "muc#roomconfig_moderatedroom";
 /// Waddle forum-mode flag inside the official roomconfig form.
@@ -167,6 +172,11 @@ pub struct RoomConfigPatch {
     pub forum: Option<bool>,
     /// Policy controlling which room occupants may pin messages.
     pub pin_permission: Option<RoomPinPermission>,
+    /// Entry password (XEP-0045 §10.1.2). `Some("")` removes password
+    /// protection; any other value requires it and sets the password.
+    /// `None` keeps the room's current password: the service never
+    /// returns it, so an unedited form submits no password.
+    pub password: Option<String>,
 }
 
 /// Merge an edit patch into a fetched form (§10.2 step 2 of
@@ -206,6 +216,17 @@ pub fn apply_room_config_patch(form: &mut RoomConfigForm, patch: &RoomConfigPatc
             pin_permission.as_form_value().to_string(),
         );
     }
+    if let Some(password) = patch.password.as_deref() {
+        apply_password_patch(form, password);
+    }
+}
+
+fn apply_password_patch(form: &mut RoomConfigForm, password: &str) {
+    form.set_value(
+        FIELD_PASSWORD_PROTECTED,
+        bool_form_value(!password.is_empty()).to_string(),
+    );
+    form.set_value(FIELD_ROOM_SECRET, password.to_string());
 }
 
 fn bool_form_value(value: bool) -> &'static str {
@@ -449,9 +470,15 @@ mod tests {
                 members_only: Some(true),
                 public_room: Some(false),
                 persistent_room: Some(true),
+                password: None,
             },
         );
         assert_eq!(form.value(FIELD_ROOM_NAME), Some("New"));
+        // No password in the patch leaves the password fields alone.
+        assert!(form
+            .fields
+            .iter()
+            .all(|field| field.var != FIELD_ROOM_SECRET));
         assert_eq!(form.value(FIELD_MEMBERS_ONLY), Some("1"));
         assert_eq!(form.value(FIELD_PUBLIC_ROOM), Some("0"));
         assert_eq!(form.value(FIELD_PERSISTENT_ROOM), None);
@@ -467,6 +494,52 @@ mod tests {
         assert_eq!(form.value(FIELD_PIN_PERMISSION), Some("anyone"));
         // Unpatched field kept verbatim.
         assert_eq!(form.bool_value(FIELD_MEMBERS_ONLY), Some(true));
+    }
+
+    #[test]
+    fn password_patch_sets_clears_or_leaves_the_room_password() {
+        let mut form = RoomConfigForm {
+            fields: vec![
+                RoomConfigField {
+                    var: FIELD_PASSWORD_PROTECTED.to_string(),
+                    values: vec!["0".to_string()],
+                },
+                RoomConfigField {
+                    var: FIELD_ROOM_SECRET.to_string(),
+                    values: Vec::new(),
+                },
+            ],
+        };
+        apply_room_config_patch(
+            &mut form,
+            &RoomConfigPatch {
+                password: Some("cauldronburn".to_string()),
+                ..RoomConfigPatch::default()
+            },
+        );
+        assert_eq!(form.bool_value(FIELD_PASSWORD_PROTECTED), Some(true));
+        assert_eq!(form.value(FIELD_ROOM_SECRET), Some("cauldronburn"));
+
+        apply_room_config_patch(
+            &mut form,
+            &RoomConfigPatch {
+                password: Some(String::new()),
+                ..RoomConfigPatch::default()
+            },
+        );
+        assert_eq!(form.bool_value(FIELD_PASSWORD_PROTECTED), Some(false));
+        assert_eq!(form.value(FIELD_ROOM_SECRET), None);
+
+        // An unedited round trip submits the secret field without a value,
+        // which the service reads as "keep the current password".
+        let mut unedited = RoomConfigForm {
+            fields: vec![RoomConfigField {
+                var: FIELD_ROOM_SECRET.to_string(),
+                values: Vec::new(),
+            }],
+        };
+        apply_room_config_patch(&mut unedited, &RoomConfigPatch::default());
+        assert_eq!(unedited.value(FIELD_ROOM_SECRET), None);
     }
 
     #[test]

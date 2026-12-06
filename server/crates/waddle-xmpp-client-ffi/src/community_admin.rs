@@ -158,6 +158,10 @@ pub struct WaddleAdminChannelListEntry {
     pub channel_type: String,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether entering the room requires a password. The password itself
+    /// is never returned.
+    #[uniffi(default = false)]
+    pub password_protected: bool,
     pub occupant_count: u32,
     pub owner_count: u32,
     pub admin_count: u32,
@@ -180,6 +184,10 @@ pub struct WaddleAdminChannelsCreateArgs {
     pub space_node: Option<String>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
+    /// Entry password (`muc#roomconfig_roomsecret`); the server stores only
+    /// a hash. Omitted or empty creates an unsecured room.
+    #[uniffi(default = None)]
+    pub password: Option<String>,
     /// Bare domain of the co-hosted tenant the command administers; omitted
     /// administers the account's own (home) server.
     #[uniffi(default = None)]
@@ -194,6 +202,10 @@ pub struct WaddleAdminChannelRef {
     pub channel_type: String,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether entering the room requires a password. The password itself
+    /// is never returned.
+    #[uniffi(default = false)]
+    pub password_protected: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -204,6 +216,10 @@ pub struct WaddleAdminChannelsUpdateArgs {
     pub channel_type: Option<String>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
+    /// Entry password: omitted keeps the current one, an empty string
+    /// removes password protection, any other value sets it.
+    #[uniffi(default = None)]
+    pub password: Option<String>,
     /// Bare domain of the co-hosted tenant the command administers; omitted
     /// administers the account's own (home) server.
     #[uniffi(default = None)]
@@ -366,6 +382,7 @@ fn channel_entry_to_ffi(entry: core::AdminChannelListEntry) -> WaddleAdminChanne
         channel_type: entry.channel_type,
         is_public: entry.is_public,
         members_only: entry.members_only,
+        password_protected: entry.password_protected,
         occupant_count: entry.occupant_count,
         owner_count: entry.owner_count,
         admin_count: entry.admin_count,
@@ -382,6 +399,7 @@ fn channel_ref_to_ffi(channel: core::AdminChannelRef) -> WaddleAdminChannelRef {
         channel_type: channel.channel_type,
         is_public: channel.is_public,
         members_only: channel.members_only,
+        password_protected: channel.password_protected,
     }
 }
 
@@ -643,6 +661,7 @@ impl WaddleClient {
             space_node: args.space_node,
             is_public: args.is_public,
             members_only: args.members_only,
+            password: args.password,
         };
         let iq = core::build_admin_channels_create_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
@@ -664,6 +683,7 @@ impl WaddleClient {
             channel_type: args.channel_type,
             is_public: args.is_public,
             members_only: args.members_only,
+            password: args.password,
         };
         let iq = core::build_admin_channels_update_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;

@@ -62,6 +62,7 @@ fn xep0421_advertised_on_every_room_configuration() {
                         ),
                         waddle_xmpp_core::disco::info::RoomVisibility::Public,
                         waddle_xmpp_core::types::Moderation::from_moderated_flag(moderated),
+                        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
                     );
                     assert!(
                         feats.iter().any(|f| f == &target),

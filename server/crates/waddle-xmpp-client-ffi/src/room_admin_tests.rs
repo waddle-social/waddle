@@ -202,6 +202,30 @@ mod xep0045_owner {
     }
 
     #[test]
+    fn room_config_projection_reports_password_protection_not_the_password() {
+        use waddle_xmpp_client::xep::xep0045_owner::{FIELD_PASSWORD_PROTECTED, FIELD_ROOM_SECRET};
+        let config = room_config_from_form(&form(vec![
+            (FIELD_PASSWORD_PROTECTED, "1"),
+            (FIELD_ROOM_SECRET, "cauldronburn"),
+        ]));
+        assert_eq!(config.password_protected, Some(true));
+        assert!(!format!("{config:?}").contains("cauldronburn"));
+        assert_eq!(
+            room_config_from_form(&form(vec![])).password_protected,
+            None
+        );
+    }
+
+    #[test]
+    fn patch_projection_carries_the_password() {
+        let patch = patch_from_ffi(WaddleRoomConfigPatch {
+            password: Some("cauldronburn".to_string()),
+            ..WaddleRoomConfigPatch::default()
+        });
+        assert_eq!(patch.password.as_deref(), Some("cauldronburn"));
+    }
+
+    #[test]
     fn patch_projection_maps_typed_pin_permission() {
         let patch = patch_from_ffi(WaddleRoomConfigPatch {
             name: Some("Renamed".to_string()),

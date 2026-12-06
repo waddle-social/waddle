@@ -14,8 +14,8 @@ pub use super::xmpp_app_state::XmppAppState;
 
 pub(crate) use super::tenant_scope::TenantKey;
 pub(crate) use super::xmpp_channels::{
-    delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, upsert_xmpp_channel,
-    XmppChannelRecord, XmppChannelUpsert,
+    delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, set_xmpp_channel_room_secret,
+    upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
 };
 
 #[cfg(test)]

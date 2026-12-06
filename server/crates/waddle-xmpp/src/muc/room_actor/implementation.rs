@@ -1057,6 +1057,9 @@ pub enum JoinDenialReason {
     /// The room is locked until its owner configures it (XEP-0045
     /// §10.1.1); entry is `<item-not-found/>` (§7.2.10).
     Locked,
+    /// The room is password-protected and the joiner supplied no password
+    /// or a wrong one; entry is `<not-authorized/>` (§7.2.1).
+    PasswordRequired,
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]

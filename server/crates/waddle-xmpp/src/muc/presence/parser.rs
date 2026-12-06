@@ -56,6 +56,18 @@ fn parse_history_element(elem: &Element) -> HistoryRequest {
     }
 }
 
+/// The password a join presence supplies (XEP-0045 §7.2.1): the
+/// `<password/>` child of its `<x xmlns='http://jabber.org/protocol/muc'/>`.
+/// `None` when it carries none or a blank one.
+pub fn join_presence_password(presence: &Presence) -> Option<crate::muc::RoomPassword> {
+    presence
+        .payloads
+        .iter()
+        .find(|payload| payload.is("x", NS_MUC))?
+        .get_child("password", NS_MUC)
+        .and_then(|password| crate::muc::RoomPassword::new(password.text()))
+}
+
 /// Parsed MUC join request.
 #[derive(Debug, Clone)]
 pub struct MucJoinRequest {

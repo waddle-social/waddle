@@ -398,6 +398,7 @@ mod tests {
             moderated: None,
             forum: Some(true),
             pin_permission: None,
+            password_protected: None,
         });
         assert_eq!(settings.name, "Lounge");
         assert!(settings.public && !settings.members_only && settings.forum);

@@ -17,7 +17,7 @@
 pub const TENANT_BASELINE_SQL: &str = include_str!("../sql/tenant_baseline.sql");
 
 /// Version stamped into a template's `schema_version` row.
-pub const TENANT_SCHEMA_VERSION: i64 = 2;
+pub const TENANT_SCHEMA_VERSION: i64 = 3;
 
 /// One forward step of the tenant schema: the `;`-separated statements that
 /// turn a database at version `from` into one at version `to`.
@@ -30,11 +30,18 @@ pub struct TenantMigration {
 
 /// Every tenant schema migration, ordered by `from`. Each step is applied in
 /// its own write transaction together with the `schema_version` update.
-pub const TENANT_MIGRATIONS: &[TenantMigration] = &[TenantMigration {
-    from: 1,
-    to: 2,
-    sql: include_str!("../sql/migrations/0001_to_0002.sql"),
-}];
+pub const TENANT_MIGRATIONS: &[TenantMigration] = &[
+    TenantMigration {
+        from: 1,
+        to: 2,
+        sql: include_str!("../sql/migrations/0001_to_0002.sql"),
+    },
+    TenantMigration {
+        from: 2,
+        to: 3,
+        sql: include_str!("../sql/migrations/0002_to_0003.sql"),
+    },
+];
 
 /// The steps that lead from `from` to `to`, or `None` when no contiguous
 /// chain of `migrations` connects them.

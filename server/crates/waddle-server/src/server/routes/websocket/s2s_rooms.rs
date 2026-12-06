@@ -505,7 +505,19 @@ fn reduced_presence(presence: &Presence) -> Presence {
         .iter()
         .any(|payload| payload.is("x", NS_MUC))
     {
-        reduced.payloads.push(Element::builder("x", NS_MUC).build());
+        // The room's password (XEP-0045 §7.2.1) is the one child carried:
+        // the room decides it, and the entering remote account has no other
+        // way to answer it.
+        let mut entering = Element::builder("x", NS_MUC);
+        if let Some(password) = presence
+            .payloads
+            .iter()
+            .find(|payload| payload.is("x", NS_MUC))
+            .and_then(|payload| payload.get_child("password", NS_MUC))
+        {
+            entering = entering.append(password.clone());
+        }
+        reduced.payloads.push(entering.build());
     }
     if let Some(caps) = presence
         .payloads
@@ -1168,6 +1180,7 @@ impl Asked<'_> {
                 // A join the router stops waiting for after its per-item
                 // budget still finishes the notices it started.
                 owned_state: Some(self.state),
+                password: waddle_xmpp::muc::join_presence_password(presence),
             },
         )
         .await;

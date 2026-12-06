@@ -67,6 +67,9 @@ hmac = { workspace = true }
 rand = { workspace = true }
 pbkdf2 = { version = "0.13", features = ["hmac"] }
 
+# XEP-0045 room passwords are stored as Argon2id hashes
+argon2 = { workspace = true }
+
 # Web Push crypto (RFC 8291 aes128gcm + RFC 8292 VAPID JWT signing)
 aes-gcm = { workspace = true }
 hkdf = { workspace = true }

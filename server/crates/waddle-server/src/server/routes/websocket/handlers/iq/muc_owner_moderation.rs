@@ -1734,6 +1734,17 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 )]
                 .into();
             }
+            Err(super::muc_owner_config::OwnerConfigError::BlankRoomSecret) => {
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    response_from,
+                    response_to,
+                    super::errors::not_acceptable_iq_error(
+                        super::muc_owner_config::BLANK_ROOM_SECRET_REFUSAL,
+                    ),
+                )]
+                .into();
+            }
             Err(super::muc_owner_config::OwnerConfigError::Busy) => {
                 return vec![build_iq_error_xml_typed(
                     id,
