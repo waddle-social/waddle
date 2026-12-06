@@ -266,6 +266,7 @@
     "server/scripts/**",
     "server/scripts/observer_release.py",
     "server/scripts/test_chart_shutdown_budget.py",
+    "server/scripts/test_cutover_guard.py",
     "server/scripts/test_default_publish_graph.py",
     "server/scripts/test_observer_release.py",
     "server/vendor/**",
