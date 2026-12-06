@@ -451,7 +451,7 @@ impl waddle_server::s2s::route::LocalAccounts for Received {
             waddle_xmpp::Stanza::Presence(p) => p.id.clone().unwrap_or_default(),
         };
         if let Ok(mut received) = self.0.lock() {
-            received.push((jid::Jid::from(principal.address().clone()), to.clone(), id));
+            received.push((principal.address().clone(), to.clone(), id));
         }
         Vec::new()
     }
