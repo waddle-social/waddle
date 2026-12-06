@@ -315,7 +315,13 @@ pub async fn start_with_config(
     let served_tenants =
         crate::s2s::route::ServedTenants::of_resolver(Arc::clone(&tenant_resolver));
     if let Some(config) = &s2s_config {
-        crate::s2s::conn::check_local_domains(config, &served_tenants)?;
+        let unserved = crate::s2s::conn::unserved_local_domains(config, &served_tenants);
+        if !unserved.is_empty() {
+            tracing::warn!(
+                domains = ?unserved,
+                "S2S local domains no active tenant serves are not reachable over S2S; their tenants did not load"
+            );
+        }
         check_trusted_homes(config, &tenant_resolver)?;
     }
     let permission_actor_impl = with_replica_privileged_issuance(

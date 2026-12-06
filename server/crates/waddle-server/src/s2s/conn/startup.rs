@@ -20,8 +20,6 @@ pub const S2S_LISTENER_NAME: &str = "s2s";
 pub enum StartupError {
     #[error("S2S configuration: {0}")]
     Config(#[from] ConfigError),
-    #[error("S2S local domain {index} is not a domain of any active tenant of this process")]
-    UnservedLocalDomain { index: usize },
     #[error("the inherited `s2s` listener is not bound to the configured `listen` address")]
     InheritedListenerMismatch,
 }
@@ -98,18 +96,16 @@ pub fn check_inherited_listener_in(
     }
 }
 
-/// Every S2S local domain must be a domain some active tenant serves to
-/// remote senders: its account domain or the domain of one of its services
-/// (ADR-0020 D10). A tenant's domain the snapshot does not list is simply
-/// not reachable over S2S; a local domain no tenant serves is refused, and
-/// never read as the default tenant's.
-pub fn check_local_domains(config: &S2sConfig, served: &ServedTenants) -> Result<(), StartupError> {
-    match config
+/// The S2S local domains no active tenant of this process serves: a tenant
+/// that failed to provision or attest, or was never loaded, is not serving its
+/// domains (ADR-0020 D10). Such a domain is simply not reachable over S2S, as
+/// the connection layer already answers it, and the other tenants' domains are
+/// unaffected, so startup reports and carries on instead of failing.
+pub fn unserved_local_domains(config: &S2sConfig, served: &ServedTenants) -> Vec<String> {
+    config
         .local_domains()
         .iter()
-        .position(|domain| !served.serves(domain.as_domain_ref()))
-    {
-        Some(index) => Err(StartupError::UnservedLocalDomain { index }),
-        None => Ok(()),
-    }
+        .filter(|domain| !served.serves(domain.as_domain_ref()))
+        .map(ToString::to_string)
+        .collect()
 }
