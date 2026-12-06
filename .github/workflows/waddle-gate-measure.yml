@@ -9,7 +9,7 @@ permissions:
 jobs:
   gate:
     name: gate
-    runs-on: namespace-profile-linux-x86;container.privileged=true
+    runs-on: nscloud-ubuntu-24.04-amd64-16x32
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -29,7 +29,7 @@ jobs:
           v="$(python3 -c 'import tomllib;print(tomllib.load(open("rust-toolchain.toml","rb"))["toolchain"]["channel"])')"
           rustup toolchain install "$v" --profile minimal --component clippy --no-self-update
           echo "RUST_VERSION=$v" >> "$GITHUB_ENV"
-          nproc; free -g | head -2; df -h server | tail -1
+          nproc; free -g | head -2; df -h . | tail -1
       - name: clippy all targets and features
         working-directory: server
         env:
