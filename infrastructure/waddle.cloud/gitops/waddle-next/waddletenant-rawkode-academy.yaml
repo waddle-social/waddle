@@ -19,15 +19,8 @@ spec:
   corsOrigins:
     - https://waddle.chat
   gifProxyOrigin: https://waddle.chat
-  rooms:
-    - id: chat
-      name: Chat
-      description: General member chat
-      default: true
-    - id: announcements
-      name: Announcements
-      description: Owner-posted announcements
-      kind: announcement
+  # Identity only: accounts and JIDs, no rooms or Spaces of its own.
+  rooms: []
   auth:
     providers:
       - id: rawkode-academy
@@ -47,6 +40,6 @@ spec:
       - xmpp.rawkode.academy
   quotas:
     maxConcurrentConnections: 500
-    maxRooms: 500
+    maxRooms: 0
     maxStorageBytes: 5368709120
     maxInferenceSpendMicrocents: 0

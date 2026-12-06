@@ -208,7 +208,8 @@ async fn seed_initial_xmpp_topology(
             .map_err(|error| anyhow::anyhow!("failed to seed channel {}: {error}", channel.id))?;
     }
 
-    if !general_enrolled {
+    // A tenant that declares no rooms (identity only) has no General Space either.
+    if !general_enrolled && !declared.is_empty() {
         pubsub_storage
             .get_or_create_node(spaces_jid, "general")
             .await

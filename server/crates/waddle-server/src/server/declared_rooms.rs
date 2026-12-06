@@ -218,6 +218,11 @@ impl DeclaredRooms {
         self.rooms.iter()
     }
 
+    /// Whether the tenant declares no room at all (an identity-only tenant).
+    pub fn is_empty(&self) -> bool {
+        self.rooms.is_empty()
+    }
+
     pub fn ids(&self) -> Vec<&str> {
         self.rooms.iter().map(|room| room.id.as_str()).collect()
     }
@@ -264,6 +269,13 @@ mod tests {
             .for_room(&"staff@muc.example.com".parse().expect("jid"))
             .is_some());
         assert!(rooms.get("random").is_none());
+    }
+
+    #[test]
+    fn an_empty_declaration_declares_no_room() {
+        let rooms = DeclaredRooms::from_specs(&[]).expect("empty declaration");
+        assert!(rooms.is_empty());
+        assert!(!DeclaredRooms::builtin().is_empty());
     }
 
     #[test]
