@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29942988,
+    "build": 29943034,
     "version": "0.1.0",
-    "length": 55310039,
-    "edSignature": "u00PLmSqMM6SZ9Qwo0nLMEUMBPUZ9oWUFfvwui/MGJlX2/42dlRlBW+DPJwNTiBWFXw4G4efZLjbQ8NMHegLAg==",
+    "length": 55306228,
+    "edSignature": "aFfQd0bAufalOnV1SnmJ/3dtGVqybe5jU0e1nhgc6ZH8DCQ70jfB3MuD1f4ehJPYrLx4AWz7zcinGEmSYe7YAQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942988-9b4626e/waddle-macos.dmg",
-    "notes": "fix(server): drop ring from every first-party crate and ban it with cargo-deny (#3256)",
-    "publishedAt": "2026-12-06T17:56:59.016Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943034-4fabaff/waddle-macos.dmg",
+    "notes": "fix(server): vendor prescience on tonic 0.14 so ring leaves the dependency graph (#3263)",
+    "publishedAt": "2026-12-06T18:42:33.567Z"
   }
 }
