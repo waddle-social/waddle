@@ -1907,11 +1907,7 @@ fn vcard_request() -> Element {
 }
 
 fn photo_card() -> Element {
-    let text = |name: &str, value: &str| {
-        Element::builder(name, NS_VCARD)
-            .append(value)
-            .build()
-    };
+    let text = |name: &str, value: &str| Element::builder(name, NS_VCARD).append(value).build();
     Element::builder("vCard", NS_VCARD)
         .append(text("FN", "Stefan Ruzitschka"))
         .append(
@@ -2017,4 +2013,43 @@ async fn an_account_that_blocks_a_reader_of_another_tenant_shows_it_no_photo() {
         Some("service-unavailable"),
         "{answer:?}"
     );
+}
+
+#[tokio::test]
+async fn an_account_reads_the_avatar_nodes_of_an_account_of_another_tenant() {
+    for (host, reader_home) in directions() {
+        let server = Server::hosting().await;
+        let _stefan = server.account_of(&host, "stefan").await;
+        let stefan_jid = ["stefan@", host.domain].concat();
+        let account: jid::BareJid = stefan_jid.parse().expect("an account JID");
+        let mut gus = server.account_of(&reader_home, "gus").await;
+        let storage = &server.state.deps.protocol.pubsub_storage;
+        for (node, payload) in [
+            (
+                "urn:xmpp:avatar:data",
+                Element::builder("data", "urn:xmpp:avatar:data")
+                    .append("iVBORw0KGgo=")
+                    .build(),
+            ),
+            (
+                "urn:xmpp:avatar:metadata",
+                Element::builder("metadata", "urn:xmpp:avatar:metadata").build(),
+            ),
+        ] {
+            let item = waddle_xmpp::pubsub::PubSubItem::new(Some("abc".to_owned()), Some(payload));
+            storage
+                .publish_item(&account, node, &item, Some(&account), true)
+                .await
+                .expect("a published item");
+            let items = Element::builder("items", "http://jabber.org/protocol/pubsub")
+                .attr(attr!("node"), node)
+                .build();
+            let pubsub = Element::builder("pubsub", "http://jabber.org/protocol/pubsub")
+                .append(items)
+                .build();
+            let answer = gus.get(&stefan_jid, "avatar", pubsub).await;
+            let from = (host.domain, reader_home.domain, node);
+            assert_eq!(answer.attr("type"), Some("result"), "{from:?}: {answer:?}");
+        }
+    }
 }

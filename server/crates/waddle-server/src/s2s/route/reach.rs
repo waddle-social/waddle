@@ -47,6 +47,7 @@ use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
 use waddle_xmpp::muc::{NS_MUC_ADMIN, NS_MUC_OWNER};
 use waddle_xmpp::pubsub::{parse_pubsub_iq, PubSubRequest, NS_PUBSUB, NS_PUBSUB_OWNER};
 use waddle_xmpp::xep::xep0054::is_vcard_get;
+use waddle_xmpp::xep::xep0084::{NS_AVATAR_DATA, NS_AVATAR_METADATA};
 use waddle_xmpp::xep::xep0199::NS_PING;
 use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
 use waddle_xmpp::xep::xep0425::NS_MESSAGE_MODERATE;
@@ -116,6 +117,12 @@ pub enum ProfileRequest {
     /// XEP-0060 §6.5 item retrieval from the account's XEP-0172
     /// `http://jabber.org/protocol/nick` PEP node (XEP-0163).
     NickItems,
+    /// XEP-0060 §6.5 item retrieval from the account's XEP-0084
+    /// `urn:xmpp:avatar:metadata` PEP node.
+    AvatarMetadataItems,
+    /// XEP-0060 §6.5 item retrieval from the account's XEP-0084
+    /// `urn:xmpp:avatar:data` PEP node.
+    AvatarDataItems,
 }
 
 /// An operation of the Spaces PubSub service a remote principal reaches
@@ -289,6 +296,12 @@ fn profile_request(iq: &Iq) -> Option<ProfileRequest> {
             Some(ProfileRequest::VCard4Items)
         }
         Ok(PubSubRequest::Items { node, .. }) if node == NS_NICK => Some(ProfileRequest::NickItems),
+        Ok(PubSubRequest::Items { node, .. }) if node == NS_AVATAR_METADATA => {
+            Some(ProfileRequest::AvatarMetadataItems)
+        }
+        Ok(PubSubRequest::Items { node, .. }) if node == NS_AVATAR_DATA => {
+            Some(ProfileRequest::AvatarDataItems)
+        }
         _ => None,
     }
 }

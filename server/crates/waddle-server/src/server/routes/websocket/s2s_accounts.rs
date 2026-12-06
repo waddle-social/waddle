@@ -61,6 +61,7 @@ use waddle_xmpp::pubsub::{
     NS_PUBSUB, NS_PUBSUB_EVENT,
 };
 use waddle_xmpp::roster::Subscription;
+use waddle_xmpp::xep::xep0084::{NS_AVATAR_DATA, NS_AVATAR_METADATA};
 use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
 use waddle_xmpp::xep::NS_NICK;
 use waddle_xmpp::Stanza;
@@ -407,6 +408,8 @@ async fn answer_profile(
         }
         ProfileRequest::VCard4Items => PEP_NODE_VCARD4,
         ProfileRequest::NickItems => NS_NICK,
+        ProfileRequest::AvatarMetadataItems => NS_AVATAR_METADATA,
+        ProfileRequest::AvatarDataItems => NS_AVATAR_DATA,
     };
     let Ok(PubSubRequest::Items {
         node: requested,
