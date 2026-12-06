@@ -231,11 +231,6 @@ impl HostedDomains {
     }
 
     /// Whether `address` is at a domain of any tenant of this process.
-    pub(crate) fn serves(&self, address: &BareJid) -> bool {
-        self.tenant_for_domain(address.domain()).is_some()
-    }
-
-    /// Whether `address` is at a domain of any tenant of this process.
     pub(crate) fn serves_jid(&self, address: &jid::Jid) -> bool {
         self.tenant_for_domain(address.domain()).is_some()
     }
