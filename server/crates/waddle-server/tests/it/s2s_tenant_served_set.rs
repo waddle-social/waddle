@@ -27,7 +27,7 @@ use waddle_server::destination::{
     offer_iq, Destination, IqOffer, RemoteDestination, ServedDomains, ServedService,
     REMOTE_ROUTE_OFFER_TIMEOUT,
 };
-use waddle_server::s2s::conn::{ConnectError, ServiceOptions, StartupError};
+use waddle_server::s2s::conn::{ConnectError, ServiceOptions};
 use waddle_server::s2s::route::{RouterLimits, ServedTenants};
 use waddle_xmpp::xep::xep0199::NS_PING;
 use xmpp_parsers::iq::Iq;
@@ -225,15 +225,6 @@ async fn one_tenants_services_are_not_another_tenants() {
         tenants.classify(Some(&jid("alice@nobody.test"))),
         Destination::Remote(RemoteDestination { .. })
     ));
-}
-
-/// Startup refuses what no tenant serves: see
-/// `s2s_connection_manager::config` for the local-domain check; this asserts
-/// the error type is the one startup reports.
-#[test]
-fn an_unserved_local_domain_is_a_startup_error() {
-    let error = StartupError::UnservedLocalDomain { index: 2 };
-    assert!(error.to_string().contains("any active tenant"));
 }
 
 fn manifest(

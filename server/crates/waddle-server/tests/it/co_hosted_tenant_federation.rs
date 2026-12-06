@@ -1,22 +1,24 @@
-//! XEP-0045 between tenants of one server process: an account of one tenant
-//! joins a room of another tenant it federates with, as that room's remote
-//! occupant (`server::routes::websocket::co_hosted_rooms`; ADR-0020 D8 and
-//! D10 at the room's effect boundary, ADR-0021 tenant isolation).
+//! Tenants of one server process as each other's remote servers: an account
+//! of one tenant reaches the server domain, the Spaces service and the rooms
+//! of another exactly as an account of an independent server would over S2S,
+//! with no peer list (`server::routes::websocket::co_hosted`; ADR-0020 D8 and
+//! D10 at the effect boundary, ADR-0021 tenant isolation; XEP-0030, XEP-0045,
+//! XEP-0060 and XEP-0503).
 //!
-//! The server hosts three tenants: `example.com` (the default tenant, MUC
-//! service `muc.example.com`), `rawkode.chat` (served at
-//! `waddle.rawkode.chat`) and `stranger.test`. `example.com` and
-//! `rawkode.chat` list each other as federation peers; `stranger.test`
-//! lists nobody. Every client connects to the one WebSocket endpoint and is
-//! routed to its tenant by the HTTP `Host` of its upgrade.
+//! The server hosts three tenants, none of which lists a federation peer:
+//! `example.com` (the default tenant, MUC service `muc.example.com`),
+//! `rawkode.chat` (served at `waddle.rawkode.chat`) and `stranger.test`.
+//! Every client connects to the one WebSocket endpoint and is routed to its
+//! tenant by the HTTP `Host` of its upgrade.
 //!
+//! The server domain answers discovery and ping and lists the services it
+//! offers, the Spaces service lists the Spaces open to other servers, and
 //! `rawkode@rawkode.chat` enters a `federated` room of `example.com` under
 //! its own address, is seen by the room's occupants, and sends and receives
 //! the room's messages. The room's own rules decide it as for any remote
 //! occupant: a room that is not federated is not found, a ban and a
-//! members-only room keep it out, and it never gains moderation. A tenant
-//! that does not federate is not routed, and a guest reaches nothing of the
-//! host tenant but the federated room.
+//! members-only room keep it out, and it never gains moderation. Every other
+//! service is refused and no account of the host tenant is reached.
 #![cfg(feature = "test-support")]
 
 /// An attribute name for an element builder.
@@ -50,6 +52,7 @@ const NS_MUC_USER: &str = "http://jabber.org/protocol/muc#user";
 const NS_MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
 const NS_MUC_OWNER: &str = "http://jabber.org/protocol/muc#owner";
 const NS_DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
+const NS_DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
 const NS_STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
 const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 
@@ -114,10 +117,11 @@ impl Server {
         }
     }
 
-    async fn federating() -> Self {
+    /// Three tenants, none of which lists a federation peer.
+    async fn hosting() -> Self {
         Self::start(&[
-            tenant("example.com", "example.com", &["rawkode.chat"]),
-            tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
+            tenant("example.com", "example.com", &[]),
+            tenant("rawkode.chat", "waddle.rawkode.chat", &[]),
             tenant("stranger.test", "stranger.test", &[]),
         ])
         .await
@@ -378,6 +382,20 @@ fn disco_info() -> Element {
     Element::builder("query", NS_DISCO_INFO).build()
 }
 
+fn disco_items() -> Element {
+    Element::builder("query", NS_DISCO_ITEMS).build()
+}
+
+fn item_jids(result: &Element) -> Vec<String> {
+    result
+        .children()
+        .filter(|child| child.is("query", NS_DISCO_ITEMS))
+        .flat_map(Element::children)
+        .filter(|child| child.name() == "item")
+        .filter_map(|item| item.attr("jid").map(str::to_owned))
+        .collect()
+}
+
 fn features(result: &Element) -> Vec<String> {
     result
         .children()
@@ -406,7 +424,7 @@ async fn guest_in_room(server: &Server, alice: &mut Client) -> (Client, Element)
 
 #[tokio::test]
 async fn a_guest_joins_a_federated_room_under_its_own_address() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let mut guest = server.guest().await;
     let own = guest.join(ROOM, "rawkode").await;
@@ -441,7 +459,7 @@ async fn a_guest_joins_a_federated_room_under_its_own_address() {
 
 #[tokio::test]
 async fn a_guest_that_asks_for_its_bare_jid_is_told_no_nick_was_assigned() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let _alice = server.room_owner(true).await;
     let mut guest = server.guest().await;
     let own = guest.join(ROOM, GUEST_ACCOUNT).await;
@@ -452,7 +470,7 @@ async fn a_guest_that_asks_for_its_bare_jid_is_told_no_nick_was_assigned() {
 
 #[tokio::test]
 async fn a_guest_and_a_host_account_of_the_same_name_both_enter() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     // `rawkode@example.com` holds the nick `rawkode` first.
     let mut host = server
@@ -489,7 +507,7 @@ async fn a_guest_and_a_host_account_of_the_same_name_both_enter() {
 
 #[tokio::test]
 async fn messages_flow_both_ways_between_a_guest_and_the_room() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let (mut guest, _) = guest_in_room(&server, &mut alice).await;
 
@@ -534,7 +552,7 @@ async fn messages_flow_both_ways_between_a_guest_and_the_room() {
 
 #[tokio::test]
 async fn a_room_that_is_not_federated_is_not_found() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let _alice = server.room_owner(false).await;
     let mut guest = server.guest().await;
     let refused = guest.join(ROOM, "rawkode").await;
@@ -551,38 +569,237 @@ async fn a_room_that_is_not_federated_is_not_found() {
 }
 
 #[tokio::test]
-async fn tenants_that_do_not_federate_are_not_routed() {
-    let server = Server::federating().await;
+async fn tenants_need_no_peers_to_reach_one_another() {
+    // No tenant lists a peer, and the third tenant reaches the federated
+    // room as the second does.
+    let server = Server::hosting().await;
     let _alice = server.room_owner(true).await;
     let mut eve = server
         .client("stranger.test", "stranger.test", "eve", "laptop")
         .await;
-    let refused = eve.join(ROOM, "eve").await;
-    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+    let own = eve.join(ROOM, "eve").await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
     assert_eq!(
-        error_condition(&refused).as_deref(),
-        Some("remote-server-not-found")
+        own.attr("from"),
+        Some("lounge@muc.example.com/eve@stranger.test")
     );
 
-    // Federation needs both tenants to list each other.
-    let one_sided = Server::start(&[
+    // Listing peers makes no difference either, in either direction.
+    let listed = Server::start(&[
         tenant("example.com", "example.com", &[]),
         tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
     ])
     .await;
-    let _alice = one_sided.room_owner(true).await;
-    let mut guest = one_sided.guest().await;
-    let refused = guest.join(ROOM, "rawkode").await;
+    let _alice = listed.room_owner(true).await;
+    let mut guest = listed.guest().await;
+    let own = guest.join(ROOM, "rawkode").await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
+}
+
+#[tokio::test]
+async fn another_tenants_server_domain_answers_as_to_a_remote_peer() {
+    let server = Server::hosting().await;
+    let _alice = server.room_owner(true).await;
+    let mut guest = server.guest().await;
+
+    let info = guest.get("example.com", "server-info", disco_info()).await;
+    assert_eq!(info.attr("type"), Some("result"), "{info:?}");
+    assert_eq!(info.attr("from"), Some("example.com"));
+    let query = info
+        .children()
+        .find(|child| child.is("query", NS_DISCO_INFO))
+        .expect("the disco#info payload");
+    assert!(
+        query.children().any(|child| child.name() == "identity"
+            && child.attr("category") == Some("server")
+            && child.attr("type") == Some("im")),
+        "{info:?}"
+    );
+    assert!(
+        features(&info).contains(&NS_DISCO_INFO.to_owned()),
+        "{info:?}"
+    );
+    // A remote peer learns no more than the one feature it can rely on.
+    assert!(
+        !features(&info).contains(&HOME_FEDERATION_FEATURE.to_owned()),
+        "{info:?}"
+    );
+
+    // XEP-0030 §4: the services the server offers remote askers.
+    let items = guest
+        .get("example.com", "server-items", disco_items())
+        .await;
+    assert_eq!(items.attr("type"), Some("result"), "{items:?}");
+    let listed = item_jids(&items);
+    assert!(listed.contains(&"muc.example.com".to_owned()), "{listed:?}");
+    assert!(
+        listed.contains(&"spaces.example.com".to_owned()),
+        "{listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|jid| jid.starts_with("upload.")),
+        "{listed:?}"
+    );
+
+    // The client's browse path: each listed service describes itself.
+    for service in &listed {
+        let described = guest
+            .get(service, &format!("service-{service}"), disco_info())
+            .await;
+        assert_eq!(described.attr("type"), Some("result"), "{described:?}");
+    }
+    let muc = guest.get("muc.example.com", "muc-info", disco_info()).await;
+    assert!(features(&muc).contains(&NS_MUC.to_owned()), "{muc:?}");
+
+    // XEP-0199.
+    let pong = guest
+        .get(
+            "example.com",
+            "server-ping",
+            Element::builder("ping", "urn:xmpp:ping").build(),
+        )
+        .await;
+    assert_eq!(pong.attr("type"), Some("result"), "{pong:?}");
+
+    // A node of the server domain does not exist for a remote asker.
+    let node = guest
+        .get(
+            "example.com",
+            "server-node",
+            Element::builder("query", NS_DISCO_INFO)
+                .attr(attr!("node"), "anything")
+                .build(),
+        )
+        .await;
+    assert_eq!(error_condition(&node).as_deref(), Some("item-not-found"));
+
+    // Anything else of the server domain is refused.
+    let refused = guest
+        .set(
+            "example.com",
+            "server-set",
+            Element::builder("query", "jabber:iq:private").build(),
+        )
+        .await;
     assert_eq!(
         error_condition(&refused).as_deref(),
-        Some("remote-server-not-found"),
+        Some("service-unavailable"),
         "{refused:?}"
     );
 }
 
 #[tokio::test]
+async fn another_tenants_spaces_service_lists_the_spaces_open_to_other_servers() {
+    use waddle_server::db::s2s_spaces::FederatedSpaces;
+    use waddle_xmpp::pubsub::NodeConfig;
+
+    let server = Server::hosting().await;
+    let spaces: jid::BareJid = "spaces.example.com".parse().expect("spaces jid");
+    let storage = &server.state.deps.protocol.pubsub_storage;
+    for node in ["open", "closed"] {
+        storage
+            .get_or_create_node(&spaces, node)
+            .await
+            .expect("the Space node");
+        storage
+            .update_node_config(&spaces, node, &NodeConfig::spaces_public())
+            .await
+            .expect("the Space's configuration");
+    }
+    let created = storage
+        .get_node(&spaces, "open")
+        .await
+        .expect("the node is read")
+        .expect("the Space exists");
+    let enabled = FederatedSpaces::new(server.state.deps.app_state.db_pool.global().clone())
+        .enable(
+            &spaces,
+            "open",
+            created.created_at.timestamp_millis(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .expect("the setting is written");
+    assert!(enabled);
+
+    let mut guest = server.guest().await;
+    let info = guest
+        .get("spaces.example.com", "spaces-info", disco_info())
+        .await;
+    assert_eq!(info.attr("type"), Some("result"), "{info:?}");
+    assert_eq!(info.attr("from"), Some("spaces.example.com"));
+    let items = guest
+        .get("spaces.example.com", "spaces-items", disco_items())
+        .await;
+    assert_eq!(items.attr("type"), Some("result"), "{items:?}");
+    let nodes: Vec<String> = items
+        .children()
+        .flat_map(Element::children)
+        .filter(|child| child.name() == "item")
+        .filter_map(|item| item.attr("node").map(str::to_owned))
+        .collect();
+    // A Space not open to other servers is not listed to them.
+    assert_eq!(nodes, vec!["open".to_owned()], "{items:?}");
+    let ping = guest
+        .get(
+            "spaces.example.com",
+            "spaces-ping",
+            Element::builder("ping", "urn:xmpp:ping").build(),
+        )
+        .await;
+    assert_eq!(ping.attr("type"), Some("result"), "{ping:?}");
+
+    // The other tenant's own accounts see all of it; this one is no
+    // different from any remote server in what it is not told of.
+    let closed = guest
+        .get(
+            "spaces.example.com",
+            "closed-info",
+            Element::builder("query", NS_DISCO_INFO)
+                .attr(attr!("node"), "closed")
+                .build(),
+        )
+        .await;
+    assert_eq!(
+        error_condition(&closed).as_deref(),
+        Some("item-not-found"),
+        "{closed:?}"
+    );
+}
+
+#[tokio::test]
+async fn other_services_and_accounts_of_another_tenant_are_not_reached() {
+    let server = Server::hosting().await;
+    let _alice = server.room_owner(true).await;
+    let mut guest = server.guest().await;
+    // The upload service is not enabled for remote principals.
+    let upload = guest
+        .get("upload.example.com", "upload", disco_info())
+        .await;
+    assert_eq!(
+        error_condition(&upload).as_deref(),
+        Some("service-unavailable"),
+        "{upload:?}"
+    );
+    // An account of the other tenant is a domain with no route: nothing of
+    // its roster, vCard or inbox is read for the request.
+    let vcard = guest
+        .get(
+            "alice@example.com",
+            "vcard",
+            Element::builder("vCard", "vcard-temp").build(),
+        )
+        .await;
+    assert_eq!(
+        error_condition(&vcard).as_deref(),
+        Some("remote-server-not-found"),
+        "{vcard:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_banned_guest_is_kept_out() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let banned = alice
         .set(ROOM, "ban", affiliation(GUEST_ACCOUNT, "outcast"))
@@ -596,7 +813,7 @@ async fn a_banned_guest_is_kept_out() {
 
 #[tokio::test]
 async fn a_banned_occupant_is_removed() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let (mut guest, _) = guest_in_room(&server, &mut alice).await;
     let banned = alice
@@ -620,7 +837,7 @@ async fn a_banned_occupant_is_removed() {
 
 #[tokio::test]
 async fn a_members_only_room_admits_only_its_member_guests() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let closed = alice
         .set(
@@ -653,7 +870,7 @@ async fn a_members_only_room_admits_only_its_member_guests() {
 
 #[tokio::test]
 async fn a_guest_is_never_given_moderation() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     // An owner or admin standing for an account whose home is not a trusted
     // home is refused, as for any remote principal (ADR-0020 D8).
@@ -678,13 +895,13 @@ async fn a_guest_is_never_given_moderation() {
 }
 
 #[tokio::test]
-async fn a_guest_reaches_nothing_of_the_host_tenant_but_its_room() {
-    let server = Server::federating().await;
+async fn a_guest_reaches_no_account_of_the_host_tenant() {
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let (mut guest, _) = guest_in_room(&server, &mut alice).await;
 
-    // The host tenant's accounts, server and services are another server's
-    // to the guest's home: not routed while S2S is off.
+    // The host tenant's accounts are another server's to the guest's home:
+    // not routed in-process.
     let direct = Element::builder("message", "jabber:client")
         .attr(attr!("to"), "alice@example.com")
         .attr(attr!("type"), "chat")
@@ -713,18 +930,16 @@ async fn a_guest_reaches_nothing_of_the_host_tenant_but_its_room() {
             .is_none(),
         "the direct message never reaches the host tenant's account"
     );
-    for (id, to) in [
-        ("server", "example.com"),
-        ("spaces", "spaces.example.com"),
-        ("upload", "upload.example.com"),
-    ] {
-        let answer = guest.get(to, id, disco_info()).await;
-        assert_eq!(
-            error_condition(&answer).as_deref(),
-            Some("remote-server-not-found"),
-            "{to}: {answer:?}"
-        );
-    }
+    // Its services other than the server domain, Spaces and rooms are
+    // refused as to any remote server.
+    let upload = guest
+        .get("upload.example.com", "upload", disco_info())
+        .await;
+    assert_eq!(
+        error_condition(&upload).as_deref(),
+        Some("service-unavailable"),
+        "{upload:?}"
+    );
     // The federated room itself answers.
     let room = guest.get(ROOM, "room-info", disco_info()).await;
     assert_eq!(room.attr("type"), Some("result"), "{room:?}");
@@ -732,8 +947,8 @@ async fn a_guest_reaches_nothing_of_the_host_tenant_but_its_room() {
 }
 
 #[tokio::test]
-async fn a_tenant_that_federates_advertises_it_to_its_accounts() {
-    let server = Server::federating().await;
+async fn a_process_hosting_several_tenants_advertises_it_to_every_tenants_accounts() {
+    let server = Server::hosting().await;
     let mut guest = server.guest().await;
     let home = guest.get("rawkode.chat", "home", disco_info()).await;
     assert!(
@@ -743,16 +958,27 @@ async fn a_tenant_that_federates_advertises_it_to_its_accounts() {
     let mut eve = server
         .client("stranger.test", "stranger.test", "eve", "laptop")
         .await;
-    let alone = eve.get("stranger.test", "home", disco_info()).await;
+    let stranger = eve.get("stranger.test", "home", disco_info()).await;
     assert!(
-        !features(&alone).contains(&HOME_FEDERATION_FEATURE.to_owned()),
-        "{alone:?}"
+        features(&stranger).contains(&HOME_FEDERATION_FEATURE.to_owned()),
+        "{stranger:?}"
+    );
+
+    // One tenant has no other to reach, and S2S is off.
+    let alone = Server::start(&[]).await;
+    let mut solo = alone
+        .client("example.com", "example.com", "solo", "desk")
+        .await;
+    let home = solo.get("example.com", "home", disco_info()).await;
+    assert!(
+        !features(&home).contains(&HOME_FEDERATION_FEATURE.to_owned()),
+        "{home:?}"
     );
 }
 
 #[tokio::test]
 async fn a_guest_that_disconnects_leaves_the_room() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let (guest, _) = guest_in_room(&server, &mut alice).await;
     guest.0.close().await.expect("close the guest's stream");
@@ -768,7 +994,7 @@ async fn a_guest_that_disconnects_leaves_the_room() {
 
 #[tokio::test]
 async fn a_guest_reads_the_room_archive() {
-    let server = Server::federating().await;
+    let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     alice.groupchat(ROOM, "earlier", "before you came").await;
     alice
@@ -805,51 +1031,6 @@ async fn a_guest_reads_the_room_archive() {
         String::from(&result).contains("before you came"),
         "{result:?}"
     );
-}
-
-#[tokio::test]
-async fn a_guest_still_leaves_after_federation_is_withdrawn() {
-    let server = Server::federating().await;
-    let mut alice = server.room_owner(true).await;
-    let (mut guest, _) = guest_in_room(&server, &mut alice).await;
-    // The manifests reload without the peers while the guest is seated.
-    let resolver = &server.state.deps.app_state.tenant_resolver;
-    let withdrawn = resolver
-        .build_table(&[
-            tenant("example.com", "example.com", &[]),
-            tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
-        ])
-        .expect("routing table");
-    resolver.replace_table(withdrawn);
-    // A message is no longer routed to the room.
-    guest.groupchat(ROOM, "after", "still there?").await;
-    let bounced = guest
-        .receives(ARRIVES, |stanza| {
-            stanza.name() == "message" && stanza.attr("id") == Some("after")
-        })
-        .await
-        .expect("the message's bounce");
-    assert_eq!(
-        error_condition(&bounced).as_deref(),
-        Some("remote-server-not-found")
-    );
-    // Its leave still removes it from the room.
-    guest
-        .send(
-            Element::builder("presence", "jabber:client")
-                .attr(attr!("to"), GUEST_OCCUPANT)
-                .attr(attr!("type"), "unavailable")
-                .build(),
-        )
-        .await;
-    let left = alice
-        .receives(ARRIVES, |stanza| {
-            stanza.name() == "presence"
-                && stanza.attr("from") == Some(GUEST_OCCUPANT)
-                && stanza.attr("type") == Some("unavailable")
-        })
-        .await;
-    assert!(left.is_some(), "the owner is told that the guest left");
 }
 
 #[test]
@@ -904,8 +1085,7 @@ fn a_co_hosted_home_is_admitted_without_privilege_and_never_on_a_stream() {
         claimed.remote().map(|remote| remote.admission()),
         Some(Err(RemoteRefusal::CoHostedDomainOnStream))
     );
-    // A tenant the policy does not federate with is not admitted while S2S
-    // is off.
+    // A home the policy is not told of is not admitted while S2S is off.
     let stranger: jid::BareJid = "eve@stranger.test".parse().expect("bare JID");
     assert!(!policy
         .witness(
@@ -916,7 +1096,7 @@ fn a_co_hosted_home_is_admitted_without_privilege_and_never_on_a_stream() {
 }
 
 #[test]
-fn federation_needs_both_tenants_and_canonical_distinct_peers() {
+fn every_other_tenant_is_co_hosted_and_listed_peers_must_still_be_canonical_and_distinct() {
     use waddle_server::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
 
     let fallback = ResolvedTenant::from_static_defaults(
@@ -945,15 +1125,22 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
         ],
     )
     .expect("resolver");
-    assert!(resolver.co_hosted_federation(&id("rawkode.chat"), &id("example.com")));
-    assert!(resolver.co_hosted_federation(&id("example.com"), &id("rawkode.chat")));
-    assert!(!resolver.co_hosted_federation(&id("example.com"), &id("stranger.test")));
-    let peers: Vec<String> = resolver
-        .co_hosted_peers(&id("example.com"))
+    // Tenants are co-hosted whatever their manifests list.
+    assert!(resolver.co_hosted(&id("rawkode.chat"), &id("example.com")));
+    assert!(resolver.co_hosted(&id("example.com"), &id("rawkode.chat")));
+    assert!(resolver.co_hosted(&id("example.com"), &id("stranger.test")));
+    assert!(!resolver.co_hosted(&id("example.com"), &id("example.com")));
+    assert!(!resolver.co_hosted(&id("example.com"), &id("nobody.test")));
+    let mut others: Vec<String> = resolver
+        .co_hosted_tenants_of(&id("example.com"))
         .iter()
         .map(|peer| peer.tenant_id.as_str().to_owned())
         .collect();
-    assert_eq!(peers, vec!["rawkode.chat".to_owned()]);
+    others.sort();
+    assert_eq!(
+        others,
+        vec!["rawkode.chat".to_owned(), "stranger.test".to_owned()]
+    );
     assert_eq!(
         resolver
             .tenant_for_muc_domain("muc.rawkode.chat")
@@ -991,8 +1178,8 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
             "{peers:?} must be refused"
         );
     }
-    // A single-tenant server federates with nobody.
+    // A single-tenant server hosts no other tenant.
     let single = TenantHostResolver::single_tenant(fallback);
-    assert!(single.co_hosted_peers(&id("example.com")).is_empty());
-    assert!(!single.co_hosted_federation(&id("example.com"), &id("rawkode.chat")));
+    assert!(single.co_hosted_tenants_of(&id("example.com")).is_empty());
+    assert!(!single.co_hosted(&id("example.com"), &id("rawkode.chat")));
 }

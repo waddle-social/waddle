@@ -6,7 +6,9 @@ import WaddleKit
 /// control, a refused permission, a missing device.
 ///
 /// Applied once per session, never per dock: a sheet shows a second dock.
-private struct SelfMuteMarker: ViewModifier {
+/// The call of an account that is not shown has no shell to apply it, so
+/// `DeviceCalls` runs the same `advertise` for it.
+struct SelfMuteMarker: ViewModifier {
     let calls: CallStore
     let media: any CallMediaControls
     /// The room can be reached; coming back online is a reason to try again.
@@ -25,30 +27,41 @@ private struct SelfMuteMarker: ViewModifier {
 
     func body(content: Content) -> some View {
         content.task(id: marker) {
-            guard let marker, calls.isSelfMuteOwed(marker.isMuted) else { return }
-            let sinceUp = media.mediaUpSince.map { Date.now.timeIntervalSince($0) } ?? Self.settle
-            if sinceUp < Self.settle {
-                try? await Task.sleep(for: .seconds(Self.settle - sinceUp))
-            }
-            for _ in 0...Self.retries {
-                // A newer state cancels this task; a moved slot ends it.
-                guard !Task.isCancelled, case .inGroup(let call) = calls.state, call.sid == marker.sid else { return }
-                if !calls.isSelfMuteOwed(marker.isMuted) { return }
-                if await calls.advertiseSelfMute(marker.isMuted) { return }
-                try? await Task.sleep(for: Self.retryDelay)
-            }
+            guard let marker else { return }
+            await Self.advertise(marker, calls: calls, media: media)
         }
     }
 
+    /// Tells the room what `marker` says, unless it already knows. A newer
+    /// state cancels the task this runs in.
+    @MainActor
+    static func advertise(_ marker: Marker, calls: CallStore, media: any CallMediaControls) async {
+        guard calls.isSelfMuteOwed(marker.isMuted) else { return }
+        let sinceUp = media.mediaUpSince.map { Date.now.timeIntervalSince($0) } ?? Self.settle
+        if sinceUp < Self.settle {
+            try? await Task.sleep(for: .seconds(Self.settle - sinceUp))
+        }
+        for _ in 0...Self.retries {
+            // A newer state cancels this task; a moved slot ends it.
+            guard !Task.isCancelled, case .inGroup(let call) = calls.state, call.sid == marker.sid else { return }
+            if !calls.isSelfMuteOwed(marker.isMuted) { return }
+            if await calls.advertiseSelfMute(marker.isMuted) { return }
+            try? await Task.sleep(for: Self.retryDelay)
+        }
+    }
+
+    private var marker: Marker? { Self.marker(calls: calls, media: media, isOnline: isOnline) }
+
     /// Only a room's call the mixer accepted, with its media connected, has
     /// a microphone to report on.
-    private var marker: Marker? {
+    @MainActor
+    static func marker(calls: CallStore, media: any CallMediaControls, isOnline: Bool) -> Marker? {
         guard isOnline, case .inGroup(let call) = calls.state, media.phase == .connected else { return nil }
         let isMuted = !media.isMicrophoneOn
         return Marker(sid: call.sid, isMuted: isMuted, isOwed: calls.isSelfMuteOwed(isMuted))
     }
 
-    private struct Marker: Hashable {
+    struct Marker: Hashable {
         let sid: String
         let isMuted: Bool
         /// Part of the identity so a send that lands late, or a presence

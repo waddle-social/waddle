@@ -22,7 +22,7 @@ use crate::resources;
 /// Maximum listeners permitted on a single Kubernetes Gateway API `Gateway`.
 pub const MAX_GATEWAY_LISTENERS: usize = 64;
 
-const FIELD_MANAGER_TENANT: &str = "waddle-operator-tenant";
+pub(crate) const FIELD_MANAGER_TENANT: &str = "waddle-operator-tenant";
 const DNS_RECORD_TTL: u32 = 300;
 
 /// Dynamic [`ApiResource`] descriptor for Gateway API `HTTPRoute` (`gateway.networking.k8s.io/v1`).
@@ -1168,7 +1168,7 @@ fn tenant_ingress_labels(server_name: &str, tenant_id: &str) -> BTreeMap<String,
     labels
 }
 
-fn is_certificate_ready(cert: &DynamicObject) -> bool {
+pub(crate) fn is_certificate_ready(cert: &DynamicObject) -> bool {
     cert.data
         .get("status")
         .and_then(|s| s.get("conditions"))
@@ -1181,7 +1181,7 @@ fn is_certificate_ready(cert: &DynamicObject) -> bool {
         })
 }
 
-async fn is_tls_secret_populated(
+pub(crate) async fn is_tls_secret_populated(
     client: &Client,
     ns: &str,
     secret_name: &str,
@@ -1269,16 +1269,16 @@ fn gateway_has_byo_listener_for_hosts(gateway: &DynamicObject, hostnames: &[Stri
         })
 }
 
-struct DynamicApplySpec<'a> {
-    namespace: &'a str,
-    api_resource: &'a ApiResource,
-    name: &'a str,
-    manifest: &'a Value,
-    field_manager: &'a str,
-    context: &'static str,
+pub(crate) struct DynamicApplySpec<'a> {
+    pub(crate) namespace: &'a str,
+    pub(crate) api_resource: &'a ApiResource,
+    pub(crate) name: &'a str,
+    pub(crate) manifest: &'a Value,
+    pub(crate) field_manager: &'a str,
+    pub(crate) context: &'static str,
 }
 
-async fn apply_dynamic(
+pub(crate) async fn apply_dynamic(
     client: &Client,
     leadership: &LeadershipFence,
     spec: DynamicApplySpec<'_>,
@@ -1296,7 +1296,7 @@ async fn apply_dynamic(
     Ok(())
 }
 
-async fn delete_dynamic_if_owned(
+pub(crate) async fn delete_dynamic_if_owned(
     client: &Client,
     ns: &str,
     ar: &ApiResource,

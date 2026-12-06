@@ -14,7 +14,7 @@ use waddle_server::s2s::config::{
     MAX_MATERIAL_FILE_BYTES, MIN_INPUT_BYTES_PER_SECOND, STREAM_CODEC_LIMITS,
 };
 use waddle_server::s2s::conn::{
-    check_inherited_listener, check_local_domains, load_config, load_enabled_config_from,
+    check_inherited_listener, load_config, load_enabled_config_from, unserved_local_domains,
     StartupError,
 };
 use waddle_server::s2s::route::ServedTenants;
@@ -108,9 +108,9 @@ async fn startup_reads_nothing_while_s2s_is_off_and_checks_the_served_domains() 
         .expect("a valid file")
         .expect("S2S on");
     assert_eq!(config.local_domains().len(), 3);
-    check_local_domains(&config, &served(HOME_A)).expect("served local domains");
+    assert!(unserved_local_domains(&config, &served(HOME_A)).is_empty());
 
-    // A local domain no tenant of this process serves fails startup.
+    // A local domain no tenant of this process serves is reported, not fatal.
     let mut spec = Spec::new(HOME_A, HOME_B);
     spec.local = vec![HOME_A, "other.home-a.test"];
     let path = pki.file("unserved.toml", &spec.toml(&pki));
@@ -118,13 +118,9 @@ async fn startup_reads_nothing_while_s2s_is_off_and_checks_the_served_domains() 
         .await
         .expect("a valid file")
         .expect("S2S on");
-    let unserved = check_local_domains(&config, &served(HOME_A));
-    assert!(
-        matches!(
-            unserved,
-            Err(StartupError::UnservedLocalDomain { index: 1 })
-        ),
-        "{unserved:?}"
+    assert_eq!(
+        unserved_local_domains(&config, &served(HOME_A)),
+        ["other.home-a.test"]
     );
 
     // An enabled S2S without a readable file fails startup.
@@ -162,16 +158,12 @@ async fn the_served_set_is_every_active_tenants_and_no_tenant_reads_as_another()
 
     // Before S2S served the active tenants, only the first tenant's domains
     // were served, so every domain of the second was refused at startup.
-    let first_only = check_local_domains(&config, &served(HOME_A));
-    assert!(
-        matches!(
-            first_only,
-            Err(StartupError::UnservedLocalDomain { index: 2 })
-        ),
-        "{first_only:?}"
+    assert_eq!(
+        unserved_local_domains(&config, &served(HOME_A)),
+        ["tenant-b.test", "muc.tenant-b.test"]
     );
     let both = ServedTenants::fixed([tenant(HOME_A), tenant("tenant-b.test")]);
-    check_local_domains(&config, &both).expect("both tenants' domains are served");
+    assert!(unserved_local_domains(&config, &both).is_empty());
 
     // A tenant's service domain is its own: a tenant that serves no
     // `muc.tenant-b.test` does not gain it from the other tenant's.
@@ -183,10 +175,10 @@ async fn the_served_set_is_every_active_tenants_and_no_tenant_reads_as_another()
                 .into_owned(),
         ),
     ]);
-    assert!(matches!(
-        check_local_domains(&config, &account_only),
-        Err(StartupError::UnservedLocalDomain { index: 3 })
-    ));
+    assert_eq!(
+        unserved_local_domains(&config, &account_only),
+        ["muc.tenant-b.test"]
+    );
 }
 
 /// The activation variables as `pairs` set them and nothing else.
@@ -923,4 +915,75 @@ async fn dialback_and_trusted_home_lists_never_admit_a_domain() {
     );
     assert!(!admission.permits_dialback(&domain("dialback.test")));
     assert!(!admission.is_trusted_home(&domain("trusted.test"), TrustProfileKind::PrivateCa));
+}
+
+const SECOND: &str = "muc.home-a.test";
+
+fn two_domain_text(pki: &Pki, second_optional: bool) -> String {
+    let mut spec = Spec::new(HOME_A, HOME_B);
+    spec.local = vec![HOME_A, SECOND];
+    let text = spec.toml(pki);
+    if second_optional {
+        text.replace(
+            &format!("domain = {SECOND:?}\n"),
+            &format!("domain = {SECOND:?}\noptional = true\n"),
+        )
+    } else {
+        text
+    }
+}
+
+#[tokio::test]
+async fn an_optional_domain_without_files_does_not_stop_the_others() {
+    let pki = Pki::new();
+    let text = two_domain_text(&pki, true);
+    std::fs::remove_file(pki.dir.path().join(format!("{SECOND}.chain.pem"))).expect("remove");
+
+    let config = load_text(&pki, &text).await.expect("loads without it");
+    assert!(config.is_local(&domain(HOME_A)));
+    assert!(!config.is_local(&domain(SECOND)));
+    assert!(config.credentials(&domain(SECOND)).is_none());
+    assert!(config.reload_credentials().await.is_empty());
+
+    // The certificate is issued later: the next reload serves the domain.
+    pki.credentials(SECOND, &[SECOND]);
+    assert_eq!(config.reload_credentials().await, vec![domain(SECOND)]);
+    assert!(config.is_local(&domain(SECOND)));
+    assert!(config.credentials(&domain(SECOND)).is_some());
+}
+
+#[tokio::test]
+async fn a_required_domain_without_files_still_fails_the_snapshot() {
+    let pki = Pki::new();
+    let text = two_domain_text(&pki, false);
+    std::fs::remove_file(pki.dir.path().join(format!("{SECOND}.chain.pem"))).expect("remove");
+    assert!(matches!(
+        load_text(&pki, &text).await,
+        Err(ConfigError::MaterialUnreadable(ConfigSection::Credentials))
+    ));
+}
+
+#[tokio::test]
+async fn a_renewed_certificate_is_served_after_a_reload_and_a_broken_one_is_not() {
+    let pki = Pki::new();
+    let config = load_text(&pki, &two_domain_text(&pki, false))
+        .await
+        .expect("loads");
+    let before = config.credentials(&domain(HOME_A)).expect("credentials");
+    assert!(
+        config.reload_credentials().await.is_empty(),
+        "nothing changed"
+    );
+
+    // The issuer renews: new files at the same paths.
+    pki.credentials(HOME_A, &[HOME_A]);
+    assert_eq!(config.reload_credentials().await, vec![domain(HOME_A)]);
+    let renewed = config.credentials(&domain(HOME_A)).expect("credentials");
+    assert_ne!(before.cert[0], renewed.cert[0]);
+
+    // A half-written renewal keeps the certificate already in use.
+    pki.file(&format!("{HOME_A}.chain.pem"), "not a certificate");
+    assert!(config.reload_credentials().await.is_empty());
+    let kept = config.credentials(&domain(HOME_A)).expect("credentials");
+    assert_eq!(kept.cert[0], renewed.cert[0]);
 }

@@ -88,6 +88,36 @@ async fn check_epoch_binding(
     }
 }
 
+/// Enroll a tenant database that has no lineage row and has never served:
+/// its ingress protocol epoch is not activated. Only the operator's one-shot
+/// `enroll` action enrolled a database before, so a tenant added after that
+/// action ran, or whose first start failed before it was enrolled, stayed
+/// without a lineage row and was disabled for good. A database that has
+/// activated its epoch is not touched: a lineage that went missing there is a
+/// restore or a mis-pointed directory, which an operator decides.
+/// Returns whether it enrolled.
+pub async fn enroll_if_never_activated(
+    db: &Database,
+    config: &LineageConfig,
+) -> Result<bool, DatabaseError> {
+    let mut tx = db.begin().await?;
+    let mut rows = tx
+        .query("SELECT epoch FROM ingress_protocol_epoch WHERE id = 1", ())
+        .await?;
+    let epoch: Option<i64> = match rows.next().await? {
+        Some(row) => Some(row.get(0)?),
+        None => None,
+    };
+    drop(rows);
+    tx.commit().await?;
+    if epoch != Some(0) {
+        return Ok(false);
+    }
+    super::ensure_table(db).await?;
+    super::enroll(db, config).await?;
+    Ok(true)
+}
+
 /// Create the lineage table and apply the operator's one-shot action to this
 /// tenant's database, as `bootstrap_store_owner` does for a global store.
 /// Returns the old lineage UUID an `adopt=` action matched here.

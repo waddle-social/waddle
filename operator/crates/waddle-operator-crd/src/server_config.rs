@@ -305,6 +305,24 @@ pub struct S2sSpec {
     /// Optional external IPs bound to the S2S Service.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_ips: Vec<String>,
+    /// `cert-manager` `ClusterIssuer` that issues each tenant's S2S certificate. When set (and
+    /// `enabled`), the operator requests one `Certificate` per `WaddleTenant` naming the tenant
+    /// domain and each component domain (`muc.<tenantId>`, `spaces.<tenantId>`, ...) and mounts
+    /// its Secret at `/etc/waddle/s2s-tls/<tenantId>/` (`tls.crt`, `tls.key`). The issuer must
+    /// have a DNS-01 solver that follows CNAMEs and selects on the label
+    /// `waddle.social/acme-solver=dns01-delegated`, so a tenant delegates
+    /// `_acme-challenge.<name>` to `acmeDelegationDomain` instead of handing over DNS access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[x_kube(validation = "size(self) > 0 && size(self) <= 253")]
+    pub tls_cluster_issuer: Option<String>,
+    /// Zone Waddle controls that tenants delegate ACME DNS-01 to, e.g. `acme.waddle.social`.
+    /// Only used to tell a tenant which CNAME to publish
+    /// (`_acme-challenge.<name>. CNAME <name>.<acmeDelegationDomain>.`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[x_kube(
+        validation = r#"self.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') && size(self) <= 190"#
+    )]
+    pub acme_delegation_domain: Option<String>,
 }
 
 impl Default for S2sSpec {
@@ -316,6 +334,8 @@ impl Default for S2sSpec {
             service_type: S2sServiceType::default(),
             node_port: None,
             external_ips: Vec::new(),
+            tls_cluster_issuer: None,
+            acme_delegation_domain: None,
         }
     }
 }

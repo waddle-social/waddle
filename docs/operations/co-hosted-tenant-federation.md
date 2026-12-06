@@ -2,67 +2,75 @@
 
 One `waddle-server` process can host several tenants, each its own XMPP
 domain (`waddle.social`, `rawkode.chat`, …). This runbook covers how the
-accounts of one tenant join rooms of another tenant **on the same process**,
-for example `rawkode@rawkode.chat` in `chat@muc.waddle.social`. Federation
-with independently operated servers is S2S and stays off
+accounts of one tenant reach another tenant **on the same process**, for
+example `rawkode@rawkode.chat` browsing `waddle.social` or joining
+`chat@muc.waddle.social`. Federation with independently operated servers is
+S2S and stays off
 ([federation rollout](federation-2047-rollout.md#activation-is-out-of-scope)).
 
 ## How it works
 
-To every other tenant, an account is a remote principal, exactly as an
-account of another server reached over S2S would be. A stanza that
-`rawkode@rawkode.chat/web` sends to `chat@muc.waddle.social` is not
-delivered as local traffic. It is handed to the same room host that serves
-occupants arriving on an inbound S2S stream
-(`server/crates/waddle-server/src/server/routes/websocket/co_hosted_rooms.rs`).
+To every other tenant, an account is a remote principal, and the other
+tenants are remote servers, exactly as an account of another server reached
+over S2S would see them. S2S runs in open admission mode, so no list of peers
+is needed: any tenant of the process reaches any other. A stanza that
+`rawkode@rawkode.chat/web` sends to the server domain, the Spaces service or
+the MUC service of `waddle.social` is not delivered as local traffic. It goes
+through the S2S router's own reachability decision and is answered by the same
+handlers that serve a stanza arriving on an inbound S2S stream
+(`server/crates/waddle-server/src/server/routes/websocket/co_hosted.rs`).
 No network S2S, DNS or certificate is involved, because this process
 authenticated the account itself.
 
-- **Mutual consent.** Two tenants federate only when each lists the other in
-  `spec.federation.peers` of its `WaddleTenant`. If either does not, the
-  sender's home answers `remote-server-not-found`, as it does for any domain
-  it has no route to.
+- **Server domain.** `disco#info` answers the `server`/`im` identity and
+  `disco#info`, as to a remote server. `disco#items` lists the MUC and Spaces
+  services. A ping answers. A node of the server domain is `item-not-found`,
+  and every other request is `service-unavailable`.
+- **Spaces service.** Discovery, listing the Spaces open to other servers
+  and their rooms, and the other reviewed operations are decided for the guest
+  as for a remote principal. A Space is reached only while its `federated`
+  setting is on, and is otherwise `item-not-found`.
 - **Room opt-in.** A room is reached only while its `federated` setting
   (`{urn:waddle:roomconfig}federated`, "Federated" in room settings) is on.
   Any other room answers `item-not-found`, like a room that does not exist.
   A guest never creates a room.
 - **The room's rules apply.** Bans and members-only are enforced, and member
   affiliations granted to the guest's bare JID are honoured. Owner, admin and
-  moderator standing are never honoured for a guest: a peer tenant is not a
+  moderator standing are never honoured for a guest: another tenant is not a
   trusted home (ADR-0020 D8), so the room refuses to grant them.
-- **What the room's tenant learns.** The guest's full JID, its reduced
-  presence (show, status, priority, caps) and the messages it sends to the
-  room, the same as from any remote occupant. Only the room's own answers
-  and traffic reach the guest. A guest's direct messages, presence and IQs
-  addressed to the other tenant's accounts, server domain or other services
-  (Spaces, upload, push) are not routed (`remote-server-not-found`).
-  The same holds between tenants that do not federate, rooms included.
-  A domain of another tenant of the process is never offered to S2S,
-  whether S2S is enabled or not: it is answered as a domain with no route.
+- **Other services.** Upload, push, the community and extension services and
+  the call mixer are refused with `service-unavailable`, as to a remote
+  principal.
+- **What the other tenant learns.** The guest's full JID, its reduced
+  presence (show, status, priority, caps) and the messages it sends to a
+  room, the same as from any remote occupant. Only the other tenant's own
+  answers and traffic reach the guest. An account of the other tenant, its
+  roster, vCard, inbox, archive and uploads are not reached: a stanza for
+  one is answered `remote-server-not-found`, as for a domain with no route.
+  A domain of another tenant of the process is never offered to S2S, whether
+  S2S is enabled or not.
 - **Advertisement.** The home server lists `urn:waddle:s2s:0` in its
-  `disco#info` to the accounts of a tenant that federates with at least one
-  other tenant. Clients then offer "Join a room on another server" and list
-  remote rooms.
+  `disco#info` to the accounts of every tenant when S2S client federation is
+  supported, or when the process hosts more than one tenant. Clients then offer
+  "Join a room on another server" and list remote rooms and Spaces.
 - **Leaving.** When the guest's connection ends, its cleanup removes it from
   every room of the process that seats it, the other tenant's included.
 
 ## Limits
 
-- Only rooms of the default tenant (`WADDLE_DEFAULT_TENANT_ID`, on
-  waddle-next `waddle.social`) host guests. A room of another tenant answers
-  `service-unavailable`, because grant decisions are still made for the
-  default tenant's account domain alone. Lifting this depends on tenant-scoped
-  rooms and grants.
-  The default tenant's own accounts are still shown `urn:waddle:s2s:0`
-  (its room owners need the "Federated" setting), but their joins of a peer
-  tenant's rooms answer `service-unavailable`.
-- Withdrawing federation (removing a peer) stops every new request at
-  once, but a guest already seated stays until it leaves or its connection
-  ends. Its leave is still honoured. Nothing sweeps seated guests on reload.
-- On a deployment with a PostgreSQL host-grant store, the grant attachment
-  reads the federation peers from startup. After changing `federation.peers`
-  there, restart the server, or guests' messages to rooms an enrolled scope
-  manages are refused. waddle-next (Turso and OpenFGA) has no such store.
+- Only the rooms and Spaces of the default tenant
+  (`WADDLE_DEFAULT_TENANT_ID`, on waddle-next `waddle.social`) host guests.
+  The MUC and Spaces services of another tenant answer `service-unavailable`
+  (its server domain still answers discovery, listing them as it lists them
+  to a remote peer), because grant decisions are still made for the default
+  tenant's account domain alone. Lifting this depends on tenant-scoped rooms
+  and grants.
+- `federation.peers` in a `WaddleTenant` is no longer read to decide who can
+  reach whom. The server still refuses a malformed entry, and the operator
+  still projects the field; it has no other effect.
+- Event notifications for a Space subscription that a guest of another tenant
+  made are not delivered: they leave through the S2S router, which never routes
+  to a domain this process serves.
 - A single replica, or clustering off, as on waddle-next. A room another
   replica holds is not reached through this path.
 - A guest's display name reaches the room only once room presence carries
@@ -71,30 +79,11 @@ authenticated the account itself.
 
 ## Enabling it for `rawkode.chat` and `waddle.social`
 
-1. Add the peers to both tenants (in this repository:
-   `infrastructure/waddle.cloud/gitops/waddle-next/waddletenant-*.yaml`):
-
-   ```yaml
-   # waddletenant-waddle-social.yaml
-   spec:
-     federation:
-       peers:
-         - rawkode.chat
-   ---
-   # waddletenant-rawkode-chat.yaml
-   spec:
-     federation:
-       peers:
-         - waddle.social
-   ```
-
-   The operator projects `federation` into the tenant manifest. The server
-   reloads `/etc/waddle/tenants` within 5 s, without a restart.
-2. Roll out an operator whose CRD knows `spec.federation`. Without it the API
-   server prunes the field.
-3. An owner of each room that should accept guests turns its "Federated"
-   setting on (room settings, or a `muc#owner` form submitting
-   `{urn:waddle:roomconfig}federated=1`).
+Nothing needs configuring: tenants of one process reach each other as soon as
+the process hosts them. An owner of each room that should accept guests turns
+its "Federated" setting on (room settings, or a `muc#owner` form submitting
+`{urn:waddle:roomconfig}federated=1`), and the owner of each Space that
+should be listed does the same for the Space.
 
 No DNS record, certificate or S2S setting is needed for this. The
 prerequisites below are needed only to federate with servers *outside* this
@@ -118,13 +107,13 @@ configured, and enabling S2S is the separate activation decision G22.
   ```
 
   The same goes for `waddle.social` and `muc.waddle.social`.
-- A certificate whose subjectAltName covers each S2S domain itself:
-  `rawkode.chat` and `muc.rawkode.chat`, not only `waddle.rawkode.chat` as
-  today. `rawkode.chat` apex DNS lives in the rawkode-academy repository
-  (`infrastructure/dns/domains/rawkode.chat.cue`).
+- A certificate whose subjectAltName covers each S2S domain itself
+  (`rawkode.chat`, `muc.rawkode.chat`, `spaces.rawkode.chat`). The operator
+  issues one per tenant over delegated DNS-01 and the tenant never grants DNS
+  access: [tenant domain onboarding](tenant-domain-onboarding.md).
 - S2S itself is single-tenant today. `s2s.toml` `local_domains` must be
   served by the process's own `XmppConfig` (the default tenant), so
   `rawkode.chat` cannot be an S2S local domain yet. Admission also refuses a
   peer that is a local domain, so two tenants of one process can never be
-  each other's S2S peers. That is why tenants of one process federate through
-  the path above.
+  each other's S2S peers. That is why tenants of one process reach each other
+  through the path above.

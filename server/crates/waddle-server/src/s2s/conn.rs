@@ -54,6 +54,6 @@ pub use peer_stream::{AuthenticationStrength, StreamDirection, TlsParameters, Ve
 pub use service::{ConnectError, S2sHandle, S2sService, ServiceOptions, ShutdownReport};
 pub use sink::{RefuseAllStanzas, SinkVerdict, SinkWait, StanzaSink, StreamEnd, Waited};
 pub use startup::{
-    check_inherited_listener, check_inherited_listener_in, check_local_domains, load_config,
-    load_enabled_config, load_enabled_config_from, StartupError, S2S_LISTENER_NAME,
+    check_inherited_listener, check_inherited_listener_in, load_config, load_enabled_config,
+    load_enabled_config_from, unserved_local_domains, StartupError, S2S_LISTENER_NAME,
 };

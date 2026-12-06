@@ -14,7 +14,7 @@ extension SessionCoordinator {
     /// Eligibility shared by the sidebar and room call controls. The actual
     /// call send also requires the room's self-presence.
     func canRequestGroupCall(in room: BareJID) -> Bool {
-        connection == .online && !isStopped && !calls.state.isLive
+        connection == .online && !isStopped && !calls.state.isLive && !calls.isLineBusy
             && !isFenced(room) && !directory.hasLeft(room)
             && !calls.roomsWithoutCallService.contains(room)
     }

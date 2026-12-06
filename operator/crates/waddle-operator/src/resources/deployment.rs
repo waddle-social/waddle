@@ -27,6 +27,10 @@ use crate::error::OperatorError;
 use crate::resources::config_map::TENANTS_MOUNT_PATH;
 use crate::resources::labels;
 use crate::resources::secret;
+use crate::tenant_s2s_tls::{
+    checksum_of as s2s_tls_checksum, ANNOTATION_S2S_CONFIG_CHECKSUM,
+    ANNOTATION_TENANT_S2S_TLS_CHECKSUM,
+};
 use crate::tenant_secrets::{TenantSecretPlan, ANNOTATION_TENANT_SECRETS_CHECKSUM};
 
 /// Annotation key storing the desired workload spec + config + secret digest.
@@ -73,6 +77,12 @@ pub fn build_deployment(
     }
     if let Some(digest) = TenantSecretPlan::checksum_of(&bindings.tenant_secret_mounts) {
         pod_annotations.insert(ANNOTATION_TENANT_SECRETS_CHECKSUM.to_owned(), digest);
+    }
+    if let Some(digest) = s2s_tls_checksum(&bindings.s2s_tls_mounts) {
+        pod_annotations.insert(ANNOTATION_TENANT_S2S_TLS_CHECKSUM.to_owned(), digest);
+    }
+    if let Some(digest) = &bindings.s2s_config_checksum {
+        pod_annotations.insert(ANNOTATION_S2S_CONFIG_CHECKSUM.to_owned(), digest.clone());
     }
     if let Some(fp) = &bindings.session_key_fingerprint {
         pod_annotations.insert(
@@ -251,6 +261,12 @@ fn build_ports(ws: &WaddleServer) -> Vec<ContainerPort> {
             ..ContainerPort::default()
         });
     }
+    ports.push(ContainerPort {
+        name: Some(crate::tenant_serving::ADMIN_PORT_NAME.to_owned()),
+        container_port: crate::tenant_serving::ADMIN_PORT,
+        protocol: Some("TCP".to_owned()),
+        ..ContainerPort::default()
+    });
     if ws.spec.s2s.enabled {
         ports.push(ContainerPort {
             name: Some("xmpp-s2s".to_owned()),
@@ -618,6 +634,29 @@ fn build_storage_and_mounts(
     // reports it instead. 0440 plus the pod's fsGroup 1000 lets the server (uid 1000) read
     // the files and nobody else.
     for mount in &bindings.tenant_secret_mounts {
+        volumes.push(Volume {
+            name: mount.volume_name(),
+            secret: Some(SecretVolumeSource {
+                secret_name: Some(mount.secret_name.clone()),
+                default_mode: Some(0o440),
+                optional: Some(true),
+                ..SecretVolumeSource::default()
+            }),
+            ..Volume::default()
+        });
+        mounts.push(VolumeMount {
+            name: mount.volume_name(),
+            mount_path: mount.mount_path(),
+            read_only: Some(true),
+            ..VolumeMount::default()
+        });
+    }
+
+    // One read-only Secret volume per tenant S2S certificate, at `<root>/<tenantId>/`.
+    // `optional` lets the pod start before cert-manager has issued the certificate; the
+    // tenant's `S2sCertificateReady` condition reports it, and `s2s.toml` credentials are read
+    // when S2S starts.
+    for mount in &bindings.s2s_tls_mounts {
         volumes.push(Volume {
             name: mount.volume_name(),
             secret: Some(SecretVolumeSource {

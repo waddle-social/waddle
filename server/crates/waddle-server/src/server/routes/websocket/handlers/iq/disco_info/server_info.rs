@@ -80,7 +80,7 @@ pub(super) async fn handle_server_disco_info<'a>(
     if req.node.is_none()
         && req.target_to.unwrap_or(req.domain) == req.domain
         && (state.deps.remote_route.supports_client_federation()
-            || crate::server::routes::websocket::co_hosted_rooms::federates(state, req.domain))
+            || crate::server::routes::websocket::co_hosted::federates(state, req.domain))
     {
         features.push(Feature::new(HOME_FEDERATION_FEATURE));
     }

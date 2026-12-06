@@ -126,8 +126,8 @@ impl RemotePrincipal {
     }
 
     /// A bound resource of an account of another tenant this server process
-    /// hosts, as a room of a tenant that federates with it sees it
-    /// (`server::routes::websocket::co_hosted_rooms`). No stream carried
+    /// hosts, as another tenant's rooms, Spaces and server domain see it
+    /// (`server::routes::websocket::co_hosted`). No stream carried
     /// its request: this process authenticated the account, so its evidence
     /// is [`crate::permissions::host_grant::StreamEvidence::co_hosted`], and
     /// its home is the address's domain.

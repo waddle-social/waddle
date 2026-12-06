@@ -1,6 +1,7 @@
 use waddle_operator_crd::{ContentDigest, RestrictedRuntimeSpec};
 
 use crate::external_crds::DiscoveredEsoVersion;
+use crate::tenant_s2s_tls::S2sTlsMount;
 use crate::tenant_secrets::TenantSecretMount;
 
 /// Resolved non-secret storage binding for pod manifests.
@@ -111,4 +112,9 @@ pub struct ResolvedRuntimeBindings {
     /// Tenant Secrets mounted as per-tenant secret directories, ordered by tenant id.
     /// Secret names only; values are never read.
     pub tenant_secret_mounts: Vec<TenantSecretMount>,
+    /// Tenant S2S TLS Secrets mounted at `/etc/waddle/s2s-tls/<tenantId>/`, ordered by tenant
+    /// id. Empty unless the server sets `s2s.tlsClusterIssuer`.
+    pub s2s_tls_mounts: Vec<S2sTlsMount>,
+    /// Checksum of the `s2s.toml` ConfigMap; a change rolls the pods.
+    pub s2s_config_checksum: Option<String>,
 }

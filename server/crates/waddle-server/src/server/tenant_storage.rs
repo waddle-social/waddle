@@ -57,9 +57,23 @@ async fn open_verified(
     tenant_id: &TenantId,
 ) -> anyhow::Result<(TenantServices, Option<LineageUuid>)> {
     let (services, matched) = open_and_bootstrap(factory, lineage_config, tenant_id).await?;
-    lineage::verify_tenant(services.db.global(), lineage_config)
-        .await
-        .with_context(|| format!("verify the lineage of tenant '{tenant_id}'"))?;
+    match lineage::verify_tenant(services.db.global(), lineage_config).await {
+        Ok(_) => {}
+        Err(DatabaseError::Lineage(LineageError::MissingRow))
+            if lineage::enroll_if_never_activated(services.db.global(), lineage_config)
+                .await
+                .with_context(|| format!("enroll the new database of tenant '{tenant_id}'"))? =>
+        {
+            info!(tenant_id = %tenant_id, "enrolled the lineage of a tenant database that has never served");
+            lineage::verify_tenant(services.db.global(), lineage_config)
+                .await
+                .with_context(|| format!("verify the lineage of tenant '{tenant_id}'"))?;
+        }
+        Err(error) => {
+            return Err(anyhow::Error::new(error)
+                .context(format!("verify the lineage of tenant '{tenant_id}'")));
+        }
+    }
     Ok((services, matched))
 }
 

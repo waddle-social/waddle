@@ -54,6 +54,11 @@ pub fn build_config_map(
         TENANT_SECRETS_MOUNT_ROOT.to_owned(),
     );
 
+    data.insert(
+        "WADDLE_ADMIN_ADDR".to_owned(),
+        format!("0.0.0.0:{}", crate::tenant_serving::ADMIN_PORT),
+    );
+
     if let Some(uuid) = &bindings.deployment_uuid {
         data.insert("WADDLE_DEPLOYMENT_UUID".to_owned(), uuid.clone());
     }

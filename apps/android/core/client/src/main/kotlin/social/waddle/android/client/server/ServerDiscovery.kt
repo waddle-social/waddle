@@ -55,7 +55,20 @@ class ServerDiscovery(
         .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
 
-    suspend fun discover(input: String): Result<String> {
+    /**
+     * Never throws except for coroutine cancellation: whatever the lookup,
+     * the network or the native library does wrong becomes a failed
+     * [Result], so a bad server can only ever show an error, not crash.
+     */
+    suspend fun discover(input: String): Result<String> = try {
+        discoverOrThrow(input)
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (failure: Exception) {
+        Result.failure(ServerDiscoveryException(ServerDiscoveryError.UNREACHABLE, failure))
+    }
+
+    private suspend fun discoverOrThrow(input: String): Result<String> {
         val handle = try {
             lookup(input)
         } catch (failure: WaddleHomeServerInputException) {

@@ -66,6 +66,7 @@
   "extensions": {
     "enabledPlugins": [
       "ai-chatbot",
+      "github",
       "jev-judgments"
     ],
     "approvedProviders": [
@@ -86,6 +87,25 @@
           "provider": "openrouter"
         }
       },
+      "github": {
+        "config": {
+          "admins": [
+            "rawkode@waddle.social"
+          ]
+        },
+        "providerRoomGrants": [
+          "github-actions@muc.waddle.social"
+        ],
+        "providerWebhooks": {
+          "github": {
+            "secretFile": "/etc/waddle/tenant-secrets/waddle.social/github-webhook",
+            "eventHeader": "x-github-event",
+            "deliveryHeader": "x-github-delivery",
+            "signatureHeader": "x-hub-signature-256",
+            "signaturePrefix": "sha256="
+          }
+        }
+      },
       "jev-judgments": {
         "config": {
           "credential_name": "default",
@@ -97,6 +117,6 @@
     }
   },
   "hostnames": [
-    "next.apps.waddle.chat"
+    "xmpp.waddle.social"
   ]
 }

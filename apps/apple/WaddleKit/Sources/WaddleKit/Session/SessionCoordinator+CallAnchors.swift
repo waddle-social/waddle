@@ -67,7 +67,7 @@ extension SessionCoordinator {
             people: rows.isEmpty && isOurs ? ["You"] : rows.map { $0.isSelf ? "You" : $0.name },
             hasVideo: calls.groupPresence.media[room]?.video ?? anchor.hasVideo,
             isOurs: isOurs,
-            isBusy: calls.state.isLive,
+            isBusy: calls.state.isLive || calls.isLineBusy,
             canJoin: canJoinGroupCall(in: room)
         )
     }

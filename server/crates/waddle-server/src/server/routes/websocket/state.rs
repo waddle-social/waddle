@@ -1455,7 +1455,7 @@ pub struct WebSocketState {
     pub(crate) muji_session_rooms: super::handlers::iq::MujiSessionRooms,
     /// The room host through which the accounts of the other tenants this
     /// process hosts reach its rooms, as remote occupants.
-    pub(crate) co_hosted_rooms: super::co_hosted_rooms::CoHostedRooms,
+    pub(crate) co_hosted: super::co_hosted::CoHosted,
     /// The tenants of the live routing table, by every domain they serve.
     pub(crate) tenants: super::tenancy::TenantContexts,
     /// Explicit SASL2 negotiation switch for isolated protocol fixtures.

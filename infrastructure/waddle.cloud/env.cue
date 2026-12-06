@@ -133,6 +133,8 @@ schema.#Project & {
 					sample_git_sha="1111111111111111111111111111111111111111"
 					sample_ai_digest="sha256:2222222222222222222222222222222222222222222222222222222222222222"
 					sample_jev_digest="sha256:3333333333333333333333333333333333333333333333333333333333333333"
+					sample_github_digest="sha256:4444444444444444444444444444444444444444444444444444444444444444"
+					python3 -m unittest discover -s scripts -p 'test_check_published_substitutions.py'
 					kubectl kustomize gitops > /dev/null
 					kubectl kustomize gitops/waddle-operator > /dev/null
 					image_config="$(mktemp)"
@@ -147,17 +149,18 @@ schema.#Project & {
 					  fi
 					}
 					image_keys="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "waddle-next-server-image" and .metadata.namespace == "flux-system") | .data | keys | sort | join(",")' "${image_config}")"
-					expect "the waddle-next-server-image ConfigMap keys" "${image_keys}" "WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST,WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST,WADDLE_NEXT_SERVER_GIT_SHA,WADDLE_NEXT_SERVER_IMAGE_DIGEST"
+					expect "the waddle-next-server-image ConfigMap keys" "${image_keys}" "WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST,WADDLE_NEXT_EXT_GITHUB_DIGEST,WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST,WADDLE_NEXT_SERVER_GIT_SHA,WADDLE_NEXT_SERVER_IMAGE_DIGEST"
 					kubectl kustomize gitops/waddle-next \
-					  | env -i PATH="${PATH}" WADDLE_NEXT_SERVER_IMAGE_DIGEST="${sample_digest}" WADDLE_NEXT_SERVER_GIT_SHA="${sample_git_sha}" WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST="${sample_ai_digest}" WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST="${sample_jev_digest}" flux envsubst --strict \
+					  | env -i PATH="${PATH}" WADDLE_NEXT_SERVER_IMAGE_DIGEST="${sample_digest}" WADDLE_NEXT_SERVER_GIT_SHA="${sample_git_sha}" WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST="${sample_ai_digest}" WADDLE_NEXT_EXT_GITHUB_DIGEST="${sample_github_digest}" WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST="${sample_jev_digest}" flux envsubst --strict \
 					  > "${next_render}"
 					server='select(.kind == "WaddleServer" and .metadata.name == "waddle")'
 					expect "the WaddleServer image digest" "$(yq "${server} | .spec.image.digest" "${next_render}")" "${sample_digest}"
 					expect "the ai-chatbot module digest" "$(yq "${server} | .spec.extensions.modules[] | select(.name == \"ai-chatbot\") | .digest" "${next_render}")" "${sample_ai_digest}"
+					expect "the github module digest" "$(yq "${server} | .spec.extensions.modules[] | select(.name == \"github\") | .digest" "${next_render}")" "${sample_github_digest}"
 					expect "the jev-judgments module digest" "$(yq "${server} | .spec.extensions.modules[] | select(.name == \"jev-judgments\") | .digest" "${next_render}")" "${sample_jev_digest}"
 					echo "GitOps directories render."
 				"""#]
-			inputs: ["gitops/**", "env.cue"]
+			inputs: ["gitops/**", "scripts/check_published_substitutions.py", "scripts/test_check_published_substitutions.py", "env.cue"]
 		}
 		gitopsPush: schema.#Task & {
 			dependsOn: [gitopsRender]
@@ -173,6 +176,18 @@ schema.#Project & {
 					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
 					echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
+					# Gate: infra-waddle-next substitutes ${WADDLE_NEXT_*} from the
+					# ConfigMap the server pipeline publishes. Refuse to publish a
+					# bundle that needs a key that ConfigMap does not carry yet, since
+					# it would substitute empty and block the whole kustomization.
+					published="$(mktemp -d)"
+					if ! flux pull artifact oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image:latest -o "${published}"; then
+					  echo "gitopsPush: cannot pull oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image:latest." >&2
+					  echo "It may not exist yet (fresh environment) or be unreachable. Run waddle-server-default (publishWaddleNextServerImage) to publish it, then re-run this cloud job." >&2
+					  exit 1
+					fi
+					python3 scripts/check_published_substitutions.py gitops/waddle-next "${published}"
+
 					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops:latest \
 					  --path=./gitops \
 					  --source="$(git config --get remote.origin.url)" \
@@ -183,7 +198,7 @@ schema.#Project & {
 					  --source="$(git config --get remote.origin.url)" \
 					  --revision="$(git rev-parse --short HEAD)"
 				"""#]
-			inputs: ["gitops/**", "env.cue"]
+			inputs: ["gitops/**", "scripts/check_published_substitutions.py", "env.cue"]
 		}
 		// Record the GitOps artifact push as a Grafana organization
 		// annotation. Flux reconciliation is asynchronous, so this marks the

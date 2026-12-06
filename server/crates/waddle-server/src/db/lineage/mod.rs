@@ -19,8 +19,8 @@ pub use registry::{
     LineageRegistryBuilder, LineageRegistryEntry, LineageReport, LineageStatus, LineageTopology,
 };
 pub use tenant::{
-    adopt_tenant_if_matched, bootstrap_tenant, tenant_lineage_registry, verify_tenant,
-    TenantLineageAttestor,
+    adopt_tenant_if_matched, bootstrap_tenant, enroll_if_never_activated, tenant_lineage_registry,
+    verify_tenant, TenantLineageAttestor,
 };
 
 #[cfg(test)]

@@ -26,8 +26,8 @@ final class SystemCallCenter: NSObject {
         var isReady: @MainActor (String) -> Bool
         var state: @MainActor () -> CallState
         var isFinished: @MainActor (String) -> Bool
-        /// The name to show for a person or a room.
-        var name: @MainActor (ConversationID) -> String
+        /// The name to show for a call's person or room.
+        var name: @MainActor (SystemCall) -> String
     }
 
     var handlers: Handlers?
@@ -50,9 +50,13 @@ final class SystemCallCenter: NSObject {
         provider.setDelegate(self, queue: .main)
     }
 
-    /// Every push is reported before restoration or any other asynchronous work.
+    /// Every push is reported before restoration or any other asynchronous
+    /// work. One that is not `isAnswerable` (no account here could take
+    /// the call) is reported and ended like one that is already over.
     @discardableResult
-    func receive(_ push: CallPush?, callerName: String, completion: @escaping @MainActor () -> Void) -> PushedCall.Verdict {
+    func receive(
+        _ push: CallPush?, callerName: String, isAnswerable: Bool = true, completion: @escaping @MainActor () -> Void
+    ) -> PushedCall.Verdict {
         guard let push else {
             let id = UUID()
             let update = CXCallUpdate()
@@ -68,7 +72,7 @@ final class SystemCallCenter: NSObject {
         }
         let result = tracker.pushed(
             sid: push.sid, conversation: push.conversation, isVideo: push.isVideo,
-            isExpired: push.isExpired(at: .now), isFinished: handlers?.isFinished(push.sid) ?? false,
+            isExpired: push.isExpired(at: .now), isFinished: !isAnswerable || handlers?.isFinished(push.sid) ?? false,
             state: handlers?.state() ?? .idle)
         for update in result.updates { tell(update, callerName: callerName, completion: completion) }
         audio.setOwner(tracker.audioOwner)
@@ -84,11 +88,6 @@ final class SystemCallCenter: NSObject {
         for update in tracker.pushExpired(sid: sid) { tell(update) }
         audio.setOwner(tracker.audioOwner)
         return tracker.isAwaitingSlot && tracker.managedCall?.sid == sid
-    }
-
-    func sessionEnded() {
-        for update in tracker.sessionEnded() { tell(update) }
-        audio.setOwner(tracker.audioOwner)
     }
 
     /// The directory can name a call after the push has already reported it.
@@ -198,7 +197,7 @@ final class SystemCallCenter: NSObject {
     private func describe(_ call: SystemCall, callerName: String? = nil) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = handle(for: call)
-        update.localizedCallerName = callerName ?? handlers?.name(call.conversation)
+        update.localizedCallerName = callerName ?? handlers?.name(call)
             ?? DirectoryStore().title(for: call.conversation)
         update.hasVideo = call.isVideo
         update.supportsHolding = false

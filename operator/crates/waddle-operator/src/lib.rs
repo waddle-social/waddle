@@ -38,8 +38,13 @@ pub mod tenant_ingress;
 /// Tenant manifest projection, claim arbitration, and the `<server>-tenants` ConfigMap.
 pub mod tenant_projection;
 
+/// Per-tenant S2S TLS certificates issued over delegated DNS-01 and mounted into the server pod.
+pub mod tenant_s2s_tls;
 /// Per-tenant secret directories mounted into the server pod.
 pub mod tenant_secrets;
+
+/// Server-reported tenant serving state.
+pub mod tenant_serving;
 /// Tombstones of deleted tenants and the purge requests they carry to the server.
 pub mod tenant_tombstone;
 /// Cryptographic generators, redacted secret wrappers, and keypool validators.

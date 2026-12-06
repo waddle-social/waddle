@@ -8,13 +8,13 @@ extension CallStore {
         in room: BareJID, media: CallMedia, nick: String, whileAvailable: @escaping @MainActor () -> Bool,
         canWitnessLocalStart: @escaping @MainActor () -> Bool = { false }
     ) async -> Bool {
-        guard !state.isLive, whileAvailable() else { return false }
+        guard !state.isLive, !isLineBusy, whileAvailable() else { return false }
         guard !nick.isEmpty else {
             return refuseGroupJoin("muc call needs a room jid and a nick")
         }
         let lookupEpoch = generation
         let mixer = try? await groupCallMixer(for: room)
-        guard generation == lookupEpoch, !state.isLive, whileAvailable() else { return false }
+        guard generation == lookupEpoch, !state.isLive, !isLineBusy, whileAvailable() else { return false }
         guard let mixer else {
             return refuseGroupJoin("muji session initiate failed: the room's server has no call service")
         }

@@ -425,7 +425,7 @@ impl AppState {
         &self,
         account_domain: CanonicalDomain,
     ) -> crate::permissions::host_grant::PrincipalPolicy {
-        let co_hosted = self.co_hosted_federation_homes(&account_domain);
+        let co_hosted = self.co_hosted_homes(&account_domain);
         let trusted_homes = self
             .tenant_resolver
             .trusted_homes_of_account_domain(account_domain.as_str());
@@ -454,15 +454,12 @@ impl AppState {
         self.tenant_scope(&tenant).admins.jids().to_vec()
     }
 
-    /// The account domains of the tenants this process hosts that federate
-    /// with the tenant whose accounts live at `account_domain`: their
+    /// The account domains of the other tenants this process hosts, as seen
+    /// from the tenant whose accounts live at `account_domain`: their
     /// accounts reach that tenant's federated rooms as remote principals.
     /// Read from the live routing table, so a manifest change applies to
     /// the next decision.
-    pub fn co_hosted_federation_homes(
-        &self,
-        account_domain: &CanonicalDomain,
-    ) -> Vec<CanonicalDomain> {
+    pub fn co_hosted_homes(&self, account_domain: &CanonicalDomain) -> Vec<CanonicalDomain> {
         let Some(tenant) = self
             .tenant_resolver
             .tenant_for_account_domain(account_domain.as_str())
@@ -470,7 +467,7 @@ impl AppState {
             return Vec::new();
         };
         self.tenant_resolver
-            .co_hosted_peers(&tenant.tenant_id)
+            .co_hosted_tenants_of(&tenant.tenant_id)
             .into_iter()
             .filter_map(|peer| CanonicalDomain::parse_canonical(peer.xmpp_domain.as_str()).ok())
             .collect()

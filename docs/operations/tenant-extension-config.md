@@ -52,3 +52,35 @@ limits. A tenant's configuration and secrets come from its own manifest only:
   so rotate a secret by changing the manifest or restarting the pod.
 - `modules` keys for plugins the tenant does not enable are ignored; a key
   that is not a valid plugin id disables the tenant's extensions.
+
+## Enabling the GitHub webhook for a tenant
+
+`POST /webhooks/providers/github/github` answers 503 until the tenant has the
+`github` plugin loaded and a webhook secret bound to it. On waddle-next, for a
+tenant `<id>`:
+
+1. Make sure the server's catalog (`WaddleServer.spec.extensions.modules`)
+   carries `github`; its digest is `WADDLE_NEXT_EXT_GITHUB_DIGEST` in the
+   `waddle-next-server-image` ConfigMap, written by the server pipeline.
+2. Create the secret item key. Add a Secret in the tenant's namespace (an
+   `ExternalSecret` such as `waddle-social-tenant-secrets-external-secret.yaml`)
+   holding the webhook secret under the key `github-webhook`; the key name is
+   the file name.
+3. Point the tenant at it with `spec.secretRef.name`. The operator mounts the
+   Secret at `/etc/waddle/tenant-secrets/<id>/`. Adding a `secretRef` changes
+   the pod template, so the server pod rolls once.
+4. In the tenant's `spec.extensions`, add `github` to `enabledPlugins` and
+   define `modules.github`: `config.admins`, `providerRoomGrants` (rooms on
+   `muc.<id>`) and `providerWebhooks.github.secretFile:
+   /etc/waddle/tenant-secrets/<id>/github-webhook` with the GitHub header
+   names (`x-github-event`, `x-github-delivery`, `x-hub-signature-256`,
+   `sha256=`).
+5. In the GitHub App's settings set the webhook URL to
+   `https://xmpp.waddle.social/webhooks/providers/github/github` (the host
+   serving the tenant) and the same secret.
+
+Rotate the secret by updating the 1Password item, letting the ExternalSecret
+sync, and restarting the server pod (`kubectl -n waddle-next rollout restart` on the WaddleServer's Deployment),
+because secret files are read when the tenant runtime is built. A bad
+`providerRoomGrants` domain or an unreadable secret file disables the tenant's
+whole extension runtime, ai-chatbot and jev-judgments included.

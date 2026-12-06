@@ -43,6 +43,9 @@ extension CallStore {
     func answerAfterTieBreakSlotMoved(_ event: CallEvent, media: CallMedia, previous: OutgoingCall, epoch: Int) async {
         guard generation == epoch, !recentlyAbortedSids.contains(event.sid), !isFinished(sid: event.sid) else { return }
         if case .ended(sid: previous.sid, reason: .expired) = state {
+            // Another account's call took the line meanwhile: as any
+            // proposal that finds it taken, this one gets no answer.
+            guard !isLineBusy else { return markFinished(sid: event.sid) }
             cancelTimers()
             transition(.incoming(IncomingCall(from: event.from, sid: event.sid, media: media)))
             guard await port.peerReceivesOurPresence(event.from.bare) else { return }

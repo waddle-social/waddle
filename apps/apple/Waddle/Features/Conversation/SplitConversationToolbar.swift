@@ -87,7 +87,7 @@ struct ConversationToolbarActions {
     var canCall: Bool {
         conversation.isRoom
             ? session.canJoinGroupCall(in: conversation.jid)
-            : !session.calls.state.isLive && session.connection == .online
+            : !session.calls.state.isLive && !session.calls.isLineBusy && session.connection == .online
     }
 
     var roomHasCall: Bool {

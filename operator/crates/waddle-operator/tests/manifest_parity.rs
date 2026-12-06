@@ -1097,6 +1097,8 @@ fn extension_catalog_parses_under_the_server_config_shape() {
         occupant_id_fingerprint: None,
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
+        s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     };
     let cm = build_config_map(&ws, &bindings).expect("configmap");
     let raw = cm

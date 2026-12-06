@@ -13,7 +13,7 @@ use serde_json::json;
 use waddle_operator_crd::{
     unresolved_admins, validate_tenant_ingress_against_server, validate_tenant_spec,
     AuthzBackendKind, TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase,
-    WaddleTenant, WaddleTenantPhase, WaddleTenantStatus,
+    WaddleTenant, WaddleTenantPhase, WaddleTenantStatus, TENANT_S2S_TLS_MOUNT_ROOT,
 };
 
 use crate::error::OperatorError;
@@ -30,7 +30,11 @@ use crate::tenant_projection::{
     apply_projection_config_map, delete_projection_config_map, find_claim_conflict,
     sync_server_tenants_config_map, withdraw_projection_config_map, ServerTenantSnapshot,
 };
+use crate::tenant_s2s_tls::{
+    reconcile_tenant_s2s_certificate, s2s_certificate_name, S2sCertificateOutcome,
+};
 use crate::tenant_secrets::{load_tenant_secret_plan, secret_key_names, SecretMountRefusal};
+use crate::tenant_serving;
 use crate::tenant_tombstone::{
     load_tombstones, record_tombstone, remove_tombstone, TenantTombstone,
     ADOPT_RETAINED_DATA_ANNOTATION, CONFIRM_PURGED_ANNOTATION,
@@ -492,7 +496,7 @@ pub async fn reconcile_tenant(
     status_fields.dns_records = dns_plan.records;
     status_fields.auth_redirect_uris = dns_plan.auth_redirect_uris;
 
-    let (phase, requeue_secs, ready_cond, tls_cond, ingress_cond, warning_event) =
+    let (mut phase, mut requeue_secs, ready_cond, tls_cond, ingress_cond, warning_event) =
         match ingress_outcome {
             IngressReconcileOutcome::Disabled => (
                 WaddleTenantPhase::Ready,
@@ -565,6 +569,53 @@ pub async fn reconcile_tenant(
         conditions.push(scope.cond("DnsReady", status, reason, &message));
     }
     conditions.extend(enforcement_conditions(&wt, &scope));
+    match reconcile_tenant_s2s_certificate(&ctx.client, ns, &ws, &wt, &ctx.leadership).await? {
+        S2sCertificateOutcome::NotApplicable => {}
+        S2sCertificateOutcome::Ready { dns_names } => conditions.push(scope.cond(
+            "S2sCertificateReady",
+            "True",
+            "Issued",
+            &format!(
+                "S2S certificate {} covers {} and is mounted at {}/{}",
+                s2s_certificate_name(cr_name),
+                dns_names.join(", "),
+                TENANT_S2S_TLS_MOUNT_ROOT,
+                wt.spec.tenant_id
+            ),
+        )),
+        S2sCertificateOutcome::Pending { message } => {
+            conditions.push(scope.cond(
+                "S2sCertificateReady",
+                "False",
+                "CertificatePending",
+                &message,
+            ));
+            requeue_secs = requeue_secs.min(PENDING_REQUEUE_SECS);
+        }
+    }
+    if phase == WaddleTenantPhase::Ready {
+        let workload = ws.metadata.name.as_deref().unwrap_or(server_name);
+        match tenant_serving::tenant_state(workload, ns, &wt.spec.tenant_id).await {
+            tenant_serving::ServingState::Serving => conditions.push(scope.cond(
+                "Serving",
+                "True",
+                "Serving",
+                "The server reports it is serving this tenant",
+            )),
+            tenant_serving::ServingState::NotServing => {
+                let message = "The server is running but has not enabled this tenant; check the \
+                               server logs for a provisioning or lineage failure"
+                    .to_owned();
+                phase = WaddleTenantPhase::Degraded;
+                conditions[0] = scope.cond("Ready", "False", "NotServing", &message);
+                conditions.push(scope.cond("Serving", "False", "NotServing", &message));
+                requeue_secs = requeue_secs.min(PENDING_REQUEUE_SECS);
+            }
+            tenant_serving::ServingState::Unknown(reason) => {
+                conditions.push(scope.cond("Serving", "Unknown", "ServerUnreachable", &reason))
+            }
+        }
+    }
     let secrets_condition = tenant_secrets_condition(&ctx, &wt, ns, server_name, &scope).await?;
     let secrets_missing = secrets_condition
         .as_ref()

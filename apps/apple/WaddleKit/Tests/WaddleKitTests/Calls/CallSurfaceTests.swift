@@ -280,4 +280,16 @@ import Testing
             #expect(CallSurface.placement(of: state, open: nil, platform: .phone, pane: nil, isOpened: true) == .dock)
         }
     }
+
+    /// Its stage, its sidebar card and its cover belong to its own
+    /// account's shell, which is not on screen.
+    @Test func aCallOnAnAccountThatIsNotShownIsAlwaysWholeInTheShellsDock() {
+        for surface in [CallSurface.dock, .sidebarCard, .split, .expanded, .fullscreen, .cover] {
+            for isInSession in [false, true] {
+                #expect(surface.dockContent(isInSession: isInSession, isInSheet: false, isOnShownAccount: false) == .call)
+            }
+            // A sheet's dock lies over the shell's, which has the video.
+            #expect(surface.dockContent(isInSession: true, isInSheet: true, isOnShownAccount: false) == .controls)
+        }
+    }
 }

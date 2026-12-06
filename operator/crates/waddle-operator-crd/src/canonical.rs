@@ -23,6 +23,12 @@ pub const TENANT_COMPONENT_PREFIXES: &[&str] = &[
     "calls",
 ];
 
+/// The component subdomain labels that take part in S2S (RFC 6120): a tenant's S2S
+/// certificate names its `tenantId` and each `<label>.<tenantId>`. The other
+/// components of [`TENANT_COMPONENT_PREFIXES`] are reached over HTTPS or by the
+/// tenant's own clients, never by a peer server.
+pub const TENANT_S2S_COMPONENT_PREFIXES: &[&str] = &["muc", "spaces"];
+
 /// Whether `text` is a DNS name the server accepts unchanged as a canonical
 /// domain: lowercase A-label text, no trailing dot, not an IP literal, valid
 /// under UTS #46 (STD3, hyphen checks, DNS lengths) and stable under the

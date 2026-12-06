@@ -165,6 +165,8 @@ fn deployment_and_companion_manifests_match_waddle_server_contracts() {
         ),
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
+        s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     };
 
     let sa = build_service_account(&ws).expect("sa");
@@ -582,6 +584,8 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         occupant_id_fingerprint: None,
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
+        s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     };
 
     let cm = build_config_map(&ws, &bindings).expect("configmap");
@@ -801,6 +805,8 @@ fn extensions_bindings() -> ResolvedRuntimeBindings {
         occupant_id_fingerprint: None,
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
+        s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     }
 }
 
@@ -1199,4 +1205,72 @@ fn tenant_secret_set_changes_roll_the_deployment_deterministically() {
     assert_eq!(one, spec_hash(vec![mount("a.example", "a-secrets")]));
     assert_ne!(one, spec_hash(vec![mount("a.example", "a-secrets-v2")]));
     assert_ne!(one, spec_hash(Vec::new()));
+}
+
+#[test]
+fn each_tenant_s2s_certificate_is_a_read_only_volume_and_rolls_the_pod() {
+    use waddle_operator::tenant_s2s_tls::{S2sTlsMount, ANNOTATION_TENANT_S2S_TLS_CHECKSUM};
+
+    let ws: WaddleServer =
+        serde_json::from_value(extensions_server_json(json!({}))).expect("valid WaddleServer JSON");
+    let validated = validate_spec(&ws.spec).expect("spec must validate");
+    let render = |mounts: Vec<S2sTlsMount>| {
+        let mut bindings = extensions_bindings();
+        bindings.s2s_tls_mounts = mounts;
+        let cm = build_config_map(&ws, &bindings).expect("configmap");
+        let digest = config_map_digest(&cm).expect("digest");
+        build_deployment(&ws, &validated, &bindings, &digest).expect("deployment")
+    };
+    let annotation = |dep: &k8s_openapi::api::apps::v1::Deployment| {
+        dep.spec
+            .as_ref()
+            .and_then(|d| d.template.metadata.as_ref())
+            .and_then(|m| m.annotations.as_ref())
+            .and_then(|a| a.get(ANNOTATION_TENANT_S2S_TLS_CHECKSUM))
+            .cloned()
+    };
+
+    assert_eq!(annotation(&render(Vec::new())), None);
+
+    let mount = S2sTlsMount {
+        tenant_id: "rawkode.chat".to_owned(),
+        secret_name: "waddle-tenant-rawkode-chat-s2s-tls".to_owned(),
+    };
+    let dep = render(vec![mount.clone()]);
+    let pod = dep
+        .spec
+        .as_ref()
+        .and_then(|d| d.template.spec.as_ref())
+        .expect("pod");
+    let volume = pod
+        .volumes
+        .iter()
+        .flatten()
+        .find(|v| v.name == mount.volume_name())
+        .expect("s2s tls volume");
+    let source = volume.secret.as_ref().expect("secret volume");
+    assert_eq!(
+        source.secret_name.as_deref(),
+        Some("waddle-tenant-rawkode-chat-s2s-tls")
+    );
+    assert_eq!(source.default_mode, Some(0o440));
+    assert_eq!(source.optional, Some(true));
+    let volume_mount = pod.containers[0]
+        .volume_mounts
+        .iter()
+        .flatten()
+        .find(|vm| vm.name == mount.volume_name())
+        .expect("s2s tls mount");
+    assert_eq!(volume_mount.mount_path, "/etc/waddle/s2s-tls/rawkode.chat");
+    assert_eq!(volume_mount.read_only, Some(true));
+    assert!(volume_mount.sub_path.is_none());
+
+    let rolled = render(vec![
+        mount,
+        S2sTlsMount {
+            tenant_id: "waddle.social".to_owned(),
+            secret_name: "waddle-tenant-waddle-social-s2s-tls".to_owned(),
+        },
+    ]);
+    assert_ne!(annotation(&dep), annotation(&rolled));
 }

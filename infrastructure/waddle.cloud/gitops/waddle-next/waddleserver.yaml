@@ -28,6 +28,11 @@ spec:
     enabled: true
     configMapName: waddle-s2s-config
     port: 5269
+    # One certificate per tenant for its S2S domains (tenant, muc., spaces.),
+    # issued by DNS-01 through the tenant's _acme-challenge CNAMEs into
+    # acme.waddle.social: docs/operations/tenant-domain-onboarding.md.
+    tlsClusterIssuer: letsencrypt-production
+    acmeDelegationDomain: acme.waddle.social
     serviceType: NodePort
     nodePort: 30269
     externalIps:
@@ -81,6 +86,17 @@ spec:
           - host.spaces.read
           - host.message.send
           - commands
+      # Artifact and grants only: the admin list, the room grants and the
+      # webhook secret are per tenant (waddletenant-waddle-social.yaml).
+      - name: github
+        registry: ghcr.io/waddle-social/waddle/extensions/github
+        digest: ${WADDLE_NEXT_EXT_GITHUB_DIGEST}
+        namespace: urn:waddle:web-integration:1
+        capabilityGrants:
+          - message.enrich
+          - host.message.send
+          - commands
+          - pubsub.publish
       - name: jev-judgments
         registry: ghcr.io/waddle-social/waddle/extensions/jev-judgments
         digest: ${WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST}
@@ -154,10 +170,6 @@ spec:
   extraEnv:
     TMPDIR: /var/lib/waddle
     WADDLE_DEFAULT_TENANT_ID: waddle.social
-    WADDLE_PROVIDER_GITHUB_WEBHOOK_EVENT_HEADER: x-github-event
-    WADDLE_PROVIDER_GITHUB_WEBHOOK_DELIVERY_HEADER: x-github-delivery
-    WADDLE_PROVIDER_GITHUB_WEBHOOK_SIGNATURE_HEADER: x-hub-signature-256
-    WADDLE_PROVIDER_GITHUB_WEBHOOK_SIGNATURE_PREFIX: sha256=
   service:
     kind: ClusterIP
     httpPort: 3000
