@@ -94,6 +94,7 @@ pub mod xep0492_chat_notification_settings;
 pub mod xep0500_muc_slow_mode;
 pub mod xep0502_muc_activity;
 pub mod xep0503_remote_metadata;
+pub mod xep0503_server_info;
 pub mod xep0503_single_membership;
 pub mod xep0503_space_images;
 pub mod xep0511_link_metadata;

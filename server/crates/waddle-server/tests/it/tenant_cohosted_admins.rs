@@ -15,6 +15,12 @@
 //!
 //! The admin commands and the server-targeted `disco#info` a tenant answers
 //! are XEP-0050 and XEP-0030 on the tenant's server JID.
+//!
+//! Such an administrator also manages the tenant from its client: it learns
+//! the tenants it administers from `waddle#administered_tenants` of its home
+//! server's `disco#info` (and no one else does), and creates and edits the
+//! other tenant's channels (visibility, membership, name) and Spaces from its
+//! own session. A non-administrator is refused.
 #![cfg(feature = "test-support")]
 
 use std::sync::Arc;
@@ -33,6 +39,14 @@ const NS_COMMANDS: &str = "http://jabber.org/protocol/commands";
 const NS_DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
 const NS_SERVER_INFO: &str = "urn:waddle:server-info:0";
 const USERS_LIST: &str = "urn:waddle:admin:users:list:0";
+const CHANNELS_CREATE: &str = "urn:waddle:admin:channels:create:0";
+const CHANNELS_UPDATE: &str = "urn:waddle:admin:channels:update:0";
+const CHANNELS_LIST: &str = "urn:waddle:admin:channels:list:0";
+const SPACES_CREATE: &str = "urn:waddle:admin:spaces:create:0";
+const SPACES_UPDATE: &str = "urn:waddle:admin:spaces:update:0";
+const SPACES_LIST: &str = "urn:waddle:admin:spaces:list:0";
+const NS_DATA_FORMS: &str = "jabber:x:data";
+const ADMINISTERED_TENANTS: &str = "waddle#administered_tenants";
 
 fn tenant(tenant_id: &str, admins: &[&str]) -> TenantManifestSpec {
     TenantManifestSpec {
@@ -357,4 +371,359 @@ fn a_co_hosted_admin_is_admitted_for_privilege_and_other_accounts_of_its_home_ar
     assert!(served("david@academy.test"));
     assert!(!served("eve@academy.test"));
     assert!(!served("bob@other.test"));
+}
+
+/// The values of the `waddle#administered_tenants` field of a `disco#info`
+/// result, in the order advertised.
+fn administered_tenants(reply: &Element) -> Vec<String> {
+    reply
+        .children()
+        .flat_map(Element::children)
+        .filter(|child| child.is("x", NS_DATA_FORMS))
+        .flat_map(Element::children)
+        .filter(|field| field.attr("var") == Some(ADMINISTERED_TENANTS))
+        .flat_map(Element::children)
+        .map(Element::text)
+        .collect()
+}
+
+#[tokio::test]
+async fn disco_lists_the_other_tenants_an_account_administers_only_to_that_account() {
+    let state = state(&tenants()).await;
+
+    // david administers waddle.test and chat.test besides his own
+    // academy.test, which is not listed among "other" tenants.
+    let david = session("david@academy.test/web");
+    let replies = dispatch_bound_iq(&state, &david, disco_info("d", "academy.test")).await;
+    let home = reply(&replies);
+    assert!(says_owner(&home), "{replies:?}");
+    assert_eq!(
+        administered_tenants(&home),
+        vec!["chat.test".to_owned(), "waddle.test".to_owned()],
+        "{replies:?}"
+    );
+
+    // The field is the home server's: the disco of an administered tenant
+    // names no other tenant.
+    let replies = dispatch_bound_iq(&state, &david, disco_info("d", "waddle.test")).await;
+    assert!(says_owner(&reply(&replies)), "{replies:?}");
+    assert!(administered_tenants(&reply(&replies)).is_empty());
+
+    // An account that administers nothing elsewhere is told of nothing, as
+    // is an account of a tenant that lists no one from outside.
+    for account in ["eve@academy.test/web", "bob@other.test/web"] {
+        let home = account.split('@').nth(1).expect("domain");
+        let home = home.split('/').next().expect("domain");
+        let replies = dispatch_bound_iq(&state, &session(account), disco_info("d", home)).await;
+        assert!(
+            administered_tenants(&reply(&replies)).is_empty(),
+            "{account}: {replies:?}"
+        );
+        assert!(!replies
+            .iter()
+            .any(|frame| frame.contains(ADMINISTERED_TENANTS)));
+    }
+
+    // A configured administrator of its own tenant only learns of no other.
+    let rawkode = session("rawkode@waddle.test/web");
+    let replies = dispatch_bound_iq(&state, &rawkode, disco_info("d", "waddle.test")).await;
+    assert!(says_owner(&reply(&replies)), "{replies:?}");
+    assert!(administered_tenants(&reply(&replies)).is_empty());
+}
+
+fn form_field(var: &str, value: &str) -> Element {
+    Element::builder("field", NS_DATA_FORMS)
+        .attr(minidom::rxml::xml_ncname!("var").to_owned(), var)
+        .append(
+            Element::builder("value", NS_DATA_FORMS)
+                .append(value)
+                .build(),
+        )
+        .build()
+}
+
+/// An XEP-0050 execute of `node` with the submit form `fields`.
+fn admin_command(node: &str, fields: &[(&str, &str)]) -> Element {
+    let mut form = Element::builder("x", NS_DATA_FORMS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "submit")
+        .append(form_field("FORM_TYPE", node));
+    for (var, value) in fields {
+        form = form.append(form_field(var, value));
+    }
+    Element::builder("command", NS_COMMANDS)
+        .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
+        .attr(minidom::rxml::xml_ncname!("action").to_owned(), "execute")
+        .append(form.build())
+        .build()
+}
+
+/// The value of the top-level field `var` of a completed command's result form.
+fn result_field(reply: &Element, var: &str) -> Option<String> {
+    reply
+        .children()
+        .filter(|child| child.is("command", NS_COMMANDS))
+        .flat_map(Element::children)
+        .filter(|child| child.is("x", NS_DATA_FORMS))
+        .flat_map(Element::children)
+        .filter(|field| field.name() == "field" && field.attr("var") == Some(var))
+        .find_map(|field| field.children().next().map(Element::text))
+}
+
+/// The value of `var` in the row of a list result whose `key_var` is `key`.
+fn listed_value(reply: &Element, key_var: &str, key: &str, var: &str) -> Option<String> {
+    let rows = reply
+        .children()
+        .filter(|child| child.is("command", NS_COMMANDS))
+        .flat_map(Element::children)
+        .filter(|child| child.is("x", NS_DATA_FORMS))
+        .flat_map(Element::children)
+        .filter(|child| child.name() == "item");
+    for row in rows {
+        let value = |var: &str| {
+            row.children()
+                .find(|field| field.attr("var") == Some(var))
+                .and_then(|field| field.children().next().map(Element::text))
+        };
+        if value(key_var).as_deref() == Some(key) {
+            return value(var);
+        }
+    }
+    None
+}
+
+fn is_error_of(reply: &Element, condition: &str) -> bool {
+    reply.attr("type") == Some("error")
+        && reply
+            .children()
+            .any(|child| child.name() == "error" && child.children().any(|c| c.name() == condition))
+}
+
+fn manifests_for_clients() -> Vec<TenantManifestSpec> {
+    let spec = |tenant_id: &str, host: &str, admins: &[&str]| TenantManifestSpec {
+        tenant_id: tenant_id.to_owned(),
+        admins: admins.iter().map(|admin| (*admin).to_owned()).collect(),
+        hostnames: vec![host.to_owned()],
+        ..Default::default()
+    };
+    vec![
+        spec("example.com", "example.com", &["admin@example.com"]),
+        spec(
+            "rawkode.chat",
+            "waddle.rawkode.chat",
+            &["admin@rawkode.chat", "david@academy.test"],
+        ),
+        spec("academy.test", "academy.test", &["david@academy.test"]),
+    ]
+}
+
+async fn register_admin_channels_and_spaces(state: &Arc<WebSocketState>) {
+    waddle_server::admin::channels::register(
+        &state.deps.protocol.command_registry,
+        Arc::clone(&state.deps.app_state),
+        Arc::clone(state),
+        Arc::clone(&state.deps.protocol.connection_registry),
+        Arc::clone(&state.deps.protocol.sm_session_registry),
+        None,
+    )
+    .await;
+    waddle_server::admin::spaces::register(
+        &state.deps.protocol.command_registry,
+        Arc::clone(&state.deps.app_state),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_co_hosted_admin_creates_and_edits_a_channel_of_another_tenant() {
+    let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
+    register_admin_channels_and_spaces(&server.state).await;
+    let mut david = server
+        .client("academy.test", "academy.test", "david", "web")
+        .await;
+
+    // david administers rawkode.chat from his own tenant's session.
+    let created = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "create",
+            admin_command(
+                CHANNELS_CREATE,
+                &[
+                    ("name", "Guests welcome"),
+                    ("is_public", "1"),
+                    ("members_only", "1"),
+                ],
+            ),
+        )
+        .await;
+    assert_eq!(created.attr("type"), Some("result"), "{created:?}");
+    assert_eq!(result_field(&created, "is_public").as_deref(), Some("1"));
+    assert_eq!(result_field(&created, "members_only").as_deref(), Some("1"));
+    let channel = result_field(&created, "channel_jid").expect("the channel's address");
+    assert!(channel.ends_with("@muc.rawkode.chat"), "{channel}");
+
+    // It is listed with its settings.
+    let listed = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "list",
+            admin_command(CHANNELS_LIST, &[]),
+        )
+        .await;
+    assert_eq!(
+        listed_value(&listed, "channel_jid", &channel, "is_public").as_deref(),
+        Some("1"),
+        "{listed:?}"
+    );
+    assert_eq!(
+        listed_value(&listed, "channel_jid", &channel, "members_only").as_deref(),
+        Some("1"),
+        "{listed:?}"
+    );
+
+    // Update changes visibility and membership, and the name; an update that
+    // names none of them keeps them.
+    let updated = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "update",
+            admin_command(
+                CHANNELS_UPDATE,
+                &[
+                    ("channel_jid", &channel),
+                    ("name", "Renamed"),
+                    ("is_public", "0"),
+                    ("members_only", "0"),
+                ],
+            ),
+        )
+        .await;
+    assert_eq!(updated.attr("type"), Some("result"), "{updated:?}");
+    assert_eq!(result_field(&updated, "name").as_deref(), Some("Renamed"));
+    assert_eq!(result_field(&updated, "is_public").as_deref(), Some("0"));
+    assert_eq!(result_field(&updated, "members_only").as_deref(), Some("0"));
+    let topic = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "topic",
+            admin_command(
+                CHANNELS_UPDATE,
+                &[("channel_jid", &channel), ("topic", "Hello")],
+            ),
+        )
+        .await;
+    assert_eq!(topic.attr("type"), Some("result"), "{topic:?}");
+    assert_eq!(result_field(&topic, "is_public").as_deref(), Some("0"));
+    assert_eq!(result_field(&topic, "members_only").as_deref(), Some("0"));
+}
+
+#[tokio::test]
+async fn a_non_admin_cannot_create_or_edit_at_another_tenant() {
+    let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
+    register_admin_channels_and_spaces(&server.state).await;
+    let mut david = server
+        .client("academy.test", "academy.test", "david", "web")
+        .await;
+    let created = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "create",
+            admin_command(CHANNELS_CREATE, &[("name", "Mine")]),
+        )
+        .await;
+    let channel = result_field(&created, "channel_jid").expect("the channel's address");
+
+    let mut eve = server
+        .client("academy.test", "academy.test", "eve", "web")
+        .await;
+    for (id, node, fields) in [
+        (
+            "c",
+            CHANNELS_CREATE,
+            vec![("name", "Nope"), ("is_public", "1")],
+        ),
+        (
+            "u",
+            CHANNELS_UPDATE,
+            vec![("channel_jid", channel.as_str()), ("members_only", "0")],
+        ),
+        ("s", SPACES_CREATE, vec![("name", "Nope")]),
+    ] {
+        let refused = eve
+            .iq("set", "rawkode.chat", id, admin_command(node, &fields))
+            .await;
+        assert!(is_error_of(&refused, "forbidden"), "{node}: {refused:?}");
+    }
+    // david's own tenant is administered by him alone as well.
+    let refused = eve
+        .iq(
+            "set",
+            "academy.test",
+            "own",
+            admin_command(CHANNELS_CREATE, &[("name", "Nope")]),
+        )
+        .await;
+    assert!(is_error_of(&refused, "forbidden"), "{refused:?}");
+    // david does not administer a tenant that does not list him.
+    let refused = david
+        .iq(
+            "set",
+            "example.com",
+            "other",
+            admin_command(CHANNELS_CREATE, &[("name", "Nope")]),
+        )
+        .await;
+    assert!(is_error_of(&refused, "forbidden"), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_co_hosted_admin_creates_and_edits_a_space_of_another_tenant() {
+    let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
+    register_admin_channels_and_spaces(&server.state).await;
+    let mut david = server
+        .client("academy.test", "academy.test", "david", "web")
+        .await;
+    let created = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "create",
+            admin_command(SPACES_CREATE, &[("name", "Open house")]),
+        )
+        .await;
+    assert_eq!(created.attr("type"), Some("result"), "{created:?}");
+    let space_jid = result_field(&created, "space_jid").expect("the Space's address");
+    assert!(space_jid.ends_with("@spaces.rawkode.chat"), "{space_jid}");
+    let node = result_field(&created, "space_node").expect("the Space's node");
+
+    let updated = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "update",
+            admin_command(
+                SPACES_UPDATE,
+                &[("space_jid", &space_jid), ("name", "Renamed")],
+            ),
+        )
+        .await;
+    assert_eq!(updated.attr("type"), Some("result"), "{updated:?}");
+    let listed = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "list",
+            admin_command(SPACES_LIST, &[]),
+        )
+        .await;
+    assert_eq!(
+        listed_value(&listed, "space_node", &node, "name").as_deref(),
+        Some("Renamed"),
+        "{listed:?}"
+    );
 }

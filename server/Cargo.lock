@@ -2548,30 +2548,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "headers"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc2700e3fe555c3310aa7286cac6167449f2c87e0eb58769c9208a1c58a1d106"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "headers-core",
- "http",
- "httpdate",
- "mime",
- "sha1 0.10.7",
-]
-
-[[package]]
-name = "headers-core"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b4a22553d4242c49fddb9ba998a99962b5cc6f22cb5a3482bec22522403ce4"
-dependencies = [
- "http",
-]
-
-[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3242,7 +3218,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "url",
  "wit-bindgen",
 ]
 
@@ -7410,7 +7385,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "tracing",
  "turso",
  "url",
  "uuid",
@@ -7526,7 +7500,6 @@ dependencies = [
  "opentelemetry_sdk",
  "p256",
  "pbkdf2",
- "percent-encoding",
  "prescience",
  "quick-xml",
  "rand 0.10.4",
@@ -7643,7 +7616,6 @@ name = "waddle-xmpp"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "anyhow",
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
@@ -7675,7 +7647,6 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.3",
- "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7751,7 +7722,6 @@ dependencies = [
 name = "waddle-xmpp-client-wasm"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "chrono",
  "futures",
  "getrandom 0.4.3",
@@ -7762,7 +7732,6 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_json",
  "thiserror 2.0.21",
- "tracing",
  "uuid",
  "waddle-xmpp-client",
  "waddle-xmpp-core",

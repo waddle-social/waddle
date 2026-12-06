@@ -11,8 +11,9 @@ use crate::community_admin::{
     space_role_wire, WaddleSpaceRole,
 };
 use crate::{
-    WaddleAdminChannelsListArgs, WaddleAdminSpacesListArgs, WaddleClient, WaddleClientEvent,
-    WaddleConfig, WaddleError, WaddleEventListener, WaddleMucAffiliation, WaddleMucRole,
+    WaddleAdminChannelsCreateArgs, WaddleAdminChannelsListArgs, WaddleAdminSpacesListArgs,
+    WaddleClient, WaddleClientEvent, WaddleConfig, WaddleError, WaddleEventListener,
+    WaddleMucAffiliation, WaddleMucRole,
 };
 
 struct NullListener;
@@ -85,14 +86,14 @@ async fn is_community_owner_is_false_offline() {
     // The probe is best-effort UI gating: every failure mode
     // (including no connection) must resolve to `false`, never hang
     // or error.
-    assert!(!offline_client().is_community_owner().await);
+    assert!(!offline_client().is_community_owner(None).await);
 }
 
 #[tokio::test]
 async fn admin_users_list_requires_connection() {
     assert_eq!(
         offline_client()
-            .admin_users_list(None, Some(50), None)
+            .admin_users_list(None, Some(50), None, None)
             .await
             .unwrap_err(),
         WaddleError::NotConnected
@@ -122,6 +123,7 @@ async fn admin_v2_commands_require_connection() {
                 "general@muc.waddle.test".to_string(),
                 "general@muc.waddle.test/mallory".to_string(),
                 None,
+                None,
             )
             .await
             .unwrap_err(),
@@ -129,9 +131,68 @@ async fn admin_v2_commands_require_connection() {
     );
     assert_eq!(
         client
-            .admin_channels_delete("general@muc.waddle.test".to_string())
+            .admin_channels_delete("general@muc.waddle.test".to_string(), None)
             .await
             .unwrap_err(),
+        WaddleError::NotConnected
+    );
+}
+
+fn create_args(tenant_domain: Option<&str>) -> WaddleAdminChannelsCreateArgs {
+    WaddleAdminChannelsCreateArgs {
+        name: "general".to_string(),
+        topic: None,
+        channel_type: None,
+        space_jid: None,
+        space_node: None,
+        is_public: None,
+        members_only: None,
+        tenant_domain: tenant_domain.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn admin_commands_validate_the_tenant_domain_before_sending() {
+    let client = offline_client();
+    // A bare domain of another tenant passes validation and then fails
+    // only for want of a connection.
+    assert_eq!(
+        client
+            .admin_channels_create(create_args(Some("rawkode.chat")))
+            .await
+            .unwrap_err(),
+        WaddleError::NotConnected
+    );
+    // A JID is not a bare domain: nothing is sent.
+    assert_eq!(
+        client
+            .admin_channels_create(create_args(Some("david@rawkode.chat")))
+            .await
+            .unwrap_err(),
+        WaddleError::InvalidArgument
+    );
+    assert_eq!(
+        client
+            .admin_channels_delete(
+                "general@muc.rawkode.chat".to_string(),
+                Some("rawkode.chat/web".to_string()),
+            )
+            .await
+            .unwrap_err(),
+        WaddleError::InvalidArgument
+    );
+    // The ownership probe for an invalid tenant is simply false.
+    assert!(
+        !client
+            .is_community_owner(Some("not a domain".to_string()))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn administered_tenants_requires_connection() {
+    assert_eq!(
+        offline_client().administered_tenants().await.unwrap_err(),
         WaddleError::NotConnected
     );
 }

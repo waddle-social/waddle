@@ -128,6 +128,7 @@ impl SpaceForm {
             name: required_name(&self.name)?,
             description: optional(&self.description),
             icon_url: optional(&self.icon_url),
+            tenant_domain: None,
         })
     }
 
@@ -143,6 +144,7 @@ impl SpaceForm {
             name: changed(Some(&original.name), &name),
             description: changed(original.description.as_deref(), &self.description),
             icon_url: changed(original.icon_url.as_deref(), &self.icon_url),
+            tenant_domain: None,
         };
         let nothing = args.name.is_none() && args.description.is_none() && args.icon_url.is_none();
         Ok((!nothing).then_some(args))
@@ -233,6 +235,7 @@ impl ChannelForm {
             space_node: Some(space.space_node.clone()),
             is_public: Some(self.is_public),
             members_only: Some(self.members_only),
+            tenant_domain: None,
         })
     }
 
@@ -249,6 +252,7 @@ impl ChannelForm {
                 .then(|| self.channel_type.clone()),
             is_public: (self.is_public != original.is_public).then_some(self.is_public),
             members_only: (self.members_only != original.members_only).then_some(self.members_only),
+            tenant_domain: None,
         };
         let nothing = args.name.is_none()
             && args.topic.is_none()
@@ -623,7 +627,7 @@ impl Session {
     /// Whether the server lets this account use the admin commands.
     pub async fn admin_is_owner(&self) -> bool {
         let client = Arc::clone(&self.client);
-        runtime::spawn(async move { client.is_community_owner().await })
+        runtime::spawn(async move { client.is_community_owner(None).await })
             .await
             .unwrap_or(false)
     }
@@ -636,6 +640,7 @@ impl Session {
             prefix: None,
             page_size: Some(PAGE_SIZE),
             after_cursor: after,
+            tenant_domain: None,
         };
         let page = self
             .admin_call(move |client| async move { client.admin_spaces_list(args).await })
@@ -663,9 +668,9 @@ impl Session {
 
     pub async fn admin_delete_space(&self, space: &WaddleAdminSpaceEntry) -> Result<(), String> {
         let (jid, node) = (space.space_jid.clone(), space.space_node.clone());
-        self.admin_call(
-            move |client| async move { client.admin_spaces_delete(jid, Some(node)).await },
-        )
+        self.admin_call(move |client| async move {
+            client.admin_spaces_delete(jid, Some(node), None).await
+        })
         .await
     }
 
@@ -679,6 +684,7 @@ impl Session {
             space_node: Some(space.space_node.clone()),
             page_size: Some(PAGE_SIZE),
             after_cursor: after,
+            tenant_domain: None,
         };
         let page = self
             .admin_call(move |client| async move { client.admin_spaces_members(args).await })
@@ -695,7 +701,7 @@ impl Session {
         let (jid, node) = (space.space_jid.clone(), space.space_node.clone());
         self.admin_call(move |client| async move {
             client
-                .admin_spaces_set_role(jid, Some(node), member, role)
+                .admin_spaces_set_role(jid, Some(node), member, role, None)
                 .await
         })
         .await
@@ -713,6 +719,7 @@ impl Session {
             prefix: None,
             page_size: Some(PAGE_SIZE),
             after_cursor: after,
+            tenant_domain: None,
         };
         let page = self
             .admin_call(move |client| async move { client.admin_channels_list(args).await })
@@ -739,9 +746,9 @@ impl Session {
     }
 
     pub async fn admin_delete_channel(&self, channel_jid: String) -> Result<(), String> {
-        self.admin_call(
-            move |client| async move { client.admin_channels_delete(channel_jid).await },
-        )
+        self.admin_call(move |client| async move {
+            client.admin_channels_delete(channel_jid, None).await
+        })
         .await
     }
 
@@ -755,6 +762,7 @@ impl Session {
             filter: None,
             page_size: Some(PAGE_SIZE),
             after_cursor: after,
+            tenant_domain: None,
         };
         let page = self
             .admin_call(move |client| async move { client.admin_channels_affiliations(args).await })
@@ -771,7 +779,7 @@ impl Session {
     ) -> Result<(), String> {
         self.admin_call(move |client| async move {
             client
-                .admin_channels_set_affiliation(channel_jid, member, affiliation, reason)
+                .admin_channels_set_affiliation(channel_jid, member, affiliation, reason, None)
                 .await
         })
         .await
@@ -787,6 +795,7 @@ impl Session {
             channel_jid,
             page_size: Some(PAGE_SIZE),
             after_cursor: after,
+            tenant_domain: None,
         };
         let page = self
             .admin_call(move |client| async move { client.admin_channels_occupants(args).await })
@@ -802,7 +811,7 @@ impl Session {
     ) -> Result<(), String> {
         self.admin_call(move |client| async move {
             client
-                .admin_channels_kick(channel_jid, occupant_jid, reason)
+                .admin_channels_kick(channel_jid, occupant_jid, reason, None)
                 .await
         })
         .await
@@ -817,7 +826,7 @@ impl Session {
         let page = self
             .admin_call(move |client| async move {
                 client
-                    .admin_users_list(prefix, Some(PAGE_SIZE), after)
+                    .admin_users_list(prefix, Some(PAGE_SIZE), after, None)
                     .await
             })
             .await?;

@@ -9,11 +9,11 @@
 
 use std::net::IpAddr;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::digest::{digest, SHA256};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use thiserror::Error;
 use url::{Host, Url};
 use waddle_client_session::Attachment;

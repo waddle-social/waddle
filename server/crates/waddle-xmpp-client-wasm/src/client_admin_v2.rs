@@ -1,5 +1,10 @@
 //! Wasm bindings for the V2 admin Spaces + Channels panels.
 //!
+//! Every method's `args` object may carry `tenant_domain` — the bare
+//! domain of a co-hosted tenant the account administers
+//! (`administered_tenants()`) — to address the command to that tenant's
+//! server instead of the account's own.
+//!
 //! Exposes 14 typed wasm-bindgen methods, one per `urn:waddle:admin:*`
 //! ad-hoc command shipped server-side in PRs #685 / #691:
 //!
@@ -30,7 +35,7 @@
 //! back into a JS value. JS never sees raw XML.
 
 use waddle_xmpp_client::admin_commands::{
-    build_admin_channels_affiliations_iq, build_admin_channels_create_iq,
+    admin_command_domain, build_admin_channels_affiliations_iq, build_admin_channels_create_iq,
     build_admin_channels_delete_iq, build_admin_channels_kick_iq, build_admin_channels_list_iq,
     build_admin_channels_occupants_iq, build_admin_channels_set_affiliation_iq,
     build_admin_channels_update_iq, build_admin_spaces_create_iq, build_admin_spaces_delete_iq,
@@ -57,6 +62,40 @@ fn caller_domain(inner: &Rc<RefCell<WaddleClientInner>>) -> String {
     jid_domain(&stored.jid)
 }
 
+/// The server domain the command is addressed to: the optional
+/// `tenant_domain` property of the JS `args` object names the co-hosted
+/// tenant to administer (a bare domain, one of `administered_tenants()`);
+/// without it the account's own server.
+pub(crate) fn command_domain(
+    inner: &Rc<RefCell<WaddleClientInner>>,
+    args: &JsValue,
+) -> Result<String, JsValue> {
+    let tenant = if args.is_object() {
+        js_sys::Reflect::get(args, &JsValue::from_str("tenant_domain"))?
+    } else {
+        JsValue::UNDEFINED
+    };
+    let tenant = if tenant.is_undefined() || tenant.is_null() {
+        None
+    } else {
+        Some(
+            tenant
+                .as_string()
+                .ok_or_else(|| js_error("tenant_domain must be a string".to_string()))?,
+        )
+    };
+    tenant_command_domain(inner, tenant.as_deref())
+}
+
+/// [`command_domain`] for an already-extracted `tenant_domain`.
+pub(crate) fn tenant_command_domain(
+    inner: &Rc<RefCell<WaddleClientInner>>,
+    tenant_domain: Option<&str>,
+) -> Result<String, JsValue> {
+    admin_command_domain(&caller_domain(inner), tenant_domain)
+        .map_err(|error| js_error(error.to_string()))
+}
+
 /// Run one V2 admin command: deserialize the JS args, build the IQ
 /// via the shared core builder, await the round-trip, and project the
 /// parsed typed result back to JS.
@@ -64,9 +103,9 @@ macro_rules! admin_v2_command {
     ($self:ident, $args:ident, $args_ty:ty, $build:ident, $parse:ident) => {{
         let inner = $self.inner.clone();
         future_to_promise(async move {
+            let domain = command_domain(&inner, &$args)?;
             let parsed: $args_ty =
                 serde_wasm_bindgen::from_value($args).map_err(|e| js_error(e.to_string()))?;
-            let domain = caller_domain(&inner);
             let iq = $build(&domain, &parsed);
             let result = send_iq_command(inner, iq).await?;
             let payload = $parse(&result).map_err(|e| js_error(e.to_string()))?;
@@ -81,9 +120,9 @@ macro_rules! admin_v2_delete {
     ($self:ident, $args:ident, $args_ty:ty, $build:ident) => {{
         let inner = $self.inner.clone();
         future_to_promise(async move {
+            let domain = command_domain(&inner, &$args)?;
             let parsed: $args_ty =
                 serde_wasm_bindgen::from_value($args).map_err(|e| js_error(e.to_string()))?;
-            let domain = caller_domain(&inner);
             let iq = $build(&domain, &parsed);
             let _ = send_iq_command(inner, iq).await?;
             Ok(JsValue::TRUE)

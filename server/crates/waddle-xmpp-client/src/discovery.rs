@@ -79,6 +79,12 @@ pub const BOOKMARKS_NS: &str = "urn:xmpp:bookmarks:1";
 pub const SPACES_NS: &str = "urn:xmpp:spaces:0";
 /// Protocol token `urn:waddle:room:0`.
 pub const WADDLE_ROOM_METADATA_FORM_TYPE: &str = "urn:waddle:room:0";
+/// Protocol token `urn:waddle:server-info:0`: the form type of the
+/// authenticated server metadata of the home server's disco#info.
+pub const WADDLE_SERVER_INFO_FORM_TYPE: &str = "urn:waddle:server-info:0";
+/// Protocol token `waddle#administered_tenants`: the field of the server
+/// info form listing the other co-hosted tenants the account administers.
+pub const WADDLE_ADMINISTERED_TENANTS_FIELD: &str = "waddle#administered_tenants";
 /// `http://jabber.org/protocol/muc` — the XEP-0045 feature
 /// advertised by Multi-User Chat services. Used at service
 /// discovery time to identify which component hosts MUC rooms.
