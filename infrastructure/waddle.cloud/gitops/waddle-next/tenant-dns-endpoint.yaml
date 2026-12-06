@@ -1,0 +1,15 @@
+# Hostnames of CustomDomain tenants: the operator does not publish their A
+# records (spec.ingress.mode CustomDomain is Manual), and the HTTP-01
+# certificate order for the hostname fails until the record resolves.
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: waddle-tenant-hosts
+  namespace: waddle-next
+spec:
+  endpoints:
+    - dnsName: xmpp.rawkode.academy
+      recordTTL: 300
+      recordType: A
+      targets:
+        - 51.159.109.202
