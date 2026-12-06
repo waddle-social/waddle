@@ -456,7 +456,8 @@ impl AppState {
 
     /// The account domains of the other tenants this process hosts, as seen
     /// from the tenant whose accounts live at `account_domain`: their
-    /// accounts reach that tenant's federated rooms as remote principals.
+    /// accounts reach that tenant's rooms as remote principals, under the
+    /// rooms' own XEP-0045 admission.
     /// Read from the live routing table, so a manifest change applies to
     /// the next decision.
     pub fn co_hosted_homes(&self, account_domain: &CanonicalDomain) -> Vec<CanonicalDomain> {
@@ -471,15 +472,6 @@ impl AppState {
             .into_iter()
             .filter_map(|peer| CanonicalDomain::parse_canonical(peer.xmpp_domain.as_str()).ok())
             .collect()
-    }
-
-    /// Whether a room created now starts with its `federated` setting on:
-    /// the deployment default of the S2S snapshot this replica runs
-    /// (`host_policy.federate_new_rooms`), and off while S2S is off.
-    pub fn federates_new_rooms(&self) -> bool {
-        self.s2s_federation
-            .as_ref()
-            .is_some_and(crate::permissions::host_grant::FederationSnapshot::federates_new_rooms)
     }
 
     #[cfg(feature = "test-support")]

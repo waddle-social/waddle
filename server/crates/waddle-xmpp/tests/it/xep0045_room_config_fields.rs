@@ -51,7 +51,6 @@ fn waddle_roomconfig_fields_use_clark_notation() {
     for var in [
         "{urn:waddle:roomconfig}forum",
         "{urn:waddle:roomconfig}pinpermission",
-        "{urn:waddle:roomconfig}federated",
     ] {
         assert!(vars.iter().any(|v| v == var), "missing {var} in {vars:?}");
     }

@@ -438,6 +438,17 @@ JIDs. Both issues must be resolved before remote grants can be used.
   remote senders is its own reviewed change that updates the inventory and
   adds tests. Within an enabled service, host policy (D5) and D8 still decide
   each protected operation.
+- Within MUC and the Spaces service, what a remote sender sees and reaches
+  follows the standard XMPP rules, with no per-room or per-Space opt-in for
+  other servers (owner decision of 2026-12-06, which removed the earlier
+  `federated` setting). The MUC service lists to a remote asker the rooms
+  that are public (`muc#roomconfig_publicroom`) and no group conversation;
+  a join is decided by the room under XEP-0045 (members-only, password,
+  bans), and a hidden room is still joined by its address. A Space is open
+  to a remote asker when it is public (`pubsub#access_model` `open`) or the
+  asker holds an honoured affiliation in it, and it lists its child rooms by
+  the same room rule. A group conversation of this deployment's accounts is
+  never reached from another server.
 
 ## Decision: remote authority and reassigned JIDs (D8)
 

@@ -240,8 +240,17 @@ async fn send_presence_stanza_to_jid(
 ) {
     // A remote JID is reached through the remote route (gate G18), as the
     // presence a block or an unblock sends it (XEP-0191 §3.3).
-    if crate::server::routes::websocket::handlers::presence::is_remote_contact(state, &to.to_bare())
-    {
+    let from_account = match &stanza {
+        Stanza::Presence(presence) => presence.from.as_ref().map(jid::Jid::to_bare),
+        _ => None,
+    };
+    if from_account.as_ref().is_some_and(|account| {
+        crate::server::routes::websocket::handlers::presence::is_remote_contact(
+            state,
+            account,
+            &to.to_bare(),
+        )
+    }) {
         if let Stanza::Presence(presence) = stanza {
             let _ = crate::server::routes::websocket::handlers::presence::offer_presence(
                 state, presence,
@@ -338,6 +347,7 @@ pub async fn broadcast_unavailable_for_terminated_session(
                 // remote route (gate G18); a refusal drops it.
                 if crate::server::routes::websocket::handlers::presence::is_remote_contact(
                     state,
+                    from_bare_ref,
                     &subscriber,
                 ) {
                     // XEP-0191 §3.3: nothing is routed to a JID the account blocks.

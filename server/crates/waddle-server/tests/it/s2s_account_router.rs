@@ -133,7 +133,7 @@ fn stanza_id(stanza: &Stanza) -> Option<String> {
 
 #[async_trait]
 impl LocalAccounts for RecordingAccounts {
-    fn admits(&self, _principal: &RemotePrincipal) -> bool {
+    fn admits(&self, _principal: &RemotePrincipal, _to: &jid::BareJid) -> bool {
         !self.domain_refused.load(Ordering::SeqCst)
     }
 

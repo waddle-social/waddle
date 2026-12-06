@@ -179,7 +179,7 @@ impl Inner {
         let Some(accounts) = self.accounts.get().cloned() else {
             return self.refuse_account_traffic(stream, &stanza);
         };
-        if !accounts.admits(principal) {
+        if !accounts.admits(principal, &to.to_bare()) {
             return;
         }
         let Stanza::Iq(iq) = &stanza else {
@@ -300,7 +300,7 @@ impl Inner {
         };
         // D1 at the effect boundary: a domain the replica no longer admits
         // gets nothing, not even a refusal, and nothing is read for it.
-        if !accounts.admits(principal) {
+        if !accounts.admits(principal, &to.to_bare()) {
             return;
         }
         let Ok(resource) = to.clone().try_into_full() else {

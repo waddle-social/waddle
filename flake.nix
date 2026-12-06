@@ -45,6 +45,9 @@
         rm -rf "$out/vendor/kameo"
         cp -R ${./server/vendor/kameo} "$out/vendor/kameo"
         chmod -R u+w "$out/vendor/kameo"
+        rm -rf "$out/vendor/prescience"
+        cp -R ${./server/vendor/prescience} "$out/vendor/prescience"
+        chmod -R u+w "$out/vendor/prescience"
       '';
       # cuengine (a waddle-server dev-dependency) links a cgo archive of its
       # Go bridge. Its build.rs otherwise `go build`s it from source, which
@@ -84,11 +87,11 @@
       # layers compile with exactly these, so Cargo finds their units fresh.
       # Cargo tracks the per-package overrides explicitly for the two largest
       # workspace crates; third-party dependency profiles stay unchanged.
-      archiveNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --workspace --all-features --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0'';
+      archiveNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --workspace --all-features --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0'';
       # The default-feature XMPP server lane: `test-support` adds no
       # dependencies; it exposes test fixtures and in-server test seams, so
       # the public suites gated on it run here too (#1777).
-      xmppServerNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --package waddle-server --features test-support --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0'';
+      xmppServerNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --package waddle-server --features test-support --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0'';
       # Compile-only layers have stubbed integration targets. The production
       # CI profile's execution filters refer to the real test binaries.
       layerNextest = "cargo nextest run --no-run --config-file ${builtins.toFile "layer-nextest.toml" "[profile.ci]\n"}";
@@ -116,6 +119,10 @@
           "crates/waddle-xmpp-core"
         ];
         xmpp = base ++ [ "crates/waddle-xmpp" ];
+        domain = xmpp ++ [
+          "crates/waddle-db"
+          "crates/waddle-sm"
+        ];
       };
       # Exact non-dev Cargo path-dependency closure of waddle-server, used for
       # release binary member layers so client/extension/test edits never
@@ -133,6 +140,10 @@
           "crates/waddle-xmpp-core"
         ];
         xmpp = base ++ [ "crates/waddle-xmpp" ];
+        domain = xmpp ++ [
+          "crates/waddle-db"
+          "crates/waddle-sm"
+        ];
       };
       realMemberPath =
         lib:
@@ -173,7 +184,7 @@
       memberLayerCoverage =
         lib:
         let
-          covered = memberLayerPaths.xmpp ++ [ "crates/waddle-server" ];
+          covered = memberLayerPaths.domain ++ [ "crates/waddle-server" ];
           isCovered = path: lib.any (prefix: path == prefix || lib.hasPrefix "${prefix}/" path) covered;
           normalize =
             path:
@@ -218,11 +229,11 @@
           missing = lib.filter (path: !(isCovered path)) required;
         in
         lib.assertMsg (missing == [ ])
-          "flake.nix memberLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to a member layer (base, or xmpp if it depends on waddle-xmpp).";
+          "flake.nix memberLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to a member layer (base, xmpp, or domain).";
       releaseMemberLayerCoverage =
         lib:
         let
-          covered = serverReleaseLayerPaths.xmpp ++ [ "crates/waddle-server" ];
+          covered = serverReleaseLayerPaths.domain ++ [ "crates/waddle-server" ];
           isCovered = path: lib.any (prefix: path == prefix || lib.hasPrefix "${prefix}/" path) covered;
           normalize =
             path:
@@ -270,7 +281,7 @@
           missing = lib.filter (path: !(isCovered path)) required;
         in
         lib.assertMsg (missing == [ ])
-          "flake.nix serverReleaseLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to serverReleaseLayerPaths (base, or xmpp if it depends on waddle-xmpp).";
+          "flake.nix serverReleaseLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to serverReleaseLayerPaths (base, xmpp, or domain).";
       # Crane builds third-party dependencies once, but a lane that consumes
       # only that artifact recompiles all workspace members whenever any
       # source file changes. Member layers sit between the two: a layer is
@@ -301,8 +312,10 @@
           buildPhaseCargoCommand,
           basePaths ? memberLayerPaths.base,
           xmppPaths ? memberLayerPaths.xmpp,
+          domainPaths ? memberLayerPaths.domain,
           excludeTests ? false,
           includeXmppLayer ? true,
+          includeDomainLayer ? includeXmppLayer,
           checkCoverage ? true,
           stripPostUnpack ? true,
         }:
@@ -338,9 +351,10 @@
               }
             );
           base = mkLayer "members-base" basePaths cargoArtifacts;
+          xmpp = if includeXmppLayer then mkLayer "members-xmpp" xmppPaths base else base;
         in
         assert !checkCoverage || memberLayerCoverage lib;
-        if includeXmppLayer then mkLayer "members-xmpp" xmppPaths base else base;
+        if includeDomainLayer then mkLayer "members-domain" domainPaths xmpp else xmpp;
       mkTestRustcWrapper =
         pkgs:
         pkgs.writeShellScript "waddle-test-archive-rustc" ''
@@ -714,26 +728,26 @@
               testCheck = self.checks.${system}.waddle-server-test;
               archiveOutput = (mkServerTestArchive lane).${"shard${toString partition}"};
             in
-            pkgs.stdenvNoCC.mkDerivation {
-              # Execute compiled archives without inheriting Crane compiler,
-              # vendoring hooks, or development outputs. Retain test fixtures
-              # and the exact database/environment setup from the full lane.
-              inherit (testCheck)
-                version
-                src
-                strictDeps
-                postUnpack
-                preBuild
-                preCheck
-                SSL_CERT_FILE
-                WADDLE_CERTS_EPHEMERAL
-                WADDLE_TEST_FIXED_ACCOUNT_ENABLED
-                WADDLE_TEST_FIXED_ACCOUNT_PASSWORD
-                WADDLE_UPLOAD_DIR
-                RUST_BACKTRACE
-                RUST_MIN_STACK
-                NEXTEST_SHOW_PROGRESS
-                ;
+            pkgs.stdenvNoCC.mkDerivation (
+              {
+                # Execute compiled archives without inheriting Crane compiler,
+                # vendoring hooks, or development outputs. Retain test fixtures
+                # and the exact database/environment setup from the full lane.
+                inherit (testCheck)
+                  version
+                  src
+                  strictDeps
+                  postUnpack
+                  preBuild
+                  SSL_CERT_FILE
+                  WADDLE_CERTS_EPHEMERAL
+                  WADDLE_TEST_FIXED_ACCOUNT_ENABLED
+                  WADDLE_TEST_FIXED_ACCOUNT_PASSWORD
+                  WADDLE_UPLOAD_DIR
+                  RUST_BACKTRACE
+                  RUST_MIN_STACK
+                  ;
+                preCheck = testCheck.preCheck or "";
               pname = "waddle-server-test-shard-${toString partition}";
               dontConfigure = true;
               doCheck = true;
@@ -795,7 +809,11 @@
                 take_junit_report junit-shared.xml
                 runHook postCheck
               '';
-            };
+              }
+              // lib.optionalAttrs (testCheck ? NEXTEST_SHOW_PROGRESS) {
+                inherit (testCheck) NEXTEST_SHOW_PROGRESS;
+              }
+            );
           mkServerTestShard = mkServerTestShardFor productionShardLane;
           serverPackageSrc = lib.fileset.toSource {
             root = ./server;
@@ -803,6 +821,7 @@
               let
                 testFiles = lib.fileset.unions [
                   ./server/crates/waddle-server/tests
+                  ./server/crates/waddle-sm/tests
                   ./server/crates/waddle-xmpp/tests
                 ];
               in
@@ -908,6 +927,7 @@
               inherit cargoArtifacts;
               basePaths = serverReleaseLayerPaths.base;
               xmppPaths = serverReleaseLayerPaths.xmpp;
+              domainPaths = serverReleaseLayerPaths.domain;
               excludeTests = true;
               checkCoverage = false;
               buildPhaseCargoCommand = "cargoWithProfile build ${baseArgs.cargoExtraArgs}";
@@ -1297,6 +1317,7 @@
             pname = "waddle-server-doctest";
             cargoArtifacts = workspaceAllFeaturesArtifacts;
             includeXmppLayer = false;
+            includeDomainLayer = false;
             args =
               baseArgs
               // testRuntimeEnv
@@ -1356,7 +1377,7 @@
           # behind (`mainTest`), reusing workspaceAllFeaturesArtifacts and
           # ci-test (with workspace debug assertions & overflow checks on).
           defaultTestCargoArgs = "--locked --workspace --all-features";
-          defaultTestNextestArgs = "--profile ci --all-targets --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0";
+          defaultTestNextestArgs = "--profile ci --all-targets --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0";
           defaultTestArgs = serverTestArgs // {
             CARGO_PROFILE = "ci-test";
             # The main profile runner has 16 GB; one waddle-server test
@@ -1478,7 +1499,7 @@
             // testRuntimeEnv
             // {
               pname = "waddle-server-doctest";
-              src = mkNarrowSrc memberLayerPaths.xmpp;
+              src = mkNarrowSrc memberLayerPaths.domain;
               cargoVendorDir = serverCargoVendor;
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";

@@ -1,3 +1,4 @@
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::jwk::{
@@ -7,10 +8,9 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use p256::SecretKey;
-use ring::rand::{SecureRandom, SystemRandom};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use waddle_broker::{
@@ -41,7 +41,7 @@ fn gen_p256_key() -> SecretKey {
 fn make_es256_jwk_and_encoding_key(kid: &str) -> (Jwk, EncodingKey) {
     let sk = gen_p256_key();
     let pk = sk.public_key();
-    let point = pk.to_encoded_point(false);
+    let point = pk.to_sec1_point(false);
     let x = URL_SAFE_NO_PAD.encode(point.x().expect("x"));
     let y = URL_SAFE_NO_PAD.encode(point.y().expect("y"));
     let jwk = Jwk {

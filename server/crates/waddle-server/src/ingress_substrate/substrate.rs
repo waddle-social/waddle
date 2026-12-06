@@ -2,7 +2,6 @@
 
 use super::authority;
 use super::refresh_retention;
-pub(in crate::ingress_substrate) use super::typed_entry::PreparedAttestedReceiptWriter;
 use super::Arc;
 use super::BareJid;
 use super::DbRetryClass;
@@ -16,9 +15,14 @@ use super::Uuid;
 #[cfg(test)]
 use super::FAIL_ORPHAN_SWEEP;
 use super::{
+    acquire_supported_epoch_in_prepared_transaction, begin_unattested_raw_writer,
+    discard_database_error, open_unattested_gc_writer, set_local_transaction_timeouts,
+    IngressEntryError, IngressSubstrateError, PreparedAttestedReceiptWriter,
+};
+use super::{
     resolve_alias, AliasResolution, CanonicalSourceBinding, DeliveryKey, IngressOrdinal,
-    MessageKey, NormalizedTarget, NormalizedTargetStorage, ProtocolEpoch, SemanticDigest,
-    SmIngressId, StoredAlias, WireHandledCount,
+    MessageKey, NormalizedTarget, NormalizedTargetStorage, SemanticDigest, SmIngressId,
+    StoredAlias, WireHandledCount,
 };
 use super::{AtomicBool, AtomicUsize, Ordering};
 use super::{Database, DatabaseDriver, DatabaseError, Row, Transaction};
@@ -30,35 +34,6 @@ use super::{SmIngressAppendKey, SmIngressReceiptKind};
 /// terminal.  The garbage collector receives `now` and binds the derived
 /// cutoff, keeping wall-clock decisions at its caller boundary.
 pub const ALIAS_RETENTION: Duration = Duration::days(8);
-
-/// Highest protocol epoch whose write semantics this binary implements.
-///
-/// Epoch 1 requires the transaction-local proof on every guarded write.
-/// Epoch 2 additionally carries remote room acceptance through the durable
-/// mailbox (see [`mailbox_acceptance_epoch`]). A binary that implements only
-/// epoch 1 refuses a live epoch 2 inside its own transaction, so it cannot
-/// commit a relay-era dispatch beside mailbox-era ones.
-///
-/// The GC's self-installed proof claims at most this epoch; a live epoch
-/// beyond it fails closed so a future activation fences old collectors
-/// instead of being claimed automatically.  Bump only in the slice that
-/// teaches the substrate the new epoch's semantics.
-pub fn supported_protocol_epoch() -> ProtocolEpoch {
-    ProtocolEpoch::from_storage(2)
-}
-
-/// The protocol epoch from which a clustered PostgreSQL deployment carries
-/// remote room acceptance through the durable mailbox and seals clustered
-/// room manifests.
-///
-/// Every ingress transaction reads the live epoch under its row lock, so the
-/// epoch is the cutover boundary: a commit at an earlier epoch dispatches to
-/// the room owner through the ordered relay and writes no mailbox entry, and
-/// a commit at this epoch or later appends one. The owner phase activates
-/// the epoch while no server runs; the two kinds of commit never interleave.
-pub fn mailbox_acceptance_epoch() -> ProtocolEpoch {
-    ProtocolEpoch::from_storage(2)
-}
 
 /// The ingress substrate's own tables under the epoch-proof triggers from
 /// migration V1009. Ingress repositories write them through the typed entry,
@@ -121,66 +96,6 @@ pub const EPOCH_GUARDED_TABLES: [&str; 23] = {
     }
     tables
 };
-
-/// Fail-closed errors for the dark ingress substrate.
-///
-/// The database adapter error itself is intentionally not retained as a
-/// source: raw diagnostics could include SQL values, while an origin-id is an
-/// opaque client value that must never appear in Debug or Display output.
-/// Only the bounded [`DatabaseCause`](crate::ingress_uow::DatabaseCause)
-/// (error kind and engine message) is kept.
-#[derive(Debug, Error)]
-pub enum IngressSubstrateError {
-    #[error("ingress storage transaction timed out")]
-    Timeout,
-    #[error("malformed stored envelope")]
-    InvalidStoredEnvelope,
-    #[error("message key is already bound to a different digest or envelope")]
-    MessageContentConflict,
-    #[error("malformed stored stream binding or checkpoint")]
-    InvalidStoredStream,
-    #[error("ingress stream is missing")]
-    StreamMissing,
-    #[error("ingress substrate database operation failed")]
-    Database {
-        retry_class: DbRetryClass,
-        /// Engine diagnostic, absent where the failure was synthesized.
-        #[source]
-        cause: Option<crate::ingress_uow::DatabaseCause>,
-    },
-    #[error("ingress substrate returned a malformed stored message key")]
-    InvalidStoredMessageKey,
-    #[error("ingress substrate returned a malformed stored timestamp")]
-    InvalidStoredTimestamp,
-    #[error("ingress substrate returned a malformed semantic digest")]
-    InvalidStoredDigest,
-    #[error("persisted ingress alias identity is malformed or inconsistent with its hash")]
-    AliasIdentityConflict,
-    #[error("relayed origin alias does not prove the supplied canonical message")]
-    RelayedAliasUnproven,
-    #[error("canonical source principal conflicts with its immutable source binding")]
-    SourceBindingConflict,
-    #[error("canonical source principal is not durably asserted")]
-    PrincipalAssertionFailed,
-    #[error("ingress alias disappeared during concurrent resolution")]
-    AliasMissingAfterConflict,
-    #[error("ingress definer API returned an invalid result")]
-    InvalidDefinerApiResult,
-    #[error("ingress sm ordinal is already bound to a different message")]
-    SmOrdinalConflict,
-    #[error("ingress delivery key is already bound to a different message")]
-    DeliveryKeyConflict,
-    #[error("live ingress protocol epoch exceeds what this binary supports")]
-    UnsupportedLiveEpoch,
-    #[error("ingress schema identity changed before the epoch prelock")]
-    SchemaIdentityMismatch,
-    #[error("ingress epoch changed while preparing the V1009 compatibility lock")]
-    EpochChangedDuringPreparation,
-    #[error("the ingress relation prelock requires READ COMMITTED isolation")]
-    ReadCommittedRequired,
-    #[error("the pooled receipt COMMIT outcome is indeterminate")]
-    ReceiptCommitIndeterminate,
-}
 
 /// Outcome of adding a child identity that requires a live message row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,7 +249,7 @@ impl PostgresIngressSubstrate {
     /// result is the handle the write methods require, so they cannot run on
     /// a transaction opened any other way.
     pub async fn begin(&self) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-        super::typed_entry::begin_unattested_raw_writer(&self.db)
+        begin_unattested_raw_writer(&self.db)
             .await
             .map_err(super::IngressEntryError::into_substrate_error)
     }
@@ -397,89 +312,6 @@ impl PostgresIngressSubstrate {
     ) -> Result<AliasGcOutcome, AliasGcFailure> {
         gc_expired_aliases(&self.db, now, budget).await
     }
-}
-
-/// Acquire the singleton epoch row `FOR SHARE` as the first lock of a
-/// substrate write transaction.
-///
-/// Global lock order: **epoch row, then message row, then child rows**.
-/// The V1009 guard trigger requests the epoch row `FOR SHARE` during every
-/// protected write; taking it up front keeps that request already granted,
-/// so a write path that first locked a message row can never wait on the
-/// epoch behind a queued activation while GC (epoch-first by construction)
-/// waits on that same message row — the three-party deadlock cycle.
-pub(crate) async fn acquire_epoch_lock_first(
-    tx: &mut Transaction<'_>,
-) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    acquire_epoch_lock_first_in_prepared_transaction(tx, None).await
-}
-
-async fn acquire_epoch_lock_first_in_prepared_transaction(
-    tx: &mut Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    read_live_epoch_for_share_in_prepared_transaction(tx, prepared)
-        .await
-        .map_err(|error| match error {
-            EpochLockError::Database(error) => discard_database_error(error),
-            EpochLockError::MissingRow => IngressSubstrateError::Database {
-                retry_class: DbRetryClass::NotRetryable,
-                cause: None,
-            },
-            EpochLockError::UnsupportedLiveEpoch => IngressSubstrateError::UnsupportedLiveEpoch,
-        })
-}
-
-pub(in crate::ingress_substrate) async fn acquire_supported_epoch_lock_first(
-    tx: &mut Transaction<'_>,
-) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    acquire_supported_epoch_in_prepared_transaction(tx, None).await
-}
-
-pub(in crate::ingress_substrate) async fn acquire_supported_epoch_in_prepared_transaction(
-    tx: &mut Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    let live = acquire_epoch_lock_first_in_prepared_transaction(tx, prepared).await?;
-    if live > supported_protocol_epoch() {
-        return Err(IngressSubstrateError::UnsupportedLiveEpoch);
-    }
-    Ok(live)
-}
-
-/// Why the singleton epoch row could not be read `FOR SHARE`.  Kept as the
-/// raw driver error so callers can classify Postgres timeouts before
-/// discarding the diagnostic.
-pub(in crate::ingress_substrate) enum EpochLockError {
-    Database(DatabaseError),
-    MissingRow,
-    UnsupportedLiveEpoch,
-}
-
-pub(in crate::ingress_substrate) async fn read_live_epoch_for_share(
-    tx: &mut Transaction<'_>,
-) -> Result<ProtocolEpoch, EpochLockError> {
-    read_live_epoch_for_share_in_prepared_transaction(tx, None).await
-}
-
-async fn read_live_epoch_for_share_in_prepared_transaction(
-    tx: &mut Transaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
-) -> Result<ProtocolEpoch, EpochLockError> {
-    let mut rows = tx
-        .query(READ_EPOCH_SQLITE, ())
-        .await
-        .map_err(EpochLockError::Database)?;
-    let live_epoch: i64 = rows
-        .next()
-        .await
-        .map_err(EpochLockError::Database)?
-        .ok_or(EpochLockError::MissingRow)?
-        .get(0)
-        .map_err(EpochLockError::Database)?;
-    u32::try_from(live_epoch)
-        .map(ProtocolEpoch::from_storage)
-        .map_err(|_| EpochLockError::UnsupportedLiveEpoch)
 }
 
 /// Insert immutable message content, or fill an alias-created empty envelope.
@@ -1302,60 +1134,6 @@ pub(in crate::ingress_substrate) async fn install_gc_timeouts(
     }
 }
 
-/// Install transaction-local PostgreSQL `lock_timeout` / `statement_timeout`
-/// bounds (`SET LOCAL` semantics: they revert at commit or rollback).
-/// Returns whether the driver confirmed the settings; `false` is a
-/// defensive signal for a missing `set_config` row.
-pub(crate) async fn set_local_transaction_timeouts(
-    tx: &mut Transaction<'_>,
-    lock_timeout: StdDuration,
-    statement_timeout: StdDuration,
-) -> Result<bool, DatabaseError> {
-    if tx.driver() == DatabaseDriver::Sqlite {
-        return Ok(true);
-    }
-    let mut proof = tx
-        .query(
-            r#"
-            SELECT
-                set_config('lock_timeout', ?, true),
-                set_config('statement_timeout', ?, true)
-            "#,
-            crate::db_params![
-                format!("{}ms", lock_timeout.as_millis()),
-                format!("{}ms", statement_timeout.as_millis()),
-            ],
-        )
-        .await?;
-    Ok(proof.next().await?.is_some())
-}
-
-/// Bound raw writer waits without relaxing a tighter transaction setting.
-pub(crate) async fn tighten_local_transaction_timeouts(
-    tx: &mut Transaction<'_>,
-) -> Result<bool, DatabaseError> {
-    if tx.driver() == DatabaseDriver::Sqlite {
-        return Ok(true);
-    }
-    let mut rows = tx
-        .query(
-            r#"
-            SELECT
-              set_config('lock_timeout', CASE
-                WHEN current_setting('lock_timeout')::interval = interval '0 ms'
-                  OR current_setting('lock_timeout')::interval > interval '100 ms'
-                THEN '100ms' ELSE current_setting('lock_timeout') END, true),
-              set_config('statement_timeout', CASE
-                WHEN current_setting('statement_timeout')::interval = interval '0 ms'
-                  OR current_setting('statement_timeout')::interval > interval '250 ms'
-                THEN '250ms' ELSE current_setting('statement_timeout') END, true)
-            "#,
-            (),
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
-}
-
 /// Typed alias identity held until the driver binding edge: the sender and
 /// origin-id stay borrowed as their protocol types; textual forms are read
 /// only while hashing and inside `db_params!`.
@@ -1791,20 +1569,6 @@ pub(in crate::ingress_substrate) async fn lock_eligible_terminal_message(
     }
 }
 
-pub(in crate::ingress_substrate) fn discard_database_error(
-    error: DatabaseError,
-) -> IngressSubstrateError {
-    if crate::ingress_uow::is_database_timeout(&error) {
-        return IngressSubstrateError::Timeout;
-    }
-    IngressSubstrateError::Database {
-        retry_class: DbRetryClass::from_database_error(&error),
-        cause: Some(crate::ingress_uow::DatabaseCause::from_database_error(
-            &error,
-        )),
-    }
-}
-
 pub(in crate::ingress_substrate) fn gc_failure(
     deleted_messages: usize,
     error: AliasGcError,
@@ -1841,25 +1605,17 @@ pub(in crate::ingress_substrate) fn database_timeout_kind(
     }
 }
 
-pub(in crate::ingress_substrate) async fn acquire_gc_epoch_lock_first(
-    tx: &mut Transaction<'_>,
-    deleted_messages: usize,
-) -> Result<ProtocolEpoch, AliasGcFailure> {
-    read_live_epoch_for_share(tx).await.map_err(|error| {
-        let error = match error {
-            EpochLockError::Database(error) => gc_error_from_database(error),
-            EpochLockError::MissingRow => {
-                AliasGcError::Substrate(IngressSubstrateError::Database {
-                    retry_class: DbRetryClass::NotRetryable,
-                    cause: None,
-                })
-            }
-            EpochLockError::UnsupportedLiveEpoch => {
-                AliasGcError::Substrate(IngressSubstrateError::UnsupportedLiveEpoch)
-            }
-        };
-        gc_failure(deleted_messages, error)
-    })
+pub(in crate::ingress_substrate) fn gc_entry_error(error: IngressEntryError) -> AliasGcError {
+    match error {
+        IngressEntryError::Database(error) => gc_error_from_database(error),
+        IngressEntryError::BoundsUnproven => {
+            AliasGcError::Substrate(IngressSubstrateError::Database {
+                retry_class: DbRetryClass::NotRetryable,
+                cause: None,
+            })
+        }
+        other => AliasGcError::Substrate(other.into_substrate_error()),
+    }
 }
 
 pub(in crate::ingress_substrate) fn dialect_sql(
@@ -1871,8 +1627,6 @@ pub(in crate::ingress_substrate) fn dialect_sql(
         DatabaseDriver::Sqlite => sqlite,
     }
 }
-pub(in crate::ingress_substrate) const READ_EPOCH_SQLITE: &str =
-    r#"SELECT epoch FROM ingress_protocol_epoch WHERE id = 1 "#;
 pub(in crate::ingress_substrate) const INSERT_MESSAGE_SQLITE: &str = r#"
         INSERT INTO ingress_messages (message_key, digest_version, digest, envelope_version, envelope, source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, source_sm_ingress_id, source_ingress_ordinal)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2169,11 +1923,13 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
     // pool begins through the typed ingress entry, which also attests the
     // connection.
     let mut tx = {
-        let unproven = super::typed_entry::open_unattested_gc_writer(db, budget).await?;
+        let unproven = open_unattested_gc_writer(db, budget.lock_timeout, budget.statement_timeout)
+            .await
+            .map_err(gc_entry_error)?;
         if Instant::now() >= budget.deadline {
             return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
         }
-        unproven.prove_epoch().await?
+        unproven.prove_epoch().await.map_err(gc_entry_error)?
     };
     if Instant::now() >= budget.deadline {
         return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
@@ -2303,11 +2059,12 @@ pub(in crate::ingress_substrate) async fn gc_candidate_batch(
         }
         // GC is an epoch-aware writer; the entry module's unattested begin
         // installs the proof.
-        let begun = match super::typed_entry::open_unattested_gc_writer(db, budget).await {
-            Ok(unproven) => unproven.prove_epoch().await,
-            Err(error) => Err(error),
-        };
-        let mut tx = begun.map_err(|error| gc_failure(deleted_messages, error))?;
+        let mut tx = open_unattested_gc_writer(db, budget.lock_timeout, budget.statement_timeout)
+            .await
+            .map_err(|error| gc_failure(deleted_messages, gc_entry_error(error)))?
+            .prove_epoch()
+            .await
+            .map_err(|error| gc_failure(deleted_messages, gc_entry_error(error)))?;
         match lock_eligible_terminal_message(&mut tx, message_key, cutoff)
             .await
             .map_err(|error| gc_failure(deleted_messages, error))?

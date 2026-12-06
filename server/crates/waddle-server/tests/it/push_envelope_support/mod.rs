@@ -1,7 +1,7 @@
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::Aes128Gcm;
 use hkdf::Hkdf;
-use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+use p256::elliptic_curve::sec1::{FromSec1Point, ToSec1Point};
 use sha2::Sha256;
 
 /// RFC 8291 receiver: recover the plaintext envelope with the device's keys.
@@ -15,13 +15,13 @@ pub fn decrypt(secret: &p256::SecretKey, auth: &[u8; 16], body: &[u8]) -> Vec<u8
     let salt = &body[..16];
     assert_eq!(body[20], 65, "keyid is the sender's P-256 public key");
     let as_public_bytes = &body[21..AES128GCM_HEADER_LEN];
-    let as_public = p256::PublicKey::from_encoded_point(
-        &p256::EncodedPoint::from_bytes(as_public_bytes).expect("encoded point"),
+    let as_public = p256::PublicKey::from_sec1_point(
+        &p256::Sec1Point::from_bytes(as_public_bytes).expect("encoded point"),
     )
     .expect("sender public key");
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), as_public.as_affine());
     let mut key_info = WEBPUSH_INFO_PREFIX.to_vec();
-    key_info.extend_from_slice(secret.public_key().to_encoded_point(false).as_bytes());
+    key_info.extend_from_slice(secret.public_key().to_sec1_point(false).as_bytes());
     key_info.extend_from_slice(as_public_bytes);
     let mut ikm = [0u8; 32];
     Hkdf::<Sha256>::new(Some(auth), shared.raw_secret_bytes())

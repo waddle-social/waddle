@@ -19,7 +19,7 @@ use base64::Engine as _;
 use dashmap::{RwLock, RwLockWriteGuard};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use lru::LruCache;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -73,7 +73,7 @@ pub fn aud_for(endpoint: &Url) -> Result<url::Origin, WebPushCryptoError> {
 /// Base64url-no-pad of the **uncompressed 65-byte P-256 point starting `0x04`**.
 /// Asserts the length/prefix invariant before encoding.
 pub fn vapid_k_header(public_key: &p256::PublicKey) -> String {
-    let encoded = public_key.to_encoded_point(/* compress= */ false);
+    let encoded = public_key.to_sec1_point(/* compress= */ false);
     let bytes = encoded.as_bytes();
     debug_assert_eq!(bytes.len(), 65, "P-256 uncompressed point must be 65 bytes");
     debug_assert_eq!(bytes[0], 0x04, "uncompressed-point prefix must be 0x04");
@@ -263,10 +263,9 @@ mod tests {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     use super::*;
-    use p256::elliptic_curve::rand_core::OsRng;
 
     fn fresh_signer() -> InProcessVapidSigner {
-        let secret = p256::SecretKey::random(&mut OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         InProcessVapidSigner::try_new(Kid::new(), secret).expect("signer init")
     }
 
@@ -322,7 +321,7 @@ mod tests {
 
     #[test]
     fn vapid_k_header_is_65_byte_uncompressed_base64url() {
-        let secret = p256::SecretKey::random(&mut OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         let pk = secret.public_key();
         let k = vapid_k_header(&pk);
         let decoded = URL_SAFE_NO_PAD.decode(&k).expect("base64url");
@@ -332,7 +331,7 @@ mod tests {
 
     #[test]
     fn vapid_k_header_no_padding() {
-        let secret = p256::SecretKey::random(&mut OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         let k = vapid_k_header(&secret.public_key());
         assert!(!k.contains('='));
         assert!(!k.contains('+'));

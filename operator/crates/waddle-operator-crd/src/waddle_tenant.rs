@@ -625,8 +625,9 @@ pub struct WaddleTenantSpec {
 
     /// Federation with other tenants of the same `WaddleServer`. Two tenants
     /// federate only when each lists the other: their accounts then join
-    /// each other's rooms whose `federated` setting is on, as remote
-    /// occupants decided by the room's own membership and ban rules.
+    /// each other's rooms and Spaces under standard XEP-0045 and XEP-0060
+    /// rules: public rooms and Spaces are listed, and joins are decided by
+    /// the room's own membership, password and ban rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
 
@@ -634,9 +635,13 @@ pub struct WaddleTenantSpec {
     /// keeps them immutable: administrators can neither delete, destroy,
     /// rename nor reconfigure them (affiliations and moderation inside them
     /// still work), while other rooms and Spaces stay theirs to create and
-    /// manage. A room removed from this list is not deleted: it becomes an
-    /// ordinary administrator-managed room. When omitted, the server's
-    /// built-in rooms (`chat`, `announcements`, `github-actions`) apply.
+    /// manage. A room removed from a list that still names a room is not
+    /// deleted: it becomes an ordinary administrator-managed room. An empty
+    /// list makes the tenant identity only: it has accounts and JIDs but no
+    /// rooms or Spaces of its own, and the server removes any rooms and Spaces
+    /// it has (the group DMs of its accounts excepted). When omitted, the
+    /// server's built-in rooms (`chat`, `announcements`, `github-actions`)
+    /// apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 64))]
     pub rooms: Option<Vec<TenantRoomSpec>>,
@@ -751,10 +756,6 @@ pub struct TenantRoomSpec {
     /// room is posted in by `owners` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posting: Option<TenantRoomPosting>,
-    /// Whether accounts of other servers can see and join this room. Off
-    /// unless declared.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub federated: bool,
 }
 
 impl WaddleTenantSpec {
@@ -1855,7 +1856,6 @@ mod tests {
             kind: TenantRoomKind::Text,
             default: false,
             posting: None,
-            federated: false,
         };
         let cases = [
             (

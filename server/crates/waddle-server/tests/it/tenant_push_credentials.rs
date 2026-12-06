@@ -18,7 +18,7 @@ use base64::Engine as _;
 use futures::future::BoxFuture;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use waddle_server::pubsub::DatabasePubSubStorage;
 use waddle_server::push_registrations::DatabasePushRegistrationStore;
@@ -124,7 +124,7 @@ impl PushCredentialLoader for TestLoader {
 }
 
 fn pem() -> String {
-    p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(Default::default())
         .expect("p8 key")
         .to_string()
@@ -260,15 +260,14 @@ impl Fixture {
         let owner = bare(owner);
         let service = format!("push.{}", owner.domain());
         let node = self.push.ensure_node(&owner, app_id).await.expect("node");
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         self.push
             .upsert_device(
                 &owner,
                 PushDeviceRegistration::new("device", node.node(), platform, "prod")
                     .with_provider_token(Some("0a1b2c3d4e5f60718293a4b5c6d7e8f9".to_owned()))
                     .with_provider_key_material(Some(
-                        URL_SAFE_NO_PAD
-                            .encode(secret.public_key().to_encoded_point(false).as_bytes()),
+                        URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()),
                     ))
                     .with_provider_auth(Some(URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>()))),
             )

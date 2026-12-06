@@ -1,0 +1,129 @@
+use super::{
+    fixture_session, fixture_unacked, schema, DatabaseSmPersistence, SmPersistenceStorage,
+};
+use waddle_xmpp::ingress::MessageKey;
+use waddle_xmpp::stream_management::{SmIngressFrameReceipt, SmIngressReceiptKind};
+
+async fn ingress_receipts_survive_sm_storage(database_url: &str) {
+    let storage = DatabaseSmPersistence::open(Some(database_url))
+        .await
+        .expect("SM storage");
+    let session = fixture_session("ingress-frame-receipts");
+    storage
+        .upsert_session(session.clone())
+        .await
+        .expect("session");
+    let mut frame = fixture_unacked(session.stream_id.as_str(), 11);
+    frame.ingress_receipts = vec![SmIngressFrameReceipt {
+        message_key: MessageKey::new(),
+        kind: SmIngressReceiptKind::from_storage(1),
+        semantic_identity_hash: [19; 32],
+    }];
+    // Nested relay owner identities precede the origin dispatch identity and
+    // must retain that order across detach and cross-node reload.
+    frame.ingress_receipts.insert(
+        0,
+        SmIngressFrameReceipt {
+            message_key: MessageKey::new(),
+            kind: SmIngressReceiptKind::from_storage(23),
+            semantic_identity_hash: [27; 32],
+        },
+    );
+    storage.append_unacked(frame.clone()).await.expect("append");
+    let rows = storage
+        .list_unacked(&session.stream_id)
+        .await
+        .expect("load");
+    assert_eq!(rows[0].ingress_receipts, frame.ingress_receipts);
+    storage
+        .store_session_atomic(session.clone(), vec![frame.clone()])
+        .await
+        .expect("atomic detached snapshot");
+    let loaded = storage
+        .list_all_sessions_with_unacked()
+        .await
+        .expect("joined snapshot");
+    let (_, rows) = loaded
+        .iter()
+        .find(|(loaded, _)| loaded.stream_id == session.stream_id)
+        .expect("detached session");
+    assert_eq!(rows[0].ingress_receipts, frame.ingress_receipts);
+    storage
+        .ack_through(&session.stream_id, 11)
+        .await
+        .expect("ack");
+    assert!(storage
+        .list_unacked(&session.stream_id)
+        .await
+        .expect("acked queue")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn sqlite_ingress_frame_receipts_survive_sm_storage() {
+    let directory = tempfile::tempdir().expect("SM receipt directory");
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("sm-receipts.db").display()
+    );
+    ingress_receipts_survive_sm_storage(&database_url).await;
+}
+
+async fn separate_store_upgrade() {
+    // Unlike the global store, this configured store never runs V1012.
+    let directory = tempfile::tempdir().expect("separate SM directory");
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("sm.db").display()
+    );
+    let storage = DatabaseSmPersistence::open(Some(&database_url))
+        .await
+        .expect("separate SM store");
+    let session = fixture_session("pre-upgrade");
+    storage
+        .upsert_session(session.clone())
+        .await
+        .expect("session");
+    let frame = fixture_unacked(session.stream_id.as_str(), 11);
+    storage.append_unacked(frame).await.expect("old frame");
+    storage
+        .execute("ALTER TABLE sm_unacked DROP COLUMN ingress_receipts", ())
+        .await
+        .expect("pre-upgrade schema");
+    drop(storage);
+    let storage = DatabaseSmPersistence::open(Some(&database_url))
+        .await
+        .expect("upgrade configured SM store");
+    schema::bootstrap_schema_owner(&storage.db)
+        .await
+        .expect("idempotent upgrade");
+    let restored = storage
+        .list_all_sessions_with_unacked()
+        .await
+        .expect("restore old sessions");
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].1.len(), 1);
+    assert!(restored[0].1[0].ingress_receipts.is_empty());
+    let mut frame = fixture_unacked(session.stream_id.as_str(), 12);
+    frame.ingress_receipts.push(SmIngressFrameReceipt {
+        message_key: MessageKey::new(),
+        kind: SmIngressReceiptKind::from_storage(1),
+        semantic_identity_hash: [7; 32],
+    });
+    storage
+        .store_session_atomic(session.clone(), vec![frame.clone()])
+        .await
+        .expect("write upgraded snapshot");
+    assert_eq!(
+        storage
+            .list_unacked(&session.stream_id)
+            .await
+            .expect("restore new receipt")[0]
+            .ingress_receipts,
+        frame.ingress_receipts
+    );
+}
+#[tokio::test]
+async fn sqlite_sm_persistence_separate_store_receipt_upgrade() {
+    separate_store_upgrade().await;
+}

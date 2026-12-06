@@ -9,11 +9,11 @@ code:
    `WaddleId::try_new("room-observation")` outside tests.
 2. `unscoped-store-ctor`: direct calls to unscoped registry/store constructors
    (`RoomRegistryActor::new(`, `CommandRegistry::new(`, `ConnectionRegistry::new(`)
-   in `crates/waddle-server/src/db` or
+   in `crates/waddle-db/src`, `crates/waddle-server/src/db`, or
    `crates/waddle-server/src/server/routes`, unless listed with an exact count
    in `scripts/tenant-isolation-allowlist.txt`.
 3. `global-barejid-static`: process-global `static` `HashMap<BareJid` or
-   `DashMap<BareJid` maps in `waddle-server` or `waddle-xmpp`.
+   `DashMap<BareJid` maps in `waddle-server`, `waddle-xmpp`, `waddle-db`, or `waddle-sm`.
 4. `unbounded-wasm-memories`: direct `StoreLimitsBuilder::new()` outside
    `AggregateStoreLimits` in `crates/waddle-extensions/src/runtime/`, or
    removal of `epoch_interruption(true)` from `runtime/loader.rs`.
@@ -213,6 +213,8 @@ SCAN_RULES = (
         (
             Path("crates/waddle-extensions/src"),
             Path("crates/waddle-xmpp/src"),
+            Path("crates/waddle-db/src"),
+            Path("crates/waddle-sm/src"),
             Path("crates/waddle-server/src"),
         ),
     ),
@@ -220,6 +222,7 @@ SCAN_RULES = (
         UNSCOPED_STORE_CTOR,
         find_unscoped_store_ctors,
         (
+            Path("crates/waddle-db/src"),
             Path("crates/waddle-server/src/db"),
             Path("crates/waddle-server/src/server/routes"),
         ),
@@ -228,6 +231,8 @@ SCAN_RULES = (
         GLOBAL_BAREJID_STATIC,
         find_global_barejid_statics,
         (
+            Path("crates/waddle-db/src"),
+            Path("crates/waddle-sm/src"),
             Path("crates/waddle-server/src"),
             Path("crates/waddle-xmpp/src"),
         ),

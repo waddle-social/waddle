@@ -542,10 +542,10 @@ async fn run_initial_presence_probes(
                 return false;
             }
             let contact_jid = Jid::from(contact.clone());
-            // Remote contacts are probed over S2S by `spawn_probe_remote_contacts`.
-            // Only a contact of the account's own tenant is probed here:
-            // a remote one is probed over S2S, and one of another tenant of
-            // this process is reached by neither.
+            // Only a contact of the account's own tenant is probed here: a
+            // remote one, and one of another tenant of this process (remote
+            // to the account), is probed over S2S by
+            // `spawn_probe_remote_contacts`.
             let own_tenant = deps
                 .hosted
                 .tenant_for_domain(contact.domain())
@@ -754,15 +754,8 @@ async fn broadcast_presence_to_subscribers(
 
     let (remote_candidates, local_candidates): (Vec<BareJid>, Vec<BareJid>) = candidates
         .into_iter()
-        .partition(|subscriber| super::remote::is_remote_contact(state, subscriber));
+        .partition(|subscriber| super::remote::is_remote_contact(state, &sender_bare, subscriber));
 
-    // A subscriber that is an account of another tenant of this process is
-    // not a local contact: its roster row, kept from an earlier deployment,
-    // is never delivered to in-process.
-    let local_candidates: Vec<BareJid> = local_candidates
-        .into_iter()
-        .filter(|subscriber| !state.at_different_tenants(&sender_bare, subscriber))
-        .collect();
     let mut targets = remote_candidates;
     if !local_candidates.is_empty() {
         let sender_full_jid = Jid::from(sender_jid.clone());
@@ -791,6 +784,7 @@ async fn broadcast_presence_to_subscribers(
     }
 
     let sender_blocklist_ref = &sender_blocklist;
+    let sender_bare_ref = &sender_bare;
     futures::stream::iter(targets)
         .for_each_concurrent(PRESENCE_FANOUT_CONCURRENCY, |subscriber_bare| {
             // Each branch is its own re-entrancy scope: branches share one task,
@@ -806,7 +800,7 @@ async fn broadcast_presence_to_subscribers(
                 // A remote contact's server receives the presence through the
                 // remote route (RFC 6121 §4.2.2, §4.4.2; gate G18). A refusal, such
                 // as a full queue for the contact's domain, drops it.
-                if super::remote::is_remote_contact(state, &subscriber_bare) {
+                if super::remote::is_remote_contact(state, sender_bare_ref, &subscriber_bare) {
                     let _ = super::remote::offer_presence(state, relayed).await;
                     return;
                 }

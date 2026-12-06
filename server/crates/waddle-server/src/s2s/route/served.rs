@@ -142,6 +142,15 @@ impl ServedTenants {
         self.tenants().iter().any(|tenant| tenant.serves(domain))
     }
 
+    /// Whether `a` and `b` are domains of two different active tenants of
+    /// this process: neighbours that reach each other as remote servers do,
+    /// through the router's in-process loopback.
+    pub fn co_hosted(&self, a: &DomainRef, b: &DomainRef) -> bool {
+        let tenants = self.tenants();
+        let at = |domain: &DomainRef| tenants.iter().position(|tenant| tenant.serves(domain));
+        matches!((at(a), at(b)), (Some(x), Some(y)) if x != y)
+    }
+
     /// Whether `domain` is the account domain of some active tenant.
     pub fn is_account_domain(&self, domain: &DomainRef) -> bool {
         self.tenants()

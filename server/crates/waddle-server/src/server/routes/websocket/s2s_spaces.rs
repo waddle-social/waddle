@@ -16,9 +16,10 @@
 //!    that names an address other than the sender's own to subscribe, is
 //!    refused the same way whatever node it names.
 //! 3. Whether the node is a Space open to this asker ([`Asked::space`]): it
-//!    exists, its `federated` setting is on, no enrolled host-grant scope
-//!    owns it, and it is public or the asker holds an affiliation in it
-//!    that is honoured for its stream. Any other node is answered as one
+//!    exists, no enrolled host-grant scope owns it, and it is public or the
+//!    asker holds an affiliation in it that is honoured for its stream, as
+//!    XEP-0060 access models decide it for any subscriber. There is no
+//!    further opt-in for accounts at other servers. Any other node is answered as one
 //!    that does not exist ([`no_such_node`]), in every operation alike.
 //! 4. The operation, for an open Space.
 //!
@@ -32,8 +33,9 @@
 //!
 //! What a Space lists is its rooms. A remote principal is told of a room
 //! only where the room's own host would describe it to that principal
-//! ([`Asked::child_visible`]): its `federated` setting is on, and, for a
-//! room an enrolled host-grant scope manages, its grants admit the
+//! ([`Asked::child_visible`]): it is a public room and no group
+//! conversation (XEP-0045 `muc#roomconfig_publicroom`), and, for a room an
+//! enrolled host-grant scope manages, its grants admit the
 //! principal to view it on that evidence, behind the revocation fence. A
 //! subscription to a Space is no grant in any of those rooms: entering one
 //! is a join of the room, decided by the room.
@@ -82,8 +84,7 @@ use super::handlers::iq::{page_listing, spaces_change_for_remote};
 use super::handlers::presence::principal_witness;
 use super::WebSocketState;
 use crate::db::s2s_spaces::{
-    FederatedSpaces, RemovedSubscription, SpaceSubscriptions, SubscriptionRecord,
-    SubscriptionRequest,
+    RemovedSubscription, SpaceSubscriptions, SubscriptionRecord, SubscriptionRequest,
 };
 use crate::db::Database;
 use crate::permissions::host_grant::{
@@ -92,11 +93,6 @@ use crate::permissions::host_grant::{
 use crate::s2s::route::SpacePublication;
 use crate::s2s::route::{LocalSpaces, RemotePrincipal, SpaceOperation, SpaceReply, SpaceRequest};
 use crate::space_identity::SpaceNode;
-
-/// The field of a Space's configuration form that says whether accounts at
-/// other servers may reach the Space: a boolean, off unless its owner turns
-/// it on.
-pub const FIELD_SPACE_FEDERATED: &str = "{urn:waddle:spaces}federated";
 
 /// The most Spaces one `disco#items` answer lists to a remote asker.
 const MAX_LISTED_SPACES: usize = 256;
@@ -378,8 +374,7 @@ fn bad_request() -> StanzaError {
 }
 
 /// The answer for a node a remote asker may not learn about: one that does
-/// not exist, one whose `federated` setting is off, the Space of an
-/// enrolled host-grant scope, and a private Space in which the asker holds
+/// not exist, the Space of an enrolled host-grant scope, and a private Space in which the asker holds
 /// no honoured affiliation. They are answered alike, in condition, type
 /// and text and with no application condition, so the answer says nothing
 /// about which.
@@ -541,77 +536,6 @@ fn pubsub(
     super::handlers::tenant_stores::pubsub(state, service)
 }
 
-/// Whether the Space `node` of `service` is open to other servers: its
-/// `federated` setting is on for this very node. `None` when the setting
-/// cannot be read.
-pub(crate) async fn space_federated(
-    state: &WebSocketState,
-    service: &BareJid,
-    node: &PubSubNode,
-) -> Option<bool> {
-    FederatedSpaces::new(database(state, service))
-        .is_federated(service, &node.node_name, node.created_at.timestamp_millis())
-        .await
-        .ok()
-}
-
-/// Set the `federated` setting of the Space `node` of `service`, created at
-/// `node_created_at_ms`. Turning it off forgets the subscriptions remote
-/// accounts made to the Space, in the transaction that turns it off, and
-/// then removes the service's own subscription records of accounts this
-/// deployment does not serve, so nothing more leaves for them and nothing
-/// of theirs is left behind. `false` when the setting could not be written
-/// or those records could not all be removed.
-pub(crate) async fn set_space_federated(
-    state: &WebSocketState,
-    service: &BareJid,
-    node: &str,
-    node_created_at_ms: i64,
-    federated: bool,
-) -> bool {
-    let db = &database(state, service);
-    if federated {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        return matches!(
-            FederatedSpaces::new(db.clone())
-                .enable(service, node, node_created_at_ms, now_ms)
-                .await,
-            Ok(true)
-        );
-    }
-    if close_space(db, service, node).await.is_err() {
-        return false;
-    }
-    remove_remote_pubsub_subscriptions(state, service, node).await
-}
-
-/// Close the Space `node` of `service` to other servers: its `federated`
-/// setting and the subscriptions remote accounts made to it are removed in
-/// one transaction ([`FederatedSpaces::close`]).
-pub(crate) async fn close_space(
-    db: &Database,
-    service: &BareJid,
-    node: &str,
-) -> Result<(), crate::db::s2s_spaces::SpaceStoreError> {
-    FederatedSpaces::new(db.clone()).close(service, node).await
-}
-
-/// Remove the PubSub service's subscription records of `node` held for
-/// addresses this deployment does not serve: they were made by remote
-/// accounts, or recorded for one by an owner, and nothing is sent for them
-/// once the Space is closed to other servers. `false` when one could not be
-/// read or removed.
-async fn remove_remote_pubsub_subscriptions(
-    state: &WebSocketState,
-    service: &BareJid,
-    node: &str,
-) -> bool {
-    remove_remote_subscription_records(&pubsub(state, service), service, node, &|address| {
-        state.serves(address)
-    })
-    .await
-}
-
 /// Remove the subscription records `storage` holds for `node` of `service`
 /// for addresses `serves` does not answer for: those of accounts at other
 /// servers. `false` when one could not be read or removed.
@@ -672,78 +596,6 @@ fn admitted_now(state: &WebSocketState) -> impl Fn(&str) -> bool + Send + Sync +
     }
 }
 
-/// The configuration form `response` carries, with the Space's
-/// [`FIELD_SPACE_FEDERATED`] field added.
-pub(crate) fn with_federated_field(mut response: Iq, federated: bool) -> Iq {
-    let field = || {
-        Element::builder("field", waddle_xmpp::xep::xep0004::NS_DATA_FORMS)
-            .attr(
-                minidom::rxml::xml_ncname!("var").to_owned(),
-                FIELD_SPACE_FEDERATED,
-            )
-            .attr(minidom::rxml::xml_ncname!("type").to_owned(), "boolean")
-            .attr(
-                minidom::rxml::xml_ncname!("label").to_owned(),
-                "Open to accounts at other servers",
-            )
-            .append(
-                Element::builder("value", waddle_xmpp::xep::xep0004::NS_DATA_FORMS)
-                    .append(if federated { "1" } else { "0" })
-                    .build(),
-            )
-            .build()
-    };
-    if let Iq::Result {
-        payload: Some(pubsub),
-        ..
-    } = &mut response
-    {
-        for configure in pubsub
-            .children_mut()
-            .filter(|child| child.name() == "configure")
-        {
-            for form in configure
-                .children_mut()
-                .filter(|child| child.is("x", waddle_xmpp::xep::xep0004::NS_DATA_FORMS))
-            {
-                form.append_child(field());
-            }
-        }
-    }
-    response
-}
-
-/// The value of [`FIELD_SPACE_FEDERATED`] in the configuration form `iq`
-/// submits: `Ok(None)` when the form does not carry the field, and `Err`
-/// for a value that is no XEP-0004 boolean.
-pub(crate) fn submitted_federated(iq: &Iq) -> Result<Option<bool>, ()> {
-    let Iq::Set { payload, .. } = iq else {
-        return Ok(None);
-    };
-    let value = payload
-        .children()
-        .filter(|child| child.name() == "configure")
-        .flat_map(Element::children)
-        .filter(|child| child.is("x", waddle_xmpp::xep::xep0004::NS_DATA_FORMS))
-        .flat_map(Element::children)
-        .find(|field| field.name() == "field" && field.attr("var") == Some(FIELD_SPACE_FEDERATED))
-        .map(|field| {
-            field
-                .children()
-                .find(|child| child.name() == "value")
-                .map(Element::text)
-        });
-    match value {
-        None => Ok(None),
-        Some(Some(value)) => match value.trim() {
-            "1" | "true" => Ok(Some(true)),
-            "0" | "false" => Ok(Some(false)),
-            _ => Err(()),
-        },
-        Some(None) => Err(()),
-    }
-}
-
 /// The room a Space item names, when it is a XEP-0402 bookmark of a room
 /// of this deployment's MUC service; `None` for any other item.
 pub(super) fn bookmarked_room(
@@ -772,13 +624,12 @@ pub(super) fn space_image(id: &str, payload: Option<&Element>) -> bool {
         && payload.is_none_or(|payload| validate_space_image_metadata(payload).is_ok())
 }
 
-/// Whether `room` is open to accounts at other servers at all, read as the
-/// room's own host reads it for every request
-/// ([`super::s2s_rooms::room_open_to_other_servers`]): from the room's
-/// actor where this replica holds one, and otherwise from the channel
-/// catalog. `None` when that cannot be told now; such a room is not told.
+/// Whether `room` is listed to accounts at other servers, read as the
+/// room's own host reads it ([`super::s2s_rooms::room_listed_to_other_servers`]):
+/// a public room and no group conversation. `None` when that cannot be told
+/// now; such a room is not told.
 async fn room_open(state: &WebSocketState, room: &BareJid) -> Option<bool> {
-    super::s2s_rooms::room_open_to_other_servers(state, room).await
+    super::s2s_rooms::room_listed_to_other_servers(state, room).await
 }
 
 /// Whether the grants of `room` let the remote principal `account`,
@@ -839,28 +690,7 @@ impl Asked<'_> {
     /// for a node answered as one that does not exist, and `Err` when that
     /// cannot be told now.
     ///
-    /// The `federated` setting is read first, by the node's name alone, so
-    /// a failure to read it answers every name alike; any later failure is
-    /// reached only for a name whose setting is on. Nothing else about the
-    /// node, the asker's standing in it included, is looked at before that.
     async fn space(&self, node: &str) -> Result<Option<OpenSpace>, Undecided> {
-        let enabled_for = FederatedSpaces::new(database(self.state, &self.service))
-            .enabled_for(&self.service, node)
-            .await
-            .map_err(|_| Undecided)?;
-        match enabled_for {
-            Some(enabled_for) => self.space_enabled_for(node, enabled_for).await,
-            None => Ok(None),
-        }
-    }
-
-    /// [`Self::space`] for a node whose `federated` setting is on for the
-    /// node created at `enabled_for`.
-    async fn space_enabled_for(
-        &self,
-        node: &str,
-        enabled_for: i64,
-    ) -> Result<Option<OpenSpace>, Undecided> {
         // Enrolled Spaces use canonical decisions. Legacy PubSub
         // affiliations cannot authorize an operation on them.
         match self
@@ -880,9 +710,7 @@ impl Asked<'_> {
             .get_node(&self.service, node)
             .await
             .map_err(|_| Undecided)?;
-        let Some(stored) =
-            stored.filter(|stored| stored.created_at.timestamp_millis() == enabled_for)
-        else {
+        let Some(stored) = stored else {
             return Ok(None);
         };
         let affiliation = self
@@ -1098,9 +926,10 @@ impl Asked<'_> {
     }
 
     /// XEP-0503, "Fetching spaces from a spaces service": the Spaces this
-    /// asker would be answered about, of the at most [`MAX_LISTED_SPACES`]
-    /// Spaces whose `federated` setting is on, sorted by node and paged
-    /// with XEP-0059. When more Spaces than that are on, or a Space could
+    /// asker would be answered about ([`Self::space`]), of the first
+    /// [`MAX_LISTED_SPACES`] Spaces of the service by node, sorted by node
+    /// and paged with XEP-0059. When the service holds more Spaces than
+    /// that, or a Space could
     /// not be decided now, the answer tells no count. A node on the query
     /// asks for the Space's children ([`Self::children`]).
     async fn disco_items(&self) -> Vec<Stanza> {
@@ -1113,18 +942,15 @@ impl Asked<'_> {
         if let Some(node) = query.node {
             return self.children(node, query.rsm.as_ref()).await;
         }
-        let Ok(mut federated) = FederatedSpaces::new(database(self.state, &self.service))
-            .list(&self.service, MAX_LISTED_SPACES.saturating_add(1))
-            .await
-        else {
+        let Ok(mut nodes) = self.storage().list_nodes(&self.service).await else {
             return self.refuse(internal());
         };
-        // One more than the bound is read to tell whether any was left out.
-        let mut complete = federated.len() <= MAX_LISTED_SPACES;
-        federated.truncate(MAX_LISTED_SPACES);
+        nodes.sort();
+        let mut complete = nodes.len() <= MAX_LISTED_SPACES;
+        nodes.truncate(MAX_LISTED_SPACES);
         let mut items = Vec::new();
-        for (node, enabled_for) in federated {
-            let space = match self.space_enabled_for(&node, enabled_for).await {
+        for node in nodes {
+            let space = match self.space(&node).await {
                 Ok(Some(space)) => space,
                 Ok(None) => continue,
                 // A Space that cannot be decided now is left out of the
@@ -1498,8 +1324,8 @@ impl Asked<'_> {
                 telemetry::subscription_limited();
                 return self.refuse(busy());
             }
-            // The Space was closed to other servers since it was read.
-            Ok(SubscriptionRecord::NotFederated) => return self.refuse(no_such_node()),
+            // The Space was deleted, or created again, since it was read.
+            Ok(SubscriptionRecord::SpaceGone) => return self.refuse(no_such_node()),
             Err(_) => return self.refuse(internal()),
         }
         if let Ok(recording) = &recorded {
@@ -1521,7 +1347,7 @@ impl Asked<'_> {
         if !matches!(banned, Ok(false)) {
             // The service holds no subscription for the account yet, so a
             // row left behind is never notified; it is removed when the
-            // account unsubscribes or the Space closes, and lapses with
+            // account unsubscribes or the Space is deleted, and lapses with
             // its lifetime otherwise.
             if let Err(error) = subscriptions
                 .remove(&self.service, node, &self.account)
@@ -1555,13 +1381,20 @@ impl Asked<'_> {
                 return self.refuse(internal());
             }
         };
-        // Closing the Space removes the remote subscription records it
+        // Deleting the Space removes the remote subscription records it
         // finds. One written after that ran is found here, by reading the
-        // setting again, and removed with this account's row.
-        let still_open = FederatedSpaces::new(database(self.state, &self.service))
-            .is_federated(&self.service, node, space.created_at_ms())
-            .await;
-        if !matches!(still_open, Ok(true)) {
+        // node again, and removed with this account's row: a subscription
+        // stands only for the node it was decided for.
+        let still_there = self
+            .storage()
+            .get_node(&self.service, node)
+            .await
+            .map(|current| {
+                current.is_some_and(|current| {
+                    current.created_at.timestamp_millis() == space.created_at_ms()
+                })
+            });
+        if !matches!(still_there, Ok(true)) {
             let _ = self
                 .storage()
                 .unsubscribe(&self.service, node, &subscriber, Some(&subscribed.subid))
@@ -1569,7 +1402,7 @@ impl Asked<'_> {
             let _ = subscriptions
                 .remove(&self.service, node, &self.account)
                 .await;
-            return match still_open {
+            return match still_there {
                 Ok(_) => self.refuse(no_such_node()),
                 Err(_) => self.refuse(internal()),
             };
@@ -1620,7 +1453,7 @@ impl Asked<'_> {
     /// reduces what the account receives, so whatever the account holds
     /// for the node's name is removed even where the node is not a Space
     /// open to it any more (its membership of a private Space was
-    /// withdrawn, the Space was closed to other servers); the answer is
+    /// withdrawn, or the Space was made private); the answer is
     /// then the one a node that does not exist gets, as for every other
     /// request.
     async fn protected_unsubscribe(&self, principal: &RemotePrincipal) -> Option<SpaceReply> {
@@ -2002,16 +1835,6 @@ pub(crate) async fn notify_remote_subscribers(
         return 0;
     };
     if enrolled != bookmark_version.is_some() {
-        return 0;
-    }
-    if !enrolled
-        && !matches!(
-            FederatedSpaces::new(db.clone())
-                .is_federated(service, node_name, created_at_ms)
-                .await,
-            Ok(true)
-        )
-    {
         return 0;
     }
     // The node as it is now: the publication is decided after its

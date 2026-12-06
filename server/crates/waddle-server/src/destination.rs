@@ -244,13 +244,6 @@ pub enum InvalidDestination {
     /// `_`. Client stanzas never carry one, because the frame parser refuses
     /// it first.
     UnpreparableDomain,
-    /// An account domain address of another tenant of this server process.
-    /// Tenants of one process reach each other's server domain and services
-    /// through the in-process path built for them (`co_hosted`), never
-    /// through server-to-server routing; an account of another tenant is
-    /// not reached at all, and the sender learns no more than of a domain it
-    /// has no route to.
-    OtherTenant,
 }
 
 impl InvalidDestination {
@@ -367,11 +360,6 @@ impl UnroutableReason {
                 ErrorType::Cancel,
                 DefinedCondition::RemoteServerNotFound,
                 "The domain is not a valid domain name.",
-            ),
-            Self::InvalidDestination(InvalidDestination::OtherTenant) => (
-                ErrorType::Cancel,
-                DefinedCondition::RemoteServerNotFound,
-                "The remote domain cannot be reached from this server.",
             ),
             Self::RouteTimedOut => (
                 ErrorType::Wait,

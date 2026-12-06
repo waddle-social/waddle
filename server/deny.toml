@@ -1,0 +1,34 @@
+# cargo-deny policy. `bans` and `sources` run offline in the nix check
+# `waddle-server-deny`; `advisories` fetches the RustSec database and runs in
+# the scheduled `waddle-rustsec` workflow.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # `chrono` and `chrono-tz` are unmaintained with no safe upgrade; the
+    # advisory is a maintenance notice, not a vulnerability. Replacing them
+    # (jiff is the suggested alternative) is a workspace-wide time-type
+    # migration tracked separately.
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+# `ring` has no post-quantum key exchange (rustls 0.23.48 deprecates its
+# provider). Waddle's own TLS and crypto use aws-lc-rs, and the vendored
+# `prescience` (SpiceDB client) runs on tonic 0.14, whose TLS is aws-lc-rs.
+[[bans.deny]]
+crate = "ring"
+reason = "no post-quantum support; use aws-lc-rs"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

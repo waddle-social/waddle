@@ -10,7 +10,7 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use p256::SecretKey;
 use uuid::Uuid;
@@ -46,7 +46,7 @@ fn gen_p256_key() -> SecretKey {
 
 fn make_jwk(kid: &str) -> (Jwk, EncodingKey) {
     let sk = gen_p256_key();
-    let point = sk.public_key().to_encoded_point(false);
+    let point = sk.public_key().to_sec1_point(false);
     let jwk = Jwk {
         common: CommonParameters {
             public_key_use: Some(PublicKeyUse::Signature),

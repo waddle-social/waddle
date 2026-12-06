@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use ring::digest;
+use aws_lc_rs::digest;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::store::StoredAccount;

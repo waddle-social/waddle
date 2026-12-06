@@ -453,7 +453,6 @@ pub use implementation::init_local;
 use implementation::is_known_sampler;
 #[cfg(test)]
 use implementation::log_bridge_filter;
-pub(crate) use implementation::mark_span_error;
 #[cfg(test)]
 use implementation::resolve_service_instance_id;
 #[cfg(test)]
@@ -462,3 +461,4 @@ pub use implementation::shutdown;
 pub use implementation::MetricsFlush;
 #[cfg(test)]
 use implementation::SamplerChoice;
+pub(crate) use waddle_db::telemetry::mark_span_error;

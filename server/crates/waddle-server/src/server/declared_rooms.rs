@@ -11,7 +11,14 @@
 //! A tenant whose manifest declares no `rooms` (and a single-tenant
 //! deployment) has the built-in set [`DeclaredRooms::builtin`]: `chat`,
 //! `announcements` and `github-actions`. A room removed from a declaration
-//! is not deleted; it becomes an ordinary room administrators manage.
+//! that still names at least one room is not deleted; it becomes an ordinary
+//! room administrators manage.
+//!
+//! A tenant that declares an empty list (`rooms: []`) is identity only: it
+//! has accounts and JIDs but no rooms or Spaces of its own. Its seed creates
+//! neither rooms nor the General Space, and removes every room and Space it
+//! has, the group DMs of its accounts excepted
+//! ([`crate::server::topology`]).
 
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
@@ -73,10 +80,6 @@ pub struct TenantRoomSpec {
     /// `owners` post in.
     #[serde(default)]
     pub posting: Option<DeclaredRoomPosting>,
-    /// Whether accounts of other servers can see and join it (its
-    /// `federated` setting). Off unless declared.
-    #[serde(default)]
-    pub federated: bool,
 }
 
 /// A room a tenant's configuration declares.
@@ -88,8 +91,6 @@ pub struct DeclaredRoom {
     pub kind: DeclaredRoomKind,
     pub is_default: bool,
     pub posting: DeclaredRoomPosting,
-    /// Whether the room is open to other servers.
-    pub federated: bool,
 }
 
 impl DeclaredRoom {
@@ -116,7 +117,6 @@ static BUILTIN: LazyLock<Arc<DeclaredRooms>> = LazyLock::new(|| {
             DeclaredRoomKind::Announcement => DeclaredRoomPosting::Owners,
             DeclaredRoomKind::Text => DeclaredRoomPosting::Members,
         },
-        federated: false,
     };
     Arc::new(DeclaredRooms {
         rooms: vec![
@@ -202,7 +202,6 @@ impl DeclaredRooms {
                 kind: spec.kind,
                 is_default: spec.default,
                 posting,
-                federated: spec.federated,
             });
         }
         if rooms.iter().filter(|room| room.is_default).count() > 1 {
@@ -224,6 +223,11 @@ impl DeclaredRooms {
 
     pub fn iter(&self) -> impl Iterator<Item = &DeclaredRoom> {
         self.rooms.iter()
+    }
+
+    /// Whether the tenant declares no room at all (an identity-only tenant).
+    pub fn is_empty(&self) -> bool {
+        self.rooms.is_empty()
     }
 
     pub fn ids(&self) -> Vec<&str> {
@@ -275,15 +279,10 @@ mod tests {
     }
 
     #[test]
-    fn a_room_is_open_to_other_servers_only_when_it_declares_so() {
-        let rooms = DeclaredRooms::from_specs(&specs(serde_json::json!([
-            { "id": "chat", "federated": true },
-            { "id": "staff" },
-        ])))
-        .expect("valid rooms");
-        assert!(rooms.get("chat").expect("chat").federated);
-        assert!(!rooms.get("staff").expect("staff").federated);
-        assert!(DeclaredRooms::builtin().iter().all(|room| !room.federated));
+    fn an_empty_declaration_declares_no_room() {
+        let rooms = DeclaredRooms::from_specs(&[]).expect("empty declaration");
+        assert!(rooms.is_empty());
+        assert!(!DeclaredRooms::builtin().is_empty());
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::tenant_db::error::TenantDbError;
+use crate::tenant_schema::{TenantMigration, TENANT_MIGRATIONS};
 
 /// Default cap on simultaneously open tenant databases.
 pub const DEFAULT_MAX_OPEN: usize = 1024;
@@ -83,8 +84,11 @@ pub struct TenantDbOptions {
     /// First retry delay; doubles per attempt up to `retry_max_delay`, plus jitter.
     pub retry_base_delay: Duration,
     pub retry_max_delay: Duration,
-    /// When set, opening fails unless `schema_version` holds exactly this version.
+    /// When set, opening migrates an older `schema_version` forward through
+    /// `migrations` and fails unless it then holds exactly this version.
     pub expected_schema_version: Option<i64>,
+    /// Forward steps applied on open to reach `expected_schema_version`.
+    pub migrations: &'static [TenantMigration],
     /// Enforce foreign keys on the connection.
     pub foreign_keys: bool,
     /// An interactive transaction with no command for this long is rolled back
@@ -109,6 +113,7 @@ impl Default for TenantDbOptions {
             retry_base_delay: Duration::from_millis(2),
             retry_max_delay: Duration::from_millis(100),
             expected_schema_version: None,
+            migrations: TENANT_MIGRATIONS,
             foreign_keys: true,
             tx_idle_timeout: Duration::from_secs(5),
             tx_gap_warn: Duration::from_millis(250),
@@ -143,6 +148,14 @@ impl TenantDbOptions {
     #[must_use]
     pub fn with_expected_schema_version(mut self, version: i64) -> Self {
         self.expected_schema_version = Some(version);
+        self
+    }
+
+    /// Replace the migration chain applied on open (default:
+    /// [`TENANT_MIGRATIONS`]).
+    #[must_use]
+    pub fn with_migrations(mut self, migrations: &'static [TenantMigration]) -> Self {
+        self.migrations = migrations;
         self
     }
 

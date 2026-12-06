@@ -184,7 +184,7 @@ impl ApnsProviderTokenSource for CountingTokens {
 }
 
 fn counting_tokens() -> Arc<CountingTokens> {
-    let pem = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    let pem = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(Default::default())
         .expect("p8 key");
     let clock = Arc::new(TestClock(AtomicU64::new(

@@ -119,19 +119,12 @@ pub struct RoomConfig {
     #[serde(default)]
     pub allow_pm: AllowPm,
     /// Federation permission policy retained for serialized room configs.
-    /// Nothing reads it: whether occupants at other servers reach the room
-    /// is [`Self::federated`].
+    /// Nothing reads it: occupants at other servers reach the room under
+    /// the same XEP-0045 rules as local ones (`public_room` for discovery,
+    /// `members_only`, passwords and bans for entry).
     pub federation_policy: FederatedPermissionPolicy,
     /// Legacy federation-affiliation configuration retained for serialized room configs.
     pub federated_affiliation_config: FederatedAffiliationConfig,
-    /// Whether accounts at other servers may reach the room over
-    /// server-to-server streams: discover it, enter it and read its
-    /// archive, each still subject to the room's own admission. Off unless
-    /// an owner turns it on (the `{urn:waddle:roomconfig}federated` field of
-    /// the owner-config form) or the deployment creates rooms with it on; a
-    /// configuration stored before the field existed reads as off.
-    #[serde(default)]
-    pub federated: bool,
 }
 
 impl RoomConfig {
@@ -143,12 +136,10 @@ impl RoomConfig {
         self.members_only || self.group_dm
     }
 
-    /// Restore the invariants of a group DM: it is members-only, and it is
-    /// a conversation of this deployment's accounts, never federated.
+    /// Restore the invariant of a group DM: it is members-only.
     pub fn normalized(mut self) -> Self {
         if self.group_dm {
             self.members_only = true;
-            self.federated = false;
         }
         self
     }
@@ -172,7 +163,6 @@ impl Default for RoomConfig {
             allow_pm: AllowPm::default(),
             federation_policy: FederatedPermissionPolicy::default(),
             federated_affiliation_config: FederatedAffiliationConfig::open_member(),
-            federated: false,
         }
     }
 }
