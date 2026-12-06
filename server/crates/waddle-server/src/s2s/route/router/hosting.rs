@@ -617,14 +617,17 @@ impl Inner {
         }
         // The wire codec's bound on one stanza.
         if String::from(&element).len() > STREAM_CODEC_LIMITS.max_stanza_bytes {
-            return Err(TransmitError::Unknown);
+            return Err(TransmitError::Refused(waddle_xmpp::s2s::SendError::Encode));
         }
+        // What the receiving side did not take is returned unchanged, as a
+        // stream that did not take it returns it.
+        let returned = element.clone();
         match self.inbound(stream, element, false) {
             SinkVerdict::Accepted => Ok(()),
-            SinkVerdict::Refuse => Err(TransmitError::Unknown),
+            SinkVerdict::Refuse => Err(TransmitError::NotTaken(returned)),
             SinkVerdict::Wait(wait) => match wait.await {
                 Waited::Taken => Ok(()),
-                Waited::Overloaded | Waited::Stopping => Err(TransmitError::Unknown),
+                Waited::Overloaded | Waited::Stopping => Err(TransmitError::NotTaken(returned)),
             },
         }
     }

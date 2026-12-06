@@ -3702,16 +3702,23 @@ impl PairWorker {
                     | Purpose::Verify { .. }
             )
         {
-            if let Purpose::Seat {
-                room,
-                occupant,
-                session,
-                last: false,
-            } = &queued.purpose
-            {
-                // The pair became co-hosted while the occupant was seated
-                // over S2S: its seat can no longer be served.
-                self.router.seat_undeliverable(room, occupant, *session);
+            match &queued.purpose {
+                Purpose::Seat {
+                    room,
+                    occupant,
+                    session,
+                    last: false,
+                } => {
+                    // The pair became co-hosted while the occupant was seated
+                    // over S2S: its seat can no longer be served.
+                    self.router.seat_undeliverable(room, occupant, *session);
+                }
+                // A verification or publication is waiting for an answer
+                // that cannot come: it ends now, not at its expiry.
+                Purpose::Verify { .. } | Purpose::Publication { .. } => {
+                    return self.router.answer(queued, Failure::NotFound, false).await;
+                }
+                _ => {}
             }
             return;
         }
