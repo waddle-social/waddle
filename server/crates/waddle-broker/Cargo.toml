@@ -36,10 +36,10 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
-rustls = { workspace = true, features = ["ring"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+rustls = { workspace = true }
 tempfile = "3.27"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 
 [lints]
 workspace = true

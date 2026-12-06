@@ -118,7 +118,7 @@ fn generate_test_tls_material(domain: &str) -> TestTlsCertMaterial {
     let cert_der: CertificateDer<'static> = leaf_cert.der().clone();
     let ca_der: CertificateDer<'static> = ca_cert.der().clone();
     let key_der = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("tls versions")

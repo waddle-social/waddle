@@ -41,7 +41,7 @@ pub async fn load_enabled_config() -> Result<Option<Arc<S2sConfig>>, StartupErro
 pub async fn load_enabled_config_from(
     variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<Arc<S2sConfig>>, StartupError> {
-    let settings = TlsSettings::new(Arc::new(rustls::crypto::ring::default_provider()));
+    let settings = TlsSettings::new(Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
     load_config(S2sActivation::from_variables(variable)?, settings).await
 }
 
@@ -108,4 +108,16 @@ pub fn unserved_local_domains(config: &S2sConfig, served: &ServedTenants) -> Vec
         .filter(|domain| !served.serves(domain.as_domain_ref()))
         .map(ToString::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod post_quantum_tests {
+    /// The provider Waddle installs must offer hybrid post-quantum key
+    /// exchange first; `ring` has none, so a regression to it fails here.
+    #[test]
+    fn default_provider_prefers_hybrid_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let first = provider.kx_groups.first().expect("kx group").name();
+        assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+    }
 }

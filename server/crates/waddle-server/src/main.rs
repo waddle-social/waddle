@@ -33,8 +33,9 @@ fn main() -> Result<()> {
 
 async fn async_main(inherited: Option<InheritedListeners>) -> Result<()> {
     let inherited = inherited.map(InheritedListeners::into_listener_set);
-    // Install the ring crypto provider for rustls (required for XMPP TLS)
-    rustls::crypto::ring::default_provider()
+    // Install the aws-lc-rs crypto provider for rustls: it carries the hybrid
+    // X25519MLKEM768 post-quantum key exchange, which ring lacks.
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("Failed to install rustls crypto provider");
 

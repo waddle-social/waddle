@@ -88,7 +88,7 @@ opentelemetry-http = { workspace = true }
 tracing-opentelemetry = { workspace = true }
 
 # Security/Crypto
-rustls = { workspace = true, features = ["ring"] }
+rustls = { workspace = true }
 rustls-acme = { workspace = true }
 # S2S certificate verification (`s2s::verify`, ADR-0020 D2). All three were
 # already in Cargo.lock at these versions. `rustls-webpki` is the path
