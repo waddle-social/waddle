@@ -98,4 +98,3 @@ data:
 
     [host_policy]
     require_pkix = true
-    federate_new_rooms = false

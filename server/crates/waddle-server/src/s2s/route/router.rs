@@ -1060,13 +1060,6 @@ impl S2sRouter {
         self.inner.carried_room_request(request)
     }
 
-    /// The local room `room` stopped being open to accounts at other
-    /// servers: every remote occupant this replica seats in it is removed
-    /// and told so, behind what the room already decides.
-    pub fn close_room_seats(&self, room: &BareJid) {
-        self.inner.close_room_seats(room);
-    }
-
     /// Whether [`Self::offer_to_seat`] would take `stanza` for `occupant`.
     pub fn seats_recipient(&self, occupant: &FullJid, stanza: &Stanza) -> bool {
         self.inner.seat_of(occupant, stanza).is_some()

@@ -22,8 +22,10 @@
 //!   Spaces services beside it;
 //! - the Spaces service is [`WebSocketLocalSpaces`]: which Spaces it lists,
 //!   and their rooms, are decided for the principal as for a remote one;
-//! - the MUC service is [`WebSocketLocalRooms`]: a room is reached only
-//!   while its own `federated` setting is on, otherwise it answers as a
+//! - the MUC service is [`WebSocketLocalRooms`]: rooms follow XEP-0045 as
+//!   for any remote principal, so a public room is listed, any room but a
+//!   group conversation may be joined subject to its own admission
+//!   (members-only, password, bans), and a group conversation answers as a
 //!   room that does not exist;
 //! - every other service (upload, push, community, extensions, calls) is
 //!   refused as it is to a remote principal, with `service-unavailable`, and

@@ -1682,19 +1682,19 @@ async fn cascade_delete(
             }
         }
     }
-    // A Space being deleted is closed to other servers first: its
-    // `federated` setting and the subscriptions remote accounts made to it
-    // go in one transaction, and nothing is subscribed to it after; then
-    // the service's own subscription records of accounts at other servers
-    // go, as when its owner closes it. A deletion that fails later leaves
-    // it closed, which is the safe side, and with none of those records.
-    crate::server::routes::websocket::s2s_spaces::close_space(
-        runtime.db.global(),
-        service.spaces_jid,
-        &node_name,
-    )
-    .await
-    .map_err(|e| internal_err(format!("closing the Space to other servers failed: {e}")))?;
+    // A Space being deleted first forgets the subscriptions remote accounts
+    // made to it; then the service's own subscription records of accounts
+    // at other servers go. A row recorded meanwhile is bound to this node's
+    // creation time, so it counts for nothing once the node is gone and is
+    // removed when a Space of the name is subscribed to again.
+    crate::db::s2s_spaces::SpaceSubscriptions::new(runtime.db.global().clone())
+        .remove_space(service.spaces_jid, &node_name)
+        .await
+        .map_err(|e| {
+            internal_err(format!(
+                "forgetting the Space's remote subscriptions failed: {e}"
+            ))
+        })?;
     if !crate::server::routes::websocket::s2s_spaces::remove_remote_subscription_records(
         service.storage,
         service.spaces_jid,

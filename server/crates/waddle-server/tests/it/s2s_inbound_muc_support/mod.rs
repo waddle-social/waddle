@@ -91,7 +91,6 @@ impl Wiring {
         spec.top.push(PUBLIC_SCOPE.to_owned());
         spec.local.push(MUC);
         spec.endpoints = vec![(HOME_B, peer_address)];
-        spec.tables.extend(federating_new_rooms());
         adjust(&mut spec);
         let mut peer = Spec::new(HOME_B, DOMAIN);
         peer.top.push(PUBLIC_SCOPE.to_owned());
@@ -126,20 +125,8 @@ impl Wiring {
         let mut spec = Spec::new(DOMAIN, "elsewhere.test");
         spec.top.push(PUBLIC_SCOPE.to_owned());
         spec.local.push(MUC);
-        spec.tables.extend(federating_new_rooms());
         spec.load(&self.pki).await.expect("a valid configuration")
     }
-}
-
-/// The host-policy table of a deployment that creates its rooms open to
-/// accounts at other servers. The suites' rooms are created by their first
-/// occupant, so they are federated unless a case clears
-/// [`Spec::tables`] to run the default, which is off.
-pub fn federating_new_rooms() -> [String; 2] {
-    [
-        "[host_policy]".to_owned(),
-        "federate_new_rooms = true".to_owned(),
-    ]
 }
 
 /// `example.com` hosting its rooms for `home-b.test`.
@@ -439,16 +426,9 @@ impl Hosted {
 
     /// Insert the channel catalog row of the room `id`, as the admin
     /// commands write it, with whether MUC service discovery lists it
-    /// (`public_room`), whether it is open to accounts at other servers
-    /// (`federated`) and its `channel_type`. No room actor is started: a
+    /// (`public_room`) and its `channel_type`. No room actor is started: a
     /// catalogued room is listed from its row.
-    pub async fn catalogued_room(
-        &self,
-        id: &str,
-        public_room: bool,
-        federated: bool,
-        channel_type: &str,
-    ) {
+    pub async fn catalogued_room(&self, id: &str, public_room: bool, channel_type: &str) {
         // A room unlocked by its creator already has a row; this one replaces it.
         self.forget_catalog_row(id).await;
         let now = chrono::Utc::now().to_rfc3339();
@@ -459,9 +439,9 @@ impl Hosted {
             .global_actor()
             .ask(waddle_server::db::actor::DbExecute {
                 sql: "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, \
-                      is_default, pin_permission, members_only, public_room, federated, \
+                      is_default, pin_permission, members_only, public_room, \
                       created_at, updated_at) \
-                      VALUES (?, ?, ?, ?, ?, 0, ?, 'anyone', ?, ?, ?, ?, ?)"
+                      VALUES (?, ?, ?, ?, ?, 0, ?, 'anyone', ?, ?, ?, ?)"
                     .to_owned(),
                 params: vec![
                     self.state.deps.app_state.tenant_resolver.fallback_tenant().xmpp_domain.as_str().into(),
@@ -472,7 +452,6 @@ impl Hosted {
                     false.into(),
                     false.into(),
                     public_room.into(),
-                    federated.into(),
                     now.clone().into(),
                     now.into(),
                 ],
@@ -696,21 +675,6 @@ pub fn error_of(stanza: &Element) -> Option<Element> {
         .children()
         .find(|child| child.name() == "error")
         .cloned()
-}
-
-/// The deployment default for new rooms: not open to accounts at other
-/// servers. It undoes what [`Wiring::new`] sets.
-pub fn not_federating(spec: &mut Spec) {
-    spec.tables.clear();
-}
-
-/// An owner's configuration submission (XEP-0045 §10.2) that sets the
-/// room's `{urn:waddle:roomconfig}federated` field.
-pub fn federated_form(federated: bool) -> Element {
-    owner_form(&[(
-        "{urn:waddle:roomconfig}federated",
-        if federated { "1" } else { "0" },
-    )])
 }
 
 /// An owner's configuration submission (XEP-0045 §10.2) of `fields`, each

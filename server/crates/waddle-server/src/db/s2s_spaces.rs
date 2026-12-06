@@ -1,16 +1,13 @@
-//! Stores of the Spaces accounts at other servers use over S2S (ADR-0020
-//! D10; XEP-0503 over XEP-0060; migrations 2012 and 2013):
+//! The store of the subscriptions accounts at other servers made to the
+//! Spaces of this deployment over inbound streams (ADR-0020 D10; XEP-0503
+//! over XEP-0060; [`SpaceSubscriptions`]): one for an account and a Space
+//! as the PubSub service keeps them, each with what its stream proved,
+//! beside the service's own subscription record. An event notification
+//! leaves for an account at another server only while such a row exists.
+//! Whether a Space is open to a remote account at all is the Space's own
+//! access model and the account's affiliation in it, decided by the caller.
 //!
-//! - which Spaces are open to other servers ([`FederatedSpaces`]): a row
-//!   for each Space whose `federated` setting is on, bound to the PubSub
-//!   node it was turned on for;
-//! - the subscriptions remote accounts made to those Spaces over inbound
-//!   streams ([`SpaceSubscriptions`]), one for an account and a Space as
-//!   the PubSub service keeps them, each with what its stream proved,
-//!   beside the service's own subscription record. An event notification
-//!   leaves for an account at another server only while such a row exists.
-//!
-//! Both bind a row to the creation time of its node, so a row left by a
+//! A row is bound to the creation time of its node, so a row left by a
 //! Space that was deleted counts for nothing once a Space of the same name
 //! is created again.
 //!
@@ -19,13 +16,12 @@
 //! two transaction-scoped advisory locks, one keyed on the subscriber's
 //! domain and then one keyed on the Space, so that the subscriptions of one
 //! remote domain, and those to one Space, are counted one at a time on
-//! every replica. Turning a Space's `federated` setting off and removing
-//! one subscription take the Space's lock too, and a subscription re-reads
-//! the setting under it, so no subscription is recorded for a Space after
-//! its setting went off. A ban is decided by the caller once the
-//! subscription is committed (see [`SpaceSubscriptions::record`]): no
-//! transaction of this store waits for another connection while it holds
-//! one.
+//! every replica. Removing one subscription takes the Space's lock too, and
+//! a subscription re-reads the Space's node under it, so no subscription is
+//! recorded for a Space that was deleted or created again since it was
+//! read. A ban is decided by the caller once the subscription is committed
+//! (see [`SpaceSubscriptions::record`]): no transaction of this store waits
+//! for another connection while it holds one.
 //!
 //! A subscription lapses [`SUBSCRIPTION_LIFETIME_MS`] after it was last
 //! made: a lapsed row counts against no bound and names no subscriber, and
@@ -121,7 +117,7 @@ const MAX_SERVICE_BYTES: usize = 255;
 #[derive(Debug, Error)]
 pub enum SpaceStoreError {
     /// The store failed; the outcome of a write is unknown.
-    #[error("the federated spaces store failed: {0}")]
+    #[error("the remote Space subscriptions store failed: {0}")]
     Storage(String),
 }
 
@@ -144,133 +140,6 @@ fn trust_profile_code(profile: TrustProfileKind) -> &'static str {
     match profile {
         TrustProfileKind::PublicWebPki => "public_webpki",
         TrustProfileKind::PrivateCa => "private_ca",
-    }
-}
-
-/// The Spaces open to accounts at other servers (`s2s_federated_spaces`).
-#[derive(Clone)]
-pub struct FederatedSpaces {
-    db: Database,
-}
-
-impl FederatedSpaces {
-    pub fn new(db: Database) -> Self {
-        Self { db }
-    }
-
-    /// The creation time, in milliseconds, of the node the `federated`
-    /// setting of `node` at `service` was turned on for; `None` when the
-    /// setting is off. The setting counts only for a node created at that
-    /// time.
-    pub async fn enabled_for(
-        &self,
-        service: &BareJid,
-        node: &str,
-    ) -> Result<Option<i64>, SpaceStoreError> {
-        let guard = self.db.guard().await.map_err(storage)?;
-        let mut rows = guard
-            .query(
-                "SELECT node_created_at_ms FROM s2s_federated_spaces \
-                 WHERE service_jid = ? AND node_name = ?",
-                crate::db_params![service.as_str(), node],
-            )
-            .await
-            .map_err(storage)?;
-        match rows.next().await.map_err(storage)? {
-            Some(row) => Ok(Some(row.get(0).map_err(storage)?)),
-            None => Ok(None),
-        }
-    }
-
-    /// Whether the `federated` setting is on for the node `node` at
-    /// `service` that was created at `node_created_at_ms`.
-    pub async fn is_federated(
-        &self,
-        service: &BareJid,
-        node: &str,
-        node_created_at_ms: i64,
-    ) -> Result<bool, SpaceStoreError> {
-        Ok(self.enabled_for(service, node).await? == Some(node_created_at_ms))
-    }
-
-    /// Turn the `federated` setting on for the node `node` at `service`
-    /// that was created at `node_created_at_ms`, replacing what an earlier
-    /// node of that name left. `false` when the names do not fit the store,
-    /// and nothing was written.
-    pub async fn enable(
-        &self,
-        service: &BareJid,
-        node: &str,
-        node_created_at_ms: i64,
-        now_ms: i64,
-    ) -> Result<bool, SpaceStoreError> {
-        if node.is_empty()
-            || node.len() > MAX_NODE_BYTES
-            || service.as_str().len() > MAX_ADDRESS_BYTES
-        {
-            return Ok(false);
-        }
-        let guard = self.db.guard().await.map_err(storage)?;
-        guard
-            .execute(
-                "INSERT INTO s2s_federated_spaces \
-                 (service_jid, node_name, node_created_at_ms, enabled_at_ms) \
-                 VALUES (?, ?, ?, ?) \
-                 ON CONFLICT (service_jid, node_name) DO UPDATE SET \
-                 node_created_at_ms = excluded.node_created_at_ms, \
-                 enabled_at_ms = excluded.enabled_at_ms",
-                crate::db_params![service.as_str(), node, node_created_at_ms, now_ms],
-            )
-            .await
-            .map_err(storage)?;
-        Ok(true)
-    }
-
-    /// Turn the `federated` setting off for `node` at `service`, whichever
-    /// node of that name it was on for, and forget the subscriptions remote
-    /// accounts made to it, in one transaction under the Space's lock: a
-    /// subscription being recorded for the Space at the same time is
-    /// either forgotten here or refused for the setting it re-reads.
-    pub async fn close(&self, service: &BareJid, node: &str) -> Result<(), SpaceStoreError> {
-        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
-        lock_space(&self.db, &mut tx, service, node).await?;
-        tx.execute(
-            "DELETE FROM s2s_federated_spaces WHERE service_jid = ? AND node_name = ?",
-            crate::db_params![service.as_str(), node],
-        )
-        .await
-        .map_err(storage)?;
-        tx.execute(
-            "DELETE FROM s2s_space_subscriptions WHERE service_jid = ? AND node_name = ?",
-            crate::db_params![service.as_str(), node],
-        )
-        .await
-        .map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(())
-    }
-
-    /// Up to `most` nodes of `service` whose setting is on, in name order,
-    /// each with the creation time of the node it is on for.
-    pub async fn list(
-        &self,
-        service: &BareJid,
-        most: usize,
-    ) -> Result<Vec<(String, i64)>, SpaceStoreError> {
-        let guard = self.db.guard().await.map_err(storage)?;
-        let mut rows = guard
-            .query(
-                "SELECT node_name, node_created_at_ms FROM s2s_federated_spaces \
-                 WHERE service_jid = ? ORDER BY node_name ASC LIMIT ?",
-                crate::db_params![service.as_str(), limit(most)],
-            )
-            .await
-            .map_err(storage)?;
-        let mut nodes = Vec::new();
-        while let Some(row) = rows.next().await.map_err(storage)? {
-            nodes.push((row.get(0).map_err(storage)?, row.get(1).map_err(storage)?));
-        }
-        Ok(nodes)
     }
 }
 
@@ -314,9 +183,10 @@ pub enum SubscriptionRecord {
     /// subscriptions or on the deployment's would be exceeded, or an
     /// address does not fit the store.
     Bounds,
-    /// Not recorded: the Space's `federated` setting is not on for the node
-    /// created at the time the request named, read under the Space's lock.
-    NotFederated,
+    /// Not recorded: a protected preference is no longer allowed, read
+    /// under the Space's lock. The caller reads an ordinary Space's node
+    /// again itself once the row is committed.
+    SpaceGone,
 }
 
 /// A subscription the store removed while it recorded another: it had
@@ -383,7 +253,7 @@ async fn advisory_lock(
 }
 
 /// Take the lock under which the subscriptions to the Space `node` of
-/// `service` are counted and its `federated` setting is turned off. A
+/// `service` are counted and removed. A
 /// service is a bare domain, so no `/` of a node name makes two Spaces
 /// share a key.
 async fn lock_space(
@@ -488,7 +358,7 @@ async fn protected_subscription_still_allowed(
          JOIN host_grant_authority a ON a.singleton AND a.incarnation = s.authority_incarnation \
          JOIN pubsub_nodes p ON p.owner_jid = b.service_jid AND p.node_name = b.space_node \
          JOIN host_grant_space_affiliations g ON g.lifecycle_id = b.lifecycle_id \
-         WHERE b.lifecycle_id = ? AND b.service_jid = ? AND b.space_node = ? AND b.federated \
+         WHERE b.lifecycle_id = ? AND b.service_jid = ? AND b.space_node = ? \
          AND b.authority_incarnation = a.incarnation AND a.incarnation = ? \
          AND NOT EXISTS (SELECT 1 FROM host_grant_space_deletions d WHERE d.lifecycle_id = b.lifecycle_id) \
          AND s.admission_state = 'active' AND s.policy_version = ? \
@@ -782,7 +652,7 @@ impl SpaceSubscriptions {
 
     /// Record that `request.account` subscribed to the node `node` of
     /// `service` created at `node_created_at_ms`, within the bounds, while
-    /// the Space's `federated` setting is on for that node. A subscription
+    /// that node still exists. A subscription
     /// the account already holds to that node is recorded again with this
     /// request's evidence, which renews it, and counts against no bound;
     /// rows left for an earlier node of the name, and lapsed rows of the
@@ -863,38 +733,30 @@ impl SpaceSubscriptions {
         let lapsed_before = now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS);
         let Some(mut tx) = begin_for_subscription(&self.db, domain, service, node, grant).await?
         else {
-            return Ok(Recording::only(SubscriptionRecord::NotFederated));
+            return Ok(Recording::only(SubscriptionRecord::SpaceGone));
         };
-        // The setting, read again under the Space's lock: turning it off
-        // takes that lock, so a subscription is recorded only for a Space
-        // whose setting is still on for this very node.
-        let federated = if let Some(grant) = grant {
-            protected_subscription_still_allowed(
-                &mut tx,
-                service,
-                node,
-                node_created_at_ms,
-                &request,
-                grant,
-            )
-            .await?
-        } else {
-            let mut rows = tx
-                .query(
-                    "SELECT node_created_at_ms FROM s2s_federated_spaces \
-                     WHERE service_jid = ? AND node_name = ?",
-                    crate::db_params![service.as_str(), node],
+        // A protected subscription reads its grant again under the Space's
+        // lock. An ordinary one is recorded for the node the caller decided
+        // on: the PubSub node may live in a database of its own, so the
+        // caller reads it again once the row is committed and removes the
+        // row when the node is gone or was created again.
+        let current = match grant {
+            Some(grant) => {
+                protected_subscription_still_allowed(
+                    &mut tx,
+                    service,
+                    node,
+                    node_created_at_ms,
+                    &request,
+                    grant,
                 )
-                .await
-                .map_err(storage)?;
-            match rows.next().await.map_err(storage)? {
-                Some(row) => row.get::<i64>(0).map_err(storage)? == node_created_at_ms,
-                None => false,
+                .await?
             }
+            None => true,
         };
-        if !federated {
+        if !current {
             tx.rollback().await.map_err(storage)?;
-            return Ok(Recording::only(SubscriptionRecord::NotFederated));
+            return Ok(Recording::only(SubscriptionRecord::SpaceGone));
         }
         // Rows of an earlier node of the name named a Space that was
         // deleted, whose PubSub records went with it.
@@ -974,7 +836,7 @@ impl SpaceSubscriptions {
             .map_err(storage)?;
         if recorded != 1 {
             tx.rollback().await.map_err(storage)?;
-            return Ok(Recording::only(SubscriptionRecord::NotFederated));
+            return Ok(Recording::only(SubscriptionRecord::SpaceGone));
         }
         if let Some(grant) = grant {
             if !protected_subscription_still_allowed(
@@ -988,7 +850,7 @@ impl SpaceSubscriptions {
             .await?
             {
                 tx.rollback().await.map_err(storage)?;
-                return Ok(Recording::only(SubscriptionRecord::NotFederated));
+                return Ok(Recording::only(SubscriptionRecord::SpaceGone));
             }
         }
         tx.commit().await.map_err(storage)?;
@@ -1114,6 +976,23 @@ impl SpaceSubscriptions {
              WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ? \
              AND grant_lifecycle_id IS NULL",
             crate::db_params![service.as_str(), node, account.as_str()],
+        )
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(())
+    }
+
+    /// Forget every subscription remote accounts made to `node` at
+    /// `service`, under the Space's lock: the Space is being deleted, and a
+    /// subscription being recorded for it at the same time is either
+    /// forgotten here or refused for the node it re-reads.
+    pub async fn remove_space(&self, service: &BareJid, node: &str) -> Result<(), SpaceStoreError> {
+        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
+        lock_space(&self.db, &mut tx, service, node).await?;
+        tx.execute(
+            "DELETE FROM s2s_space_subscriptions WHERE service_jid = ? AND node_name = ?",
+            crate::db_params![service.as_str(), node],
         )
         .await
         .map_err(storage)?;

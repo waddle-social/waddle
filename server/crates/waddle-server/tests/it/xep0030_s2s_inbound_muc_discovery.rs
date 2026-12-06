@@ -10,10 +10,12 @@
 //! XEP-0045 type flags, and nothing else of what the deployment advertises
 //! to its own sessions.
 //!
-//! The service's `disco#items` lists the rooms a remote asker may reach
-//! (§6.3): public, open to other servers and no group conversation, paged
-//! with XEP-0059. A room that is not listed is absent, as one that does not
-//! exist is; a room's `disco#items` lists no occupants (§6.5). That listing
+//! The service's `disco#items` lists the rooms it lists to its own sessions
+//! (§6.3): public and no group conversation, with no further opt-in for
+//! other servers, paged with XEP-0059. A room that is not listed is
+//! absent, as one that does not exist is; a group conversation is not
+//! reached at all; a room's `disco#items` lists no occupants (§6.5). That
+//! listing
 //! is the MUC fallback of XEP-0503 version 0.3.0 (xsf/xeps
 //! 4132c531487fe9450ae90b905b8df950d0d478b2): a client without Spaces walks
 //! from the server's items to the service's and enters a Space's room by
@@ -38,9 +40,9 @@ use std::time::Duration;
 use jid::BareJid;
 use minidom::Element;
 use s2s_inbound_muc_support::{
-    error_condition, error_of, federated_form, local_join, local_receives, local_set,
-    not_federating, presence_between, remote_get, remote_join, remote_leave,
-    room_with_remote_occupant, statuses, wait_for, Hosted, ARRIVES, BOB, DOMAIN, HOME_B, MUC, ROOM,
+    error_condition, error_of, local_join, local_receives, local_set, owner_form, presence_between,
+    remote_get, remote_join, remote_leave, room_with_remote_occupant, statuses, wait_for, Hosted,
+    ARRIVES, BOB, DOMAIN, HOME_B, MUC, ROOM,
 };
 use waddle_server::s2s::route::RouterLimits;
 use waddle_ws_test_support::WsXmppClient;
@@ -133,8 +135,8 @@ async fn local_items(client: &mut WsXmppClient, to: &str, id: &str) -> Element {
 }
 
 /// Insert `count` catalog rows `{prefix}-{n}` in one statement, each with
-/// whether service discovery lists it (`public_room`), whether it is open
-/// to other servers (`federated`) and its `channel_type`, all created
+/// whether service discovery lists it (`public_room`) and its
+/// `channel_type`, all created
 /// before any room [`Hosted::catalogued_room`] inserts, so they come first
 /// in the catalog's order.
 async fn catalogued_rows(
@@ -142,7 +144,6 @@ async fn catalogued_rows(
     prefix: &str,
     count: usize,
     public_room: bool,
-    federated: bool,
     channel_type: &str,
 ) {
     hosted
@@ -153,11 +154,11 @@ async fn catalogued_rows(
         .global_actor()
         .ask(waddle_server::db::actor::DbExecute {
             sql: "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, \
-                  is_default, pin_permission, members_only, public_room, federated, \
+                  is_default, pin_permission, members_only, public_room, \
                   created_at, updated_at) \
                   WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?) \
                   SELECT ?, ? || '-' || printf('%05d', i), ? || '-' || printf('%05d', i), NULL, ?, \
-                  0, ?, 'anyone', ?, ?, ?, '2000-01-01T00:00:00+00:00', \
+                  0, ?, 'anyone', ?, ?, '2000-01-01T00:00:00+00:00', \
                   '2000-01-01T00:00:00+00:00' FROM n"
                 .to_owned(),
             params: vec![
@@ -177,7 +178,6 @@ async fn catalogued_rows(
                 false.into(),
                 false.into(),
                 public_room.into(),
-                federated.into(),
             ],
         })
         .await
@@ -307,15 +307,19 @@ async fn a_room_answers_as_a_conference_and_a_missing_one_with_item_not_found() 
     assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
 }
 
+/// A group conversation of this deployment's accounts is described to a
+/// remote asker exactly as a room that does not exist.
 #[tokio::test]
-async fn a_room_that_is_not_federated_is_described_as_one_that_does_not_exist() {
-    let hosted = Hosted::start(RouterLimits::default(), not_federating).await;
-    let mut alice = hosted.room_creator("alice", "desk").await;
-    local_join(&mut alice, ROOM, "alice").await;
+async fn a_group_conversation_is_described_as_one_that_does_not_exist() {
+    let hosted = Hosted::start(RouterLimits::default(), no_change).await;
+    hosted
+        .catalogued_room("conversation", false, "group-dm")
+        .await;
+    let conversation = "conversation@muc.example.com";
     let missing = "nowhere@muc.example.com";
-    // The room exists and its `federated` setting is off: its description
-    // is refused with the condition, type and text of a missing room's.
-    hosted.peer_sends(remote_get(BOB, ROOM, "c1", info())).await;
+    hosted
+        .peer_sends(remote_get(BOB, conversation, "c1", info()))
+        .await;
     let closed = hosted.answered("c1").await;
     hosted
         .peer_sends(remote_get(BOB, missing, "c2", info()))
@@ -327,7 +331,7 @@ async fn a_room_that_is_not_federated_is_described_as_one_that_does_not_exist() 
     // Neither a ping nor a `disco#items` request tells them apart.
     for (payload, first, second) in [(ping(), "c3", "c4"), (items(), "c5", "c6")] {
         hosted
-            .peer_sends(remote_get(BOB, ROOM, first, payload.clone()))
+            .peer_sends(remote_get(BOB, conversation, first, payload.clone()))
             .await;
         let of_closed = hosted.answered(first).await;
         hosted
@@ -346,8 +350,8 @@ async fn a_room_that_is_not_federated_is_described_as_one_that_does_not_exist() 
 async fn the_service_lists_its_open_rooms_and_a_room_lists_no_occupants() {
     let (hosted, _alice, _own) =
         room_with_remote_occupant(RouterLimits::default(), no_change).await;
-    // XEP-0045 §6.3: the room, public and open to other servers, is listed
-    // by its plain JID, in one answer without a `<set/>`.
+    // XEP-0045 §6.3: the room, public, is listed by its plain JID with no
+    // opt-in for other servers, in one answer without a `<set/>`.
     hosted.peer_sends(remote_get(BOB, MUC, "i1", items())).await;
     let listed = listing(&hosted.answered("i1").await);
     assert_eq!(jids(&listed), [ROOM]);
@@ -361,37 +365,36 @@ async fn the_service_lists_its_open_rooms_and_a_room_lists_no_occupants() {
     assert!(occupants.items.is_empty(), "{occupants:?}");
 }
 
-/// A room a remote asker may not reach is absent from the listing, as a
-/// room that does not exist is: one whose `federated` setting is off, a
-/// hidden room (§6.3) and a group conversation. A session of this
-/// deployment is still told of the rooms its own rules list.
+/// A room that is not listed to sessions is not listed to a remote asker
+/// either, as a room that does not exist is not: a hidden room (§6.3,
+/// `muc#roomconfig_publicroom` off) and a group conversation. A remote
+/// asker is listed exactly the public rooms a session is.
 #[tokio::test]
 async fn the_service_lists_no_room_a_remote_asker_may_not_reach() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
-    hosted.catalogued_room("open", true, true, "text").await;
-    hosted.catalogued_room("closed", true, false, "text").await;
-    hosted.catalogued_room("hidden", false, true, "text").await;
+    hosted.catalogued_room("open", true, "text").await;
+    hosted.catalogued_room("hidden", false, "text").await;
     hosted
-        .catalogued_room("conversation", true, true, "group-dm")
+        .catalogued_room("conversation", true, "group-dm")
         .await;
-    // An instant room its owner closes to other servers.
+    // An instant room its owner hides from discovery.
     let mut alice = hosted.room_creator("alice", "desk").await;
     local_join(&mut alice, ROOM, "alice").await;
-    let closed = local_set(&mut alice, ROOM, "close-1", federated_form(false)).await;
-    assert_eq!(closed.attr("type"), Some("result"), "{closed:?}");
+    let hidden = local_set(
+        &mut alice,
+        ROOM,
+        "hide-1",
+        owner_form(&[("muc#roomconfig_publicroom", "0")]),
+    )
+    .await;
+    assert_eq!(hidden.attr("type"), Some("result"), "{hidden:?}");
 
     hosted.peer_sends(remote_get(BOB, MUC, "n1", items())).await;
     let listed = listing(&hosted.answered("n1").await);
     assert_eq!(jids(&listed), [room("open")]);
 
     let local = listing(&local_items(&mut alice, MUC, "n2").await);
-    let local = jids(&local);
-    for told in [room("open"), room("closed"), ROOM.to_owned()] {
-        assert!(local.contains(&told), "{told}: {local:?}");
-    }
-    for untold in [room("hidden"), room("conversation")] {
-        assert!(!local.contains(&untold), "{untold}: {local:?}");
-    }
+    assert_eq!(jids(&local), jids(&listed));
 }
 
 /// XEP-0059 paging of the service's listing for a remote asker: the count
@@ -401,10 +404,10 @@ async fn the_service_lists_no_room_a_remote_asker_may_not_reach() {
 async fn the_room_list_is_paged_for_a_remote_asker() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     for id in ["alpha", "bravo", "charlie"] {
-        hosted.catalogued_room(id, true, true, "text").await;
+        hosted.catalogued_room(id, true, "text").await;
     }
-    // A room the asker may not reach is not counted.
-    hosted.catalogued_room("closed", true, false, "text").await;
+    // A room the asker is not listed is not counted.
+    hosted.catalogued_room("closed", false, "text").await;
 
     hosted
         .peer_sends(remote_get(BOB, MUC, "p1", paged(2, None)))
@@ -459,7 +462,7 @@ async fn the_room_list_is_paged_for_a_remote_asker() {
 async fn the_room_list_pages_backward_and_from_an_index_for_a_remote_asker() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     for id in ["alpha", "bravo", "charlie"] {
-        hosted.catalogued_room(id, true, true, "text").await;
+        hosted.catalogued_room(id, true, "text").await;
     }
     hosted
         .peer_sends(remote_get(
@@ -516,17 +519,17 @@ async fn the_room_list_pages_backward_and_from_an_index_for_a_remote_asker() {
 }
 
 /// An anchor that names a room the asker is not listed (a hidden room, or
-/// one not open to other servers) is answered exactly as an anchor at the
+/// a group conversation) is answered exactly as an anchor at the
 /// same place that names no room at all: paging tells nothing of a room
 /// that is not listed.
 #[tokio::test]
 async fn an_anchor_naming_an_unlisted_room_is_answered_as_one_naming_no_room() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
-    hosted.catalogued_room("alpha", true, true, "text").await;
-    hosted.catalogued_room("delta", true, true, "text").await;
-    hosted.catalogued_room("charlie", false, true, "text").await;
+    hosted.catalogued_room("alpha", true, "text").await;
+    hosted.catalogued_room("delta", true, "text").await;
+    hosted.catalogued_room("charlie", false, "text").await;
     hosted
-        .catalogued_room("charlie-closed", true, false, "text")
+        .catalogued_room("charlie-closed", true, "group-dm")
         .await;
     let mut answers = Vec::new();
     for (index, anchor) in ["charlie", "charlie-closed", "charlie-none"]
@@ -586,7 +589,7 @@ async fn a_room_list_beyond_one_answer_carries_its_set_unasked() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     let ids: Vec<String> = (0..257).map(|index| format!("room-{index:03}")).collect();
     for id in &ids {
-        hosted.catalogued_room(id, true, true, "text").await;
+        hosted.catalogued_room(id, true, "text").await;
     }
     hosted.peer_sends(remote_get(BOB, MUC, "c1", items())).await;
     let first = listing(&hosted.answered("c1").await);
@@ -610,19 +613,17 @@ async fn a_room_list_beyond_one_answer_carries_its_set_unasked() {
 }
 
 /// The listing for accounts at other servers reads only the catalog rows it
-/// may list: rows of hidden rooms, of rooms closed to other servers and of
-/// group conversations take none of its read's places, however many come
+/// may list: rows of hidden rooms and of group conversations take none of its read's places, however many come
 /// first in the catalog's order, and a listing that left nothing out tells
 /// its count.
 #[tokio::test]
 async fn rooms_a_remote_asker_may_not_reach_take_no_place_in_its_read() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     // More rows ahead of the open rooms than any listing reads.
-    catalogued_rows(&hosted, "hidden", 4_000, false, true, "text").await;
-    catalogued_rows(&hosted, "closed", 4_000, true, false, "text").await;
-    catalogued_rows(&hosted, "conversation", 4_000, true, true, "group-dm").await;
-    hosted.catalogued_room("open-a", true, true, "text").await;
-    hosted.catalogued_room("open-b", true, true, "text").await;
+    catalogued_rows(&hosted, "hidden", 4_000, false, "text").await;
+    catalogued_rows(&hosted, "conversation", 4_000, true, "group-dm").await;
+    hosted.catalogued_room("open-a", true, "text").await;
+    hosted.catalogued_room("open-b", true, "text").await;
 
     hosted
         .peer_sends(remote_get(BOB, MUC, "r1", paged(10, None)))
@@ -634,24 +635,18 @@ async fn rooms_a_remote_asker_may_not_reach_take_no_place_in_its_read() {
 }
 
 /// A room with a catalog row is listed from its row, never from its
-/// actor's configuration: live rooms whose actors say they are public and
-/// open to other servers are not listed to a remote asker when their
-/// catalog rows say hidden or closed to other servers, though the read for
-/// remote askers names neither row. A session is still told of the closed
-/// room its catalog row lists, and not of the hidden one.
+/// actor's configuration: a live room whose actor says it is public is not
+/// listed to a remote asker, nor to a session, when its catalog row says
+/// hidden, though the read for remote askers names no such row.
 #[tokio::test]
 async fn a_live_room_whose_catalog_row_a_remote_asker_may_not_reach_is_not_listed() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     let mut alice = hosted.room_creator("alice", "desk").await;
-    // Both rooms are live, public and open to other servers by their
-    // actors' configuration.
+    // The room is live and public by its actor's configuration.
     local_join(&mut alice, ROOM, "alice").await;
-    local_join(&mut alice, &room("lobby"), "alice").await;
-    // Their catalog rows: `lounge` (ROOM) hidden, `lobby` closed to other
-    // servers.
-    hosted.catalogued_room("lounge", false, true, "text").await;
-    hosted.catalogued_room("lobby", true, false, "text").await;
-    hosted.catalogued_room("open", true, true, "text").await;
+    // Its catalog row: `lounge` (ROOM) hidden.
+    hosted.catalogued_room("lounge", false, "text").await;
+    hosted.catalogued_room("open", true, "text").await;
 
     hosted
         .peer_sends(remote_get(BOB, MUC, "l1", paged(10, None)))
@@ -662,7 +657,7 @@ async fn a_live_room_whose_catalog_row_a_remote_asker_may_not_reach_is_not_liste
     assert_eq!(set.count, Some(1), "{set:?}");
 
     let local = listing(&local_items(&mut alice, MUC, "l2").await);
-    assert_eq!(jids(&local), [room("lobby"), room("open")]);
+    assert_eq!(jids(&local), [room("open")]);
 }
 
 /// A listing for accounts at other servers whose catalog read filled its
@@ -671,7 +666,7 @@ async fn a_live_room_whose_catalog_row_a_remote_asker_may_not_reach_is_not_liste
 #[tokio::test]
 async fn a_room_list_beyond_its_read_tells_no_count() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
-    catalogued_rows(&hosted, "open", 4_097, true, true, "text").await;
+    catalogued_rows(&hosted, "open", 4_097, true, "text").await;
 
     hosted.peer_sends(remote_get(BOB, MUC, "b1", items())).await;
     let first = listing(&hosted.answered("b1").await);
@@ -712,7 +707,7 @@ async fn a_room_list_beyond_its_read_tells_no_count() {
 async fn a_room_not_read_in_time_is_left_out_of_listings_that_tell_no_count() {
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
-    hosted.catalogued_room("open", true, true, "text").await;
+    hosted.catalogued_room("open", true, "text").await;
     let mut alice = hosted.room_creator("alice", "desk").await;
     local_join(&mut alice, ROOM, "alice").await;
     // The room is an instant room with no catalog row; unlocking wrote one.

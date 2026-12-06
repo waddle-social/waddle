@@ -865,13 +865,13 @@ request carried to the replica that holds its room.
   anything. `group-dm`, `group-dm-sql`, `group-dm-delete` and
   `hg-group-dm` moved with it. The Spaces relations are still written
   without that check.
-- A room is reached by a remote principal only while its `federated`
-  setting is on (`s2s-room-federated`), decided before its grants are
-  read; `s2s-room-archive` and `s2s-room-message` moved, and the archive
-  gate no longer decides a group conversation, which is never federated.
-  The setting is a field of the room configuration and a column of the
-  channel catalog (`topology.rs` and the join handler read it; the owner's
-  configuration writes it); it grants nothing by itself.
+- A room is reached by a remote principal when it exists and is no group
+  conversation (`s2s-room-federated`), decided before its grants are read;
+  `s2s-room-archive` and `s2s-room-message` moved, and the archive gate no
+  longer decides a group conversation, which is never reached from another
+  server. (The per-room `federated` setting this once read was removed on
+  2026-12-06: rooms follow `public_room` and XEP-0045.) Whether a room is
+  reached grants nothing by itself.
 - A new producer of stream evidence exists. A replica builds a
   `RemotePrincipal` for a room it holds from the facts of a stream another
   replica verified (`s2s-carried-principal`, in `s2s/route/principal.rs`,
@@ -1243,13 +1243,11 @@ text.
   and the privileged affiliations only with honoured privilege, otherwise
   as nothing.
 - Two storage planes were added in the global database (migrations 2012
-  and 2013): `s2s_federated_spaces`, the Spaces whose `federated` setting
-  is on, written by a Space owner's configuration form through a session
-  (`s2s-space-federated-setting`) and removed when the Space is deleted;
-  and `s2s_space_subscriptions`, the subscriptions remote accounts made
+  and 2013): `s2s_federated_spaces`, since removed with the per-Space
+  `federated` setting (a Space is now open by its access model), and
+  `s2s_space_subscriptions`, the subscriptions remote accounts made
   themselves (`s2s-space-subscription-record`), one for an account and a
-  Space, each with the stream evidence of its request. Neither is a grant store: the first only opens
-  a Space to requests that are then decided, and the second only admits
+  Space, each with the stream evidence of its request. The latter is no grant store: it only admits
   notifications. Rows of the second are a second source of recorded stream
   evidence beside the seat table (`hg-seat-evidence` moved; the
   constructor is unchanged and its comment names both).
@@ -1258,7 +1256,8 @@ text.
   event to `s2s-space-notify`, which decides each on the evidence its
   subscription recorded, reads the deliverable subscriptions again for the
   publication, tells a subscriber only of a room it may be told of (the
-  catalog's `federated` column, read once for the publication, and
+  catalog's `public_room` and `channel_type` columns, read for the
+  publication, and
   `HostGrantGate::allows_as` for a managed room; `s2s-space-room-visible`
   is the same rule for an item read) and queues one stanza for each on the
   router (`s2s-space-event-egress`), which checks peer admission again at
@@ -1305,18 +1304,17 @@ text, and one anchor's text changed (`s2s-space-notify`, which is no longer
   seam calls.
 - `s2s_space_subscriptions` (`s2s-space-subscription-record` moved) gains
   a bound per domain in a Space, a Space advisory lock beside the domain's,
-  a re-read of the `federated` setting under that lock, removal of rows of
-  domains no longer admitted at a bound, and a thirty-day lapse. Turning
-  the setting off (`s2s-space-federated-setting` moved) removes the rows in
-  that locked transaction and then the PubSub service's records of remote
-  subscribers. An owner's removal of a subscription and a ban
+  a re-read of the node's creation time under that lock, removal of rows of
+  domains no longer admitted at a bound, and a thirty-day lapse. Deleting
+  the Space removes the rows in that locked transaction and then the PubSub
+  service's records of remote subscribers. An owner's removal of a subscription and a ban
   (`d8-space-affiliations` moved) remove the account's row. None of these
   is a grant store; each only reduces what is sent.
 - `s2s-space-notify` now runs on the Spaces host's own task, fed by a
   bounded queue from the fan-out (`fanout`-side change in
   `pubsub_fanout/implementation.rs`; `s2s-space-event-egress` unchanged),
-  and reads a room's `federated` setting through the room host's own
-  decision (`s2s_rooms.rs`; the `s2s-room-*` anchors and
+  and reads whether a room is listed to other servers through the room
+  host's own decision (`s2s_rooms.rs`; the `s2s-room-*` anchors and
   `s2s-unseated-removal` moved up with the extracted function). The
   Spaces handlers return typed IQs (`placement`, `parent-rollback`,
   `hg-space-pubsub`, `local`, `hg-writer-fence`, `hg-reader-fence`,

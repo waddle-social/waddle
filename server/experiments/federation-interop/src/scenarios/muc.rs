@@ -28,10 +28,9 @@ pub fn on_waddle(room: &str) -> bool {
 
 /// Join `room/nick` and wait for the self-presence; a room created by the
 /// join is unlocked as its owner would: a stock server's with the default
-/// configuration, a Waddle room by submitting its owner form with the
-/// room opened to accounts at other servers
-/// (`{urn:waddle:roomconfig}federated`), since a Waddle room is closed to
-/// them until an owner opens it.
+/// configuration, a Waddle room by submitting its owner form. A Waddle room
+/// is reached by accounts at other servers under XEP-0045 alone, with no
+/// further opt-in.
 pub async fn join(session: &mut Session, room: &str, nick: &str) -> Result<Element> {
     join_with(session, room, nick, &[]).await
 }
@@ -78,9 +77,7 @@ pub async fn join_with(
         .any(|child| child.name() == "status" && child.attr("code") == Some("201"));
     if created {
         let request = if on_waddle(room) {
-            let mut form = vec![(ns::WADDLE_ROOM_FEDERATED, "1")];
-            form.extend_from_slice(fields);
-            stanza::muc_configure(&support::id("configure"), room, &form)
+            stanza::muc_configure(&support::id("configure"), room, fields)
         } else {
             stanza::muc_instant(&support::id("instant"), room)
         };

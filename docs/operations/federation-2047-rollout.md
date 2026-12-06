@@ -391,8 +391,9 @@ The production chart has no S2S port or setting. Confirm after step 9:
   `s2s_remote_room_occupancies`, `s2s_remote_room_verdicts`,
   `s2s_local_room_seats`, `s2s_pending_subscriptions`,
   `s2s_remote_pubsub_subscriptions`, `s2s_remote_offline_admissions`;
-  `s2s_federated_spaces` and `s2s_space_subscriptions` stay empty until an
-  owner turns a Space's `federated` setting on).
+  `s2s_space_subscriptions` stays empty until an account at another server
+  subscribes to a Space; the per-Space `federated` setting and its
+  `s2s_federated_spaces` table were removed).
 
 ## Old binaries and mixed versions
 
@@ -415,7 +416,7 @@ what a later rolling update has to respect.
 | Protected Space subscriptions and events | The protected SM payload uses typed subscription and bookmark descriptors. The cluster sends a versioned publication hint whose recipient rebuilds the event from the canonical store. | Complete the `Recreate` window before serving enrolled Spaces. Apply migrations 2019–2020 and rerun the owner phase to provision the preference table and sequence grant. Devices renew subscriptions explicitly and retain the returned ID for unsubscribe. |
 | Enrolled Space configuration and deletion | PostgreSQL fences legacy configuration writes. A deletion reserves the node address, removes its bookmarks and records delivery jobs for the subscribers it captured. Replicas exchange a typed deletion request for the exact owning socket binding. | Apply migrations 2021–2022 and rerun the owner phase in the `Recreate` window. Start only replicas that understand the deletion route and the protected SM deletion descriptor. |
 | Session endings of a retired account | A replica without migration 2015's lease is not seen by `waddle-server account retire`, ends nothing, and keeps the account's streams open | Every serving replica runs this release before an account is retired ([account retirement, step 3](account-retirement.md#procedure)) |
-| `[host_policy]` in the S2S snapshot | A binary that predates the table refuses a snapshot that holds it, `federate_new_rooms` included; the snapshot is not read while S2S is off | Before a snapshot uses the table, every replica runs this release; a rollback to an older binary removes the table first |
+| `[host_policy]` in the S2S snapshot | A binary that predates the table refuses a snapshot that holds it; the snapshot is not read while S2S is off | Before a snapshot uses the table, every replica runs this release; a rollback to an older binary removes the table first |
 | Web and native clients | A client older than the server sees the new refusals (see [What users see](#what-users-see-with-s2s-off)); a web client newer than the server, between the `chat` deployment and step 9, behaves as with S2S off | No client-side migration is needed; see [Clients](#clients) |
 
 ### Clients
@@ -488,10 +489,10 @@ description or checksum mismatch. Migrations are forward-only.
 | 2007 | `host_grant_fence_replicas`, `host_grant_fence_acks` (PostgreSQL only) | `SELECT, INSERT, UPDATE` | Empty: no lease without an enrolled scope |
 | 2008 | `retired_account_jids` | `SELECT` only | Read at every startup, provisioning and session creation |
 | 2009 | `s2s_local_room_seats` | `SELECT, INSERT, UPDATE, DELETE` | Empty |
-| 2010 | `channels.federated`, zero for every row | — | Every room is closed to other servers |
+| 2010 | `channels.federated` (removed; no longer created) | — | Rooms follow `public_room` and XEP-0045 |
 | 2011 | `s2s_pending_subscriptions`, `s2s_remote_pubsub_subscriptions` | `SELECT, INSERT, UPDATE, DELETE` | Empty |
 | 2012 | `s2s_remote_offline_admissions` | `SELECT, INSERT, UPDATE, DELETE` | Empty |
-| 2013 | `s2s_federated_spaces` | `SELECT, INSERT, UPDATE, DELETE` | Empty unless an owner turns a Space's `federated` setting on |
+| 2013 | `s2s_federated_spaces` | `SELECT, INSERT, UPDATE, DELETE` | Removed with the per-Space `federated` setting; no longer created |
 | 2014 | `s2s_space_subscriptions` | `SELECT, INSERT, UPDATE, DELETE` | Empty |
 | 2015 | `account_session_ending_replicas`, `account_session_ending_requests`, `account_session_ending_acks` | `SELECT, INSERT, UPDATE` on leases and acknowledgements; `SELECT` on requests | One lease row per serving process, renewed every 5 s |
 | 2016 | Enrolled Space bindings, affiliations and operation changes (PostgreSQL only) | `SELECT` on bindings, `SELECT, INSERT, UPDATE` on affiliations, `SELECT, INSERT` on operation changes | Empty until a Space is bound |
@@ -565,8 +566,6 @@ the slice is in brackets.
 | Private event workspace in a managed room (dormant: needs an enrolled scope) | Decided from the room actor's affiliation list | Decided from the room's canonical grants: `read` to read it, `send_message` to write one's own objects, `manage` for the organizer's; while the grants cannot be read, `internal-server-error` (type `wait`) | Writer fence rollout |
 | Room administration | Waited for the room's configuration lock without bound | A client's administration and owner configuration requests wait at most 15 s, then `resource-constraint` | [Host-grant design, revocation fence rollout](../../server/docs/planning/host-grant-authority-2047.md#rollout-part-of-the-revocation-fence-g24) |
 | Corrections and retractions | A room compared occupant addresses only, so a nickname could retract another account's archived message | Accepted only from the account the archive records as the author | Routing |
-| Room configuration | — | New boolean field `{urn:waddle:roomconfig}federated`, off for every room; changing it is announced with status 104 and has no effect with S2S off | Routing |
-| Space configuration | — | New field `{urn:waddle:spaces}federated`, off by default | Routing |
 | MUC service `disco#items` (dormant: needs an enrolled scope) | A public managed room was listed to nobody | Listed to a session whose grants allow `view`; the first-party client joins every listed room it has no bookmark for, so members join such rooms at connect | Routing |
 | Session room listings | Live rooms asked one at a time, 5 s each; a slow managed room's grants left it out; an instant room naming a channel was kept when the catalog read filled its bound | Asked sixteen at a time within 1.2 s; a managed room not decided within 1 s answers `internal-server-error` (type `wait`); an instant room naming a channel that the catalog check cannot clear is left out when the catalog read fills its bound; a shortened listing tells no count; concurrent listings share one read | Routing |
 | Space node `disco#items` | An empty list for any node | The rooms the Space holds (up to 1,024), or `item-not-found` for a node the session may not read | Routing |
@@ -620,7 +619,6 @@ The web client changes listed in
 | Media from a room whose host is not known yet | Waits for the user to load it |
 | Leaving a room on another domain | `autojoin` turned off on the stored bookmark, whatever this device last read of it; when the home server stops advertising `urn:waddle:s2s:0`, every room placed on another domain is left and a lost stream rejoins none |
 | Unfollowing a Space on another domain | Dropped when another device followed it later |
-| A Space's `federated` change | Sends `pubsub#max_items` back unchanged |
 | Last-seen anchors | Keyed by room address; legacy anchors deleted once |
 
 ### Background cost on every replica

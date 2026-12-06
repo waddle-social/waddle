@@ -1693,10 +1693,7 @@ impl HostGrantGate {
             (PrincipalWitness::Served, PrincipalEvidence::NoStream)
                 | (PrincipalWitness::Remote(_), PrincipalEvidence::Stream(_))
         );
-        if !valid_origin
-            || standing.recorded == Affiliation::Outcast
-            || (matches!(&witness, PrincipalWitness::Remote(_)) && !standing.federated)
-        {
+        if !valid_origin || standing.recorded == Affiliation::Outcast {
             return None;
         }
         let affiliation = match standing.effective {

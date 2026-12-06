@@ -168,23 +168,6 @@ pub(super) async fn handle_pubsub_admin_request(
             } else {
                 build_pubsub_configure_form_result(iq, &node, &node_meta.config)
             };
-            // A Space's owner is shown whether the Space is open to other
-            // servers. A request without a session is a remote principal's,
-            // which neither reads nor changes that setting.
-            if is_spaces_service && authenticated_session.is_some() {
-                let federated = crate::server::routes::websocket::s2s_spaces::space_federated(
-                    state, target_jid, &node_meta,
-                )
-                .await;
-                let Some(federated) = federated else {
-                    return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
-                };
-                return vec![
-                    crate::server::routes::websocket::s2s_spaces::with_federated_field(
-                        response, federated,
-                    ),
-                ];
-            }
             vec![response]
         }
 
@@ -565,22 +548,6 @@ pub(super) async fn handle_pubsub_admin_request(
                         return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
                     }
                 };
-            // Whether the Space is open to other servers is its owner's to
-            // set, in the same form (`{urn:waddle:spaces}federated`). The
-            // submitted value is read before anything is written, and
-            // applied once the configuration is; a request without a
-            // session is a remote principal's and never changes it.
-            let federated = if is_spaces_service && authenticated_session.is_some() {
-                match crate::server::routes::websocket::s2s_spaces::submitted_federated(iq) {
-                    Ok(federated) => federated,
-                    Err(()) => {
-                        return vec![build_pubsub_error(iq, PubSubError::BadRequest)];
-                    }
-                }
-            } else {
-                None
-            };
-            let node_created_at_ms = existing_node.created_at.timestamp_millis();
             let previous_config = existing_node.config.clone();
             let config = config_patch.apply_to(existing_node.config);
             // The `authorize` approval flow is not implemented, so no node
@@ -625,20 +592,6 @@ pub(super) async fn handle_pubsub_admin_request(
                     // are told of a change of the stored configuration.
                     if is_spaces_service && config != previous_config {
                         pubsub_fanout::fan_out_configuration(state, target_jid, &node).await;
-                    }
-                    if let Some(federated) = federated {
-                        let applied =
-                            crate::server::routes::websocket::s2s_spaces::set_space_federated(
-                                state,
-                                target_jid,
-                                &node,
-                                node_created_at_ms,
-                                federated,
-                            )
-                            .await;
-                        if !applied {
-                            return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
-                        }
                     }
                     vec![build_pubsub_success(iq)]
                 }

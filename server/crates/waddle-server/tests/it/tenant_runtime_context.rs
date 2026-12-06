@@ -680,12 +680,12 @@ fn error_condition(stanza: &Element) -> Option<String> {
 }
 
 /// Accounts of one tenant reach another tenant's services as remote
-/// principals do: its room and Spaces services answer a guest (a room that
-/// is not federated looks absent), upload is not enabled for remote
-/// principals, and its accounts are domains with no route. Nothing is
-/// offered to S2S for any of them.
+/// principals do: its room and Spaces services answer a guest (a public
+/// room is described and joined with no opt-in), upload is not enabled for
+/// remote principals, and its accounts are domains with no route. Nothing
+/// is offered to S2S for any of them.
 #[tokio::test]
-async fn a_tenant_reaches_nothing_of_another_tenant() {
+async fn a_tenant_reaches_another_tenants_room_as_a_guest_and_nothing_else() {
     let server = Server::start().await;
     server.owner(TENANT, "bob").await;
     let mut bob = server.tenant_client("bob", "desk").await;
@@ -709,8 +709,10 @@ async fn a_tenant_reaches_nothing_of_another_tenant() {
         );
     }
 
-    let refused = alice.join(ROOM, "alice").await;
-    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+    // A guest is seated under its bare JID (XEP-0045 §7.2.9), so it asks
+    // for that nick.
+    let joined = alice.join(ROOM, "alice@example.com").await;
+    assert_eq!(joined.attr("type"), None, "{joined:?}");
 
     alice
         .message("bob@rawkode.chat", "chat", "x-dm", "hello bob")
@@ -737,7 +739,6 @@ fn guest_answer(to: &str) -> Option<&'static str> {
     match to {
         "upload.rawkode.chat" => Some("service-unavailable"),
         "bob@rawkode.chat" => Some("remote-server-not-found"),
-        ROOM => Some("item-not-found"),
         _ => None,
     }
 }
@@ -863,7 +864,8 @@ async fn an_offline_direct_message_gives_the_recipient_an_inbox_row() {
 
 /// A Space of the non-default tenant: its owner creates it on the tenant's
 /// Spaces service, an account of the tenant subscribes and the owner is
-/// told, and an account of another tenant reaches none of it.
+/// told, and an account of another tenant subscribes to the public Space as
+/// a remote principal, with no opt-in for other tenants.
 #[tokio::test]
 async fn a_tenant_space_serves_its_own_accounts() {
     let server = Server::start().await;
@@ -915,7 +917,7 @@ async fn a_tenant_space_serves_its_own_accounts() {
     let mut alice = server
         .client("example.com", "example.com", "alice", "desk")
         .await;
-    let refused = alice
+    let guest = alice
         .iq(
             "set",
             Some("spaces.rawkode.chat"),
@@ -930,11 +932,12 @@ async fn a_tenant_space_serves_its_own_accounts() {
                 .build(),
         )
         .await;
-    assert_eq!(
-        error_condition(&refused).as_deref(),
-        Some("item-not-found"),
-        "{refused:?}"
-    );
+    assert_eq!(guest.attr("type"), Some("result"), "{guest:?}");
+    let subscription = guest
+        .get_child("pubsub", NS_PUBSUB)
+        .and_then(|pubsub| pubsub.get_child("subscription", NS_PUBSUB))
+        .expect("the guest's subscription");
+    assert_eq!(subscription.attr("jid"), Some("alice@example.com"));
 }
 
 /// A post to the non-default tenant's community feed is stamped with the

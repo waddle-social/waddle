@@ -64,8 +64,8 @@ evidence: remote principals reach a managed room's join, archive,
 discovery and self-ping, its acceptance and its administration
 (`muc#admin`, `muc#owner`, XEP-0425 moderation), on the evidence of their
 streams, and a seated remote occupant is decided on the evidence its seat
-was admitted under. A managed room is reached at all only while its
-`federated` setting is on. What that changes here is recorded under
+was admitted under. A managed room is reached like any other room:
+it exists and is no group conversation. What that changes here is recorded under
 [Seated occupants, roles and media](#seated-occupants-roles-and-media-g14)
 and [Where it is decided](#where-it-is-decided); the rest is in
 [the routing design](s2s-routing-2047.md#inbound-muc-w6a). Its cases are
@@ -1895,7 +1895,7 @@ yet uses two replicas; that is verification step 4.
   scope's Space is served), and with it what `view` of a scope's Space
   means: until then its node is described and listed to nobody. The Spaces
   slice (W7a) did not build it: over S2S an enrolled scope's Space answers
-  as a node that does not exist, whatever its `federated` setting says
+  as a node that does not exist, whatever its access model says
   ([Spaces](s2s-routing-2047.md#spaces-w7a)).
 - Remote principals reaching these surfaces over S2S: the join, the
   archive read, discovery, self-ping, the room's acceptance and room
@@ -3700,9 +3700,8 @@ Written since that run and not executed:
   `xep0313_s2s_inbound_mam.rs`: a remote member entering a managed room on
   its grant, a stranger refused, messages through the room's acceptance
   both ways, a revoked member removed by the sweep on its seat's evidence
-  and told over S2S, the archive read decided on the grant, a managed room
-  whose `federated` setting is off answered as a room that does not exist
-  to its own remote member, a trusted home's admin recording a membership
+  and told over S2S, the archive read decided on the grant, a group
+  conversation answered as a room that does not exist to a remote asker, a trusted home's admin recording a membership
   through the store on its stream's evidence
   (`a_remote_admin_of_a_managed_room_changes_its_affiliations_through_its_grants`),
   and a remote member refused every administration request
@@ -3729,9 +3728,8 @@ Written since that run and not executed:
   domains on any stream. The MUC service serves remote principals on a
   replica that runs S2S ([inbound MUC](s2s-routing-2047.md#inbound-muc-w6a)),
   so an enrolled scope's room admits the remote accounts its grants name
-  once their domain is admitted and the room's `federated` setting is on.
-  The setting is off for every room that exists, so enrolling a scope or
-  enabling S2S opens no managed room to another server by itself. A trusted
+  once their domain is admitted; its grants, not a per-room opt-in, decide
+  who enters. A trusted
   home's owner or admin then administers the room over S2S: its
   affiliation changes are recorded through the store and acknowledged by
   the revocation fence as a session's are.

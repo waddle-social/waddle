@@ -28,7 +28,7 @@ spec:
   # trusts them (CORS and sign-in return URLs); no other tenant does.
   corsOrigins:
     - https://waddle.chat
-  # Accounts of rawkode.chat join this tenant's federated rooms (and the
+  # Accounts of rawkode.chat join this tenant's public rooms (and the
   # reverse) as remote occupants; both tenants must list each other.
   federation:
     peers:
