@@ -129,30 +129,30 @@ pub(super) fn notification_item(item_id: &str) -> PubSubItem {
     )
 }
 
-/// An Android client's RFC 8291 envelope-encryption keys.
+/// An Android client's envelope sealing key pair.
 pub(crate) struct FcmEnvelopeKeys {
-    pub(crate) p256dh: String,
-    pub(crate) auth: String,
+    /// The base64url X-Wing public key the client registers.
+    pub(crate) seal_key: String,
+    pub(crate) private_key: waddle_xmpp_core::push_seal::PushSealPrivateKey,
 }
 
 impl FcmEnvelopeKeys {
     pub(crate) fn generate() -> Self {
-        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
-        let auth: [u8; 16] = rand::random();
+        let (private_key, public) =
+            waddle_xmpp_core::push_seal::generate().expect("X-Wing key pair");
         Self {
-            p256dh: URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()),
-            auth: URL_SAFE_NO_PAD.encode(auth),
+            seal_key: URL_SAFE_NO_PAD.encode(public.as_bytes()),
+            private_key,
         }
     }
 }
 
-/// A deliverable FCM device registration: token plus envelope keys.
+/// A deliverable FCM device registration: token plus sealing key.
 pub(crate) fn fcm_registration(device_id: &str, node: &str) -> PushDeviceRegistration {
     let keys = FcmEnvelopeKeys::generate();
     PushDeviceRegistration::new(device_id, node, PushDevicePlatform::Fcm, "prod")
         .with_provider_token(Some(format!("fcm-token-{device_id}")))
-        .with_provider_key_material(Some(keys.p256dh))
-        .with_provider_auth(Some(keys.auth))
+        .with_provider_key_material(Some(keys.seal_key))
 }
 
 /// Access-token source that always returns the same token.

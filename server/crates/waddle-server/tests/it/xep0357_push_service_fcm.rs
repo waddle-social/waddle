@@ -8,8 +8,8 @@
 //! - the XEP-0357 registration boundary: the user server keeps only the
 //!   service JID, node and publish-options, and refuses FCM credentials
 //!   smuggled into publish-options;
-//! - node-to-FCM-device fan-out carrying the RFC 8291 ciphertext of the
-//!   v1 envelope, which decrypts with each device's own keys and leaves
+//! - node-to-FCM-device fan-out carrying the X-Wing HPKE seal of the v1
+//!   envelope, which opens with each device's own private key and leaves
 //!   no conversation JID, sender or body in what Google receives;
 //! - FCM rejection disabling only the rejected `push_devices` row
 //!   (§6), and the last-device §6 path;
@@ -17,9 +17,6 @@
 //!   bare `404`, a foreign app id) that never disable a device;
 //! - access-token refresh on `401`, token-endpoint outages that are
 //!   retried without marking the send uncertain, and transient retries.
-
-#[path = "push_envelope_support/mod.rs"]
-mod push_envelope_support;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -31,7 +28,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToSec1Point;
 use waddle_server::db::{Database, IntoParams, Rows};
 use waddle_server::db_params;
 use waddle_server::push_registrations::DatabasePushRegistrationStore;
@@ -66,36 +62,35 @@ const FCM_APP_ID_MISMATCH: &str = "fcm-app-id-mismatch";
 const FCM_TOKEN_TRANSIENT: &str = "fcm-token-transient";
 const FCM_SERVER_ERROR: &str = "fcm-server-error";
 
-/// One Android client: its registration token and the RFC 8291 keys it
-/// generated, private half included so the test can decrypt.
+/// One Android client: its registration token and the X-Wing key pair
+/// it generated, private half included so the test can open envelopes.
 struct AndroidDevice {
     token: String,
-    secret: p256::SecretKey,
-    auth: [u8; 16],
+    private_key: waddle_xmpp_core::push_seal::PushSealPrivateKey,
+    seal_key: String,
 }
 
 impl AndroidDevice {
     fn new(token: &str) -> Self {
+        let (private_key, public) =
+            waddle_xmpp_core::push_seal::generate().expect("X-Wing key pair");
         Self {
             token: token.to_string(),
-            secret: <p256::SecretKey as p256::elliptic_curve::Generate>::generate(),
-            auth: rand::random(),
+            private_key,
+            seal_key: URL_SAFE_NO_PAD.encode(public.as_bytes()),
         }
-    }
-
-    fn p256dh(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.secret.public_key().to_sec1_point(false).as_bytes())
     }
 
     fn registration(&self, device_id: &str, node: &str) -> PushDeviceRegistration {
         PushDeviceRegistration::new(device_id, node, PushDevicePlatform::Fcm, "prod")
             .with_provider_token(Some(self.token.clone()))
-            .with_provider_key_material(Some(self.p256dh()))
-            .with_provider_auth(Some(URL_SAFE_NO_PAD.encode(self.auth)))
+            .with_provider_key_material(Some(self.seal_key.clone()))
     }
 
     fn decrypt(&self, body: &[u8]) -> Vec<u8> {
-        push_envelope_support::decrypt(&self.secret, &self.auth, body)
+        waddle_xmpp_core::push_seal::open(&self.private_key, body)
+            .expect("envelope opens with the device key")
+            .to_vec()
     }
 }
 
@@ -451,11 +446,7 @@ async fn xep0357_user_server_stores_only_the_service_jid_and_node_for_android() 
     let row = rows.next().await.expect("row").expect("registration row");
     for column in 0..columns {
         if let Ok(Some(value)) = row.get::<Option<String>>(column) {
-            for secret in [
-                phone.token.clone(),
-                phone.p256dh(),
-                URL_SAFE_NO_PAD.encode(phone.auth),
-            ] {
+            for secret in [phone.token.clone(), phone.seal_key.clone()] {
                 assert!(
                     !value.contains(&secret),
                     "push_registrations column {column} leaked an FCM credential"
@@ -466,7 +457,7 @@ async fn xep0357_user_server_stores_only_the_service_jid_and_node_for_android() 
 
     // FCM credentials smuggled into XEP-0357 publish-options are refused
     // at the user server, so they can never be persisted there.
-    for field in ["fcm-token", "fcm-p256dh", "fcm-auth"] {
+    for field in ["fcm-token", "fcm-seal-key"] {
         let options = Element::builder("x", NS_DATA_FORMS)
             .attr(minidom::rxml::xml_ncname!("type").to_owned(), "submit")
             .append(data_form_field(

@@ -244,7 +244,7 @@ pub(super) async fn active_devices_with_subscription_for_node_tx(
         .query(
             r#"
             SELECT device_id, platform, environment, provider_endpoint, provider_token,
-                   provider_key_material, provider_auth
+                   provider_key_material
             FROM push_devices
             WHERE node = ? AND status = ?
             ORDER BY device_id ASC
@@ -279,9 +279,6 @@ pub(super) async fn active_devices_with_subscription_for_node_tx(
         let sealed_key_material: Option<String> = row
             .get(5)
             .map_err(|error| XmppError::internal(error.to_string()))?;
-        let sealed_provider_auth: Option<String> = row
-            .get(6)
-            .map_err(|error| XmppError::internal(error.to_string()))?;
         devices.push(dispatch::SealedActiveDevice {
             device_id,
             platform,
@@ -289,7 +286,6 @@ pub(super) async fn active_devices_with_subscription_for_node_tx(
             sealed_endpoint,
             sealed_provider_token,
             sealed_key_material,
-            sealed_provider_auth,
         });
     }
     Ok(devices)

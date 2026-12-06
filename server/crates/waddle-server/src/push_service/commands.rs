@@ -28,10 +28,10 @@
 //! - Platform-discriminated provider credentials:
 //!   - Web Push: `web-push-endpoint`, `web-push-p256dh`, `web-push-auth`.
 //!   - APNs: `apns-token`.
-//!   - FCM: `fcm-token`, `fcm-p256dh`, `fcm-auth`. The two keys are the
-//!     client's RFC 8291 envelope-encryption keys: the Push Service
-//!     encrypts the v1 push envelope to them so FCM only ever carries
-//!     ciphertext.
+//!   - FCM: `fcm-token`, `fcm-seal-key`. The key is the client's
+//!     base64url X-Wing public key: the Push Service seals the v1 push
+//!     envelope to it (`waddle_xmpp_core::push_seal`, post-quantum
+//!     hybrid HPKE) so FCM only ever carries ciphertext.
 //!
 //! Result form FORM_TYPE matches the submit form. Two fields:
 //! `node` (the assigned XEP-0357 push-service node id, feeds the
@@ -64,14 +64,16 @@
 use crate::push_service::PushDevicePlatform;
 use std::sync::Arc;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use uuid::Uuid;
 use waddle_xmpp::commands::{CommandContext, CommandResult};
 use waddle_xmpp::push::apns::ApnsDeviceToken;
 use waddle_xmpp::push::fcm::FcmRegistrationToken;
-use waddle_xmpp::push::types::SubscriptionKeys;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType};
 use waddle_xmpp::xep::xep0050::AdHocCommandCondition;
 use waddle_xmpp::XmppError;
+use waddle_xmpp_core::push_seal::PushSealPublicKey;
 
 use crate::push_service::{DatabasePushServiceStore, PushDeviceRegistration};
 
@@ -118,12 +120,9 @@ pub const FIELD_WEB_PUSH_AUTH: &str = "web-push-auth";
 pub const FIELD_APNS_TOKEN: &str = "apns-token";
 /// XEP-0004 form field carrying an FCM registration token.
 pub const FIELD_FCM_TOKEN: &str = "fcm-token";
-/// XEP-0004 form field carrying the Android client's base64url P-256
-/// public key for RFC 8291 envelope encryption.
-pub const FIELD_FCM_P256DH: &str = "fcm-p256dh";
-/// XEP-0004 form field carrying the Android client's base64url 16-byte
-/// RFC 8291 auth secret.
-pub const FIELD_FCM_AUTH: &str = "fcm-auth";
+/// XEP-0004 form field carrying the Android client's base64url X-Wing
+/// public key, to which every FCM envelope is sealed.
+pub const FIELD_FCM_SEAL_KEY: &str = "fcm-seal-key";
 /// XEP-0004 form field carrying the Push Service-assigned device-id
 /// (returned in the `register-device` result form, persisted by the
 /// caller so it can later opt this device out).
@@ -200,46 +199,29 @@ pub enum RegisterDeviceRequest {
         /// Validated at the form boundary so the Push Service never
         /// stores a token FCM would reject as malformed.
         registration_token: FcmRegistrationToken,
-        /// The envelope-encryption keys, validated at the form boundary.
-        keys: FcmRegisteredKeys,
+        /// The envelope sealing key, validated at the form boundary.
+        seal_key: FcmSealKey,
     },
 }
 
-/// The base64url `p256dh` / `auth` pair an FCM device registers for
-/// envelope encryption (RFC 8291), checked to decode as a P-256 point
-/// and a 16-byte secret. Kept in its submitted base64url form because
-/// that is what the store seals; `Debug` never prints the auth secret.
-#[derive(Clone, PartialEq, Eq)]
-pub struct FcmRegisteredKeys {
-    p256dh: String,
-    auth: String,
-}
+/// The base64url X-Wing public key an FCM device registers for envelope
+/// sealing, checked to decode as a valid key. Kept in its submitted
+/// base64url form because that is what the store seals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FcmSealKey(String);
 
-impl FcmRegisteredKeys {
-    /// Validate a submitted pair.
-    pub fn parse(p256dh: &str, auth: &str) -> Result<Self, String> {
-        SubscriptionKeys::from_base64url(p256dh, auth).map_err(|error| error.to_string())?;
-        Ok(Self {
-            p256dh: p256dh.to_owned(),
-            auth: auth.to_owned(),
-        })
+impl FcmSealKey {
+    /// Validate a submitted key.
+    pub fn parse(encoded: &str) -> Result<Self, String> {
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|error| format!("not base64url: {error}"))?;
+        PushSealPublicKey::from_bytes(&bytes).map_err(|error| error.to_string())?;
+        Ok(Self(encoded.to_owned()))
     }
 
-    pub fn p256dh(&self) -> &str {
-        &self.p256dh
-    }
-
-    pub fn auth(&self) -> &str {
-        &self.auth
-    }
-}
-
-impl std::fmt::Debug for FcmRegisteredKeys {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FcmRegisteredKeys")
-            .field("p256dh", &self.p256dh)
-            .field("auth", &"<redacted>")
-            .finish()
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -492,12 +474,8 @@ pub fn build_register_device_form_prompt() -> DataForm {
                 .with_label("FCM registration token (fcm only)"),
         )
         .add_field(
-            Field::new(FIELD_FCM_P256DH, FieldType::TextSingle)
-                .with_label("FCM envelope P-256 public key (fcm only)"),
-        )
-        .add_field(
-            Field::new(FIELD_FCM_AUTH, FieldType::TextSingle)
-                .with_label("FCM envelope auth secret (fcm only)"),
+            Field::new(FIELD_FCM_SEAL_KEY, FieldType::TextSingle)
+                .with_label("FCM envelope X-Wing public key (fcm only)"),
         )
 }
 
@@ -583,16 +561,13 @@ pub fn parse_register_request(form: &DataForm) -> Result<RegisterDeviceRequest, 
             let registration_token =
                 FcmRegistrationToken::parse(require_value(form, FIELD_FCM_TOKEN)?)
                     .map_err(|error| format!("{FIELD_FCM_TOKEN}: {error}"))?;
-            let keys = FcmRegisteredKeys::parse(
-                require_value(form, FIELD_FCM_P256DH)?,
-                require_value(form, FIELD_FCM_AUTH)?,
-            )
-            .map_err(|error| format!("{FIELD_FCM_P256DH}/{FIELD_FCM_AUTH}: {error}"))?;
+            let seal_key = FcmSealKey::parse(require_value(form, FIELD_FCM_SEAL_KEY)?)
+                .map_err(|error| format!("{FIELD_FCM_SEAL_KEY}: {error}"))?;
             Ok(RegisterDeviceRequest::Fcm {
                 app_id,
                 environment,
                 registration_token,
-                keys,
+                seal_key,
             })
         }
         other => Err(format!(
@@ -665,7 +640,7 @@ fn build_registration(
         RegisterDeviceRequest::Fcm {
             environment,
             registration_token,
-            keys,
+            seal_key,
             ..
         } => PushDeviceRegistration::new(
             device_id,
@@ -674,8 +649,7 @@ fn build_registration(
             environment.as_wire_str(),
         )
         .with_provider_token(Some(registration_token.as_str().to_owned()))
-        .with_provider_key_material(Some(keys.p256dh().to_owned()))
-        .with_provider_auth(Some(keys.auth().to_owned())),
+        .with_provider_key_material(Some(seal_key.as_str().to_owned())),
     }
 }
 
@@ -802,74 +776,67 @@ mod tests {
         assert!(err.contains(FIELD_APNS_TOKEN), "{err}");
     }
 
-    fn fcm_form(token: &str, p256dh: &str, auth: &str) -> DataForm {
+    fn fcm_form(token: &str, seal_key: &str) -> DataForm {
         submit_form_with(vec![
             Field::text_single(FIELD_PLATFORM, PLATFORM_WIRE_FCM),
             Field::text_single(FIELD_ENVIRONMENT, ENVIRONMENT_WIRE_PROD),
             Field::text_single(FIELD_APP_ID, "social.waddle.android"),
             Field::text_single(FIELD_FCM_TOKEN, token),
-            Field::text_single(FIELD_FCM_P256DH, p256dh),
-            Field::text_single(FIELD_FCM_AUTH, auth),
+            Field::text_single(FIELD_FCM_SEAL_KEY, seal_key),
         ])
     }
 
     #[test]
-    fn parse_fcm_request_carries_token_and_envelope_keys() {
+    fn parse_fcm_request_carries_token_and_seal_key() {
         let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
-        let request = parse_register_request(&fcm_form("fcm-reg-token", &keys.p256dh, &keys.auth))
-            .expect("parses");
+        let request =
+            parse_register_request(&fcm_form("fcm-reg-token", &keys.seal_key)).expect("parses");
         match request {
             RegisterDeviceRequest::Fcm {
                 app_id,
                 environment,
                 registration_token,
-                keys: registered,
+                seal_key,
             } => {
                 assert_eq!(app_id, "social.waddle.android");
                 assert_eq!(environment, PushDeviceEnvironment::Production);
                 assert_eq!(registration_token.as_str(), "fcm-reg-token");
-                assert_eq!(registered.p256dh(), keys.p256dh);
-                assert_eq!(registered.auth(), keys.auth);
-                let debug = format!("{registered:?}");
-                assert!(!debug.contains(&keys.auth), "{debug}");
+                assert_eq!(seal_key.as_str(), keys.seal_key);
             }
             other => panic!("expected Fcm, got {other:?}"),
         }
     }
 
     #[test]
-    fn parse_fcm_request_requires_both_envelope_keys() {
-        let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
-        let without_keys = submit_form_with(vec![
+    fn parse_fcm_request_requires_the_seal_key() {
+        let without_key = submit_form_with(vec![
             Field::text_single(FIELD_PLATFORM, PLATFORM_WIRE_FCM),
             Field::text_single(FIELD_ENVIRONMENT, ENVIRONMENT_WIRE_PROD),
             Field::text_single(FIELD_APP_ID, "social.waddle.android"),
             Field::text_single(FIELD_FCM_TOKEN, "fcm-reg-token"),
-            Field::text_single(FIELD_FCM_P256DH, &keys.p256dh),
         ]);
-        let err = parse_register_request(&without_keys).expect_err("auth is required");
-        assert!(err.contains(FIELD_FCM_AUTH), "{err}");
+        let err = parse_register_request(&without_key).expect_err("seal key is required");
+        assert!(err.contains(FIELD_FCM_SEAL_KEY), "{err}");
     }
 
     #[test]
-    fn parse_fcm_request_rejects_malformed_token_and_keys() {
+    fn parse_fcm_request_rejects_malformed_token_and_seal_key() {
         let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
-        let err = parse_register_request(&fcm_form("not a token", &keys.p256dh, &keys.auth))
+        let err = parse_register_request(&fcm_form("not a token", &keys.seal_key))
             .expect_err("token with a space must reject");
         assert!(err.contains(FIELD_FCM_TOKEN), "{err}");
-        let err = parse_register_request(&fcm_form("fcm-reg-token", "p256-key", &keys.auth))
-            .expect_err("p256dh must be a P-256 point");
-        assert!(err.contains(FIELD_FCM_P256DH), "{err}");
-        let err = parse_register_request(&fcm_form("fcm-reg-token", &keys.p256dh, "c2hvcnQ"))
-            .expect_err("auth must be 16 bytes");
-        assert!(err.contains(FIELD_FCM_AUTH), "{err}");
+        for bad in ["not*base64", "c2hvcnQ"] {
+            let err = parse_register_request(&fcm_form("fcm-reg-token", bad))
+                .expect_err("seal key must be an X-Wing public key");
+            assert!(err.contains(FIELD_FCM_SEAL_KEY), "{err}");
+        }
     }
 
     #[test]
-    fn fcm_registration_seals_token_p256dh_and_auth_separately() {
+    fn fcm_registration_seals_token_and_key_and_stores_no_auth() {
         let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
-        let request = parse_register_request(&fcm_form("fcm-reg-token", &keys.p256dh, &keys.auth))
-            .expect("parses");
+        let request =
+            parse_register_request(&fcm_form("fcm-reg-token", &keys.seal_key)).expect("parses");
         let registration = build_registration(&request, "device-1", "node-1");
         assert_eq!(
             registration.provider_token.as_deref(),
@@ -877,12 +844,9 @@ mod tests {
         );
         assert_eq!(
             registration.provider_key_material.as_deref(),
-            Some(keys.p256dh.as_str())
+            Some(keys.seal_key.as_str())
         );
-        assert_eq!(
-            registration.provider_auth.as_deref(),
-            Some(keys.auth.as_str())
-        );
+        assert_eq!(registration.provider_auth, None);
         assert_eq!(registration.provider_endpoint, None);
     }
 

@@ -13564,6 +13564,65 @@ public func FfiConverterTypeWaddlePresenceHat_lower(_ value: WaddlePresenceHat) 
 
 
 /**
+ * A fresh sealing key pair. `public_key` is the base64url value to
+ * register as the `fcm-seal-key`; `private_key` must be stored only
+ * under a platform key wrapper.
+ */
+public struct WaddlePushSealKeyPair: Equatable, Hashable {
+    public var publicKey: String
+    public var privateKey: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(publicKey: String, privateKey: Data) {
+        self.publicKey = publicKey
+        self.privateKey = privateKey
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddlePushSealKeyPair: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddlePushSealKeyPair: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddlePushSealKeyPair {
+        return
+            try WaddlePushSealKeyPair(
+                publicKey: FfiConverterString.read(from: &buf),
+                privateKey: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddlePushSealKeyPair, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.publicKey, into: &buf)
+        FfiConverterData.write(value.privateKey, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddlePushSealKeyPair_lift(_ buf: RustBuffer) throws -> WaddlePushSealKeyPair {
+    return try FfiConverterTypeWaddlePushSealKeyPair.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddlePushSealKeyPair_lower(_ value: WaddlePushSealKeyPair) -> RustBuffer {
+    return FfiConverterTypeWaddlePushSealKeyPair.lower(value)
+}
+
+
+/**
  * How an event repeats. Occurrences are worked out by the caller, in UTC.
  */
 public struct WaddleRecurrence: Equatable, Hashable {
@@ -20510,11 +20569,11 @@ public enum WaddlePushDeviceCredentials: Equatable, Hashable {
     case apns(deviceToken: String
     )
     /**
-     * `p256dh` / `auth` are the device's RFC 8291 envelope-encryption
-     * keys (base64url, no padding); the Push Service encrypts every FCM
-     * message to them.
+     * `seal_key` is the device's base64url X-Wing public key (from
+     * `push_seal_generate`); the Push Service seals every FCM message
+     * to it with post-quantum hybrid HPKE.
      */
-    case fcm(registrationToken: String, p256dh: String, auth: String
+    case fcm(registrationToken: String, sealKey: String
     )
 
 
@@ -20543,7 +20602,7 @@ public struct FfiConverterTypeWaddlePushDeviceCredentials: FfiConverterRustBuffe
         case 2: return .apns(deviceToken: try FfiConverterString.read(from: &buf)
         )
 
-        case 3: return .fcm(registrationToken: try FfiConverterString.read(from: &buf), p256dh: try FfiConverterString.read(from: &buf), auth: try FfiConverterString.read(from: &buf)
+        case 3: return .fcm(registrationToken: try FfiConverterString.read(from: &buf), sealKey: try FfiConverterString.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -20566,11 +20625,10 @@ public struct FfiConverterTypeWaddlePushDeviceCredentials: FfiConverterRustBuffe
             FfiConverterString.write(deviceToken, into: &buf)
 
 
-        case let .fcm(registrationToken,p256dh,auth):
+        case let .fcm(registrationToken,sealKey):
             writeInt(&buf, Int32(3))
             FfiConverterString.write(registrationToken, into: &buf)
-            FfiConverterString.write(p256dh, into: &buf)
-            FfiConverterString.write(auth, into: &buf)
+            FfiConverterString.write(sealKey, into: &buf)
 
         }
     }
@@ -22827,6 +22885,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
+    typealias SwiftType = Data?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeWaddleActivity: FfiConverterRustBuffer {
     typealias SwiftType = WaddleActivity?
 
@@ -23323,6 +23405,30 @@ fileprivate struct FfiConverterOptionTypeWaddlePinPreview: FfiConverterRustBuffe
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeWaddlePinPreview.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWaddlePushSealKeyPair: FfiConverterRustBuffer {
+    typealias SwiftType = WaddlePushSealKeyPair?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaddlePushSealKeyPair.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaddlePushSealKeyPair.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -25793,6 +25899,28 @@ public func parseJid(input: String) -> WaddleJidParts?  {
     )
 })
 }
+/**
+ * Generate a key pair; `None` only if the crypto library fails.
+ */
+public func pushSealGenerate() -> WaddlePushSealKeyPair?  {
+    return try!  FfiConverterOptionTypeWaddlePushSealKeyPair.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_func_push_seal_generate($0
+    )
+})
+}
+/**
+ * Open the FCM `payload` data value (base64url sealed envelope) with
+ * `private_key`. `None` for anything that does not open; the reason is
+ * logged, never the bytes.
+ */
+public func pushSealOpen(privateKey: Data, payload: String) -> Data?  {
+    return try!  FfiConverterOptionData.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_func_push_seal_open(
+        FfiConverterData.lower(privateKey),
+        FfiConverterString.lower(payload),$0
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -25816,6 +25944,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_func_parse_jid() != 54118) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_func_push_seal_generate() != 10516) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_func_push_seal_open() != 18620) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_connect() != 32392) {
