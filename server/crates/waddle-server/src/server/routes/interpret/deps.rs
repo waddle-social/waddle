@@ -299,6 +299,20 @@ impl<'a> Deps<'a> {
             .is_none_or(|state| state.serves(address))
     }
 
+    /// Whether `address` is at the tenant these events were emitted for
+    /// ([`Self::local_domain`]): what is projected, recorded or admitted
+    /// for the accounts of that tenant alone. An account of another tenant
+    /// of this process is a remote one to it, as an account at another
+    /// server is. Fixtures without a WebSocket state serve every address.
+    pub(crate) fn serves_in_home(&self, address: &jid::BareJid) -> bool {
+        match self.web_socket_state {
+            Some(state) => state
+                .tenant_for_domain(self.local_domain)
+                .is_some_and(|tenant| tenant.serves(address)),
+            None => true,
+        }
+    }
+
     /// Whether `address` is an account of the tenant of `room`: a guest of
     /// another tenant of this process is a remote principal in `room`, as
     /// an occupant at another server is. Fixtures without a WebSocket state

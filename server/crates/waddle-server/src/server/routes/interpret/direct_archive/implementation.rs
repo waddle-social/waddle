@@ -606,7 +606,7 @@ pub(in crate::server::routes::interpret::direct_archive) async fn update_direct_
     // message, and a remote one's card is removed on arrival. Nothing is
     // recorded or cleared for its message, so that its ids, which it
     // chooses, never name another message's references either.
-    if !deps.serves(sender) {
+    if !deps.serves_in_home(sender) {
         return;
     }
     let tenant_db = state.db_of(archive_jid);

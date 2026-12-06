@@ -1105,7 +1105,11 @@ async fn receive_direct(
         telemetry::direct_refused();
         return;
     };
-    let deps = build_interpret_deps(state, None);
+    // The plan runs for the recipient's tenant: an account of any other
+    // tenant of this process is as remote to it as one at another server.
+    let home = state.tenant_of(account).domain().to_owned();
+    let mut deps = build_interpret_deps(state, None);
+    deps.local_domain = &home;
     let plan = plan_remote_direct_message(&deps, route.address(account), message.clone()).await;
     let held = match classify_remote_direct_plan(&plan, account, &sender) {
         RemoteDirectPlan::Recipient { held } => held,
