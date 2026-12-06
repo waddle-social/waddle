@@ -7,25 +7,28 @@ use crate::error::ClientResult;
 use crate::request::StanzaId;
 
 use super::builders::{
-    build_chat_state_message, build_displayed_message, build_outbound_message,
-    build_retraction_message,
+    build_chat_state_message, build_displayed_message, build_muc_join_presence_with_password,
+    build_outbound_message, build_retraction_message,
 };
-use super::namespaces::{NS_CLIENT, NS_MUC};
+use super::namespaces::NS_CLIENT;
 use super::types::SendMessageOptions;
 use crate::xep::thread::ThreadRef;
+use waddle_xmpp_core::CoreError;
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 /// Native client operations for messages, presence, and MUC occupancy.
 pub trait MessagingExt {
-    /// Queue a MUC join presence addressed to the room and nickname.
+    /// Queue a MUC join presence addressed to the room and nickname, with the
+    /// XEP-0045 §7.2.1 password when the room requires one.
     ///
     /// # Errors
     ///
-    /// Returns `ClientError::Disconnected` if the driver command channel is closed.
+    /// Returns `ClientError::Disconnected` if the driver command channel is closed, or a bad-request error if `room_jid` or `nick` is not a valid room address.
     fn join_room<'a>(
         &'a self,
         room_jid: &'a str,
         nick: &'a str,
+        password: Option<&'a str>,
     ) -> impl std::future::Future<Output = ClientResult<()>> + Send + 'a;
     /// Queue unavailable presence for the room occupant.
     ///
@@ -110,13 +113,19 @@ pub trait MessagingExt {
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 impl MessagingExt for ClientHandle {
-    async fn join_room(&self, room_jid: &str, nick: &str) -> ClientResult<()> {
-        let to = format!("{}/{}", room_jid, nick);
-        let stanza = Element::builder("presence", NS_CLIENT)
-            .attr(minidom::rxml::xml_ncname!("to").to_owned(), to.as_str())
-            .append(Element::builder("x", NS_MUC).build())
-            .build();
-        self.send_stanza(stanza).await
+    async fn join_room(
+        &self,
+        room_jid: &str,
+        nick: &str,
+        password: Option<&str>,
+    ) -> ClientResult<()> {
+        let room: jid::BareJid = room_jid.parse().map_err(|err| {
+            CoreError::bad_request(Some(format!("invalid room JID {room_jid:?}: {err}")))
+        })?;
+        self.send_stanza(build_muc_join_presence_with_password(
+            &room, nick, password,
+        )?)
+        .await
     }
 
     async fn leave_room(&self, room_jid: &str, nick: &str) -> ClientResult<()> {

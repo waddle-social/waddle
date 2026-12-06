@@ -1013,7 +1013,11 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      */
     func fetchRoomThreadHistory(roomJid: String, threadId: String, maxMessages: UInt32, beforeId: String?) async throws  -> WaddleMamPage
 
-    func joinRoom(roomJid: String, nick: String) async
+    /**
+     * Join a room; `password` is the XEP-0045 §7.2.1 room password when
+     * the room requires one.
+     */
+    func joinRoom(roomJid: String, nick: String, password: String?) async
 
     func leaveRoom(roomJid: String, nick: String) async
 
@@ -3181,13 +3185,17 @@ open func fetchRoomThreadHistory(roomJid: String, threadId: String, maxMessages:
         )
 }
 
-open func joinRoom(roomJid: String, nick: String)async   {
+    /**
+     * Join a room; `password` is the XEP-0045 §7.2.1 room password when
+     * the room requires one.
+     */
+open func joinRoom(roomJid: String, nick: String, password: String? = nil)async   {
     return
         try!  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_join_room(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(roomJid),FfiConverterString.lower(nick)
+                    FfiConverterString.lower(roomJid),FfiConverterString.lower(nick),FfiConverterOptionString.lower(password)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -26081,7 +26089,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_room_thread_history() != 61904) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_join_room() != 29937) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_join_room() != 56766) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_leave_room() != 15630) {

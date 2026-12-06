@@ -21,9 +21,10 @@ mod types;
 pub use builders::{
     build_chat_state_message, build_correction_message, build_displayed_message,
     build_file_sharing_element, build_in_call_reaction_message, build_moderation_message,
-    build_muc_join_presence, build_outbound_message, build_pinned_chat_message,
-    build_pinned_message, build_reaction_message, build_retraction_message,
-    build_unpinned_chat_message, build_unpinned_message, is_muc_join_presence,
+    build_muc_join_presence, build_muc_join_presence_with_password, build_outbound_message,
+    build_pinned_chat_message, build_pinned_message, build_reaction_message,
+    build_retraction_message, build_unpinned_chat_message, build_unpinned_message,
+    is_muc_join_presence,
 };
 pub use call::{
     build_finish, build_finish_migrated, build_finish_with_options, build_finish_with_reason,
