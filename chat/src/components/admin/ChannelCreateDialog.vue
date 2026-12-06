@@ -97,7 +97,7 @@ function onSubmit() {
         />
       </label>
       <label :class="a.field">
-        Topic (optional)
+        Description (optional)
         <textarea
           v-model="topic"
           :class="a.textarea"

@@ -254,7 +254,7 @@ const occupantCountLabel = computed(() => {
           <input v-model="editName" :class="a.input" type="text" maxlength="80" />
         </label>
         <label :class="a.field">
-          Topic
+          Description
           <textarea v-model="editTopic" :class="a.textarea" rows="3" />
         </label>
         <label :class="a.field">
