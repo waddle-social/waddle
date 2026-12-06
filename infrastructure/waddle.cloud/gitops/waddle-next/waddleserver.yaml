@@ -28,6 +28,11 @@ spec:
     enabled: true
     configMapName: waddle-s2s-config
     port: 5269
+    # One certificate per tenant for its S2S domains (tenant, muc., spaces.),
+    # issued by DNS-01 through the tenant's _acme-challenge CNAMEs into
+    # acme.waddle.social: docs/operations/tenant-domain-onboarding.md.
+    tlsClusterIssuer: letsencrypt-production
+    acmeDelegationDomain: acme.waddle.social
     serviceType: NodePort
     nodePort: 30269
     externalIps:
