@@ -811,6 +811,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_sp
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_event_room(
@@ -1152,33 +1154,35 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_create(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_delete(`ptr`: Long,`channelJid`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_delete(`ptr`: Long,`channelJid`: RustBuffer.ByValue,`tenantDomain`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_kick(`ptr`: Long,`channelJid`: RustBuffer.ByValue,`occupantJid`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_kick(`ptr`: Long,`channelJid`: RustBuffer.ByValue,`occupantJid`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`tenantDomain`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_list(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_occupants(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_set_affiliation(`ptr`: Long,`channelJid`: RustBuffer.ByValue,`memberJid`: RustBuffer.ByValue,`affiliation`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_set_affiliation(`ptr`: Long,`channelJid`: RustBuffer.ByValue,`memberJid`: RustBuffer.ByValue,`affiliation`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`tenantDomain`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_update(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_create(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_delete(`ptr`: Long,`spaceJid`: RustBuffer.ByValue,`spaceNode`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_delete(`ptr`: Long,`spaceJid`: RustBuffer.ByValue,`spaceNode`: RustBuffer.ByValue,`tenantDomain`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_list(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_members(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_set_role(`ptr`: Long,`spaceJid`: RustBuffer.ByValue,`spaceNode`: RustBuffer.ByValue,`memberJid`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_set_role(`ptr`: Long,`spaceJid`: RustBuffer.ByValue,`spaceNode`: RustBuffer.ByValue,`memberJid`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,`tenantDomain`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_update(`ptr`: Long,`args`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_users_list(`ptr`: Long,`prefix`: RustBuffer.ByValue,`pageSize`: RustBuffer.ByValue,`afterCursor`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_users_list(`ptr`: Long,`prefix`: RustBuffer.ByValue,`pageSize`: RustBuffer.ByValue,`afterCursor`: RustBuffer.ByValue,`tenantDomain`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_is_community_owner(`ptr`: Long,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_administered_tenants(`ptr`: Long,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_is_community_owner(`ptr`: Long,`tenantDomain`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_create_event_room(`ptr`: Long,`name`: RustBuffer.ByValue,`privateRoom`: Byte,
 ): Long
@@ -1657,10 +1661,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_create() != 38061) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_delete() != 34692) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_delete() != 3490) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_kick() != 20335) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_kick() != 44268) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_list() != 63463) {
@@ -1669,7 +1673,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_occupants() != 52030) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_set_affiliation() != 26915) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_set_affiliation() != 7977) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_update() != 6117) {
@@ -1678,7 +1682,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_create() != 38642) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_delete() != 64827) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_delete() != 51221) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_list() != 23143) {
@@ -1687,16 +1691,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_members() != 9963) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_set_role() != 22959) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_set_role() != 57355) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_update() != 34191) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list() != 60110) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list() != 3796) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner() != 58991) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants() != 168) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner() != 26343) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_event_room() != 29281) {
@@ -2862,13 +2869,13 @@ public interface WaddleClientInterface {
      * Calling this export is the confirmation (see
      * [`Self::admin_spaces_delete`]).
      */
-    suspend fun `adminChannelsDelete`(`channelJid`: kotlin.String)
+    suspend fun `adminChannelsDelete`(`channelJid`: kotlin.String, `tenantDomain`: kotlin.String? = null)
 
     /**
      * `urn:waddle:admin:channels:kick:0` — operator kick by full
      * occupant JID (server-side XEP-0045 §8.2 role→none).
      */
-    suspend fun `adminChannelsKick`(`channelJid`: kotlin.String, `occupantJid`: kotlin.String, `reason`: kotlin.String?): WaddleAdminChannelsKickResult
+    suspend fun `adminChannelsKick`(`channelJid`: kotlin.String, `occupantJid`: kotlin.String, `reason`: kotlin.String?, `tenantDomain`: kotlin.String? = null): WaddleAdminChannelsKickResult
 
     /**
      * `urn:waddle:admin:channels:list:0`.
@@ -2883,7 +2890,7 @@ public interface WaddleClientInterface {
     /**
      * `urn:waddle:admin:channels:set-affiliation:0`.
      */
-    suspend fun `adminChannelsSetAffiliation`(`channelJid`: kotlin.String, `memberJid`: kotlin.String, `affiliation`: WaddleMucAffiliation, `reason`: kotlin.String?): WaddleAdminChannelsSetAffiliationResult
+    suspend fun `adminChannelsSetAffiliation`(`channelJid`: kotlin.String, `memberJid`: kotlin.String, `affiliation`: WaddleMucAffiliation, `reason`: kotlin.String?, `tenantDomain`: kotlin.String? = null): WaddleAdminChannelsSetAffiliationResult
 
     /**
      * `urn:waddle:admin:channels:update:0`.
@@ -2902,7 +2909,7 @@ public interface WaddleClientInterface {
      * supplied here, so UIs MUST show their own confirm dialog
      * first.
      */
-    suspend fun `adminSpacesDelete`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?)
+    suspend fun `adminSpacesDelete`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?, `tenantDomain`: kotlin.String? = null)
 
     /**
      * `urn:waddle:admin:spaces:list:0`.
@@ -2917,7 +2924,7 @@ public interface WaddleClientInterface {
     /**
      * `urn:waddle:admin:spaces:set-role:0`.
      */
-    suspend fun `adminSpacesSetRole`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?, `memberJid`: kotlin.String, `role`: WaddleSpaceRole): WaddleAdminSpacesSetRoleResult
+    suspend fun `adminSpacesSetRole`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?, `memberJid`: kotlin.String, `role`: WaddleSpaceRole, `tenantDomain`: kotlin.String? = null): WaddleAdminSpacesSetRoleResult
 
     /**
      * `urn:waddle:admin:spaces:update:0`.
@@ -2929,7 +2936,15 @@ public interface WaddleClientInterface {
      * the community owner. Non-owners receive a `forbidden` stanza
      * error.
      */
-    suspend fun `adminUsersList`(`prefix`: kotlin.String?, `pageSize`: kotlin.UInt?, `afterCursor`: kotlin.String?): WaddleAdminUsersPage
+    suspend fun `adminUsersList`(`prefix`: kotlin.String?, `pageSize`: kotlin.UInt?, `afterCursor`: kotlin.String?, `tenantDomain`: kotlin.String? = null): WaddleAdminUsersPage
+
+    /**
+     * The server domains of the other co-hosted tenants this account
+     * administers, from `waddle#administered_tenants` of the home server's
+     * `disco#info`. Pass one as `tenant_domain` to the admin methods to
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
+     */
+    suspend fun `administeredTenants`(): List<kotlin.String>
 
     /**
      * `true` iff the authenticated user is the community owner —
@@ -2939,7 +2954,7 @@ public interface WaddleClientInterface {
      * gating for the admin UI entry point, never an authorization
      * mechanism — the server re-checks every actual command.
      */
-    suspend fun `isCommunityOwner`(): kotlin.Boolean
+    suspend fun `isCommunityOwner`(`tenantDomain`: kotlin.String? = null): kotlin.Boolean
 
     suspend fun `createEventRoom`(`name`: kotlin.String, `privateRoom`: kotlin.Boolean): kotlin.String
 
@@ -4648,12 +4663,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `adminChannelsDelete`(`channelJid`: kotlin.String) {
+    override suspend fun `adminChannelsDelete`(`channelJid`: kotlin.String, `tenantDomain`: kotlin.String?) {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_delete(
                 uniffiHandle,
-                FfiConverterString.lower(`channelJid`),
+                FfiConverterString.lower(`channelJid`),FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
@@ -4674,12 +4689,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `adminChannelsKick`(`channelJid`: kotlin.String, `occupantJid`: kotlin.String, `reason`: kotlin.String?) : WaddleAdminChannelsKickResult {
+    override suspend fun `adminChannelsKick`(`channelJid`: kotlin.String, `occupantJid`: kotlin.String, `reason`: kotlin.String?, `tenantDomain`: kotlin.String?) : WaddleAdminChannelsKickResult {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_kick(
                 uniffiHandle,
-                FfiConverterString.lower(`channelJid`),FfiConverterString.lower(`occupantJid`),FfiConverterOptionalString.lower(`reason`),
+                FfiConverterString.lower(`channelJid`),FfiConverterString.lower(`occupantJid`),FfiConverterOptionalString.lower(`reason`),FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -4746,12 +4761,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `adminChannelsSetAffiliation`(`channelJid`: kotlin.String, `memberJid`: kotlin.String, `affiliation`: WaddleMucAffiliation, `reason`: kotlin.String?) : WaddleAdminChannelsSetAffiliationResult {
+    override suspend fun `adminChannelsSetAffiliation`(`channelJid`: kotlin.String, `memberJid`: kotlin.String, `affiliation`: WaddleMucAffiliation, `reason`: kotlin.String?, `tenantDomain`: kotlin.String?) : WaddleAdminChannelsSetAffiliationResult {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_set_affiliation(
                 uniffiHandle,
-                FfiConverterString.lower(`channelJid`),FfiConverterString.lower(`memberJid`),FfiConverterTypeWaddleMucAffiliation.lower(`affiliation`),FfiConverterOptionalString.lower(`reason`),
+                FfiConverterString.lower(`channelJid`),FfiConverterString.lower(`memberJid`),FfiConverterTypeWaddleMucAffiliation.lower(`affiliation`),FfiConverterOptionalString.lower(`reason`),FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -4822,12 +4837,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `adminSpacesDelete`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?) {
+    override suspend fun `adminSpacesDelete`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?, `tenantDomain`: kotlin.String?) {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_delete(
                 uniffiHandle,
-                FfiConverterString.lower(`spaceJid`),FfiConverterOptionalString.lower(`spaceNode`),
+                FfiConverterString.lower(`spaceJid`),FfiConverterOptionalString.lower(`spaceNode`),FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
@@ -4895,12 +4910,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `adminSpacesSetRole`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?, `memberJid`: kotlin.String, `role`: WaddleSpaceRole) : WaddleAdminSpacesSetRoleResult {
+    override suspend fun `adminSpacesSetRole`(`spaceJid`: kotlin.String, `spaceNode`: kotlin.String?, `memberJid`: kotlin.String, `role`: WaddleSpaceRole, `tenantDomain`: kotlin.String?) : WaddleAdminSpacesSetRoleResult {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_set_role(
                 uniffiHandle,
-                FfiConverterString.lower(`spaceJid`),FfiConverterOptionalString.lower(`spaceNode`),FfiConverterString.lower(`memberJid`),FfiConverterTypeWaddleSpaceRole.lower(`role`),
+                FfiConverterString.lower(`spaceJid`),FfiConverterOptionalString.lower(`spaceNode`),FfiConverterString.lower(`memberJid`),FfiConverterTypeWaddleSpaceRole.lower(`role`),FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -4945,12 +4960,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `adminUsersList`(`prefix`: kotlin.String?, `pageSize`: kotlin.UInt?, `afterCursor`: kotlin.String?) : WaddleAdminUsersPage {
+    override suspend fun `adminUsersList`(`prefix`: kotlin.String?, `pageSize`: kotlin.UInt?, `afterCursor`: kotlin.String?, `tenantDomain`: kotlin.String?) : WaddleAdminUsersPage {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_users_list(
                 uniffiHandle,
-                FfiConverterOptionalString.lower(`prefix`),FfiConverterOptionalUInt.lower(`pageSize`),FfiConverterOptionalString.lower(`afterCursor`),
+                FfiConverterOptionalString.lower(`prefix`),FfiConverterOptionalUInt.lower(`pageSize`),FfiConverterOptionalString.lower(`afterCursor`),FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -4958,6 +4973,33 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeWaddleAdminUsersPage.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * The server domains of the other co-hosted tenants this account
+     * administers, from `waddle#administered_tenants` of the home server's
+     * `disco#info`. Pass one as `tenant_domain` to the admin methods to
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `administeredTenants`() : List<kotlin.String> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_administered_tenants(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceString.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
     )
@@ -4973,12 +5015,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      * mechanism — the server re-checks every actual command.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `isCommunityOwner`() : kotlin.Boolean {
+    override suspend fun `isCommunityOwner`(`tenantDomain`: kotlin.String?) : kotlin.Boolean {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_is_community_owner(
                 uniffiHandle,
-
+                FfiConverterOptionalString.lower(`tenantDomain`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_i8(future, callback, continuation) },
@@ -8835,6 +8877,12 @@ data class WaddleAdminChannelsAffiliationsArgs (
     var `pageSize`: kotlin.UInt?
     ,
     var `afterCursor`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -8855,6 +8903,7 @@ public object FfiConverterTypeWaddleAdminChannelsAffiliationsArgs: FfiConverterR
             FfiConverterOptionalTypeWaddleMucAffiliation.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -8862,7 +8911,8 @@ public object FfiConverterTypeWaddleAdminChannelsAffiliationsArgs: FfiConverterR
             FfiConverterString.allocationSize(value.`channelJid`) +
             FfiConverterOptionalTypeWaddleMucAffiliation.allocationSize(value.`filter`) +
             FfiConverterOptionalUInt.allocationSize(value.`pageSize`) +
-            FfiConverterOptionalString.allocationSize(value.`afterCursor`)
+            FfiConverterOptionalString.allocationSize(value.`afterCursor`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminChannelsAffiliationsArgs, buf: ByteBuffer) {
@@ -8870,6 +8920,7 @@ public object FfiConverterTypeWaddleAdminChannelsAffiliationsArgs: FfiConverterR
             FfiConverterOptionalTypeWaddleMucAffiliation.write(value.`filter`, buf)
             FfiConverterOptionalUInt.write(value.`pageSize`, buf)
             FfiConverterOptionalString.write(value.`afterCursor`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -8927,6 +8978,12 @@ data class WaddleAdminChannelsCreateArgs (
     var `isPublic`: kotlin.Boolean?
     ,
     var `membersOnly`: kotlin.Boolean?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -8950,6 +9007,7 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -8960,7 +9018,8 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.allocationSize(value.`spaceJid`) +
             FfiConverterOptionalString.allocationSize(value.`spaceNode`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isPublic`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`)
+            FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminChannelsCreateArgs, buf: ByteBuffer) {
@@ -8971,6 +9030,7 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.write(value.`spaceNode`, buf)
             FfiConverterOptionalBoolean.write(value.`isPublic`, buf)
             FfiConverterOptionalBoolean.write(value.`membersOnly`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9019,6 +9079,12 @@ data class WaddleAdminChannelsListArgs (
     var `pageSize`: kotlin.UInt?
     ,
     var `afterCursor`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9040,6 +9106,7 @@ public object FfiConverterTypeWaddleAdminChannelsListArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -9048,7 +9115,8 @@ public object FfiConverterTypeWaddleAdminChannelsListArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.allocationSize(value.`spaceNode`) +
             FfiConverterOptionalString.allocationSize(value.`prefix`) +
             FfiConverterOptionalUInt.allocationSize(value.`pageSize`) +
-            FfiConverterOptionalString.allocationSize(value.`afterCursor`)
+            FfiConverterOptionalString.allocationSize(value.`afterCursor`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminChannelsListArgs, buf: ByteBuffer) {
@@ -9057,6 +9125,7 @@ public object FfiConverterTypeWaddleAdminChannelsListArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.write(value.`prefix`, buf)
             FfiConverterOptionalUInt.write(value.`pageSize`, buf)
             FfiConverterOptionalString.write(value.`afterCursor`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9106,6 +9175,12 @@ data class WaddleAdminChannelsOccupantsArgs (
     var `pageSize`: kotlin.UInt?
     ,
     var `afterCursor`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9125,19 +9200,22 @@ public object FfiConverterTypeWaddleAdminChannelsOccupantsArgs: FfiConverterRust
             FfiConverterString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: WaddleAdminChannelsOccupantsArgs) = (
             FfiConverterString.allocationSize(value.`channelJid`) +
             FfiConverterOptionalUInt.allocationSize(value.`pageSize`) +
-            FfiConverterOptionalString.allocationSize(value.`afterCursor`)
+            FfiConverterOptionalString.allocationSize(value.`afterCursor`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminChannelsOccupantsArgs, buf: ByteBuffer) {
             FfiConverterString.write(value.`channelJid`, buf)
             FfiConverterOptionalUInt.write(value.`pageSize`, buf)
             FfiConverterOptionalString.write(value.`afterCursor`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9231,6 +9309,12 @@ data class WaddleAdminChannelsUpdateArgs (
     var `isPublic`: kotlin.Boolean?
     ,
     var `membersOnly`: kotlin.Boolean?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9253,6 +9337,7 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -9262,7 +9347,8 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.allocationSize(value.`topic`) +
             FfiConverterOptionalString.allocationSize(value.`channelType`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isPublic`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`)
+            FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminChannelsUpdateArgs, buf: ByteBuffer) {
@@ -9272,6 +9358,7 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.write(value.`channelType`, buf)
             FfiConverterOptionalBoolean.write(value.`isPublic`, buf)
             FfiConverterOptionalBoolean.write(value.`membersOnly`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9437,6 +9524,12 @@ data class WaddleAdminSpacesCreateArgs (
     var `description`: kotlin.String?
     ,
     var `iconUrl`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9456,19 +9549,22 @@ public object FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: WaddleAdminSpacesCreateArgs) = (
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
-            FfiConverterOptionalString.allocationSize(value.`iconUrl`)
+            FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminSpacesCreateArgs, buf: ByteBuffer) {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalString.write(value.`iconUrl`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9480,6 +9576,12 @@ data class WaddleAdminSpacesListArgs (
     var `pageSize`: kotlin.UInt?
     ,
     var `afterCursor`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9499,19 +9601,22 @@ public object FfiConverterTypeWaddleAdminSpacesListArgs: FfiConverterRustBuffer<
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: WaddleAdminSpacesListArgs) = (
             FfiConverterOptionalString.allocationSize(value.`prefix`) +
             FfiConverterOptionalUInt.allocationSize(value.`pageSize`) +
-            FfiConverterOptionalString.allocationSize(value.`afterCursor`)
+            FfiConverterOptionalString.allocationSize(value.`afterCursor`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminSpacesListArgs, buf: ByteBuffer) {
             FfiConverterOptionalString.write(value.`prefix`, buf)
             FfiConverterOptionalUInt.write(value.`pageSize`, buf)
             FfiConverterOptionalString.write(value.`afterCursor`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9563,6 +9668,12 @@ data class WaddleAdminSpacesMembersArgs (
     var `pageSize`: kotlin.UInt?
     ,
     var `afterCursor`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9583,6 +9694,7 @@ public object FfiConverterTypeWaddleAdminSpacesMembersArgs: FfiConverterRustBuff
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -9590,7 +9702,8 @@ public object FfiConverterTypeWaddleAdminSpacesMembersArgs: FfiConverterRustBuff
             FfiConverterString.allocationSize(value.`spaceJid`) +
             FfiConverterOptionalString.allocationSize(value.`spaceNode`) +
             FfiConverterOptionalUInt.allocationSize(value.`pageSize`) +
-            FfiConverterOptionalString.allocationSize(value.`afterCursor`)
+            FfiConverterOptionalString.allocationSize(value.`afterCursor`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminSpacesMembersArgs, buf: ByteBuffer) {
@@ -9598,6 +9711,7 @@ public object FfiConverterTypeWaddleAdminSpacesMembersArgs: FfiConverterRustBuff
             FfiConverterOptionalString.write(value.`spaceNode`, buf)
             FfiConverterOptionalUInt.write(value.`pageSize`, buf)
             FfiConverterOptionalString.write(value.`afterCursor`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 
@@ -9689,6 +9803,12 @@ data class WaddleAdminSpacesUpdateArgs (
     var `description`: kotlin.String?
     ,
     var `iconUrl`: kotlin.String?
+    ,
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    var `tenantDomain`: kotlin.String? = null
 
 ){
 
@@ -9710,6 +9830,7 @@ public object FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -9718,7 +9839,8 @@ public object FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.allocationSize(value.`spaceNode`) +
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
-            FfiConverterOptionalString.allocationSize(value.`iconUrl`)
+            FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
     override fun write(value: WaddleAdminSpacesUpdateArgs, buf: ByteBuffer) {
@@ -9727,6 +9849,7 @@ public object FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalString.write(value.`iconUrl`, buf)
+            FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
 

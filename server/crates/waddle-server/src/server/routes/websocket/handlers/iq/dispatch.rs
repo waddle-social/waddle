@@ -220,6 +220,20 @@ pub async fn handle_iq_with_conn_state(
     // remote principal's (`co_hosted`); a result or error for it answers
     // nothing this server asked and is dropped.
     if let Some(sender) = phase.bound_jid() {
+        // An account of another tenant answers a profile read (vCard, photo
+        // included) as it answers a remote server's.
+        if let Some((account, request)) =
+            crate::server::routes::websocket::co_hosted::profile_read_of(state, sender, &iq)
+        {
+            return crate::server::routes::websocket::co_hosted::answer_profile_read(
+                state, sender, iq, account, request,
+            )
+            .await
+            .iter()
+            .map(stanza_to_xml)
+            .collect::<Vec<_>>()
+            .into();
+        }
         if let Some(target) =
             crate::server::routes::websocket::co_hosted::co_hosted_target(state, sender, iq.to())
         {

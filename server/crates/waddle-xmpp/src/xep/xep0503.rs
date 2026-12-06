@@ -456,15 +456,40 @@ pub fn build_spaces_metadata_form_for_remote(title: &str) -> Element {
         .to_element()
 }
 
-/// Build authenticated server role metadata for XEP-0030 disco#info.
-pub fn build_server_role_form(role: SpaceAffiliation) -> Element {
-    DataForm::new(FormType::Result)
-        .add_field(Field::form_type(NS_WADDLE_SERVER_INFO))
-        .add_field(Field::text_single(
+/// `waddle#administered_tenants` — the XEP-0128 extended-info field of the
+/// [`NS_WADDLE_SERVER_INFO`] form that lists, for the authenticated
+/// session only, the server domains of the other co-hosted tenants whose
+/// configured administrators include the session's account.
+pub const FIELD_ADMINISTERED_TENANTS: &str = "waddle#administered_tenants";
+
+/// Build the authenticated server metadata form for XEP-0030 disco#info
+/// (XEP-0128): the session's `waddle#server_affiliation` at the tenant
+/// addressed, when it holds one, and `waddle#administered_tenants`, the
+/// server domains of the other tenants it administers, when there are any.
+/// `None` when there is nothing to say.
+pub fn build_server_info_form(
+    role: Option<SpaceAffiliation>,
+    administered_tenants: &[String],
+) -> Option<Element> {
+    if role.is_none() && administered_tenants.is_empty() {
+        return None;
+    }
+    let mut form =
+        DataForm::new(FormType::Result).add_field(Field::form_type(NS_WADDLE_SERVER_INFO));
+    if let Some(role) = role {
+        form = form.add_field(Field::text_single(
             "waddle#server_affiliation",
             role.as_str(),
-        ))
-        .to_element()
+        ));
+    }
+    if !administered_tenants.is_empty() {
+        let mut field = Field::new(FIELD_ADMINISTERED_TENANTS, FieldType::ListMulti);
+        for domain in administered_tenants {
+            field = field.add_value(domain.clone());
+        }
+        form = form.add_field(field);
+    }
+    Some(form.to_element())
 }
 
 /// Build the XEP-0503 space node IRI used by room disco metadata.

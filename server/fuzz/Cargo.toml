@@ -1,0 +1,42 @@
+[package]
+name = "waddle-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+minidom = "0.18"
+xmpp-parsers = "0.22"
+waddle-xmpp-core = { path = "../crates/waddle-xmpp-core" }
+
+# Same patch as the server workspace, so fuzzing sees the parser that ships.
+[patch.crates-io]
+minidom = { path = "../vendor/minidom" }
+kameo = { path = "../vendor/kameo" }
+
+[workspace]
+
+[[bin]]
+name = "stanza_parse"
+path = "fuzz_targets/stanza_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pep_payloads"
+path = "fuzz_targets/pep_payloads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sasl2"
+path = "fuzz_targets/sasl2.rs"
+test = false
+doc = false
+bench = false

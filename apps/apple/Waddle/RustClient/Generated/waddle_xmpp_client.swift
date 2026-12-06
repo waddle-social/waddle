@@ -821,13 +821,13 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * Calling this export is the confirmation (see
      * [`Self::admin_spaces_delete`]).
      */
-    func adminChannelsDelete(channelJid: String) async throws
+    func adminChannelsDelete(channelJid: String, tenantDomain: String?) async throws
 
     /**
      * `urn:waddle:admin:channels:kick:0` — operator kick by full
      * occupant JID (server-side XEP-0045 §8.2 role→none).
      */
-    func adminChannelsKick(channelJid: String, occupantJid: String, reason: String?) async throws  -> WaddleAdminChannelsKickResult
+    func adminChannelsKick(channelJid: String, occupantJid: String, reason: String?, tenantDomain: String?) async throws  -> WaddleAdminChannelsKickResult
 
     /**
      * `urn:waddle:admin:channels:list:0`.
@@ -842,7 +842,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     /**
      * `urn:waddle:admin:channels:set-affiliation:0`.
      */
-    func adminChannelsSetAffiliation(channelJid: String, memberJid: String, affiliation: WaddleMucAffiliation, reason: String?) async throws  -> WaddleAdminChannelsSetAffiliationResult
+    func adminChannelsSetAffiliation(channelJid: String, memberJid: String, affiliation: WaddleMucAffiliation, reason: String?, tenantDomain: String?) async throws  -> WaddleAdminChannelsSetAffiliationResult
 
     /**
      * `urn:waddle:admin:channels:update:0`.
@@ -861,7 +861,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * supplied here, so UIs MUST show their own confirm dialog
      * first.
      */
-    func adminSpacesDelete(spaceJid: String, spaceNode: String?) async throws
+    func adminSpacesDelete(spaceJid: String, spaceNode: String?, tenantDomain: String?) async throws
 
     /**
      * `urn:waddle:admin:spaces:list:0`.
@@ -876,7 +876,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     /**
      * `urn:waddle:admin:spaces:set-role:0`.
      */
-    func adminSpacesSetRole(spaceJid: String, spaceNode: String?, memberJid: String, role: WaddleSpaceRole) async throws  -> WaddleAdminSpacesSetRoleResult
+    func adminSpacesSetRole(spaceJid: String, spaceNode: String?, memberJid: String, role: WaddleSpaceRole, tenantDomain: String?) async throws  -> WaddleAdminSpacesSetRoleResult
 
     /**
      * `urn:waddle:admin:spaces:update:0`.
@@ -888,7 +888,15 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * the community owner. Non-owners receive a `forbidden` stanza
      * error.
      */
-    func adminUsersList(prefix: String?, pageSize: UInt32?, afterCursor: String?) async throws  -> WaddleAdminUsersPage
+    func adminUsersList(prefix: String?, pageSize: UInt32?, afterCursor: String?, tenantDomain: String?) async throws  -> WaddleAdminUsersPage
+
+    /**
+     * The server domains of the other co-hosted tenants this account
+     * administers, from `waddle#administered_tenants` of the home server's
+     * `disco#info`. Pass one as `tenant_domain` to the admin methods to
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
+     */
+    func administeredTenants() async throws  -> [String]
 
     /**
      * `true` iff the authenticated user is the community owner —
@@ -898,7 +906,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * gating for the admin UI entry point, never an authorization
      * mechanism — the server re-checks every actual command.
      */
-    func isCommunityOwner() async  -> Bool
+    func isCommunityOwner(tenantDomain: String?) async  -> Bool
 
     func createEventRoom(name: String, privateRoom: Bool) async throws  -> String
 
@@ -2465,13 +2473,13 @@ open func adminChannelsCreate(args: WaddleAdminChannelsCreateArgs)async throws  
      * Calling this export is the confirmation (see
      * [`Self::admin_spaces_delete`]).
      */
-open func adminChannelsDelete(channelJid: String)async throws   {
+open func adminChannelsDelete(channelJid: String, tenantDomain: String? = nil)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_delete(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(channelJid)
+                    FfiConverterString.lower(channelJid),FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -2486,13 +2494,13 @@ open func adminChannelsDelete(channelJid: String)async throws   {
      * `urn:waddle:admin:channels:kick:0` — operator kick by full
      * occupant JID (server-side XEP-0045 §8.2 role→none).
      */
-open func adminChannelsKick(channelJid: String, occupantJid: String, reason: String?)async throws  -> WaddleAdminChannelsKickResult  {
+open func adminChannelsKick(channelJid: String, occupantJid: String, reason: String?, tenantDomain: String? = nil)async throws  -> WaddleAdminChannelsKickResult  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_kick(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(channelJid),FfiConverterString.lower(occupantJid),FfiConverterOptionString.lower(reason)
+                    FfiConverterString.lower(channelJid),FfiConverterString.lower(occupantJid),FfiConverterOptionString.lower(reason),FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
@@ -2546,13 +2554,13 @@ open func adminChannelsOccupants(args: WaddleAdminChannelsOccupantsArgs)async th
     /**
      * `urn:waddle:admin:channels:set-affiliation:0`.
      */
-open func adminChannelsSetAffiliation(channelJid: String, memberJid: String, affiliation: WaddleMucAffiliation, reason: String?)async throws  -> WaddleAdminChannelsSetAffiliationResult  {
+open func adminChannelsSetAffiliation(channelJid: String, memberJid: String, affiliation: WaddleMucAffiliation, reason: String?, tenantDomain: String? = nil)async throws  -> WaddleAdminChannelsSetAffiliationResult  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_channels_set_affiliation(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(channelJid),FfiConverterString.lower(memberJid),FfiConverterTypeWaddleMucAffiliation_lower(affiliation),FfiConverterOptionString.lower(reason)
+                    FfiConverterString.lower(channelJid),FfiConverterString.lower(memberJid),FfiConverterTypeWaddleMucAffiliation_lower(affiliation),FfiConverterOptionString.lower(reason),FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
@@ -2610,13 +2618,13 @@ open func adminSpacesCreate(args: WaddleAdminSpacesCreateArgs)async throws  -> W
      * supplied here, so UIs MUST show their own confirm dialog
      * first.
      */
-open func adminSpacesDelete(spaceJid: String, spaceNode: String?)async throws   {
+open func adminSpacesDelete(spaceJid: String, spaceNode: String?, tenantDomain: String? = nil)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_delete(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(spaceJid),FfiConverterOptionString.lower(spaceNode)
+                    FfiConverterString.lower(spaceJid),FfiConverterOptionString.lower(spaceNode),FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -2670,13 +2678,13 @@ open func adminSpacesMembers(args: WaddleAdminSpacesMembersArgs)async throws  ->
     /**
      * `urn:waddle:admin:spaces:set-role:0`.
      */
-open func adminSpacesSetRole(spaceJid: String, spaceNode: String?, memberJid: String, role: WaddleSpaceRole)async throws  -> WaddleAdminSpacesSetRoleResult  {
+open func adminSpacesSetRole(spaceJid: String, spaceNode: String?, memberJid: String, role: WaddleSpaceRole, tenantDomain: String? = nil)async throws  -> WaddleAdminSpacesSetRoleResult  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_spaces_set_role(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(spaceJid),FfiConverterOptionString.lower(spaceNode),FfiConverterString.lower(memberJid),FfiConverterTypeWaddleSpaceRole_lower(role)
+                    FfiConverterString.lower(spaceJid),FfiConverterOptionString.lower(spaceNode),FfiConverterString.lower(memberJid),FfiConverterTypeWaddleSpaceRole_lower(role),FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
@@ -2712,19 +2720,42 @@ open func adminSpacesUpdate(args: WaddleAdminSpacesUpdateArgs)async throws  -> W
      * the community owner. Non-owners receive a `forbidden` stanza
      * error.
      */
-open func adminUsersList(prefix: String?, pageSize: UInt32?, afterCursor: String?)async throws  -> WaddleAdminUsersPage  {
+open func adminUsersList(prefix: String?, pageSize: UInt32?, afterCursor: String?, tenantDomain: String? = nil)async throws  -> WaddleAdminUsersPage  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_admin_users_list(
                     self.uniffiCloneHandle(),
-                    FfiConverterOptionString.lower(prefix),FfiConverterOptionUInt32.lower(pageSize),FfiConverterOptionString.lower(afterCursor)
+                    FfiConverterOptionString.lower(prefix),FfiConverterOptionUInt32.lower(pageSize),FfiConverterOptionString.lower(afterCursor),FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
             completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeWaddleAdminUsersPage_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * The server domains of the other co-hosted tenants this account
+     * administers, from `waddle#administered_tenants` of the home server's
+     * `disco#info`. Pass one as `tenant_domain` to the admin methods to
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
+     */
+open func administeredTenants()async throws  -> [String]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_administered_tenants(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceString.lift,
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -2737,13 +2768,13 @@ open func adminUsersList(prefix: String?, pageSize: UInt32?, afterCursor: String
      * gating for the admin UI entry point, never an authorization
      * mechanism — the server re-checks every actual command.
      */
-open func isCommunityOwner()async  -> Bool  {
+open func isCommunityOwner(tenantDomain: String? = nil)async  -> Bool  {
     return
         try!  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_is_community_owner(
-                    self.uniffiCloneHandle()
-
+                    self.uniffiCloneHandle(),
+                    FfiConverterOptionString.lower(tenantDomain)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_i8,
@@ -6156,17 +6187,27 @@ public struct WaddleAdminChannelsAffiliationsArgs: Equatable, Hashable {
     public var filter: WaddleMucAffiliation?
     public var pageSize: UInt32?
     public var afterCursor: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(channelJid: String,
         /**
          * Optional tier filter.
-         */filter: WaddleMucAffiliation?, pageSize: UInt32?, afterCursor: String?) {
+         */filter: WaddleMucAffiliation?, pageSize: UInt32?, afterCursor: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.channelJid = channelJid
         self.filter = filter
         self.pageSize = pageSize
         self.afterCursor = afterCursor
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -6188,7 +6229,8 @@ public struct FfiConverterTypeWaddleAdminChannelsAffiliationsArgs: FfiConverterR
                 channelJid: FfiConverterString.read(from: &buf),
                 filter: FfiConverterOptionTypeWaddleMucAffiliation.read(from: &buf),
                 pageSize: FfiConverterOptionUInt32.read(from: &buf),
-                afterCursor: FfiConverterOptionString.read(from: &buf)
+                afterCursor: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6197,6 +6239,7 @@ public struct FfiConverterTypeWaddleAdminChannelsAffiliationsArgs: FfiConverterR
         FfiConverterOptionTypeWaddleMucAffiliation.write(value.filter, into: &buf)
         FfiConverterOptionUInt32.write(value.pageSize, into: &buf)
         FfiConverterOptionString.write(value.afterCursor, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -6278,10 +6321,19 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
     public var spaceNode: String?
     public var isPublic: Bool?
     public var membersOnly: Bool?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, topic: String?, channelType: String?, spaceJid: String?, spaceNode: String?, isPublic: Bool?, membersOnly: Bool?) {
+    public init(name: String, topic: String?, channelType: String?, spaceJid: String?, spaceNode: String?, isPublic: Bool?, membersOnly: Bool?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.name = name
         self.topic = topic
         self.channelType = channelType
@@ -6289,6 +6341,7 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
         self.spaceNode = spaceNode
         self.isPublic = isPublic
         self.membersOnly = membersOnly
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -6313,7 +6366,8 @@ public struct FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
                 spaceJid: FfiConverterOptionString.read(from: &buf),
                 spaceNode: FfiConverterOptionString.read(from: &buf),
                 isPublic: FfiConverterOptionBool.read(from: &buf),
-                membersOnly: FfiConverterOptionBool.read(from: &buf)
+                membersOnly: FfiConverterOptionBool.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6325,6 +6379,7 @@ public struct FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
         FfiConverterOptionString.write(value.spaceNode, into: &buf)
         FfiConverterOptionBool.write(value.isPublic, into: &buf)
         FfiConverterOptionBool.write(value.membersOnly, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -6400,15 +6455,25 @@ public struct WaddleAdminChannelsListArgs: Equatable, Hashable {
     public var prefix: String?
     public var pageSize: UInt32?
     public var afterCursor: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(spaceJid: String?, spaceNode: String?, prefix: String?, pageSize: UInt32?, afterCursor: String?) {
+    public init(spaceJid: String?, spaceNode: String?, prefix: String?, pageSize: UInt32?, afterCursor: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.spaceJid = spaceJid
         self.spaceNode = spaceNode
         self.prefix = prefix
         self.pageSize = pageSize
         self.afterCursor = afterCursor
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -6431,7 +6496,8 @@ public struct FfiConverterTypeWaddleAdminChannelsListArgs: FfiConverterRustBuffe
                 spaceNode: FfiConverterOptionString.read(from: &buf),
                 prefix: FfiConverterOptionString.read(from: &buf),
                 pageSize: FfiConverterOptionUInt32.read(from: &buf),
-                afterCursor: FfiConverterOptionString.read(from: &buf)
+                afterCursor: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6441,6 +6507,7 @@ public struct FfiConverterTypeWaddleAdminChannelsListArgs: FfiConverterRustBuffe
         FfiConverterOptionString.write(value.prefix, into: &buf)
         FfiConverterOptionUInt32.write(value.pageSize, into: &buf)
         FfiConverterOptionString.write(value.afterCursor, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -6518,13 +6585,23 @@ public struct WaddleAdminChannelsOccupantsArgs: Equatable, Hashable {
     public var channelJid: String
     public var pageSize: UInt32?
     public var afterCursor: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(channelJid: String, pageSize: UInt32?, afterCursor: String?) {
+    public init(channelJid: String, pageSize: UInt32?, afterCursor: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.channelJid = channelJid
         self.pageSize = pageSize
         self.afterCursor = afterCursor
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -6545,7 +6622,8 @@ public struct FfiConverterTypeWaddleAdminChannelsOccupantsArgs: FfiConverterRust
             try WaddleAdminChannelsOccupantsArgs(
                 channelJid: FfiConverterString.read(from: &buf),
                 pageSize: FfiConverterOptionUInt32.read(from: &buf),
-                afterCursor: FfiConverterOptionString.read(from: &buf)
+                afterCursor: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6553,6 +6631,7 @@ public struct FfiConverterTypeWaddleAdminChannelsOccupantsArgs: FfiConverterRust
         FfiConverterString.write(value.channelJid, into: &buf)
         FfiConverterOptionUInt32.write(value.pageSize, into: &buf)
         FfiConverterOptionString.write(value.afterCursor, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -6687,16 +6766,26 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
     public var channelType: String?
     public var isPublic: Bool?
     public var membersOnly: Bool?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(channelJid: String, name: String?, topic: String?, channelType: String?, isPublic: Bool?, membersOnly: Bool?) {
+    public init(channelJid: String, name: String?, topic: String?, channelType: String?, isPublic: Bool?, membersOnly: Bool?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.channelJid = channelJid
         self.name = name
         self.topic = topic
         self.channelType = channelType
         self.isPublic = isPublic
         self.membersOnly = membersOnly
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -6720,7 +6809,8 @@ public struct FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
                 topic: FfiConverterOptionString.read(from: &buf),
                 channelType: FfiConverterOptionString.read(from: &buf),
                 isPublic: FfiConverterOptionBool.read(from: &buf),
-                membersOnly: FfiConverterOptionBool.read(from: &buf)
+                membersOnly: FfiConverterOptionBool.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6731,6 +6821,7 @@ public struct FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
         FfiConverterOptionString.write(value.channelType, into: &buf)
         FfiConverterOptionBool.write(value.isPublic, into: &buf)
         FfiConverterOptionBool.write(value.membersOnly, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -6948,13 +7039,23 @@ public struct WaddleAdminSpacesCreateArgs: Equatable, Hashable {
     public var name: String
     public var description: String?
     public var iconUrl: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, description: String?, iconUrl: String?) {
+    public init(name: String, description: String?, iconUrl: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.name = name
         self.description = description
         self.iconUrl = iconUrl
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -6975,7 +7076,8 @@ public struct FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
             try WaddleAdminSpacesCreateArgs(
                 name: FfiConverterString.read(from: &buf),
                 description: FfiConverterOptionString.read(from: &buf),
-                iconUrl: FfiConverterOptionString.read(from: &buf)
+                iconUrl: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6983,6 +7085,7 @@ public struct FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionString.write(value.iconUrl, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -7006,13 +7109,23 @@ public struct WaddleAdminSpacesListArgs: Equatable, Hashable {
     public var prefix: String?
     public var pageSize: UInt32?
     public var afterCursor: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(prefix: String?, pageSize: UInt32?, afterCursor: String?) {
+    public init(prefix: String?, pageSize: UInt32?, afterCursor: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.prefix = prefix
         self.pageSize = pageSize
         self.afterCursor = afterCursor
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -7033,7 +7146,8 @@ public struct FfiConverterTypeWaddleAdminSpacesListArgs: FfiConverterRustBuffer 
             try WaddleAdminSpacesListArgs(
                 prefix: FfiConverterOptionString.read(from: &buf),
                 pageSize: FfiConverterOptionUInt32.read(from: &buf),
-                afterCursor: FfiConverterOptionString.read(from: &buf)
+                afterCursor: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7041,6 +7155,7 @@ public struct FfiConverterTypeWaddleAdminSpacesListArgs: FfiConverterRustBuffer 
         FfiConverterOptionString.write(value.prefix, into: &buf)
         FfiConverterOptionUInt32.write(value.pageSize, into: &buf)
         FfiConverterOptionString.write(value.afterCursor, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -7119,14 +7234,24 @@ public struct WaddleAdminSpacesMembersArgs: Equatable, Hashable {
     public var spaceNode: String?
     public var pageSize: UInt32?
     public var afterCursor: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(spaceJid: String, spaceNode: String?, pageSize: UInt32?, afterCursor: String?) {
+    public init(spaceJid: String, spaceNode: String?, pageSize: UInt32?, afterCursor: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.spaceJid = spaceJid
         self.spaceNode = spaceNode
         self.pageSize = pageSize
         self.afterCursor = afterCursor
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -7148,7 +7273,8 @@ public struct FfiConverterTypeWaddleAdminSpacesMembersArgs: FfiConverterRustBuff
                 spaceJid: FfiConverterString.read(from: &buf),
                 spaceNode: FfiConverterOptionString.read(from: &buf),
                 pageSize: FfiConverterOptionUInt32.read(from: &buf),
-                afterCursor: FfiConverterOptionString.read(from: &buf)
+                afterCursor: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7157,6 +7283,7 @@ public struct FfiConverterTypeWaddleAdminSpacesMembersArgs: FfiConverterRustBuff
         FfiConverterOptionString.write(value.spaceNode, into: &buf)
         FfiConverterOptionUInt32.write(value.pageSize, into: &buf)
         FfiConverterOptionString.write(value.afterCursor, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -7290,15 +7417,25 @@ public struct WaddleAdminSpacesUpdateArgs: Equatable, Hashable {
     public var name: String?
     public var description: String?
     public var iconUrl: String?
+    /**
+     * Bare domain of the co-hosted tenant the command administers; omitted
+     * administers the account's own (home) server.
+     */
+    public var tenantDomain: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(spaceJid: String, spaceNode: String?, name: String?, description: String?, iconUrl: String?) {
+    public init(spaceJid: String, spaceNode: String?, name: String?, description: String?, iconUrl: String?,
+        /**
+         * Bare domain of the co-hosted tenant the command administers; omitted
+         * administers the account's own (home) server.
+         */tenantDomain: String? = nil) {
         self.spaceJid = spaceJid
         self.spaceNode = spaceNode
         self.name = name
         self.description = description
         self.iconUrl = iconUrl
+        self.tenantDomain = tenantDomain
     }
 
 
@@ -7321,7 +7458,8 @@ public struct FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
                 spaceNode: FfiConverterOptionString.read(from: &buf),
                 name: FfiConverterOptionString.read(from: &buf),
                 description: FfiConverterOptionString.read(from: &buf),
-                iconUrl: FfiConverterOptionString.read(from: &buf)
+                iconUrl: FfiConverterOptionString.read(from: &buf),
+                tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7331,6 +7469,7 @@ public struct FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
         FfiConverterOptionString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionString.write(value.iconUrl, into: &buf)
+        FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
 
@@ -25772,10 +25911,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_create() != 38061) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_delete() != 34692) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_delete() != 3490) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_kick() != 20335) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_kick() != 44268) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_list() != 63463) {
@@ -25784,7 +25923,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_occupants() != 52030) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_set_affiliation() != 26915) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_set_affiliation() != 7977) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_channels_update() != 6117) {
@@ -25793,7 +25932,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_create() != 38642) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_delete() != 64827) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_delete() != 51221) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_list() != 23143) {
@@ -25802,16 +25941,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_members() != 9963) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_set_role() != 22959) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_set_role() != 57355) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_spaces_update() != 34191) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list() != 60110) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list() != 3796) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner() != 58991) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants() != 168) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner() != 26343) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_event_room() != 29281) {

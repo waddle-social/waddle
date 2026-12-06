@@ -58,11 +58,15 @@ export type MucAdminWasmClient = {
   list_room_members?: (roomJid: string, affiliation: string) => Promise<WasmRoomMember[] | null | undefined>;
   list_room_bots?: (roomJid: string) => Promise<WasmRoomBot[] | null | undefined>;
   set_room_affiliation?: (roomJid: string, jid: string, affiliation: string) => Promise<unknown>;
-  is_community_owner?: () => Promise<boolean>;
+  /** `tenantDomain` names a co-hosted tenant (a bare domain) the account administers. */
+  is_community_owner?: (tenantDomain?: string | null) => Promise<boolean>;
+  /** Server domains of the other co-hosted tenants this account administers. */
+  administered_tenants?: () => Promise<string[]>;
   admin_users_list?: (
     prefix: string | null,
     pageSize: number | null,
     afterCursor: string | null,
+    tenantDomain?: string | null,
   ) => Promise<AdminUsersPage>;
   admin_spaces_list?: (args: unknown) => Promise<WasmAdminSpacesListResult>;
   admin_spaces_create?: (args: unknown) => Promise<WasmAdminSpaceRef>;

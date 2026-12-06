@@ -27,6 +27,14 @@ export class WaddleClient {
      */
     account_services(): Promise<any>;
     /**
+     * The server domains of the other co-hosted tenants this account
+     * administers (`string[]`), from `waddle#administered_tenants` of the
+     * home server's `disco#info`. Pass one as `tenant_domain` to the admin
+     * methods to administer it. Empty when the account administers no
+     * other tenant.
+     */
+    administered_tenants(): Promise<any>;
+    /**
      * Fetch a channel's persistent affiliations, optionally filtered by tier.
      *
      * `args` has the shape of `waddle_xmpp_client::admin_commands::AdminChannelsAffiliationsArgs`.
@@ -127,13 +135,14 @@ export class WaddleClient {
     admin_spaces_update(args: any): Promise<any>;
     /**
      * Call the `urn:waddle:admin:users:list:0` ad-hoc command
-     * against the user-bearing server domain and return a typed
+     * against the user-bearing server domain (or the co-hosted tenant
+     * `tenant_domain` names) and return a typed
      * page of matching users. Errors out (rejecting the returned
      * Promise) if the server replies with a stanza error — the
      * chat client interprets `<forbidden/>` as "not the community
      * owner" and falls back to the empty-state screen.
      */
-    admin_users_list(prefix?: string | null, page_size?: number | null, after_cursor?: string | null): Promise<any>;
+    admin_users_list(prefix?: string | null, page_size?: number | null, after_cursor?: string | null, tenant_domain?: string | null): Promise<any>;
     /**
      * Cancel a pending IQ by its stanza ID; rejects an invalid ID or a failed
      * cancellation command.
@@ -408,8 +417,12 @@ export class WaddleClient {
      * the wasm boundary doesn't try to distinguish "not owner" from
      * "server error" because the admin panel's empty state is the
      * right fallback in either case.
+     *
+     * `tenant_domain` names the co-hosted tenant (a bare domain) to probe;
+     * omitted probes the account's own server. An invalid domain
+     * resolves to `false`.
      */
-    is_community_owner(): Promise<any>;
+    is_community_owner(tenant_domain?: string | null): Promise<any>;
     /**
      * Join a MUC room. Always requests zero discussion history
      * (`<history maxstanzas='0'/>`, XEP-0045 §7.2.15): MAM catch-up is

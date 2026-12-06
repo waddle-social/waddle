@@ -962,7 +962,7 @@ impl Session {
     /// the server re-checks every write).
     pub async fn may_edit_events(&self) -> bool {
         let client = Arc::clone(&self.client);
-        runtime::spawn(async move { client.is_community_owner().await })
+        runtime::spawn(async move { client.is_community_owner(None).await })
             .await
             .unwrap_or(false)
     }

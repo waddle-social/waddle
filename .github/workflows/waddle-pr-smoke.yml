@@ -35,8 +35,14 @@ jobs:
         run: bun scripts/pr-smoke.ts "$BASE_SHA" "$GITHUB_SHA" "$PR_HEAD_SHA"
       - name: Install chat dependencies for the quality tier
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
+        with:
+          extra-conf: accept-flake-config = true
       - name: Code quality (fast tier)
-        run: scripts/quality/run.sh fast
+        # Only rust-code-analysis is needed; the lock's nixpkgs supplies it from
+        # the binary cache without evaluating the rest of the flake.
+        run: nix shell --inputs-from . nixpkgs#rust-code-analysis --command scripts/quality/run.sh fast
       - name: Publish quality report
         if: always()
         run: |

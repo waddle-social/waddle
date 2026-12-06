@@ -1,6 +1,7 @@
 use super::{
-    bad_request_iq_error, build_disco_info_response, build_disco_info_response_with_extensions,
-    build_iq_error_xml_typed, build_pep_identity, build_room_metadata_form, build_server_role_form,
+    administered_tenants_for_requester, bad_request_iq_error, build_disco_info_response,
+    build_disco_info_response_with_extensions, build_iq_error_xml_typed, build_pep_identity,
+    build_room_metadata_form, build_server_info_form,
     build_spaces_metadata_form_for_requester_with_owners, chrono, command_name_by_boundary,
     community_service_features, debug, extension_command_metadata_form,
     extension_features_for_disco, extension_route_disco_node, extension_route_metadata_form,
