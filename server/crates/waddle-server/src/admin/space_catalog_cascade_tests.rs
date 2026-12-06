@@ -23,7 +23,6 @@ async fn space(state: &AppState, name: &str) -> SpaceRef {
             name: name.to_owned(),
             description: None,
             icon_url: None,
-            federated: None,
         },
         "localhost",
     )

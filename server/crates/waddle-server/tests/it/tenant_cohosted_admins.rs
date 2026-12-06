@@ -18,10 +18,9 @@
 //!
 //! Such an administrator also manages the tenant from its client: it learns
 //! the tenants it administers from `waddle#administered_tenants` of its home
-//! server's `disco#info` (and no one else does), creates a channel or a Space
-//! at the other tenant with the `federated` setting, which a guest of a third
-//! tenant then reaches, and turns the setting off again, which removes the
-//! guest. A non-administrator is refused.
+//! server's `disco#info` (and no one else does), and creates and edits the
+//! other tenant's channels (visibility, membership, name) and Spaces from its
+//! own session. A non-administrator is refused.
 #![cfg(feature = "test-support")]
 
 use std::sync::Arc;
@@ -470,8 +469,8 @@ fn result_field(reply: &Element, var: &str) -> Option<String> {
         .find_map(|field| field.children().next().map(Element::text))
 }
 
-/// The `federated` value of the row of a list result whose `key_var` is `key`.
-fn listed_federated(reply: &Element, key_var: &str, key: &str) -> Option<String> {
+/// The value of `var` in the row of a list result whose `key_var` is `key`.
+fn listed_value(reply: &Element, key_var: &str, key: &str, var: &str) -> Option<String> {
     let rows = reply
         .children()
         .filter(|child| child.is("command", NS_COMMANDS))
@@ -486,7 +485,7 @@ fn listed_federated(reply: &Element, key_var: &str, key: &str) -> Option<String>
                 .and_then(|field| field.children().next().map(Element::text))
         };
         if value(key_var).as_deref() == Some(key) {
-            return value("federated");
+            return value(var);
         }
     }
     None
@@ -535,10 +534,8 @@ async fn register_admin_channels_and_spaces(state: &Arc<WebSocketState>) {
 }
 
 #[tokio::test]
-async fn a_co_hosted_admin_creates_a_federated_channel_a_guest_reaches_and_turns_it_off() {
-    use crate::co_hosted_tenant_federation::{statuses, Server};
-
-    let server = Server::start(&manifests_for_clients()).await;
+async fn a_co_hosted_admin_creates_and_edits_a_channel_of_another_tenant() {
+    let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
     register_admin_channels_and_spaces(&server.state).await;
     let mut david = server
         .client("academy.test", "academy.test", "david", "web")
@@ -552,16 +549,21 @@ async fn a_co_hosted_admin_creates_a_federated_channel_a_guest_reaches_and_turns
             "create",
             admin_command(
                 CHANNELS_CREATE,
-                &[("name", "Guests welcome"), ("federated", "1")],
+                &[
+                    ("name", "Guests welcome"),
+                    ("is_public", "1"),
+                    ("members_only", "1"),
+                ],
             ),
         )
         .await;
     assert_eq!(created.attr("type"), Some("result"), "{created:?}");
-    assert_eq!(result_field(&created, "federated").as_deref(), Some("1"));
+    assert_eq!(result_field(&created, "is_public").as_deref(), Some("1"));
+    assert_eq!(result_field(&created, "members_only").as_deref(), Some("1"));
     let channel = result_field(&created, "channel_jid").expect("the channel's address");
     assert!(channel.ends_with("@muc.rawkode.chat"), "{channel}");
 
-    // It is listed with its setting.
+    // It is listed with its settings.
     let listed = david
         .iq(
             "set",
@@ -571,72 +573,56 @@ async fn a_co_hosted_admin_creates_a_federated_channel_a_guest_reaches_and_turns
         )
         .await;
     assert_eq!(
-        listed_federated(&listed, "channel_jid", &channel).as_deref(),
+        listed_value(&listed, "channel_jid", &channel, "is_public").as_deref(),
+        Some("1"),
+        "{listed:?}"
+    );
+    assert_eq!(
+        listed_value(&listed, "channel_jid", &channel, "members_only").as_deref(),
         Some("1"),
         "{listed:?}"
     );
 
-    // A guest of a third tenant reaches it under its own address.
-    let mut guest = server
-        .client("example.com", "example.com", "frank", "web")
-        .await;
-    let own = guest.join(&channel, "frank").await;
-    assert_eq!(own.attr("type"), None, "{own:?}");
-    assert!(statuses(&own).contains(&"110".to_owned()), "{own:?}");
-
-    // Turning the setting off closes the room to new guests. Seated remote
-    // occupants are evicted by the same close_foreign_room path the owner form
-    // uses, which only has seats to close for S2S-hosted rooms.
+    // Update changes visibility and membership, and the name; an update that
+    // names none of them keeps them.
     let updated = david
         .iq(
             "set",
             "rawkode.chat",
-            "off",
+            "update",
             admin_command(
                 CHANNELS_UPDATE,
-                &[("channel_jid", &channel), ("federated", "0")],
+                &[
+                    ("channel_jid", &channel),
+                    ("name", "Renamed"),
+                    ("is_public", "0"),
+                    ("members_only", "0"),
+                ],
             ),
         )
         .await;
     assert_eq!(updated.attr("type"), Some("result"), "{updated:?}");
-    assert_eq!(result_field(&updated, "federated").as_deref(), Some("0"));
-    let mut later = server
-        .client("example.com", "example.com", "gina", "web")
-        .await;
-    let refused = later.join(&channel, "gina").await;
-    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
-
-    // Updating other fields keeps the setting; turning it back on reopens it.
-    let renamed = david
+    assert_eq!(result_field(&updated, "name").as_deref(), Some("Renamed"));
+    assert_eq!(result_field(&updated, "is_public").as_deref(), Some("0"));
+    assert_eq!(result_field(&updated, "members_only").as_deref(), Some("0"));
+    let topic = david
         .iq(
             "set",
             "rawkode.chat",
-            "rename",
+            "topic",
             admin_command(
                 CHANNELS_UPDATE,
-                &[("channel_jid", &channel), ("name", "Renamed")],
+                &[("channel_jid", &channel), ("topic", "Hello")],
             ),
         )
         .await;
-    assert_eq!(result_field(&renamed, "federated").as_deref(), Some("0"));
-    let reopened = david
-        .iq(
-            "set",
-            "rawkode.chat",
-            "on",
-            admin_command(
-                CHANNELS_UPDATE,
-                &[("channel_jid", &channel), ("federated", "1")],
-            ),
-        )
-        .await;
-    assert_eq!(result_field(&reopened, "federated").as_deref(), Some("1"));
-    let own = later.join(&channel, "gina").await;
-    assert_eq!(own.attr("type"), None, "{own:?}");
+    assert_eq!(topic.attr("type"), Some("result"), "{topic:?}");
+    assert_eq!(result_field(&topic, "is_public").as_deref(), Some("0"));
+    assert_eq!(result_field(&topic, "members_only").as_deref(), Some("0"));
 }
 
 #[tokio::test]
-async fn a_channel_created_without_federated_takes_the_deployments_default() {
+async fn a_non_admin_cannot_create_or_edit_at_another_tenant() {
     let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
     register_admin_channels_and_spaces(&server.state).await;
     let mut david = server
@@ -647,34 +633,7 @@ async fn a_channel_created_without_federated_takes_the_deployments_default() {
             "set",
             "rawkode.chat",
             "create",
-            admin_command(CHANNELS_CREATE, &[("name", "Default")]),
-        )
-        .await;
-    assert_eq!(created.attr("type"), Some("result"), "{created:?}");
-    let expected = if server.state.deps.app_state.federates_new_rooms() {
-        "1"
-    } else {
-        "0"
-    };
-    assert_eq!(
-        result_field(&created, "federated").as_deref(),
-        Some(expected)
-    );
-}
-
-#[tokio::test]
-async fn a_non_admin_cannot_create_or_toggle_at_another_tenant() {
-    let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
-    register_admin_channels_and_spaces(&server.state).await;
-    let mut david = server
-        .client("academy.test", "academy.test", "david", "web")
-        .await;
-    let created = david
-        .iq(
-            "set",
-            "rawkode.chat",
-            "create",
-            admin_command(CHANNELS_CREATE, &[("name", "Mine"), ("federated", "1")]),
+            admin_command(CHANNELS_CREATE, &[("name", "Mine")]),
         )
         .await;
     let channel = result_field(&created, "channel_jid").expect("the channel's address");
@@ -686,18 +645,14 @@ async fn a_non_admin_cannot_create_or_toggle_at_another_tenant() {
         (
             "c",
             CHANNELS_CREATE,
-            vec![("name", "Nope"), ("federated", "1")],
+            vec![("name", "Nope"), ("is_public", "1")],
         ),
         (
             "u",
             CHANNELS_UPDATE,
-            vec![("channel_jid", channel.as_str()), ("federated", "0")],
+            vec![("channel_jid", channel.as_str()), ("members_only", "0")],
         ),
-        (
-            "s",
-            SPACES_CREATE,
-            vec![("name", "Nope"), ("federated", "1")],
-        ),
+        ("s", SPACES_CREATE, vec![("name", "Nope")]),
     ] {
         let refused = eve
             .iq("set", "rawkode.chat", id, admin_command(node, &fields))
@@ -727,7 +682,7 @@ async fn a_non_admin_cannot_create_or_toggle_at_another_tenant() {
 }
 
 #[tokio::test]
-async fn a_co_hosted_admin_opens_and_closes_a_space_of_another_tenant() {
+async fn a_co_hosted_admin_creates_and_edits_a_space_of_another_tenant() {
     let server = crate::co_hosted_tenant_federation::Server::start(&manifests_for_clients()).await;
     register_admin_channels_and_spaces(&server.state).await;
     let mut david = server
@@ -738,34 +693,26 @@ async fn a_co_hosted_admin_opens_and_closes_a_space_of_another_tenant() {
             "set",
             "rawkode.chat",
             "create",
-            admin_command(SPACES_CREATE, &[("name", "Open house"), ("federated", "1")]),
+            admin_command(SPACES_CREATE, &[("name", "Open house")]),
         )
         .await;
     assert_eq!(created.attr("type"), Some("result"), "{created:?}");
-    assert_eq!(result_field(&created, "federated").as_deref(), Some("1"));
     let space_jid = result_field(&created, "space_jid").expect("the Space's address");
+    assert!(space_jid.ends_with("@spaces.rawkode.chat"), "{space_jid}");
     let node = result_field(&created, "space_node").expect("the Space's node");
 
-    // A guest of another tenant finds it among the Spaces open to others.
-    let mut guest = server
-        .client("example.com", "example.com", "frank", "web")
+    let updated = david
+        .iq(
+            "set",
+            "rawkode.chat",
+            "update",
+            admin_command(
+                SPACES_UPDATE,
+                &[("space_jid", &space_jid), ("name", "Renamed")],
+            ),
+        )
         .await;
-    let listing = |reply: &Element| -> Vec<String> {
-        reply
-            .children()
-            .flat_map(Element::children)
-            .filter(|child| child.name() == "item")
-            .filter_map(|item| item.attr("node").map(str::to_owned))
-            .collect()
-    };
-    let items = |_id: &'static str| {
-        Element::builder("query", "http://jabber.org/protocol/disco#items").build()
-    };
-    let open = guest
-        .iq("get", "spaces.rawkode.chat", "open", items("open"))
-        .await;
-    assert!(listing(&open).contains(&node), "{open:?}");
-
+    assert_eq!(updated.attr("type"), Some("result"), "{updated:?}");
     let listed = david
         .iq(
             "set",
@@ -775,46 +722,8 @@ async fn a_co_hosted_admin_opens_and_closes_a_space_of_another_tenant() {
         )
         .await;
     assert_eq!(
-        listed_federated(&listed, "space_node", &node).as_deref(),
-        Some("1"),
+        listed_value(&listed, "space_node", &node, "name").as_deref(),
+        Some("Renamed"),
         "{listed:?}"
-    );
-
-    // Closing it withdraws it from them; an update without the setting
-    // leaves it as it is.
-    let closed = david
-        .iq(
-            "set",
-            "rawkode.chat",
-            "close",
-            admin_command(
-                SPACES_UPDATE,
-                &[("space_jid", &space_jid), ("federated", "0")],
-            ),
-        )
-        .await;
-    assert_eq!(
-        result_field(&closed, "federated").as_deref(),
-        Some("0"),
-        "{closed:?}"
-    );
-    let renamed = david
-        .iq(
-            "set",
-            "rawkode.chat",
-            "rename",
-            admin_command(
-                SPACES_UPDATE,
-                &[("space_jid", &space_jid), ("name", "Renamed")],
-            ),
-        )
-        .await;
-    assert_eq!(result_field(&renamed, "federated").as_deref(), Some("0"));
-    let closed_listing = guest
-        .iq("get", "spaces.rawkode.chat", "closed", items("closed"))
-        .await;
-    assert!(
-        !listing(&closed_listing).contains(&node),
-        "{closed_listing:?}"
     );
 }

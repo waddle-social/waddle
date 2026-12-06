@@ -119,25 +119,19 @@ it with the ordinary admin commands, addressed to the other tenant:
   XEP-0050 command, which the server decides from the session's
   authenticated JID: a non-administrator of that tenant is refused
   `forbidden`.
-- **Creating a channel or Space.** `urn:waddle:admin:channels:create:0` and
-  `urn:waddle:admin:spaces:create:0` take an optional boolean `federated`.
-  Without it a channel gets the deployment's setting for new rooms and a
-  Space starts closed to other servers.
-- **Turning it on or off.** `urn:waddle:admin:channels:update:0` and
-  `urn:waddle:admin:spaces:update:0` take `federated` as well; leaving it out
-  keeps the setting. It does what the owner's form does: turning a room's
-  setting off removes every occupant from other servers (status 333), and
-  turning a Space's off forgets the subscriptions of accounts at other
-  servers. Rooms of an enrolled host-grant scope and rooms the tenant's
+- **Creating and editing channels and Spaces.** With `tenantDomain` set, the
+  create and update commands (`urn:waddle:admin:channels:create:0`,
+  `urn:waddle:admin:channels:update:0` and the Spaces equivalents) run in that
+  tenant's runtime, as they do for its own administrators: name, topic,
+  `is_public` (XEP-0045 `muc#roomconfig_publicroom`) and `members_only`
+  (`muc#roomconfig_membersonly`) of a channel, name, description and icon of a
+  Space. Rooms of an enrolled host-grant scope and rooms the tenant's
   configuration declares are refused, as for every admin command.
-- **Reading it back.** The list entries and the result of create and update
-  carry `federated`.
 
-For example, to open a channel of `rawkode.chat` to guests of `waddle.social`
-from an Android session of `david@rawkode.academy`: read
+For example, from an Android session of `david@rawkode.academy`: read
 `administeredTenants()`, then `adminChannelsCreate(args)` with
-`tenantDomain = "rawkode.chat"` and `federated = true`. Turn it off later with
-`adminChannelsUpdate` and `federated = false`.
+`tenantDomain = "rawkode.chat"` to create a channel in `rawkode.chat`, and
+`adminChannelsUpdate` with the same `tenantDomain` to change it.
 
 ## Federation with other servers (not done)
 

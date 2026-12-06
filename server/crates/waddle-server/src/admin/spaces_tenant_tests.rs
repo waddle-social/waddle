@@ -164,7 +164,6 @@ async fn the_same_node_on_two_spaces_services_is_two_spaces() {
             name: Some("Renamed".to_owned()),
             description: None,
             icon_url: None,
-            federated: None,
         },
     )
     .await
@@ -231,7 +230,6 @@ async fn a_tenant_with_its_own_services_is_administered_in_its_own_database() {
             name: "Own".to_owned(),
             description: None,
             icon_url: None,
-            federated: None,
         },
         "rawkode.chat",
     )
@@ -277,7 +275,6 @@ async fn a_tenant_with_its_own_services_is_administered_in_its_own_database() {
             name: Some("Renamed".to_owned()),
             description: None,
             icon_url: None,
-            federated: None,
         },
     )
     .await

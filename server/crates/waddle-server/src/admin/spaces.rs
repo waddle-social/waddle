@@ -43,12 +43,9 @@ use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
 use waddle_xmpp::xep::xep0503::SpaceImage;
 use waddle_xmpp::{ChannelInfo, ChannelType, XmppError};
 
-use crate::admin::channels::{
-    forget_extension_bot_room, parse_optional_bool, restore_channel_catalog_record,
-};
+use crate::admin::channels::{forget_extension_bot_room, restore_channel_catalog_record};
 use crate::admin::is_tenant_community_owner;
 use crate::channel_space_links::ChannelSpaceLink;
-use crate::db::s2s_spaces::FederatedSpaces;
 use crate::permissions::host_grant::Enrollment;
 use crate::permissions::{
     DeleteTuple, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject, SubjectType,
@@ -174,8 +171,6 @@ pub struct SpaceListEntry {
     pub icon_url: Option<String>,
     pub channel_count: u32,
     pub member_count: u32,
-    /// Whether accounts at other servers may reach the Space.
-    pub federated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -189,9 +184,6 @@ pub struct SpacesCreateArgs {
     pub name: String,
     pub description: Option<String>,
     pub icon_url: Option<String>,
-    /// Whether accounts at other servers may reach the new Space; omitted
-    /// leaves it closed to them.
-    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,8 +193,6 @@ pub struct SpaceRef {
     pub name: String,
     pub description: Option<String>,
     pub icon_url: Option<String>,
-    /// Whether accounts at other servers may reach the Space.
-    pub federated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,9 +202,6 @@ pub struct SpacesUpdateArgs {
     pub name: Option<String>,
     pub description: Option<String>,
     pub icon_url: Option<String>,
-    /// Whether accounts at other servers may reach the Space; omitted
-    /// keeps the setting.
-    pub federated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,12 +551,10 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<SpacesCreateArgs, St
     validate_name(&name)?;
     let description = parse_optional_text(form, "description");
     let icon_url = parse_optional_text(form, "icon_url");
-    let federated = parse_optional_bool(form, "federated")?;
     Ok(SpacesCreateArgs {
         name,
         description,
         icon_url,
-        federated,
     })
 }
 
@@ -583,14 +568,12 @@ pub fn parse_update_args(form: Option<&DataForm>) -> Result<SpacesUpdateArgs, St
     }
     let description = parse_optional_text(form, "description");
     let icon_url = parse_optional_text(form, "icon_url");
-    let federated = parse_optional_bool(form, "federated")?;
     Ok(SpacesUpdateArgs {
         space_jid,
         space_node,
         name,
         description,
         icon_url,
-        federated,
     })
 }
 
@@ -733,7 +716,6 @@ async fn run_list(
                 icon_url: metadata.and_then(|row| row.icon_url.clone()),
                 channel_count: 0,
                 member_count: 0,
-                federated: false,
             })
         })
         .collect();
@@ -771,7 +753,6 @@ async fn run_list(
             counts_for_space(&runtime, scope, &row.space_node).await?;
         row.channel_count = channel_count;
         row.member_count = member_count;
-        row.federated = space_federated(&runtime, scope, &row.space_node).await?;
         entries.push(row);
     }
 
@@ -1159,7 +1140,7 @@ async fn run_create(
 
     let now = now_unix_seconds();
     // Create the pubsub node that backs the space's channel list.
-    let (node, created_node) = runtime
+    let (_, created_node) = runtime
         .pubsub_storage
         .get_or_create_node(&scope.spaces_jid, &localpart)
         .await
@@ -1216,98 +1197,13 @@ async fn run_create(
         return Err(map_metadata_err(error));
     }
 
-    let federated = args.federated.unwrap_or(false);
-    if federated {
-        if let Err(error) = set_space_federated(
-            state,
-            &runtime,
-            scope,
-            &space_node,
-            node.created_at.timestamp_millis(),
-            true,
-        )
-        .await
-        {
-            let _ = runtime.spaces_metadata_store.delete(&space_jid).await;
-            let _ = runtime
-                .pubsub_storage
-                .delete_node(&scope.spaces_jid, &localpart)
-                .await;
-            return Err(error);
-        }
-    }
-
     Ok(SpaceRef {
         space_jid,
         space_node,
         name: args.name.clone(),
         description: args.description.clone(),
         icon_url: args.icon_url.clone(),
-        federated,
     })
-}
-
-/// Whether the Space `node` of the tenant `scope` is open to other
-/// servers: its `federated` setting is on for this very node.
-async fn space_federated(
-    runtime: &TenantRuntime,
-    scope: &TenantScope,
-    node: &SpaceNode,
-) -> Result<bool, AdminErr> {
-    let federated = FederatedSpaces::new(runtime.db.global().clone());
-    let Some(enabled_for) = federated
-        .enabled_for(&scope.spaces_jid, node.as_str())
-        .await
-        .map_err(|e| internal_err(format!("reading the Space's federated setting failed: {e}")))?
-    else {
-        return Ok(false);
-    };
-    let stored = runtime
-        .pubsub_storage
-        .get_node(&scope.spaces_jid, node)
-        .await
-        .map_err(|e| internal_err(format!("pubsub get_node failed: {e}")))?;
-    Ok(stored.is_some_and(|stored| stored.created_at.timestamp_millis() == enabled_for))
-}
-
-/// Set the `federated` setting of the Space `node` of the tenant `scope`,
-/// created at `node_created_at_ms`, as the Space's owner does through
-/// PubSub: turning it off forgets the subscriptions of accounts at other
-/// servers.
-async fn set_space_federated(
-    state: &AppState,
-    runtime: &TenantRuntime,
-    scope: &TenantScope,
-    node: &SpaceNode,
-    node_created_at_ms: i64,
-    federated: bool,
-) -> Result<(), AdminErr> {
-    let serves = |address: &BareJid| {
-        let domain = address.domain().as_str();
-        domain == scope.muc_domain.as_str()
-            || domain == scope.spaces_jid.domain().as_str()
-            || state
-                .tenant_resolver
-                .tenant_for_account_domain(domain)
-                .is_some()
-    };
-    let applied = crate::server::routes::websocket::s2s_spaces::apply_space_federated(
-        runtime.db.global(),
-        &runtime.pubsub_storage,
-        &scope.spaces_jid,
-        node.as_str(),
-        node_created_at_ms,
-        federated,
-        &serves,
-    )
-    .await;
-    if applied {
-        Ok(())
-    } else {
-        Err(internal_err(
-            "changing the Space's federated setting failed",
-        ))
-    }
 }
 
 fn mint_space_localpart(name: &str) -> String {
@@ -1386,29 +1282,12 @@ async fn run_update(
         .await
         .map_err(map_metadata_err)?;
 
-    // Whether the Space is open to other servers is set as its owner sets
-    // it through PubSub: the same store, and closing it forgets what remote
-    // accounts subscribed.
-    if let Some(federated) = args.federated {
-        set_space_federated(
-            state,
-            &runtime,
-            scope,
-            &node_name,
-            space_node.created_at.timestamp_millis(),
-            federated,
-        )
-        .await?;
-    }
-    let federated = space_federated(&runtime, scope, &node_name).await?;
-
     Ok(SpaceRef {
         space_jid,
         space_node: node_name,
         name: updated_name,
         description: updated_description,
         icon_url: updated_icon_url,
-        federated,
     })
 }
 
@@ -2256,8 +2135,7 @@ pub fn build_list_form(result: &SpacesListResult) -> DataForm {
         .add_reported(Field::new("description", FieldType::TextSingle).with_label("Description"))
         .add_reported(Field::new("icon_url", FieldType::TextSingle).with_label("Icon URL"))
         .add_reported(Field::new("channel_count", FieldType::TextSingle).with_label("Channels"))
-        .add_reported(Field::new("member_count", FieldType::TextSingle).with_label("Members"))
-        .add_reported(Field::new("federated", FieldType::Boolean).with_label("Federated"));
+        .add_reported(Field::new("member_count", FieldType::TextSingle).with_label("Members"));
     for entry in &result.entries {
         let row = vec![
             Field::new("space_jid", FieldType::JidSingle).with_value(entry.space_jid.to_string()),
@@ -2272,7 +2150,6 @@ pub fn build_list_form(result: &SpacesListResult) -> DataForm {
                 .with_value(entry.channel_count.to_string()),
             Field::new("member_count", FieldType::TextSingle)
                 .with_value(entry.member_count.to_string()),
-            Field::boolean("federated", entry.federated),
         ];
         form = form.add_item(row);
     }
@@ -2289,11 +2166,7 @@ pub fn build_space_form(form_type: &str, space: &SpaceRef) -> DataForm {
             "space_node",
             space.space_node.to_string(),
         ))
-        .add_field(Field::text_single("name", space.name.clone()))
-        .add_field(Field::text_single(
-            "federated",
-            if space.federated { "1" } else { "0" },
-        ));
+        .add_field(Field::text_single("name", space.name.clone()));
     if let Some(description) = space.description.as_ref() {
         form = form.add_field(Field::text_single("description", description));
     }
@@ -2436,30 +2309,6 @@ mod tests {
     }
 
     #[test]
-    fn create_and_update_args_read_the_optional_federated_field() {
-        let create = DataForm::new(FormType::Submit)
-            .add_field(Field::form_type(NODE_CREATE))
-            .add_field(Field::text_single("name", "Engineering"))
-            .add_field(Field::text_single("federated", "1"));
-        assert_eq!(
-            parse_create_args(Some(&create)).expect("create").federated,
-            Some(true)
-        );
-        let update = DataForm::new(FormType::Submit)
-            .add_field(Field::form_type(NODE_UPDATE))
-            .add_field(Field::text_single("space_jid", "eng@spaces.localhost"));
-        assert_eq!(
-            parse_update_args(Some(&update)).expect("update").federated,
-            None
-        );
-        let update = update.add_field(Field::text_single("federated", "0"));
-        assert_eq!(
-            parse_update_args(Some(&update)).expect("update").federated,
-            Some(false)
-        );
-    }
-
-    #[test]
     fn parse_set_role_args_validates_role() {
         let form = DataForm::new(FormType::Submit)
             .add_field(Field::form_type(NODE_SET_ROLE))
@@ -2481,13 +2330,12 @@ mod tests {
                 icon_url: None,
                 channel_count: 3,
                 member_count: 5,
-                federated: false,
             }],
             next_cursor: Some("eng".to_string()),
         };
         let form = build_list_form(&result);
         assert!(matches!(form.form_type, FormType::Result));
-        assert_eq!(form.reported.len(), 8);
+        assert_eq!(form.reported.len(), 7);
         assert_eq!(form.items.len(), 1);
         assert!(
             form.fields.is_empty(),
@@ -2515,10 +2363,8 @@ mod tests {
             name: "Engineering".to_string(),
             description: None,
             icon_url: None,
-            federated: true,
         };
         let form = build_space_form(NODE_UPDATE, &space);
-        assert_eq!(form.value("federated"), Some("1"));
         assert!(matches!(form.form_type, FormType::Result));
         assert_eq!(form.value("FORM_TYPE"), Some(NODE_UPDATE));
     }

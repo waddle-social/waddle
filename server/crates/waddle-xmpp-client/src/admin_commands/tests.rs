@@ -8,21 +8,17 @@ use crate::xep::xep0050::{NS_COMMANDS, NS_DATA_FORMS};
 
 use super::{
     admin_command_domain, build_admin_channels_create_iq, build_admin_channels_kick_iq,
-    build_admin_channels_update_iq, build_admin_spaces_create_iq, build_admin_spaces_delete_iq,
-    build_admin_spaces_list_iq, build_admin_spaces_update_iq, build_admin_users_list_iq,
-    parse_admin_channel_ref_result, parse_admin_channels_affiliations_result,
-    parse_admin_channels_kick_result, parse_admin_channels_list_result,
-    parse_admin_channels_occupants_result, parse_admin_channels_set_affiliation_result,
-    parse_admin_space_ref_result, parse_admin_spaces_list_result,
-    parse_admin_spaces_members_result, parse_admin_spaces_set_role_result,
-    parse_admin_users_list_result, AdminChannelsCreateArgs, AdminChannelsKickArgs,
-    AdminChannelsUpdateArgs, AdminResponseError, AdminSpacesCreateArgs, AdminSpacesDeleteArgs,
-    AdminSpacesListArgs, AdminSpacesUpdateArgs, AdminUsersListArgs, CONFIRM_YES,
-    NODE_ADMIN_CHANNELS_AFFILIATIONS, NODE_ADMIN_CHANNELS_CREATE, NODE_ADMIN_CHANNELS_KICK,
-    NODE_ADMIN_CHANNELS_LIST, NODE_ADMIN_CHANNELS_OCCUPANTS, NODE_ADMIN_CHANNELS_SET_AFFILIATION,
-    NODE_ADMIN_CHANNELS_UPDATE, NODE_ADMIN_SPACES_CREATE, NODE_ADMIN_SPACES_LIST,
-    NODE_ADMIN_SPACES_MEMBERS, NODE_ADMIN_SPACES_SET_ROLE, NODE_ADMIN_SPACES_UPDATE,
-    NODE_ADMIN_USERS_LIST,
+    build_admin_spaces_delete_iq, build_admin_spaces_list_iq, build_admin_users_list_iq,
+    parse_admin_channels_affiliations_result, parse_admin_channels_kick_result,
+    parse_admin_channels_list_result, parse_admin_channels_occupants_result,
+    parse_admin_channels_set_affiliation_result, parse_admin_space_ref_result,
+    parse_admin_spaces_list_result, parse_admin_spaces_members_result,
+    parse_admin_spaces_set_role_result, parse_admin_users_list_result, AdminChannelsCreateArgs,
+    AdminChannelsKickArgs, AdminResponseError, AdminSpacesDeleteArgs, AdminSpacesListArgs,
+    AdminUsersListArgs, CONFIRM_YES, NODE_ADMIN_CHANNELS_AFFILIATIONS, NODE_ADMIN_CHANNELS_CREATE,
+    NODE_ADMIN_CHANNELS_KICK, NODE_ADMIN_CHANNELS_LIST, NODE_ADMIN_CHANNELS_OCCUPANTS,
+    NODE_ADMIN_CHANNELS_SET_AFFILIATION, NODE_ADMIN_SPACES_CREATE, NODE_ADMIN_SPACES_LIST,
+    NODE_ADMIN_SPACES_MEMBERS, NODE_ADMIN_SPACES_SET_ROLE, NODE_ADMIN_USERS_LIST,
 };
 
 fn wrap_response(node: &str, form_inner: &str) -> Element {
@@ -108,7 +104,6 @@ fn build_channels_create_iq_includes_all_optional_fields() {
         space_node: Some("eng".to_string()),
         is_public: Some(true),
         members_only: Some(true),
-        federated: Some(true),
     };
     let iq = build_admin_channels_create_iq("localhost", &args);
     let vars = field_vars(form_of(&iq));
@@ -120,12 +115,10 @@ fn build_channels_create_iq_includes_all_optional_fields() {
         "space_node",
         "is_public",
         "members_only",
-        "federated",
     ] {
         assert!(vars.contains(&var), "missing {var}");
     }
     assert_eq!(field_value(form_of(&iq), "is_public").as_deref(), Some("1"));
-    assert_eq!(field_value(form_of(&iq), "federated").as_deref(), Some("1"));
 }
 
 #[test]
@@ -232,7 +225,6 @@ fn parse_spaces_list_extracts_counts_and_cursor() {
             <field var="icon_url"><value></value></field>
             <field var="channel_count"><value>3</value></field>
             <field var="member_count"><value>5</value></field>
-            <field var="federated" type="boolean"><value>0</value></field>
         </item>"#;
     let iq = wrap_page_response(NODE_ADMIN_SPACES_LIST, item, "eng@spaces.localhost");
     let result = parse_admin_spaces_list_result(&iq).expect("ok");
@@ -245,7 +237,6 @@ fn parse_spaces_list_extracts_counts_and_cursor() {
     assert!(entry.icon_url.is_none());
     assert_eq!(entry.channel_count, 3);
     assert_eq!(entry.member_count, 5);
-    assert!(!entry.federated);
     assert_eq!(result.next_cursor.as_deref(), Some("eng@spaces.localhost"));
 }
 
@@ -254,8 +245,7 @@ fn parse_space_ref_round_trip() {
     let inner = r#"<field var="space_jid"><value>eng@spaces.localhost</value></field>
             <field var="space_node"><value>eng</value></field>
             <field var="name"><value>Engineering</value></field>
-            <field var="description"><value>Hack stuff</value></field>
-            <field var="federated"><value>1</value></field>"#;
+            <field var="description"><value>Hack stuff</value></field>"#;
     let iq = wrap_response(NODE_ADMIN_SPACES_CREATE, inner);
     let space = parse_admin_space_ref_result(&iq).expect("ok");
     assert_eq!(space.space_jid, "eng@spaces.localhost");
@@ -263,7 +253,6 @@ fn parse_space_ref_round_trip() {
     assert_eq!(space.name, "Engineering");
     assert_eq!(space.description.as_deref(), Some("Hack stuff"));
     assert!(space.icon_url.is_none());
-    assert!(space.federated);
 }
 
 #[test]
@@ -292,7 +281,6 @@ fn parse_channels_list_extracts_booleans_and_counts() {
             <field var="channel_type"><value>text</value></field>
             <field var="is_public" type="boolean"><value>1</value></field>
             <field var="members_only" type="boolean"><value>0</value></field>
-            <field var="federated" type="boolean"><value>1</value></field>
             <field var="occupant_count"><value>7</value></field>
             <field var="owner_count"><value>1</value></field>
             <field var="admin_count"><value>2</value></field>
@@ -306,7 +294,6 @@ fn parse_channels_list_extracts_booleans_and_counts() {
     assert_eq!(entry.channel_type, "text");
     assert!(entry.is_public);
     assert!(!entry.members_only);
-    assert!(entry.federated);
     assert_eq!(entry.occupant_count, 7);
     assert_eq!(entry.owner_count, 1);
     assert_eq!(entry.admin_count, 2);
@@ -319,7 +306,6 @@ fn parse_channels_list_rejects_missing_required_fields() {
             <field var="channel_jid"><value>general@muc.localhost</value></field>
             <field var="is_public" type="boolean"><value>1</value></field>
             <field var="members_only" type="boolean"><value>0</value></field>
-            <field var="federated" type="boolean"><value>1</value></field>
             <field var="occupant_count"><value>7</value></field>
             <field var="owner_count"><value>1</value></field>
             <field var="admin_count"><value>2</value></field>
@@ -343,7 +329,6 @@ fn parse_channels_list_rejects_malformed_counts_and_booleans() {
             <field var="channel_type"><value>text</value></field>
             <field var="is_public" type="boolean"><value>1</value></field>
             <field var="members_only" type="boolean"><value>0</value></field>
-            <field var="federated" type="boolean"><value>1</value></field>
             <field var="occupant_count"><value>many</value></field>
             <field var="owner_count"><value>1</value></field>
             <field var="admin_count"><value>2</value></field>
@@ -356,7 +341,6 @@ fn parse_channels_list_rejects_malformed_counts_and_booleans() {
             <field var="channel_type"><value>text</value></field>
             <field var="is_public" type="boolean"><value>sometimes</value></field>
             <field var="members_only" type="boolean"><value>0</value></field>
-            <field var="federated" type="boolean"><value>1</value></field>
             <field var="occupant_count"><value>7</value></field>
             <field var="owner_count"><value>1</value></field>
             <field var="admin_count"><value>2</value></field>
@@ -438,68 +422,6 @@ fn parse_set_affiliation_and_set_role_results() {
 }
 
 #[test]
-fn update_and_create_iqs_omit_federated_unless_set() {
-    let create = AdminChannelsCreateArgs {
-        name: "general".to_string(),
-        topic: None,
-        channel_type: None,
-        space_jid: None,
-        space_node: None,
-        is_public: None,
-        members_only: None,
-        federated: None,
-    };
-    let iq = build_admin_channels_create_iq("rawkode.chat", &create);
-    assert!(!field_vars(form_of(&iq)).contains(&"federated"));
-
-    let update = AdminChannelsUpdateArgs {
-        channel_jid: "general@muc.rawkode.chat".to_string(),
-        name: None,
-        topic: None,
-        channel_type: None,
-        is_public: None,
-        members_only: None,
-        federated: Some(false),
-    };
-    let iq = build_admin_channels_update_iq("rawkode.chat", &update);
-    assert_eq!(field_value(form_of(&iq), "federated").as_deref(), Some("0"));
-    let update = AdminChannelsUpdateArgs {
-        federated: None,
-        ..update
-    };
-    let iq = build_admin_channels_update_iq("rawkode.chat", &update);
-    assert!(!field_vars(form_of(&iq)).contains(&"federated"));
-}
-
-#[test]
-fn spaces_iqs_carry_federated_when_set() {
-    let create = AdminSpacesCreateArgs {
-        name: "Projects".to_string(),
-        description: None,
-        icon_url: None,
-        federated: Some(true),
-    };
-    let iq = build_admin_spaces_create_iq("rawkode.chat", &create);
-    assert_eq!(field_value(form_of(&iq), "federated").as_deref(), Some("1"));
-    let update = AdminSpacesUpdateArgs {
-        space_jid: "projects@spaces.rawkode.chat".to_string(),
-        space_node: None,
-        name: None,
-        description: None,
-        icon_url: None,
-        federated: Some(false),
-    };
-    let iq = build_admin_spaces_update_iq("rawkode.chat", &update);
-    assert_eq!(field_value(form_of(&iq), "federated").as_deref(), Some("0"));
-    let update = AdminSpacesUpdateArgs {
-        federated: None,
-        ..update
-    };
-    let iq = build_admin_spaces_update_iq("rawkode.chat", &update);
-    assert!(!field_vars(form_of(&iq)).contains(&"federated"));
-}
-
-#[test]
 fn builders_address_the_named_tenant_domain() {
     let create = AdminChannelsCreateArgs {
         name: "general".to_string(),
@@ -509,7 +431,6 @@ fn builders_address_the_named_tenant_domain() {
         space_node: None,
         is_public: None,
         members_only: None,
-        federated: Some(true),
     };
     let domain = admin_command_domain("rawkode.academy", Some("rawkode.chat")).expect("domain");
     let iq = build_admin_channels_create_iq(&domain, &create);
@@ -538,36 +459,4 @@ fn admin_command_domain_defaults_to_home_and_rejects_non_domains() {
             "{bad} must be refused"
         );
     }
-}
-
-#[test]
-fn parse_channel_ref_requires_federated() {
-    let base = r#"<field var="channel_jid"><value>general@muc.localhost</value></field>
-        <field var="name"><value>General</value></field>
-        <field var="channel_type"><value>text</value></field>
-        <field var="is_public"><value>1</value></field>
-        <field var="members_only"><value>0</value></field>"#;
-    let missing = wrap_response(NODE_ADMIN_CHANNELS_UPDATE, base);
-    assert_eq!(
-        parse_admin_channel_ref_result(&missing).unwrap_err(),
-        AdminResponseError::MissingField {
-            var: "federated".to_string()
-        }
-    );
-    let present = wrap_response(
-        NODE_ADMIN_CHANNELS_UPDATE,
-        &format!(r#"{base}<field var="federated"><value>0</value></field>"#),
-    );
-    let channel = parse_admin_channel_ref_result(&present).expect("ok");
-    assert!(!channel.federated);
-}
-
-#[test]
-fn parse_space_ref_of_update_carries_federated() {
-    let inner = r#"<field var="space_jid"><value>eng@spaces.localhost</value></field>
-        <field var="space_node"><value>eng</value></field>
-        <field var="name"><value>Engineering</value></field>
-        <field var="federated"><value>0</value></field>"#;
-    let iq = wrap_response(NODE_ADMIN_SPACES_UPDATE, inner);
-    assert!(!parse_admin_space_ref_result(&iq).expect("ok").federated);
 }

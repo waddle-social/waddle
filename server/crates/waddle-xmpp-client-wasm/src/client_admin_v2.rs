@@ -3,8 +3,7 @@
 //! Every method's `args` object may carry `tenant_domain` — the bare
 //! domain of a co-hosted tenant the account administers
 //! (`administered_tenants()`) — to address the command to that tenant's
-//! server instead of the account's own; `federated` sets whether accounts
-//! at other servers may reach a created or updated channel or space.
+//! server instead of the account's own.
 //!
 //! Exposes 14 typed wasm-bindgen methods, one per `urn:waddle:admin:*`
 //! ad-hoc command shipped server-side in PRs #685 / #691:

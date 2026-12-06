@@ -147,7 +147,6 @@ fn create_args(tenant_domain: Option<&str>) -> WaddleAdminChannelsCreateArgs {
         space_node: None,
         is_public: None,
         members_only: None,
-        federated: Some(true),
         tenant_domain: tenant_domain.map(str::to_string),
     }
 }

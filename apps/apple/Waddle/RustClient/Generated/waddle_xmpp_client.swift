@@ -894,8 +894,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * The server domains of the other co-hosted tenants this account
      * administers, from `waddle#administered_tenants` of the home server's
      * `disco#info`. Pass one as `tenant_domain` to the admin methods to
-     * create channels and Spaces there and change their `federated`
-     * setting. Empty when the account administers no other tenant.
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
      */
     func administeredTenants() async throws  -> [String]
 
@@ -2742,8 +2741,7 @@ open func adminUsersList(prefix: String?, pageSize: UInt32?, afterCursor: String
      * The server domains of the other co-hosted tenants this account
      * administers, from `waddle#administered_tenants` of the home server's
      * `disco#info`. Pass one as `tenant_domain` to the admin methods to
-     * create channels and Spaces there and change their `federated`
-     * setting. Empty when the account administers no other tenant.
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
      */
 open func administeredTenants()async throws  -> [String]  {
     return
@@ -5968,20 +5966,13 @@ public struct WaddleAdminChannelListEntry: Equatable, Hashable {
     public var adminCount: UInt32
     public var memberCount: UInt32
     public var outcastCount: UInt32
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    public var federated: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(channelJid: String, name: String, topic: String?,
         /**
          * `text` | `announcement` | `forum` | `group_dm` (open set).
-         */channelType: String, isPublic: Bool, membersOnly: Bool, occupantCount: UInt32, ownerCount: UInt32, adminCount: UInt32, memberCount: UInt32, outcastCount: UInt32,
-        /**
-         * Whether accounts at other servers may reach it.
-         */federated: Bool) {
+         */channelType: String, isPublic: Bool, membersOnly: Bool, occupantCount: UInt32, ownerCount: UInt32, adminCount: UInt32, memberCount: UInt32, outcastCount: UInt32) {
         self.channelJid = channelJid
         self.name = name
         self.topic = topic
@@ -5993,7 +5984,6 @@ public struct WaddleAdminChannelListEntry: Equatable, Hashable {
         self.adminCount = adminCount
         self.memberCount = memberCount
         self.outcastCount = outcastCount
-        self.federated = federated
     }
 
 
@@ -6022,8 +6012,7 @@ public struct FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
                 ownerCount: FfiConverterUInt32.read(from: &buf),
                 adminCount: FfiConverterUInt32.read(from: &buf),
                 memberCount: FfiConverterUInt32.read(from: &buf),
-                outcastCount: FfiConverterUInt32.read(from: &buf),
-                federated: FfiConverterBool.read(from: &buf)
+                outcastCount: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -6039,7 +6028,6 @@ public struct FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
         FfiConverterUInt32.write(value.adminCount, into: &buf)
         FfiConverterUInt32.write(value.memberCount, into: &buf)
         FfiConverterUInt32.write(value.outcastCount, into: &buf)
-        FfiConverterBool.write(value.federated, into: &buf)
     }
 }
 
@@ -6128,24 +6116,16 @@ public struct WaddleAdminChannelRef: Equatable, Hashable {
     public var channelType: String
     public var isPublic: Bool
     public var membersOnly: Bool
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    public var federated: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(channelJid: String, name: String, topic: String?, channelType: String, isPublic: Bool, membersOnly: Bool,
-        /**
-         * Whether accounts at other servers may reach it.
-         */federated: Bool) {
+    public init(channelJid: String, name: String, topic: String?, channelType: String, isPublic: Bool, membersOnly: Bool) {
         self.channelJid = channelJid
         self.name = name
         self.topic = topic
         self.channelType = channelType
         self.isPublic = isPublic
         self.membersOnly = membersOnly
-        self.federated = federated
     }
 
 
@@ -6169,8 +6149,7 @@ public struct FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer {
                 topic: FfiConverterOptionString.read(from: &buf),
                 channelType: FfiConverterString.read(from: &buf),
                 isPublic: FfiConverterBool.read(from: &buf),
-                membersOnly: FfiConverterBool.read(from: &buf),
-                federated: FfiConverterBool.read(from: &buf)
+                membersOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6181,7 +6160,6 @@ public struct FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer {
         FfiConverterString.write(value.channelType, into: &buf)
         FfiConverterBool.write(value.isPublic, into: &buf)
         FfiConverterBool.write(value.membersOnly, into: &buf)
-        FfiConverterBool.write(value.federated, into: &buf)
     }
 }
 
@@ -6344,11 +6322,6 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
     public var isPublic: Bool?
     public var membersOnly: Bool?
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    public var federated: Bool?
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -6357,10 +6330,6 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(name: String, topic: String?, channelType: String?, spaceJid: String?, spaceNode: String?, isPublic: Bool?, membersOnly: Bool?,
-        /**
-         * Whether accounts at other servers may reach it; omitted keeps the
-         * setting (create: the server's default).
-         */federated: Bool? = nil,
         /**
          * Bare domain of the co-hosted tenant the command administers; omitted
          * administers the account's own (home) server.
@@ -6372,7 +6341,6 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
         self.spaceNode = spaceNode
         self.isPublic = isPublic
         self.membersOnly = membersOnly
-        self.federated = federated
         self.tenantDomain = tenantDomain
     }
 
@@ -6399,7 +6367,6 @@ public struct FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
                 spaceNode: FfiConverterOptionString.read(from: &buf),
                 isPublic: FfiConverterOptionBool.read(from: &buf),
                 membersOnly: FfiConverterOptionBool.read(from: &buf),
-                federated: FfiConverterOptionBool.read(from: &buf),
                 tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -6412,7 +6379,6 @@ public struct FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
         FfiConverterOptionString.write(value.spaceNode, into: &buf)
         FfiConverterOptionBool.write(value.isPublic, into: &buf)
         FfiConverterOptionBool.write(value.membersOnly, into: &buf)
-        FfiConverterOptionBool.write(value.federated, into: &buf)
         FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
@@ -6801,11 +6767,6 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
     public var isPublic: Bool?
     public var membersOnly: Bool?
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    public var federated: Bool?
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -6814,10 +6775,6 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(channelJid: String, name: String?, topic: String?, channelType: String?, isPublic: Bool?, membersOnly: Bool?,
-        /**
-         * Whether accounts at other servers may reach it; omitted keeps the
-         * setting (create: the server's default).
-         */federated: Bool? = nil,
         /**
          * Bare domain of the co-hosted tenant the command administers; omitted
          * administers the account's own (home) server.
@@ -6828,7 +6785,6 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
         self.channelType = channelType
         self.isPublic = isPublic
         self.membersOnly = membersOnly
-        self.federated = federated
         self.tenantDomain = tenantDomain
     }
 
@@ -6854,7 +6810,6 @@ public struct FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
                 channelType: FfiConverterOptionString.read(from: &buf),
                 isPublic: FfiConverterOptionBool.read(from: &buf),
                 membersOnly: FfiConverterOptionBool.read(from: &buf),
-                federated: FfiConverterOptionBool.read(from: &buf),
                 tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -6866,7 +6821,6 @@ public struct FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
         FfiConverterOptionString.write(value.channelType, into: &buf)
         FfiConverterOptionBool.write(value.isPublic, into: &buf)
         FfiConverterOptionBool.write(value.membersOnly, into: &buf)
-        FfiConverterOptionBool.write(value.federated, into: &buf)
         FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
@@ -6895,17 +6849,10 @@ public struct WaddleAdminSpaceEntry: Equatable, Hashable {
     public var iconUrl: String?
     public var channelCount: UInt32
     public var memberCount: UInt32
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    public var federated: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(spaceJid: String, spaceNode: String, name: String, description: String?, iconUrl: String?, channelCount: UInt32, memberCount: UInt32,
-        /**
-         * Whether accounts at other servers may reach it.
-         */federated: Bool) {
+    public init(spaceJid: String, spaceNode: String, name: String, description: String?, iconUrl: String?, channelCount: UInt32, memberCount: UInt32) {
         self.spaceJid = spaceJid
         self.spaceNode = spaceNode
         self.name = name
@@ -6913,7 +6860,6 @@ public struct WaddleAdminSpaceEntry: Equatable, Hashable {
         self.iconUrl = iconUrl
         self.channelCount = channelCount
         self.memberCount = memberCount
-        self.federated = federated
     }
 
 
@@ -6938,8 +6884,7 @@ public struct FfiConverterTypeWaddleAdminSpaceEntry: FfiConverterRustBuffer {
                 description: FfiConverterOptionString.read(from: &buf),
                 iconUrl: FfiConverterOptionString.read(from: &buf),
                 channelCount: FfiConverterUInt32.read(from: &buf),
-                memberCount: FfiConverterUInt32.read(from: &buf),
-                federated: FfiConverterBool.read(from: &buf)
+                memberCount: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -6951,7 +6896,6 @@ public struct FfiConverterTypeWaddleAdminSpaceEntry: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.iconUrl, into: &buf)
         FfiConverterUInt32.write(value.channelCount, into: &buf)
         FfiConverterUInt32.write(value.memberCount, into: &buf)
-        FfiConverterBool.write(value.federated, into: &buf)
     }
 }
 
@@ -7031,23 +6975,15 @@ public struct WaddleAdminSpaceRef: Equatable, Hashable {
     public var name: String
     public var description: String?
     public var iconUrl: String?
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    public var federated: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(spaceJid: String, spaceNode: String, name: String, description: String?, iconUrl: String?,
-        /**
-         * Whether accounts at other servers may reach it.
-         */federated: Bool) {
+    public init(spaceJid: String, spaceNode: String, name: String, description: String?, iconUrl: String?) {
         self.spaceJid = spaceJid
         self.spaceNode = spaceNode
         self.name = name
         self.description = description
         self.iconUrl = iconUrl
-        self.federated = federated
     }
 
 
@@ -7070,8 +7006,7 @@ public struct FfiConverterTypeWaddleAdminSpaceRef: FfiConverterRustBuffer {
                 spaceNode: FfiConverterString.read(from: &buf),
                 name: FfiConverterString.read(from: &buf),
                 description: FfiConverterOptionString.read(from: &buf),
-                iconUrl: FfiConverterOptionString.read(from: &buf),
-                federated: FfiConverterBool.read(from: &buf)
+                iconUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7081,7 +7016,6 @@ public struct FfiConverterTypeWaddleAdminSpaceRef: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionString.write(value.iconUrl, into: &buf)
-        FfiConverterBool.write(value.federated, into: &buf)
     }
 }
 
@@ -7106,11 +7040,6 @@ public struct WaddleAdminSpacesCreateArgs: Equatable, Hashable {
     public var description: String?
     public var iconUrl: String?
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    public var federated: Bool?
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -7120,17 +7049,12 @@ public struct WaddleAdminSpacesCreateArgs: Equatable, Hashable {
     // declare one manually.
     public init(name: String, description: String?, iconUrl: String?,
         /**
-         * Whether accounts at other servers may reach it; omitted keeps the
-         * setting (create: the server's default).
-         */federated: Bool? = nil,
-        /**
          * Bare domain of the co-hosted tenant the command administers; omitted
          * administers the account's own (home) server.
          */tenantDomain: String? = nil) {
         self.name = name
         self.description = description
         self.iconUrl = iconUrl
-        self.federated = federated
         self.tenantDomain = tenantDomain
     }
 
@@ -7153,7 +7077,6 @@ public struct FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
                 name: FfiConverterString.read(from: &buf),
                 description: FfiConverterOptionString.read(from: &buf),
                 iconUrl: FfiConverterOptionString.read(from: &buf),
-                federated: FfiConverterOptionBool.read(from: &buf),
                 tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -7162,7 +7085,6 @@ public struct FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionString.write(value.iconUrl, into: &buf)
-        FfiConverterOptionBool.write(value.federated, into: &buf)
         FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
@@ -7496,11 +7418,6 @@ public struct WaddleAdminSpacesUpdateArgs: Equatable, Hashable {
     public var description: String?
     public var iconUrl: String?
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    public var federated: Bool?
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -7510,10 +7427,6 @@ public struct WaddleAdminSpacesUpdateArgs: Equatable, Hashable {
     // declare one manually.
     public init(spaceJid: String, spaceNode: String?, name: String?, description: String?, iconUrl: String?,
         /**
-         * Whether accounts at other servers may reach it; omitted keeps the
-         * setting (create: the server's default).
-         */federated: Bool? = nil,
-        /**
          * Bare domain of the co-hosted tenant the command administers; omitted
          * administers the account's own (home) server.
          */tenantDomain: String? = nil) {
@@ -7522,7 +7435,6 @@ public struct WaddleAdminSpacesUpdateArgs: Equatable, Hashable {
         self.name = name
         self.description = description
         self.iconUrl = iconUrl
-        self.federated = federated
         self.tenantDomain = tenantDomain
     }
 
@@ -7547,7 +7459,6 @@ public struct FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
                 name: FfiConverterOptionString.read(from: &buf),
                 description: FfiConverterOptionString.read(from: &buf),
                 iconUrl: FfiConverterOptionString.read(from: &buf),
-                federated: FfiConverterOptionBool.read(from: &buf),
                 tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -7558,7 +7469,6 @@ public struct FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
         FfiConverterOptionString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionString.write(value.iconUrl, into: &buf)
-        FfiConverterOptionBool.write(value.federated, into: &buf)
         FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
@@ -26040,7 +25950,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list() != 3796) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants() != 26738) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants() != 168) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner() != 26343) {

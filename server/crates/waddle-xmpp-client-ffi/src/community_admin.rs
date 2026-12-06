@@ -65,8 +65,6 @@ pub struct WaddleAdminSpaceEntry {
     pub icon_url: Option<String>,
     pub channel_count: u32,
     pub member_count: u32,
-    /// Whether accounts at other servers may reach it.
-    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -80,10 +78,6 @@ pub struct WaddleAdminSpacesCreateArgs {
     pub name: String,
     pub description: Option<String>,
     pub icon_url: Option<String>,
-    /// Whether accounts at other servers may reach it; omitted keeps the
-    /// setting (create: the server's default).
-    #[uniffi(default = None)]
-    pub federated: Option<bool>,
     /// Bare domain of the co-hosted tenant the command administers; omitted
     /// administers the account's own (home) server.
     #[uniffi(default = None)]
@@ -97,8 +91,6 @@ pub struct WaddleAdminSpaceRef {
     pub name: String,
     pub description: Option<String>,
     pub icon_url: Option<String>,
-    /// Whether accounts at other servers may reach it.
-    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -108,10 +100,6 @@ pub struct WaddleAdminSpacesUpdateArgs {
     pub name: Option<String>,
     pub description: Option<String>,
     pub icon_url: Option<String>,
-    /// Whether accounts at other servers may reach it; omitted keeps the
-    /// setting (create: the server's default).
-    #[uniffi(default = None)]
-    pub federated: Option<bool>,
     /// Bare domain of the co-hosted tenant the command administers; omitted
     /// administers the account's own (home) server.
     #[uniffi(default = None)]
@@ -175,8 +163,6 @@ pub struct WaddleAdminChannelListEntry {
     pub admin_count: u32,
     pub member_count: u32,
     pub outcast_count: u32,
-    /// Whether accounts at other servers may reach it.
-    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -194,10 +180,6 @@ pub struct WaddleAdminChannelsCreateArgs {
     pub space_node: Option<String>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
-    /// Whether accounts at other servers may reach it; omitted keeps the
-    /// setting (create: the server's default).
-    #[uniffi(default = None)]
-    pub federated: Option<bool>,
     /// Bare domain of the co-hosted tenant the command administers; omitted
     /// administers the account's own (home) server.
     #[uniffi(default = None)]
@@ -212,8 +194,6 @@ pub struct WaddleAdminChannelRef {
     pub channel_type: String,
     pub is_public: bool,
     pub members_only: bool,
-    /// Whether accounts at other servers may reach it.
-    pub federated: bool,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -224,10 +204,6 @@ pub struct WaddleAdminChannelsUpdateArgs {
     pub channel_type: Option<String>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
-    /// Whether accounts at other servers may reach it; omitted keeps the
-    /// setting (create: the server's default).
-    #[uniffi(default = None)]
-    pub federated: Option<bool>,
     /// Bare domain of the co-hosted tenant the command administers; omitted
     /// administers the account's own (home) server.
     #[uniffi(default = None)]
@@ -369,7 +345,6 @@ fn space_entry_to_ffi(entry: core::AdminSpaceListEntry) -> WaddleAdminSpaceEntry
         icon_url: entry.icon_url,
         channel_count: entry.channel_count,
         member_count: entry.member_count,
-        federated: entry.federated,
     }
 }
 
@@ -380,7 +355,6 @@ fn space_ref_to_ffi(space: core::AdminSpaceRef) -> WaddleAdminSpaceRef {
         name: space.name,
         description: space.description,
         icon_url: space.icon_url,
-        federated: space.federated,
     }
 }
 
@@ -392,7 +366,6 @@ fn channel_entry_to_ffi(entry: core::AdminChannelListEntry) -> WaddleAdminChanne
         channel_type: entry.channel_type,
         is_public: entry.is_public,
         members_only: entry.members_only,
-        federated: entry.federated,
         occupant_count: entry.occupant_count,
         owner_count: entry.owner_count,
         admin_count: entry.admin_count,
@@ -409,7 +382,6 @@ fn channel_ref_to_ffi(channel: core::AdminChannelRef) -> WaddleAdminChannelRef {
         channel_type: channel.channel_type,
         is_public: channel.is_public,
         members_only: channel.members_only,
-        federated: channel.federated,
     }
 }
 
@@ -464,8 +436,7 @@ impl WaddleClient {
     /// The server domains of the other co-hosted tenants this account
     /// administers, from `waddle#administered_tenants` of the home server's
     /// `disco#info`. Pass one as `tenant_domain` to the admin methods to
-    /// create channels and Spaces there and change their `federated`
-    /// setting. Empty when the account administers no other tenant.
+    /// create and edit channels and Spaces there. Empty when the account administers no other tenant.
     pub async fn administered_tenants(&self) -> Result<Vec<String>, WaddleError> {
         let iq = waddle_xmpp_client::discovery::build_disco_info_iq(&self.server_domain(), None);
         let result = self.send_admin_command(iq).await?;
@@ -528,7 +499,6 @@ impl WaddleClient {
             name: args.name,
             description: args.description,
             icon_url: args.icon_url,
-            federated: args.federated,
         };
         let iq = core::build_admin_spaces_create_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
@@ -549,7 +519,6 @@ impl WaddleClient {
             name: args.name,
             description: args.description,
             icon_url: args.icon_url,
-            federated: args.federated,
         };
         let iq = core::build_admin_spaces_update_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
@@ -674,7 +643,6 @@ impl WaddleClient {
             space_node: args.space_node,
             is_public: args.is_public,
             members_only: args.members_only,
-            federated: args.federated,
         };
         let iq = core::build_admin_channels_create_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;
@@ -696,7 +664,6 @@ impl WaddleClient {
             channel_type: args.channel_type,
             is_public: args.is_public,
             members_only: args.members_only,
-            federated: args.federated,
         };
         let iq = core::build_admin_channels_update_iq(&domain, &core_args);
         let result = self.send_admin_command(iq).await?;

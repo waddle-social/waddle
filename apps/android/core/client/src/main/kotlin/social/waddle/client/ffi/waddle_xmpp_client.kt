@@ -1700,7 +1700,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_admin_users_list() != 3796) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants() != 26738) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_administered_tenants() != 168) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_is_community_owner() != 26343) {
@@ -2942,8 +2942,7 @@ public interface WaddleClientInterface {
      * The server domains of the other co-hosted tenants this account
      * administers, from `waddle#administered_tenants` of the home server's
      * `disco#info`. Pass one as `tenant_domain` to the admin methods to
-     * create channels and Spaces there and change their `federated`
-     * setting. Empty when the account administers no other tenant.
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
      */
     suspend fun `administeredTenants`(): List<kotlin.String>
 
@@ -4984,8 +4983,7 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      * The server domains of the other co-hosted tenants this account
      * administers, from `waddle#administered_tenants` of the home server's
      * `disco#info`. Pass one as `tenant_domain` to the admin methods to
-     * create channels and Spaces there and change their `federated`
-     * setting. Empty when the account administers no other tenant.
+     * create and edit channels and Spaces there. Empty when the account administers no other tenant.
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -8701,11 +8699,6 @@ data class WaddleAdminChannelListEntry (
     var `memberCount`: kotlin.UInt
     ,
     var `outcastCount`: kotlin.UInt
-    ,
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    var `federated`: kotlin.Boolean
 
 ){
 
@@ -8733,7 +8726,6 @@ public object FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
-            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -8748,8 +8740,7 @@ public object FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
             FfiConverterUInt.allocationSize(value.`ownerCount`) +
             FfiConverterUInt.allocationSize(value.`adminCount`) +
             FfiConverterUInt.allocationSize(value.`memberCount`) +
-            FfiConverterUInt.allocationSize(value.`outcastCount`) +
-            FfiConverterBoolean.allocationSize(value.`federated`)
+            FfiConverterUInt.allocationSize(value.`outcastCount`)
     )
 
     override fun write(value: WaddleAdminChannelListEntry, buf: ByteBuffer) {
@@ -8764,7 +8755,6 @@ public object FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
             FfiConverterUInt.write(value.`adminCount`, buf)
             FfiConverterUInt.write(value.`memberCount`, buf)
             FfiConverterUInt.write(value.`outcastCount`, buf)
-            FfiConverterBoolean.write(value.`federated`, buf)
     }
 }
 
@@ -8830,11 +8820,6 @@ data class WaddleAdminChannelRef (
     var `isPublic`: kotlin.Boolean
     ,
     var `membersOnly`: kotlin.Boolean
-    ,
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    var `federated`: kotlin.Boolean
 
 ){
 
@@ -8857,7 +8842,6 @@ public object FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer<Wadd
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
-            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -8867,8 +8851,7 @@ public object FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.allocationSize(value.`topic`) +
             FfiConverterString.allocationSize(value.`channelType`) +
             FfiConverterBoolean.allocationSize(value.`isPublic`) +
-            FfiConverterBoolean.allocationSize(value.`membersOnly`) +
-            FfiConverterBoolean.allocationSize(value.`federated`)
+            FfiConverterBoolean.allocationSize(value.`membersOnly`)
     )
 
     override fun write(value: WaddleAdminChannelRef, buf: ByteBuffer) {
@@ -8878,7 +8861,6 @@ public object FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer<Wadd
             FfiConverterString.write(value.`channelType`, buf)
             FfiConverterBoolean.write(value.`isPublic`, buf)
             FfiConverterBoolean.write(value.`membersOnly`, buf)
-            FfiConverterBoolean.write(value.`federated`, buf)
     }
 }
 
@@ -8998,12 +8980,6 @@ data class WaddleAdminChannelsCreateArgs (
     var `membersOnly`: kotlin.Boolean?
     ,
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    var `federated`: kotlin.Boolean? = null
-    ,
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -9031,7 +9007,6 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
-            FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
         )
     }
@@ -9044,7 +9019,6 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.allocationSize(value.`spaceNode`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isPublic`) +
             FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`federated`) +
             FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
@@ -9056,7 +9030,6 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.write(value.`spaceNode`, buf)
             FfiConverterOptionalBoolean.write(value.`isPublic`, buf)
             FfiConverterOptionalBoolean.write(value.`membersOnly`, buf)
-            FfiConverterOptionalBoolean.write(value.`federated`, buf)
             FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
@@ -9338,12 +9311,6 @@ data class WaddleAdminChannelsUpdateArgs (
     var `membersOnly`: kotlin.Boolean?
     ,
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    var `federated`: kotlin.Boolean? = null
-    ,
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -9370,7 +9337,6 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
-            FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
         )
     }
@@ -9382,7 +9348,6 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.allocationSize(value.`channelType`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isPublic`) +
             FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`federated`) +
             FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
@@ -9393,7 +9358,6 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.write(value.`channelType`, buf)
             FfiConverterOptionalBoolean.write(value.`isPublic`, buf)
             FfiConverterOptionalBoolean.write(value.`membersOnly`, buf)
-            FfiConverterOptionalBoolean.write(value.`federated`, buf)
             FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
@@ -9414,11 +9378,6 @@ data class WaddleAdminSpaceEntry (
     var `channelCount`: kotlin.UInt
     ,
     var `memberCount`: kotlin.UInt
-    ,
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    var `federated`: kotlin.Boolean
 
 ){
 
@@ -9442,7 +9401,6 @@ public object FfiConverterTypeWaddleAdminSpaceEntry: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
-            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -9453,8 +9411,7 @@ public object FfiConverterTypeWaddleAdminSpaceEntry: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
             FfiConverterUInt.allocationSize(value.`channelCount`) +
-            FfiConverterUInt.allocationSize(value.`memberCount`) +
-            FfiConverterBoolean.allocationSize(value.`federated`)
+            FfiConverterUInt.allocationSize(value.`memberCount`)
     )
 
     override fun write(value: WaddleAdminSpaceEntry, buf: ByteBuffer) {
@@ -9465,7 +9422,6 @@ public object FfiConverterTypeWaddleAdminSpaceEntry: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.write(value.`iconUrl`, buf)
             FfiConverterUInt.write(value.`channelCount`, buf)
             FfiConverterUInt.write(value.`memberCount`, buf)
-            FfiConverterBoolean.write(value.`federated`, buf)
     }
 }
 
@@ -9519,11 +9475,6 @@ data class WaddleAdminSpaceRef (
     var `description`: kotlin.String?
     ,
     var `iconUrl`: kotlin.String?
-    ,
-    /**
-     * Whether accounts at other servers may reach it.
-     */
-    var `federated`: kotlin.Boolean
 
 ){
 
@@ -9545,7 +9496,6 @@ public object FfiConverterTypeWaddleAdminSpaceRef: FfiConverterRustBuffer<Waddle
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
-            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -9554,8 +9504,7 @@ public object FfiConverterTypeWaddleAdminSpaceRef: FfiConverterRustBuffer<Waddle
             FfiConverterString.allocationSize(value.`spaceNode`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
-            FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
-            FfiConverterBoolean.allocationSize(value.`federated`)
+            FfiConverterOptionalString.allocationSize(value.`iconUrl`)
     )
 
     override fun write(value: WaddleAdminSpaceRef, buf: ByteBuffer) {
@@ -9564,7 +9513,6 @@ public object FfiConverterTypeWaddleAdminSpaceRef: FfiConverterRustBuffer<Waddle
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalString.write(value.`iconUrl`, buf)
-            FfiConverterBoolean.write(value.`federated`, buf)
     }
 }
 
@@ -9576,12 +9524,6 @@ data class WaddleAdminSpacesCreateArgs (
     var `description`: kotlin.String?
     ,
     var `iconUrl`: kotlin.String?
-    ,
-    /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    var `federated`: kotlin.Boolean? = null
     ,
     /**
      * Bare domain of the co-hosted tenant the command administers; omitted
@@ -9607,7 +9549,6 @@ public object FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
-            FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
         )
     }
@@ -9616,7 +9557,6 @@ public object FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`federated`) +
             FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
@@ -9624,7 +9564,6 @@ public object FfiConverterTypeWaddleAdminSpacesCreateArgs: FfiConverterRustBuffe
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalString.write(value.`iconUrl`, buf)
-            FfiConverterOptionalBoolean.write(value.`federated`, buf)
             FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
@@ -9866,12 +9805,6 @@ data class WaddleAdminSpacesUpdateArgs (
     var `iconUrl`: kotlin.String?
     ,
     /**
-     * Whether accounts at other servers may reach it; omitted keeps the
-     * setting (create: the server's default).
-     */
-    var `federated`: kotlin.Boolean? = null
-    ,
-    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -9897,7 +9830,6 @@ public object FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
-            FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
         )
     }
@@ -9908,7 +9840,6 @@ public object FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`federated`) +
             FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
@@ -9918,7 +9849,6 @@ public object FfiConverterTypeWaddleAdminSpacesUpdateArgs: FfiConverterRustBuffe
             FfiConverterOptionalString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalString.write(value.`iconUrl`, buf)
-            FfiConverterOptionalBoolean.write(value.`federated`, buf)
             FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }

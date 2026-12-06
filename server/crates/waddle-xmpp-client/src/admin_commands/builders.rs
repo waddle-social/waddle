@@ -62,12 +62,6 @@ fn push_opt_text(fields: &mut Vec<Field>, var: &str, value: Option<&str>) {
     }
 }
 
-fn push_opt_bool(fields: &mut Vec<Field>, var: &str, value: Option<bool>) {
-    if let Some(value) = value {
-        fields.push(boolean(var, value));
-    }
-}
-
 fn push_opt_page(fields: &mut Vec<Field>, page_size: Option<u32>, after_cursor: Option<&str>) {
     if let Some(page_size) = page_size {
         fields.push(text_single("page_size", &page_size.to_string()));
@@ -104,7 +98,6 @@ pub fn build_admin_spaces_create_iq(server_domain: &str, args: &AdminSpacesCreat
     let mut fields = vec![text_single("name", &args.name)];
     push_opt_text(&mut fields, "description", args.description.as_deref());
     push_opt_text(&mut fields, "icon_url", args.icon_url.as_deref());
-    push_opt_bool(&mut fields, "federated", args.federated);
     command_iq(server_domain, NODE_ADMIN_SPACES_CREATE, fields)
 }
 
@@ -116,7 +109,6 @@ pub fn build_admin_spaces_update_iq(server_domain: &str, args: &AdminSpacesUpdat
     push_opt_text(&mut fields, "name", args.name.as_deref());
     push_opt_text(&mut fields, "description", args.description.as_deref());
     push_opt_text(&mut fields, "icon_url", args.icon_url.as_deref());
-    push_opt_bool(&mut fields, "federated", args.federated);
     command_iq(server_domain, NODE_ADMIN_SPACES_UPDATE, fields)
 }
 
@@ -186,7 +178,6 @@ pub fn build_admin_channels_create_iq(
     if let Some(members_only) = args.members_only {
         fields.push(boolean("members_only", members_only));
     }
-    push_opt_bool(&mut fields, "federated", args.federated);
     command_iq(server_domain, NODE_ADMIN_CHANNELS_CREATE, fields)
 }
 
@@ -206,7 +197,6 @@ pub fn build_admin_channels_update_iq(
     if let Some(members_only) = args.members_only {
         fields.push(boolean("members_only", members_only));
     }
-    push_opt_bool(&mut fields, "federated", args.federated);
     command_iq(server_domain, NODE_ADMIN_CHANNELS_UPDATE, fields)
 }
 

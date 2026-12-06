@@ -128,7 +128,6 @@ impl SpaceForm {
             name: required_name(&self.name)?,
             description: optional(&self.description),
             icon_url: optional(&self.icon_url),
-            federated: None,
             tenant_domain: None,
         })
     }
@@ -145,7 +144,6 @@ impl SpaceForm {
             name: changed(Some(&original.name), &name),
             description: changed(original.description.as_deref(), &self.description),
             icon_url: changed(original.icon_url.as_deref(), &self.icon_url),
-            federated: None,
             tenant_domain: None,
         };
         let nothing = args.name.is_none() && args.description.is_none() && args.icon_url.is_none();
@@ -237,7 +235,6 @@ impl ChannelForm {
             space_node: Some(space.space_node.clone()),
             is_public: Some(self.is_public),
             members_only: Some(self.members_only),
-            federated: None,
             tenant_domain: None,
         })
     }
@@ -255,7 +252,6 @@ impl ChannelForm {
                 .then(|| self.channel_type.clone()),
             is_public: (self.is_public != original.is_public).then_some(self.is_public),
             members_only: (self.members_only != original.members_only).then_some(self.members_only),
-            federated: None,
             tenant_domain: None,
         };
         let nothing = args.name.is_none()
@@ -856,7 +852,6 @@ mod tests {
             icon_url: None,
             channel_count: 2,
             member_count: 1,
-            federated: false,
         }
     }
 
@@ -868,7 +863,6 @@ mod tests {
             channel_type: "text".to_string(),
             is_public: true,
             members_only: false,
-            federated: false,
             occupant_count: 3,
             owner_count: 1,
             admin_count: 0,

@@ -177,7 +177,6 @@ pub fn parse_admin_spaces_list_result(iq: &Element) -> ParseResult<AdminSpacesLi
             icon_url: field_text_opt(item, "icon_url"),
             channel_count: field_u32(item, "channel_count")?,
             member_count: field_u32(item, "member_count")?,
-            federated: field_bool(item, "federated")?,
         });
     }
     Ok(AdminSpacesListResult {
@@ -199,7 +198,6 @@ pub fn parse_admin_space_ref_result(iq: &Element) -> ParseResult<AdminSpaceRef> 
         name: field_text_required(form, "name")?,
         description: field_text_opt(form, "description"),
         icon_url: field_text_opt(form, "icon_url"),
-        federated: field_bool(form, "federated")?,
     })
 }
 
@@ -258,7 +256,6 @@ pub fn parse_admin_channels_list_result(iq: &Element) -> ParseResult<AdminChanne
             channel_type: field_text_required(item, "channel_type")?,
             is_public: field_bool(item, "is_public")?,
             members_only: field_bool(item, "members_only")?,
-            federated: field_bool(item, "federated")?,
             occupant_count: field_u32(item, "occupant_count")?,
             owner_count: field_u32(item, "owner_count")?,
             admin_count: field_u32(item, "admin_count")?,
@@ -286,7 +283,6 @@ pub fn parse_admin_channel_ref_result(iq: &Element) -> ParseResult<AdminChannelR
         channel_type: field_text_required(form, "channel_type")?,
         is_public: field_bool(form, "is_public")?,
         members_only: field_bool(form, "members_only")?,
-        federated: field_bool(form, "federated")?,
     })
 }
 

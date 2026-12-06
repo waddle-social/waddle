@@ -627,8 +627,6 @@ export interface WasmAdminSpaceListEntry {
   icon_url?: string | null;
   channel_count: number;
   member_count: number;
-  /** Whether accounts at other servers may reach it. */
-  federated?: boolean;
 }
 
 export interface WasmAdminSpacesListResult {
@@ -642,8 +640,6 @@ export interface WasmAdminSpaceRef {
   name: string;
   description?: string | null;
   icon_url?: string | null;
-  /** Whether accounts at other servers may reach it. */
-  federated?: boolean;
 }
 
 export interface WasmAdminSpaceMemberEntry {
@@ -673,8 +669,6 @@ export interface WasmAdminChannelListEntry {
   channel_type: WasmAdminChannelType;
   is_public: boolean;
   members_only: boolean;
-  /** Whether accounts at other servers may reach it. */
-  federated?: boolean;
   occupant_count: number;
   owner_count: number;
   admin_count: number;
@@ -694,8 +688,6 @@ export interface WasmAdminChannelRef {
   channel_type: WasmAdminChannelType;
   is_public: boolean;
   members_only: boolean;
-  /** Whether accounts at other servers may reach it. */
-  federated?: boolean;
 }
 
 export interface WasmAdminChannelOccupantEntry {
