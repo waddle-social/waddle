@@ -255,6 +255,12 @@ fn build_ports(ws: &WaddleServer) -> Vec<ContainerPort> {
             ..ContainerPort::default()
         });
     }
+    ports.push(ContainerPort {
+        name: Some(crate::tenant_serving::ADMIN_PORT_NAME.to_owned()),
+        container_port: crate::tenant_serving::ADMIN_PORT,
+        protocol: Some("TCP".to_owned()),
+        ..ContainerPort::default()
+    });
     if ws.spec.s2s.enabled {
         ports.push(ContainerPort {
             name: Some("xmpp-s2s".to_owned()),

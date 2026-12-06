@@ -42,6 +42,9 @@ pub mod tenant_projection;
 pub mod tenant_s2s_tls;
 /// Per-tenant secret directories mounted into the server pod.
 pub mod tenant_secrets;
+
+/// Server-reported tenant serving state.
+pub mod tenant_serving;
 /// Tombstones of deleted tenants and the purge requests they carry to the server.
 pub mod tenant_tombstone;
 /// Cryptographic generators, redacted secret wrappers, and keypool validators.
