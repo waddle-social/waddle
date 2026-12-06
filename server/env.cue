@@ -85,13 +85,6 @@ let _nextestTask = schema.#Task & {
 }
 
 let _chartInputs = ["charts/waddle-server/**"]
-let _gitopsWaddleServerInputs = [
-	schema.#ModuleFiles & {paths: [
-		"infrastructure/waddle.cloud/gitops/waddle-server/**",
-		"infrastructure/waddle.cloud/gitops/waddle-server-source.yaml",
-		"infrastructure/waddle.cloud/gitops/kustomization-infra-waddle-server.yaml",
-	]},
-]
 
 // Repository paths whose change must reach waddle-next as an operator build
 // before a server image from the same commit does: the operator renders the
@@ -1029,7 +1022,7 @@ schema.#Project & {
 			args: ["-c", #"""
 					set -euo pipefail
 
-					python3 -m unittest discover -s scripts -p 'test_cutover_*.py'
+					python3 -m unittest discover -s scripts -p 'test_cutover_guard.py'
 					python3 -m unittest discover -s scripts -p 'test_publish_chart.py'
 					python3 -m unittest discover -s scripts -p 'test_chart_shutdown_budget.py'
 					python3 -m unittest discover -s scripts -p 'test_observer_release.py'
@@ -1058,10 +1051,6 @@ schema.#Project & {
 					)
 
 					cue vet .
-					cue vet . ../infrastructure/waddle.cloud/gitops/waddle-server/spicedb-config-external-secret.yaml -d '#SpiceDbExternalSecret'
-					for manifest in ../infrastructure/waddle.cloud/gitops/waddle-server/*external-secret.yaml; do
-					  cue vet . "${manifest}" -d '#ExternalSecretNoDefaultPassword'
-					done
 
 					if helm template waddle-server charts/waddle-server \
 					  --namespace waddle \
@@ -1269,7 +1258,7 @@ schema.#Project & {
 					  -t jevJudgmentsDigest="${jev_judgments_digest}" > "${modules_yaml}"
 					python3 scripts/observer_release.py validate < "${modules_yaml}"
 				"""#]
-			inputs: list.Concat([_chartInputs, _gitopsWaddleServerInputs, _deploymentInputs, ["scripts/*cutover*.py", "scripts/*publish_chart.py", "scripts/test_chart_shutdown_budget.py", "scripts/*operator_rollout_gate.py", "crates/waddle-server/src/shutdown_deadline.rs"]])
+			inputs: list.Concat([_chartInputs, _deploymentInputs, ["scripts/test_cutover_guard.py", "scripts/*publish_chart.py", "scripts/test_chart_shutdown_budget.py", "scripts/*operator_rollout_gate.py", "crates/waddle-server/src/shutdown_deadline.rs"]])
 		}
 
 		buildContainerImage: schema.#Task & {
@@ -1417,13 +1406,8 @@ schema.#Project & {
 					  -t githubDigest="${github_digest:?missing github digest}" \
 					  -t jevJudgmentsDigest="${jev_judgments_digest:?missing jev-judgments digest}" > "${modules_yaml}"
 					python3 scripts/observer_release.py validate < "${modules_yaml}"
-
-					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops-waddle-server:latest \
-					  --path=../infrastructure/waddle.cloud/gitops/waddle-server \
-					  --source="$(git config --get remote.origin.url)" \
-					  --revision="${SHORT_SHA}"
 				"""#]
-			inputs: list.Concat([_nixInputs, _chartInputs, _gitopsWaddleServerInputs, _deploymentInputs, ["scripts/cutover_revisions.py", "scripts/publish_chart.py"]])
+			inputs: list.Concat([_nixInputs, _chartInputs, _deploymentInputs, ["scripts/publish_chart.py"]])
 			outputs: ["target/digests/**"]
 			dependsOn: [
 				tasks.fmt,
@@ -1490,8 +1474,8 @@ schema.#Project & {
 					  --artifact ghcr.io/waddle-social/waddle/gitops-waddle-operator:latest \
 					  -- \#(strings.Join(_operatorRolloutPaths, " "))
 
-					# Extension digests come from the same sources as the legacy
-					# gitops-waddle-server publish: publishContainerImage pushed
+					# Extension digests come from the same sources as the
+					# server publish: publishContainerImage pushed
 					# ai-chatbot as extensions/ai-chatbot:sha-<short>, while the
 					# jev-judgments observer is the deliberately released artifact
 					# pinned in observer-release.json.

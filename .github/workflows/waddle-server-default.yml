@@ -73,12 +73,7 @@ on:
     - flake.nix/**
     - infrastructure/waddle.cloud/env.cue
     - infrastructure/waddle.cloud/env.cue/**
-    - infrastructure/waddle.cloud/gitops/kustomization-infra-waddle-server.yaml
-    - infrastructure/waddle.cloud/gitops/kustomization-infra-waddle-server.yaml/**
     - infrastructure/waddle.cloud/gitops/waddle-next-server-image/**
-    - infrastructure/waddle.cloud/gitops/waddle-server-source.yaml
-    - infrastructure/waddle.cloud/gitops/waddle-server-source.yaml/**
-    - infrastructure/waddle.cloud/gitops/waddle-server/**
     - infrastructure/waddle.cloud/rules/mimir/**
     - infrastructure/waddle.cloud/rules/mimir/waddle-reliability.yaml
     - infrastructure/waddle.cloud/rules/mimir/waddle-reliability.yaml/**
@@ -133,8 +128,6 @@ on:
     - server/rust-toolchain.toml
     - server/rust-toolchain.toml/**
     - server/scripts/**
-    - server/scripts/cutover_revisions.py
-    - server/scripts/cutover_revisions.py/**
     - server/scripts/observer_release.py
     - server/scripts/observer_release.py/**
     - server/scripts/operator_rollout_gate.py
@@ -143,6 +136,8 @@ on:
     - server/scripts/publish_chart.py/**
     - server/scripts/test_chart_shutdown_budget.py
     - server/scripts/test_chart_shutdown_budget.py/**
+    - server/scripts/test_cutover_guard.py
+    - server/scripts/test_cutover_guard.py/**
     - server/scripts/test_default_publish_graph.py
     - server/scripts/test_default_publish_graph.py/**
     - server/scripts/test_observer_release.py
