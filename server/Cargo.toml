@@ -168,6 +168,15 @@ codegen-units = 16
 opt-level = 1
 strip = false
 debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+# Keep debug assertions and overflow checks on workspace crates without
+# paying their runtime cost (or tripping upstream asserts) inside
+# third-party crates such as turso and wasmtime's Cranelift verifier.
+[profile.ci-test.package."*"]
+debug-assertions = false
+overflow-checks = false
 
 [profile.dev]
 opt-level = 0

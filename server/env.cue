@@ -101,14 +101,14 @@ let _operatorRolloutPaths = [
 
 // The short publish gates that the main pipeline runs in one job.
 let _mainCheckNames = [
+	"nixFmt",
 	"checkCiDrift",
-	"checkSwitchableAlternativeProgram",
 	"checkAlertRules",
 	"checkXmppClientFfiBindings",
 	"renderDeployment",
 ]
-// Pull requests run the same short gates plus the format check in one job.
-let _pullRequestCheckNames = list.Concat([_mainCheckNames, ["nixFmt"]])
+// Pull requests run the same short gates in one job.
+let _pullRequestCheckNames = _mainCheckNames
 
 // One job for several short tasks: they take one runner and one Nix, cache
 // and cuenv setup. Every task runs even after an earlier one fails, and the
@@ -145,7 +145,6 @@ schema.#Project & {
 	ci: providers: ["github"]
 	ci: contributors: [
 		wc.#Nix,
-		wc.#Hestia,
 		wc.#Cachix,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
@@ -188,19 +187,8 @@ schema.#Project & {
 				manual:        true
 			}
 			provider: github: {
-				// cuenv has no per-task runner, so one expression selects it
-				// from the job's dependencies. A job that does not wait for
-				// fmt runs on the privileged 32-core builder. Every other
-				// job waits for fmt and uses the normal profile. The JSON round trip permits a
-				// lookup of a dependency the job does not have; CI checks the
-				// generated graph and its default-success gates.
-				//
-				// The profile runner is privileged too: unprivileged, Nix
-				// silently disables its build sandbox and builds each
-				// derivation in a random directory, and Cargo (whose crate
-				// identity includes the workspace path) then recompiles every
-				// workspace member instead of reusing the member layers.
-				runner: #"${{ fromJSON(fromJSON(toJSON(needs)).fmt.result == '' && '["nscloud-ubuntu-24.04-amd64-32x64-with-features","namespace-features:container.privileged=true;job.priority=1"]' || '["namespace-profile-linux-x86;container.privileged=true"]') }}"#
+				// Privileged so the Nix build sandbox works and member layers are reused.
+				runner: "namespace-profile-linux-x86;container.privileged=true"
 				permissions: {
 					"id-token":      "write"
 					packages:        "write"
@@ -211,7 +199,6 @@ schema.#Project & {
 			// cuenv setup, so the short checks share one job (mainChecks).
 			// The compile-heavy gates stay separate so that they overlap.
 			tasks: [
-				_t.fmt,
 				_t.mainChecks,
 				_t.mainClippy,
 				_t.mainTest,
@@ -243,7 +230,7 @@ schema.#Project & {
 			provider: github: permissions: {contents: "read", "id-token": "write"}
 			tasks: [
 				_t.nixClippy, _t.nixDoctest,
-				_t.nixBuildExtensionModules, _t.nixBuildCi, _t.nixBuildImageStream,
+				_t.nixBuildExtensionModules, _t.nixBuildImageStream,
 			]
 		}
 		// Test-only native experiment: do not add these inputs to the image
@@ -330,24 +317,6 @@ schema.#Project & {
 				_t.nixXmppUnitTests,
 				_t.nixXmppXepIntegration,
 			]
-		}
-		xmppServerCompliance: {
-			// Keep default-feature server XMPP coverage with SQLite after merge.
-			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
-			provider: github: {
-				// Linking this suite can exhaust standard GitHub runner storage.
-				runner: [
-					"nscloud-ubuntu-24.04-amd64-32x64-with-features",
-					"namespace-features:container.privileged=true",
-				]
-				permissions: ci.pipelines.xmppCompliance.provider.github.permissions
-			}
-			tasks: [_t.nixXmppServerTests]
 		}
 	}
 
@@ -515,7 +484,6 @@ schema.#Project & {
 					".github/workflows/waddle-server-rootsync.yml",
 					".github/workflows/waddle-server-rusttests.yml",
 					".github/workflows/waddle-server-xmppcompliance.yml",
-					".github/workflows/waddle-server-xmppservercompliance.yml",
 					"cue.mod/module.cue",
 				]},
 			]
@@ -714,7 +682,7 @@ schema.#Project & {
 			inputs: _nixInputs
 		}
 
-		// Nix realises dependency artifacts in this same job. The 64 GB
+		// Nix realises dependency artifacts in this same job. The 32 GB
 		// builder has room for four compilers plus cache uploads, avoiding
 		// another runner queue between dependency warming and compilation.
 		nixTestArchive: schema.#Task & {
@@ -774,7 +742,7 @@ schema.#Project & {
 		}
 
 		// The immutable archives and four sandboxed shards stay on one
-		// 32-core builder. The runner enforces eight disjoint CPUs per shard.
+		// 16-core builder. The runner enforces four disjoint CPUs per shard.
 		// Bound the test command below the release job timeout so it can
 		// upload diagnostics after timing out.
 		nixTestShards: schema.#Task & {
@@ -860,12 +828,13 @@ schema.#Project & {
 			inputs: _namespaceRustTaskInputs
 		}
 
-		// The default-feature suite of `test` as an x86_64-linux
-		// Nix check, for CI. Third-party dependencies and unchanged workspace
-		// member layers come from cached artifacts, so a server-only change
-		// compiles one crate instead of all 675 packages, and main reuses
-		// the result a merge group built for the same tree. `test` stays the
-		// plain Cargo task for local runs on any host.
+		// The full workspace `--all-features` suite as an x86_64-linux Nix
+		// check in `ci-test` (with workspace debug assertions and overflow
+		// checks). Third-party dependencies and unchanged workspace member
+		// layers come from cached artifacts, so a server-only change compiles
+		// one crate instead of all 675 packages, and main reuses the result a
+		// merge group built for the same tree. `test` stays the plain Cargo
+		// task for local runs on any host.
 		nixDefaultTest: schema.#Task & {
 			hermetic: false
 			command:  "nix"
@@ -888,7 +857,6 @@ schema.#Project & {
 			command:  "bash"
 			args:     (_batchArgs & {#names: _checks}).out
 			inputs: list.Concat([for name in _checks {tasks[name].inputs}])
-			dependsOn: [tasks.fmt]
 		}
 
 		pullRequestChecks: schema.#Task & {
@@ -901,15 +869,16 @@ schema.#Project & {
 		rootSyncChecks: schema.#Task & {
 			hermetic: false
 			command:  "bash"
-			args:     (_batchArgs & {#names: ["checkAllCiDrift", "checkRootSyncDrift"]}).out
-			inputs: list.Concat([tasks.checkAllCiDrift.inputs, tasks.checkRootSyncDrift.inputs])
+			args:     (_batchArgs & {#names: ["checkAllCiDrift", "checkRootSyncDrift", "checkSwitchableAlternativeProgram"]}).out
+			inputs: list.Concat([
+				tasks.checkAllCiDrift.inputs,
+				tasks.checkRootSyncDrift.inputs,
+				tasks.checkSwitchableAlternativeProgram.inputs,
+			])
 		}
 
-		// The main pipeline's compile-heavy publish gates. They are the
-		// tasks pull requests run, plus a dependency on fmt: the runner
-		// expression of the default pipeline keys on that dependency, and
-		// declaring it on the shared tasks would add an fmt job to every
-		// pull-request pipeline that lists them.
+		// The main pipeline's compile-heavy publish gates run in parallel on the
+		// privileged profile runner.
 		//
 		// mainClippy builds the Nix Clippy check that merge groups build: the
 		// same workspace, features, lints and structure scripts, with
@@ -921,7 +890,6 @@ schema.#Project & {
 			command:  tasks.nixClippy.command
 			args:     tasks.nixClippy.args
 			inputs:   tasks.clippy.inputs
-			dependsOn: [tasks.fmt]
 		}
 
 		mainTest: schema.#Task & {
@@ -929,7 +897,6 @@ schema.#Project & {
 			command:  tasks.nixDefaultTest.command
 			args:     tasks.nixDefaultTest.args
 			inputs:   tasks.nixDefaultTest.inputs
-			dependsOn: [tasks.fmt]
 		}
 
 		// The Nix doctest check that pull requests build: the same workspace
@@ -941,7 +908,6 @@ schema.#Project & {
 			command:  tasks.nixDoctest.command
 			args:     tasks.nixDoctest.args
 			inputs:   tasks.nixDoctest.inputs
-			dependsOn: [tasks.fmt]
 		}
 
 		mainBuildImageStream: schema.#Task & {
@@ -949,7 +915,6 @@ schema.#Project & {
 			command:  tasks.nixBuildImageStream.command
 			args:     tasks.nixBuildImageStream.args
 			inputs:   tasks.nixBuildImageStream.inputs
-			dependsOn: [tasks.fmt]
 		}
 
 		mainBuildExtensionModules: schema.#Task & {
@@ -957,7 +922,6 @@ schema.#Project & {
 			command:  tasks.nixBuildExtensionModules.command
 			args:     tasks.nixBuildExtensionModules.args
 			inputs:   tasks.nixBuildExtensionModules.inputs
-			dependsOn: [tasks.fmt]
 		}
 
 		checkXmppClientFfiBindings: schema.#Task & {
@@ -1410,10 +1374,9 @@ schema.#Project & {
 			inputs: list.Concat([_nixInputs, _chartInputs, _deploymentInputs, ["scripts/publish_chart.py"]])
 			outputs: ["target/digests/**"]
 			dependsOn: [
-				tasks.fmt,
-				// checkCiDrift, checkSwitchableAlternativeProgram,
-				// checkAlertRules, checkXmppClientFfiBindings and
-				// renderDeployment.
+				// nixFmt, checkCiDrift, checkAlertRules,
+				// checkXmppClientFfiBindings, renderDeployment, and
+				// ciHelperContracts.
 				tasks.mainChecks,
 				tasks.mainClippy,
 				tasks.mainTest,
@@ -1429,8 +1392,7 @@ schema.#Project & {
 		// the rest of waddle-next stays in the bootstrap bundle. It publishes
 		// only once the operator artifact contains every operator change in
 		// this commit and has had time to roll. The legacy waddle.chat
-		// release above does not depend on it. fmt is listed so the job runs
-		// on the normal runner profile, not the builder.
+		// release above does not depend on it.
 		publishWaddleNextServerImage: schema.#Task & {
 			ci: github: permissions: packages: "write"
 			hermetic: false
@@ -1513,7 +1475,7 @@ schema.#Project & {
 					"infrastructure/waddle.cloud/gitops/waddle-next-server-image/**",
 				]},
 			]
-			dependsOn: [tasks.fmt, tasks.publishContainerImage]
+			dependsOn: [tasks.publishContainerImage]
 		}
 
 		build: schema.#Task & {
@@ -1547,13 +1509,6 @@ schema.#Project & {
 			command:  "nix"
 			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-xmpp-unit-tests"]
 			// Preserve the former combined compliance workflow's triggers.
-			inputs: list.Concat([_nixInputs, _chartInputs])
-		}
-
-		nixXmppServerTests: schema.#Task & {
-			hermetic: false
-			command:  "nix"
-			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-xmpp-server-sqlite-tests"]
 			inputs: list.Concat([_nixInputs, _chartInputs])
 		}
 

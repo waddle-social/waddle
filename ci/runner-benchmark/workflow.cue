@@ -42,7 +42,7 @@ let _setupSteps = [
 		shell: "bash"
 		run:   "nohup \(_usage) sample --output \"$RUNNER_TEMP/samples.jsonl\" >/dev/null 2>&1 &"
 	},
-	for contributor in [wc.#Nix, wc.#Hestia]
+	for contributor in [wc.#Nix]
 	for task in contributor.tasks {
 		name: task.label
 		uses: task.provider.github.uses

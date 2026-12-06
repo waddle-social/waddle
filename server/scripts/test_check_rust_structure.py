@@ -60,5 +60,45 @@ class ImportPolicyTests(unittest.TestCase):
         self.assertEqual(len(structure.violations(source)), 1)
 
 
+class DoctestGuardTests(unittest.TestCase):
+    def test_non_runnable_fences_are_allowed(self):
+        source = "\n".join([
+            "//! ```text",
+            "//! hello",
+            "//! ```",
+            "/// ```ignore",
+            "/// let x = 1;",
+            "/// ```",
+            "/// ```no_run",
+            "/// let y = 2;",
+            "/// ```",
+            "/// ```compile_fail",
+            "/// broken();",
+            "/// ```",
+            "/// ```sql",
+            "/// SELECT 1;",
+            "/// ```",
+            "//! ```json",
+            '//! {"ok": true}',
+            "//! ```",
+        ])
+        self.assertEqual(structure.doctest_violations(source), [])
+
+    def test_runnable_doctest_fences_are_rejected_and_closers_ignored(self):
+        source = "\n".join([
+            "/// ```",
+            "/// let a = 1;",
+            "/// ```",
+            "/// ```rust",
+            "/// let b = 2;",
+            "/// ```",
+            "/// ```rust,should_panic",
+            "/// panic!();",
+            "/// ```",
+        ])
+        failures = structure.doctest_violations(source)
+        self.assertEqual([line for line, _ in failures], [1, 4, 7])
+
+
 if __name__ == "__main__":
     unittest.main()

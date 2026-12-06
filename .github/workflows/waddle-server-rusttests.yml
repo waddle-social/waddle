@@ -16,7 +16,7 @@ jobs:
     name: nixTest (compile and four isolated shards)
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v') }}
     runs-on:
-      - nscloud-ubuntu-24.04-amd64-32x64-with-features
+      - nscloud-ubuntu-24.04-amd64-16x32-with-features
       - namespace-features:container.privileged=true;job.priority=1
     timeout-minutes: 60
     permissions:
@@ -32,18 +32,6 @@ jobs:
         uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
         with:
           extra-conf: accept-flake-config = true
-      - name: Setup Hestia Nix Cache
-        uses: Mic92/hestia@fb239a2f72d4b6e26eec5425f289dea23b27a527
-        with:
-          version: v2.0.0
-          upstream-cache-filter: "true"
-          drain-timeout: "900"
-      - name: Setup Cachix
-        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
-        with:
-          name: ${{ vars.CACHIX_CACHE_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: Validate CI helper contracts
         shell: bash
         run: bash server/scripts/check-ci-helper-contracts.sh

@@ -161,6 +161,45 @@ def violations(source: str) -> list[tuple[int, str]]:
     return failures
 
 
+DOCTEST_FENCE = re.compile(r"^\s*(?:///|//!)\s*(`{3,})(.*)$")
+RUNNABLE_DOCTEST_TOKENS = frozenset({
+    "rust",
+    "should_panic",
+    "edition2015",
+    "edition2018",
+    "edition2021",
+    "edition2024",
+    "standalone_crate",
+})
+
+
+def doctest_violations(source: str) -> list[tuple[int, str]]:
+    """Reject runnable doctest code fences where CI runs --exclude waddle-server."""
+    failures: list[tuple[int, str]] = []
+    open_fence_len = 0
+    for line_no, raw_line in enumerate(source.splitlines(), 1):
+        match = DOCTEST_FENCE.match(raw_line)
+        if not match:
+            if open_fence_len and not raw_line.lstrip().startswith(("///", "//!")):
+                open_fence_len = 0
+            continue
+        fence_len = len(match.group(1))
+        info = match.group(2).strip()
+        if open_fence_len:
+            if not info and fence_len >= open_fence_len:
+                open_fence_len = 0
+            continue
+        open_fence_len = fence_len
+        tokens = [token for token in re.split(r"[\s,]+", info) if token]
+        if not tokens or all(token in RUNNABLE_DOCTEST_TOKENS for token in tokens):
+            failures.append((
+                line_no,
+                "runnable doctest in crates/waddle-server/src is skipped by CI (--exclude waddle-server); "
+                "mark fence with ignore/text or move the test to tests/it/",
+            ))
+    return failures
+
+
 def rust_files(root: Path, server_only: bool) -> list[Path]:
     server = root / "server" if (root / "server").is_dir() else root
     directories = [server / "crates", server / "extensions"]
@@ -177,13 +216,18 @@ def main() -> int:
     parser.add_argument("--server-only", action="store_true")
     args = parser.parse_args()
     root = args.root.resolve()
+    server_src = (root / "server" if (root / "server").is_dir() else root) / "crates" / "waddle-server" / "src"
     failures = []
     files = rust_files(root, args.server_only)
     if not files:
         parser.error("no Rust source files found beneath the supplied root")
     for path in files:
-        for line, message in violations(path.read_text()):
+        text = path.read_text()
+        for line, message in violations(text):
             failures.append(f"{path.relative_to(root)}:{line}: {message}")
+        if path.is_relative_to(server_src):
+            for line, message in doctest_violations(text):
+                failures.append(f"{path.relative_to(root)}:{line}: {message}")
     if failures:
         print("\n".join(failures))
         return 1

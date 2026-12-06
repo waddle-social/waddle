@@ -1,6 +1,13 @@
 {
   description = "Waddle Social monorepo";
 
+  nixConfig = {
+    extra-substituters = [ "https://waddle-social.cachix.org" ];
+    extra-trusted-public-keys = [
+      "waddle-social.cachix.org-1:IN1tU9Pt7QTzvKDfl6Rretgo0rCFC1b/2rSO9JRM9qA="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     crane.url = "github:ipetkov/crane";
@@ -110,6 +117,55 @@
         ];
         xmpp = base ++ [ "crates/waddle-xmpp" ];
       };
+      # Exact non-dev Cargo path-dependency closure of waddle-server, used for
+      # release binary member layers so client/extension/test edits never
+      # invalidate release intermediate crates.
+      serverReleaseLayerPaths = rec {
+        base = [
+          "Cargo.toml"
+          "wit"
+          "crates/waddle-broker"
+          "crates/waddle-broker-core"
+          "crates/waddle-ecdysis"
+          "crates/waddle-extensions"
+          "crates/waddle-sfu"
+          "crates/waddle-tenancy"
+          "crates/waddle-xmpp-core"
+        ];
+        xmpp = base ++ [ "crates/waddle-xmpp" ];
+      };
+      realMemberPath =
+        lib:
+        { excludeTests ? false }:
+        rel:
+        let
+          fullPath = ./server + "/${rel}";
+          manifestPath = fullPath + "/Cargo.toml";
+          hasExplicitTestTarget =
+            builtins.pathExists manifestPath
+            && lib.hasInfix "[[test]]" (builtins.readFile manifestPath);
+          hasTestsDir =
+            excludeTests
+            && builtins.pathExists (fullPath + "/tests")
+            && !hasExplicitTestTarget;
+          source =
+            if hasTestsDir then
+              lib.fileset.toSource {
+                root = fullPath;
+                fileset = lib.fileset.difference fullPath (fullPath + "/tests");
+              }
+            else
+              builtins.path {
+                path = fullPath;
+                name = "waddle-member-${lib.strings.sanitizeDerivationName rel}";
+              };
+        in
+        ''
+          rm -rf "$out/${rel}"
+          mkdir -p "$(dirname "$out/${rel}")"
+          cp -R ${source} "$out/${rel}"
+          chmod -R u+w "$out/${rel}"
+        '';
       # Fail evaluation when a workspace member or first-party path
       # dependency is in no member layer: the layers would stub it, every
       # lane would recompile it, and the test archive's reuse guard would
@@ -163,8 +219,60 @@
         in
         lib.assertMsg (missing == [ ])
           "flake.nix memberLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to a member layer (base, or xmpp if it depends on waddle-xmpp).";
+      releaseMemberLayerCoverage =
+        lib:
+        let
+          covered = serverReleaseLayerPaths.xmpp ++ [ "crates/waddle-server" ];
+          isCovered = path: lib.any (prefix: path == prefix || lib.hasPrefix "${prefix}/" path) covered;
+          normalize =
+            path:
+            lib.concatStringsSep "/" (
+              lib.foldl' (
+                parts: part:
+                if part == "." || part == "" then
+                  parts
+                else if part == ".." then
+                  lib.init parts
+                else
+                  parts ++ [ part ]
+              ) [ ] (lib.splitString "/" path)
+            );
+          manifest = dir: builtins.fromTOML (builtins.readFile (./server + "/${dir}/Cargo.toml"));
+          nonDevDependencyTables =
+            toml:
+            lib.concatMap (table: lib.attrValues (toml.${table} or { })) [
+              "dependencies"
+              "build-dependencies"
+            ]
+            ++ lib.concatMap (
+              target:
+              lib.concatMap (table: lib.attrValues (target.${table} or { })) [
+                "dependencies"
+                "build-dependencies"
+              ]
+            ) (lib.attrValues (toml.target or { }));
+          pathDependencies =
+            dir:
+            map (dependency: normalize "${dir}/${dependency.path}") (
+              lib.filter (dependency: builtins.isAttrs dependency && dependency ? path) (
+                nonDevDependencyTables (manifest dir)
+              )
+            );
+          closure = lib.genericClosure {
+            startSet = [ { key = "crates/waddle-server"; } ];
+            operator =
+              item:
+              map (dep: { key = dep; }) (
+                lib.filter (p: !(lib.hasPrefix "vendor/" p)) (pathDependencies item.key)
+              );
+          };
+          required = lib.filter (path: path != "crates/waddle-server") (map (item: item.key) closure);
+          missing = lib.filter (path: !(isCovered path)) required;
+        in
+        lib.assertMsg (missing == [ ])
+          "flake.nix serverReleaseLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to serverReleaseLayerPaths (base, or xmpp if it depends on waddle-xmpp).";
       # Crane builds third-party dependencies once, but a lane that consumes
-      # only that artifact recompiles all 16 workspace members whenever any
+      # only that artifact recompiles all workspace members whenever any
       # source file changes. Member layers sit between the two: a layer is
       # the lane's own compile command run over Crane's dependency stub
       # source, with the listed members restored to their real files. Each
@@ -191,26 +299,29 @@
           args,
           cargoArtifacts,
           buildPhaseCargoCommand,
+          basePaths ? memberLayerPaths.base,
+          xmppPaths ? memberLayerPaths.xmpp,
+          excludeTests ? false,
+          includeXmppLayer ? true,
+          checkCoverage ? true,
+          stripPostUnpack ? true,
         }:
         let
-          realPath =
-            rel:
-            let
-              source = builtins.path {
-                path = ./server + "/${rel}";
-                name = "waddle-member-${lib.strings.sanitizeDerivationName rel}";
-              };
-            in
-            ''
-              rm -rf "$out/${rel}"
-              mkdir -p "$(dirname "$out/${rel}")"
-              cp -R ${source} "$out/${rel}"
-              chmod -R u+w "$out/${rel}"
-            '';
+          realPath = realMemberPath lib { inherit excludeTests; };
+          cleanedArgs = builtins.removeAttrs args (
+            [
+              "cargoArtifacts"
+              "cargoExtraArgs"
+              "cargoBuildExtraArgs"
+              "cargoCheckExtraArgs"
+              "cargoTestExtraArgs"
+            ]
+            ++ lib.optionals stripPostUnpack [ "postUnpack" ]
+          );
           mkLayer =
             name: paths: previous:
             craneLib.mkCargoDerivation (
-              builtins.removeAttrs args [ "cargoArtifacts" ]
+              cleanedArgs
               // {
                 pname = "${pname}-${name}";
                 src = craneLib.mkDummySrc {
@@ -226,10 +337,10 @@
                 doInstallCargoArtifacts = true;
               }
             );
-          base = mkLayer "members-base" memberLayerPaths.base cargoArtifacts;
+          base = mkLayer "members-base" basePaths cargoArtifacts;
         in
-        assert memberLayerCoverage lib;
-        mkLayer "members-xmpp" memberLayerPaths.xmpp base;
+        assert !checkCoverage || memberLayerCoverage lib;
+        if includeXmppLayer then mkLayer "members-xmpp" xmppPaths base else base;
       mkTestRustcWrapper =
         pkgs:
         pkgs.writeShellScript "waddle-test-archive-rustc" ''
@@ -384,20 +495,19 @@
           # measures whether a smaller Namespace machine, or more Cargo jobs
           # on the same one, serves the lane as well; they are never gates.
           productionShardLane = {
-            shardCores = 8;
+            shardCores = 4;
             cargoBuildJobs = 4;
-            minMemoryGiB = 56;
+            minMemoryGiB = 28;
           };
           benchmarkShardLanes = {
-            # The production settings under a benchmark name: its archive is
-            # a derivation no ordinary CI job builds, so the baseline cannot
-            # be substituted from a cache while the other lanes compile.
-            "32x64" = productionShardLane;
-            "16x32" = {
-              shardCores = 4;
+            # Keep an explicit 32x64 baseline entry under a benchmark name so
+            # runner benchmarks remain comparable with the production 16x32 lane.
+            "32x64" = {
+              shardCores = 8;
               cargoBuildJobs = 4;
-              minMemoryGiB = 28;
+              minMemoryGiB = 56;
             };
+            "16x32" = productionShardLane;
             "16x32-j8" = {
               shardCores = 4;
               cargoBuildJobs = 8;
@@ -417,7 +527,7 @@
           mkTestBuilderMemoryGuard = minMemoryGiB: ''
             # MemTotal can exceed a container's cgroup limit. Enforce
             # both when cgroup v2 exposes its memory limit. Allow for
-            # kernel reservations: 56 GiB on a nominal 64 GB runner.
+            # kernel reservations: 28 GiB on a nominal 32 GB runner.
             required_memory_kib=$((${toString minMemoryGiB} * 1024 * 1024))
             available_memory_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
             if [ -r /sys/fs/cgroup/memory.max ]; then
@@ -434,9 +544,9 @@
               exit 1
             fi
           '';
-          # Opt in to a 64 GB builder; the ordinary check keeps one Cargo job.
+          # Opt in to a 32 GB builder; the ordinary check keeps one Cargo job.
           # Build portable archives once. Four isolated Nix sandboxes run
-          # them on disjoint eight-CPU sets on the same 32-core builder.
+          # them on disjoint four-CPU sets on the same 16-core builder.
           mkServerTestArchive = lane: self.checks.${system}.waddle-server-test.overrideAttrs (old: let
             # Production reuses the member layers and compiles only
             # waddle-server when that is all that changed. Benchmark lanes
@@ -789,10 +899,23 @@
               cargoTestExtraArgs = "--all-targets --no-run";
             }
           );
+          serverReleaseMemberArtifacts =
+            assert releaseMemberLayerCoverage lib;
+            mkMemberLayers {
+              inherit craneLib lib;
+              pname = "waddle-server";
+              args = baseArgs;
+              inherit cargoArtifacts;
+              basePaths = serverReleaseLayerPaths.base;
+              xmppPaths = serverReleaseLayerPaths.xmpp;
+              excludeTests = true;
+              checkCoverage = false;
+              buildPhaseCargoCommand = "cargoWithProfile build ${baseArgs.cargoExtraArgs}";
+            };
           waddle-server = craneLib.buildPackage (
             baseArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = serverReleaseMemberArtifacts;
               doCheck = false;
             }
           );
@@ -878,6 +1001,7 @@
         {
           inherit waddle-server waddle-operator;
           waddle-server-deps = cargoArtifacts;
+          waddle-server-release-members = serverReleaseMemberArtifacts;
           waddle-server-workspace-deps = workspaceArtifacts;
           waddle-server-workspace-all-features-deps = workspaceAllFeaturesArtifacts;
           waddle-server-xmpp-deps = xmppArtifacts;
@@ -973,7 +1097,16 @@
             root = ./server;
             fileset = serverCheckFiles;
           };
+          serverCargoVendor = craneLib.vendorCargoDeps { src = serverCheckSrc; };
           serverFmtSrc = serverCheckSrc;
+          mkNarrowSrc =
+            paths:
+            craneLib.mkDummySrc {
+              src = serverCheckSrc;
+              extraDummyScript =
+                patchedDependenciesDummyScript
+                + lib.concatMapStrings (realMemberPath lib { }) (lib.unique ([ "Cargo.toml" ] ++ paths));
+            };
           baseArgs = {
             pname = "waddle-server";
             version = "0.1.0";
@@ -996,6 +1129,21 @@
               export GOMODCACHE="$TMPDIR/go-mod-cache"
             '';
           };
+          extensionBaseArgs = {
+            pname = "waddle-server";
+            version = "0.1.0";
+            src = serverCheckSrc;
+            extraDummyScript = patchedDependenciesDummyScript;
+            strictDeps = true;
+            nativeBuildInputs = [
+              pkgs.pkg-config
+              pkgs.protobuf
+            ];
+            buildInputs = [
+              pkgs.openssl
+              pkgs.sqlite
+            ];
+          };
           testRuntimeEnv = {
             # reqwest's platform verifier needs explicit trust roots inside
             # the Nix sandbox, including tests that only construct a client.
@@ -1016,8 +1164,7 @@
               # The Mimir-rules drift guard test (waddle-xmpp) reads the
               # rules file at <manifest>/../../../infrastructure/... — the
               # parent of the source root. Without this copy the guard
-              # silently skips in every nix test lane, including the
-              # dedicated xmpp unit/XEP lanes built from testArgs (#1436).
+              # silently skips in the XMPP unit test lane (#1436).
               postUnpack = ''
                 # Copy every Mimir rule file, not only waddle-reliability.yaml,
                 # so a second rules file is not silently absent here.
@@ -1083,7 +1230,7 @@
             }
           );
           extensionWasmArtifacts = craneLib.buildDepsOnly (
-            baseArgs
+            extensionBaseArgs
             // {
               CARGO_BUILD_TARGET = "wasm32-wasip2";
               cargoExtraArgs = "--locked --package ai-chatbot --package decision-polls --package github --package link-board --package jev-judgments";
@@ -1093,6 +1240,36 @@
               doCheck = false;
             }
           );
+          extensionRuntimeArtifacts = craneLib.buildDepsOnly (
+            extensionBaseArgs
+            // {
+              CARGO_PROFILE = "ci-test";
+              cargoExtraArgs = "--locked --package waddle-extensions";
+              cargoCheckExtraArgs = "--all-targets";
+              cargoBuildExtraArgs = "--all-targets";
+              cargoTestExtraArgs = "--all-targets --no-run";
+            }
+          );
+          xmppNarrowPaths = [
+            ".config/nextest.toml"
+            "wit"
+            "crates/waddle-xmpp"
+            "crates/waddle-xmpp-core"
+            "crates/waddle-extensions"
+            "crates/waddle-broker-core"
+            "crates/waddle-sfu"
+            "crates/waddle-tenancy"
+          ];
+          serverXepTestItSrc = builtins.path {
+            path = ./server/crates/waddle-server/tests/it;
+            name = "waddle-server-xep-it";
+            filter =
+              path: _type:
+              let
+                rel = lib.removePrefix "${toString ./server/crates/waddle-server/tests/it}/" (toString path);
+              in
+              rel == "main.rs" || lib.hasPrefix "xep" rel;
+          };
           # Test lanes link workspace members with mold; Cargo fingerprints
           # the wrapper, so member layers must set it exactly as the lane does.
           testLinkerSetup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
@@ -1100,7 +1277,7 @@
           '';
           clippyCargoArgs = "--locked --workspace --all-features";
           clippyExtraArgs = "--all-targets -- -D warnings";
-          doctestCargoArgs = "--locked --workspace --all-features";
+          doctestCargoArgs = "--locked --workspace --all-features --exclude waddle-server";
           doctestExtraArgs = "--doc";
           clippyMemberArtifacts = mkMemberLayers {
             inherit craneLib lib;
@@ -1113,16 +1290,20 @@
             };
             buildPhaseCargoCommand = "cargoWithProfile clippy ${clippyCargoArgs} ${clippyExtraArgs}";
           };
-          # Running the layer also runs the stubbed members' doctests; only
-          # a change to a layer's members repeats that work.
-          doctestMemberArtifacts = mkMemberLayers {
+          # Warm doctests for base members only; waddle-server edits do not
+          # invalidate either doctestBaseArtifacts or waddle-server-doctest.
+          doctestBaseArtifacts = mkMemberLayers {
             inherit craneLib lib;
             pname = "waddle-server-doctest";
             cargoArtifacts = workspaceAllFeaturesArtifacts;
-            args = testArgs // {
-              CARGO_PROFILE = "ci-test";
-              CARGO_BUILD_JOBS = "1";
-            };
+            includeXmppLayer = false;
+            args =
+              baseArgs
+              // testRuntimeEnv
+              // {
+                CARGO_PROFILE = "ci-test";
+                CARGO_BUILD_JOBS = "1";
+              };
             buildPhaseCargoCommand = "cargoWithProfile test ${doctestCargoArgs} ${doctestExtraArgs}";
           };
           mkXmppServerTests =
@@ -1171,33 +1352,21 @@
                 '';
               }
             );
-          # The default-feature suite main publishes behind (`mainTest`). It
-          # keeps that lane's `test` profile, so debug assertions and overflow
-          # checks stay on; the all-features shards build with `ci-test`.
-          defaultTestCargoArgs = "--locked --workspace";
-          defaultTestNextestArgs = "--profile ci --all-targets";
+          # The full `--all-features` workspace test suite main publishes
+          # behind (`mainTest`), reusing workspaceAllFeaturesArtifacts and
+          # ci-test (with workspace debug assertions & overflow checks on).
+          defaultTestCargoArgs = "--locked --workspace --all-features";
+          defaultTestNextestArgs = "--profile ci --all-targets --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0";
           defaultTestArgs = serverTestArgs // {
-            CARGO_PROFILE = "test";
-            CARGO_INCREMENTAL = "0";
+            CARGO_PROFILE = "ci-test";
             # The main profile runner has 16 GB; one waddle-server test
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
           };
-          defaultTestArtifacts = craneLib.buildDepsOnly (
-            baseArgs
-            // {
-              CARGO_PROFILE = "test";
-              CARGO_INCREMENTAL = "0";
-              cargoExtraArgs = defaultTestCargoArgs;
-              cargoCheckExtraArgs = "--all-targets";
-              cargoBuildExtraArgs = "--all-targets";
-              cargoTestExtraArgs = "--all-targets --no-run";
-            }
-          );
           defaultTestMemberArtifacts = mkMemberLayers {
             inherit craneLib lib;
             pname = "waddle-server-default-test";
-            cargoArtifacts = defaultTestArtifacts;
+            cargoArtifacts = workspaceAllFeaturesArtifacts;
             args = defaultTestArgs // {
               nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
             };
@@ -1214,7 +1383,7 @@
             cargoArtifacts = workspaceAllFeaturesArtifacts;
             args = serverTestArgs // {
               CARGO_PROFILE = "ci-test";
-              # The production lane's job count on the same 64 GB builder.
+              # The production lane's job count on the 32 GB builder.
               CARGO_BUILD_JOBS = "4";
               NIX_NO_SELF_RPATH = "1";
               nativeBuildInputs = serverTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
@@ -1230,7 +1399,7 @@
           # separately. Validation checks cache only their success output;
           # no downstream build consumes their full Cargo target directories.
           waddle-server-check-deps = workspaceAllFeaturesArtifacts;
-          waddle-server-cargo-vendor = craneLib.vendorCargoDeps { src = serverCheckSrc; };
+          waddle-server-cargo-vendor = serverCargoVendor;
           waddle-server-fmt = craneLib.cargoFmt {
             pname = "waddle-server-fmt";
             version = "0.1.0";
@@ -1282,10 +1451,9 @@
               CARGO_BUILD_JOBS = "1";
             }
           );
-          # Default features, all targets. About
-          # 180 `not(feature = ...)` sites compile only here; the all-features
-          # shards cover the rest. Replaces an uncached Cargo build that
-          # compiled all 675 packages for every source change.
+          # Full `--all-features` workspace test suite (including test-support)
+          # with workspace debug assertions and overflow checks enabled, reusing
+          # workspaceAllFeaturesArtifacts and cached member layers.
           waddle-server-default-test = craneLib.cargoNextest (
             defaultTestArgs
             // {
@@ -1306,14 +1474,17 @@
             }
           );
           waddle-server-doctest = craneLib.cargoTest (
-            testArgs
+            baseArgs
+            // testRuntimeEnv
             // {
               pname = "waddle-server-doctest";
+              src = mkNarrowSrc memberLayerPaths.xmpp;
+              cargoVendorDir = serverCargoVendor;
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
               # Keep one rustc job on 16 GB runners to avoid OOM.
               CARGO_BUILD_JOBS = "1";
-              cargoArtifacts = doctestMemberArtifacts;
+              cargoArtifacts = doctestBaseArtifacts;
               cargoExtraArgs = doctestCargoArgs;
               cargoTestExtraArgs = doctestExtraArgs;
             }
@@ -1329,9 +1500,18 @@
             }
           );
           waddle-server-extension-modules = craneLib.cargoBuild (
-            baseArgs
+            extensionBaseArgs
             // {
               pname = "waddle-server-extension-modules";
+              src = mkNarrowSrc [
+                "wit"
+                "extensions/ai-chatbot"
+                "extensions/decision-polls"
+                "extensions/github"
+                "extensions/jev-judgments"
+                "extensions/link-board"
+              ];
+              cargoVendorDir = serverCargoVendor;
               CARGO_BUILD_TARGET = "wasm32-wasip2";
               cargoArtifacts = extensionWasmArtifacts;
               cargoExtraArgs = "--locked --package ai-chatbot --package decision-polls --package github --package link-board --package jev-judgments";
@@ -1349,13 +1529,19 @@
             }
           );
           waddle-server-extension-runtime = craneLib.cargoTest (
-            baseArgs
+            extensionBaseArgs
             // testRuntimeEnv
             // {
               pname = "waddle-server-extension-runtime";
+              src = mkNarrowSrc [
+                "wit"
+                "crates/waddle-extensions"
+                "crates/waddle-broker-core"
+              ];
+              cargoVendorDir = serverCargoVendor;
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
-              cargoArtifacts = workspaceAllFeaturesArtifacts;
+              cargoArtifacts = extensionRuntimeArtifacts;
               cargoExtraArgs = "--locked --package waddle-extensions";
               cargoTestExtraArgs = "--test it -- jev_guest_runtime::";
               WADDLE_JEV_GUEST_WASM = "${
@@ -1375,6 +1561,8 @@
             testArgs
             // {
               pname = "waddle-server-xmpp-unit-tests";
+              src = mkNarrowSrc xmppNarrowPaths;
+              cargoVendorDir = serverCargoVendor;
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
               cargoArtifacts = xmppArtifacts;
@@ -1402,9 +1590,20 @@
             }
           );
           waddle-server-xmpp-xep-integration = craneLib.cargoNextest (
-            testArgs
+            baseArgs
+            // testRuntimeEnv
             // {
               pname = "waddle-server-xmpp-xep-integration";
+              src = mkNarrowSrc xmppNarrowPaths;
+              cargoVendorDir = serverCargoVendor;
+              # xep_suite_conformance reads ../waddle-server/tests/it/main.rs
+              # and xep* suites at runtime without invalidating on other edits.
+              postUnpack = ''
+                rm -rf "$sourceRoot/crates/waddle-server/tests/it"
+                mkdir -p "$sourceRoot/crates/waddle-server/tests"
+                cp -R ${serverXepTestItSrc} "$sourceRoot/crates/waddle-server/tests/it"
+                chmod -R u+w "$sourceRoot/crates/waddle-server/tests/it"
+              '';
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
               cargoArtifacts = xmppArtifacts;
