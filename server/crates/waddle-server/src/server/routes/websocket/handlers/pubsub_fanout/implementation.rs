@@ -263,6 +263,12 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
     // event is handed over, read once per publication (below).
     let mut still_deliverable: Option<HashSet<waddle_xmpp::pubsub::SubId>> = None;
 
+    // The accounts of other tenants a Space event may be told to, decided
+    // once per publication, when the first such subscriber is met.
+    let mut co_hosted_audience: Option<
+        Option<crate::server::routes::websocket::s2s_spaces::CoHostedAudience>,
+    > = None;
+
     // XEP-0163 §4: "a PEP service MUST NOT send notifications to a
     // subscriber if the user has blocked the subscriber ... by means of
     // XEP-0016 or XEP-0191", and a subscriber that blocked the owner is
@@ -294,6 +300,32 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
         // Its notification leaves over S2S, decided apart (below).
         if space_node && !state.serves(&sub.subscriber.to_bare()) {
             continue;
+        }
+        // A Space's subscriber at another tenant of this process is a remote
+        // principal here: it is told what a subscriber at another server is
+        // told, and nothing else, on the evidence its subscription recorded.
+        let co_hosted_subscriber = space_node
+            && state.tenant_of(owner).tenant_id()
+                != state.tenant_of(&sub.subscriber.to_bare()).tenant_id();
+        if co_hosted_subscriber {
+            if co_hosted_audience.is_none() {
+                co_hosted_audience = Some(
+                    crate::server::routes::websocket::s2s_spaces::CoHostedAudience::of(
+                        state,
+                        owner,
+                        &node_record,
+                        &event,
+                    )
+                    .await,
+                );
+            }
+            let admitted = match co_hosted_audience.as_ref().and_then(Option::as_ref) {
+                Some(audience) => audience.admits(state, &sub.subscriber.to_bare()).await,
+                None => false,
+            };
+            if !admitted {
+                continue;
+            }
         }
         // A room-bound extension node delivers to whoever may read the room
         // now: a subscription and its affiliation outlive a ban.
@@ -469,8 +501,16 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
         for resource in target_resources {
             intended += 1;
             already_delivered.insert(resource.clone());
-            let mut message = event.clone();
-            message.to = Some(Jid::from(resource.clone()));
+            let to = Jid::from(resource.clone());
+            let message = if co_hosted_subscriber {
+                // As to a subscriber at another server, without the address
+                // of the account that published the item.
+                crate::server::routes::websocket::s2s_spaces::for_remote_subscriber(&event, &to)
+            } else {
+                let mut message = event.clone();
+                message.to = Some(to);
+                message
+            };
             let stanza = Stanza::Message(message);
 
             match state
