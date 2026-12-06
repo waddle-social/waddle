@@ -104,4 +104,11 @@ class ServerDiscoveryTest {
         assertEquals(ServerDiscoveryError.INVALID_ADDRESS, errorOf(invalid.discover("not a domain")))
         assertEquals(0, server.requestCount)
     }
+
+    @Test
+    fun `an unexpected lookup failure is an error result, not a crash`() = runTest {
+        val broken = ServerDiscovery(OkHttpClient()) { throw IllegalStateException("native panic") }
+
+        assertEquals(ServerDiscoveryError.UNREACHABLE, errorOf(broken.discover("rawkode.academy")))
+    }
 }
