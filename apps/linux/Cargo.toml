@@ -54,3 +54,6 @@ strip = true
 
 [lints.clippy]
 wildcard_imports = "warn"
+
+[patch.crates-io]
+livekit-net = { path = "vendor/livekit-net" }
