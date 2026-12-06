@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29942424,
+    "build": 29942441,
     "version": "0.1.0",
-    "length": 54379685,
-    "edSignature": "s0lIqGPf+khDDNGx3/uLZAIsjeKPZ/QhRG2e0zU1naXBvZHIdoZDKLw7MzgDc4UThdwtqXXuISlZvSIyIooZAw==",
+    "length": 54300737,
+    "edSignature": "X5jo20cNf6sI+PRds+T0hAKhrZeanbqsXULGIk81M1h68G4XxT+Elc++Wb1mLrfSFd/pX+G5OjmTlOU/9TWvBA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942424-fdb8b0e/waddle-macos.dmg",
-    "notes": "feat(apple): let each account own its calls (#3214)",
-    "publishedAt": "2026-12-06T08:33:15.381Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29942441-c4c133f/waddle-macos.dmg",
+    "notes": "feat(apple): switch accounts from the shell (#3213)",
+    "publishedAt": "2026-12-06T08:50:13.863Z"
   }
 }
