@@ -313,7 +313,7 @@ async fn receive_subscription(
                 replies.truncate(MAX_ACCOUNT_REPLIES);
                 return replies;
             }
-            let Some(pending) = pending_store(state, &account).await else {
+            let Some(pending) = pending_store(state, account).await else {
                 return Vec::new();
             };
             if work.abandoned() {
@@ -350,7 +350,7 @@ async fn receive_subscription(
             if work.abandoned() {
                 return Vec::new();
             }
-            if let Some(pending) = pending_store(state, &account).await {
+            if let Some(pending) = pending_store(state, account).await {
                 let _ = pending.remove(account, contact).await;
             }
             let Some(mut item) = item.filter(|item| {
@@ -433,7 +433,7 @@ pub(crate) async fn pending_remote_subscriptions(
     if !s2s_enabled(state) {
         return Vec::new();
     }
-    let Some(pending) = pending_store(state, &account).await else {
+    let Some(pending) = pending_store(state, account).await else {
         return Vec::new();
     };
     let requests = match pending.list(account, now_ms()).await {
@@ -470,7 +470,7 @@ pub(crate) async fn forget_blocked_requests(
     if blocked.is_empty() {
         return;
     }
-    let Some(pending) = pending_store(state, &account).await else {
+    let Some(pending) = pending_store(state, account).await else {
         return;
     };
     let requests = match pending.list(account, now_ms()).await {
@@ -499,7 +499,7 @@ pub(crate) async fn forget_request(
     account: &BareJid,
     contact: &BareJid,
 ) -> bool {
-    let Some(pending) = pending_store(state, &account).await else {
+    let Some(pending) = pending_store(state, account).await else {
         return false;
     };
     match pending.remove(account, contact).await {
