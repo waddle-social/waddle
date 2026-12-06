@@ -17,7 +17,7 @@ let policy = {
 		merge_method:                      "SQUASH"
 		grouping_strategy:                 "HEADGREEN"
 		max_entries_to_build:              1
-		min_entries_to_merge:              100
+		min_entries_to_merge:              1
 		max_entries_to_merge:              100
 		min_entries_to_merge_wait_minutes: 30
 		check_response_timeout_minutes:    180
