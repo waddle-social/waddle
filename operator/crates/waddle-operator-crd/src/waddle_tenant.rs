@@ -751,6 +751,10 @@ pub struct TenantRoomSpec {
     /// room is posted in by `owners` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posting: Option<TenantRoomPosting>,
+    /// Whether accounts of other servers can see and join this room. Off
+    /// unless declared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub federated: bool,
 }
 
 impl WaddleTenantSpec {
@@ -1851,6 +1855,7 @@ mod tests {
             kind: TenantRoomKind::Text,
             default: false,
             posting: None,
+            federated: false,
         };
         let cases = [
             (

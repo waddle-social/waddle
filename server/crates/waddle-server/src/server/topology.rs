@@ -176,9 +176,9 @@ async fn seed_initial_xmpp_topology(
                 sql: r#"
                     INSERT INTO channels (
                         tenant_id, id, name, description, channel_type, position, is_default,
-                        members_only, public_room, created_at, updated_at
+                        members_only, public_room, federated, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(tenant_id, id) DO UPDATE SET
                         name = excluded.name,
                         description = excluded.description,
@@ -186,6 +186,7 @@ async fn seed_initial_xmpp_topology(
                         channel_type = excluded.channel_type,
                         members_only = excluded.members_only,
                         public_room = excluded.public_room,
+                        federated = excluded.federated,
                         updated_at = excluded.updated_at
                 "#
                 .to_string(),
@@ -200,6 +201,8 @@ async fn seed_initial_xmpp_topology(
                     // Declared rooms are public and open.
                     false.into(),
                     true.into(),
+                    // Open to other servers as the declaration says.
+                    channel.federated.into(),
                     now.clone().into(),
                     now.clone().into(),
                 ],

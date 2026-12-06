@@ -585,6 +585,11 @@ spec:
                       maxLength: 1024
                       nullable: true
                       type: string
+                    federated:
+                      description: |-
+                        Whether accounts of other servers can see and join this room. Off
+                        unless declared.
+                      type: boolean
                     id:
                       description: |-
                         Room localpart at the tenant's MUC service (`chat` is
