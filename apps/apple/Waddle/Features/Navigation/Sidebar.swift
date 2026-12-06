@@ -3,7 +3,8 @@ import WaddleKit
 
 /// iPad and Mac sidebar: the community, search, Home, Inbox and People (and
 /// Admin for community owners), then rooms, group chats and direct
-/// messages, with the account at the foot.
+/// messages, with the account at the foot. With more than one account, a
+/// rail of them runs down its leading edge.
 ///
 /// The sidebar is the dark sea in both themes, so everything in it is
 /// drawn in Night colours.
@@ -23,30 +24,33 @@ struct Sidebar: View {
 
     var body: some View {
         let sections = currentSections
-        VStack(spacing: 0) {
-            SidebarHeader(name: SidebarRoomGroups.communityName(for: navigation.selection, in: session.directory))
-            SidebarSearchField(text: $query)
-                .padding(.horizontal, Theme.Spacing.m)
-                .padding(.bottom, Theme.Spacing.s)
-            List {
-                if !isSearching { destinations }
-                SidebarRoomsSection(expansion: spaceExpansion, searchResults: isSearching ? sections.channels : nil)
-                GroupChatListSection(groups: sections.groupDMs, style: .sidebar)
-                DirectListSection(directs: sections.directs, style: .sidebar, isSearching: isSearching)
-            }
-            .navigationListStyle(ground: Theme.Colors.bgRail)
-            .overlay {
-                if isSearching && sections.isEmpty {
-                    NoMatchesView(query: query)
+        HStack(spacing: 0) {
+            SidebarAccountRail()
+            VStack(spacing: 0) {
+                SidebarHeader(name: SidebarRoomGroups.communityName(for: navigation.selection, in: session.directory))
+                SidebarSearchField(text: $query)
+                    .padding(.horizontal, Theme.Spacing.m)
+                    .padding(.bottom, Theme.Spacing.s)
+                List {
+                    if !isSearching { destinations }
+                    SidebarRoomsSection(expansion: spaceExpansion, searchResults: isSearching ? sections.channels : nil)
+                    GroupChatListSection(groups: sections.groupDMs, style: .sidebar)
+                    DirectListSection(directs: sections.directs, style: .sidebar, isSearching: isSearching)
                 }
+                .navigationListStyle(ground: Theme.Colors.bgRail)
+                .overlay {
+                    if isSearching && sections.isEmpty {
+                        NoMatchesView(query: query)
+                    }
+                }
+                LiveCallsHost()
+                CurrentCallCardHost()
+                #if os(macOS)
+                SidebarAccountBar(menuColorScheme: appColorScheme)
+                #else
+                SidebarAccountBar()
+                #endif
             }
-            LiveCallsHost()
-            CurrentCallCardHost()
-            #if os(macOS)
-            SidebarAccountBar(menuColorScheme: appColorScheme)
-            #else
-            SidebarAccountBar()
-            #endif
         }
         .background(Theme.Colors.bgRail.ignoresSafeArea())
         .environment(\.huddleGround, Theme.Colors.bgRail)

@@ -4,6 +4,7 @@ import WaddleKit
 
 /// The Mac sidebar account popover, in the web account menu's order.
 struct SidebarAccountMenu: View {
+    @Environment(AppState.self) private var app
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(\.dismiss) private var dismiss
@@ -25,6 +26,10 @@ struct SidebarAccountMenu: View {
             action("Settings", symbol: "gearshape") {
                 dismiss()
                 openSettings()
+            }
+            action("Add account", symbol: "person.crop.circle.badge.plus") {
+                dismiss()
+                Task { await app.beginAddAccount() }
             }
             HuddleDivider()
             NavigationRowChrome { AccountSignOutButton() }

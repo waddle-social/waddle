@@ -48,7 +48,7 @@ private struct SettingsTabs: View {
             SettingsTabForm {
                 SettingsAccountSection(app: app)
                 if !app.accounts.isEmpty {
-                    SettingsAccountsSection(app: app)
+                    AccountsSection(app: app)
                 }
                 SettingsBlockedSection(app: app)
             }
@@ -87,7 +87,7 @@ private struct SettingsForm: View {
             SettingsBlockedSection(app: app)
             SettingsAccountSection(app: app)
             if !app.accounts.isEmpty {
-                SettingsAccountsSection(app: app)
+                AccountsSection(app: app)
             }
             SettingsAboutSection()
         }

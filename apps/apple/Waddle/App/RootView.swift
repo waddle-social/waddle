@@ -169,6 +169,8 @@ private struct SheetHost: View {
             NavigationStack { ProfileView() }
         case .settings:
             NavigationStack { SettingsView() }
+        case .accounts:
+            AccountSheet()
         case let .search(conversation):
             SearchSheet(conversation: conversation)
         case let .peer(profile):
