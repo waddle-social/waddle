@@ -40,10 +40,6 @@ fn config() -> ClientConfig {
 }
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-#[expect(
-    clippy::result_large_err,
-    reason = "tungstenite fixes the handshake callback error type as a large ErrorResponse"
-)]
 fn assert_xmpp_subprotocol(
     request: &Request,
     mut response: Response,
