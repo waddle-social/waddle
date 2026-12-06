@@ -147,9 +147,6 @@ prescience = { version = "0.1.0", features = ["tls-rustls"] }
 # types in the avatar fetch allowlist to keep the build slim.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
-# Global allocator (non-MSVC): see src/main.rs
-tikv-jemallocator = "0.6"
-
 [dev-dependencies]
 waddle-extensions = { path = "../waddle-extensions", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
@@ -182,8 +179,6 @@ waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
 
 [features]
 test-support = ["waddle-xmpp/test-utils"]
-# Selects jemalloc for examples/alloc_contention.rs (the server binary always uses it).
-bench-jemalloc = []
 
 [[bin]]
 name = "waddle-server"

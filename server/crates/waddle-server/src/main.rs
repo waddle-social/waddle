@@ -5,14 +5,6 @@ use waddle_server::config;
 use waddle_server::config::ServerConfig;
 use waddle_server::{server, telemetry};
 
-/// glibc malloc serializes cross-thread frees on arena locks. Stanzas are
-/// parsed on one Tokio worker and dropped on whichever worker the task has
-/// been stolen to, so the default allocator contends under load. jemalloc
-/// uses per-thread caches and fixed-size slabs and does not.
-#[cfg(not(target_env = "msvc"))]
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
 /// Tokio's default 2 MiB worker stack is no longer enough for the deepest
 /// protocol futures (a debug/ci-test-profile session-initiate rewrite
 /// overflows it and aborts the whole process — every connected socket then
