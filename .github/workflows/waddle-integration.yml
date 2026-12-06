@@ -39,7 +39,6 @@ jobs:
       waddle_linux_pullrequest: "${{ steps.plan.outputs.waddle_linux_pullrequest }}"
       waddle_linux_queuechecks: "${{ steps.plan.outputs.waddle_linux_queuechecks }}"
       waddle_operator_queuechecks: "${{ steps.plan.outputs.waddle_operator_queuechecks }}"
-      waddle_quality: "${{ steps.plan.outputs.waddle_quality }}"
       waddle_server_authzidcodec: "${{ steps.plan.outputs.waddle_server_authzidcodec }}"
       waddle_server_namespacerustchecks: "${{ steps.plan.outputs.waddle_server_namespacerustchecks }}"
       waddle_server_pullrequest: "${{ steps.plan.outputs.waddle_server_pullrequest }}"
@@ -583,37 +582,6 @@ jobs:
     needs:
       - plan
     if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_operator_queuechecks == 'true' }}"
-  waddle_quality__quality:
-    name: Code quality / Code quality (fast tier)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: "${{ github.sha }}"
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-          no-cache: true
-      - name: Install chat dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run fast quality tier
-        run: scripts/quality/run.sh fast
-      - name: Publish report
-        if: always()
-        run: "{\n  echo '## Code quality (fast tier)'\n  for f in complexity.md arch-rust.md dupes.txt; do\n    [ -f \"target/quality/$f\" ] && { echo; echo \"### $f\"; echo '```'; sed 's/\\x1b\\[[0-9;]*m//g' \"target/quality/$f\"; echo '```'; }\n  done\n} >> \"$GITHUB_STEP_SUMMARY\"\n"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: waddle_quality-quality-reports
-          path: target/quality/
-    needs:
-      - plan
-    if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_quality == 'true' }}"
-    permissions:
-      contents: read
   waddle_server_authzidcodec__checkauthzidcodec:
     permissions:
       contents: read
@@ -1045,7 +1013,6 @@ jobs:
       - waddle_linux_pullrequest__waddle-linux-pullrequest
       - waddle_linux_queuechecks__waddle-linux-queuechecks
       - waddle_operator_queuechecks__waddle-operator-queuechecks
-      - waddle_quality__quality
       - waddle_server_authzidcodec__checkauthzidcodec
       - waddle_server_namespacerustchecks__nixdefaulttest
       - waddle_server_pullrequest__pullrequestchecks

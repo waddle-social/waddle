@@ -16,7 +16,7 @@ jobs:
   smoke:
     name: PR smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -33,3 +33,16 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: bun scripts/pr-smoke.ts "$BASE_SHA" "$GITHUB_SHA" "$PR_HEAD_SHA"
+      - name: Install chat dependencies for the quality tier
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Code quality (fast tier)
+        run: scripts/quality/run.sh fast
+      - name: Publish quality report
+        if: always()
+        run: |
+          {
+            echo '## Code quality (fast tier)'
+            for f in complexity.md arch-rust.md dupes.txt; do
+              [ -f "target/quality/$f" ] && { echo; echo "### $f"; echo '```'; sed 's/\x1b\[[0-9;]*m//g' "target/quality/$f"; echo '```'; }
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
