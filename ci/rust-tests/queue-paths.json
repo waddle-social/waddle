@@ -109,6 +109,8 @@
     "infrastructure/waddle.cloud/env.cue",
     "infrastructure/waddle.cloud/gitops/**",
     "infrastructure/waddle.cloud/rules/**",
+    "infrastructure/waddle.cloud/scripts/check_published_substitutions.py",
+    "infrastructure/waddle.cloud/scripts/test_check_published_substitutions.py",
     "infrastructure/waddle.cloud/scripts/validate-dashboards.sh"
   ],
   "waddle-colony-pullrequest": [
