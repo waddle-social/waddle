@@ -3618,17 +3618,22 @@ impl PairWorker {
         }
     }
 
-    /// The pair's stream, dialled on demand.
+    /// The pair's stream, dialled on demand. A co-hosted pair has no
+    /// connection to dial, whatever transport is attached: its stream is the
+    /// loopback into the receiving tenant's inbound handling. A cached
+    /// stream of the other kind (the served set reloaded) is replaced.
     async fn stream(
         &mut self,
         transport: Option<&S2sHandle>,
+        loopback: bool,
     ) -> Result<VerifiedPeerStream, Failure> {
         if let Some(stream) = &self.stream {
-            return Ok(stream.clone());
+            if stream.is_loopback() == loopback {
+                return Ok(stream.clone());
+            }
+            self.stream = None;
         }
-        // A co-hosted pair has no connection to dial: its stream is the
-        // loopback into the receiving tenant's inbound handling.
-        let Some(transport) = transport else {
+        if loopback {
             let stream = VerifiedPeerStream::loopback(
                 self.pair.remote.clone(),
                 self.pair.local.clone(),
@@ -3636,6 +3641,9 @@ impl PairWorker {
             );
             self.stream = Some(stream.clone());
             return Ok(stream);
+        }
+        let Some(transport) = transport else {
+            return Err(Failure::Timeout);
         };
         let connect = transport.connect(&self.pair.local, &self.pair.remote);
         let stream = tokio::select! {
@@ -3694,6 +3702,17 @@ impl PairWorker {
                     | Purpose::Verify { .. }
             )
         {
+            if let Purpose::Seat {
+                room,
+                occupant,
+                session,
+                last: false,
+            } = &queued.purpose
+            {
+                // The pair became co-hosted while the occupant was seated
+                // over S2S: its seat can no longer be served.
+                self.router.seat_undeliverable(room, occupant, *session);
+            }
             return;
         }
         // A local response leaves only if it completes a pending remote
@@ -3762,7 +3781,7 @@ impl PairWorker {
             | Purpose::Publication { .. }
             | Purpose::Verify { .. } => {}
         }
-        let mut stream = match self.stream(transport.as_ref()).await {
+        let mut stream = match self.stream(transport.as_ref(), loopback).await {
             Ok(stream) => stream,
             Err(failure) => {
                 self.router.answer(queued, failure, false).await;
@@ -3856,7 +3875,7 @@ impl PairWorker {
                     grant: Some(grant), ..
                 } = &queued.purpose
                 {
-                    if !self.router.admits(&self.pair) {
+                    if loopback || !self.router.admits(&self.pair) {
                         return Err(TransmitError::AuthorizationExpired);
                     }
                     match &transport {
@@ -3867,10 +3886,12 @@ impl PairWorker {
                         }
                         None => Err(TransmitError::AuthorizationExpired),
                     }
+                } else if loopback {
+                    self.router.loopback_transmit(&stream, element).await
                 } else {
                     match &transport {
                         Some(transport) => transport.transmit(&stream, element).await,
-                        None => self.router.loopback_transmit(&stream, element).await,
+                        None => Err(TransmitError::Unknown),
                     }
                 }
             };
@@ -3881,7 +3902,7 @@ impl PairWorker {
                     self.stream = None;
                     offered_again = true;
                     element = returned;
-                    stream = match self.stream(transport.as_ref()).await {
+                    stream = match self.stream(transport.as_ref(), loopback).await {
                         Ok(stream) => stream,
                         Err(failure) => {
                             return self.router.answer(queued, failure, registered).await

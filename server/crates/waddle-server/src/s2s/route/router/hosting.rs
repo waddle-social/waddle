@@ -635,6 +635,12 @@ impl Inner {
             || self.config.admission().decide(&pair.remote).is_ok()
     }
 
+    /// Snapshot admission alone: a co-hosted tenant's Spaces are reached
+    /// in-process, never through a remote delivery.
+    pub(super) fn admits_remote(&self, pair: &Pair) -> bool {
+        self.config.admission().decide(&pair.remote).is_ok()
+    }
+
     fn seat_limits(&self) -> SeatLimits {
         SeatLimits {
             per_room: self.limits.seats_per_room,

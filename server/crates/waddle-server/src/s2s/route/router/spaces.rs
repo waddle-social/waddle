@@ -266,7 +266,7 @@ impl Inner {
             (Ok(local), Ok(remote)) => Pair { local, remote },
             _ => return Err(PermanentRefusal),
         };
-        if !self.admits(&pair) {
+        if !self.admits_remote(&pair) {
             return Err(PermanentRefusal);
         }
         let share = {
@@ -307,16 +307,16 @@ impl PairWorker {
             if self.router.shutdown.is_cancelled() {
                 return None;
             }
-            if !self.router.admits(&self.pair) {
+            if !self.router.admits_remote(&self.pair) {
                 return Some(PermanentRefusal);
             }
-            let stream = match self.stream(Some(&transport)).await {
+            let stream = match self.stream(Some(&transport), false).await {
                 Ok(stream) => stream,
                 Err(_) if self.router.shutdown.is_cancelled() => return None,
-                Err(_) if !self.router.admits(&self.pair) => return Some(PermanentRefusal),
+                Err(_) if !self.router.admits_remote(&self.pair) => return Some(PermanentRefusal),
                 Err(_) => return Some(RetryBeforeStage),
             };
-            if !self.router.admits(&self.pair) {
+            if !self.router.admits_remote(&self.pair) {
                 return Some(PermanentRefusal);
             }
             let transmit = transport.transmit_space_deletion(&stream, element, Arc::clone(&grant));
