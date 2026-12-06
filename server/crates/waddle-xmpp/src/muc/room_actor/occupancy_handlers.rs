@@ -53,7 +53,7 @@ pub struct JoinWithAffiliation {
     pub sender_jid: FullJid,
     pub nick: String,
     pub affiliation_grant: JoinAffiliationGrant,
-    pub local_domain: String,
+    pub local_domain: Box<str>,
     pub admission_revision: u64,
     pub session: OccupancySessionGeneration,
     /// Whether the joiner is an account of the tenant whose MUC service
@@ -61,7 +61,7 @@ pub struct JoinWithAffiliation {
     /// [`join_nick`]).
     pub joiner_domain: JoinerDomain,
     /// Whether the join answers the room's password gate (XEP-0045 §7.2.1).
-    pub password: JoinPassword,
+    pub password: Box<JoinPassword>,
 }
 
 /// The password a join presents to a password-protected room.
@@ -187,7 +187,7 @@ impl RoomActor {
         let Some(secret) = self.room.config.room_secret.clone() else {
             return Ok(());
         };
-        let JoinPassword::Presented(presented) = &msg.password else {
+        let JoinPassword::Presented(presented) = msg.password.as_ref() else {
             return Ok(());
         };
         let already_seated = self.room.find_nick_by_real_jid(&msg.sender_jid).is_some();
@@ -470,7 +470,7 @@ impl RoomActor {
                 let new_occupant = actor.room.add_occupant_with_affiliation(
                     msg.sender_jid,
                     msg.nick.clone(),
-                    Some(msg.local_domain.as_str()),
+                    Some(&*msg.local_domain),
                     joined_at,
                     msg.session,
                 );

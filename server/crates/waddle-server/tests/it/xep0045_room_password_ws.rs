@@ -18,7 +18,11 @@ const ADMIN: &str = "admin";
 const BOB: &str = "bob";
 const CAROL: &str = "carol";
 const NS_CLIENT: &str = "jabber:client";
+const NS_COMMANDS: &str = "http://jabber.org/protocol/commands";
 const NS_DATA: &str = "jabber:x:data";
+const NODE_CHANNELS_CREATE: &str = "urn:waddle:admin:channels:create:0";
+const NODE_CHANNELS_UPDATE: &str = "urn:waddle:admin:channels:update:0";
+const NODE_CHANNELS_LIST: &str = "urn:waddle:admin:channels:list:0";
 const NS_DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
 const NS_MAM: &str = "urn:xmpp:mam:2";
 const NS_MUC: &str = "http://jabber.org/protocol/muc";
@@ -640,4 +644,175 @@ async fn archive_never_contains_the_password() {
         frames.iter().all(|frame| !frame.contains(SECRET)),
         "the archive must not hold the password: {frames:?}"
     );
+}
+
+/// Run an admin channels command as `admin` and return the result form.
+async fn admin_command(
+    admin: &mut WsXmppClient,
+    id: &str,
+    node: &str,
+    fields: &[(&str, &str, &str)],
+) -> Element {
+    let mut form = Element::builder("x", NS_DATA)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "submit")
+        .append(field("FORM_TYPE", "hidden", node));
+    for (var, field_type, value) in fields {
+        form = form.append(field(var, field_type, value));
+    }
+    send(
+        admin,
+        Element::builder("iq", NS_CLIENT)
+            .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+            .attr(minidom::rxml::xml_ncname!("id").to_owned(), id)
+            .attr(minidom::rxml::xml_ncname!("to").to_owned(), DOMAIN)
+            .append(
+                Element::builder("command", NS_COMMANDS)
+                    .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
+                    .attr(minidom::rxml::xml_ncname!("action").to_owned(), "execute")
+                    .append(form.build())
+                    .build(),
+            )
+            .build(),
+    )
+    .await;
+    let reply = recv_iq(admin, id).await;
+    assert_eq!(
+        reply.attr("type"),
+        Some("result"),
+        "{}",
+        String::from(&reply)
+    );
+    reply
+}
+
+fn result_value(reply: &Element, var: &str) -> Option<String> {
+    reply
+        .get_child("command", NS_COMMANDS)
+        .and_then(|command| command.get_child("x", NS_DATA))
+        .and_then(|form| {
+            form.children()
+                .find(|child| child.name() == "field" && child.attr("var") == Some(var))
+        })
+        .and_then(|field| field.get_child("value", NS_DATA))
+        .map(Element::text)
+}
+
+/// `channels:create` takes an optional `password`; the channel is
+/// password-protected from its first join, the result reports
+/// `password_protected` (never the password), `channels:update` replaces it
+/// and an empty `password` clears it, and `channels:list` reports the state.
+#[tokio::test]
+async fn admin_channels_commands_set_change_and_clear_the_password() {
+    let (mut f, _guard) = fixture().await;
+    let created = admin_command(
+        &mut f.admin,
+        "mk",
+        NODE_CHANNELS_CREATE,
+        &[
+            ("name", "text-single", "vault"),
+            ("password", "text-private", SECRET),
+        ],
+    )
+    .await;
+    assert_eq!(
+        result_value(&created, "password_protected").as_deref(),
+        Some("1")
+    );
+    assert!(
+        !String::from(&created).contains(SECRET),
+        "{}",
+        String::from(&created)
+    );
+    let channel = result_value(&created, "channel_jid").expect("channel_jid");
+
+    let (_, features) = disco_features(&mut f.bob, &channel, "disco-vault").await;
+    assert!(
+        features.iter().any(|var| var == "muc_passwordprotected"),
+        "{features:?}"
+    );
+    let denied = join_denied(&mut f.bob, &channel, BOB, None).await;
+    assert_not_authorized(&denied, &channel, BOB);
+    join_ok(&mut f.bob, &channel, BOB, Some(SECRET)).await;
+
+    let listed = admin_command(&mut f.admin, "ls", NODE_CHANNELS_LIST, &[]).await;
+    let listing = String::from(&listed);
+    assert!(listing.contains(&channel), "{listing}");
+    assert!(!listing.contains(SECRET), "{listing}");
+    let protected_cell = listed
+        .get_child("command", NS_COMMANDS)
+        .and_then(|command| command.get_child("x", NS_DATA))
+        .into_iter()
+        .flat_map(|form| form.children())
+        .filter(|child| child.name() == "item")
+        .find(|item| {
+            item.children().any(|field| {
+                field.attr("var") == Some("channel_jid")
+                    && field
+                        .get_child("value", NS_DATA)
+                        .map(Element::text)
+                        .as_deref()
+                        == Some(channel.as_str())
+            })
+        })
+        .and_then(|item| {
+            item.children()
+                .find(|field| field.attr("var") == Some("password_protected"))
+                .and_then(|field| field.get_child("value", NS_DATA))
+                .map(Element::text)
+        });
+    assert_eq!(protected_cell.as_deref(), Some("1"), "{listing}");
+
+    // An update that does not mention the password keeps it.
+    let kept = admin_command(
+        &mut f.admin,
+        "rename",
+        NODE_CHANNELS_UPDATE,
+        &[
+            ("channel_jid", "jid-single", &channel),
+            ("topic", "text-single", "The vault"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        result_value(&kept, "password_protected").as_deref(),
+        Some("1")
+    );
+    let denied = join_denied(&mut f.carol, &channel, CAROL, None).await;
+    assert_not_authorized(&denied, &channel, CAROL);
+
+    let changed = "second-secret-42";
+    admin_command(
+        &mut f.admin,
+        "change",
+        NODE_CHANNELS_UPDATE,
+        &[
+            ("channel_jid", "jid-single", &channel),
+            ("password", "text-private", changed),
+        ],
+    )
+    .await;
+    let old = join_denied(&mut f.carol, &channel, CAROL, Some(SECRET)).await;
+    assert_not_authorized(&old, &channel, CAROL);
+    join_ok(&mut f.carol, &channel, CAROL, Some(changed)).await;
+
+    let cleared = admin_command(
+        &mut f.admin,
+        "clear",
+        NODE_CHANNELS_UPDATE,
+        &[
+            ("channel_jid", "jid-single", &channel),
+            ("password", "text-private", ""),
+        ],
+    )
+    .await;
+    assert_eq!(
+        result_value(&cleared, "password_protected").as_deref(),
+        Some("0")
+    );
+    let (_, features) = disco_features(&mut f.admin, &channel, "disco-cleared").await;
+    assert!(
+        features.iter().any(|var| var == "muc_unsecured"),
+        "{features:?}"
+    );
+    join_ok(&mut f.admin, &channel, ADMIN, None).await;
 }

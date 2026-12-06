@@ -169,12 +169,12 @@ async fn prepared_invite_rollback_reserves_the_invitee_from_join_and_affiliation
 
     let join = actor
         .ask(JoinWithAffiliation {
-            password: crate::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(crate::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("invitee"),
             nick: "invitee".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: revision,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -389,12 +389,12 @@ async fn prepared_rollback_blocks_guarded_and_batched_affiliation_paths() {
     let invitee_full = test_full_jid("invitee");
     actor
         .ask(JoinWithAffiliation {
-            password: crate::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(crate::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: invitee_full.clone(),
             nick: "invitee".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: revision,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -536,12 +536,12 @@ async fn committed_rollback_ejects_a_joined_invitee_with_status_321() {
     let invitee_full = test_full_jid("invitee");
     actor
         .ask(JoinWithAffiliation {
-            password: crate::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(crate::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: invitee_full.clone(),
             nick: "invitee".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -578,12 +578,12 @@ async fn refused_resolver_affiliation_writes_preserve_invite_rollback_authority(
     let join_grant = authorize_invite_grant(&join_actor, inviter, invitee.clone()).await;
     join_actor
         .ask(JoinWithAffiliation {
-            password: crate::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(crate::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("invitee"),
             nick: "invitee".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&join_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -635,12 +635,12 @@ async fn rejected_creator_owner_grant_preserves_invite_rollback_authority() {
 
     actor
         .ask(JoinWithAffiliation {
-            password: crate::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(crate::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("invitee"),
             nick: "invitee".to_string(),
             affiliation_grant: JoinAffiliationGrant::CreatorOwner,
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })

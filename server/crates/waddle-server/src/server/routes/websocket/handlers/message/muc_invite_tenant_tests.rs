@@ -253,6 +253,7 @@ async fn affiliations_written_for_a_non_default_tenant_room_are_read_back() {
 
 fn members_only_channel(id: &str) -> crate::server::xmpp_channels::XmppChannelRecord {
     crate::server::xmpp_channels::XmppChannelRecord {
+        room_secret: None,
         id: id.to_owned(),
         name: id.to_owned(),
         description: None,

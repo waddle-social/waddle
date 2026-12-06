@@ -8690,6 +8690,12 @@ data class WaddleAdminChannelListEntry (
     ,
     var `membersOnly`: kotlin.Boolean
     ,
+    /**
+     * Whether entering the room requires a password. The password itself
+     * is never returned.
+     */
+    var `passwordProtected`: kotlin.Boolean = false
+    ,
     var `occupantCount`: kotlin.UInt
     ,
     var `ownerCount`: kotlin.UInt
@@ -8721,6 +8727,7 @@ public object FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
@@ -8736,6 +8743,7 @@ public object FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
             FfiConverterString.allocationSize(value.`channelType`) +
             FfiConverterBoolean.allocationSize(value.`isPublic`) +
             FfiConverterBoolean.allocationSize(value.`membersOnly`) +
+            FfiConverterBoolean.allocationSize(value.`passwordProtected`) +
             FfiConverterUInt.allocationSize(value.`occupantCount`) +
             FfiConverterUInt.allocationSize(value.`ownerCount`) +
             FfiConverterUInt.allocationSize(value.`adminCount`) +
@@ -8750,6 +8758,7 @@ public object FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
             FfiConverterString.write(value.`channelType`, buf)
             FfiConverterBoolean.write(value.`isPublic`, buf)
             FfiConverterBoolean.write(value.`membersOnly`, buf)
+            FfiConverterBoolean.write(value.`passwordProtected`, buf)
             FfiConverterUInt.write(value.`occupantCount`, buf)
             FfiConverterUInt.write(value.`ownerCount`, buf)
             FfiConverterUInt.write(value.`adminCount`, buf)
@@ -8820,6 +8829,12 @@ data class WaddleAdminChannelRef (
     var `isPublic`: kotlin.Boolean
     ,
     var `membersOnly`: kotlin.Boolean
+    ,
+    /**
+     * Whether entering the room requires a password. The password itself
+     * is never returned.
+     */
+    var `passwordProtected`: kotlin.Boolean = false
 
 ){
 
@@ -8842,6 +8857,7 @@ public object FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer<Wadd
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -8851,7 +8867,8 @@ public object FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.allocationSize(value.`topic`) +
             FfiConverterString.allocationSize(value.`channelType`) +
             FfiConverterBoolean.allocationSize(value.`isPublic`) +
-            FfiConverterBoolean.allocationSize(value.`membersOnly`)
+            FfiConverterBoolean.allocationSize(value.`membersOnly`) +
+            FfiConverterBoolean.allocationSize(value.`passwordProtected`)
     )
 
     override fun write(value: WaddleAdminChannelRef, buf: ByteBuffer) {
@@ -8861,6 +8878,7 @@ public object FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer<Wadd
             FfiConverterString.write(value.`channelType`, buf)
             FfiConverterBoolean.write(value.`isPublic`, buf)
             FfiConverterBoolean.write(value.`membersOnly`, buf)
+            FfiConverterBoolean.write(value.`passwordProtected`, buf)
     }
 }
 
@@ -8980,6 +8998,12 @@ data class WaddleAdminChannelsCreateArgs (
     var `membersOnly`: kotlin.Boolean?
     ,
     /**
+     * Entry password (`muc#roomconfig_roomsecret`); the server stores only
+     * a hash. Omitted or empty creates an unsecured room.
+     */
+    var `password`: kotlin.String? = null
+    ,
+    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -9008,6 +9032,7 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -9019,6 +9044,7 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.allocationSize(value.`spaceNode`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isPublic`) +
             FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`) +
+            FfiConverterOptionalString.allocationSize(value.`password`) +
             FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
@@ -9030,6 +9056,7 @@ public object FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.write(value.`spaceNode`, buf)
             FfiConverterOptionalBoolean.write(value.`isPublic`, buf)
             FfiConverterOptionalBoolean.write(value.`membersOnly`, buf)
+            FfiConverterOptionalString.write(value.`password`, buf)
             FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
@@ -9311,6 +9338,12 @@ data class WaddleAdminChannelsUpdateArgs (
     var `membersOnly`: kotlin.Boolean?
     ,
     /**
+     * Entry password: omitted keeps the current one, an empty string
+     * removes password protection, any other value sets it.
+     */
+    var `password`: kotlin.String? = null
+    ,
+    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -9338,6 +9371,7 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -9348,6 +9382,7 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.allocationSize(value.`channelType`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isPublic`) +
             FfiConverterOptionalBoolean.allocationSize(value.`membersOnly`) +
+            FfiConverterOptionalString.allocationSize(value.`password`) +
             FfiConverterOptionalString.allocationSize(value.`tenantDomain`)
     )
 
@@ -9358,6 +9393,7 @@ public object FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
             FfiConverterOptionalString.write(value.`channelType`, buf)
             FfiConverterOptionalBoolean.write(value.`isPublic`, buf)
             FfiConverterOptionalBoolean.write(value.`membersOnly`, buf)
+            FfiConverterOptionalString.write(value.`password`, buf)
             FfiConverterOptionalString.write(value.`tenantDomain`, buf)
     }
 }
@@ -15007,6 +15043,13 @@ data class WaddleRoomConfig (
     var `forum`: kotlin.Boolean?
     ,
     var `pinPermission`: WaddlePinPermission?
+    ,
+    /**
+     * Whether a password is required to enter the room
+     * (`muc#roomconfig_passwordprotectedroom`). The password itself is
+     * never reported.
+     */
+    var `passwordProtected`: kotlin.Boolean? = null
 
 ){
 
@@ -15030,6 +15073,7 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalTypeWaddlePinPermission.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
         )
     }
 
@@ -15040,7 +15084,8 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
             FfiConverterOptionalBoolean.allocationSize(value.`publicRoom`) +
             FfiConverterOptionalBoolean.allocationSize(value.`moderated`) +
             FfiConverterOptionalBoolean.allocationSize(value.`forum`) +
-            FfiConverterOptionalTypeWaddlePinPermission.allocationSize(value.`pinPermission`)
+            FfiConverterOptionalTypeWaddlePinPermission.allocationSize(value.`pinPermission`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`passwordProtected`)
     )
 
     override fun write(value: WaddleRoomConfig, buf: ByteBuffer) {
@@ -15051,6 +15096,7 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
             FfiConverterOptionalBoolean.write(value.`moderated`, buf)
             FfiConverterOptionalBoolean.write(value.`forum`, buf)
             FfiConverterOptionalTypeWaddlePinPermission.write(value.`pinPermission`, buf)
+            FfiConverterOptionalBoolean.write(value.`passwordProtected`, buf)
     }
 }
 
@@ -15060,7 +15106,9 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
  * Owner edit patch for [`WaddleClient::submit_room_config`]. `None`
  * keeps the value the service currently reports (§10.2 GET-merge-SET
  * round-trips unedited fields verbatim). `description: Some("")`
- * clears the description.
+ * clears the description. `password: Some("")` removes password
+ * protection, any other value requires it and sets the password, and
+ * `None` keeps the current one.
  */
 data class WaddleRoomConfigPatch (
     var `membersOnly`: kotlin.Boolean?
@@ -15076,6 +15124,8 @@ data class WaddleRoomConfigPatch (
     var `forum`: kotlin.Boolean?
     ,
     var `pinPermission`: WaddlePinPermission?
+    ,
+    var `password`: kotlin.String? = null
 
 ){
 
@@ -15099,6 +15149,7 @@ public object FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalTypeWaddlePinPermission.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -15109,7 +15160,8 @@ public object FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalBoolean.allocationSize(value.`forum`) +
-            FfiConverterOptionalTypeWaddlePinPermission.allocationSize(value.`pinPermission`)
+            FfiConverterOptionalTypeWaddlePinPermission.allocationSize(value.`pinPermission`) +
+            FfiConverterOptionalString.allocationSize(value.`password`)
     )
 
     override fun write(value: WaddleRoomConfigPatch, buf: ByteBuffer) {
@@ -15120,6 +15172,7 @@ public object FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalBoolean.write(value.`forum`, buf)
             FfiConverterOptionalTypeWaddlePinPermission.write(value.`pinPermission`, buf)
+            FfiConverterOptionalString.write(value.`password`, buf)
     }
 }
 

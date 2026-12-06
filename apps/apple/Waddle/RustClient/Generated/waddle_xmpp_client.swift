@@ -5961,6 +5961,11 @@ public struct WaddleAdminChannelListEntry: Equatable, Hashable {
     public var channelType: String
     public var isPublic: Bool
     public var membersOnly: Bool
+    /**
+     * Whether entering the room requires a password. The password itself
+     * is never returned.
+     */
+    public var passwordProtected: Bool
     public var occupantCount: UInt32
     public var ownerCount: UInt32
     public var adminCount: UInt32
@@ -5972,13 +5977,18 @@ public struct WaddleAdminChannelListEntry: Equatable, Hashable {
     public init(channelJid: String, name: String, topic: String?,
         /**
          * `text` | `announcement` | `forum` | `group_dm` (open set).
-         */channelType: String, isPublic: Bool, membersOnly: Bool, occupantCount: UInt32, ownerCount: UInt32, adminCount: UInt32, memberCount: UInt32, outcastCount: UInt32) {
+         */channelType: String, isPublic: Bool, membersOnly: Bool,
+        /**
+         * Whether entering the room requires a password. The password itself
+         * is never returned.
+         */passwordProtected: Bool = false, occupantCount: UInt32, ownerCount: UInt32, adminCount: UInt32, memberCount: UInt32, outcastCount: UInt32) {
         self.channelJid = channelJid
         self.name = name
         self.topic = topic
         self.channelType = channelType
         self.isPublic = isPublic
         self.membersOnly = membersOnly
+        self.passwordProtected = passwordProtected
         self.occupantCount = occupantCount
         self.ownerCount = ownerCount
         self.adminCount = adminCount
@@ -6008,6 +6018,7 @@ public struct FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
                 channelType: FfiConverterString.read(from: &buf),
                 isPublic: FfiConverterBool.read(from: &buf),
                 membersOnly: FfiConverterBool.read(from: &buf),
+                passwordProtected: FfiConverterBool.read(from: &buf),
                 occupantCount: FfiConverterUInt32.read(from: &buf),
                 ownerCount: FfiConverterUInt32.read(from: &buf),
                 adminCount: FfiConverterUInt32.read(from: &buf),
@@ -6023,6 +6034,7 @@ public struct FfiConverterTypeWaddleAdminChannelListEntry: FfiConverterRustBuffe
         FfiConverterString.write(value.channelType, into: &buf)
         FfiConverterBool.write(value.isPublic, into: &buf)
         FfiConverterBool.write(value.membersOnly, into: &buf)
+        FfiConverterBool.write(value.passwordProtected, into: &buf)
         FfiConverterUInt32.write(value.occupantCount, into: &buf)
         FfiConverterUInt32.write(value.ownerCount, into: &buf)
         FfiConverterUInt32.write(value.adminCount, into: &buf)
@@ -6116,16 +6128,26 @@ public struct WaddleAdminChannelRef: Equatable, Hashable {
     public var channelType: String
     public var isPublic: Bool
     public var membersOnly: Bool
+    /**
+     * Whether entering the room requires a password. The password itself
+     * is never returned.
+     */
+    public var passwordProtected: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(channelJid: String, name: String, topic: String?, channelType: String, isPublic: Bool, membersOnly: Bool) {
+    public init(channelJid: String, name: String, topic: String?, channelType: String, isPublic: Bool, membersOnly: Bool,
+        /**
+         * Whether entering the room requires a password. The password itself
+         * is never returned.
+         */passwordProtected: Bool = false) {
         self.channelJid = channelJid
         self.name = name
         self.topic = topic
         self.channelType = channelType
         self.isPublic = isPublic
         self.membersOnly = membersOnly
+        self.passwordProtected = passwordProtected
     }
 
 
@@ -6149,7 +6171,8 @@ public struct FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer {
                 topic: FfiConverterOptionString.read(from: &buf),
                 channelType: FfiConverterString.read(from: &buf),
                 isPublic: FfiConverterBool.read(from: &buf),
-                membersOnly: FfiConverterBool.read(from: &buf)
+                membersOnly: FfiConverterBool.read(from: &buf),
+                passwordProtected: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6160,6 +6183,7 @@ public struct FfiConverterTypeWaddleAdminChannelRef: FfiConverterRustBuffer {
         FfiConverterString.write(value.channelType, into: &buf)
         FfiConverterBool.write(value.isPublic, into: &buf)
         FfiConverterBool.write(value.membersOnly, into: &buf)
+        FfiConverterBool.write(value.passwordProtected, into: &buf)
     }
 }
 
@@ -6322,6 +6346,11 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
     public var isPublic: Bool?
     public var membersOnly: Bool?
     /**
+     * Entry password (`muc#roomconfig_roomsecret`); the server stores only
+     * a hash. Omitted or empty creates an unsecured room.
+     */
+    public var password: String?
+    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -6330,6 +6359,10 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(name: String, topic: String?, channelType: String?, spaceJid: String?, spaceNode: String?, isPublic: Bool?, membersOnly: Bool?,
+        /**
+         * Entry password (`muc#roomconfig_roomsecret`); the server stores only
+         * a hash. Omitted or empty creates an unsecured room.
+         */password: String? = nil,
         /**
          * Bare domain of the co-hosted tenant the command administers; omitted
          * administers the account's own (home) server.
@@ -6341,6 +6374,7 @@ public struct WaddleAdminChannelsCreateArgs: Equatable, Hashable {
         self.spaceNode = spaceNode
         self.isPublic = isPublic
         self.membersOnly = membersOnly
+        self.password = password
         self.tenantDomain = tenantDomain
     }
 
@@ -6367,6 +6401,7 @@ public struct FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
                 spaceNode: FfiConverterOptionString.read(from: &buf),
                 isPublic: FfiConverterOptionBool.read(from: &buf),
                 membersOnly: FfiConverterOptionBool.read(from: &buf),
+                password: FfiConverterOptionString.read(from: &buf),
                 tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -6379,6 +6414,7 @@ public struct FfiConverterTypeWaddleAdminChannelsCreateArgs: FfiConverterRustBuf
         FfiConverterOptionString.write(value.spaceNode, into: &buf)
         FfiConverterOptionBool.write(value.isPublic, into: &buf)
         FfiConverterOptionBool.write(value.membersOnly, into: &buf)
+        FfiConverterOptionString.write(value.password, into: &buf)
         FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
@@ -6767,6 +6803,11 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
     public var isPublic: Bool?
     public var membersOnly: Bool?
     /**
+     * Entry password: omitted keeps the current one, an empty string
+     * removes password protection, any other value sets it.
+     */
+    public var password: String?
+    /**
      * Bare domain of the co-hosted tenant the command administers; omitted
      * administers the account's own (home) server.
      */
@@ -6775,6 +6816,10 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(channelJid: String, name: String?, topic: String?, channelType: String?, isPublic: Bool?, membersOnly: Bool?,
+        /**
+         * Entry password: omitted keeps the current one, an empty string
+         * removes password protection, any other value sets it.
+         */password: String? = nil,
         /**
          * Bare domain of the co-hosted tenant the command administers; omitted
          * administers the account's own (home) server.
@@ -6785,6 +6830,7 @@ public struct WaddleAdminChannelsUpdateArgs: Equatable, Hashable {
         self.channelType = channelType
         self.isPublic = isPublic
         self.membersOnly = membersOnly
+        self.password = password
         self.tenantDomain = tenantDomain
     }
 
@@ -6810,6 +6856,7 @@ public struct FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
                 channelType: FfiConverterOptionString.read(from: &buf),
                 isPublic: FfiConverterOptionBool.read(from: &buf),
                 membersOnly: FfiConverterOptionBool.read(from: &buf),
+                password: FfiConverterOptionString.read(from: &buf),
                 tenantDomain: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -6821,6 +6868,7 @@ public struct FfiConverterTypeWaddleAdminChannelsUpdateArgs: FfiConverterRustBuf
         FfiConverterOptionString.write(value.channelType, into: &buf)
         FfiConverterOptionBool.write(value.isPublic, into: &buf)
         FfiConverterOptionBool.write(value.membersOnly, into: &buf)
+        FfiConverterOptionString.write(value.password, into: &buf)
         FfiConverterOptionString.write(value.tenantDomain, into: &buf)
     }
 }
@@ -14182,6 +14230,12 @@ public struct WaddleRoomConfig: Equatable, Hashable {
      */
     public var forum: Bool?
     public var pinPermission: WaddlePinPermission?
+    /**
+     * Whether a password is required to enter the room
+     * (`muc#roomconfig_passwordprotectedroom`). The password itself is
+     * never reported.
+     */
+    public var passwordProtected: Bool?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14189,7 +14243,12 @@ public struct WaddleRoomConfig: Equatable, Hashable {
         /**
          * Waddle forum-mode flag (`{urn:waddle:roomconfig}forum`, pre-existing
          * registrar-prefix debt carried for parity).
-         */forum: Bool?, pinPermission: WaddlePinPermission?) {
+         */forum: Bool?, pinPermission: WaddlePinPermission?,
+        /**
+         * Whether a password is required to enter the room
+         * (`muc#roomconfig_passwordprotectedroom`). The password itself is
+         * never reported.
+         */passwordProtected: Bool? = nil) {
         self.name = name
         self.description = description
         self.membersOnly = membersOnly
@@ -14197,6 +14256,7 @@ public struct WaddleRoomConfig: Equatable, Hashable {
         self.moderated = moderated
         self.forum = forum
         self.pinPermission = pinPermission
+        self.passwordProtected = passwordProtected
     }
 
 
@@ -14221,7 +14281,8 @@ public struct FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer {
                 publicRoom: FfiConverterOptionBool.read(from: &buf),
                 moderated: FfiConverterOptionBool.read(from: &buf),
                 forum: FfiConverterOptionBool.read(from: &buf),
-                pinPermission: FfiConverterOptionTypeWaddlePinPermission.read(from: &buf)
+                pinPermission: FfiConverterOptionTypeWaddlePinPermission.read(from: &buf),
+                passwordProtected: FfiConverterOptionBool.read(from: &buf)
         )
     }
 
@@ -14233,6 +14294,7 @@ public struct FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer {
         FfiConverterOptionBool.write(value.moderated, into: &buf)
         FfiConverterOptionBool.write(value.forum, into: &buf)
         FfiConverterOptionTypeWaddlePinPermission.write(value.pinPermission, into: &buf)
+        FfiConverterOptionBool.write(value.passwordProtected, into: &buf)
     }
 }
 
@@ -14256,7 +14318,9 @@ public func FfiConverterTypeWaddleRoomConfig_lower(_ value: WaddleRoomConfig) ->
  * Owner edit patch for [`WaddleClient::submit_room_config`]. `None`
  * keeps the value the service currently reports (§10.2 GET-merge-SET
  * round-trips unedited fields verbatim). `description: Some("")`
- * clears the description.
+ * clears the description. `password: Some("")` removes password
+ * protection, any other value requires it and sets the password, and
+ * `None` keeps the current one.
  */
 public struct WaddleRoomConfigPatch: Equatable, Hashable {
     public var membersOnly: Bool?
@@ -14266,10 +14330,11 @@ public struct WaddleRoomConfigPatch: Equatable, Hashable {
     public var description: String?
     public var forum: Bool?
     public var pinPermission: WaddlePinPermission?
+    public var password: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(membersOnly: Bool?, publicRoom: Bool?, persistentRoom: Bool?, name: String?, description: String?, forum: Bool?, pinPermission: WaddlePinPermission?) {
+    public init(membersOnly: Bool?, publicRoom: Bool?, persistentRoom: Bool?, name: String?, description: String?, forum: Bool?, pinPermission: WaddlePinPermission?, password: String? = nil) {
         self.membersOnly = membersOnly
         self.publicRoom = publicRoom
         self.persistentRoom = persistentRoom
@@ -14277,6 +14342,7 @@ public struct WaddleRoomConfigPatch: Equatable, Hashable {
         self.description = description
         self.forum = forum
         self.pinPermission = pinPermission
+        self.password = password
     }
 
 
@@ -14301,7 +14367,8 @@ public struct FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer {
                 name: FfiConverterOptionString.read(from: &buf),
                 description: FfiConverterOptionString.read(from: &buf),
                 forum: FfiConverterOptionBool.read(from: &buf),
-                pinPermission: FfiConverterOptionTypeWaddlePinPermission.read(from: &buf)
+                pinPermission: FfiConverterOptionTypeWaddlePinPermission.read(from: &buf),
+                password: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -14313,6 +14380,7 @@ public struct FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionBool.write(value.forum, into: &buf)
         FfiConverterOptionTypeWaddlePinPermission.write(value.pinPermission, into: &buf)
+        FfiConverterOptionString.write(value.password, into: &buf)
     }
 }
 

@@ -44,12 +44,12 @@ async fn invitation_plan_commit_execute(fixture: IngressFixture) {
         .expect("room");
     actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "romeo".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Member),
-            local_domain: "example.com".to_owned(),
+            local_domain: "example.com".into(),
             admission_revision: 0,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -320,12 +320,12 @@ async fn forged_room_stamp(
         .expect("room");
     actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "romeo".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Member),
-            local_domain: "example.com".to_owned(),
+            local_domain: "example.com".into(),
             admission_revision: 0,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -337,7 +337,7 @@ async fn forged_room_stamp(
     create_test_session(state.as_ref(), "juliet").await;
     actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: peer.clone(),
             nick: "juliet".to_owned(),
@@ -346,7 +346,7 @@ async fn forged_room_stamp(
             } else {
                 JoinAffiliationGrant::Unaffiliated
             },
-            local_domain: "example.com".to_owned(),
+            local_domain: "example.com".into(),
             admission_revision: 0,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -509,12 +509,12 @@ async fn forged_room_stamp(
         create_test_session(state.as_ref(), "benvolio").await;
         actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: new_member.clone(),
                 nick: "benvolio".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Member),
-                local_domain: "example.com".to_owned(),
+                local_domain: "example.com".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })

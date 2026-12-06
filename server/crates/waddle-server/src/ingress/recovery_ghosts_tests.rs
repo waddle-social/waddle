@@ -577,14 +577,14 @@ async fn sqlite_rejoin_during_the_ghost_probes_keeps_its_seat() {
                 .admission_revision;
             self.room
                 .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
-                    password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                    password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                     joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: self.ghost.clone(),
                     nick: "alice".to_owned(),
                     affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
                         waddle_xmpp::Affiliation::Member,
                     ),
-                    local_domain: "example.com".to_owned(),
+                    local_domain: "example.com".into(),
                     admission_revision,
                     session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
                 })

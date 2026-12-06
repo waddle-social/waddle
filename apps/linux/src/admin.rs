@@ -235,6 +235,7 @@ impl ChannelForm {
             space_node: Some(space.space_node.clone()),
             is_public: Some(self.is_public),
             members_only: Some(self.members_only),
+            password: None,
             tenant_domain: None,
         })
     }
@@ -252,6 +253,7 @@ impl ChannelForm {
                 .then(|| self.channel_type.clone()),
             is_public: (self.is_public != original.is_public).then_some(self.is_public),
             members_only: (self.members_only != original.members_only).then_some(self.members_only),
+            password: None,
             tenant_domain: None,
         };
         let nothing = args.name.is_none()
@@ -863,6 +865,7 @@ mod tests {
             channel_type: "text".to_string(),
             is_public: true,
             members_only: false,
+            password_protected: false,
             occupant_count: 3,
             owner_count: 1,
             admin_count: 0,

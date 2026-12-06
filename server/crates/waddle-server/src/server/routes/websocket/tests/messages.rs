@@ -1546,12 +1546,12 @@ async fn groupchat_personal_mention_pushes_affiliated_non_live_member() {
         .expect("affiliate recipient");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -1637,12 +1637,12 @@ async fn groupchat_xep0513_occupant_id_mention_pushes_affiliated_member() {
         .expect("affiliate recipient");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -1729,12 +1729,12 @@ async fn groupchat_xep0492_never_suppresses_personal_mentions_and_plain_messages
             .expect("affiliate recipient");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "example.com".to_string(),
+                local_domain: "example.com".into(),
                 admission_revision: current_admission_revision(&room_actor).await,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -1984,12 +1984,12 @@ async fn groupchat_public_default_suppresses_plain_push_until_always() {
             .expect("affiliate recipient");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "example.com".to_string(),
+                local_domain: "example.com".into(),
                 admission_revision: current_admission_revision(&room_actor).await,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -2097,12 +2097,12 @@ async fn groupchat_channel_mention_for_foreign_room_does_not_ping_current_room()
         .expect("affiliate recipient");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -2190,7 +2190,7 @@ async fn groupchat_active_channel_mention_pushes_live_occupants_only() {
         .expect("affiliate non-live recipient");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
@@ -2202,7 +2202,7 @@ async fn groupchat_active_channel_mention_pushes_live_occupants_only() {
             // of this test is the `<active/>` recipient filter; the
             // sender's role is fixture scaffolding.
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Admin),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -2210,12 +2210,12 @@ async fn groupchat_active_channel_mention_pushes_live_occupants_only() {
         .expect("join alice");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -2295,7 +2295,7 @@ async fn groupchat_active_channel_mention_does_not_expand_to_live_unaffiliated_o
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
@@ -2307,7 +2307,7 @@ async fn groupchat_active_channel_mention_does_not_expand_to_live_unaffiliated_o
             // the assertion passes for the wrong reason (downgrade to
             // `NotifyAll` + no durable recipient = empty jobs).
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Admin),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -2315,12 +2315,12 @@ async fn groupchat_active_channel_mention_does_not_expand_to_live_unaffiliated_o
         .expect("join alice");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -2406,7 +2406,7 @@ async fn groupchat_active_channel_mention_preserves_notify_all_for_non_live_alwa
         .expect("affiliate non-live recipient");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
@@ -2416,7 +2416,7 @@ async fn groupchat_active_channel_mention_preserves_notify_all_for_non_live_alwa
             // policy. Test focus is the live-occupancy + Always
             // members-only path; sender role is scaffolding.
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Admin),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -2424,12 +2424,12 @@ async fn groupchat_active_channel_mention_preserves_notify_all_for_non_live_alwa
         .expect("join alice");
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -3715,12 +3715,12 @@ async fn handle_message_groupchat_rejects_client_authored_extension_envelope() {
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -3795,12 +3795,12 @@ async fn handle_message_groupchat_extension_envelope_preserves_non_occupant_erro
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -5332,12 +5332,12 @@ async fn groupchat_messages_are_archived_and_returned_via_mam() {
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })
@@ -5428,12 +5428,12 @@ async fn groupchat_preview_request_is_stamped_and_archived_without_private_paylo
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-            local_domain: "example.com".to_string(),
+            local_domain: "example.com".into(),
             admission_revision: current_admission_revision(&room_actor).await,
             session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
         })

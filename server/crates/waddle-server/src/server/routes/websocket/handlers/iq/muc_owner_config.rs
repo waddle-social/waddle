@@ -2006,12 +2006,12 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -2236,14 +2236,14 @@ mod tests {
             .actor_ref;
             room_actor
                 .ask(JoinWithAffiliation {
-                    password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                    password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                     joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: full_jid("alice@example.test/desktop"),
                     nick: "alice".to_owned(),
                     affiliation_grant: JoinAffiliationGrant::Resolver(
                         waddle_xmpp::Affiliation::Owner,
                     ),
-                    local_domain: "example.test".to_owned(),
+                    local_domain: "example.test".into(),
                     admission_revision: 0,
                     session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
                 })
@@ -2364,14 +2364,14 @@ mod tests {
             .actor_ref;
             room_actor
                 .ask(JoinWithAffiliation {
-                    password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                    password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                     joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: full_jid("alice@example.test/desktop"),
                     nick: "alice".to_owned(),
                     affiliation_grant: JoinAffiliationGrant::Resolver(
                         waddle_xmpp::Affiliation::Owner,
                     ),
-                    local_domain: "example.test".to_owned(),
+                    local_domain: "example.test".into(),
                     admission_revision: 0,
                     session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
                 })
@@ -2514,12 +2514,12 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner,
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -2670,12 +2670,12 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -2871,12 +2871,12 @@ mod tests {
         let alice = full_jid("alice@example.test/phone");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: admin.clone(),
                 nick: "admin".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -2884,12 +2884,12 @@ mod tests {
             .expect("admin join");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::None),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -3026,12 +3026,12 @@ mod tests {
         let alice = full_jid("alice@example.test/phone");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: admin.clone(),
                 nick: "admin".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -3039,12 +3039,12 @@ mod tests {
             .expect("admin join");
         room_actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::None),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })

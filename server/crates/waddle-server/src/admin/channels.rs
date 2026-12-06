@@ -6698,7 +6698,7 @@ mod tests {
         };
         let form = build_list_form(&result);
         assert!(matches!(form.form_type, FormType::Result));
-        assert_eq!(form.reported.len(), 11);
+        assert_eq!(form.reported.len(), 12);
         assert_eq!(form.items.len(), 1);
     }
 
@@ -6764,6 +6764,7 @@ mod tests {
     #[test]
     fn catalog_channel_type_takes_precedence_over_room_config() {
         let record = XmppChannelRecord {
+            room_secret: None,
             id: "announcements".to_string(),
             name: "Announcements".to_string(),
             description: None,
@@ -7025,12 +7026,12 @@ mod sfu_eviction_tests {
         let bob: FullJid = "bob@localhost/web".parse().expect("bob jid");
         actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob.clone(),
                 nick: "bob".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "localhost".to_string(),
+                local_domain: "localhost".into(),
                 admission_revision: 0,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })
@@ -7999,12 +8000,12 @@ mod group_dm_durable_reconciliation_tests {
         .await;
         actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_phone.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "localhost".to_string(),
+                local_domain: "localhost".into(),
                 admission_revision: actor
                     .ask(GetSnapshot)
                     .await
@@ -8016,12 +8017,12 @@ mod group_dm_durable_reconciliation_tests {
             .expect("join alice phone");
         actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_web.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "localhost".to_string(),
+                local_domain: "localhost".into(),
                 admission_revision: actor
                     .ask(GetSnapshot)
                     .await
@@ -8033,12 +8034,12 @@ mod group_dm_durable_reconciliation_tests {
             .expect("join alice web");
         actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob_phone.clone(),
                 nick: "bob".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
-                local_domain: "localhost".to_string(),
+                local_domain: "localhost".into(),
                 admission_revision: actor
                     .ask(GetSnapshot)
                     .await

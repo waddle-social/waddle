@@ -280,12 +280,12 @@ async fn assert_foreign_removal_delivery(affiliation: Affiliation, status: &str)
         let snapshot = actor.ask(GetSnapshot).await.expect("admission snapshot");
         actor
             .ask(JoinWithAffiliation {
-                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
+                password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged),
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(affiliation),
-                local_domain: "example.test".to_owned(),
+                local_domain: "example.test".into(),
                 admission_revision: snapshot.admission_revision,
                 session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
             })

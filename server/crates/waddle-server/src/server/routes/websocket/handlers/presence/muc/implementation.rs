@@ -1616,7 +1616,9 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             joiner_domain == deployment_domain
         };
         let join = JoinWithAffiliation {
-            password: waddle_xmpp::muc::room_actor::JoinPassword::Presented(password.clone()),
+            password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::Presented(
+                password.clone(),
+            )),
             joiner_domain: if room_tenant_joins {
                 waddle_xmpp::muc::room_actor::JoinerDomain::RoomTenant
             } else {
@@ -1626,7 +1628,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             nick: nick.clone(),
             affiliation_grant,
             session: occupancy_session,
-            local_domain: domain.clone(),
+            local_domain: domain.as_str().into(),
             admission_revision,
         };
         // A managed room's joiner was admitted by a decision the revocation
