@@ -58,7 +58,7 @@ use regular::handle_regular_presence_update;
 pub(in crate::server::routes::websocket) use regular::present_pending_subscriptions;
 pub(in crate::server::routes::websocket::handlers) use regular::show_name;
 pub(crate) use remote::{
-    forget_blocked_requests, forget_request, is_remote_contact, offer_presence,
+    forget_blocked_requests, forget_request, is_remote_contact, offer_message, offer_presence,
     outgoing_block_reply, receive_remote_presence, remove_remote_contact,
     route_remote_subscription, sender_blocks,
 };

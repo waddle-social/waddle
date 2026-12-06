@@ -27,6 +27,7 @@ use waddle_xmpp::presence::subscription::{
 use waddle_xmpp::roster::{AskType, RosterItem, Subscription};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::roster::RosterVersion;
+use xmpp_parsers::message::Message;
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
@@ -551,6 +552,30 @@ pub(crate) async fn offer_presence(state: &WebSocketState, presence: Presence) -
         return false;
     };
     offer_presence_to(state.deps.remote_route.as_ref(), remote, presence).await
+}
+
+/// Offer `message`, which the server sends on an account's behalf (a PEP
+/// event notification, XEP-0163 §4.3), to the remote bare JID it names.
+/// `true` when the route took it; nothing answers a refusal.
+pub(crate) async fn offer_message(state: &WebSocketState, message: Message) -> bool {
+    let Some(to) = message.to.clone() else {
+        return false;
+    };
+    let Some(from) = message.from.as_ref().map(Jid::to_bare) else {
+        return false;
+    };
+    let Some(remote) = remote_destination(state, &from, &to) else {
+        return false;
+    };
+    let outcome = offer_stanza(
+        state.deps.remote_route.as_ref(),
+        remote,
+        Stanza::Message(message),
+        from.domain(),
+        REMOTE_ROUTE_OFFER_TIMEOUT,
+    )
+    .await;
+    matches!(outcome, StanzaOffer::Accepted)
 }
 
 /// Offer `presence`, from a local account, to `remote` on `route`.
