@@ -417,7 +417,7 @@ mod tests {
             crate::db::Value::NullText,
             crate::db::Value::Integer(0),
             crate::db::Value::Integer(0),
-            crate::db::Value::Integer(0),
+            crate::db::Value::NullText,
         ];
 
         let record = parse_channel_record(&row).expect("catalog row");
