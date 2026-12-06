@@ -104,6 +104,52 @@ class HomeViewModelCreateChannelTest {
     }
 
     @Test
+    fun `createChannel sends the entry password in the MUC create patch`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+
+        harness.viewModel.createEvents.test {
+            harness.viewModel.createChannel("Secret", "", forum = false, password = "hunter2")
+            runCurrent()
+            awaitItem()
+        }
+        assertEquals("hunter2", harness.client.createRoomCalls.single().third.password)
+    }
+
+    @Test
+    fun `createChannel without a password leaves the patch password unset`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+
+        harness.viewModel.createEvents.test {
+            harness.viewModel.createChannel("Open", "", forum = false)
+            runCurrent()
+            awaitItem()
+        }
+        assertEquals(null, harness.client.createRoomCalls.single().third.password)
+    }
+
+    @Test
+    fun `a tenant create sends the password through the admin command`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+
+        harness.viewModel.createEvents.test {
+            harness.viewModel.createChannel(
+                "Secret",
+                "",
+                forum = false,
+                tenantDomain = "rawkode.chat",
+                password = "hunter2",
+            )
+            runCurrent()
+            awaitItem()
+        }
+        assertEquals("hunter2", harness.client.directory.adminChannelCreateCalls.single().password)
+        assertTrue(harness.client.createRoomCalls.isEmpty())
+    }
+
+    @Test
     fun `a forbidden create surfaces as NotPermitted`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)

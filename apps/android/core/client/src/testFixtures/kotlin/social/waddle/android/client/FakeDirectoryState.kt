@@ -74,6 +74,7 @@ class FakeDirectoryState {
             channelType = args.channelType ?: "text",
             isPublic = args.isPublic ?: true,
             membersOnly = args.membersOnly ?: false,
+            passwordProtected = !args.password.isNullOrEmpty(),
         )
     }
 
@@ -87,6 +88,7 @@ class FakeDirectoryState {
             channelType = args.channelType ?: "text",
             isPublic = args.isPublic ?: true,
             membersOnly = args.membersOnly ?: false,
+            passwordProtected = !args.password.isNullOrEmpty(),
         )
     }
 

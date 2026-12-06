@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import social.waddle.android.R
@@ -175,6 +178,44 @@ private fun RoomSettingsForm(
                 tag = RoomSettingsTestTags.MEMBERS_ONLY_SWITCH,
             )
         }
+        state.passwordProtected?.let { value ->
+            SettingSwitch(
+                label = stringResource(R.string.channel_setting_password_protected),
+                checked = value,
+                onCheckedChange = viewModel::setPasswordProtected,
+                tag = RoomSettingsTestTags.PASSWORD_SWITCH,
+            )
+            if (value) {
+                OutlinedTextField(
+                    value = state.password,
+                    onValueChange = viewModel::setPassword,
+                    label = {
+                        Text(
+                            text = stringResource(
+                                if (state.wasPasswordProtected) {
+                                    R.string.channel_setting_password_new
+                                } else {
+                                    R.string.channel_setting_password_set
+                                },
+                            ),
+                        )
+                    },
+                    supportingText = if (state.wasPasswordProtected) {
+                        { Text(text = stringResource(R.string.channel_setting_password_keep_hint)) }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = HuddleFieldShape,
+                    colors = huddleFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(RoomSettingsTestTags.PASSWORD_FIELD),
+                )
+            }
+        }
         // The admin command carries no pin policy; only MUC-configured rooms edit it.
         if (!state.remoteTenant) {
             KickerText(
@@ -201,7 +242,7 @@ private fun RoomSettingsForm(
         PillButton(
             text = stringResource(R.string.action_save),
             onClick = viewModel::save,
-            enabled = !state.saving && state.name.isNotBlank(),
+            enabled = !state.saving && state.canSave,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = Waddle.space.xs)
@@ -246,6 +287,8 @@ object RoomSettingsTestTags {
     const val DESCRIPTION_FIELD = "room-settings-description"
     const val PUBLIC_SWITCH = "room-settings-public"
     const val MEMBERS_ONLY_SWITCH = "room-settings-members-only"
+    const val PASSWORD_SWITCH = "room-settings-password-protected"
+    const val PASSWORD_FIELD = "room-settings-password"
     const val SAVE_BUTTON = "room-settings-save"
     const val DESTROY_BUTTON = "room-settings-destroy"
 }

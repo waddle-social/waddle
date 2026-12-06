@@ -75,6 +75,7 @@ class CreateChannelDialogTest {
         composeRule.onNodeWithTag(CreateChannelDialogTestTags.DESCRIPTION_FIELD)
             .performTextInput("weekly crits")
         composeRule.onNodeWithTag(CreateChannelDialogTestTags.FORUM_OPTION).performClick()
+        composeRule.onNodeWithTag(CreateChannelDialogTestTags.PASSWORD_FIELD).performTextInput("hunter2")
         composeRule.onNodeWithTag(CreateChannelDialogTestTags.CREATE_BUTTON).performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000) {
@@ -89,6 +90,7 @@ class CreateChannelDialogTest {
         // The standard XEP-0045 defaults ride along: listed, not members-only.
         assertEquals(true, patch.publicRoom)
         assertEquals(false, patch.membersOnly)
+        assertEquals("hunter2", patch.password)
 
         // Success navigates into the freshly created channel.
         composeRule.waitUntil(timeoutMillis = 10_000) { openedChannels.isNotEmpty() }

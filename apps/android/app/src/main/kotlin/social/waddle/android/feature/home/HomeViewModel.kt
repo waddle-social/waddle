@@ -160,6 +160,7 @@ class HomeViewModel(
         isPublic: Boolean = true,
         membersOnly: Boolean = false,
         tenantDomain: String? = null,
+        password: String = "",
     ) {
         viewModelScope.launch {
             val trimmed = description.trim().takeIf { it.isNotEmpty() }
@@ -171,6 +172,7 @@ class HomeViewModel(
                     forum = forum,
                     isPublic = isPublic,
                     membersOnly = membersOnly,
+                    password = password,
                 )
             } else {
                 sessionManager.adminCreateChannel(
@@ -180,6 +182,7 @@ class HomeViewModel(
                     forum = forum,
                     isPublic = isPublic,
                     membersOnly = membersOnly,
+                    password = password,
                 )
             }
             _createEvents.trySend(result)
