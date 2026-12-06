@@ -145,6 +145,7 @@ mod sm_expiry_tests {
             .admission_revision;
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_string(),
@@ -774,6 +775,7 @@ mod room_dormancy_tests {
         let alice = full_jid("alice@example.com/r1");
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
@@ -840,6 +842,7 @@ mod room_dormancy_tests {
         let alice = full_jid("alice@example.com/r1");
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
@@ -894,6 +897,7 @@ mod room_dormancy_tests {
             .actor_ref;
         respawned
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),

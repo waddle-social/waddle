@@ -103,6 +103,14 @@ fn field_bool(item: &Element, var: &str) -> ParseResult<bool> {
     parse_bool(&raw, var)
 }
 
+/// A boolean field a server may leave out, which reads as `false`.
+fn field_bool_or_false(item: &Element, var: &str) -> ParseResult<bool> {
+    match field_text_opt(item, var) {
+        Some(raw) => parse_bool(&raw, var),
+        None => Ok(false),
+    }
+}
+
 fn field_u32(item: &Element, var: &str) -> ParseResult<u32> {
     let raw = field_text_required(item, var)?;
     raw.parse::<u32>()
@@ -256,6 +264,7 @@ pub fn parse_admin_channels_list_result(iq: &Element) -> ParseResult<AdminChanne
             channel_type: field_text_required(item, "channel_type")?,
             is_public: field_bool(item, "is_public")?,
             members_only: field_bool(item, "members_only")?,
+            password_protected: field_bool_or_false(item, "password_protected")?,
             occupant_count: field_u32(item, "occupant_count")?,
             owner_count: field_u32(item, "owner_count")?,
             admin_count: field_u32(item, "admin_count")?,
@@ -283,6 +292,7 @@ pub fn parse_admin_channel_ref_result(iq: &Element) -> ParseResult<AdminChannelR
         channel_type: field_text_required(form, "channel_type")?,
         is_public: field_bool(form, "is_public")?,
         members_only: field_bool(form, "members_only")?,
+        password_protected: field_bool_or_false(form, "password_protected")?,
     })
 }
 

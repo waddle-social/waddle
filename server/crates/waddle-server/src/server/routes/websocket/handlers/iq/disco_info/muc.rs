@@ -574,6 +574,9 @@ pub(super) async fn handle_muc_disco_info<'a>(
             waddle_xmpp_core::types::Moderation::from_moderated_flag(
                 snapshot.config.moderated || channel_type == "announcement",
             ),
+            waddle_xmpp_core::disco::info::RoomSecurity::from_password_protected_flag(
+                snapshot.config.password_protected(),
+            ),
         );
         if snapshot.config.group_dm {
             features.push(Feature::new(waddle_xmpp::admin::NS_GROUP_DM_FEATURE));
@@ -638,6 +641,9 @@ pub(super) async fn handle_muc_disco_info<'a>(
             ),
             waddle_xmpp_core::types::Moderation::from_moderated_flag(
                 channel.channel_type == "announcement",
+            ),
+            waddle_xmpp_core::disco::info::RoomSecurity::from_password_protected_flag(
+                channel.room_secret.is_some(),
             ),
         );
         if channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {

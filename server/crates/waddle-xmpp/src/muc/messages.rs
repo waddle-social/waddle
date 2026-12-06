@@ -197,6 +197,7 @@ fn has_non_privacy_config_change(previous: &RoomConfig, next: &RoomConfig) -> bo
         || previous.pin_permission != next.pin_permission
         || previous.federation_policy != next.federation_policy
         || previous.federated != next.federated
+        || previous.room_secret != next.room_secret
 }
 
 /// Build the per-occupant config-change notification message.

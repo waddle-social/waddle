@@ -120,6 +120,7 @@ async fn occupy(
         .admission_revision;
     actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "alice".into(),

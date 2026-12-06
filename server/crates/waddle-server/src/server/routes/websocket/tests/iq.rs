@@ -260,6 +260,7 @@ async fn link_preview_lookup_for_muc_scope_allows_current_occupant_before_resolv
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bound_jid.clone(),
             nick: "alice".to_string(),
@@ -5708,6 +5709,7 @@ async fn create_members_only_room_with_member(
     .actor_ref;
     actor
         .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: member_jid.clone(),
             nick: "member".to_string(),

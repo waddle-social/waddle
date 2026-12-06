@@ -327,6 +327,7 @@ fn test_muc_room_features_forum_room() {
         crate::disco::info::RoomMembership::MembersOnly,
         crate::disco::info::RoomVisibility::Hidden,
         crate::types::Moderation::Unmoderated,
+        crate::disco::info::RoomSecurity::Unsecured,
     );
     assert!(!features.contains(&Feature::new("urn:xmpp:forums:0")));
     assert!(features.contains(&Feature::muc_persistent()));
@@ -347,6 +348,7 @@ fn test_muc_room_features_public_open_room() {
         crate::disco::info::RoomMembership::Open,
         crate::disco::info::RoomVisibility::Public,
         crate::types::Moderation::Unmoderated,
+        crate::disco::info::RoomSecurity::Unsecured,
     );
     assert!(features.contains(&Feature::muc_open()));
     assert!(features.contains(&Feature::muc_public()));
@@ -354,8 +356,8 @@ fn test_muc_room_features_public_open_room() {
     assert!(!features.contains(&Feature::muc_hidden()));
 }
 
-/// #1265 items 13+14: rooms truthfully advertise `muc_unsecured` (no
-/// password support exists), `muc_temporary`/`muc_persistent` per
+/// #1265 items 13+14: rooms advertise `muc_unsecured` unless password
+/// protected, `muc_temporary`/`muc_persistent` per
 /// config, and XEP-0045 §7.4 `muc#stable_id` (reflected ids are
 /// preserved by the room dispatch path).
 #[test]
@@ -365,25 +367,51 @@ fn test_muc_room_features_advertise_unsecured_stable_id_and_lifespan() {
         crate::disco::info::RoomMembership::Open,
         crate::disco::info::RoomVisibility::Public,
         crate::types::Moderation::Unmoderated,
+        crate::disco::info::RoomSecurity::Unsecured,
     );
     assert!(persistent.contains(&Feature::muc_unsecured()));
     assert!(persistent.contains(&Feature::muc_stable_id()));
     assert!(persistent.contains(&Feature::muc_persistent()));
     assert!(!persistent.contains(&Feature::muc_temporary()));
-    // No password support anywhere: never claim muc_passwordprotected.
-    assert!(!persistent.contains(&Feature::new("muc_passwordprotected")));
+    assert!(!persistent.contains(&Feature::muc_passwordprotected()));
 
     let temporary = muc_room_features(
         crate::disco::info::RoomPersistence::Temporary,
         crate::disco::info::RoomMembership::Open,
         crate::disco::info::RoomVisibility::Public,
         crate::types::Moderation::Unmoderated,
+        crate::disco::info::RoomSecurity::Unsecured,
     );
     assert!(temporary.contains(&Feature::muc_temporary()));
     assert!(!temporary.contains(&Feature::muc_persistent()));
     assert_eq!(
         Feature::muc_stable_id().0,
         "http://jabber.org/protocol/muc#stable_id"
+    );
+}
+
+/// XEP-0045 §6.4: a password-protected room advertises
+/// `muc_passwordprotected` and never `muc_unsecured`; the two are
+/// antonyms.
+#[test]
+fn test_muc_room_features_password_protected_replaces_unsecured() {
+    let protected = muc_room_features(
+        crate::disco::info::RoomPersistence::Persistent,
+        crate::disco::info::RoomMembership::Open,
+        crate::disco::info::RoomVisibility::Public,
+        crate::types::Moderation::Unmoderated,
+        crate::disco::info::RoomSecurity::PasswordProtected,
+    );
+    assert!(protected.contains(&Feature::muc_passwordprotected()));
+    assert!(!protected.contains(&Feature::muc_unsecured()));
+    assert_eq!(Feature::muc_passwordprotected().0, "muc_passwordprotected");
+    assert_eq!(
+        crate::disco::info::RoomSecurity::from_password_protected_flag(true),
+        crate::disco::info::RoomSecurity::PasswordProtected
+    );
+    assert_eq!(
+        crate::disco::info::RoomSecurity::from_password_protected_flag(false),
+        crate::disco::info::RoomSecurity::Unsecured
     );
 }
 

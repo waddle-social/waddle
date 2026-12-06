@@ -15,6 +15,7 @@ fn xep0333_server_and_muc_disco_advertise_displayed_markers() {
         waddle_xmpp_core::disco::info::RoomMembership::Open,
         waddle_xmpp_core::disco::info::RoomVisibility::Public,
         waddle_xmpp_core::types::Moderation::Unmoderated,
+        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
     );
     assert!(room.contains(&Feature::chat_markers()));
 }

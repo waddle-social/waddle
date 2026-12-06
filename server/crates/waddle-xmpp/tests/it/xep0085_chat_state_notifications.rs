@@ -17,6 +17,7 @@ fn xep0085_muc_rooms_advertise_chat_states() {
         waddle_xmpp_core::disco::info::RoomMembership::Open,
         waddle_xmpp_core::disco::info::RoomVisibility::Public,
         waddle_xmpp_core::types::Moderation::Unmoderated,
+        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
     );
     assert!(features.contains(&Feature::chat_states()));
     assert_eq!(Feature::chat_states(), Feature::new(CHAT_STATES_NS));

@@ -66,11 +66,13 @@ fn xep0444_muc_rooms_advertise_reactions_in_every_configuration() {
                         ),
                         waddle_xmpp_core::disco::info::RoomVisibility::Public,
                         waddle_xmpp_core::types::Moderation::from_moderated_flag(moderated),
+                        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
                     );
                     assert!(
                         feats.iter().any(|f| f == &target),
                         "muc_room_features(persistent={persistent}, members_only={members_only}, \
-                         moderated={moderated}, forum={forum}) must advertise \
+                         moderated={moderated}, forum={forum},
+                         waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,) must advertise \
                          `urn:xmpp:reactions:0`"
                     );
                 }

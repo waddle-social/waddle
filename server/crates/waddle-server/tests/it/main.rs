@@ -189,6 +189,7 @@ pub mod xep0045_kick_presence_broadcast_ws;
 pub mod xep0045_managed_affiliation_target_ws;
 pub mod xep0045_muc_pm_ws;
 pub mod xep0045_room_locking_ws;
+pub mod xep0045_room_password_ws;
 pub mod xep0045_s2s_inbound_muc;
 pub mod xep0045_s2s_inbound_muc_replicas;
 pub mod xep0045_s2s_inbound_muc_router;

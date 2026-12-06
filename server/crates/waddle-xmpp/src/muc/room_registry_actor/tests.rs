@@ -507,6 +507,7 @@ async fn guarded_destroy_refuses_when_join_landed_after_dormancy_probe() {
     let alice: jid::FullJid = "alice@example.com/web".parse().expect("full jid");
     actor
         .ask(JoinWithAffiliation {
+            password: crate::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
@@ -633,6 +634,7 @@ async fn sealed_room_refuses_late_join_with_retryable_error() {
     let alice: jid::FullJid = "alice@example.com/web".parse().expect("full jid");
     let result = stale_ref
         .ask(JoinWithAffiliation {
+            password: crate::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice,
             nick: "alice".to_string(),
@@ -1511,6 +1513,7 @@ async fn offline_durable_member_gets_inbox_projection_after_actor_respawn() {
     let sender: FullJid = "sender@example.com/web".parse().expect("valid full JID");
     room_actor
         .ask(JoinWithAffiliation {
+            password: crate::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "sender".to_string(),
@@ -5088,6 +5091,7 @@ mod ownership_claims_tests {
             .actor_ref;
         let alice: jid::FullJid = "alice@example.com/web".parse().expect("full JID");
         let join = |nick: &str, admission_revision: u64| JoinWithAffiliation {
+            password: crate::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: nick.to_string(),
@@ -5182,6 +5186,7 @@ mod ownership_claims_tests {
         let member: jid::FullJid = "alice@example.com/web".parse().expect("member full JID");
         source_actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: member.clone(),
                 nick: "alice".to_string(),
@@ -5289,6 +5294,7 @@ mod ownership_claims_tests {
         let member: jid::FullJid = "alice@example.com/web".parse().expect("member full JID");
         source_actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: member.clone(),
                 nick: "alice".to_string(),
@@ -5423,6 +5429,7 @@ mod ownership_claims_tests {
         let member: jid::FullJid = "alice@example.com/web".parse().expect("member full JID");
         source_actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: member.clone(),
                 nick: "alice".to_string(),
@@ -11625,6 +11632,7 @@ mod ownership_claims_tests {
 
         let join = actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: "member@example.com/web".parse().expect("full JID"),
                 nick: "member".to_string(),
@@ -11799,6 +11807,7 @@ mod ownership_claims_tests {
         assert!(matches!(
             actor
                 .ask(JoinWithAffiliation {
+                    password: crate::muc::room_actor::JoinPassword::NotChallenged,
                     joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: "alice@example.com/device".parse().expect("full JID"),
                     nick: "alice".to_string(),
@@ -11941,6 +11950,7 @@ mod ownership_claims_tests {
         durable_store.fence_lost.store(true, Ordering::SeqCst);
         let join = deposed_actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: "alice@example.com/device".parse().expect("full JID"),
                 nick: "alice".to_string(),
@@ -12026,6 +12036,7 @@ mod ownership_claims_tests {
         assert!(matches!(
             actor
                 .ask(JoinWithAffiliation {
+                    password: crate::muc::room_actor::JoinPassword::NotChallenged,
                     joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: "alice@example.com/device".parse().expect("full JID"),
                     nick: "alice".to_string(),
@@ -12085,6 +12096,7 @@ mod ownership_claims_tests {
 
         actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
@@ -12105,6 +12117,7 @@ mod ownership_claims_tests {
         durable_store.set_lose_projection_persist_ownership_once();
         let failed_join = actor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob.clone(),
                 nick: "bob".to_string(),
@@ -12166,6 +12179,7 @@ mod ownership_claims_tests {
 
         successor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob.clone(),
                 nick: "bob".to_string(),
@@ -12178,6 +12192,7 @@ mod ownership_claims_tests {
             .expect("bob rejoin on successor");
         successor
             .ask(JoinWithAffiliation {
+                password: crate::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),

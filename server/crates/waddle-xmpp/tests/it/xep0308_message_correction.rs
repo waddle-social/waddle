@@ -65,6 +65,7 @@ fn xep0308_muc_rooms_advertise_correction_in_every_configuration() {
                         ),
                         waddle_xmpp_core::disco::info::RoomVisibility::Public,
                         waddle_xmpp_core::types::Moderation::from_moderated_flag(moderated),
+                        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
                     );
                     assert!(
                         feats.iter().any(|f| f == &target),

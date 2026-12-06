@@ -1463,6 +1463,7 @@ mod tests {
         };
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: sender.clone(),
                 nick: "alice".into(),

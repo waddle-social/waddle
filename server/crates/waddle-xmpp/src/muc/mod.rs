@@ -22,6 +22,7 @@ mod room_affiliations;
 mod room_broadcast;
 pub mod room_registry_actor;
 pub mod room_registry_handle;
+mod room_secret;
 pub mod roominfo;
 mod subject;
 pub mod voice;
@@ -57,9 +58,9 @@ pub use presence::{
     build_affiliation_change_presence, build_ban_presence, build_destroy_notification,
     build_kick_presence, build_leave_presence, build_membership_removal_presence,
     build_occupant_presence, build_occupant_presence_update, build_role_change_presence,
-    parse_muc_presence, DestroyRequest, HistoryRequest, MucJoinRequest, MucLeaveRequest,
-    MucPresenceAction, MucPresenceStatus, MucPresenceUpdateRequest, MucRemovalCause,
-    OutboundMucPresence,
+    join_presence_password, parse_muc_presence, DestroyRequest, HistoryRequest, MucJoinRequest,
+    MucLeaveRequest, MucPresenceAction, MucPresenceStatus, MucPresenceUpdateRequest,
+    MucRemovalCause, OutboundMucPresence,
 };
 pub use room::{is_remote_jid, AllowPm, MucRoom, Occupant, RoomConfig};
 pub use room_actor::{RoomActorError, RoomInfo};
@@ -68,6 +69,7 @@ pub use room_registry_handle::{
     RoomRegistry, ROOM_REGISTRY_MAILBOX_CAPACITY, ROOM_REGISTRY_MAILBOX_TIMEOUT,
     ROOM_REGISTRY_REPLY_TIMEOUT, ROOM_REGISTRY_SLOW_ASK_WARN,
 };
+pub use room_secret::{RoomPassword, RoomSecretHash, RoomSecretHashError};
 pub use subject::{
     is_groupchat_subject_change, is_groupchat_subject_change_message, RoomSubjectTexts,
     SubjectState,

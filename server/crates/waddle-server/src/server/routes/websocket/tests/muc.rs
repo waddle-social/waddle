@@ -1063,6 +1063,7 @@ async fn xep_0317_extension_bot_hat_rides_join_replay_and_leave() {
     let session = OccupancySessionGeneration::mint();
     actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bot.clone(),
             nick: "helper".into(),

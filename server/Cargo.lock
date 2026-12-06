@@ -7777,6 +7777,7 @@ name = "waddle-xmpp"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "argon2",
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",

@@ -44,6 +44,7 @@ async fn invitation_plan_commit_execute(fixture: IngressFixture) {
         .expect("room");
     actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "romeo".to_owned(),
@@ -319,6 +320,7 @@ async fn forged_room_stamp(
         .expect("room");
     actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "romeo".to_owned(),
@@ -335,6 +337,7 @@ async fn forged_room_stamp(
     create_test_session(state.as_ref(), "juliet").await;
     actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: peer.clone(),
             nick: "juliet".to_owned(),
@@ -506,6 +509,7 @@ async fn forged_room_stamp(
         create_test_session(state.as_ref(), "benvolio").await;
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: new_member.clone(),
                 nick: "benvolio".to_owned(),

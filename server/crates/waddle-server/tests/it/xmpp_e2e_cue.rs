@@ -215,6 +215,10 @@ const ADVERTISED_FEATURE_EXEMPTIONS: &[FeatureCoverageExemption] = &[
         reason: "XEP-0045 room configuration identity flag, not a separate XEP namespace.",
     },
     FeatureCoverageExemption {
+        feature: "muc_passwordprotected",
+        reason: "XEP-0045 room configuration identity flag, not a separate XEP namespace.",
+    },
+    FeatureCoverageExemption {
         feature: "muc_unsecured",
         reason: "XEP-0045 room configuration identity flag, not a separate XEP namespace.",
     },
@@ -1689,12 +1693,21 @@ fn advertised_feature_vars() -> BTreeSet<String> {
             waddle_xmpp_core::disco::info::RoomMembership::MembersOnly,
             waddle_xmpp_core::disco::info::RoomVisibility::Hidden,
             waddle_xmpp_core::types::Moderation::Unmoderated,
+            waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
         ))
         .chain(waddle_xmpp::disco::info::muc_room_features(
             waddle_xmpp_core::disco::info::RoomPersistence::Persistent,
             waddle_xmpp_core::disco::info::RoomMembership::Open,
             waddle_xmpp_core::disco::info::RoomVisibility::Public,
             waddle_xmpp_core::types::Moderation::Unmoderated,
+            waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
+        ))
+        .chain(waddle_xmpp::disco::info::muc_room_features(
+            waddle_xmpp_core::disco::info::RoomPersistence::Persistent,
+            waddle_xmpp_core::disco::info::RoomMembership::Open,
+            waddle_xmpp_core::disco::info::RoomVisibility::Public,
+            waddle_xmpp_core::types::Moderation::Unmoderated,
+            waddle_xmpp_core::disco::info::RoomSecurity::PasswordProtected,
         ))
         .chain(waddle_xmpp::disco::info::call_features())
         .chain(waddle_xmpp::disco::info::calls_mixer_features())

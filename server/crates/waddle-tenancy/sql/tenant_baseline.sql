@@ -369,6 +369,8 @@ CREATE TABLE channels (
     members_only INTEGER NOT NULL DEFAULT 1,
     public_room INTEGER NOT NULL DEFAULT 1,
     federated INTEGER NOT NULL DEFAULT 0,
+    -- XEP-0045 §7.2.1: Argon2id PHC hash of the room's entry password; NULL for an unsecured room.
+    room_secret_hash TEXT,
     PRIMARY KEY (tenant_id, id)
 );
 

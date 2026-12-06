@@ -686,6 +686,27 @@ impl RoomVisibility {
     }
 }
 
+/// Entry-password policy advertised for a MUC room (XEP-0045 §6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomSecurity {
+    /// Anyone may enter without a password (`muc_unsecured`).
+    Unsecured,
+    /// A password is required to enter (`muc_passwordprotected`).
+    PasswordProtected,
+}
+
+impl RoomSecurity {
+    /// Convert the stored room configuration state into its advertised mode.
+    #[must_use]
+    pub fn from_password_protected_flag(password_protected: bool) -> Self {
+        if password_protected {
+            Self::PasswordProtected
+        } else {
+            Self::Unsecured
+        }
+    }
+}
+
 /// Get features for a MUC room based on configuration.
 #[must_use]
 pub fn muc_room_features(
@@ -693,6 +714,7 @@ pub fn muc_room_features(
     membership: RoomMembership,
     visibility: RoomVisibility,
     moderation: crate::types::Moderation,
+    security: RoomSecurity,
 ) -> Vec<Feature> {
     let mut features = vec![
         Feature::disco_info(),
@@ -727,9 +749,6 @@ pub fn muc_room_features(
         Feature::explicit_mentions(),
         Feature::channel_mentions(),
         Feature::muc_nonanonymous(),
-        // Waddle rooms have no password support, so every room is
-        // truthfully `muc_unsecured` (#1265 item 13; XEP-0045 §6.4).
-        Feature::muc_unsecured(),
         // XEP-0045 §7.4: reflected message ids are preserved
         // (#1265 item 14).
         Feature::muc_stable_id(),
@@ -751,6 +770,12 @@ pub fn muc_room_features(
         features.push(Feature::muc_public());
     } else {
         features.push(Feature::muc_hidden());
+    }
+
+    // XEP-0045 §6.4: a room is either password-protected or unsecured.
+    match security {
+        RoomSecurity::PasswordProtected => features.push(Feature::muc_passwordprotected()),
+        RoomSecurity::Unsecured => features.push(Feature::muc_unsecured()),
     }
 
     if moderation == crate::types::Moderation::Moderated {

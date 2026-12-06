@@ -194,6 +194,7 @@ fn advertised_feature_claims_exist_in_runtime_feature_vectors() {
             waddle_xmpp_core::disco::info::RoomMembership::MembersOnly,
             waddle_xmpp_core::disco::info::RoomVisibility::Public,
             waddle_xmpp_core::types::Moderation::Moderated,
+            waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
         ))
         .chain(call_features())
         .chain(calls_mixer_features())

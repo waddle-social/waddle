@@ -368,6 +368,7 @@ fn xep0030_muc_rooms_advertise_disco_info() {
                         ),
                         waddle_xmpp_core::disco::info::RoomVisibility::Public,
                         waddle_xmpp_core::types::Moderation::from_moderated_flag(moderated),
+                        waddle_xmpp_core::disco::info::RoomSecurity::Unsecured,
                     );
                     assert!(
                         feats.iter().any(|f| f.0 == DISCO_INFO_NS),

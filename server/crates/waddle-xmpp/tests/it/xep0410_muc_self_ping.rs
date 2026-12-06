@@ -305,6 +305,7 @@ async fn join_as_alice(actor: &ActorRef<RoomActor>, jid: jid::FullJid) {
         .admission_revision;
     actor
         .ask(JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: jid,
             nick: "alice".to_string(),

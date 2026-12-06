@@ -23,7 +23,8 @@ use waddle_xmpp_client::xep::xep0045_owner::{
     apply_room_config_patch, build_muc_owner_config_get_iq, build_muc_owner_config_submit_iq,
     build_muc_owner_destroy_iq, parse_muc_owner_config_form, RoomConfigForm, RoomConfigPatch,
     RoomPinPermission, FIELD_FORUM_MODE, FIELD_MEMBERS_ONLY, FIELD_MODERATED_ROOM,
-    FIELD_PIN_PERMISSION, FIELD_PUBLIC_ROOM, FIELD_ROOM_DESC, FIELD_ROOM_NAME,
+    FIELD_PASSWORD_PROTECTED, FIELD_PIN_PERMISSION, FIELD_PUBLIC_ROOM, FIELD_ROOM_DESC,
+    FIELD_ROOM_NAME,
 };
 
 use crate::boundary_convert::jid_domain;
@@ -85,12 +86,19 @@ pub struct WaddleRoomConfig {
     /// registrar-prefix debt carried for parity).
     pub forum: Option<bool>,
     pub pin_permission: Option<WaddlePinPermission>,
+    /// Whether a password is required to enter the room
+    /// (`muc#roomconfig_passwordprotectedroom`). The password itself is
+    /// never reported.
+    #[uniffi(default = None)]
+    pub password_protected: Option<bool>,
 }
 
 /// Owner edit patch for [`WaddleClient::submit_room_config`]. `None`
 /// keeps the value the service currently reports (§10.2 GET-merge-SET
 /// round-trips unedited fields verbatim). `description: Some("")`
-/// clears the description.
+/// clears the description. `password: Some("")` removes password
+/// protection, any other value requires it and sets the password, and
+/// `None` keeps the current one.
 #[derive(uniffi::Record, Clone, Debug, Default)]
 pub struct WaddleRoomConfigPatch {
     pub members_only: Option<bool>,
@@ -100,6 +108,8 @@ pub struct WaddleRoomConfigPatch {
     pub description: Option<String>,
     pub forum: Option<bool>,
     pub pin_permission: Option<WaddlePinPermission>,
+    #[uniffi(default = None)]
+    pub password: Option<String>,
 }
 
 /// XEP-0055 user directory search hit (`jabber:iq:search`).
@@ -175,6 +185,7 @@ pub(crate) fn room_config_from_form(form: &RoomConfigForm) -> WaddleRoomConfig {
             .value(FIELD_PIN_PERMISSION)
             .and_then(RoomPinPermission::from_form_value)
             .and_then(pin_permission_to_ffi),
+        password_protected: form.bool_value(FIELD_PASSWORD_PROTECTED),
     }
 }
 
@@ -197,6 +208,7 @@ pub(crate) fn patch_from_ffi(patch: WaddleRoomConfigPatch) -> RoomConfigPatch {
         description: patch.description,
         forum: patch.forum,
         pin_permission: patch.pin_permission.map(RoomPinPermission::from),
+        password: patch.password,
     }
 }
 

@@ -47,7 +47,7 @@ use waddle_xmpp::muc::room_registry_actor::{
     DestroyRoomReason, GetOrCreateRoom, GetOrCreateRoomWithLiveRoster, GetRoom, ListRooms,
     RetryPendingRoomReleases,
 };
-use waddle_xmpp::muc::{AdminItem, PinPermission, RoomConfig};
+use waddle_xmpp::muc::{AdminItem, PinPermission, RoomConfig, RoomPassword, RoomSecretHash};
 use waddle_xmpp::pubsub::PubSubItem;
 use waddle_xmpp::registry::ConnectionRegistry;
 use waddle_xmpp::stream_management::InMemorySmSessionRegistry;
@@ -73,7 +73,7 @@ use crate::server::tenant_scope::TenantScope;
 use crate::server::xmpp_state::TenantKey;
 use crate::server::xmpp_state::{
     delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, set_xmpp_channel_federated,
-    upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
+    set_xmpp_channel_room_secret, upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
 };
 use crate::server::AppState;
 use crate::space_identity::{canonical_space_projection, SpaceNode, SpaceProjectionError};
@@ -198,6 +198,8 @@ pub struct ChannelListEntry {
     pub channel_type: ChannelType,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether entering the room requires a password (XEP-0045 §7.2.1).
+    pub password_protected: bool,
     pub occupant_count: u32,
     pub affiliation_owner_count: u32,
     pub affiliation_admin_count: u32,
@@ -223,6 +225,8 @@ pub struct ChannelsCreateArgs {
     /// XEP-0045 `muc#roomconfig_membersonly`. When omitted during create,
     /// hidden rooms default to members-only and public rooms default to open.
     pub members_only: Option<bool>,
+    /// Entry password (`muc#roomconfig_roomsecret`); stored hashed.
+    pub password: Option<RoomPassword>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +237,21 @@ pub struct ChannelRef {
     pub channel_type: ChannelType,
     pub is_public: bool,
     pub members_only: bool,
+    /// Whether entering the room requires a password (XEP-0045 §7.2.1).
+    pub password_protected: bool,
+}
+
+/// What `channels:update` does to a channel's entry password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ChannelPasswordChange {
+    /// The `password` field is absent: the password is as it was.
+    #[default]
+    Keep,
+    /// The `password` field is present and empty: the room is no longer
+    /// password-protected.
+    Clear,
+    /// A new password.
+    Set(RoomPassword),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +262,7 @@ pub struct ChannelsUpdateArgs {
     pub channel_type: Option<ChannelType>,
     pub is_public: Option<bool>,
     pub members_only: Option<bool>,
+    pub password: ChannelPasswordChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1127,6 +1147,8 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<ChannelsCreateArgs, 
     // XEP-0045 public-room discovery visibility defaults true.
     let is_public = parse_optional_bool(form, "is_public")?.unwrap_or(true);
     let members_only = parse_optional_bool(form, "members_only")?;
+    // An empty password is no password: create has nothing to clear.
+    let password = form.value("password").and_then(RoomPassword::new);
     Ok(ChannelsCreateArgs {
         space_jid,
         space_node,
@@ -1135,6 +1157,7 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<ChannelsCreateArgs, 
         channel_type,
         is_public,
         members_only,
+        password,
     })
 }
 
@@ -1192,6 +1215,14 @@ pub fn parse_update_args(form: Option<&DataForm>) -> Result<ChannelsUpdateArgs, 
     let channel_type = parse_optional_channel_type(form, "channel_type")?;
     let is_public = parse_optional_bool(form, "is_public")?;
     let members_only = parse_optional_bool(form, "members_only")?;
+    // Absent keeps the password; an empty value clears it.
+    let password = match form.value("password") {
+        None => ChannelPasswordChange::Keep,
+        Some(value) => match RoomPassword::new(value) {
+            Some(password) => ChannelPasswordChange::Set(password),
+            None => ChannelPasswordChange::Clear,
+        },
+    };
     Ok(ChannelsUpdateArgs {
         channel_jid,
         name,
@@ -1199,6 +1230,7 @@ pub fn parse_update_args(form: Option<&DataForm>) -> Result<ChannelsUpdateArgs, 
         channel_type,
         is_public,
         members_only,
+        password,
     })
 }
 
@@ -1390,6 +1422,7 @@ async fn run_list(
         .map(
             |(_, (channel_jid, config, channel_type))| ChannelListEntry {
                 channel_jid,
+                password_protected: config.password_protected(),
                 name: config.name,
                 topic: config.description,
                 channel_type,
@@ -2146,9 +2179,22 @@ async fn upsert_channel_catalog(
         .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))?;
     // The catalog upsert leaves the federated setting as stored; the row
     // follows the room's configuration here.
-    set_xmpp_channel_federated(db_actor, &scope.tenant, channel_id, config.federated)
-        .await
-        .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))
+    set_xmpp_channel_federated(
+        db_actor.clone(),
+        &scope.tenant,
+        channel_id,
+        config.federated,
+    )
+    .await
+    .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))?;
+    set_xmpp_channel_room_secret(
+        db_actor,
+        &scope.tenant,
+        channel_id,
+        config.room_secret.as_ref(),
+    )
+    .await
+    .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))
 }
 
 async fn upsert_group_dm_catalog(
@@ -2198,7 +2244,22 @@ pub(super) async fn restore_channel_catalog_record(
         public_room: record.public_room,
     };
     let restored = match upsert_xmpp_channel(db_actor.clone(), tenant, &upsert).await {
-        Ok(()) => set_xmpp_channel_federated(db_actor, tenant, &record.id, record.federated).await,
+        Ok(()) => {
+            match set_xmpp_channel_federated(db_actor.clone(), tenant, &record.id, record.federated)
+                .await
+            {
+                Ok(()) => {
+                    set_xmpp_channel_room_secret(
+                        db_actor,
+                        tenant,
+                        &record.id,
+                        record.room_secret.as_ref(),
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            }
+        }
         Err(error) => Err(error),
     };
     if let Err(error) = restored {
@@ -2356,6 +2417,9 @@ async fn run_create(
     // A new channel starts with the deployment's federated setting; its
     // owner changes it in the room's configuration.
     config.federated = state.federates_new_rooms();
+    if let Some(password) = args.password.clone() {
+        config.room_secret = Some(hash_room_password(password).await?);
+    }
     let config = config.normalized();
 
     runtime
@@ -2479,7 +2543,15 @@ async fn run_create(
         channel_type: args.channel_type,
         is_public: args.is_public,
         members_only: config.members_only,
+        password_protected: config.password_protected(),
     })
+}
+
+/// Hash a channel password for storage, off the executor thread.
+async fn hash_room_password(password: RoomPassword) -> Result<RoomSecretHash, AdminErr> {
+    RoomSecretHash::hash_off_thread(password)
+        .await
+        .map_err(|error| internal_err(error.to_string()))
 }
 
 async fn run_group_dm_create(
@@ -4767,11 +4839,17 @@ async fn run_update(
         channel_type_from_catalog_or_config(catalog_snapshot.as_ref(), &existing);
     let new_channel_type = args.channel_type.unwrap_or(existing_channel_type);
 
+    let new_room_secret = match &args.password {
+        ChannelPasswordChange::Keep => existing.room_secret.clone(),
+        ChannelPasswordChange::Clear => None,
+        ChannelPasswordChange::Set(password) => Some(hash_room_password(password.clone()).await?),
+    };
     let mut updated = RoomConfig {
         name: new_name.clone(),
         description: new_topic.clone(),
         members_only: new_members_only,
         public_room: new_public_room,
+        room_secret: new_room_secret,
         ..existing.clone()
     };
     apply_channel_type(&mut updated, new_channel_type);
@@ -5108,6 +5186,7 @@ async fn run_update(
         channel_type: new_channel_type,
         is_public: new_public_room,
         members_only: updated.members_only,
+        password_protected: updated.password_protected(),
     })
 }
 
@@ -6176,6 +6255,9 @@ pub fn build_list_form(result: &ChannelsListResult) -> DataForm {
         .add_reported(Field::new("channel_type", FieldType::TextSingle).with_label("Type"))
         .add_reported(Field::new("is_public", FieldType::Boolean).with_label("Public"))
         .add_reported(Field::new("members_only", FieldType::Boolean).with_label("Members only"))
+        .add_reported(
+            Field::new("password_protected", FieldType::Boolean).with_label("Password protected"),
+        )
         .add_reported(Field::new("occupant_count", FieldType::TextSingle).with_label("Occupants"))
         .add_reported(Field::new("owner_count", FieldType::TextSingle).with_label("Owners"))
         .add_reported(Field::new("admin_count", FieldType::TextSingle).with_label("Admins"))
@@ -6192,6 +6274,7 @@ pub fn build_list_form(result: &ChannelsListResult) -> DataForm {
                 .with_value(entry.channel_type.as_str()),
             Field::boolean("is_public", entry.is_public),
             Field::boolean("members_only", entry.members_only),
+            Field::boolean("password_protected", entry.password_protected),
             Field::new("occupant_count", FieldType::TextSingle)
                 .with_value(entry.occupant_count.to_string()),
             Field::new("owner_count", FieldType::TextSingle)
@@ -6224,6 +6307,10 @@ pub fn build_channel_form(channel: &ChannelRef) -> DataForm {
         .add_field(Field::text_single(
             "members_only",
             bool_str(channel.members_only),
+        ))
+        .add_field(Field::text_single(
+            "password_protected",
+            bool_str(channel.password_protected),
         ));
     if let Some(topic) = channel.topic.as_ref() {
         form = form.add_field(Field::text_single("topic", topic));
@@ -6600,6 +6687,7 @@ mod tests {
                 channel_type: ChannelType::Text,
                 is_public: true,
                 members_only: false,
+                password_protected: true,
                 occupant_count: 7,
                 affiliation_owner_count: 1,
                 affiliation_admin_count: 2,
@@ -6623,10 +6711,54 @@ mod tests {
             channel_type: ChannelType::Text,
             is_public: true,
             members_only: true,
+            password_protected: true,
         };
         let form = build_channel_form(&channel);
         assert_eq!(form.value("is_public"), Some("1"));
         assert_eq!(form.value("members_only"), Some("1"));
+        assert_eq!(form.value("password_protected"), Some("1"));
+        assert!(
+            form.value("password").is_none(),
+            "the result form never carries the password"
+        );
+    }
+
+    #[test]
+    fn create_args_take_an_optional_password() {
+        let base = DataForm::new(FormType::Submit)
+            .add_field(Field::form_type(NODE_CREATE))
+            .add_field(Field::text_single("name", "vault"));
+        assert_eq!(parse_create_args(Some(&base)).expect("ok").password, None);
+        let blank = base.clone().add_field(Field::text_single("password", ""));
+        assert_eq!(parse_create_args(Some(&blank)).expect("ok").password, None);
+        let set = base.add_field(Field::text_single("password", "cauldronburn"));
+        assert_eq!(
+            parse_create_args(Some(&set)).expect("ok").password,
+            RoomPassword::new("cauldronburn")
+        );
+    }
+
+    #[test]
+    fn update_args_distinguish_absent_empty_and_set_password() {
+        let base = DataForm::new(FormType::Submit)
+            .add_field(Field::form_type(NODE_UPDATE))
+            .add_field(
+                Field::new("channel_jid", FieldType::JidSingle).with_value("vault@muc.localhost"),
+            );
+        assert_eq!(
+            parse_update_args(Some(&base)).expect("ok").password,
+            ChannelPasswordChange::Keep
+        );
+        let cleared = base.clone().add_field(Field::text_single("password", ""));
+        assert_eq!(
+            parse_update_args(Some(&cleared)).expect("ok").password,
+            ChannelPasswordChange::Clear
+        );
+        let set = base.add_field(Field::text_single("password", "second"));
+        assert_eq!(
+            parse_update_args(Some(&set)).expect("ok").password,
+            ChannelPasswordChange::Set(RoomPassword::new("second").expect("password"))
+        );
     }
 
     #[test]
@@ -6893,6 +7025,7 @@ mod sfu_eviction_tests {
         let bob: FullJid = "bob@localhost/web".parse().expect("bob jid");
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob.clone(),
                 nick: "bob".to_string(),
@@ -7866,6 +7999,7 @@ mod group_dm_durable_reconciliation_tests {
         .await;
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_phone.clone(),
                 nick: "alice".to_string(),
@@ -7882,6 +8016,7 @@ mod group_dm_durable_reconciliation_tests {
             .expect("join alice phone");
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_web.clone(),
                 nick: "alice".to_string(),
@@ -7898,6 +8033,7 @@ mod group_dm_durable_reconciliation_tests {
             .expect("join alice web");
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob_phone.clone(),
                 nick: "bob".to_string(),
@@ -8461,6 +8597,7 @@ mod group_dm_durable_reconciliation_tests {
                     channel_type: None,
                     is_public: None,
                     members_only: None,
+                    password: Default::default(),
                 },
                 None,
             )
@@ -9953,6 +10090,7 @@ mod group_dm_durable_reconciliation_tests {
                     channel_type: None,
                     is_public: None,
                     members_only: None,
+                    password: Default::default(),
                 },
                 None,
             )

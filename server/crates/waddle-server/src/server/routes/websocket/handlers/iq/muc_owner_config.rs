@@ -31,6 +31,35 @@ fn data_form_bool(form: &Element, var: &str) -> Option<bool> {
     })
 }
 
+/// The room's password hash after a submitted owner form (XEP-0045
+/// §10.1.2). `muc#roomconfig_passwordprotectedroom` false clears it; a
+/// non-blank `muc#roomconfig_roomsecret` replaces it; a protected room with
+/// no password to its name, stored or submitted, is `<not-acceptable/>`.
+async fn apply_room_secret_fields(
+    form: &Element,
+    current: Option<waddle_xmpp::muc::RoomSecretHash>,
+) -> Result<Option<waddle_xmpp::muc::RoomSecretHash>, OwnerConfigError> {
+    use waddle_xmpp::muc::owner::{FIELD_PASSWORD_PROTECTED, FIELD_ROOM_SECRET};
+    let protected = data_form_bool(form, FIELD_PASSWORD_PROTECTED);
+    let submitted =
+        data_form_value(form, FIELD_ROOM_SECRET).and_then(waddle_xmpp::muc::RoomPassword::new);
+    if protected == Some(false) {
+        return Ok(None);
+    }
+    match submitted {
+        Some(password) => {
+            let hash = waddle_xmpp::muc::RoomSecretHash::hash_off_thread(password)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(Some(hash))
+        }
+        None if protected == Some(true) && current.is_none() => {
+            Err(OwnerConfigError::BlankRoomSecret)
+        }
+        None => Ok(current),
+    }
+}
+
 fn channel_type_from_config(config: &waddle_xmpp::muc::RoomConfig) -> waddle_xmpp::ChannelType {
     if config.group_dm {
         waddle_xmpp::ChannelType::GroupDm
@@ -601,6 +630,10 @@ pub(super) enum OwnerConfigError {
     /// The change would rename the room, change its description, kind or
     /// membership mode, and its tenant's configuration declares it.
     DeclaredRoom,
+    /// The form asks for a password-protected room without giving a
+    /// password, and the room has none (XEP-0045 §10.1.3: a service policy
+    /// violation such as a blank password is `<not-acceptable/>`).
+    BlankRoomSecret,
     Failed(String),
 }
 
@@ -610,12 +643,15 @@ impl From<String> for OwnerConfigError {
     }
 }
 
+pub(super) const BLANK_ROOM_SECRET_REFUSAL: &str = "A password-protected room needs a password.";
+
 impl std::fmt::Display for OwnerConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Forbidden => f.write_str("the initiator may no longer configure the room"),
             Self::Busy => f.write_str("the room's configuration lock is held"),
             Self::DeclaredRoom => f.write_str(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
+            Self::BlankRoomSecret => f.write_str(BLANK_ROOM_SECRET_REFUSAL),
             Self::Failed(error) => f.write_str(error),
         }
     }
@@ -775,6 +811,9 @@ async fn apply_muc_owner_config_form(
             {
                 config.federated = federated;
             }
+            // XEP-0045 §10.1.2: the password gate. The secret is stored
+            // hashed; an empty secret keeps the stored one.
+            config.room_secret = apply_room_secret_fields(form, config.room_secret.take()).await?;
             // #1265 item 7: honor muc#roomconfig_maxusers on submit.
             // The registrar value "none" and 0 both mean unlimited.
             if let Some(value) = data_form_value(form, "muc#roomconfig_maxusers") {
@@ -1109,8 +1148,8 @@ async fn apply_muc_owner_config_form(
     if let Err(error) = actor
         .ask(DbExecute {
             sql: r#"
-                INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, federated, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+                INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, federated, room_secret_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tenant_id, id) DO UPDATE SET
                     name = excluded.name,
                     description = excluded.description,
@@ -1119,6 +1158,7 @@ async fn apply_muc_owner_config_form(
                     members_only = excluded.members_only,
                     public_room = excluded.public_room,
                     federated = excluded.federated,
+                    room_secret_hash = excluded.room_secret_hash,
                     updated_at = excluded.updated_at
             "#
             .to_string(),
@@ -1132,6 +1172,11 @@ async fn apply_muc_owner_config_form(
                 config.members_only.into(),
                 config.public_room.into(),
                 config.federated.into(),
+                config
+                    .room_secret
+                    .as_ref()
+                    .map(|hash| hash.as_stored().to_owned())
+                    .into(),
                 now.clone().into(),
                 now.into(),
             ],
@@ -1961,6 +2006,7 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner.clone(),
                 nick: "alice".to_owned(),
@@ -2190,6 +2236,7 @@ mod tests {
             .actor_ref;
             room_actor
                 .ask(JoinWithAffiliation {
+                    password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                     joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: full_jid("alice@example.test/desktop"),
                     nick: "alice".to_owned(),
@@ -2317,6 +2364,7 @@ mod tests {
             .actor_ref;
             room_actor
                 .ask(JoinWithAffiliation {
+                    password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                     joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: full_jid("alice@example.test/desktop"),
                     nick: "alice".to_owned(),
@@ -2466,6 +2514,7 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner,
                 nick: "alice".to_owned(),
@@ -2621,6 +2670,7 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner.clone(),
                 nick: "alice".to_owned(),
@@ -2821,6 +2871,7 @@ mod tests {
         let alice = full_jid("alice@example.test/phone");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: admin.clone(),
                 nick: "admin".to_owned(),
@@ -2833,6 +2884,7 @@ mod tests {
             .expect("admin join");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_owned(),
@@ -2974,6 +3026,7 @@ mod tests {
         let alice = full_jid("alice@example.test/phone");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: admin.clone(),
                 nick: "admin".to_owned(),
@@ -2986,6 +3039,7 @@ mod tests {
             .expect("admin join");
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_owned(),

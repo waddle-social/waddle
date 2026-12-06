@@ -52,6 +52,10 @@ fn boolean(var: &str, value: bool) -> Field {
     )
 }
 
+fn text_private(var: &str, value: &str) -> Field {
+    field(var, FieldType::TextPrivate, value.to_string())
+}
+
 fn jid_single(var: &str, value: &str) -> Field {
     field(var, FieldType::JidSingle, value.to_string())
 }
@@ -178,6 +182,9 @@ pub fn build_admin_channels_create_iq(
     if let Some(members_only) = args.members_only {
         fields.push(boolean("members_only", members_only));
     }
+    if let Some(password) = args.password.as_deref() {
+        fields.push(text_private("password", password));
+    }
     command_iq(server_domain, NODE_ADMIN_CHANNELS_CREATE, fields)
 }
 
@@ -196,6 +203,9 @@ pub fn build_admin_channels_update_iq(
     }
     if let Some(members_only) = args.members_only {
         fields.push(boolean("members_only", members_only));
+    }
+    if let Some(password) = args.password.as_deref() {
+        fields.push(text_private("password", password));
     }
     command_iq(server_domain, NODE_ADMIN_CHANNELS_UPDATE, fields)
 }

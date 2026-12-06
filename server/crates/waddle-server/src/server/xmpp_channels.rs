@@ -28,6 +28,12 @@ pub(crate) struct XmppChannelRecord {
     /// and by channel creation ([`set_xmpp_channel_federated`]); a catalog
     /// upsert leaves it as stored.
     pub federated: bool,
+    /// The hash of the room's entry password (XEP-0045 §7.2.1), `None` for
+    /// an unsecured room. Written only by the room's configuration and by
+    /// channel administration ([`set_xmpp_channel_room_secret`]); a catalog
+    /// upsert leaves it as stored. Never serialized.
+    #[serde(skip)]
+    pub room_secret: Option<waddle_xmpp::muc::RoomSecretHash>,
     pub created_at: String,
     pub updated_at: Option<String>,
 }
@@ -48,6 +54,7 @@ impl XmppChannelRecord {
             // the channel's last-saved value even after eviction.
             pin_permission: self.pin_permission,
             federated: self.federated,
+            room_secret: self.room_secret.clone(),
             ..Default::default()
         }
     }
@@ -91,6 +98,20 @@ fn db_bool(row: &RowValues, index: usize, name: &str) -> Result<bool, String> {
     }
 }
 
+fn db_optional_room_secret(
+    row: &RowValues,
+    index: usize,
+) -> Result<Option<waddle_xmpp::muc::RoomSecretHash>, String> {
+    db_optional_string(row, index, "room_secret_hash")?
+        .map(|stored| {
+            // A stored value that is not a hash must not read as "no
+            // password": that would open a protected room.
+            waddle_xmpp::muc::RoomSecretHash::from_stored(stored)
+                .ok_or_else(|| "Failed to get room_secret_hash: not a password hash".to_string())
+        })
+        .transpose()
+}
+
 fn effective_members_only(channel_type: &str, members_only: bool) -> bool {
     members_only
         || matches!(
@@ -125,6 +146,7 @@ fn parse_channel_record(row: &RowValues) -> Result<XmppChannelRecord, String> {
         members_only,
         public_room: db_bool(row, 10, "public_room")?,
         federated: db_bool(row, 11, "federated")?,
+        room_secret: db_optional_room_secret(row, 12)?,
         created_at: db_string(row, 7, "created_at")?,
         updated_at: db_optional_string(row, 8, "updated_at")?,
     })
@@ -138,7 +160,7 @@ pub(crate) async fn get_xmpp_channel(
     let row = actor
         .ask(DbQueryOne {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated, room_secret_hash
                 FROM channels
                 WHERE tenant_id = ? AND id = ?
             "#
@@ -186,7 +208,7 @@ pub(crate) async fn list_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated, room_secret_hash
                 FROM channels
                 WHERE tenant_id = ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -218,7 +240,7 @@ pub(crate) async fn list_public_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated, room_secret_hash
                 FROM channels
                 WHERE tenant_id = ? AND public_room = ? AND channel_type <> ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -252,7 +274,7 @@ pub(crate) async fn list_listed_federated_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, federated, room_secret_hash
                 FROM channels
                 WHERE tenant_id = ? AND federated = ? AND public_room = ? AND channel_type <> ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -342,6 +364,30 @@ pub(crate) async fn set_xmpp_channel_federated(
         })
         .await
         .map_err(|e| format!("Failed to record the channel's federated setting: {e}"))?;
+    Ok(())
+}
+
+/// Record the hash of the channel's room password, `None` clearing it. A
+/// channel without a catalog row is left without one.
+pub(crate) async fn set_xmpp_channel_room_secret(
+    actor: ActorRef<DbActor>,
+    tenant: &TenantKey,
+    channel_id: &str,
+    room_secret: Option<&waddle_xmpp::muc::RoomSecretHash>,
+) -> Result<(), String> {
+    actor
+        .ask(DbExecute {
+            sql: "UPDATE channels SET room_secret_hash = ?, updated_at = ? WHERE tenant_id = ? AND id = ?"
+                .to_string(),
+            params: vec![
+                room_secret.map(|hash| hash.as_stored().to_owned()).into(),
+                chrono::Utc::now().to_rfc3339().into(),
+                tenant.as_str().into(),
+                channel_id.into(),
+            ],
+        })
+        .await
+        .map_err(|e| format!("Failed to record the channel's room password: {e}"))?;
     Ok(())
 }
 

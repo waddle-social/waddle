@@ -217,6 +217,9 @@ pub struct AdminChannelListEntry {
     pub is_public: bool,
     /// Whether the room requires membership before joining.
     pub members_only: bool,
+    /// Whether entering the room requires a password (XEP-0045 §7.2.1).
+    /// The password itself is never returned.
+    pub password_protected: bool,
     /// Number of current room occupants.
     pub occupant_count: u32,
     /// Number of users with owner affiliation.
@@ -258,6 +261,9 @@ pub struct AdminChannelsCreateArgs {
     /// Optional XEP-0045 `muc#roomconfig_membersonly`; omitted lets the
     /// server derive the default from `is_public`.
     pub members_only: Option<bool>,
+    /// Optional entry password (`muc#roomconfig_roomsecret`); the server
+    /// stores only a hash. Omitted or empty creates an unsecured room.
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +281,9 @@ pub struct AdminChannelRef {
     pub is_public: bool,
     /// Whether the room requires membership before joining.
     pub members_only: bool,
+    /// Whether entering the room requires a password (XEP-0045 §7.2.1).
+    /// The password itself is never returned.
+    pub password_protected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +301,9 @@ pub struct AdminChannelsUpdateArgs {
     pub is_public: Option<bool>,
     /// Whether the room requires membership before joining.
     pub members_only: Option<bool>,
+    /// Entry password: omitted keeps the current one, an empty string
+    /// removes password protection, any other value sets it.
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

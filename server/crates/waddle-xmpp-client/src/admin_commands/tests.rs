@@ -8,17 +8,19 @@ use crate::xep::xep0050::{NS_COMMANDS, NS_DATA_FORMS};
 
 use super::{
     admin_command_domain, build_admin_channels_create_iq, build_admin_channels_kick_iq,
-    build_admin_spaces_delete_iq, build_admin_spaces_list_iq, build_admin_users_list_iq,
+    build_admin_channels_update_iq, build_admin_spaces_delete_iq, build_admin_spaces_list_iq,
+    build_admin_users_list_iq, parse_admin_channel_ref_result,
     parse_admin_channels_affiliations_result, parse_admin_channels_kick_result,
     parse_admin_channels_list_result, parse_admin_channels_occupants_result,
     parse_admin_channels_set_affiliation_result, parse_admin_space_ref_result,
     parse_admin_spaces_list_result, parse_admin_spaces_members_result,
     parse_admin_spaces_set_role_result, parse_admin_users_list_result, AdminChannelsCreateArgs,
-    AdminChannelsKickArgs, AdminResponseError, AdminSpacesDeleteArgs, AdminSpacesListArgs,
-    AdminUsersListArgs, CONFIRM_YES, NODE_ADMIN_CHANNELS_AFFILIATIONS, NODE_ADMIN_CHANNELS_CREATE,
-    NODE_ADMIN_CHANNELS_KICK, NODE_ADMIN_CHANNELS_LIST, NODE_ADMIN_CHANNELS_OCCUPANTS,
-    NODE_ADMIN_CHANNELS_SET_AFFILIATION, NODE_ADMIN_SPACES_CREATE, NODE_ADMIN_SPACES_LIST,
-    NODE_ADMIN_SPACES_MEMBERS, NODE_ADMIN_SPACES_SET_ROLE, NODE_ADMIN_USERS_LIST,
+    AdminChannelsKickArgs, AdminChannelsUpdateArgs, AdminResponseError, AdminSpacesDeleteArgs,
+    AdminSpacesListArgs, AdminUsersListArgs, CONFIRM_YES, NODE_ADMIN_CHANNELS_AFFILIATIONS,
+    NODE_ADMIN_CHANNELS_CREATE, NODE_ADMIN_CHANNELS_KICK, NODE_ADMIN_CHANNELS_LIST,
+    NODE_ADMIN_CHANNELS_OCCUPANTS, NODE_ADMIN_CHANNELS_SET_AFFILIATION, NODE_ADMIN_CHANNELS_UPDATE,
+    NODE_ADMIN_SPACES_CREATE, NODE_ADMIN_SPACES_LIST, NODE_ADMIN_SPACES_MEMBERS,
+    NODE_ADMIN_SPACES_SET_ROLE, NODE_ADMIN_USERS_LIST,
 };
 
 fn wrap_response(node: &str, form_inner: &str) -> Element {
@@ -104,6 +106,7 @@ fn build_channels_create_iq_includes_all_optional_fields() {
         space_node: Some("eng".to_string()),
         is_public: Some(true),
         members_only: Some(true),
+        password: Some("cauldronburn".to_string()),
     };
     let iq = build_admin_channels_create_iq("localhost", &args);
     let vars = field_vars(form_of(&iq));
@@ -115,10 +118,50 @@ fn build_channels_create_iq_includes_all_optional_fields() {
         "space_node",
         "is_public",
         "members_only",
+        "password",
     ] {
         assert!(vars.contains(&var), "missing {var}");
     }
     assert_eq!(field_value(form_of(&iq), "is_public").as_deref(), Some("1"));
+    assert_eq!(
+        field_value(form_of(&iq), "password").as_deref(),
+        Some("cauldronburn")
+    );
+}
+
+/// The password travels as a `text-private` field; omitted means no field
+/// (update keeps the password), and an empty string is sent as an empty
+/// value (update removes password protection).
+#[test]
+fn build_channels_update_iq_distinguishes_absent_from_empty_password() {
+    let mut args = AdminChannelsUpdateArgs {
+        channel_jid: "general@muc.localhost".to_string(),
+        name: None,
+        topic: None,
+        channel_type: None,
+        is_public: None,
+        members_only: None,
+        password: None,
+    };
+    let iq = build_admin_channels_update_iq("localhost", &args);
+    assert!(!field_vars(form_of(&iq)).contains(&"password"));
+
+    args.password = Some(String::new());
+    let iq = build_admin_channels_update_iq("localhost", &args);
+    let form = form_of(&iq);
+    let password = form
+        .children()
+        .find(|child| child.name() == "field" && child.attr("var") == Some("password"))
+        .expect("password field");
+    assert_eq!(password.attr("type"), Some("text-private"));
+    assert_eq!(field_value(form, "password").unwrap_or_default(), "");
+
+    args.password = Some("second".to_string());
+    let iq = build_admin_channels_update_iq("localhost", &args);
+    assert_eq!(
+        field_value(form_of(&iq), "password").as_deref(),
+        Some("second")
+    );
 }
 
 #[test]
@@ -294,10 +337,46 @@ fn parse_channels_list_extracts_booleans_and_counts() {
     assert_eq!(entry.channel_type, "text");
     assert!(entry.is_public);
     assert!(!entry.members_only);
+    assert!(!entry.password_protected, "absent reads as unsecured");
     assert_eq!(entry.occupant_count, 7);
     assert_eq!(entry.owner_count, 1);
     assert_eq!(entry.admin_count, 2);
     assert_eq!(entry.member_count, 3);
+}
+
+#[test]
+fn parse_channels_list_and_ref_report_password_protection() {
+    let item = r#"<item>
+            <field var="channel_jid"><value>vault@muc.localhost</value></field>
+            <field var="name"><value>Vault</value></field>
+            <field var="channel_type"><value>text</value></field>
+            <field var="is_public" type="boolean"><value>1</value></field>
+            <field var="members_only" type="boolean"><value>0</value></field>
+            <field var="password_protected" type="boolean"><value>1</value></field>
+            <field var="occupant_count"><value>0</value></field>
+            <field var="owner_count"><value>1</value></field>
+            <field var="admin_count"><value>0</value></field>
+            <field var="member_count"><value>0</value></field>
+            <field var="outcast_count"><value>0</value></field>
+        </item>"#;
+    let iq = wrap_response(NODE_ADMIN_CHANNELS_LIST, item);
+    let result = parse_admin_channels_list_result(&iq).expect("ok");
+    assert!(result.entries[0].password_protected);
+
+    let reference = wrap_response(
+        NODE_ADMIN_CHANNELS_UPDATE,
+        r#"<field var="channel_jid"><value>vault@muc.localhost</value></field>
+           <field var="name"><value>Vault</value></field>
+           <field var="channel_type"><value>text</value></field>
+           <field var="is_public"><value>1</value></field>
+           <field var="members_only"><value>0</value></field>
+           <field var="password_protected"><value>1</value></field>"#,
+    );
+    assert!(
+        parse_admin_channel_ref_result(&reference)
+            .expect("ok")
+            .password_protected
+    );
 }
 
 #[test]
@@ -431,6 +510,7 @@ fn builders_address_the_named_tenant_domain() {
         space_node: None,
         is_public: None,
         members_only: None,
+        password: None,
     };
     let domain = admin_command_domain("rawkode.academy", Some("rawkode.chat")).expect("domain");
     let iq = build_admin_channels_create_iq(&domain, &create);

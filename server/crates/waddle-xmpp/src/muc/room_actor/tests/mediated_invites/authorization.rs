@@ -378,6 +378,7 @@ async fn group_dm_construction_normalizes_members_only_before_admission() {
 
     let outcome = actor
         .ask(JoinWithAffiliation {
+            password: crate::muc::room_actor::JoinPassword::NotChallenged,
             joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("stranger"),
             nick: "stranger".to_string(),

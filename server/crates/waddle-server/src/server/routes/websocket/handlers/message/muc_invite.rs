@@ -1101,6 +1101,7 @@ mod tests {
     ) {
         room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: occupant_jid.clone(),
                 nick: nick.to_string(),
@@ -1371,6 +1372,7 @@ mod tests {
             .expect("members-only room");
         actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: sender.clone(),
                 nick: "alice".to_owned(),

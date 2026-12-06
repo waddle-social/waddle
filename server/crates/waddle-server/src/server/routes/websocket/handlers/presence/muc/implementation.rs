@@ -52,6 +52,7 @@ pub async fn handle_muc_join(
             ordered_relay_origin: None,
             evidence: crate::permissions::host_grant::PrincipalEvidence::NoStream,
             owned_state: None,
+            password: None,
         },
     )
     .await
@@ -104,6 +105,9 @@ pub struct MucJoinRequest<'a> {
     /// starts that must not be cut short with the join's own handling runs
     /// on a task of its own with it. `None` runs that work inline.
     pub owned_state: Option<&'a std::sync::Arc<WebSocketState>>,
+    /// The `<password/>` of the join presence's `<x xmlns='http://jabber.org/protocol/muc'/>`
+    /// (XEP-0045 §7.2.1), checked by the room when it is password-protected.
+    pub password: Option<waddle_xmpp::muc::RoomPassword>,
 }
 
 pub(in crate::server::routes::websocket::handlers::presence::muc) struct MucJoinWork<'a> {
@@ -125,6 +129,8 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) struct MucJoin
         crate::permissions::host_grant::PrincipalEvidence,
     pub(in crate::server::routes::websocket::handlers::presence::muc) owned_state:
         Option<&'a std::sync::Arc<WebSocketState>>,
+    pub(in crate::server::routes::websocket::handlers::presence::muc) password:
+        Option<waddle_xmpp::muc::RoomPassword>,
 }
 
 pub async fn handle_muc_join_with_ordered_relay(
@@ -153,6 +159,7 @@ pub async fn handle_muc_join_with_ordered_relay(
             ordered_relay_origin: request.ordered_relay_origin,
             evidence: request.evidence,
             owned_state: request.owned_state,
+            password: request.password,
         },
     )
     .await
@@ -977,6 +984,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         ordered_relay_origin,
         evidence,
         owned_state,
+        password,
     } = request;
     let _ = &ordered_relay_origin;
     // A remote principal's join (ADR-0020 D10) is decided on the evidence
@@ -1608,6 +1616,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             joiner_domain == deployment_domain
         };
         let join = JoinWithAffiliation {
+            password: waddle_xmpp::muc::room_actor::JoinPassword::Presented(password.clone()),
             joiner_domain: if room_tenant_joins {
                 waddle_xmpp::muc::room_actor::JoinerDomain::RoomTenant
             } else {
@@ -1822,6 +1831,13 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         ),
                         // XEP-0045 §7.2.10: a locked room does not (yet)
                         // exist for anyone but its creator.
+                        // XEP-0045 §7.2.1: no password, or a wrong one.
+                        waddle_xmpp::muc::room_actor::JoinDenialReason::PasswordRequired => (
+                            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::NotAuthorized,
+                            waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomPasswordRequired,
+                            "A password is required to enter this room.",
+                            ErrorType::Auth,
+                        ),
                         waddle_xmpp::muc::room_actor::JoinDenialReason::Locked => (
                             waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ItemNotFound,
                             waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomLocked,

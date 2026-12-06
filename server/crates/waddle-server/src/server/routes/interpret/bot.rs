@@ -550,6 +550,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // dormant once it leaves.
         match room_actor
             .ask(JoinWithAffiliation {
+                password: waddle_xmpp::muc::room_actor::JoinPassword::NotChallenged,
                 joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bot_full.clone(),
                 nick: bot_nick.clone(),

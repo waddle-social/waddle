@@ -321,6 +321,7 @@ async fn seed_initial_xmpp_topology(
                         == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM,
                     pin_permission: channel_record.pin_permission,
                     federated: channel_record.federated,
+                    room_secret: channel_record.room_secret.clone(),
                     ..Default::default()
                 },
             })
