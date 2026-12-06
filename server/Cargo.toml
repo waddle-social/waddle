@@ -104,8 +104,8 @@ opentelemetry-http = "0.32"
 tracing-opentelemetry = "0.33"
 
 # Security/Crypto
-rustls = "0.23"
-rustls-acme = { version = "0.15.2", default-features = false, features = ["ring", "tokio", "tower", "webpki-roots", "tls12"] }
+rustls = "0.23.48"
+rustls-acme = { version = "0.15.2", default-features = false, features = ["aws-lc-rs", "tokio", "tower", "webpki-roots", "tls12"] }
 hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"

@@ -4,7 +4,7 @@
 //! path each fail the construction of a private-CA profile.
 
 use rcgen::{BasicConstraints, IsCa, KeyUsagePurpose};
-use rustls::crypto::ring::default_provider;
+use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer};
 use waddle_server::s2s::verify::limits::MAX_PROFILE_CA_CERTIFICATES;
