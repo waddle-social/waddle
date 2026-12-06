@@ -1384,18 +1384,6 @@
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
           };
-          defaultTestMemberArtifacts = mkMemberLayers {
-            inherit craneLib lib;
-            pname = "waddle-server-default-test";
-            cargoArtifacts = workspaceAllFeaturesArtifacts;
-            args = defaultTestArgs // {
-              nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
-            };
-            buildPhaseCargoCommand = ''
-              ${testLinkerSetup}
-              ${layerNextest} --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs}
-            '';
-          };
           # The production test archive's environment (packages
           # mkServerTestArchive): no self RPATH, mold.
           archiveMemberArtifacts = mkMemberLayers {
@@ -1474,13 +1462,15 @@
           );
           # Full `--all-features` workspace test suite (including test-support)
           # with workspace debug assertions and overflow checks enabled, reusing
-          # workspaceAllFeaturesArtifacts and cached member layers.
+          # workspaceAllFeaturesArtifacts. It does not use member layers: with
+          # the layers substituted from the cache, every workspace member
+          # failed to resolve (E0463) in the main test build.
           waddle-server-default-test = craneLib.cargoNextest (
             defaultTestArgs
             // {
               pname = "waddle-server-default-test";
               doInstallCargoArtifacts = false;
-              cargoArtifacts = defaultTestMemberArtifacts;
+              cargoArtifacts = workspaceAllFeaturesArtifacts;
               checkPhase = ''
                 runHook preCheck
                 ${testLinkerSetup}
