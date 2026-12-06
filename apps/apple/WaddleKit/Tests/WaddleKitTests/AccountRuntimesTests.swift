@@ -38,6 +38,8 @@ private final class Device {
     /// What happened, in order: `restore a`, `start a`, `stop a`.
     var log: [String] = []
     var clock: TimeInterval = 100
+    /// Accounts something outside is waiting on.
+    var held: Set<AccountKey> = []
     private(set) var runtimes: AccountRuntimes<FakeSession>!
 
     init(cap: Int = 2) {
@@ -56,7 +58,8 @@ private final class Device {
                     log.append("stop \(session.name)")
                 },
                 needsSignIn: { [unowned self] key in registry.setNeedsSignIn(key, true) },
-                isPinned: { $0.isInCall }
+                isPinned: { $0.isInCall },
+                held: { [unowned self] in held }
             ),
             now: { [unowned self] in
                 clock += 1
@@ -148,6 +151,39 @@ struct AccountRuntimesTests {
         await device.runtimes.sync()
         #expect(device.live == ["a", "b"])
         #expect(device.runtimes.paused == [c.key])
+    }
+
+    /// A call push waits on a paused account: it is connected for as long
+    /// as the push waits, in place of the least recently used.
+    @Test func aHeldAccountIsConnectedOverTheCapAndPausedAgainWhenLetGo() async {
+        let device = Device(cap: 2)
+        let a = device.add("a")
+        let b = device.add("b")
+        let c = device.add("c")
+        await device.runtimes.sync()
+        #expect(device.runtimes.paused == [b.key])
+
+        device.held = [b.key]
+        await device.runtimes.sync()
+        #expect(device.live == ["a", "b"])
+        #expect(device.runtimes.paused == [c.key])
+
+        device.held = []
+        await device.runtimes.sync()
+        #expect(device.live == ["a", "c"])
+        #expect(device.runtimes.paused == [b.key])
+        _ = a
+    }
+
+    /// Nothing is held for an account that cannot connect.
+    @Test func holdingAnAccountThatMustSignInAgainConnectsNothing() async {
+        let device = Device(cap: 2)
+        device.add("a")
+        let b = device.add("b")
+        device.registry.setNeedsSignIn(b.key, true)
+        device.held = [b.key]
+        await device.runtimes.sync()
+        #expect(device.live == ["a"])
     }
 
     @Test func aRefusedAccountIsMarkedAndItsPlaceGoesToAPausedOne() async {

@@ -78,10 +78,29 @@ import Testing
     @Test func aRoomCallCannotBeJoinedOnAnotherAccountWhileTheLineIsTaken() async {
         a.store.handle(a.event(.propose(callAudio), sid: "c1"))
 
-        let room = bare("room@muc.b.example")
-        #expect(await b.store.joinGroupCall(in: room, media: callAudio, nick: "me") == false)
+        #expect(await b.store.joinGroupCall(in: groupRoom, media: callAudio, nick: "me") == false)
 
         #expect(b.store.state == .idle)
+        #expect(b.port.groupCallMixerLookups.isEmpty)
+        #expect(b.port.callSends.isEmpty)
+        clear()
+    }
+
+    /// Joining asks the room's server for its call service first; the
+    /// line can be taken while it answers.
+    @Test func aRoomCallJoinGivesWayToACallThatTookTheLineWhileItWasLookingUp() async {
+        b.port.groupCallMixerRequests.isHolding = true
+        let joining = Task { await b.store.joinGroupCall(in: groupRoom, media: callAudio, nick: "me") }
+        await eventually { !b.port.groupCallMixerLookups.isEmpty }
+
+        a.store.handle(a.event(.propose(callAudio), sid: "c1"))
+        b.port.groupCallMixerRequests.isHolding = false
+        b.port.groupCallMixerRequests.release()
+
+        #expect(await joining.value == false)
+        #expect(b.store.state == .idle)
+        #expect(b.port.callSends.isEmpty)
+        #expect(line.holder == keyA)
         clear()
     }
 
