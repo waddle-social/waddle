@@ -542,10 +542,10 @@ async fn run_initial_presence_probes(
                 return false;
             }
             let contact_jid = Jid::from(contact.clone());
-            // Remote contacts are probed over S2S by `spawn_probe_remote_contacts`.
-            // Only a contact of the account's own tenant is probed here:
-            // a remote one is probed over S2S, and one of another tenant of
-            // this process is reached by neither.
+            // Only a contact of the account's own tenant is probed here: a
+            // remote one, and one of another tenant of this process (remote
+            // to the account), is probed over S2S by
+            // `spawn_probe_remote_contacts`.
             let own_tenant = deps
                 .hosted
                 .tenant_for_domain(contact.domain())
