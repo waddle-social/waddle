@@ -1,6 +1,7 @@
 //! Template-based provisioning: the baseline schema is applied once into a
 //! template file, and each tenant is a file copy of it. Opening a tenant then
-//! only version-checks `schema_version`; it never re-runs DDL.
+//! checks `schema_version` and only runs DDL to migrate an older file forward
+//! (see [`crate::tenant_schema::TENANT_MIGRATIONS`]).
 
 use std::fs;
 use std::io::ErrorKind;
