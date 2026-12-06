@@ -125,6 +125,33 @@ class TenantIsolationGuardTests(unittest.TestCase):
             _, errs = check.check_repo(root)
             self.assertEqual(len(errs), 1)
 
+    def test_scans_waddle_db_and_waddle_sm_crates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "crates/waddle-server").mkdir(parents=True)
+            (root / "crates/waddle-db/src").mkdir(parents=True)
+            (root / "crates/waddle-sm/src").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts/tenant-isolation-allowlist.txt").write_text("", encoding="utf-8")
+
+            (root / "crates/waddle-db/src/db.rs").write_text(
+                'fn f() { let _ = WaddleId::try_new("local"); let _ = ConnectionRegistry::new(); }\n'
+                "static S: DashMap<BareJid, u32> = todo!();\n",
+                encoding="utf-8",
+            )
+            (root / "crates/waddle-sm/src/sm.rs").write_text(
+                'fn g() { let _ = WaddleId::try_new("room-observation"); }\n'
+                "static M: HashMap<BareJid, u32> = todo!();\n",
+                encoding="utf-8",
+            )
+            _, errs = check.check_repo(root)
+            joined = "\n".join(errs)
+            self.assertIn("crates/waddle-db/src/db.rs: hardcoded-local-waddle:", joined)
+            self.assertIn("crates/waddle-db/src/db.rs: unscoped-store-ctor:", joined)
+            self.assertIn("crates/waddle-db/src/db.rs: global-barejid-static:", joined)
+            self.assertIn("crates/waddle-sm/src/sm.rs: hardcoded-local-waddle:", joined)
+            self.assertIn("crates/waddle-sm/src/sm.rs: global-barejid-static:", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

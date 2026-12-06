@@ -72,19 +72,7 @@ pub(crate) const JID_NOT_RETIRED_SQL: &str =
 
 /// What a session creation is refused with for a retired JID, as the text of
 /// a [`DatabaseError::QueryFailed`]. It names no JID.
-pub(crate) const RETIRED_JID_REFUSAL: &str = "the account JID is retired";
-
-/// The ledger's key for the account `localpart@domain`: its bare JID in the
-/// identity profile's canonical form. `None` when the name has none, and
-/// then no account can hold it either.
-pub(crate) fn retirement_key(localpart: &str, domain: &str) -> Option<String> {
-    canonical_account_jid(localpart, domain).map(|jid| jid.to_string())
-}
-
-/// The ledger's key for a bare account JID.
-pub(crate) fn retirement_key_of(jid: &BareJid) -> Option<String> {
-    retirement_key(jid.node()?.as_str(), jid.domain().as_str())
-}
+pub(crate) use waddle_db::retirement::{retirement_key, retirement_key_of, RETIRED_JID_REFUSAL};
 
 /// Why an account could not be retired.
 #[derive(Debug, thiserror::Error)]

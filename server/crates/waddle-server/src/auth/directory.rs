@@ -53,14 +53,7 @@ pub(crate) fn canonical_localpart(name: &str) -> Option<jid::NodePart> {
 
 /// The lookup key of the account `name@domain`: [`canonical_localpart`] at
 /// the domain's canonical form. See [`canonical_localpart`] for its use.
-pub(crate) fn canonical_account_jid(name: &str, domain: &str) -> Option<jid::BareJid> {
-    let node = jid::NodePart::new(name).ok()?;
-    let domain = CanonicalDomain::prepare(domain).ok()?;
-    Some(jid::BareJid::from_parts(
-        Some(&node),
-        domain.as_domain_ref(),
-    ))
-}
+pub(crate) use waddle_db::retirement::canonical_account_jid;
 
 /// The account address an input names under the identity profile: `name`
 /// exactly as given at the canonical `domain`. `None` when preparation would

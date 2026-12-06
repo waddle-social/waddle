@@ -1,5 +1,5 @@
 # Code in the ingress modules, outside the typed entry
-# (crates/waddle-server/src/ingress_substrate/typed_entry.rs), that may
+# (crates/waddle-db/src/typed_entry.rs), that may
 # open a transaction directly on a database handle, take the epoch row lock
 # without the entry's witness, run statements on an autocommit connection,
 # or take a bare transaction parameter.
@@ -44,10 +44,6 @@ crates/waddle-server/src/ingress_substrate/authority.rs epoch-lock 1
 # reinstall the proof (`install_epoch_proof`) before each canonical lock.
 crates/waddle-server/src/ingress_uow/effect_descendants.rs epoch-lock 4
 
-# `acquire_gc_epoch_lock_first` wraps the epoch read for the alias GC; the
-# entry module calls it when it opens a GC writer.
-crates/waddle-server/src/ingress_substrate/substrate.rs epoch-lock 1
-
 # `expired_candidates`: the alias GC's bounded candidate scan. It takes no
 # epoch lock and writes nothing.
 crates/waddle-server/src/ingress_substrate/substrate.rs begin 1
@@ -56,12 +52,15 @@ crates/waddle-server/src/ingress_substrate/substrate.rs begin 1
 # Writers of epoch-guarded relations take `EnteredTransaction` or an ingress
 # unit-of-work transaction. What remains is listed here.
 
-# Helpers the entry module calls while it opens a transaction, before the
-# typed handle exists: the epoch row readers (six), the timeout setters
-# (three, one of them the GC's), and the GC's epoch lock wrapper. The
-# eleventh, `gc_retained_child_sql`, is a catalog probe the read-only
-# candidate scan shares with the collector.
-crates/waddle-server/src/ingress_substrate/substrate.rs bare-transaction 11
+# Epoch prelock readers (six) and local timeout setters (two) in
+# `waddle-db`, which `typed_entry.rs` calls while opening a transaction before
+# `EnteredTransaction` exists.
+crates/waddle-db/src/ingress_epoch.rs bare-transaction 8
+
+# Helpers remaining in `substrate.rs`: `install_gc_timeouts` and
+# `gc_retained_child_sql`, a catalog probe shared between the read-only
+# candidate scan and the collector.
+crates/waddle-server/src/ingress_substrate/substrate.rs bare-transaction 2
 
 # `load_envelope` and its prepared form: a SELECT that pooled readers call on
 # a plain read transaction.

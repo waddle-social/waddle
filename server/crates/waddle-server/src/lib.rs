@@ -75,7 +75,8 @@ pub mod telemetry;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod threads;
-pub mod time;
+pub use waddle_db::db_params;
+pub use waddle_db::time;
 pub mod vcard;
 
 pub use config::{ServerConfig, ServerMode};

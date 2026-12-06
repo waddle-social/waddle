@@ -7,12 +7,16 @@
 //! already marked offered remain excluded even without an SM sequence: the
 //! crash window between offer reservation and SM custody requires stronger
 //! recovery evidence and is intentionally not resolved by this scanner.
-use super::{
-    warn, Arc, BareJid, ConnectionRegistry, FlushContext, FlushOutcome, FullJid,
-    MamArchiveResolver, PendingRowId, SmSessionId,
-};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use jid::{BareJid, FullJid};
 use tokio::task::JoinHandle;
+use tracing::warn;
+use waddle_xmpp::pending_delivery::{PendingRowId, SmSessionId};
+use waddle_xmpp::registry::ConnectionRegistry;
+
+use super::{flush_recovery_pass, FlushContext, FlushOutcome, MamArchiveResolver};
 
 use crate::server::routes::websocket::WebSocketState;
 
@@ -124,7 +128,7 @@ impl RecoveryWork {
         let resolver = MamArchiveResolver {
             mam_storage: mam_storage.clone(),
         };
-        self.outcome = super::flush::flush_recovery_pass(
+        self.outcome = flush_recovery_pass(
             storage,
             &protocol.connection_registry,
             &self.recipient,

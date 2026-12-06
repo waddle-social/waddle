@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reject ingress transactions that start outside the typed entry.
 
-`ingress_substrate/typed_entry.rs` is where an ingress correctness
+`crates/waddle-db/src/typed_entry.rs` is where an ingress correctness
 transaction begins: the entry acquires the transaction, bounds it, and proves
 the protocol epoch before it hands out the witness ingress repositories need.
 In the ingress modules this check finds four kinds of code that could stand in
@@ -30,8 +30,9 @@ The scheduler stores outside the ingress modules reach ingress descendants
 only through `EffectDescendantRepository::*_raw`. Those methods must take
 `EnteredTransaction`, the handle only the entry module constructs, so the
 compiler rejects a descendant write on a transaction opened any other way;
-this check fails if a `*_raw` method takes anything else, or if the handle is
-constructed outside the entry.
+this check fails if a `*_raw` method takes anything else, if the handle is
+constructed outside the entry, or if production code in any server crate calls
+`from_fixture_transaction(`.
 
 Each exception is listed in `ingress-typed-entry-allowlist.txt` as
 `<path> <kind> <count>`. A listed file must contain exactly that many
@@ -55,7 +56,8 @@ from pathlib import Path
 
 SOURCE = Path("crates/waddle-server/src")
 INGRESS_MODULES = ("ingress", "ingress_uow", "ingress_substrate")
-ENTRY = SOURCE / "ingress_substrate/typed_entry.rs"
+EXTRA_INGRESS_FILES = (Path("crates/waddle-db/src/ingress_epoch.rs"),)
+ENTRY = Path("crates/waddle-db/src/typed_entry.rs")
 ALLOWLIST = Path("scripts/ingress-typed-entry-allowlist.txt")
 RAW_REPOSITORY = SOURCE / "ingress_uow/effect_descendants.rs"
 ENTERED = "EnteredTransaction"
@@ -63,6 +65,7 @@ RAW_METHOD = re.compile(r"\bfn\s+(?P<name>\w+_raw)\s*(?:<[^>]*>)?\s*\(\s*(?P<fir
 ENTERED_FIRST = re.compile(rf"^\w+\s*:\s*&mut\s+(?:\w+::)*{ENTERED}\s*<[^>]*>\s*$")
 ENTERED_LITERAL = re.compile(rf"\b{ENTERED}\s*\{{")
 ENTERED_DEFINITION = re.compile(rf"\b(?:struct|impl(?:<[^>]*>)?(?:\s+[\w:]+(?:<[^>]*>)?\s+for)?)\s+$")
+FIXTURE_ENTRY = re.compile(r"\bfrom_fixture_transaction\s*\(")
 
 BEGIN = "begin"
 EPOCH_LOCK = "epoch-lock"
@@ -79,7 +82,7 @@ PATTERNS = {
         r"|install_epoch_proof|read_live_epoch_for_share)\s*\("
     ),
     AUTOCOMMIT: re.compile(r"\.\s*guard\s*\("),
-    BARE_TRANSACTION: re.compile(r"\w+\s*:\s*&mut\s+(?:crate::db::)?Transaction\s*<"),
+    BARE_TRANSACTION: re.compile(r"\w+\s*:\s*&mut\s+(?:[\w]+::)*Transaction\s*<"),
 }
 KINDS = tuple(PATTERNS)
 DEFINITION = re.compile(r"\bfn\s+$")
@@ -162,6 +165,16 @@ def handle_constructions(source: str) -> list[int]:
     ]
 
 
+def fixture_entry_calls(source: str) -> list[int]:
+    """Lines that call `from_fixture_transaction(` in non-test production code."""
+    code = without_test_modules(code_only(source))
+    return [
+        code.count("\n", 0, match.start()) + 1
+        for match in FIXTURE_ENTRY.finditer(code)
+        if not DEFINITION.search(code, 0, match.start())
+    ]
+
+
 def read_allowlist(path: Path) -> dict[tuple[Path, str], int]:
     allowed: dict[tuple[Path, str], int] = {}
     for number, raw in enumerate(path.read_text().splitlines(), 1):
@@ -186,18 +199,33 @@ def read_allowlist(path: Path) -> dict[tuple[Path, str], int]:
 
 
 def ingress_files(server: Path) -> list[Path]:
-    return sorted(
+    files = [
         path
         for module in INGRESS_MODULES
         if (server / SOURCE / module).is_dir()
         for path in (server / SOURCE / module).rglob("*.rs")
+    ]
+    files.extend(
+        server / relative
+        for relative in EXTRA_INGRESS_FILES
+        if (server / relative).is_file()
+    )
+    return sorted(files)
+
+
+def crate_sources(server: Path) -> list[Path]:
+    return sorted(
+        path
+        for crate_src in sorted((server / "crates").glob("*/src"))
+        if crate_src.is_dir()
+        for path in crate_src.rglob("*.rs")
     )
 
 
 def check(server: Path) -> tuple[list[str], int]:
     """Return (failures, scanned file count) for one server workspace."""
     files = ingress_files(server)
-    if server / ENTRY not in files:
+    if not (server / ENTRY).is_file():
         return [f"the typed entry {ENTRY} is missing"], len(files)
     try:
         allowed = read_allowlist(server / ALLOWLIST)
@@ -217,14 +245,20 @@ def check(server: Path) -> tuple[list[str], int]:
             f"so it cannot run on a transaction the entry did not open"
             for line, name in untyped_raw_methods(repository.read_text())
         )
-    for path in sorted((server / SOURCE).rglob("*.rs")):
+    for path in crate_sources(server):
         relative = path.relative_to(server)
         if relative == ENTRY:
             continue
+        source = path.read_text()
         failures.extend(
             f"{relative}:{line}: {ENTERED} constructed outside {ENTRY.name}"
-            for line in handle_constructions(path.read_text())
+            for line in handle_constructions(source)
         )
+        if not is_test_file(relative):
+            failures.extend(
+                f"{relative}:{line}: from_fixture_transaction called outside tests"
+                for line in fixture_entry_calls(source)
+            )
     for path in files:
         relative = path.relative_to(server)
         if relative == ENTRY:
