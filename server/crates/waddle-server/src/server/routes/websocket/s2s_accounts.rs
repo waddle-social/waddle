@@ -61,6 +61,7 @@ use waddle_xmpp::pubsub::{
     NS_PUBSUB, NS_PUBSUB_EVENT,
 };
 use waddle_xmpp::roster::Subscription;
+use waddle_xmpp::xep::xep0084::{NS_AVATAR_DATA, NS_AVATAR_METADATA};
 use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
 use waddle_xmpp::xep::NS_NICK;
 use waddle_xmpp::Stanza;
@@ -198,17 +199,7 @@ impl LocalAccounts for WebSocketLocalAccounts {
         request: ProfileRequest,
     ) -> Option<Iq> {
         let state = self.state.upgrade()?;
-        if !admits(&state, principal) {
-            telemetry::not_admitted();
-            return None;
-        }
-        // The same refusal, `service-unavailable`, whether the account does
-        // not exist, has been retired or blocks the sender (RFC 6121
-        // §8.5.1, XEP-0191 §3.3).
-        if !account_exists(&state, to).await || blocks(&state, to, principal.address()).await {
-            return None;
-        }
-        answer_profile(&state, principal, to, iq, request).await
+        answer_profile_read(&state, principal, to, iq, request).await
     }
 
     async fn may_send(&self, account: &BareJid) -> bool {
@@ -291,6 +282,92 @@ impl Drop for AccountLock {
     }
 }
 
+/// Answer a profile read of `account`'s bare JID on its behalf, decided
+/// under the tenant the account is at: its account domain, its stores and
+/// its admission. Serves a remote server's request and a co-hosted tenant's
+/// alike. `None` is the one answer for an account that does not exist, was
+/// retired or blocks the sender, and for a domain that is not admitted: the
+/// caller refuses it with `service-unavailable` (RFC 6121 §8.5.1, XEP-0191
+/// §3.3).
+pub(crate) async fn answer_profile_read(
+    state: &WebSocketState,
+    principal: &RemotePrincipal,
+    account: &BareJid,
+    iq: Iq,
+    request: ProfileRequest,
+) -> Option<Iq> {
+    if !admits_at(state, account, principal) {
+        telemetry::not_admitted();
+        return None;
+    }
+    if !account_exists_at(state, account).await
+        || blocks_at(state, account, principal.address()).await
+    {
+        return None;
+    }
+    answer_profile(state, principal, account, iq, request).await
+}
+
+/// Whether `principal`'s domain is admitted now under the tenant `account`
+/// is at.
+fn admits_at(state: &WebSocketState, account: &BareJid, principal: &RemotePrincipal) -> bool {
+    let Some(witness) = super::handlers::presence::principal_witness(
+        state,
+        account,
+        principal.account().as_bare_jid(),
+        &PrincipalEvidence::of(principal),
+    ) else {
+        return false;
+    };
+    witness
+        .remote()
+        .is_some_and(|remote| remote.admission().is_ok())
+}
+
+/// Whether `account` is an account of the tenant it is at that has not been
+/// retired. Any failure answers `false`.
+async fn account_exists_at(state: &WebSocketState, account: &BareJid) -> bool {
+    let tenant = state.tenant_of(account);
+    let pool = super::handlers::tenant_stores::db(state, account);
+    let exists = crate::auth::local_account_jid_exists(
+        pool.global_actor(),
+        account,
+        tenant.account_domain().as_str(),
+    )
+    .await;
+    if !matches!(exists, Ok(true)) {
+        return false;
+    }
+    let Some(db) = database_at(state, account).await else {
+        return false;
+    };
+    matches!(
+        crate::auth::retirement::jid_is_retired(&db, account).await,
+        Ok(false)
+    )
+}
+
+/// Whether `account`'s XEP-0191 list blocks `sender`; a list that cannot be
+/// read blocks.
+async fn blocks_at(state: &WebSocketState, account: &BareJid, sender: &Jid) -> bool {
+    super::handlers::tenant_stores::blocking(state, account)
+        .is_blocked_jid(account, sender)
+        .await
+        .unwrap_or(true)
+}
+
+/// The database of the tenant `account` is at.
+async fn database_at(state: &WebSocketState, account: &BareJid) -> Option<Database> {
+    let pool = super::handlers::tenant_stores::db(state, account);
+    match pool.global_actor().clone().ask(GetDatabase).await {
+        Ok(db) => Some(db),
+        Err(error) => {
+            warn!(%error, "the account database is unavailable for a profile read");
+            None
+        }
+    }
+}
+
 /// The answer to a profile read of `account` by `principal`, whose domain is
 /// admitted, for an account that exists and does not block it. `None` when
 /// the server has none to give.
@@ -314,7 +391,7 @@ async fn answer_profile(
 ) -> Option<Iq> {
     let node = match request {
         ProfileRequest::VCardTemp => {
-            let db = database(state).await?;
+            let db = database_at(state, account).await?;
             return match VCardStore::new(Arc::new(db)).get(account).await {
                 Ok(Some(vcard)) => Some(Iq::Result {
                     from: iq.to().cloned(),
@@ -331,6 +408,8 @@ async fn answer_profile(
         }
         ProfileRequest::VCard4Items => PEP_NODE_VCARD4,
         ProfileRequest::NickItems => NS_NICK,
+        ProfileRequest::AvatarMetadataItems => NS_AVATAR_METADATA,
+        ProfileRequest::AvatarDataItems => NS_AVATAR_DATA,
     };
     let Ok(PubSubRequest::Items {
         node: requested,
@@ -343,11 +422,13 @@ async fn answer_profile(
     if requested != node {
         return None;
     }
-    let storage = &state.deps.protocol.pubsub_storage;
+    let tenant_pubsub = super::handlers::tenant_stores::pubsub(state, account);
+    let storage = &tenant_pubsub;
     let reader = principal.account().as_bare_jid();
+    let tenant_db = super::handlers::tenant_stores::db(state, account);
     let decision = pep_read_decision(
         storage,
-        &ContactDirectory::new(&state.deps.app_state.db_pool),
+        &ContactDirectory::new(&tenant_db),
         account,
         node,
         reader,
