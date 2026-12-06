@@ -73,6 +73,10 @@ pub struct TenantRoomSpec {
     /// `owners` post in.
     #[serde(default)]
     pub posting: Option<DeclaredRoomPosting>,
+    /// Whether accounts of other servers can see and join it (its
+    /// `federated` setting). Off unless declared.
+    #[serde(default)]
+    pub federated: bool,
 }
 
 /// A room a tenant's configuration declares.
@@ -84,6 +88,8 @@ pub struct DeclaredRoom {
     pub kind: DeclaredRoomKind,
     pub is_default: bool,
     pub posting: DeclaredRoomPosting,
+    /// Whether the room is open to other servers.
+    pub federated: bool,
 }
 
 impl DeclaredRoom {
@@ -110,6 +116,7 @@ static BUILTIN: LazyLock<Arc<DeclaredRooms>> = LazyLock::new(|| {
             DeclaredRoomKind::Announcement => DeclaredRoomPosting::Owners,
             DeclaredRoomKind::Text => DeclaredRoomPosting::Members,
         },
+        federated: false,
     };
     Arc::new(DeclaredRooms {
         rooms: vec![
@@ -195,6 +202,7 @@ impl DeclaredRooms {
                 kind: spec.kind,
                 is_default: spec.default,
                 posting,
+                federated: spec.federated,
             });
         }
         if rooms.iter().filter(|room| room.is_default).count() > 1 {
@@ -264,6 +272,18 @@ mod tests {
             .for_room(&"staff@muc.example.com".parse().expect("jid"))
             .is_some());
         assert!(rooms.get("random").is_none());
+    }
+
+    #[test]
+    fn a_room_is_open_to_other_servers_only_when_it_declares_so() {
+        let rooms = DeclaredRooms::from_specs(&specs(serde_json::json!([
+            { "id": "chat", "federated": true },
+            { "id": "staff" },
+        ])))
+        .expect("valid rooms");
+        assert!(rooms.get("chat").expect("chat").federated);
+        assert!(!rooms.get("staff").expect("staff").federated);
+        assert!(DeclaredRooms::builtin().iter().all(|room| !room.federated));
     }
 
     #[test]

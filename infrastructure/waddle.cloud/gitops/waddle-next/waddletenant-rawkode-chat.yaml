@@ -29,6 +29,9 @@ spec:
       name: Chat
       description: General member chat
       default: true
+      # Open to other servers, so accounts of waddle.social and
+      # rawkode.academy can browse and join it.
+      federated: true
     - id: announcements
       name: Announcements
       description: Owner-posted announcements
