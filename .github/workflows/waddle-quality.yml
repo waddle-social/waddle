@@ -1,0 +1,46 @@
+name: Code quality
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Code quality (fast tier)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Install chat dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run fast quality tier
+        run: scripts/quality/run.sh fast
+      - name: Publish report
+        if: always()
+        run: |
+          {
+            echo '## Code quality (fast tier)'
+            for f in complexity.md arch-rust.md dupes.txt; do
+              [ -f "target/quality/$f" ] && { echo; echo "### $f"; echo '```'; sed 's/\x1b\[[0-9;]*m//g' "target/quality/$f"; echo '```'; }
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-reports
+          path: target/quality/
