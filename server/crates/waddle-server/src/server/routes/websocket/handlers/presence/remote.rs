@@ -452,7 +452,9 @@ pub(crate) async fn pending_remote_subscriptions(
     requests
         .into_iter()
         .filter(|(contact, _)| {
-            admits_domain(state, contact.domain())
+            // A co-hosted tenant's account is admitted as an open-mode home
+            // is, not by the snapshot's list.
+            (admits_domain(state, contact.domain()) || state.serves(contact))
                 && !blocked.contains_jid(&Jid::from(contact.clone()))
         })
         .filter_map(|(_, stanza)| Presence::try_from(stanza).ok().map(Stanza::Presence))

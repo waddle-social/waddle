@@ -32,6 +32,7 @@ pub mod channel_outcast_precedence;
 pub mod characterization_bind;
 pub mod characterization_resume_muc;
 pub mod characterization_routing;
+pub mod co_hosted_account_federation;
 pub mod co_hosted_tenant_federation;
 pub mod credential_iq_bounce_m3;
 pub mod credential_iq_bounce_stripping;

@@ -1090,3 +1090,22 @@ store. This is the slice's rollout part (G24).
   sent no final `unavailable`, since the router refuses what the retired
   account sends, and keep its last presence: a probe of a retired account
   is not answered (no enumeration).
+
+## Accounts of tenants of the same process
+
+Accounts of two tenants of one process are accounts of two servers. The S2S
+router carries a stanza between them over an in-process loopback stream
+(`VerifiedPeerStream::loopback`): it is planned like any remote stanza, but
+no transport, TLS or snapshot admission is involved, and the stanza enters
+the receiving tenant's inbound handling as a remote server's does. The
+sender is a `RemotePrincipal` with co-hosted evidence, admitted as an
+open-mode home and never as a trusted one. Everything above therefore
+applies unchanged: subscriptions need their handshake, a request to a full
+JID needs a presence subscription, a bare-JID request is answered only for
+the reviewed profile reads, blocks are honoured in both directions, and the
+account side's quotas and bounds apply per sending domain.
+
+Not carried over the loopback: a room's or Space's traffic (reached
+in-process, `co_hosted`), seats, Spaces events and deletions. With S2S
+disabled there is no router, and one tenant's accounts cannot reach
+another's. Jingle SFU credentials are never forwarded to another tenant.
