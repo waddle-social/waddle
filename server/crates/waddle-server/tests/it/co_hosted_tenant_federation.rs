@@ -1033,6 +1033,221 @@ async fn a_guest_reads_the_room_archive() {
     );
 }
 
+const SPACES: &str = "spaces.example.com";
+const SPACE: &str = "dev";
+const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";
+const NS_PUBSUB_EVENT: &str = "http://jabber.org/protocol/pubsub#event";
+const NS_BOOKMARKS2: &str = "urn:xmpp:bookmarks:1";
+
+/// `<pubsub/>` of `child`.
+fn pubsub(child: Element) -> Element {
+    Element::builder("pubsub", NS_PUBSUB).append(child).build()
+}
+
+/// `<subscribe/>` or `<unsubscribe/>` of the Space for `jid`.
+fn subscription(name: &str, jid: &str) -> Element {
+    pubsub(
+        Element::builder(name, NS_PUBSUB)
+            .attr(attr!("node"), SPACE)
+            .attr(attr!("jid"), jid)
+            .build(),
+    )
+}
+
+/// `<publish/>` of the XEP-0402 bookmark of [`ROOM`] to the Space.
+fn publish_bookmark() -> Element {
+    pubsub(
+        Element::builder("publish", NS_PUBSUB)
+            .attr(attr!("node"), SPACE)
+            .append(
+                Element::builder("item", NS_PUBSUB)
+                    .attr(attr!("id"), ROOM)
+                    .append(
+                        Element::builder("conference", NS_BOOKMARKS2)
+                            .attr(attr!("name"), "lounge")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build(),
+    )
+}
+
+/// `<retract/>` of the bookmark of [`ROOM`] from the Space.
+fn retract_bookmark() -> Element {
+    pubsub(
+        Element::builder("retract", NS_PUBSUB)
+            .attr(attr!("node"), SPACE)
+            .append(
+                Element::builder("item", NS_PUBSUB)
+                    .attr(attr!("id"), ROOM)
+                    .build(),
+            )
+            .build(),
+    )
+}
+
+/// Whether `stanza` is an event notification of the Space from the Spaces
+/// service to `to`, carrying `child` (`item` or `retract`) of the room.
+fn space_event(stanza: &Element, to: &str, child: &str) -> bool {
+    stanza.name() == "message"
+        && stanza.attr("from") == Some(SPACES)
+        && stanza.attr("to") == Some(to)
+        && stanza
+            .children()
+            .filter(|event| event.is("event", NS_PUBSUB_EVENT))
+            .flat_map(Element::children)
+            .filter(|items| items.name() == "items" && items.attr("node") == Some(SPACE))
+            .flat_map(Element::children)
+            .any(|named| named.name() == child && named.attr("id") == Some(ROOM))
+}
+
+/// A Space of the default tenant that is open to other servers, whose owner
+/// `alice` lists [`ROOM`] in it (a federated room) once asked to.
+async fn federated_space(server: &Server, room_federated: bool) -> Client {
+    use waddle_server::db::s2s_spaces::FederatedSpaces;
+    use waddle_xmpp::pubsub::NodeConfig;
+
+    let alice = server.room_owner(room_federated).await;
+    let spaces: jid::BareJid = SPACES.parse().expect("spaces jid");
+    let storage = &server.state.deps.protocol.pubsub_storage;
+    storage
+        .get_or_create_node(&spaces, SPACE)
+        .await
+        .expect("the Space node");
+    storage
+        .update_node_config(&spaces, SPACE, &NodeConfig::spaces_public())
+        .await
+        .expect("the Space's configuration");
+    let created = storage
+        .get_node(&spaces, SPACE)
+        .await
+        .expect("the node is read")
+        .expect("the Space exists");
+    let enabled = FederatedSpaces::new(server.state.deps.app_state.db_pool.global().clone())
+        .enable(
+            &spaces,
+            SPACE,
+            created.created_at.timestamp_millis(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .expect("the setting is written");
+    assert!(enabled);
+    alice
+}
+
+async fn subscribed(guest: &mut Client, id: &str) {
+    let answer = guest
+        .set(SPACES, id, subscription("subscribe", GUEST_ACCOUNT))
+        .await;
+    assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_subscribed_guest_is_notified_of_what_a_space_lists_and_withdraws() {
+    let server = Server::hosting().await;
+    let mut alice = federated_space(&server, true).await;
+    let mut guest = server.guest().await;
+    let mut bystander = server
+        .client("waddle.rawkode.chat", "rawkode.chat", "bystander", "web")
+        .await;
+    subscribed(&mut guest, "subscribe").await;
+
+    let published = alice.set(SPACES, "publish", publish_bookmark()).await;
+    assert_eq!(published.attr("type"), Some("result"), "{published:?}");
+    let event = guest
+        .receives(ARRIVES, |stanza| space_event(stanza, GUEST, "item"))
+        .await
+        .expect("the guest is notified of the listed room");
+    assert_eq!(event.attr("type"), Some("headline"), "{event:?}");
+    // The publisher is not told to a subscriber at another server.
+    assert!(!String::from(&event).contains("publisher="), "{event:?}");
+
+    let retracted = alice.set(SPACES, "retract", retract_bookmark()).await;
+    assert_eq!(retracted.attr("type"), Some("result"), "{retracted:?}");
+    guest
+        .receives(ARRIVES, |stanza| space_event(stanza, GUEST, "retract"))
+        .await
+        .expect("the guest is notified of the retraction");
+
+    // An account of the guest's tenant that never subscribed hears nothing.
+    assert!(
+        bystander
+            .receives(QUIET, |stanza| stanza.name() == "message"
+                && stanza.attr("from") == Some(SPACES))
+            .await
+            .is_none(),
+        "a non-subscriber was notified"
+    );
+}
+
+#[tokio::test]
+async fn a_guest_is_not_told_of_a_room_that_is_not_open_to_other_servers() {
+    let server = Server::hosting().await;
+    let mut alice = federated_space(&server, false).await;
+    let mut guest = server.guest().await;
+    subscribed(&mut guest, "subscribe").await;
+
+    let published = alice.set(SPACES, "publish", publish_bookmark()).await;
+    assert_eq!(published.attr("type"), Some("result"), "{published:?}");
+    assert!(
+        guest
+            .receives(QUIET, |stanza| stanza.name() == "message"
+                && stanza.attr("from") == Some(SPACES))
+            .await
+            .is_none(),
+        "a room that is not federated was told to a guest"
+    );
+}
+
+#[tokio::test]
+async fn a_guest_that_unsubscribed_is_notified_of_nothing() {
+    let server = Server::hosting().await;
+    let mut alice = federated_space(&server, true).await;
+    let mut guest = server.guest().await;
+    subscribed(&mut guest, "subscribe").await;
+    let answer = guest
+        .set(SPACES, "leave", subscription("unsubscribe", GUEST_ACCOUNT))
+        .await;
+    assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
+
+    let published = alice.set(SPACES, "publish", publish_bookmark()).await;
+    assert_eq!(published.attr("type"), Some("result"), "{published:?}");
+    assert!(
+        guest
+            .receives(QUIET, |stanza| stanza.name() == "message"
+                && stanza.attr("from") == Some(SPACES))
+            .await
+            .is_none(),
+        "an unsubscribed guest was notified"
+    );
+}
+
+#[tokio::test]
+async fn a_guest_that_closed_every_resource_is_forgotten_by_the_space() {
+    let server = Server::hosting().await;
+    let mut alice = federated_space(&server, true).await;
+    let mut guest = server.guest().await;
+    subscribed(&mut guest, "subscribe").await;
+    drop(guest);
+    tokio::time::sleep(QUIET).await;
+
+    // A later session of the account is notified only once it subscribes
+    // again: the subscription does not outlive a guest that left.
+    let published = alice.set(SPACES, "publish", publish_bookmark()).await;
+    assert_eq!(published.attr("type"), Some("result"), "{published:?}");
+    let mut again = server.guest().await;
+    assert!(
+        again
+            .receives(QUIET, |stanza| stanza.name() == "message"
+                && stanza.attr("from") == Some(SPACES))
+            .await
+            .is_none(),
+        "a returning guest was notified without subscribing"
+    );
+}
+
 #[test]
 fn a_co_hosted_home_is_admitted_without_privilege_and_never_on_a_stream() {
     use waddle_server::permissions::host_grant::{

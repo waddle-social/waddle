@@ -283,8 +283,9 @@ impl WebSocketLocalSpaces {
 
     /// A host that only answers requests: it starts no notification task
     /// and takes no publication, for accounts of other tenants of this
-    /// process, whose subscriptions are not notified through the S2S
-    /// router (`co_hosted`).
+    /// process. Their subscriptions are notified by the PubSub fan-out to
+    /// the account's bound resources on this process
+    /// ([`CoHostedAudience`]), never through the S2S router (`co_hosted`).
     pub(crate) fn without_notifications(state: &Arc<WebSocketState>) -> Self {
         let (publications, _closed) = tokio::sync::mpsc::channel(1);
         Self {
@@ -1880,7 +1881,7 @@ fn is_configuration_event(event: &Message) -> bool {
 /// The event notification as a subscriber at another server receives it:
 /// the event as built, without the address of the account that published
 /// the item.
-fn for_remote_subscriber(event: &Message, to: &Jid) -> Message {
+pub(crate) fn for_remote_subscriber(event: &Message, to: &Jid) -> Message {
     let mut message = event.clone();
     message.to = Some(to.clone());
     for payload in &mut message.payloads {
@@ -2149,6 +2150,80 @@ pub(crate) async fn notify_remote_subscribers(
         }
     }
     queued
+}
+
+/// Who of the accounts of other tenants of this process an event of a Space
+/// may be told to, decided as for a subscriber at another server: the
+/// subscription the account made itself, on the evidence it recorded, must
+/// still let it read the Space, and the room the event names must be open
+/// to other servers and admit the account. Built once for a publication.
+pub(crate) struct CoHostedAudience {
+    service: BareJid,
+    node: PubSubNode,
+    room: Option<BareJid>,
+    subscriptions: Vec<crate::db::s2s_spaces::SpaceSubscription>,
+}
+
+impl CoHostedAudience {
+    /// The audience of `event`, an event notification of `node` of
+    /// `service`. `None` when it can be told to no such account: the event
+    /// names nothing a guest is told of, or what decides that cannot be read
+    /// now.
+    pub(crate) async fn of(
+        state: &WebSocketState,
+        service: &BareJid,
+        node: &PubSubNode,
+        event: &Message,
+    ) -> Option<Self> {
+        let created_at_ms = node.created_at.timestamp_millis();
+        let subscriptions = SpaceSubscriptions::new(database(state).clone())
+            .of_node(
+                service,
+                &node.node_name,
+                created_at_ms,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            .ok()?;
+        let room = if is_configuration_event(event) {
+            None
+        } else {
+            let (item_id, payload) = event_item(event)?;
+            if space_image(&item_id, payload.as_ref()) {
+                None
+            } else {
+                let room = bookmarked_room(state, &item_id, payload.as_ref())?;
+                if room_open(state, &room).await != Some(true) {
+                    return None;
+                }
+                Some(room)
+            }
+        };
+        Some(Self {
+            service: service.clone(),
+            node: node.clone(),
+            room,
+            subscriptions,
+        })
+    }
+
+    /// Whether the account `account` of another tenant may be told of the
+    /// event now.
+    pub(crate) async fn admits(&self, state: &WebSocketState, account: &BareJid) -> bool {
+        let Some(subscription) = self
+            .subscriptions
+            .iter()
+            .find(|subscription| &subscription.account == account && subscription.grant.is_none())
+        else {
+            return false;
+        };
+        let evidence = PrincipalEvidence::Stream(subscription.evidence);
+        subscriber_reads(state, &self.service, &self.node, account, &evidence).await
+            && match &self.room {
+                Some(room) => room_admits(state, room, account, &evidence).await == Some(true),
+                None => true,
+            }
+    }
 }
 
 /// Whether the remote `account` may read the Space `node` now, on the

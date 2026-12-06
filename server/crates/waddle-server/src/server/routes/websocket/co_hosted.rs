@@ -59,11 +59,15 @@
 //! other tenants, because grant decisions are still made for the default
 //! tenant's account domain alone (another tenant's MUC and Spaces services
 //! answer `service-unavailable`, and its server domain lists them as it
-//! lists them to a remote peer); a room another replica holds is not
+//! lists them to a remote peer); and a room another replica holds is not
 //! reached (the room host carries no request between replicas for this
-//! path); and an event notification for a Space subscription a guest of
-//! another tenant made is not delivered, since notifications leave through
-//! the S2S router, which never routes to a domain this process serves.
+//! path).
+//!
+//! A guest's Space subscription is notified on this process, not through
+//! the S2S router, which never routes to a domain this process serves: the
+//! PubSub fan-out delivers the event to the guest's bound resources, after
+//! deciding it as for a subscriber at another server
+//! ([`super::s2s_spaces::CoHostedAudience`]).
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

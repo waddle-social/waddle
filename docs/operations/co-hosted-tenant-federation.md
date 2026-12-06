@@ -53,6 +53,14 @@ authenticated the account itself.
   `disco#info` to the accounts of every tenant when S2S client federation is
   supported, or when the process hosts more than one tenant. Clients then offer
   "Join a room on another server" and list remote rooms and Spaces.
+- **Space notifications.** A guest that subscribed to a Space is sent its
+  event notifications (rooms listed or retracted, configuration changes) from
+  the Spaces service JID, to its bound resources on this process, without the
+  publisher's address. They are decided as for a subscriber at another server:
+  the subscription must be the guest's own, the guest must still be able to
+  read the Space, and a room the event names must be open to other servers and
+  admit the guest. Accounts that did not subscribe receive nothing, and an
+  unsubscribe ends delivery.
 - **Leaving.** When the guest's connection ends, its cleanup removes it from
   every room of the process that seats it, the other tenant's included.
 
@@ -68,9 +76,6 @@ authenticated the account itself.
 - `federation.peers` in a `WaddleTenant` is no longer read to decide who can
   reach whom. The server still refuses a malformed entry, and the operator
   still projects the field; it has no other effect.
-- Event notifications for a Space subscription that a guest of another tenant
-  made are not delivered: they leave through the S2S router, which never routes
-  to a domain this process serves.
 - A single replica, or clustering off, as on waddle-next. A room another
   replica holds is not reached through this path.
 - A guest's display name reaches the room only once room presence carries
