@@ -45,6 +45,9 @@
         rm -rf "$out/vendor/kameo"
         cp -R ${./server/vendor/kameo} "$out/vendor/kameo"
         chmod -R u+w "$out/vendor/kameo"
+        rm -rf "$out/vendor/prescience"
+        cp -R ${./server/vendor/prescience} "$out/vendor/prescience"
+        chmod -R u+w "$out/vendor/prescience"
       '';
       # cuengine (a waddle-server dev-dependency) links a cgo archive of its
       # Go bridge. Its build.rs otherwise `go build`s it from source, which
