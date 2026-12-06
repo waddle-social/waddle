@@ -146,6 +146,7 @@ prescience = { version = "0.1.0", features = ["tls-rustls"] }
 # decoders for every supported format; we narrow to the four MIME
 # types in the avatar fetch allowlist to keep the build slim.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 waddle-extensions = { path = "../waddle-extensions", features = ["test-support"] }
