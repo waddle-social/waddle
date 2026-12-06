@@ -46,7 +46,7 @@ fn admits_offer(
     initiator: &BareJid,
     recipient: &BareJid,
 ) -> bool {
-    if deps.serves(initiator) {
+    if deps.serves_in_home(initiator) {
         return true;
     }
     let Some(state) = deps.web_socket_state else {
@@ -82,7 +82,7 @@ fn admits_offer(
         if same_domain {
             by_domain += 1;
         }
-        if offered_to == recipient && !deps.serves(&offer.initiator) {
+        if offered_to == recipient && !deps.serves_in_home(&offer.initiator) {
             to_recipient += 1;
             if same_domain {
                 by_domain_to_recipient += 1;

@@ -77,7 +77,7 @@ pub(super) async fn mark_direct_call_thread_ended(
         // A peer at another server keeps its inbox there: only the side
         // this deployment serves is projected, so that a remote peer's
         // `finish` ends the thread in the local account's inbox alone.
-        if !deps.serves(&owner) {
+        if !deps.serves_in_home(&owner) {
             continue;
         }
         let mutation = InboxProjectionMutation::DirectCallThreadEnded {

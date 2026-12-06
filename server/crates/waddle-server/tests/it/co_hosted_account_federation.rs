@@ -267,6 +267,50 @@ async fn an_account_that_blocks_one_of_another_tenant_hears_nothing_from_it() {
     );
 }
 
+fn jmi(to: &str, id: &str, child: Element) -> Element {
+    Element::builder("message", "jabber:client")
+        .attr(attr!("to"), to)
+        .attr(attr!("type"), "chat")
+        .attr(attr!("id"), id)
+        .append(child)
+        .build()
+}
+
+/// XEP-0353: a call offered by an account of one tenant, and its `finish`
+/// from the callee at another, are both delivered: a call message from
+/// another tenant is decided for the recipient alone, as one from another
+/// server is.
+#[tokio::test]
+async fn a_call_offer_and_its_finish_cross_tenants() {
+    const NS_JMI: &str = "urn:xmpp:jingle-message:0";
+    let server = Server::hosting().await;
+    let mut alice = alice(&server).await;
+    let mut bob = bob(&server).await;
+
+    let propose = Element::builder("propose", NS_JMI)
+        .attr(attr!("id"), "call-1")
+        .append(
+            Element::builder("description", "urn:xmpp:jingle:apps:rtp:1")
+                .attr(attr!("media"), "audio")
+                .build(),
+        )
+        .build();
+    alice.send(jmi(BOB, "jmi-propose", propose)).await;
+    let offered = bob
+        .receives(ARRIVES, |stanza| stanza.attr("id") == Some("jmi-propose"))
+        .await;
+    assert!(offered.is_some(), "bob receives the call offer");
+
+    let finish = Element::builder("finish", NS_JMI)
+        .attr(attr!("id"), "call-1")
+        .build();
+    bob.send(jmi(ALICE, "jmi-finish", finish)).await;
+    let finished = alice
+        .receives(ARRIVES, |stanza| stanza.attr("id") == Some("jmi-finish"))
+        .await;
+    assert!(finished.is_some(), "alice receives the finish");
+}
+
 #[tokio::test]
 async fn a_pep_notification_reaches_a_subscribed_contact_of_another_tenant() {
     let server = Server::hosting().await;
