@@ -42,7 +42,7 @@ use crate::server::routes::websocket::handlers::account_reads;
 use crate::server::routes::websocket::handlers::roster_fanout::send_roster_push_to_resources;
 use crate::server::routes::websocket::handlers::unserved_route::unserved_destination;
 use crate::server::routes::websocket::s2s_accounts::{
-    account_exists, admits_domain, blocklist, blocks, database, deliver, lock_account,
+    account_exists, admits_domain, blocklist, blocks, database_at, deliver, lock_account,
     reaches_full_jid, s2s_enabled, telemetry, AccountLock,
 };
 use crate::server::routes::websocket::transport_xml::stanza_to_xml;
@@ -52,8 +52,10 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-async fn pending_store(state: &WebSocketState) -> Option<PendingSubscriptions> {
-    database(state).await.map(PendingSubscriptions::new)
+async fn pending_store(state: &WebSocketState, account: &BareJid) -> Option<PendingSubscriptions> {
+    database_at(state, account)
+        .await
+        .map(PendingSubscriptions::new)
 }
 
 /// Store `item` as `account`'s roster item. The version of the change when
@@ -311,7 +313,7 @@ async fn receive_subscription(
                 replies.truncate(MAX_ACCOUNT_REPLIES);
                 return replies;
             }
-            let Some(pending) = pending_store(state).await else {
+            let Some(pending) = pending_store(state, &account).await else {
                 return Vec::new();
             };
             if work.abandoned() {
@@ -348,7 +350,7 @@ async fn receive_subscription(
             if work.abandoned() {
                 return Vec::new();
             }
-            if let Some(pending) = pending_store(state).await {
+            if let Some(pending) = pending_store(state, &account).await {
                 let _ = pending.remove(account, contact).await;
             }
             let Some(mut item) = item.filter(|item| {
@@ -431,7 +433,7 @@ pub(crate) async fn pending_remote_subscriptions(
     if !s2s_enabled(state) {
         return Vec::new();
     }
-    let Some(pending) = pending_store(state).await else {
+    let Some(pending) = pending_store(state, &account).await else {
         return Vec::new();
     };
     let requests = match pending.list(account, now_ms()).await {
@@ -468,7 +470,7 @@ pub(crate) async fn forget_blocked_requests(
     if blocked.is_empty() {
         return;
     }
-    let Some(pending) = pending_store(state).await else {
+    let Some(pending) = pending_store(state, &account).await else {
         return;
     };
     let requests = match pending.list(account, now_ms()).await {
@@ -497,7 +499,7 @@ pub(crate) async fn forget_request(
     account: &BareJid,
     contact: &BareJid,
 ) -> bool {
-    let Some(pending) = pending_store(state).await else {
+    let Some(pending) = pending_store(state, &account).await else {
         return false;
     };
     match pending.remove(account, contact).await {
@@ -647,7 +649,7 @@ pub(crate) async fn route_remote_subscription(
         PresenceType::Subscribed => {
             // Whether the contact asked decides between an approval and a
             // pre-approval; when that cannot be read, neither is made.
-            let Some(pending) = pending_store(state).await else {
+            let Some(pending) = pending_store(state, &account).await else {
                 return lookup_failed(&presence, sender);
             };
             let requested = match pending.holds(&account, &contact, now_ms()).await {
