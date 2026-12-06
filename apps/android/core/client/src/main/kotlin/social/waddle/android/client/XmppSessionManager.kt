@@ -120,6 +120,7 @@ class XmppSessionManager(
     val stickerPackStore = stores.stickerPackStore
     val profileStore = stores.profileStore
     val occupantJidStore = stores.occupantJidStore
+    val roomPasswordStore = stores.roomPasswordStore
     val extensionCommandStore = stores.extensionCommandStore
 
     /**
@@ -518,6 +519,18 @@ class XmppSessionManager(
      */
     suspend fun ensureRoomJoined(roomJid: String, nick: String): VerbResult = verbs.ensureJoined(roomJid, nick)
 
+    /**
+     * Join [roomJid] with the password the user typed after the room refused
+     * the join for want of one. The password is held for the session, so a
+     * reconnect rejoins with it; the room's answer settles it: accepted, it
+     * stays and [roomPasswordStore] clears the prompt, refused, it is
+     * forgotten and the prompt returns marked as a wrong password.
+     */
+    suspend fun joinRoomWithPassword(roomJid: String, nick: String, password: String): VerbResult {
+        stores.roomPasswordStore.remember(roomJid, password)
+        return ensureRoomJoined(roomJid, nick)
+    }
+
     /** Whether this account's server lets it into rooms on other servers (`urn:waddle:s2s:0`). */
     suspend fun supportsRemoteRooms(): Boolean = remoteRooms.supportsRemoteRooms()
 
@@ -526,7 +539,8 @@ class XmppSessionManager(
      * its answer, and keep it as an autojoin XEP-0402 bookmark so it is
      * rejoined on reconnect and listed with the account's rooms.
      */
-    suspend fun joinRemoteRoom(roomJid: String, nick: String): RemoteRoomJoinResult = remoteRooms.join(roomJid, nick)
+    suspend fun joinRemoteRoom(roomJid: String, nick: String, password: String? = null): RemoteRoomJoinResult =
+        remoteRooms.join(roomJid, nick, password)
 
     /** The Spaces on other servers this account follows, with the rooms each lists. */
     val followedSpaces: StateFlow<List<FollowedSpaceView>> = stores.remoteSpacesStore.spaces

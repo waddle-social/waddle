@@ -83,9 +83,10 @@ class RoomsViewModel(
 
     /**
      * Join the room at [input] (`room@server` or an `xmpp:` join URI) as
-     * this account, and keep it in this account's rooms.
+     * this account, and keep it in this account's rooms. [password] is for
+     * a room that refused the first attempt with a needs-password answer.
      */
-    fun joinRemoteRoom(input: String) {
+    fun joinRemoteRoom(input: String, password: String? = null) {
         if (_remoteJoin.value == RemoteJoinStatus.Joining) return
         val roomJid = when (val address = parseRoomAddress(input)) {
             is RoomAddress.Invalid -> {
@@ -96,7 +97,7 @@ class RoomsViewModel(
         }
         _remoteJoin.value = RemoteJoinStatus.Joining
         viewModelScope.launch {
-            _remoteJoin.value = when (val result = sessionManager.joinRemoteRoom(roomJid, nick)) {
+            _remoteJoin.value = when (val result = sessionManager.joinRemoteRoom(roomJid, nick, password)) {
                 is RemoteRoomJoinResult.Joined -> RemoteJoinStatus.Joined(result.roomJid, saved = true)
                 is RemoteRoomJoinResult.JoinedNotSaved -> RemoteJoinStatus.Joined(result.roomJid, saved = false)
                 is RemoteRoomJoinResult.Failed -> RemoteJoinStatus.Refused(result.failure)

@@ -73,13 +73,20 @@ private fun joinFailureMessageOf(failure: RemoteRoomFailure): Int = when (failur
  * said, and Join. The room is joined as this account, by its own address.
  */
 @Composable
-fun JoinRemoteRoomDialog(status: RemoteJoinStatus, onJoin: (address: String) -> Unit, onDismiss: () -> Unit) {
+fun JoinRemoteRoomDialog(
+    status: RemoteJoinStatus,
+    onJoin: (address: String, password: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var address by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    // The room said it is protected: ask for the password beside the address.
+    val needsPassword = status == RemoteJoinStatus.Refused(RemoteRoomFailure.NEEDS_PASSWORD)
     val joining = status == RemoteJoinStatus.Joining
     val message = remoteJoinMessageOf(status)
     val isError = status is RemoteJoinStatus.Invalid || status is RemoteJoinStatus.Refused ||
         status == RemoteJoinStatus.Offline
-    val submit = { if (!joining && address.isNotBlank()) onJoin(address) }
+    val submit = { if (!joining && address.isNotBlank()) onJoin(address, password.takeIf { it.isNotEmpty() }) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -115,6 +122,15 @@ fun JoinRemoteRoomDialog(status: RemoteJoinStatus, onJoin: (address: String) -> 
                         .fillMaxWidth()
                         .testTag(JoinRemoteRoomTestTags.ADDRESS_FIELD),
                 )
+                if (needsPassword) {
+                    RoomPasswordField(
+                        password = password,
+                        onPasswordChange = { password = it },
+                        isError = false,
+                        onGo = submit,
+                        enabled = !joining,
+                    )
+                }
             }
         },
         confirmButton = {

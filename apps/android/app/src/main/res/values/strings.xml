@@ -578,6 +578,11 @@
     <string name="rooms_join_remote_forbidden">That server doesn\'t let you into this room.</string>
     <string name="rooms_join_remote_members_only">Only members can join. Ask one of its admins to add you, then try again.</string>
     <string name="rooms_join_remote_needs_password">This room needs a password or an invitation.</string>
+    <string name="room_password_title">Password required</string>
+    <string name="room_password_body">This room is protected. Enter its password to join.</string>
+    <string name="room_password_label">Room password</string>
+    <string name="room_password_submit">Join</string>
+    <string name="room_password_wrong">That password was not accepted.</string>
     <string name="rooms_join_remote_nick_in_use">Someone in this room already uses your name.</string>
     <string name="rooms_join_remote_unreachable">The room\'s server can\'t be reached. Check the address, or try again later.</string>
     <string name="rooms_join_remote_no_answer">The room\'s server didn\'t answer in time. Try again later.</string>

@@ -227,7 +227,8 @@ internal class SessionCatchup(
         // Through the shared coordinator: a room a screen (or a huddle
         // Join) already joined on this stream is not joined again.
         verbs.ensureJoinedOnStream(roomJid) {
-            when (activeSession.invokeIfCurrent(lease) { it.joinRoom(roomJid, session.xmppLocalpart) }) {
+            val password = stores.roomPasswordStore.passwordFor(roomJid)
+            when (activeSession.invokeIfCurrent(lease) { it.joinRoom(roomJid, session.xmppLocalpart, password) }) {
                 ActiveSession.LeaseInvocation.Stale,
                 ActiveSession.LeaseInvocation.NotConnected,
                 -> false

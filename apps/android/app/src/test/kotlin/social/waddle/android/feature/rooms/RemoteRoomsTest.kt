@@ -170,6 +170,30 @@ class RemoteRoomsTest {
     }
 
     @Test
+    fun `a needs-password refusal is retried with the password, which is sent`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val locked = "locked@muc.waddle.social"
+
+        harness.viewModel.joinRemoteRoom(locked)
+        runCurrent()
+        harness.factory.emit(
+            WaddleClientEvent.Presence(
+                testPresence(from = "$locked/rawkode", presenceType = "error")
+                    .copy(errorCondition = "not-authorized"),
+            ),
+        )
+        runCurrent()
+        assertEquals(RemoteJoinStatus.Refused(RemoteRoomFailure.NEEDS_PASSWORD), harness.viewModel.remoteJoin.value)
+        assertEquals(listOf(locked to null), harness.client.joinRoomPasswords.toList())
+
+        harness.viewModel.joinRemoteRoom(locked, password = "hunter2")
+        runCurrent()
+        assertEquals(locked to "hunter2", harness.client.joinRoomPasswords.last())
+        harness.manager.logout()
+    }
+
+    @Test
     fun `the three federation refusals each have their own words`() {
         val messages = listOf(
             RemoteRoomFailure.FORBIDDEN,

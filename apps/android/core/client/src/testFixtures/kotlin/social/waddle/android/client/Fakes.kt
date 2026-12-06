@@ -996,6 +996,9 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** Recorded (roomJid, nick) pairs; set [joinRoomFailure] to reject. */
     val joinRoomCalls = CopyOnWriteArrayList<Pair<String, String>>()
 
+    /** Recorded (roomJid, password) per join, in step with [joinRoomCalls]; `null` when none was sent. */
+    val joinRoomPasswords = CopyOnWriteArrayList<Pair<String, String?>>()
+
     @Volatile
     var joinRoomFailure: Throwable? = null
 
@@ -1332,8 +1335,9 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         return searchResponses.pollFirst()?.await() ?: mamPage
     }
 
-    override suspend fun joinRoom(roomJid: String, nick: String) {
+    override suspend fun joinRoom(roomJid: String, nick: String, password: String?) {
         joinRoomCalls += roomJid to nick
+        joinRoomPasswords += roomJid to password
         joinRoomStall?.await()
         joinRoomFailure?.let { throw it }
     }

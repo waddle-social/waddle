@@ -50,8 +50,10 @@ internal class ConversationVerbs(
      */
     suspend fun joinRoom(roomJid: String, nick: String): VerbResult {
         val lease = activeSession.captureOwnerLease() ?: return VerbResult.NotReady
+        // A password the room accepted earlier this session rides every join, rejoins included.
+        val password = stores.roomPasswordStore.passwordFor(roomJid)
         try {
-            when (val result = activeSession.invokeIfCurrent(lease) { it.joinRoom(roomJid, nick) }) {
+            when (val result = activeSession.invokeIfCurrent(lease) { it.joinRoom(roomJid, nick, password) }) {
                 ActiveSession.LeaseInvocation.Stale -> return VerbResult.NotConnected
                 ActiveSession.LeaseInvocation.NotConnected -> {
                     if (!activeSession.runIfCurrent(lease) {

@@ -134,9 +134,11 @@ internal class RemoteRoomVerbs(
     suspend fun supportsRemoteRooms(): Boolean = activeSession.fetch { it.supportsRemoteRooms() } ?: false
 
     /** Join [roomJid] (a canonical bare JID, see [parseRoomAddress]) as [nick] and keep it. */
-    suspend fun join(roomJid: String, nick: String): RemoteRoomJoinResult {
+    suspend fun join(roomJid: String, nick: String, password: String? = null): RemoteRoomJoinResult {
         val lease = activeSession.captureOwnerLease() ?: return RemoteRoomJoinResult.NotConnected
         val room = normalizedBareJid(roomJid)
+        // Held before the join leaves: the join sends it, a refusal forgets it, a rejoin reuses it.
+        if (password != null) stores.roomPasswordStore.remember(room, password)
         val answer = if (stores.occupantJidStore.ownNickIn(room) != null) {
             JoinAnswer.Entered(created = false)
         } else {

@@ -57,6 +57,7 @@ import social.waddle.android.feature.room.RoomSettingsSheet
 import social.waddle.android.feature.room.RoomSettingsViewModel
 import social.waddle.android.feature.search.MessageSearchTarget
 import social.waddle.android.jid.bareJidOf
+import social.waddle.android.feature.rooms.RoomPasswordDialog
 import social.waddle.android.jid.domainOf
 import social.waddle.android.theme.Waddle
 import social.waddle.client.ffi.WaddleCallMedia
@@ -231,6 +232,18 @@ fun ChannelScreen(
             )
         },
     )
+
+    val passwordPrompt by viewModel.passwordPrompt.collectAsStateWithLifecycle()
+    passwordPrompt?.let { prompt ->
+        RoomPasswordDialog(
+            wrongPassword = prompt.wrongPassword,
+            onSubmit = viewModel::submitPassword,
+            onDismiss = {
+                viewModel.dismissPasswordPrompt()
+                onBack()
+            },
+        )
+    }
 
     if (roomSettingsOpen) {
         val settingsViewModel: RoomSettingsViewModel = viewModel(

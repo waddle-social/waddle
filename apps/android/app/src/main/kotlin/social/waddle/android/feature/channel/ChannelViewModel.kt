@@ -23,6 +23,8 @@ import social.waddle.android.client.canManageMembersOf
 import social.waddle.android.client.canModerateOf
 import social.waddle.android.client.isRoomOwnerOf
 import social.waddle.android.client.mentionCandidatesOf
+import social.waddle.android.client.normalizedBareJid
+import social.waddle.android.client.store.RoomPasswordPrompt
 import social.waddle.android.client.tenantOfRoom
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.store.ConversationKind
@@ -37,9 +39,9 @@ import social.waddle.android.jid.bareJidOf as selfBareJidOf
 
 /** MUC channel conversation: joins on open, room MAM, groupchat sends. */
 class ChannelViewModel(
-    sessionManager: XmppSessionManager,
-    roomJid: String,
-    nick: String,
+    private val sessionManager: XmppSessionManager,
+    private val roomJid: String,
+    private val nick: String,
     uploader: AttachmentUploader? = null,
     onConversationRead: suspend (String) -> Unit = {},
     timelineDirection: StateFlow<TimelineDirection> = MutableStateFlow(TimelineDirection.CHAT),
@@ -94,6 +96,26 @@ class ChannelViewModel(
         .map { rooms -> isRoomOwnerOf(rooms[roomJid].orEmpty()) }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /**
+     * Set while the room refuses this account's join for want of a password
+     * (XEP-0045 §7.2.1): the screen asks for it, [RoomPasswordPrompt.wrongPassword]
+     * once a password that was sent has been refused.
+     */
+    val passwordPrompt: StateFlow<RoomPasswordPrompt?> = sessionManager.roomPasswordStore.prompts
+        .map { prompts -> prompts[normalizedBareJid(roomJid)] }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Join again with [password]; the room's answer decides whether the prompt returns. */
+    fun submitPassword(password: String) {
+        viewModelScope.launch { sessionManager.joinRoomWithPassword(roomJid, nick, password) }
+    }
+
+    /** Leave the room without entering a password. */
+    fun dismissPasswordPrompt() {
+        sessionManager.roomPasswordStore.dismissPrompt(roomJid)
+    }
 
     private val _adminTenant = MutableStateFlow<String?>(null)
 
