@@ -2,7 +2,9 @@
 
 `env.cue` declares the native queue parameters for Waddle's active `main` ruleset. GitHub waits up to 30 minutes for 100 eligible entries, then merges the available entries. A full group can merge early. Build concurrency is one. GitHub dispatches `merge_group` checks independently of this batching window. See [Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue#managing-a-merge-queue).
 
-Applying this policy also requires the `PR smoke` job from GitHub Actions (App ID `15368`). One workflow emits that context for every pull request and merge group. The ordinary smoke check exercises candidate-controlled code. The integration workflow reports its deeper combined-revision checks separately.
+Applying this policy also requires the `integration` check, which gates the queue on the combined candidate's compile, clippy and test lanes. `waddle-integration.yml` emits it on merge groups; `waddle-integration-pr.yml` emits a pass-through with the same name on pull requests so they can enter the queue. Merge through the queue (`gh pr merge --auto`); a failed `integration` removes the entry without touching `main`. Do not keep ruleset bypass for routine merges: a bypass merge skips every merge-group check.
+
+It also requires the `PR smoke` job from GitHub Actions (App ID `15368`). One workflow emits that context for every pull request and merge group. The ordinary smoke check exercises candidate-controlled code. The integration workflow reports its deeper combined-revision checks separately.
 
 Before applying the policy, merge the smoke workflow to `main` and confirm a successful `PR smoke` check from GitHub Actions on each PR waiting to enter the queue. Update older PR branches to include the workflow, let their checks finish, then enqueue them. The reconciler creates the status-check rule with strict up-to-date checks disabled so unrelated merges do not force another PR build. Existing status-check settings and unrelated requirements remain part of the ruleset.
 

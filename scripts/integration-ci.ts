@@ -65,7 +65,7 @@ function triggerPaths(trigger: any, file: string): string[] | undefined {
 export function readLanes(directory = workflowDirectory): Lane[] {
   const workflows = new Map<string, Workflow>();
   for (const file of readdirSync(directory).filter(file => /\.ya?ml$/.test(file)).sort()) {
-    if (file === "waddle-integration.yml" || file === "waddle-pr-smoke.yml") continue;
+    if (file === "waddle-integration.yml" || file === "waddle-pr-smoke.yml" || file === "waddle-integration-pr.yml") continue;
     const workflow = Bun.YAML.parse(readFileSync(join(directory, file), "utf8")) as Workflow;
     if (typeof workflow.on === "string") workflow.on = { [workflow.on]: {} };
     if (Array.isArray(workflow.on)) workflow.on = Object.fromEntries(workflow.on.map((event: string) => [event, {}]));
