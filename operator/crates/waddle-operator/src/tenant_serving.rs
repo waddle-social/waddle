@@ -1,0 +1,132 @@
+//! Server-to-operator tenant health: asks the running server which tenants it is actually serving.
+//!
+//! A tenant can be fully reconciled in Kubernetes and still be disabled inside the server (for
+//! example when its database lineage fails verification). The server reports its served set on an
+//! in-cluster admin listener and the operator uses it to make `Ready` truthful.
+
+use std::time::Duration;
+
+use http::{Method, Request};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::Client as HyperClient;
+use hyper_util::rt::TokioExecutor;
+use serde::Deserialize;
+
+/// Fixed in-cluster admin port exposed by the server (`WADDLE_ADMIN_ADDR`).
+pub const ADMIN_PORT: i32 = 3001;
+/// Container and Service port name for the admin listener.
+pub const ADMIN_PORT_NAME: &str = "admin";
+
+const POLL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What the server says about a tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServingState {
+    /// The server reports the tenant in its served set.
+    Serving,
+    /// The server answered and the tenant is not in its served set.
+    NotServing,
+    /// The server could not be asked (starting, unreachable); the state is unknown.
+    Unknown(String),
+}
+
+#[derive(Debug, Deserialize)]
+struct TenantsResponse {
+    serving: Vec<String>,
+}
+
+/// Parses the admin `/tenants` body.
+///
+/// # Errors
+/// Returns a message if the body is not the expected JSON document.
+pub fn parse_served(body: &[u8]) -> Result<Vec<String>, String> {
+    serde_json::from_slice::<TenantsResponse>(body)
+        .map(|r| r.serving)
+        .map_err(|err| format!("invalid admin response: {err}"))
+}
+
+/// Classifies `tenant_id` against a served set.
+#[must_use]
+pub fn classify(served: &[String], tenant_id: &str) -> ServingState {
+    if served.iter().any(|t| t.eq_ignore_ascii_case(tenant_id)) {
+        ServingState::Serving
+    } else {
+        ServingState::NotServing
+    }
+}
+
+/// Admin endpoint URL for a server workload Service.
+#[must_use]
+pub fn admin_url(workload: &str, namespace: &str) -> String {
+    format!("http://{workload}.{namespace}.svc:{ADMIN_PORT}/tenants")
+}
+
+/// Fetches the served tenant set from the server's admin listener.
+///
+/// # Errors
+/// Returns a message describing why the set could not be read.
+pub async fn fetch_served(url: &str) -> Result<Vec<String>, String> {
+    let client: HyperClient<HttpConnector, Full<Bytes>> =
+        HyperClient::builder(TokioExecutor::new()).build(HttpConnector::new());
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(url)
+        .body(Full::new(Bytes::new()))
+        .map_err(|err| err.to_string())?;
+    let fut = async {
+        let response = client.request(request).await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("admin endpoint returned {}", response.status()));
+        }
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| e.to_string())?
+            .to_bytes();
+        parse_served(&body)
+    };
+    tokio::time::timeout(POLL_TIMEOUT, fut)
+        .await
+        .map_err(|_| "admin endpoint timed out".to_owned())?
+}
+
+/// Reads the served set and classifies one tenant.
+pub async fn tenant_state(workload: &str, namespace: &str, tenant_id: &str) -> ServingState {
+    match fetch_served(&admin_url(workload, namespace)).await {
+        Ok(served) => classify(&served, tenant_id),
+        Err(reason) => ServingState::Unknown(reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_classifies() {
+        let served =
+            parse_served(br#"{"serving":["waddle.social","rawkode.chat"]}"#).expect("valid body");
+        assert_eq!(classify(&served, "rawkode.chat"), ServingState::Serving);
+        assert_eq!(classify(&served, "RAWKODE.chat"), ServingState::Serving);
+        assert_eq!(
+            classify(&served, "rawkode.academy"),
+            ServingState::NotServing
+        );
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_served(b"nope").is_err());
+    }
+
+    #[test]
+    fn builds_url() {
+        assert_eq!(
+            admin_url("waddle", "waddle-next"),
+            "http://waddle.waddle-next.svc:3001/tenants"
+        );
+    }
+}

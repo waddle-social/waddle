@@ -504,6 +504,7 @@ pub async fn start_with_config(
     // With S2S enabled, the router is the remote route of local entities
     // and the stanza sink of inbound streams. Its pending IQ correlations
     // live in the global database, which every replica shares.
+    super::admin_listener::spawn_from_env(Arc::clone(&tenant_resolver), stop_token.clone()).await;
     if let Some(config) = s2s_config.as_ref() {
         spawn_s2s_credential_reload(Arc::clone(config), stop_token.clone());
     }

@@ -49,6 +49,15 @@ pub fn build_network_policy(ws: &WaddleServer) -> Result<Option<NetworkPolicy>, 
         },
     ];
 
+    ingress.push(NetworkPolicyIngressRule {
+        ports: Some(vec![NetworkPolicyPort {
+            protocol: Some("TCP".to_owned()),
+            port: Some(IntOrString::Int(crate::tenant_serving::ADMIN_PORT)),
+            ..NetworkPolicyPort::default()
+        }]),
+        ..NetworkPolicyIngressRule::default()
+    });
+
     if ws.spec.s2s.enabled {
         ingress.push(NetworkPolicyIngressRule {
             ports: Some(vec![NetworkPolicyPort {

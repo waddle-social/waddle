@@ -29,13 +29,24 @@ pub fn build_http_service(ws: &WaddleServer) -> Result<Service, OperatorError> {
         spec: Some(K8sServiceSpec {
             type_: Some(ws.spec.service.kind.as_k8s_str().to_owned()),
             selector: Some(selector),
-            ports: Some(vec![ServicePort {
-                name: Some("http".to_owned()),
-                port: ws.spec.service.http_port,
-                target_port: Some(IntOrString::String("http".to_owned())),
-                protocol: Some("TCP".to_owned()),
-                ..ServicePort::default()
-            }]),
+            ports: Some(vec![
+                ServicePort {
+                    name: Some("http".to_owned()),
+                    port: ws.spec.service.http_port,
+                    target_port: Some(IntOrString::String("http".to_owned())),
+                    protocol: Some("TCP".to_owned()),
+                    ..ServicePort::default()
+                },
+                ServicePort {
+                    name: Some(crate::tenant_serving::ADMIN_PORT_NAME.to_owned()),
+                    port: crate::tenant_serving::ADMIN_PORT,
+                    target_port: Some(IntOrString::String(
+                        crate::tenant_serving::ADMIN_PORT_NAME.to_owned(),
+                    )),
+                    protocol: Some("TCP".to_owned()),
+                    ..ServicePort::default()
+                },
+            ]),
             ..K8sServiceSpec::default()
         }),
         ..Service::default()
