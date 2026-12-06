@@ -1590,15 +1590,14 @@
             }
           );
           waddle-server-xmpp-xep-integration = craneLib.cargoNextest (
-            baseArgs
-            // testRuntimeEnv
+            testArgs
             // {
               pname = "waddle-server-xmpp-xep-integration";
               src = mkNarrowSrc xmppNarrowPaths;
               cargoVendorDir = serverCargoVendor;
-              # xep_suite_conformance reads ../waddle-server/tests/it/main.rs
-              # and xep* suites at runtime without invalidating on other edits.
-              postUnpack = ''
+              # Keep testArgs.postUnpack (waddle-xmpp --tests also runs lib unit
+              # tests reading mimir/*.yaml), and copy xep_suite_conformance inputs.
+              postUnpack = testArgs.postUnpack + ''
                 rm -rf "$sourceRoot/crates/waddle-server/tests/it"
                 mkdir -p "$sourceRoot/crates/waddle-server/tests"
                 cp -R ${serverXepTestItSrc} "$sourceRoot/crates/waddle-server/tests/it"

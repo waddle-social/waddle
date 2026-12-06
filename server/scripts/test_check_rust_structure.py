@@ -99,6 +99,46 @@ class DoctestGuardTests(unittest.TestCase):
         failures = structure.doctest_violations(source)
         self.assertEqual([line for line, _ in failures], [1, 4, 7])
 
+    def test_block_doc_comments_tilde_fences_and_indented_blocks_are_caught(self):
+        source = "\n".join([
+            "/**",
+            " * ```rust",
+            " * assert_eq!(1, 1);",
+            " * ```",
+            " */",
+            "/*!",
+            " * ~~~",
+            " * assert_eq!(2, 2);",
+            " * ~~~",
+            " */",
+            "/// Summary.",
+            "///",
+            "///     assert_eq!(3, 3);",
+            "///     assert_eq!(4, 4);",
+            "/// ~~~rust",
+            "/// ```",
+            "/// ~~~",
+        ])
+        failures = structure.doctest_violations(source)
+        self.assertEqual([line for line, _ in failures], [2, 7, 13, 15])
+
+    def test_strings_non_doc_comments_and_list_continuations_are_ignored(self):
+        source = "\n".join([
+            'const FIXTURE: &str = r##"',
+            "/// ```rust",
+            '/// assert!(true);',
+            "/// ```",
+            '"##;',
+            "//// ```rust",
+            "//// ```",
+            "/* /** ```rust",
+            " * ```",
+            " */",
+            "/// 1. List item",
+            "///     wrapped list continuation",
+        ])
+        self.assertEqual(structure.doctest_violations(source), [])
+
 
 if __name__ == "__main__":
     unittest.main()
