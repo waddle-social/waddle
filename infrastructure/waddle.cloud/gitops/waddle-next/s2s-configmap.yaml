@@ -6,9 +6,9 @@ metadata:
   namespace: waddle-next
 data:
   s2s.toml: |
-    generation = "73947897-c691-4f33-96e7-850b3902f7b6"
+    generation = "2202d50d-605f-4715-9525-77007b6582ab"
     listen = "0.0.0.0:5269"
-    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat", "rawkode.academy", "muc.rawkode.academy", "spaces.rawkode.academy"]
+    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat"]
     peer_scope = "public"
 
     # Peers verify the certificate against the domain they dialled (RFC 6120
@@ -62,21 +62,6 @@ data:
     domain = "spaces.rawkode.chat"
     certificate_chain = "/etc/waddle/s2s-tls/rawkode.chat/tls.crt"
     private_key = "/etc/waddle/s2s-tls/rawkode.chat/tls.key"
-
-    [[credentials]]
-    domain = "rawkode.academy"
-    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
-    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
-
-    [[credentials]]
-    domain = "muc.rawkode.academy"
-    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
-    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
-
-    [[credentials]]
-    domain = "spaces.rawkode.academy"
-    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
-    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
 
     [admission]
     mode = "open"
