@@ -20,4 +20,3 @@ resources:
   - xmpp-certificate.yaml
   - s2s-configmap.yaml
   - s2s-dns-endpoint.yaml
-  - tenant-dns-endpoint.yaml

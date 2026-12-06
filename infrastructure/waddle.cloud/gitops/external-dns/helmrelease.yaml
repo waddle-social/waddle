@@ -26,8 +26,6 @@ spec:
     domainFilters:
       - waddle.chat
       - waddle.social
-      - rawkode.chat
-      - rawkode.academy
     managedRecordTypes:
       - A
       - AAAA
