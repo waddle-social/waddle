@@ -118,10 +118,10 @@ configured, and enabling S2S is the separate activation decision G22.
   ```
 
   The same goes for `waddle.social` and `muc.waddle.social`.
-- A certificate whose subjectAltName covers each S2S domain itself:
-  `rawkode.chat` and `muc.rawkode.chat`, not only `waddle.rawkode.chat` as
-  today. `rawkode.chat` apex DNS lives in the rawkode-academy repository
-  (`infrastructure/dns/domains/rawkode.chat.cue`).
+- A certificate whose subjectAltName covers each S2S domain itself
+  (`rawkode.chat`, `muc.rawkode.chat`, `spaces.rawkode.chat`). The operator
+  issues one per tenant over delegated DNS-01 and the tenant never grants DNS
+  access: [tenant domain onboarding](tenant-domain-onboarding.md).
 - S2S itself is single-tenant today. `s2s.toml` `local_domains` must be
   served by the process's own `XmppConfig` (the default tenant), so
   `rawkode.chat` cannot be an S2S local domain yet. Admission also refuses a
