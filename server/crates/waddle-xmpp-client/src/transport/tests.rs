@@ -40,10 +40,6 @@ fn config() -> ClientConfig {
 }
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-#[expect(
-    clippy::result_large_err,
-    reason = "tungstenite fixes the handshake callback error type as a large ErrorResponse"
-)]
 fn assert_xmpp_subprotocol(
     request: &Request,
     mut response: Response,
@@ -279,8 +275,7 @@ async fn concrete_transport_rejects_self_signed_tls_certificates() {
         rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()),
     );
 
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

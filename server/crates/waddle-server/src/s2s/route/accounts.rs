@@ -72,7 +72,7 @@ pub trait LocalAccounts: Send + Sync {
     /// Whether `principal`'s domain is admitted now under the snapshot the
     /// replica runs. A stanza from a domain that is not gets nothing
     /// applied and nothing answered.
-    fn admits(&self, principal: &RemotePrincipal) -> bool;
+    fn admits(&self, principal: &RemotePrincipal, to: &BareJid) -> bool;
 
     /// Apply a message or presence from `principal` to the local account
     /// address `to` (a bare or full JID of an account of a served domain),

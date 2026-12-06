@@ -10,8 +10,9 @@
 //!   account, under its bare JID. Leaving is possible once a Space is no
 //!   longer open to the account. The subscription is no grant in any room
 //!   of the Space. It ends when the owner removes it, bans the account or
-//!   closes the Space to other servers, and lapses after thirty days
-//!   without being made again.
+//!   deletes the Space, and lapses after thirty days without being made
+//!   again. A public Space takes remote subscriptions with no further
+//!   opt-in for other servers.
 //! - §7.1: an event notification leaves for a subscriber at another server
 //!   only for a subscription that account made itself, only while its
 //!   domain is admitted and its standing still lets it read the Space, and
@@ -43,16 +44,16 @@ mod s2s_spaces_support;
 
 use minidom::Element;
 use s2s_spaces_support::{
-    affiliate, affiliation, ask, channel, configure, descendant, disco, error_condition, federate,
-    federated_space, fetched, field, form_value, hosting, hosting_with, image_host, image_metadata,
-    is_event, item_ids, items, jid, of_node, owner_of, owner_subscription, owner_subscription_as,
+    affiliate, affiliation, ask, channel, configure, descendant, disco, error_condition, fetched,
+    field, form_value, hosting, hosting_with, image_host, image_metadata, is_event, item_ids,
+    items, jid, of_node, owner_of, owner_subscription, owner_subscription_as, public_space,
     publish, publish_item, pubsub, request, retract, retract_item, room, rows, space, spaces,
-    subscription, Adjust, Federated, Pki, BOB, BOB_PHONE, FIELD_FEDERATED, LOCAL, MALLORY,
-    NS_AVATAR_METADATA, NS_DISCO_ITEMS, NS_PUBSUB_OWNER, PEER, SPACES,
+    subscription, Adjust, Federated, Pki, BOB, BOB_PHONE, LOCAL, MALLORY, NS_AVATAR_METADATA,
+    NS_DISCO_ITEMS, NS_PUBSUB_OWNER, PEER, SPACES,
 };
 use waddle_server::db::actor::DbExecute;
 use waddle_server::db::s2s_spaces::{
-    FederatedSpaces, SpaceSubscriptions, SubscriptionRecord, SubscriptionRequest,
+    SpaceSubscriptions, SubscriptionRecord, SubscriptionRequest,
     MAX_REMOTE_SUBSCRIBERS_PER_DOMAIN_AND_SPACE, MAX_REMOTE_SUBSCRIBERS_PER_SPACE,
     MAX_REMOTE_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_REMOTE_ACCOUNT, SUBSCRIPTION_LIFETIME_MS,
 };
@@ -82,10 +83,10 @@ fn ping() -> Element {
     Element::builder("ping", "urn:xmpp:ping").build()
 }
 
-/// A federated public Space listing nothing yet, the room `lounge` open to
-/// other servers, and `victor`, who owns both, online.
+/// A public Space listing nothing yet, the public room `lounge`, and
+/// `victor`, who owns both, online.
 async fn space_with_owner(federated: &Federated) -> WsXmppClient {
-    federated_space(federated, DEV).await;
+    public_space(federated, DEV).await;
     channel(federated, "lounge", true).await;
     federated.account("victor").await;
     owner_of(federated, DEV, "lounge", VICTOR).await;
@@ -158,19 +159,6 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn federated_spaces(federated: &Federated) -> FederatedSpaces {
-    FederatedSpaces::new(
-        federated
-            .loopback
-            .state
-            .deps
-            .app_state
-            .db_pool
-            .global()
-            .clone(),
-    )
-}
-
 /// Offer the store a subscription of `account` to `node`, created at
 /// `created_at`, made at `at` on evidence of `strength`, with `admitted`
 /// as the domains admitted now.
@@ -202,15 +190,25 @@ async fn offer(
         .outcome
 }
 
-/// Record a subscription of `account` to `node` through the store, as one
-/// made now over a `pkix` stream. The node's `federated` setting is turned
-/// on for `created_at` first, as a subscription is recorded only for a
-/// Space that is open.
-async fn record(federated: &Federated, node: &str, created_at: i64, account: &str) {
-    assert!(federated_spaces(federated)
-        .enable(&spaces(), node, created_at, now_ms())
+/// Record a subscription of `account` to the Space `node` through the
+/// store, as one made now over a `pkix` stream. The Space is created public
+/// first where it does not exist, as a subscription is recorded only for a
+/// Space that exists.
+async fn record(federated: &Federated, node: &str, account: &str) {
+    let exists = federated
+        .loopback
+        .state
+        .deps
+        .protocol
+        .pubsub_storage
+        .get_node(&spaces(), node)
         .await
-        .expect("the setting is written"));
+        .expect("the node is read")
+        .is_some();
+    if !exists {
+        public_space(federated, node).await;
+    }
+    let created_at = node_created_at(federated, node).await;
     let outcome = offer(
         federated,
         node,
@@ -230,7 +228,7 @@ async fn record(federated: &Federated, node: &str, created_at: i64, account: &st
 async fn a_remote_account_subscribes_and_unsubscribes_its_own_address() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
 
     let subscribed = subscribe(&federated, "sub-1", BOB_PHONE, BOB).await;
     assert_eq!(subscribed.attr("type"), Some("result"), "{subscribed:?}");
@@ -319,7 +317,6 @@ async fn an_account_leaves_a_space_that_is_no_longer_open_to_it() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
     space(&federated, DEV, NodeConfig::spaces_private()).await;
-    federate(&federated, DEV).await;
     affiliate(&federated, DEV, BOB, Affiliation::Member).await;
     let subscribed = subscribe(&federated, "left-1", BOB_PHONE, BOB).await;
     assert_eq!(subscribed.attr("type"), Some("result"), "{subscribed:?}");
@@ -416,11 +413,11 @@ async fn a_subscription_to_a_space_is_no_grant_in_its_rooms() {
 async fn subscriptions_are_bounded_for_an_account_and_for_its_domain_in_a_space() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
 
     // The account's bound, spent on other Spaces.
     for index in 0..MAX_SUBSCRIPTIONS_PER_REMOTE_ACCOUNT {
-        record(&federated, &format!("other-{index}"), 1, BOB).await;
+        record(&federated, &format!("other-{index}"), BOB).await;
     }
     let refused = subscribe(&federated, "bound-1", BOB_PHONE, BOB).await;
     assert_eq!(
@@ -439,15 +436,8 @@ async fn subscriptions_are_bounded_for_an_account_and_for_its_domain_in_a_space(
     assert_eq!(other.attr("type"), Some("result"), "{other:?}");
 
     // The bound on the subscribers one domain holds in a Space.
-    let created_at = node_created_at(&federated, DEV).await;
     for index in 1..MAX_REMOTE_SUBSCRIBERS_PER_DOMAIN_AND_SPACE {
-        record(
-            &federated,
-            DEV,
-            created_at,
-            &format!("guest-{index}@home-b.test"),
-        )
-        .await;
+        record(&federated, DEV, &format!("guest-{index}@home-b.test")).await;
     }
     let full = subscribe(
         &federated,
@@ -474,7 +464,7 @@ async fn subscriptions_are_bounded_for_an_account_and_for_its_domain_in_a_space(
 async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     let created_at = node_created_at(&federated, DEV).await;
     let now = now_ms();
     let only_admitted = |domain: &str| domain != "gone.test";
@@ -565,52 +555,6 @@ async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 1);
 }
 
-/// A subscription is recorded only while the Space's `federated` setting is
-/// on, read under the lock that turning it off takes: once it is off, no
-/// row is written for it.
-#[tokio::test]
-async fn no_subscription_is_recorded_for_a_space_closed_to_other_servers() {
-    let pki = Pki::new();
-    let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
-    let created_at = node_created_at(&federated, DEV).await;
-    record(&federated, DEV, created_at, BOB).await;
-
-    federated_spaces(&federated)
-        .close(&spaces(), DEV)
-        .await
-        .expect("the Space is closed");
-    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-    let late = offer(
-        &federated,
-        DEV,
-        created_at,
-        "mallory@home-b.test",
-        now_ms(),
-        AuthenticationStrength::Pkix,
-        &|_| true,
-    )
-    .await;
-    assert_eq!(late, SubscriptionRecord::NotFederated);
-    // Nor for a node of the name created at another time.
-    federate(&federated, DEV).await;
-    let stale = offer(
-        &federated,
-        DEV,
-        created_at + 1,
-        "mallory@home-b.test",
-        now_ms(),
-        AuthenticationStrength::Pkix,
-        &|_| true,
-    )
-    .await;
-    assert_eq!(stale, SubscriptionRecord::NotFederated);
-    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-    // Open again, the Space takes subscriptions again.
-    let reopened = subscribe(&federated, "closed-1", MALLORY, "mallory@home-b.test").await;
-    assert_eq!(reopened.attr("type"), Some("result"), "{reopened:?}");
-}
-
 /// One account's requests beyond its share are refused without spending
 /// what the other accounts of its domain may ask.
 #[tokio::test]
@@ -628,7 +572,7 @@ async fn an_accounts_requests_beyond_its_share_are_refused_and_no_one_elses() {
         },
     )
     .await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
 
     for id in ["rate-1", "rate-2"] {
         let answer = ask(&federated, request(BOB_PHONE, id, false, ping())).await;
@@ -673,8 +617,8 @@ async fn a_remote_subscriber_is_notified_of_the_rooms_it_may_be_told_of() {
     assert!(descendant(item, "conference").is_some(), "{event:?}");
     assert!(!String::from(&event).contains(VICTOR));
 
-    // A room that is not open to other servers is not told, when it is
-    // listed and when it is taken out again.
+    // A room that is not public is not told, when it is listed and when it
+    // is taken out again.
     let hidden = round_trip(
         &mut victor,
         set("ev-pub-2", SPACES, publish(DEV, "backroom")),
@@ -859,7 +803,6 @@ async fn a_subscriber_that_may_no_longer_read_the_space_is_notified_of_nothing()
     let pki = Pki::new();
     let federated = hosting(&pki).await;
     space(&federated, DEV, NodeConfig::spaces_private()).await;
-    federate(&federated, DEV).await;
     channel(&federated, "lounge", true).await;
     federated.account("victor").await;
     owner_of(&federated, DEV, "lounge", VICTOR).await;
@@ -914,7 +857,7 @@ async fn nothing_leaves_for_a_subscriber_whose_domain_is_no_longer_admitted() {
         .subscribe(&spaces(), DEV, &jid(BOB))
         .await
         .expect("the service's subscription");
-    record(&federated, DEV, node_created_at(&federated, DEV).await, BOB).await;
+    record(&federated, DEV, BOB).await;
 
     let published = round_trip(&mut victor, set("gone-1", SPACES, publish(DEV, "lounge"))).await;
     assert!(is_result(&published), "{published:?}");
@@ -1058,21 +1001,9 @@ async fn a_trusted_homes_owner_administers_a_space() {
         form_value(&form, "pubsub#access_model").as_deref(),
         Some("open")
     );
-    // Whether the Space is open to other servers is not a remote owner's
-    // to read or to change.
-    assert_eq!(form_value(&form, FIELD_FEDERATED), None);
-    let closing = ask(
-        &federated,
-        request(
-            BOB_PHONE,
-            "own-2",
-            true,
-            configure(DEV, vec![field(FIELD_FEDERATED, "0")]),
-        ),
-    )
-    .await;
-    assert_eq!(closing.attr("type"), Some("result"), "{closing:?}");
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 1);
+    // No setting opens or closes the Space to other servers: its access
+    // model alone decides.
+    assert_eq!(form_value(&form, "{urn:waddle:spaces}federated"), None);
 
     let listed = ask(
         &federated,
@@ -1117,7 +1048,6 @@ async fn a_trusted_homes_owner_administers_a_space() {
 
     let deleted = ask(&federated, request(BOB_PHONE, "own-7", true, own("delete"))).await;
     assert_eq!(deleted.attr("type"), Some("result"), "{deleted:?}");
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 0);
     let gone = ask(
         &federated,
         request(BOB_PHONE, "own-8", false, disco(NS_DISCO_ITEMS, None)),
@@ -1269,7 +1199,6 @@ async fn an_owner_subscribed_over_dialback_is_notified_of_nothing_in_a_private_s
     let pki = Pki::new();
     let federated = hosting_with(&pki, trusting_the_peer()).await;
     space(&federated, DEV, NodeConfig::spaces_private()).await;
-    federate(&federated, DEV).await;
     channel(&federated, "lounge", true).await;
     federated.account("victor").await;
     owner_of(&federated, DEV, "lounge", VICTOR).await;
@@ -1349,8 +1278,8 @@ async fn parents(federated: &Federated, id: &str) -> Vec<Subject> {
 /// goes with everything that named it, and its rooms stay: each is taken
 /// out of the Space (its parent grant on it, its link to it and its
 /// bookmark in it go) and stands alone. The Space's own relations and
-/// metadata, its `federated` setting and the remote subscriptions to it go
-/// too, so a Space created again under the name inherits none of it. Only
+/// metadata and the remote subscriptions to it go too, so a Space created
+/// again under the name inherits none of it. Only
 /// the admin command `spaces:delete` destroys rooms.
 #[tokio::test]
 async fn a_remote_owners_deletion_unlinks_the_rooms_and_leaves_nothing_of_the_space() {
@@ -1423,7 +1352,6 @@ async fn a_remote_owners_deletion_unlinks_the_rooms_and_leaves_nothing_of_the_sp
         .await
         .expect("the node is read")
         .is_none());
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 0);
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
     // The room stands alone: its catalog row stays, and nothing places it
     // in a Space any more.
@@ -1458,15 +1386,7 @@ async fn a_remote_owners_deletion_unlinks_the_rooms_and_leaves_nothing_of_the_sp
         .expect("the items are read")
         .is_empty());
     assert!(parents(&federated, "lounge").await.is_empty());
-    assert_eq!(
-        federated_spaces(&federated)
-            .enabled_for(&spaces(), DEV)
-            .await
-            .expect("the setting is read"),
-        None
-    );
-    let unknown = subscribe(&federated, "del-4", MALLORY, "mallory@home-b.test").await;
-    assert_eq!(error_condition(&unknown).as_deref(), Some("item-not-found"));
+    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
 }
 
 /// Purging a Space's items through PubSub takes its rooms out of it, as
@@ -1526,17 +1446,14 @@ async fn a_remote_owners_purge_takes_the_rooms_out_of_the_space() {
         .expect("the link is read")
         .is_none());
     assert_eq!(rows(&federated, "channels").await, channels);
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 1);
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 1);
 }
 
 /// What ends a remote account's subscription besides its own
-/// `<unsubscribe/>`: its owner removing it (XEP-0060 §8.8.2), a ban
-/// (§8.9.2), and the Space being closed to other servers, which also
-/// removes the service's records of every remote subscriber, an owner's
-/// record for one included.
+/// `<unsubscribe/>`: its owner removing it (XEP-0060 §8.8.2) and a ban
+/// (§8.9.2).
 #[tokio::test]
-async fn an_owner_ends_remote_subscriptions_by_removing_banning_or_closing() {
+async fn an_owner_ends_remote_subscriptions_by_removing_or_banning() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
     let mut victor = space_with_owner(&federated).await;
@@ -1568,44 +1485,6 @@ async fn an_owner_ends_remote_subscriptions_by_removing_banning_or_closing() {
     .await;
     assert!(is_result(&banned), "{banned:?}");
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-
-    // Bob subscribes again, and the owner records a subscription for an
-    // address at another server; closing the Space ends both.
-    let again = subscribe(&federated, "end-5", BOB_PHONE, BOB).await;
-    assert_eq!(again.attr("type"), Some("result"), "{again:?}");
-    let recorded = round_trip(
-        &mut victor,
-        set(
-            "end-6",
-            SPACES,
-            owner_subscription(DEV, "carol@home-b.test"),
-        ),
-    )
-    .await;
-    assert!(is_result(&recorded), "{recorded:?}");
-    let closed = round_trip(
-        &mut victor,
-        set(
-            "end-7",
-            SPACES,
-            configure(DEV, vec![field(FIELD_FEDERATED, "0")]),
-        ),
-    )
-    .await;
-    assert!(is_result(&closed), "{closed:?}");
-    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 0);
-    let storage = &federated.loopback.state.deps.protocol.pubsub_storage;
-    let remaining = storage
-        .list_node_subscriptions(&spaces(), DEV)
-        .await
-        .expect("the subscriptions are read");
-    assert!(
-        remaining
-            .iter()
-            .all(|row| row.subscriber.to_bare().domain().as_str() == "example.com"),
-        "{remaining:?}"
-    );
 }
 
 /// Two deletions of one Space asked at once, by a local owner's session and
@@ -1680,7 +1559,7 @@ async fn two_deletions_of_one_space_at_once_delete_it_once() {
 async fn a_banned_accounts_subscription_is_refused_and_leaves_no_row() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     affiliate(&federated, DEV, "mallory@home-b.test", Affiliation::Outcast).await;
     let refused = subscribe(&federated, "banned-1", MALLORY, "mallory@home-b.test").await;
     assert_eq!(
@@ -1691,7 +1570,6 @@ async fn a_banned_accounts_subscription_is_refused_and_leaves_no_row() {
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
 
     space(&federated, "inner", NodeConfig::spaces_private()).await;
-    federate(&federated, "inner").await;
     affiliate(
         &federated,
         "inner",
@@ -1760,7 +1638,7 @@ async fn service_subscribers(federated: &Federated, node: &str) -> Vec<String> {
 async fn a_lapsed_subscription_removed_takes_the_services_record_along() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     let made = subscribe(&federated, "lapse-1", MALLORY, "mallory@home-b.test").await;
     assert_eq!(made.attr("type"), Some("result"), "{made:?}");
     lapse(&federated, "mallory@home-b.test").await;
@@ -1794,7 +1672,7 @@ async fn a_lapsed_subscription_removed_takes_the_services_record_along() {
 async fn sweeps_of_the_whole_store_read_every_remote_domain_in_turn() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     let created_at = node_created_at(&federated, DEV).await;
     let now = now_ms();
     // The deployment's bound in rows, eight to a domain over 512 Spaces:
@@ -1873,9 +1751,8 @@ async fn sweeps_of_the_whole_store_read_every_remote_domain_in_turn() {
 async fn a_ban_written_while_a_subscription_is_recorded_removes_its_row() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     space(&federated, "inner", NodeConfig::spaces_private()).await;
-    federate(&federated, "inner").await;
     affiliate(&federated, "inner", BOB, Affiliation::Member).await;
     let bob = jid(BOB).to_bare();
 
@@ -1957,7 +1834,7 @@ async fn a_room_leaving_a_space_is_told_to_its_subscribers_here_and_at_other_ser
     let pki = Pki::new();
     let federated = hosting(&pki).await;
     let mut victor = space_with_owner(&federated).await;
-    federated_space(&federated, OPS).await;
+    public_space(&federated, OPS).await;
     affiliate(&federated, OPS, VICTOR, Affiliation::Owner).await;
     s2s_spaces_support::relate(
         &federated,
@@ -2020,8 +1897,8 @@ async fn a_room_leaving_a_space_is_told_to_its_subscribers_here_and_at_other_ser
 /// The admin command that deletes a channel tells the subscribers of each
 /// Space it took the room out of, as a retract of the room's bookmark
 /// there would. A subscriber at another server is not told of a deleted
-/// room: whether the room was open to other servers can no longer be read
-/// when its notification is decided.
+/// room: whether the room is public can no longer be read when its
+/// notification is decided.
 #[tokio::test]
 async fn deleting_a_channel_tells_the_spaces_local_subscribers_it_left() {
     const NODE_CHANNELS_DELETE: &str = "urn:waddle:admin:channels:delete:0";

@@ -1019,11 +1019,10 @@ mod tests {
 
     #[test]
     fn subscription_keys_reject_short_auth() {
-        use p256::elliptic_curve::rand_core::OsRng;
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        use p256::elliptic_curve::sec1::ToSec1Point;
         // Valid p256dh, but auth is only 8 bytes
-        let pk = p256::SecretKey::random(&mut OsRng).public_key();
-        let pk_bytes = pk.to_encoded_point(false);
+        let pk = <p256::SecretKey as p256::elliptic_curve::Generate>::generate().public_key();
+        let pk_bytes = pk.to_sec1_point(false);
         let p256dh = URL_SAFE_NO_PAD.encode(pk_bytes.as_bytes());
         let auth = URL_SAFE_NO_PAD.encode([0u8; 8]);
         let err = SubscriptionKeys::from_base64url(&p256dh, &auth).unwrap_err();

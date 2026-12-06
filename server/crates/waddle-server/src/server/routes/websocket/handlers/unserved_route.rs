@@ -47,10 +47,9 @@ use crate::destination::{
 /// tenant serves it (or the home domain is unusable, which startup refuses).
 ///
 /// A session is served by its own tenant's domains alone. A domain of
-/// another tenant of this process is never the remote route's: it is
-/// [`crate::destination::InvalidDestination::OtherTenant`], refused as a
-/// domain with no route, unless the in-process path for the other tenant's
-/// server domain and services (`co_hosted`) took the stanza first.
+/// another tenant of this process is the remote route's, carried by the S2S
+/// router's in-process loopback, unless the in-process path for the other
+/// tenant's server domain and services (`co_hosted`) took the stanza first.
 ///
 /// Every message and presence a client sends with a `to` passes here, so a
 /// domain spelled exactly as one of the tenant's is recognised as served

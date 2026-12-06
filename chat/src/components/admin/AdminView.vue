@@ -20,8 +20,6 @@ const props = defineProps<{
   xmppClient: BrowserXmppClient | null;
   /** Slug of the currently-rendered admin panel; defaults to "users". */
   activePanel: AdminPanel;
-  /** Whether the home server federates with other servers. */
-  federationAvailable: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -139,7 +137,7 @@ onMounted(() => {
       <UsersPanel :key="tenant ?? ''" :load-page="loadUsers" />
     </template>
     <template #spaces>
-      <SpacesPanel :key="tenant ?? ''" :xmpp-client="scopedClient" :federation-available="federationAvailable" />
+      <SpacesPanel :key="tenant ?? ''" :xmpp-client="scopedClient" />
     </template>
     <template #channels>
       <ChannelsPanel :key="tenant ?? ''" :xmpp-client="scopedClient" />

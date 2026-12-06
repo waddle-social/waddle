@@ -3,15 +3,17 @@
 //! account at another server discovers the Spaces of this deployment and
 //! reads what they list (ADR-0020 D10, D4, D1 and D8).
 //!
-//! - A Space is reached only while its `federated` setting is on. Any
-//!   other node answers every request exactly as a node that does not
-//!   exist: a missing node, a Space whose setting is off, and a private
-//!   Space the asker holds no honoured affiliation in.
+//! - A Space is reached as XEP-0060 access models decide it, with no
+//!   further opt-in for other servers: a public Space by anybody, a private
+//!   one by an asker holding an honoured affiliation in it. Any other node
+//!   answers every request exactly as a node that does not exist: a
+//!   missing node, and a private Space the asker holds no honoured
+//!   affiliation in.
 //! - "Fetching spaces from a spaces service", "Fetching the metadata
 //!   associated to a space" and "Discovering the content of a space" are
 //!   answered for an open Space with what a remote asker is told: no
 //!   address of an account of this deployment, only the rooms that are
-//!   themselves open to other servers, and the Space's avatar and banner
+//!   public (XEP-0045 `muc#roomconfig_publicroom`), and the Space's avatar and banner
 //!   items ("Spaces images") where their payload is an image's metadata.
 //!   Nothing those items name is fetched.
 //! - "Advertising space membership": the `disco#items` of a Space's node
@@ -33,20 +35,18 @@ mod s2s_spaces_support;
 use minidom::Element;
 use s2s_spaces_support::{
     affiliate, affiliation, ask, channel, configure, descendant, disco, error_condition, error_of,
-    federate, federated_space, fetched, field, form_value, hosting, hosting_with, image_host,
-    image_metadata, item_ids, items, list_in, of_node, owner_subscription, publish, pubsub,
-    request, retract, room, rows, space, spaces, store_item, subscription, Adjust, Federated, Pki,
-    BOB, BOB_PHONE, FIELD_FEDERATED, NS_AVATAR_METADATA, NS_DISCO_INFO, NS_DISCO_ITEMS, NS_PUBSUB,
-    NS_PUBSUB_OWNER, PEER, SPACES,
+    fetched, field, form_value, hosting, hosting_with, image_host, image_metadata, item_ids, items,
+    list_in, of_node, owner_subscription, public_space, publish, pubsub, request, retract, room,
+    rows, space, spaces, store_item, subscription, Adjust, Federated, Pki, BOB, BOB_PHONE,
+    NS_AVATAR_METADATA, NS_DISCO_INFO, NS_DISCO_ITEMS, NS_PUBSUB, NS_PUBSUB_OWNER, PEER, SPACES,
 };
 use waddle_server::channel_space_links::ChannelSpaceLink;
 use waddle_server::space_identity::{space_jid_for_node, SpaceNode};
 use waddle_ws_test_support::iq::round_trip;
-use waddle_ws_test_support::stanza::{get, is_error, is_result, result_payload, set};
+use waddle_ws_test_support::stanza::{get, is_result, result_payload, set};
 use waddle_xmpp::pubsub::{Affiliation, NodeConfig, PubSubItem};
 use waddle_xmpp::xep::xep0503::{ITEM_SPACE_AVATAR_METADATA, ITEM_SPACE_BANNER_METADATA};
 use xmpp_parsers::iq::Iq;
-use xmpp_parsers::stanza_error::DefinedCondition;
 
 const DEV: &str = "dev";
 const CLOSED: &str = "closed";
@@ -247,14 +247,15 @@ async fn refusals(federated: &Federated, node: &str, tag: &str) -> Vec<(&'static
 }
 
 #[tokio::test]
-async fn a_federated_space_is_listed_and_described_as_a_space() {
+async fn a_public_space_is_listed_and_described_as_a_space_with_no_opt_in() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
-    space(&federated, CLOSED, NodeConfig::spaces_public()).await;
+    public_space(&federated, DEV).await;
+    space(&federated, CLOSED, NodeConfig::spaces_private()).await;
     affiliate(&federated, DEV, "victor@example.com", Affiliation::Owner).await;
 
-    // "Fetching spaces from a spaces service": the open Space and no other.
+    // "Fetching spaces from a spaces service": the public Space, and not the
+    // private one the asker holds nothing in.
     let listed = ask(
         &federated,
         request(BOB_PHONE, "list-1", false, disco(NS_DISCO_ITEMS, None)),
@@ -309,56 +310,12 @@ async fn a_federated_space_is_listed_and_described_as_a_space() {
     );
 }
 
-/// The no-existence-leak rule: for every request that names a node, a
-/// Space whose `federated` setting is off is answered with the very error
-/// a node that does not exist is answered with.
-#[tokio::test]
-async fn a_space_that_is_not_federated_answers_exactly_like_a_missing_node() {
-    let pki = Pki::new();
-    let federated = hosting(&pki).await;
-    space(&federated, CLOSED, NodeConfig::spaces_public()).await;
-    // Whatever the Space holds for the asker changes nothing.
-    affiliate(&federated, CLOSED, BOB, Affiliation::Owner).await;
-    channel(&federated, "lounge", true).await;
-    list_in(&federated, CLOSED, "lounge", None).await;
-
-    let closed = refusals(&federated, CLOSED, "closed").await;
-    let missing = refusals(&federated, MISSING, "missing").await;
-    assert_eq!(closed.len(), missing.len());
-    for ((kind, closed), (_, missing)) in closed.iter().zip(&missing) {
-        assert_eq!(closed, missing, "{kind}");
-    }
-    // The requests that are refused before a node is looked at are refused
-    // alike too: a subscription for somebody else's address.
-    for node in [CLOSED, MISSING] {
-        let answer = ask(
-            &federated,
-            request(
-                BOB_PHONE,
-                &["other-", node].concat(),
-                true,
-                subscription("subscribe", node, "mallory@home-b.test"),
-            ),
-        )
-        .await;
-        assert_eq!(error_condition(&answer).as_deref(), Some("bad-request"));
-    }
-    let listed = ask(
-        &federated,
-        request(BOB_PHONE, "list-2", false, disco(NS_DISCO_ITEMS, None)),
-    )
-    .await;
-    assert!(item_nodes(&listed).is_empty(), "{listed:?}");
-    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-}
-
 /// XEP-0503 "exposure": a private Space is told only to those it admits.
 #[tokio::test]
 async fn a_private_space_is_told_only_to_an_asker_it_admits() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
     space(&federated, DEV, NodeConfig::spaces_private()).await;
-    federate(&federated, DEV).await;
     channel(&federated, "lounge", true).await;
     list_in(&federated, DEV, "lounge", None).await;
 
@@ -415,10 +372,10 @@ async fn a_private_space_is_told_only_to_an_asker_it_admits() {
 /// remote asker may be told of, and no other item that is no room's
 /// bookmark or Space image.
 #[tokio::test]
-async fn a_space_lists_only_the_rooms_that_are_open_to_other_servers() {
+async fn a_space_lists_only_its_public_rooms() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     let victor = federated.account("victor").await;
     channel(&federated, "lounge", true).await;
     channel(&federated, "backroom", false).await;
@@ -470,7 +427,7 @@ async fn a_space_lists_only_the_rooms_that_are_open_to_other_servers() {
     assert_eq!(listed_children(&children), [room("lounge").to_string()]);
     assert!(!String::from(&children).contains("victor@example.com"));
 
-    // Asking for the closed room's item by id tells nothing more.
+    // Asking for the hidden room's item by id tells nothing more.
     let by_id = ask(
         &federated,
         request(
@@ -507,7 +464,7 @@ async fn a_space_lists_only_the_rooms_that_are_open_to_other_servers() {
 async fn a_remote_reader_reads_a_spaces_images_with_its_rooms() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     let victor = federated.account("victor").await;
     channel(&federated, "lounge", true).await;
     list_in(&federated, DEV, "lounge", Some(&victor)).await;
@@ -600,9 +557,9 @@ async fn a_remote_reader_reads_a_spaces_images_with_its_rooms() {
     assert_eq!(children.attr("type"), Some("result"), "{children:?}");
     assert_eq!(listed_children(&children), [room("lounge").to_string()]);
 
-    // A Space that is not open to other servers tells nothing of its
+    // A private Space the asker holds nothing in tells nothing of its
     // images.
-    space(&federated, CLOSED, NodeConfig::spaces_public()).await;
+    space(&federated, CLOSED, NodeConfig::spaces_private()).await;
     store_item(
         &federated,
         CLOSED,
@@ -628,7 +585,7 @@ async fn a_remote_reader_reads_a_spaces_images_with_its_rooms() {
 async fn a_spaces_rooms_are_listed_in_pages() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     for (id, open) in [
         ("alpha", true),
         ("bravo", true),
@@ -689,7 +646,7 @@ async fn a_spaces_rooms_are_listed_in_pages() {
 async fn a_spaces_listing_beyond_its_read_tells_no_count() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     let ids: Vec<String> = (0..257).map(|index| format!("room-{index:03}")).collect();
     for id in &ids {
         channel(&federated, id, true).await;
@@ -744,7 +701,7 @@ impl kameo::message::Message<Wedge> for waddle_xmpp::muc::room_actor::RoomActor 
 async fn a_spaces_listing_that_could_not_read_a_room_tells_no_count() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     for id in ["alpha", "lounge"] {
         channel(&federated, id, true).await;
         list_in(&federated, DEV, id, None).await;
@@ -762,7 +719,6 @@ async fn a_spaces_listing_that_could_not_read_a_room_tells_no_count() {
             "lounge".to_owned(),
             waddle_xmpp::muc::RoomConfig {
                 public_room: true,
-                federated: true,
                 ..Default::default()
             },
         )
@@ -815,7 +771,7 @@ async fn a_spaces_listing_that_could_not_read_a_room_tells_no_count() {
 async fn a_banned_account_is_refused_a_spaces_listing() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     channel(&federated, "lounge", true).await;
     list_in(&federated, DEV, "lounge", None).await;
     affiliate(&federated, DEV, BOB, Affiliation::Outcast).await;
@@ -845,7 +801,7 @@ async fn a_banned_account_is_refused_a_spaces_listing() {
 async fn a_remote_read_of_a_space_writes_nothing() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     channel(&federated, "lounge", true).await;
     let state = &federated.loopback.state;
     state
@@ -878,7 +834,7 @@ async fn a_remote_read_of_a_space_writes_nothing() {
 async fn the_service_answers_ping_and_refuses_what_is_not_reviewed() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
 
     let pong = ask(
         &federated,
@@ -959,7 +915,7 @@ async fn a_domain_the_replica_no_longer_admits_is_refused_everything() {
         },
     )
     .await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
 
     for (id, set, payload) in [
         ("d1-list", false, disco(NS_DISCO_ITEMS, None)),
@@ -982,10 +938,11 @@ async fn a_domain_the_replica_no_longer_admits_is_refused_everything() {
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
 }
 
-/// The `federated` setting is the Space owner's to read and to set, in the
-/// node's configuration form, and is off until the owner turns it on.
+/// A Space's configuration form carries no setting that opens it to other
+/// servers: its access model alone decides, so a public Space is read by a
+/// remote account without its owner doing anything more.
 #[tokio::test]
-async fn an_owner_opens_and_closes_a_space_in_its_configuration_form() {
+async fn a_spaces_configuration_form_has_no_opt_in_for_other_servers() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
     space(&federated, DEV, NodeConfig::spaces_public()).await;
@@ -1004,89 +961,32 @@ async fn an_owner_opens_and_closes_a_space_in_its_configuration_form() {
     .await;
     assert!(is_result(&form), "{form:?}");
     let shown = result_payload(&form).expect("the configuration form");
-    assert_eq!(form_value(shown, FIELD_FEDERATED).as_deref(), Some("0"));
-    let hidden = ask(&federated, request(BOB_PHONE, "cfg-a", false, items(DEV))).await;
-    assert_eq!(error_condition(&hidden).as_deref(), Some("item-not-found"));
+    assert_eq!(form_value(shown, "{urn:waddle:spaces}federated"), None);
+    let open = ask(&federated, request(BOB_PHONE, "cfg-a", false, items(DEV))).await;
+    assert_eq!(open.attr("type"), Some("result"), "{open:?}");
 
-    // A value that is no boolean changes nothing.
-    let malformed = round_trip(
+    // Made private, the Space is no longer told to an asker it does not
+    // admit.
+    let private = round_trip(
         &mut victor,
         set(
             "cfg-2",
             SPACES,
-            configure(DEV, vec![field(FIELD_FEDERATED, "maybe")]),
+            configure(DEV, vec![field("pubsub#access_model", "whitelist")]),
         ),
     )
     .await;
-    assert!(
-        is_error(&malformed, DefinedCondition::BadRequest),
-        "{malformed:?}"
-    );
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 0);
-
-    let opened = round_trip(
-        &mut victor,
-        set(
-            "cfg-3",
-            SPACES,
-            configure(DEV, vec![field(FIELD_FEDERATED, "1")]),
-        ),
-    )
-    .await;
-    assert!(is_result(&opened), "{opened:?}");
-    let open = ask(&federated, request(BOB_PHONE, "cfg-b", false, items(DEV))).await;
-    assert_eq!(open.attr("type"), Some("result"), "{open:?}");
-    let subscribed = ask(
-        &federated,
-        request(
-            BOB_PHONE,
-            "cfg-c",
-            true,
-            subscription("subscribe", DEV, BOB),
-        ),
-    )
-    .await;
-    assert_eq!(subscribed.attr("type"), Some("result"), "{subscribed:?}");
-    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 1);
-
-    // A configuration that does not carry the field leaves it as it is.
-    let untouched = round_trip(
-        &mut victor,
-        set(
-            "cfg-4",
-            SPACES,
-            configure(DEV, vec![field("pubsub#access_model", "open")]),
-        ),
-    )
-    .await;
-    assert!(is_result(&untouched), "{untouched:?}");
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 1);
-
-    // Turning it off closes the Space and forgets the subscriptions remote
-    // accounts made to it.
-    let closed = round_trip(
-        &mut victor,
-        set(
-            "cfg-5",
-            SPACES,
-            configure(DEV, vec![field(FIELD_FEDERATED, "false")]),
-        ),
-    )
-    .await;
-    assert!(is_result(&closed), "{closed:?}");
-    let gone = ask(&federated, request(BOB_PHONE, "cfg-d", false, items(DEV))).await;
-    assert_eq!(error_condition(&gone).as_deref(), Some("item-not-found"));
-    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 0);
+    assert!(is_result(&private), "{private:?}");
+    let hidden = ask(&federated, request(BOB_PHONE, "cfg-b", false, items(DEV))).await;
+    assert_eq!(error_condition(&hidden).as_deref(), Some("item-not-found"));
 }
 
-/// The setting belongs to the node it was turned on for: a Space that is
-/// deleted and created again under the same name is not federated.
+/// Deleting a Space forgets the subscriptions remote accounts made to it.
 #[tokio::test]
-async fn a_space_created_again_under_a_deleted_spaces_name_is_not_federated() {
+async fn deleting_a_space_forgets_its_remote_subscriptions() {
     let pki = Pki::new();
     let federated = hosting(&pki).await;
-    federated_space(&federated, DEV).await;
+    public_space(&federated, DEV).await;
     federated.account("victor").await;
     affiliate(&federated, DEV, "victor@example.com", Affiliation::Owner).await;
     let mut victor = federated.loopback.client("victor", "desk").await;
@@ -1101,6 +1001,7 @@ async fn a_space_created_again_under_a_deleted_spaces_name_is_not_federated() {
     )
     .await;
     assert_eq!(subscribed.attr("type"), Some("result"), "{subscribed:?}");
+    assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 1);
 
     let deleted = round_trip(
         &mut victor,
@@ -1112,25 +1013,7 @@ async fn a_space_created_again_under_a_deleted_spaces_name_is_not_federated() {
     )
     .await;
     assert!(is_result(&deleted), "{deleted:?}");
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 0);
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, 0);
-
-    // A row that outlived its Space counts for nothing either: it names
-    // another node's creation time.
-    space(&federated, CLOSED, NodeConfig::spaces_public()).await;
-    federate(&federated, CLOSED).await;
-    let storage = &federated.loopback.state.deps.protocol.pubsub_storage;
-    assert!(storage
-        .delete_node(&spaces(), CLOSED)
-        .await
-        .expect("the node is deleted"));
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    space(&federated, CLOSED, NodeConfig::spaces_public()).await;
-    assert_eq!(rows(&federated, "s2s_federated_spaces").await, 1);
-    let answer = ask(
-        &federated,
-        request(BOB_PHONE, "del-b", false, items(CLOSED)),
-    )
-    .await;
+    let answer = ask(&federated, request(BOB_PHONE, "del-b", false, items(DEV))).await;
     assert_eq!(error_condition(&answer).as_deref(), Some("item-not-found"));
 }

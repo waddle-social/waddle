@@ -176,7 +176,7 @@ fn the_reach_of_every_served_destination_follows_d10_and_d7() {
     for stanza in [
         request(ping_payload()),
         request(query("vcard-temp")),
-        request(pubsub_items(NS_PUBSUB, "urn:xmpp:avatar:metadata")),
+        request(pubsub_items(NS_PUBSUB, "http://jabber.org/protocol/tune")),
         request(pubsub_items(NS_PUBSUB_OWNER, NS_NICK)),
         set.clone(),
         Stanza::Iq(Box::new(Iq::Set {
@@ -216,6 +216,14 @@ fn the_reach_of_every_served_destination_follows_d10_and_d7() {
             ProfileRequest::VCard4Items,
         ),
         (pubsub_items(NS_PUBSUB, NS_NICK), ProfileRequest::NickItems),
+        (
+            pubsub_items(NS_PUBSUB, "urn:xmpp:avatar:metadata"),
+            ProfileRequest::AvatarMetadataItems,
+        ),
+        (
+            pubsub_items(NS_PUBSUB, "urn:xmpp:avatar:data"),
+            ProfileRequest::AvatarDataItems,
+        ),
     ] {
         let stanza = request(payload);
         assert_eq!(

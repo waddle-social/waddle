@@ -388,8 +388,9 @@ spec:
                 description: |-
                   Federation with other tenants of the same `WaddleServer`. Two tenants
                   federate only when each lists the other: their accounts then join
-                  each other's rooms whose `federated` setting is on, as remote
-                  occupants decided by the room's own membership and ban rules.
+                  each other's rooms and Spaces under standard XEP-0045 and XEP-0060
+                  rules: public rooms and Spaces are listed, and joins are decided by
+                  the room's own membership, password and ban rules.
                 nullable: true
                 properties:
                   peers:
@@ -571,9 +572,13 @@ spec:
                   keeps them immutable: administrators can neither delete, destroy,
                   rename nor reconfigure them (affiliations and moderation inside them
                   still work), while other rooms and Spaces stay theirs to create and
-                  manage. A room removed from this list is not deleted: it becomes an
-                  ordinary administrator-managed room. When omitted, the server's
-                  built-in rooms (`chat`, `announcements`, `github-actions`) apply.
+                  manage. A room removed from a list that still names a room is not
+                  deleted: it becomes an ordinary administrator-managed room. An empty
+                  list makes the tenant identity only: it has accounts and JIDs but no
+                  rooms or Spaces of its own, and the server removes any rooms and Spaces
+                  it has (the group DMs of its accounts excepted). When omitted, the
+                  server's built-in rooms (`chat`, `announcements`, `github-actions`)
+                  apply.
                 items:
                   description: A room a `WaddleTenant` defines.
                   properties:
@@ -585,11 +590,6 @@ spec:
                       maxLength: 1024
                       nullable: true
                       type: string
-                    federated:
-                      description: |-
-                        Whether accounts of other servers can see and join this room. Off
-                        unless declared.
-                      type: boolean
                     id:
                       description: |-
                         Room localpart at the tenant's MUC service (`chat` is

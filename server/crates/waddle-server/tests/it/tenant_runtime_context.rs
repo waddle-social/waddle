@@ -680,12 +680,12 @@ fn error_condition(stanza: &Element) -> Option<String> {
 }
 
 /// Accounts of one tenant reach another tenant's services as remote
-/// principals do: its room and Spaces services answer a guest (a room that
-/// is not federated looks absent), upload is not enabled for remote
-/// principals, and its accounts are domains with no route. Nothing is
-/// offered to S2S for any of them.
+/// principals do: its room and Spaces services answer a guest (a public
+/// room is described and joined with no opt-in), upload is not enabled for
+/// remote principals, and its accounts are domains with no route. Nothing
+/// is offered to S2S for any of them.
 #[tokio::test]
-async fn a_tenant_reaches_nothing_of_another_tenant() {
+async fn a_tenant_reaches_another_tenants_room_as_a_guest_and_nothing_else() {
     let server = Server::start().await;
     server.owner(TENANT, "bob").await;
     let mut bob = server.tenant_client("bob", "desk").await;
@@ -709,8 +709,10 @@ async fn a_tenant_reaches_nothing_of_another_tenant() {
         );
     }
 
-    let refused = alice.join(ROOM, "alice").await;
-    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+    // A guest is seated under its bare JID (XEP-0045 §7.2.9), so it asks
+    // for that nick.
+    let joined = alice.join(ROOM, "alice@example.com").await;
+    assert_eq!(joined.attr("type"), None, "{joined:?}");
 
     alice
         .message("bob@rawkode.chat", "chat", "x-dm", "hello bob")
@@ -737,7 +739,6 @@ fn guest_answer(to: &str) -> Option<&'static str> {
     match to {
         "upload.rawkode.chat" => Some("service-unavailable"),
         "bob@rawkode.chat" => Some("remote-server-not-found"),
-        ROOM => Some("item-not-found"),
         _ => None,
     }
 }
@@ -863,7 +864,8 @@ async fn an_offline_direct_message_gives_the_recipient_an_inbox_row() {
 
 /// A Space of the non-default tenant: its owner creates it on the tenant's
 /// Spaces service, an account of the tenant subscribes and the owner is
-/// told, and an account of another tenant reaches none of it.
+/// told, and an account of another tenant subscribes to the public Space as
+/// a remote principal, with no opt-in for other tenants.
 #[tokio::test]
 async fn a_tenant_space_serves_its_own_accounts() {
     let server = Server::start().await;
@@ -915,7 +917,7 @@ async fn a_tenant_space_serves_its_own_accounts() {
     let mut alice = server
         .client("example.com", "example.com", "alice", "desk")
         .await;
-    let refused = alice
+    let guest = alice
         .iq(
             "set",
             Some("spaces.rawkode.chat"),
@@ -930,11 +932,12 @@ async fn a_tenant_space_serves_its_own_accounts() {
                 .build(),
         )
         .await;
-    assert_eq!(
-        error_condition(&refused).as_deref(),
-        Some("item-not-found"),
-        "{refused:?}"
-    );
+    assert_eq!(guest.attr("type"), Some("result"), "{guest:?}");
+    let subscription = guest
+        .get_child("pubsub", NS_PUBSUB)
+        .and_then(|pubsub| pubsub.get_child("subscription", NS_PUBSUB))
+        .expect("the guest's subscription");
+    assert_eq!(subscription.attr("jid"), Some("alice@example.com"));
 }
 
 /// A post to the non-default tenant's community feed is stamped with the
@@ -1160,11 +1163,13 @@ async fn reconciliation_keeps_contacts_at_other_tenants() {
     );
 }
 
-/// A refusal of a stanza for another tenant is the process's own: nothing
-/// of it is offered to the remote route, which a peer server would receive.
-/// A stanza for a domain no tenant serves is offered, so the route is wired.
+/// An account of another tenant is reached as an account of a remote server
+/// is: its stanzas are offered to the remote route (in production the S2S
+/// router, which carries them over its in-process loopback). Another
+/// tenant's server domain, rooms, Spaces and other services are answered
+/// in-process and never offered to it.
 #[tokio::test]
-async fn nothing_for_another_tenant_is_offered_to_the_remote_route() {
+async fn only_accounts_of_another_tenant_are_offered_to_the_remote_route() {
     let route = Arc::new(RecordingRoute::default());
     let server = Server::start_with_route(Some(Arc::clone(&route) as Arc<dyn RemoteRoute>)).await;
     server.owner(TENANT, "bob").await;
@@ -1232,17 +1237,25 @@ async fn nothing_for_another_tenant_is_offered_to_the_remote_route() {
         })
         .await
         .expect("the message is refused");
-    assert_eq!(
-        route.offered(),
-        vec!["remote.test".to_owned()],
-        "only the domain no tenant serves is offered"
-    );
+    let offered = route.offered();
+    for domain in ["rawkode.chat", "example.com", "remote.test"] {
+        assert!(
+            offered.iter().any(|offered| offered == domain),
+            "{domain} is offered: {offered:?}"
+        );
+    }
+    for served in [TENANT_MUC, "spaces.rawkode.chat", "upload.rawkode.chat"] {
+        assert!(
+            !offered.iter().any(|offered| offered == served),
+            "{served} is answered in-process, never offered: {offered:?}"
+        );
+    }
 }
 
 /// A session of a tenant a reload removed keeps classifying its stanzas
 /// for that tenant: it never acts for the default tenant, so an account of
-/// another tenant is not reached in-process, and nothing is offered to the
-/// remote route for it.
+/// another tenant is not reached in-process; it is offered to the remote
+/// route as a remote account is.
 #[tokio::test]
 async fn a_removed_tenants_session_is_not_served_as_the_default_tenant() {
     let route = Arc::new(RecordingRoute::default());
@@ -1276,7 +1289,7 @@ async fn a_removed_tenants_session_is_not_served_as_the_default_tenant() {
     );
     let leaked = alice.receives(QUIET, |stanza| body(stanza).is_some()).await;
     assert!(leaked.is_none(), "nothing reaches alice: {leaked:?}");
-    assert!(route.offered().is_empty(), "{:?}", route.offered());
+    assert_eq!(route.offered(), vec!["example.com".to_owned()]);
 }
 
 /// A roster row that names an account of another tenant of the process

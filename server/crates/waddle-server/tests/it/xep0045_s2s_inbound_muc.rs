@@ -56,11 +56,11 @@ use std::time::Duration;
 
 use minidom::Element;
 use s2s_inbound_muc_support::{
-    body, error_condition, error_of, federated_form, full, item, jid, local_groupchat, local_join,
-    local_receives, local_receives_payload, local_set, naming, not_federating, owner_form,
-    presence_between, remote_get, remote_groupchat, remote_join, remote_leave, remote_payload,
-    remote_set, room_with_remote_occupant, send, stanza_id, statuses, wait_for, Hosted, Wiring,
-    ARRIVES, BOB, HOME_B, MUC, QUIET, ROOM,
+    body, error_condition, error_of, full, item, jid, local_groupchat, local_join, local_receives,
+    local_receives_payload, local_set, naming, owner_form, presence_between, remote_get,
+    remote_groupchat, remote_join, remote_leave, remote_payload, remote_set,
+    room_with_remote_occupant, send, stanza_id, statuses, wait_for, Hosted, Wiring, ARRIVES, BOB,
+    HOME_B, MUC, QUIET, ROOM,
 };
 use waddle_server::db::Database;
 use waddle_server::permissions::host_grant::{SeatEvidence, StreamEvidence};
@@ -635,15 +635,20 @@ async fn a_remote_principal_creates_no_room() {
     assert!(hosted.unseated(missing, BOB).await);
 }
 
+/// A group conversation of this deployment's accounts is never reached by a
+/// remote principal: its join is answered exactly as one to a room that
+/// does not exist.
 #[tokio::test]
-async fn a_room_that_is_not_federated_refuses_a_remote_join_as_a_room_that_does_not_exist() {
-    let hosted = Hosted::start(RouterLimits::default(), not_federating).await;
-    let mut alice = hosted.room_creator("alice", "desk").await;
-    local_join(&mut alice, ROOM, "alice").await;
+async fn a_group_conversation_refuses_a_remote_join_as_a_room_that_does_not_exist() {
+    let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "closed-1"))
+        .catalogued_room("conversation", false, "group-dm")
         .await;
-    let closed = hosted.answered("closed-1").await;
+    let conversation = "conversation@muc.example.com";
+    hosted
+        .peer_sends(remote_join(BOB, conversation, "bob", "dm-1"))
+        .await;
+    let refused = hosted.answered("dm-1").await;
     hosted
         .peer_sends(remote_join(
             BOB,
@@ -653,27 +658,57 @@ async fn a_room_that_is_not_federated_refuses_a_remote_join_as_a_room_that_does_
         ))
         .await;
     let missing = hosted.answered("missing-1").await;
-    assert_eq!(error_condition(&closed).as_deref(), Some("item-not-found"));
+    assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
     // Condition, type and text are those of a room that does not exist.
-    assert_eq!(error_of(&closed), error_of(&missing));
-    assert!(hosted.unseated(ROOM, BOB).await);
-    // Nobody in the room is told of the attempt.
-    let seen = local_receives(&mut alice, QUIET, |stanza| {
-        stanza.name() == "presence" && stanza.attr("from") == Some(BOB_OCCUPANT)
-    })
-    .await;
-    assert!(seen.is_none(), "{seen:?}");
+    assert_eq!(error_of(&refused), error_of(&missing));
+    assert!(hosted.unseated(conversation, BOB).await);
 }
 
+/// XEP-0045 alone decides a remote join, with no opt-in for other servers:
+/// a room that is not public is joined by its address (§6.3 hides it from
+/// discovery only), and a members-only room refuses an account that is no
+/// member with `registration-required` (§7.2.6).
 #[tokio::test]
-async fn an_owner_opens_a_room_to_other_servers_and_closing_it_removes_its_remote_occupants() {
-    let hosted = Hosted::start(RouterLimits::default(), not_federating).await;
+async fn a_hidden_room_is_joined_by_address_and_a_members_only_room_refuses_a_non_member() {
+    let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     let mut alice = hosted.room_creator("alice", "desk").await;
     local_join(&mut alice, ROOM, "alice").await;
-    let opened = local_set(&mut alice, ROOM, "open-1", federated_form(true)).await;
-    assert_eq!(opened.attr("type"), Some("result"), "{opened:?}");
+    let members_only = local_set(
+        &mut alice,
+        ROOM,
+        "members-1",
+        owner_form(&[("muc#roomconfig_membersonly", "1")]),
+    )
+    .await;
+    assert_eq!(
+        members_only.attr("type"),
+        Some("result"),
+        "{members_only:?}"
+    );
     hosted
         .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
+        .await;
+    let refused = hosted.answered("join-1").await;
+    assert_eq!(
+        error_condition(&refused).as_deref(),
+        Some("registration-required"),
+        "{refused:?}"
+    );
+    assert!(hosted.unseated(ROOM, BOB).await);
+
+    let hidden = local_set(
+        &mut alice,
+        ROOM,
+        "hide-1",
+        owner_form(&[
+            ("muc#roomconfig_membersonly", "0"),
+            ("muc#roomconfig_publicroom", "0"),
+        ]),
+    )
+    .await;
+    assert_eq!(hidden.attr("type"), Some("result"), "{hidden:?}");
+    hosted
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-2"))
         .await;
     let own = hosted
         .at_peer(|stanza| {
@@ -683,30 +718,6 @@ async fn an_owner_opens_a_room_to_other_servers_and_closing_it_removes_its_remot
         .await
         .expect("the room's own presence for the remote occupant");
     assert_eq!(own.attr("type"), None, "{own:?}");
-
-    let closed = local_set(&mut alice, ROOM, "close-1", federated_form(false)).await;
-    assert_eq!(closed.attr("type"), Some("result"), "{closed:?}");
-    // The occupant is told that the service removed it (§11.1).
-    let told = hosted
-        .at_peer(|stanza| {
-            presence_between(stanza, BOB_OCCUPANT, BOB)
-                && stanza.attr("type") == Some("unavailable")
-        })
-        .await
-        .expect("the removed occupant's own presence");
-    let codes = statuses(&told);
-    assert!(
-        codes.contains(&"110".to_owned()) && codes.contains(&"333".to_owned()),
-        "{codes:?}"
-    );
-    removed_with_333(&mut alice).await;
-    assert!(hosted.unseated(ROOM, BOB).await);
-    // The room is not found again.
-    hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-2"))
-        .await;
-    let refused = hosted.answered("join-2").await;
-    assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
 }
 
 #[tokio::test]
@@ -1209,7 +1220,12 @@ async fn room_administration_is_forbidden_to_a_remote_occupant_without_standing(
         .peer_sends(remote_get(BOB, ROOM, "owner-1", owner_query()))
         .await;
     hosted
-        .peer_sends(remote_set(BOB, ROOM, "owner-2", federated_form(false)))
+        .peer_sends(remote_set(
+            BOB,
+            ROOM,
+            "owner-2",
+            owner_form(&[("muc#roomconfig_membersonly", "1")]),
+        ))
         .await;
     hosted
         .peer_sends(remote_set(BOB, ROOM, "owner-3", destroy()))
@@ -1364,8 +1380,8 @@ async fn an_owner_of_a_trusted_home_configures_and_destroys_the_room() {
         .await
         .expect("the remote occupant is told of its standing");
 
-    // XEP-0045 §10.2: the form names the room's settings, the federated
-    // setting among them.
+    // XEP-0045 §10.2: the form names the room's settings, and no setting
+    // that opens or closes the room to other servers.
     hosted
         .peer_sends(remote_get(BOB, ROOM, "config-1", owner_query()))
         .await;
@@ -1378,7 +1394,8 @@ async fn an_owner_of_a_trusted_home_configures_and_destroys_the_room() {
         .filter_map(|field| field.attr("var").map(str::to_owned))
         .collect();
     assert!(
-        fields.contains(&"{urn:waddle:roomconfig}federated".to_owned()),
+        fields.contains(&"muc#roomconfig_publicroom".to_owned())
+            && !fields.contains(&"{urn:waddle:roomconfig}federated".to_owned()),
         "{fields:?}"
     );
     hosted

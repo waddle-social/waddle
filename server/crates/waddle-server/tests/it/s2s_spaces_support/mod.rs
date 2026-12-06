@@ -6,9 +6,10 @@
 //! the production Spaces host attached to its router as startup attaches
 //! it; `home-b.test` sends what a case hands it and keeps what it receives.
 //! Spaces, their rooms and their bookmarks are written into the stores the
-//! handlers read; the `federated` setting of a Space is turned on through
-//! its store, or through the owner's configuration form where a case says
-//! so. No PostgreSQL, SpiceDB or second process is involved.
+//! handlers read. A Space is open to accounts at other servers as its
+//! XEP-0060 access model says, and a room is listed to them when it is
+//! public (XEP-0045 `muc#roomconfig_publicroom`), with no further opt-in.
+//! No PostgreSQL, SpiceDB or second process is involved.
 
 #[path = "../s2s_account_support/mod.rs"]
 pub mod accounts;
@@ -16,7 +17,6 @@ pub mod accounts;
 use jid::{BareJid, Jid};
 use minidom::Element;
 use waddle_server::db::actor::DbExecute;
-use waddle_server::db::s2s_spaces::FederatedSpaces;
 use waddle_server::permissions::{Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
 use waddle_xmpp::pubsub::{Affiliation, NodeConfig, PubSubItem};
 use waddle_xmpp::xep::xep0402::{build_bookmark_element, Bookmark};
@@ -39,10 +39,6 @@ pub const NS_DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
 pub const NS_DATA: &str = "jabber:x:data";
 pub const NS_STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
 pub const NS_AVATAR_METADATA: &str = "urn:xmpp:avatar:metadata";
-
-/// The field of a Space's configuration form that opens it to other
-/// servers.
-pub const FIELD_FEDERATED: &str = "{urn:waddle:spaces}federated";
 
 /// `example.com` serving its Spaces to `home-b.test`.
 pub async fn hosting(pki: &Pki) -> Federated {
@@ -83,38 +79,14 @@ pub async fn space(federated: &Federated, node: &str, config: NodeConfig) {
         .expect("the Space's configuration");
 }
 
-/// Turn the `federated` setting of the Space `node` on, through its store.
-pub async fn federate(federated: &Federated, node: &str) {
-    let state = &federated.loopback.state;
-    let stored = state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_node(&spaces(), node)
-        .await
-        .expect("the node is read")
-        .expect("the Space exists");
-    let enabled = FederatedSpaces::new(state.deps.app_state.db_pool.global().clone())
-        .enable(
-            &spaces(),
-            node,
-            stored.created_at.timestamp_millis(),
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-        .expect("the setting is written");
-    assert!(enabled);
-}
-
-/// A public Space `node` that is open to other servers.
-pub async fn federated_space(federated: &Federated, node: &str) {
+/// A public Space `node`.
+pub async fn public_space(federated: &Federated, node: &str) {
     space(federated, node, NodeConfig::spaces_public()).await;
-    federate(federated, node).await;
 }
 
-/// Write the catalog row of the channel `id`, and whether its room is open
-/// to other servers.
-pub async fn channel(federated: &Federated, id: &str, open: bool) {
+/// Write the catalog row of the channel `id`, public in MUC service
+/// discovery (`public_room`) or hidden.
+pub async fn channel(federated: &Federated, id: &str, public: bool) {
     federated.loopback.channel(id, false).await;
     federated
         .loopback
@@ -124,11 +96,11 @@ pub async fn channel(federated: &Federated, id: &str, open: bool) {
         .db_pool
         .global_actor()
         .ask(DbExecute {
-            sql: "UPDATE channels SET federated = ? WHERE id = ?".to_owned(),
-            params: vec![open.into(), id.into()],
+            sql: "UPDATE channels SET public_room = ? WHERE id = ?".to_owned(),
+            params: vec![public.into(), id.into()],
         })
         .await
-        .expect("the channel's federated setting");
+        .expect("the channel's public setting");
 }
 
 /// The XEP-0402 bookmark item of the channel `id`.

@@ -61,6 +61,7 @@ use waddle_xmpp::pubsub::{
     NS_PUBSUB, NS_PUBSUB_EVENT,
 };
 use waddle_xmpp::roster::Subscription;
+use waddle_xmpp::xep::xep0084::{NS_AVATAR_DATA, NS_AVATAR_METADATA};
 use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
 use waddle_xmpp::xep::NS_NICK;
 use waddle_xmpp::Stanza;
@@ -120,11 +121,11 @@ impl WebSocketLocalAccounts {
 
 #[async_trait]
 impl LocalAccounts for WebSocketLocalAccounts {
-    fn admits(&self, principal: &RemotePrincipal) -> bool {
+    fn admits(&self, principal: &RemotePrincipal, to: &BareJid) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
-        if admits(&state, principal) {
+        if admits_at(&state, to, principal) {
             return true;
         }
         telemetry::not_admitted();
@@ -141,7 +142,7 @@ impl LocalAccounts for WebSocketLocalAccounts {
         let Some(state) = self.state.upgrade() else {
             return Vec::new();
         };
-        if !admits(&state, principal) {
+        if !admits_at(&state, &to.to_bare(), principal) {
             telemetry::not_admitted();
             return Vec::new();
         }
@@ -176,11 +177,11 @@ impl LocalAccounts for WebSocketLocalAccounts {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
-        if !admits(&state, principal) {
+        let account = to.to_bare();
+        if !admits_at(&state, &account, principal) {
             telemetry::not_admitted();
             return false;
         }
-        let account = to.to_bare();
         if !account_exists(&state, &account).await
             || blocks(&state, &account, principal.address()).await
         {
@@ -198,17 +199,7 @@ impl LocalAccounts for WebSocketLocalAccounts {
         request: ProfileRequest,
     ) -> Option<Iq> {
         let state = self.state.upgrade()?;
-        if !admits(&state, principal) {
-            telemetry::not_admitted();
-            return None;
-        }
-        // The same refusal, `service-unavailable`, whether the account does
-        // not exist, has been retired or blocks the sender (RFC 6121
-        // §8.5.1, XEP-0191 §3.3).
-        if !account_exists(&state, to).await || blocks(&state, to, principal.address()).await {
-            return None;
-        }
-        answer_profile(&state, principal, to, iq, request).await
+        answer_profile_read(&state, principal, to, iq, request).await
     }
 
     async fn may_send(&self, account: &BareJid) -> bool {
@@ -291,6 +282,94 @@ impl Drop for AccountLock {
     }
 }
 
+/// Answer a profile read of `account`'s bare JID on its behalf, decided
+/// under the tenant the account is at: its account domain, its stores and
+/// its admission. Serves a remote server's request and a co-hosted tenant's
+/// alike. `None` is the one answer for an account that does not exist, was
+/// retired or blocks the sender, and for a domain that is not admitted: the
+/// caller refuses it with `service-unavailable` (RFC 6121 §8.5.1, XEP-0191
+/// §3.3).
+pub(crate) async fn answer_profile_read(
+    state: &WebSocketState,
+    principal: &RemotePrincipal,
+    account: &BareJid,
+    iq: Iq,
+    request: ProfileRequest,
+) -> Option<Iq> {
+    if !admits_at(state, account, principal) {
+        telemetry::not_admitted();
+        return None;
+    }
+    if !account_exists(state, account).await || blocks(state, account, principal.address()).await {
+        return None;
+    }
+    answer_profile(state, principal, account, iq, request).await
+}
+
+/// Whether `principal`'s domain is admitted now under the tenant `account`
+/// is at.
+pub(crate) fn admits_at(
+    state: &WebSocketState,
+    account: &BareJid,
+    principal: &RemotePrincipal,
+) -> bool {
+    let Some(witness) = super::handlers::presence::principal_witness(
+        state,
+        account,
+        principal.account().as_bare_jid(),
+        &PrincipalEvidence::of(principal),
+    ) else {
+        return false;
+    };
+    witness
+        .remote()
+        .is_some_and(|remote| remote.admission().is_ok())
+}
+
+/// Whether `account` is an account of the tenant it is at that has not been
+/// retired. Any failure answers `false`.
+pub(crate) async fn account_exists(state: &WebSocketState, account: &BareJid) -> bool {
+    let tenant = state.tenant_of(account);
+    let pool = super::handlers::tenant_stores::db(state, account);
+    let exists = crate::auth::local_account_jid_exists(
+        pool.global_actor(),
+        account,
+        tenant.account_domain().as_str(),
+    )
+    .await;
+    if !matches!(exists, Ok(true)) {
+        return false;
+    }
+    let Some(db) = database_at(state, account).await else {
+        return false;
+    };
+    matches!(
+        crate::auth::retirement::jid_is_retired(&db, account).await,
+        Ok(false)
+    )
+}
+
+/// Whether `account`'s XEP-0191 list blocks `sender`; a list that cannot be
+/// read blocks.
+pub(crate) async fn blocks(state: &WebSocketState, account: &BareJid, sender: &Jid) -> bool {
+    super::handlers::tenant_stores::blocking(state, account)
+        .is_blocked_jid(account, sender)
+        .await
+        .unwrap_or(true)
+}
+
+/// The database of the tenant `account` is at.
+pub(crate) async fn database_at(state: &WebSocketState, account: &BareJid) -> Option<Database> {
+    let pool = super::handlers::tenant_stores::db(state, account);
+    match pool.global_actor().clone().ask(GetDatabase).await {
+        Ok(db) => Some(db),
+        Err(error) => {
+            warn!(%error, "the account database is unavailable for a profile read");
+            None
+        }
+    }
+}
+
 /// The answer to a profile read of `account` by `principal`, whose domain is
 /// admitted, for an account that exists and does not block it. `None` when
 /// the server has none to give.
@@ -314,7 +393,7 @@ async fn answer_profile(
 ) -> Option<Iq> {
     let node = match request {
         ProfileRequest::VCardTemp => {
-            let db = database(state).await?;
+            let db = database_at(state, account).await?;
             return match VCardStore::new(Arc::new(db)).get(account).await {
                 Ok(Some(vcard)) => Some(Iq::Result {
                     from: iq.to().cloned(),
@@ -331,6 +410,8 @@ async fn answer_profile(
         }
         ProfileRequest::VCard4Items => PEP_NODE_VCARD4,
         ProfileRequest::NickItems => NS_NICK,
+        ProfileRequest::AvatarMetadataItems => NS_AVATAR_METADATA,
+        ProfileRequest::AvatarDataItems => NS_AVATAR_DATA,
     };
     let Ok(PubSubRequest::Items {
         node: requested,
@@ -343,11 +424,13 @@ async fn answer_profile(
     if requested != node {
         return None;
     }
-    let storage = &state.deps.protocol.pubsub_storage;
+    let tenant_pubsub = super::handlers::tenant_stores::pubsub(state, account);
+    let storage = &tenant_pubsub;
     let reader = principal.account().as_bare_jid();
+    let tenant_db = super::handlers::tenant_stores::db(state, account);
     let decision = pep_read_decision(
         storage,
-        &ContactDirectory::new(&state.deps.app_state.db_pool),
+        &ContactDirectory::new(&tenant_db),
         account,
         node,
         reader,
@@ -393,23 +476,6 @@ fn is_stray_room_traffic(stanza: &Stanza) -> bool {
 /// Whether S2S is enabled on this replica: it runs an S2S snapshot.
 pub(crate) fn s2s_enabled(state: &WebSocketState) -> bool {
     state.deps.app_state.s2s_federation.is_some()
-}
-
-/// Whether `principal`'s domain is admitted now (ADR-0020 D1), a
-/// denylisted parent domain included, under the snapshot the replica
-/// runs.
-pub(crate) fn admits(state: &WebSocketState, principal: &RemotePrincipal) -> bool {
-    let Ok(domain) = CanonicalDomain::parse_canonical(state.deps.auth_state.xmpp_domain.as_str())
-    else {
-        return false;
-    };
-    let witness = state.deps.app_state.grant_principals(domain).witness(
-        principal.account().as_bare_jid(),
-        &PrincipalEvidence::of(principal),
-    );
-    witness
-        .remote()
-        .is_some_and(|remote| remote.admission().is_ok())
 }
 
 /// Whether the S2S snapshot the replica runs admits `domain` now.
@@ -507,6 +573,7 @@ async fn stored_sender(archive: &Arc<dyn MamStorage>, payload: &PendingPayload) 
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn database(state: &WebSocketState) -> Option<Database> {
     match state
         .deps
@@ -525,46 +592,11 @@ pub(crate) async fn database(state: &WebSocketState) -> Option<Database> {
     }
 }
 
-/// Whether `account` is an account of this deployment that has not been
-/// retired. Any failure answers `false`: the stanza is then handled as for
-/// a nonexistent account, which a remote sender cannot tell apart.
-pub(crate) async fn account_exists(state: &WebSocketState, account: &BareJid) -> bool {
-    let actor = state.deps.app_state.db_pool.global_actor();
-    let exists = crate::auth::local_account_jid_exists(
-        actor,
-        account,
-        state.deps.auth_state.xmpp_domain.as_str(),
-    )
-    .await;
-    if !matches!(exists, Ok(true)) {
-        return false;
-    }
-    let Some(db) = database(state).await else {
-        return false;
-    };
-    matches!(
-        crate::auth::retirement::jid_is_retired(&db, account).await,
-        Ok(false)
-    )
-}
-
-/// Whether `account`'s XEP-0191 list blocks `sender` (full, bare and domain
-/// entries). A list that cannot be read blocks.
-pub(crate) async fn blocks(state: &WebSocketState, account: &BareJid, sender: &Jid) -> bool {
-    let Some(db) = database(state).await else {
-        return true;
-    };
-    DatabaseBlockingStorage::new(db)
-        .is_blocked_jid(account, sender)
-        .await
-        .unwrap_or(true)
-}
-
 /// `account`'s whole XEP-0191 list, read once to check many addresses
 /// against it. `None` when it cannot be read: the caller then treats every
 /// address as blocked.
 pub(crate) async fn blocklist(state: &WebSocketState, account: &BareJid) -> Option<Blocklist> {
-    let db = database(state).await?;
+    let db = database_at(state, account).await?;
     match DatabaseBlockingStorage::new(db)
         .list_blocked_jid_entries(account)
         .await
@@ -584,7 +616,7 @@ async fn subscription_of(
     account: &BareJid,
     contact: &BareJid,
 ) -> Option<Subscription> {
-    let db = database(state).await?;
+    let db = database_at(state, account).await?;
     DatabaseRosterStorage::new(db)
         .get_roster_item(account, contact)
         .await
@@ -996,9 +1028,11 @@ async fn targets_own_message(
 /// acceptance of a remote sender's message decides its domain again.
 fn admission_policy(
     state: &WebSocketState,
+    recipient: &BareJid,
 ) -> Option<crate::permissions::host_grant::PrincipalPolicy> {
     let domain =
-        CanonicalDomain::parse_canonical(state.deps.auth_state.xmpp_domain.as_str()).ok()?;
+        CanonicalDomain::parse_canonical(state.tenant_of(recipient).account_domain().as_str())
+            .ok()?;
     Some(state.deps.app_state.grant_principals(domain))
 }
 
@@ -1048,7 +1082,7 @@ async fn receive_direct(
         telemetry::direct_refused();
         return;
     }
-    let Some(admission) = admission_policy(state) else {
+    let Some(admission) = admission_policy(state, account) else {
         return;
     };
     let target = match message.to.as_ref() {
@@ -1176,7 +1210,7 @@ async fn admit_offline(
     if !storable(message) {
         return false;
     }
-    let Some(db) = database(state).await else {
+    let Some(db) = database_at(state, account).await else {
         return false;
     };
     match RemoteOfflineAdmissions::new(db)
@@ -1469,7 +1503,7 @@ async fn event_admitted(
     if nodes.is_empty() || nodes.len() > MAX_EVENT_NODES {
         return false;
     }
-    let Some(db) = database(state).await else {
+    let Some(db) = database_at(state, account).await else {
         return false;
     };
     let store = RemotePubSubSubscriptions::new(db);
@@ -1519,7 +1553,7 @@ pub(crate) async fn exceeds_subscription_bound(
     let Some((true, _)) = subscription_request(iq) else {
         return false;
     };
-    let Some(db) = database(state).await else {
+    let Some(db) = database_at(state, &sender.to_bare()).await else {
         return true;
     };
     !matches!(
@@ -1544,7 +1578,7 @@ pub(crate) async fn record_subscription_request(
     let Some((subscribes, node)) = subscription_request(iq) else {
         return;
     };
-    let Some(db) = database(state).await else {
+    let Some(db) = database_at(state, &sender.to_bare()).await else {
         return;
     };
     let store = RemotePubSubSubscriptions::new(db);

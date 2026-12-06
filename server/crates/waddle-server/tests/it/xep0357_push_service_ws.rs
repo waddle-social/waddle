@@ -1384,7 +1384,7 @@ async fn xep0050_register_device_completes_and_persists_device_row() {
 async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_free() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
 
     let temp_dir = tempfile::tempdir().expect("temp dir");
     let db_path = temp_dir.path().join("xep0050-register-fcm.sqlite3");
@@ -1403,9 +1403,9 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
 
     let fcm_token = "fcm-ws-token:APA91bExampleRegistrationToken";
     let p256dh = URL_SAFE_NO_PAD.encode(
-        p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+        <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
             .public_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes(),
     );
     let auth = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());

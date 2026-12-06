@@ -8,7 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use waddle_xmpp::pubsub::PubSubItem;
 use waddle_xmpp::push::apns::{
     ApnsOutcome, ApnsProviderTokenSource, ApnsRequest, ApnsSender, ApnsTopic,
@@ -67,7 +67,7 @@ pub(crate) fn with_fake_fcm(
 /// accepts every notification.
 pub(crate) fn with_fake_apns(store: DatabasePushServiceStore) -> DatabasePushServiceStore {
     use p256::pkcs8::EncodePrivateKey;
-    let pem = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+    let pem = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
         .to_pkcs8_pem(Default::default())
         .expect("p8 key");
     let tokens: Arc<dyn ApnsProviderTokenSource> = Arc::new(
@@ -137,10 +137,10 @@ pub(crate) struct FcmEnvelopeKeys {
 
 impl FcmEnvelopeKeys {
     pub(crate) fn generate() -> Self {
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         let auth: [u8; 16] = rand::random();
         Self {
-            p256dh: URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes()),
+            p256dh: URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()),
             auth: URL_SAFE_NO_PAD.encode(auth),
         }
     }

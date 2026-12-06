@@ -70,6 +70,8 @@ class OccurrenceDetectionTests(unittest.TestCase):
         for source in (
             "async fn write(tx: &mut Transaction<'_>, key: MessageKey) {}",
             "pub(crate) async fn write(\n    transaction: &mut crate::db::Transaction<'_>,\n) {}",
+            "async fn write(tx: &mut waddle_db::Transaction<'_>) {}",
+            "async fn write(tx: &mut waddle_db::backend::Transaction<'_>) {}",
         ):
             self.assertEqual(
                 len(check.occurrence_lines(source, check.BARE_TRANSACTION)), 1, source
@@ -140,6 +142,7 @@ class TreeTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.server = Path(self.directory.name) / "server"
         self.write(check.ENTRY, "async fn f() { let tx = db.begin().await; }\n")
+        self.write(check.SOURCE / "ingress_uow/mod.rs", "fn baseline() {}\n")
         self.allowlist = self.server / check.ALLOWLIST
         self.allowlist.parent.mkdir(parents=True)
         self.allowlist.write_text("# no attach-time checks\n")
@@ -255,12 +258,53 @@ class TreeTests(unittest.TestCase):
         )
         self.assertEqual(self.run_check().returncode, 0)
 
-    def test_handle_constructed_outside_the_entry_fails_anywhere_in_the_crate(self):
-        relative = check.SOURCE / "push_service/worker.rs"
-        self.write(relative, "fn f(tx: Transaction<'_>) {\n    EnteredTransaction { transaction: tx };\n}\n")
+    def test_handle_constructed_outside_the_entry_fails_anywhere_in_workspace_crates(self):
+        for relative in (
+            check.SOURCE / "push_service/worker.rs",
+            Path("crates/waddle-sm/src/worker.rs"),
+        ):
+            with self.subTest(relative=relative):
+                self.write(
+                    relative,
+                    "fn f(tx: Transaction<'_>) {\n    EnteredTransaction { transaction: tx };\n}\n",
+                )
+                result = self.run_check()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{relative}:2: EnteredTransaction constructed outside", result.stdout)
+                (self.server / relative).unlink()
+
+    def test_from_fixture_transaction_is_rejected_in_production_and_allowed_in_tests(self):
+        prod = Path("crates/waddle-sm/src/custody.rs")
+        self.write(
+            prod,
+            "fn f(tx: waddle_db::Transaction<'_>) {\n"
+            "    let _ = EnteredTransaction::from_fixture_transaction(tx);\n"
+            "}\n",
+        )
         result = self.run_check()
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"{relative}:2: EnteredTransaction constructed outside", result.stdout)
+        self.assertIn(f"{prod}:2: from_fixture_transaction called outside tests", result.stdout)
+        (self.server / prod).unlink()
+
+        self.write(
+            Path("crates/waddle-sm/src/custody.rs"),
+            "#[cfg(test)]\nmod tests {\n    fn f(tx: Transaction<'_>) {\n"
+            "        EnteredTransaction::from_fixture_transaction(tx);\n    }\n}\n",
+        )
+        self.write(
+            Path("crates/waddle-sm/src/custody_tests.rs"),
+            "fn f(tx: Transaction<'_>) { EnteredTransaction::from_fixture_transaction(tx); }\n",
+        )
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_waddle_db_ingress_epoch_is_scanned(self):
+        epoch = check.EXTRA_INGRESS_FILES[0]
+        self.write(epoch, "pub fn acquire(tx: &mut Transaction<'_>) {}\n")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{epoch}:1: bare-transaction", result.stdout)
+        self.allowlist.write_text(f"{epoch} bare-transaction 1\n")
+        self.assertEqual(self.run_check().returncode, 0)
 
     def test_missing_entry_or_allowlist_fails(self):
         self.allowlist.unlink()

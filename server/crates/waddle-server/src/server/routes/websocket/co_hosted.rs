@@ -22,14 +22,20 @@
 //!   Spaces services beside it;
 //! - the Spaces service is [`WebSocketLocalSpaces`]: which Spaces it lists,
 //!   and their rooms, are decided for the principal as for a remote one;
-//! - the MUC service is [`WebSocketLocalRooms`]: a room is reached only
-//!   while its own `federated` setting is on, otherwise it answers as a
+//! - the MUC service is [`WebSocketLocalRooms`]: rooms follow XEP-0045 as
+//!   for any remote principal, so a public room is listed, any room but a
+//!   group conversation may be joined subject to its own admission
+//!   (members-only, password, bans), and a group conversation answers as a
 //!   room that does not exist;
 //! - every other service (upload, push, community, extensions, calls) is
 //!   refused as it is to a remote principal, with `service-unavailable`, and
 //!   so is any request of the server domain beyond discovery and ping;
-//! - an account of the other tenant, its bare or full JID, is not reached:
-//!   an address there is answered as a domain with no route.
+//! - an account of the other tenant, its bare or full JID, is not answered
+//!   here: its stanzas are the remote route's, which in a process running
+//!   S2S is the router's in-process loopback into the same inbound handling
+//!   a remote server's stanzas get (`s2s_accounts`), so messages, presence
+//!   subscriptions, requests and XEP-0191 blocks behave across tenants as
+//!   they do across servers.
 //!
 //! The sender is a [`RemotePrincipal`] of its own home, with
 //! [`StreamEvidence::co_hosted`] evidence: no stream carried it, because

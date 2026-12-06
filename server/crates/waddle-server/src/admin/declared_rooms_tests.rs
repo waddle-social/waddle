@@ -1,6 +1,7 @@
 //! A tenant has exactly the rooms its configuration declares, and an admin
 //! command neither deletes nor reconfigures them; rooms an admin created
 //! stay the admin's.
+//! A tenant that declares no rooms (identity only) has none, nor Spaces.
 
 use super::{handle_create, handle_delete, AppState, Arc, BareJid, CommandContext, CommandResult};
 use crate::permissions::Permission;
@@ -279,5 +280,138 @@ async fn an_admin_cannot_reconfigure_a_declared_room() {
             _ => panic!("channels:update of a declared room is refused with not-allowed"),
         },
         Ok(_) => panic!("channels:update of a declared room is refused"),
+    }
+}
+
+fn replace_manifests(state: &AppState, manifests: serde_json::Value) {
+    let manifests: Vec<crate::server::tenancy_bootstrap::TenantManifestSpec> =
+        serde_json::from_value(manifests).expect("manifests");
+    let table = state
+        .tenant_resolver
+        .build_table(&manifests)
+        .expect("routing table");
+    state.tenant_resolver.replace_table(table);
+}
+
+fn spaces_service(state: &AppState, account_domain: &str) -> BareJid {
+    state
+        .tenant_resolver
+        .tenant_for_account_domain(account_domain)
+        .expect("active tenant")
+        .spaces_jid
+}
+
+async fn space_nodes(state: &AppState, spaces_jid: &BareJid) -> Vec<String> {
+    let mut nodes = state
+        .pubsub_storage
+        .list_nodes(spaces_jid)
+        .await
+        .expect("Spaces nodes");
+    nodes.sort();
+    nodes
+}
+
+#[tokio::test]
+async fn a_tenant_that_becomes_identity_only_loses_its_rooms_and_spaces() {
+    let rooms = serde_json::json!([
+        { "id": "chat", "name": "Chat", "default": true },
+        { "id": "announcements", "kind": "announcement" }
+    ]);
+    let manifest = |rooms: &serde_json::Value| {
+        serde_json::json!([
+            {
+                "tenantId": "rawkode.chat",
+                "admins": ["rawkode@rawkode.chat"],
+                "rooms": rooms
+            },
+            {
+                "tenantId": "other.chat",
+                "admins": ["owner@other.chat"],
+                "rooms": [{ "id": "lobby", "default": true }]
+            }
+        ])
+    };
+    let manifests: Vec<crate::server::tenancy_bootstrap::TenantManifestSpec> =
+        serde_json::from_value(manifest(&rooms)).expect("manifests");
+    let state = multi_tenant_state(&manifests, vec![jid("owner@localhost")]).await;
+    seed_every_tenant(&state).await;
+
+    // An admin-created room, another Space and an account's group DM.
+    let created = handle_create(
+        context(super::NODE_CREATE, &[("name", "Ops")]),
+        Arc::clone(&state),
+    )
+    .await;
+    assert!(
+        matches!(created, CommandResult::Completed { .. }),
+        "channels:create completes"
+    );
+    let key = tenant_catalog(&state);
+    super::upsert_group_dm_catalog(
+        &state,
+        &key,
+        "pals",
+        &waddle_xmpp::muc::RoomConfig {
+            name: "Pals".to_string(),
+            group_dm: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("group DM catalog row"));
+    let spaces = spaces_service(&state, "rawkode.chat");
+    state
+        .pubsub_storage
+        .get_or_create_node(&spaces, "team")
+        .await
+        .expect("a second Space");
+    assert_eq!(catalog(&state, &key).await.len(), 4);
+    assert_eq!(space_nodes(&state, &spaces).await, ["general", "team"]);
+
+    let other_key = {
+        let tenant = state
+            .tenant_resolver
+            .tenant_for_account_domain("other.chat")
+            .expect("active tenant");
+        state.tenant_resolver.tenant_key(&tenant)
+    };
+    let other_spaces = spaces_service(&state, "other.chat");
+    let other_catalog = catalog(&state, &other_key).await;
+    let default_catalog = catalog(&state, &state.default_tenant_key()).await;
+    let default_spaces = space_nodes(&state, &state.spaces_jid).await;
+
+    // The tenant now declares no rooms: it is identity only.
+    replace_manifests(&state, manifest(&serde_json::json!([])));
+    for _ in 0..2 {
+        // The second seed finds nothing left to remove.
+        seed_every_tenant(&state).await;
+        let left: Vec<(String, String)> =
+            list_xmpp_channels(state.db_pool.global_actor().clone(), &key, 100, 0)
+                .await
+                .expect("catalog")
+                .into_iter()
+                .map(|channel| (channel.id, channel.channel_type))
+                .collect();
+        assert_eq!(
+            left,
+            [(
+                "pals".to_string(),
+                waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM.to_string()
+            )],
+            "only the account's group DM is left"
+        );
+        assert!(
+            space_nodes(&state, &spaces).await.is_empty(),
+            "the identity-only tenant has no Space, General included"
+        );
+        // A tenant that declares rooms, and the default tenant with the
+        // built-in rooms, are untouched.
+        assert_eq!(catalog(&state, &other_key).await, other_catalog);
+        assert_eq!(space_nodes(&state, &other_spaces).await, ["general"]);
+        assert_eq!(
+            catalog(&state, &state.default_tenant_key()).await,
+            default_catalog
+        );
+        assert_eq!(space_nodes(&state, &state.spaces_jid).await, default_spaces);
     }
 }

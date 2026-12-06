@@ -844,14 +844,17 @@ impl HostGrantStore {
         let service = row.get::<String>(0)?;
         let name = row.get::<String>(1)?;
         drop(node);
-        let inserted = tx.execute(
-            "INSERT INTO host_grant_space_bindings \
-             (lifecycle_id, service_jid, space_node, access_model, federated, authority_incarnation) \
-             VALUES (?, ?, ?, 'whitelist', (? <> 0), ?) ON CONFLICT (lifecycle_id) DO UPDATE SET \
-             federated = EXCLUDED.federated, authority_incarnation = EXCLUDED.authority_incarnation \
+        let inserted = tx
+            .execute(
+                "INSERT INTO host_grant_space_bindings \
+             (lifecycle_id, service_jid, space_node, access_model, authority_incarnation) \
+             VALUES (?, ?, ?, 'whitelist', ?) ON CONFLICT (lifecycle_id) DO UPDATE SET \
+             authority_incarnation = EXCLUDED.authority_incarnation \
              WHERE host_grant_space_bindings.authority_incarnation IS NULL",
-            crate::db_params![lifecycle.as_str(), service, name, command.federated, incarnation],
-        ).await.map_err(HostGrantError::from_database)?;
+                crate::db_params![lifecycle.as_str(), service, name, incarnation],
+            )
+            .await
+            .map_err(HostGrantError::from_database)?;
         if inserted != 1 {
             return Err(HostGrantError::SpaceAlreadyBound);
         }
@@ -3982,7 +3985,7 @@ async fn capture_space_deletion_audience(
     let mut rows = tx.query(
         "WITH eligible AS (
              SELECT b.lifecycle_id, b.service_jid, b.space_node, b.authority_incarnation,
-                    b.federated, p.created_at_ms, g.subject_jid, g.changed_generation,
+                    p.created_at_ms, g.subject_jid, g.changed_generation,
                     g.effective_affiliation, g.issuance_basis
                FROM host_grant_space_bindings b
                JOIN pubsub_nodes p ON p.owner_jid = b.service_jid AND p.node_name = b.space_node
@@ -4008,7 +4011,7 @@ async fn capture_space_deletion_audience(
                     AND sub.grant_lifecycle_id = e.lifecycle_id
                     AND sub.grant_authority_incarnation = e.authority_incarnation
                     AND sub.grant_generation = e.changed_generation
-              WHERE e.federated AND sub.subscribed_at_ms >= ?
+              WHERE sub.subscribed_at_ms >= ?
                 AND (e.effective_affiliation = 'member'
                     OR (e.effective_affiliation IN ('owner', 'publisher')
                         AND e.issuance_basis = 'trusted_home' AND sub.strength = 'pkix'))

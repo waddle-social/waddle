@@ -48,8 +48,7 @@ use uuid::Uuid;
 use waddle_xmpp::auth::AuthenticatedPrincipalRef;
 use waddle_xmpp::ingress::{
     resolve_alias, AliasResolution, DeliveryKey, IngressOrdinal, MessageKey, NormalizedTarget,
-    NormalizedTargetStorage, ProtocolEpoch, SemanticDigest, SmIngressId, StoredAlias,
-    WireHandledCount,
+    NormalizedTargetStorage, SemanticDigest, SmIngressId, StoredAlias, WireHandledCount,
 };
 use waddle_xmpp::stream_management::{SmIngressAppendKey, SmIngressReceiptKind};
 use waddle_xmpp_core::xep0359::OriginId;
@@ -95,25 +94,17 @@ tokio::task_local! {
 mod tests;
 
 mod substrate;
-mod typed_entry;
-pub(crate) use substrate::acquire_epoch_lock_first;
 use substrate::decode_stored_alias;
 use substrate::dialect_sql;
-use substrate::discard_database_error;
 pub use substrate::gc_expired_aliases;
 use substrate::gc_retained_child_sql;
 pub use substrate::insert_sm_ref;
-pub use substrate::mailbox_acceptance_epoch;
-pub(crate) use substrate::prepared_ingress_relation;
 pub use substrate::record_delivery;
 pub use substrate::record_message;
 #[allow(unused_imports)] // exported for dark tests and the future activation slice.
 pub(crate) use substrate::record_message_with_source;
 pub use substrate::resolve_and_record_alias;
-pub(crate) use substrate::set_local_transaction_timeouts;
-pub use substrate::supported_protocol_epoch;
 pub use substrate::terminalize_message;
-pub(crate) use substrate::tighten_local_transaction_timeouts;
 pub use substrate::AliasGcBudget;
 pub use substrate::AliasGcError;
 pub use substrate::AliasGcFailure;
@@ -121,7 +112,6 @@ pub use substrate::AliasGcOutcome;
 pub use substrate::AliasGcProgress;
 pub use substrate::DatabaseTimeoutKind;
 pub(crate) use substrate::DefinerApiCandidateContext;
-pub use substrate::IngressSubstrateError;
 pub use substrate::MessageWriteOutcome;
 pub use substrate::PostgresIngressSubstrate;
 pub use substrate::TerminalizeOutcome;
@@ -131,16 +121,26 @@ pub use substrate::EPOCH_GUARDED_TABLES;
 pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
     assert_relayed_alias_in_prepared_transaction, insert_sm_ref_in_prepared_transaction,
-    lock_message_for_child_in_prepared_transaction, prepared_ingress_sql,
-    record_delivery_in_prepared_transaction, record_message_in_prepared_transaction,
-    resolve_alias_in_prepared_transaction, terminalize_message_in_prepared_transaction,
-    PreparedIngressRelation,
+    lock_message_for_child_in_prepared_transaction, prepared_ingress_relation,
+    prepared_ingress_sql, record_delivery_in_prepared_transaction,
+    record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
+    terminalize_message_in_prepared_transaction, PreparedIngressRelation,
+};
+pub use waddle_db::ingress_epoch::discard_database_error;
+pub use waddle_db::ingress_epoch::mailbox_acceptance_epoch;
+pub use waddle_db::ingress_epoch::supported_protocol_epoch;
+pub use waddle_db::ingress_epoch::IngressSubstrateError;
+pub(crate) use waddle_db::ingress_epoch::{
+    acquire_epoch_lock_first, acquire_supported_epoch_in_prepared_transaction,
+    acquire_supported_epoch_lock_first, set_local_transaction_timeouts,
+    tighten_local_transaction_timeouts,
 };
 #[cfg(test)]
-pub(crate) use typed_entry::acquire_within_deadline;
-pub use typed_entry::EnteredTransaction;
-pub(crate) use typed_entry::{
+pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
+pub use waddle_db::typed_entry::EnteredTransaction;
+pub(crate) use waddle_db::typed_entry::{
     begin_guarded_store_writer, begin_ingress_entry, begin_unattested_raw_writer,
-    GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError, IngressEntryRequest,
-    IngressEntryTransaction, PreparedAttestedReceiptWriter,
+    begin_unattested_receipt_writer, open_unattested_gc_writer, GuardedStoreWriterError,
+    IngressEntryAcquisition, IngressEntryError, IngressEntryRequest, IngressEntryTransaction,
+    PreparedAttestedReceiptWriter,
 };

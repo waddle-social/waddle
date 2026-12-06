@@ -1,0 +1,43 @@
+[package]
+name = "waddle-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Waddle Server - Database core, lineage attestation, and typed ingress epoch entry"
+
+[dependencies]
+async-trait = "0.1"
+chrono = { workspace = true }
+dashmap = { workspace = true }
+futures = { workspace = true }
+jid = { workspace = true }
+kameo = { workspace = true }
+minidom = { workspace = true }
+opentelemetry = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3.27"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+uuid = { workspace = true }
+waddle-tenancy = { path = "../waddle-tenancy" }
+waddle-xmpp = { path = "../waddle-xmpp" }
+waddle-xmpp-core = { path = "../waddle-xmpp-core" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+waddle-xmpp = { path = "../waddle-xmpp", features = ["test-utils"] }
+waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
+
+[features]
+# Enables test fixture helpers (`EnteredTransaction::from_fixture_transaction`,
+# `Database::open_local`, `Database::execute`, `Database::tenant_db`,
+# `Database::schema_object_count`, `get_presence_subscriptions`) for dev-only
+# integration/unit tests in downstream crates. Never enable from non-dev deps.
+test-support = []
+
+[lints]
+workspace = true

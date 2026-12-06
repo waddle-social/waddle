@@ -1137,11 +1137,6 @@
       "line": 1635,
       "text": "async fn notify_remote_subscribers("
     },
-    "s2s-space-federated-setting": {
-      "path": "server/crates/waddle-server/src/server/routes/websocket/s2s_spaces.rs",
-      "line": 530,
-      "text": "pub(crate) async fn set_space_federated("
-    },
     "s2s-space-remote-change": {
       "path": "server/crates/waddle-server/src/server/routes/websocket/handlers/iq/spaces_remote.rs",
       "line": 37,

@@ -150,17 +150,6 @@ pub(super) fn seats_kept_pair_carried() {
     );
 }
 
-/// A remote occupant's seat ended because its room stopped being open to
-/// accounts at other servers.
-pub(super) fn seat_ended_room_closed() {
-    counter_add!(
-        "waddle.s2s.route.seats.ended_room_closed",
-        "{seat}",
-        "Seats of remote occupants ended because their room's federated setting was turned off.",
-        1,
-    );
-}
-
 /// A stanza for a room another replica holds was carried to that replica.
 pub(super) fn room_request_carried() {
     counter_add!(

@@ -144,7 +144,7 @@ struct RoomOccupantsOnly;
 
 #[async_trait]
 impl LocalAccounts for RoomOccupantsOnly {
-    fn admits(&self, _principal: &RemotePrincipal) -> bool {
+    fn admits(&self, _principal: &RemotePrincipal, _to: &jid::BareJid) -> bool {
         true
     }
 

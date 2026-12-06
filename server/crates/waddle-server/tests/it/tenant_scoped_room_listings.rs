@@ -74,7 +74,7 @@ fn manifests() -> Vec<TenantManifestSpec> {
         .collect()
 }
 
-/// Insert a public, federated text channel `id` into the catalog of `tenant`.
+/// Insert a public text channel `id` into the catalog of `tenant`.
 async fn catalogue(state: &WebSocketState, tenant: &str, id: &str) {
     let now = chrono::Utc::now().to_rfc3339();
     state
@@ -84,9 +84,9 @@ async fn catalogue(state: &WebSocketState, tenant: &str, id: &str) {
         .global_actor()
         .ask(waddle_server::db::actor::DbExecute {
             sql: "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, \
-                  is_default, pin_permission, members_only, public_room, federated, \
+                  is_default, pin_permission, members_only, public_room, \
                   created_at, updated_at) \
-                  VALUES (?, ?, ?, ?, 'text', 0, ?, 'anyone', ?, ?, ?, ?, ?)"
+                  VALUES (?, ?, ?, ?, 'text', 0, ?, 'anyone', ?, ?, ?, ?)"
                 .to_owned(),
             params: vec![
                 tenant.into(),
@@ -95,7 +95,6 @@ async fn catalogue(state: &WebSocketState, tenant: &str, id: &str) {
                 None::<String>.into(),
                 false.into(),
                 false.into(),
-                true.into(),
                 true.into(),
                 now.clone().into(),
                 now.into(),

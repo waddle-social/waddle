@@ -42,7 +42,7 @@ use crate::server::routes::websocket::handlers::account_reads;
 use crate::server::routes::websocket::handlers::roster_fanout::send_roster_push_to_resources;
 use crate::server::routes::websocket::handlers::unserved_route::unserved_destination;
 use crate::server::routes::websocket::s2s_accounts::{
-    account_exists, admits_domain, blocklist, blocks, database, deliver, lock_account,
+    account_exists, admits_domain, blocklist, blocks, database_at, deliver, lock_account,
     reaches_full_jid, s2s_enabled, telemetry, AccountLock,
 };
 use crate::server::routes::websocket::transport_xml::stanza_to_xml;
@@ -52,8 +52,10 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-async fn pending_store(state: &WebSocketState) -> Option<PendingSubscriptions> {
-    database(state).await.map(PendingSubscriptions::new)
+async fn pending_store(state: &WebSocketState, account: &BareJid) -> Option<PendingSubscriptions> {
+    database_at(state, account)
+        .await
+        .map(PendingSubscriptions::new)
 }
 
 /// Store `item` as `account`'s roster item. The version of the change when
@@ -311,7 +313,7 @@ async fn receive_subscription(
                 replies.truncate(MAX_ACCOUNT_REPLIES);
                 return replies;
             }
-            let Some(pending) = pending_store(state).await else {
+            let Some(pending) = pending_store(state, account).await else {
                 return Vec::new();
             };
             if work.abandoned() {
@@ -348,7 +350,7 @@ async fn receive_subscription(
             if work.abandoned() {
                 return Vec::new();
             }
-            if let Some(pending) = pending_store(state).await {
+            if let Some(pending) = pending_store(state, account).await {
                 let _ = pending.remove(account, contact).await;
             }
             let Some(mut item) = item.filter(|item| {
@@ -431,7 +433,7 @@ pub(crate) async fn pending_remote_subscriptions(
     if !s2s_enabled(state) {
         return Vec::new();
     }
-    let Some(pending) = pending_store(state).await else {
+    let Some(pending) = pending_store(state, account).await else {
         return Vec::new();
     };
     let requests = match pending.list(account, now_ms()).await {
@@ -450,7 +452,9 @@ pub(crate) async fn pending_remote_subscriptions(
     requests
         .into_iter()
         .filter(|(contact, _)| {
-            admits_domain(state, contact.domain())
+            // A co-hosted tenant's account is admitted as an open-mode home
+            // is, not by the snapshot's list.
+            (admits_domain(state, contact.domain()) || state.serves(contact))
                 && !blocked.contains_jid(&Jid::from(contact.clone()))
         })
         .filter_map(|(_, stanza)| Presence::try_from(stanza).ok().map(Stanza::Presence))
@@ -468,7 +472,7 @@ pub(crate) async fn forget_blocked_requests(
     if blocked.is_empty() {
         return;
     }
-    let Some(pending) = pending_store(state).await else {
+    let Some(pending) = pending_store(state, account).await else {
         return;
     };
     let requests = match pending.list(account, now_ms()).await {
@@ -497,7 +501,7 @@ pub(crate) async fn forget_request(
     account: &BareJid,
     contact: &BareJid,
 ) -> bool {
-    let Some(pending) = pending_store(state).await else {
+    let Some(pending) = pending_store(state, account).await else {
         return false;
     };
     match pending.remove(account, contact).await {
@@ -511,18 +515,27 @@ pub(crate) async fn forget_request(
 
 // --- outbound --------------------------------------------------------------
 
-/// The remote destination of `to`, when it is at a domain this deployment
-/// does not serve.
-fn remote_destination(state: &WebSocketState, to: &Jid) -> Option<RemoteDestination> {
-    match unserved_destination(Some(to), &state.default_tenant(), state)? {
+/// The remote destination of `to` for the account `from`, when it is at a
+/// domain the account's own tenant does not serve.
+fn remote_destination(
+    state: &WebSocketState,
+    from: &BareJid,
+    to: &Jid,
+) -> Option<RemoteDestination> {
+    match unserved_destination(Some(to), &state.tenant_of(from), state)? {
         UnservedDestination::Remote(remote) => Some(remote),
         UnservedDestination::Invalid(_) => None,
     }
 }
 
-/// Whether `contact` is at a domain this deployment does not serve.
-pub(crate) fn is_remote_contact(state: &WebSocketState, contact: &BareJid) -> bool {
-    remote_destination(state, &Jid::from(contact.clone())).is_some()
+/// Whether `contact` is remote to `account`: at a domain the account's own
+/// tenant does not serve.
+pub(crate) fn is_remote_contact(
+    state: &WebSocketState,
+    account: &BareJid,
+    contact: &BareJid,
+) -> bool {
+    remote_destination(state, account, &Jid::from(contact.clone())).is_some()
 }
 
 /// Offer presence the server sends on an account's behalf to a remote JID.
@@ -531,7 +544,10 @@ pub(crate) async fn offer_presence(state: &WebSocketState, presence: Presence) -
     let Some(to) = presence.to.clone() else {
         return false;
     };
-    let Some(remote) = remote_destination(state, &to) else {
+    let Some(from) = presence.from.as_ref().map(Jid::to_bare) else {
+        return false;
+    };
+    let Some(remote) = remote_destination(state, &from, &to) else {
         return false;
     };
     offer_presence_to(state.deps.remote_route.as_ref(), remote, presence).await
@@ -607,7 +623,7 @@ pub(crate) async fn route_remote_subscription(
     let account = sender.to_bare();
     let contact = remote.address().to_bare();
     // RFC 6121 §3.1.2: a request to a full JID is for the bare JID.
-    let remote = remote_destination(state, &Jid::from(contact.clone())).unwrap_or(remote);
+    let remote = remote_destination(state, &account, &Jid::from(contact.clone())).unwrap_or(remote);
     presence.from = Some(Jid::from(account.clone()));
     presence.to = Some(Jid::from(contact.clone()));
     let _lock = lock_account(&account).await;
@@ -647,7 +663,7 @@ pub(crate) async fn route_remote_subscription(
         PresenceType::Subscribed => {
             // Whether the contact asked decides between an approval and a
             // pre-approval; when that cannot be read, neither is made.
-            let Some(pending) = pending_store(state).await else {
+            let Some(pending) = pending_store(state, &account).await else {
                 return lookup_failed(&presence, sender);
             };
             let requested = match pending.holds(&account, &contact, now_ms()).await {
@@ -791,33 +807,33 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
     if !s2s_enabled(state) {
         return;
     }
-    let hosted = state.hosted();
-    let app_state = Arc::clone(&state.deps.app_state);
+    // The account's own tenant decides which domains are not remote, and
+    // holds its roster and blocking list.
+    let Some(served) = state.tenant_of(account).served_domains().cloned() else {
+        return;
+    };
+    let roster = super::super::tenant_stores::roster(state, account);
+    let blocking = super::super::tenant_stores::blocking(state, account);
     let route = Arc::clone(&state.deps.remote_route);
     let account = account.clone();
     tokio::spawn(
-        async move { probe_remote_contacts(&app_state, route.as_ref(), &hosted, &account).await }
-            .instrument(tracing::Span::current()),
+        async move {
+            probe_remote_contacts(route.as_ref(), &served, &roster, &blocking, &account).await
+        }
+        .instrument(tracing::Span::current()),
     );
 }
 
 async fn probe_remote_contacts(
-    app_state: &crate::server::AppState,
     route: &dyn RemoteRoute,
-    hosted: &crate::server::routes::websocket::tenancy::HostedDomains,
+    served: &crate::destination::ServedDomains,
+    roster: &crate::db::roster::DatabaseRosterStorage,
+    blocking: &crate::db::blocking::DatabaseBlockingStorage,
     account: &BareJid,
 ) {
-    // A contact at any tenant of this process is not remote: it is never
-    // probed over S2S.
-    let Some(served) = hosted.default_tenant().served_domains() else {
-        return;
-    };
-    let subscribed = match app_state
-        .db_pool
-        .roster_storage()
-        .get_presence_subscription_jids(account)
-        .await
-    {
+    // A contact at another tenant of this process is remote to the account
+    // and probed through the router's loopback like any other.
+    let subscribed = match roster.get_presence_subscription_jids(account).await {
         Ok(subscribed) => subscribed,
         Err(error) => {
             warn!(%error, "reading the roster to probe remote contacts failed");
@@ -826,7 +842,6 @@ async fn probe_remote_contacts(
     };
     let contacts: Vec<(BareJid, RemoteDestination)> = subscribed
         .into_iter()
-        .filter(|contact| !hosted.serves(contact))
         .filter_map(|contact| {
             match served
                 .classify(Some(&Jid::from(contact.clone())))
@@ -840,12 +855,7 @@ async fn probe_remote_contacts(
     if contacts.is_empty() {
         return;
     }
-    let blocked = match app_state
-        .db_pool
-        .blocking_storage()
-        .load_blocklist(account)
-        .await
-    {
+    let blocked = match blocking.load_blocklist(account).await {
         Ok(blocklist) => blocklist,
         Err(error) => {
             warn!(%error, "reading the blocking list to probe remote contacts failed");
