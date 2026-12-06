@@ -41,6 +41,7 @@ import { useSendOrchestration } from "@/shell/controllers/use-send-orchestration
 import { useReactionMode } from "@/shell/controllers/use-reaction-mode";
 import { anyModalOpen, useChatKeyboard, type KeystrokHandle } from "@/shell/controllers/use-chat-keyboard";
 import { useNotificationOrchestration } from "@/shell/controllers/use-notification-orchestration";
+import { useAdminAccess } from "@/shell/controllers/use-admin-access";
 import { usePageNavigation } from "@/shell/controllers/use-page-navigation";
 import { useWorkspaceDialogs } from "@/shell/controllers/use-workspace-dialogs";
 import { applyMatchToShellState, useRouteSync } from "@/shell/controllers/use-route-sync";
@@ -451,6 +452,11 @@ export function useChatAppController() {
     updateUrl,
   });
 
+  const adminAccess = useAdminAccess({
+    client: xmppClient,
+    online: computed(() => messaging.xmppStatus.value.state === "online"),
+  });
+
   const workspaceDialogs = useWorkspaceDialogs({
     ui,
     connectionStore,
@@ -596,6 +602,8 @@ export function useChatAppController() {
     openUnread: pageNavigation.openUnread,
     openRooms: pageNavigation.openRooms,
     openMembers: pageNavigation.openMembers,
+    openAdmin: pageNavigation.openAdmin,
+    canAdmin: adminAccess.canAdmin,
     openCommunitySurface: pageNavigation.openCommunitySurface,
     closeUserSettings: pageNavigation.closeUserSettings,
     handleLogout: lifecycle.handleLogout,
