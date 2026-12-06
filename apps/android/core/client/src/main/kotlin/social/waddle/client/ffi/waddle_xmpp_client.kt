@@ -723,6 +723,10 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_func_consistent_color_hex(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_func_parse_jid(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_func_push_seal_generate(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_func_push_seal_open(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_connect(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_disconnect(
@@ -1440,6 +1444,10 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_func_consistent_color_hex(`input`:
 ): RustBuffer.ByValue
 external fun uniffi_waddle_xmpp_client_ffi_fn_func_parse_jid(`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+external fun uniffi_waddle_xmpp_client_ffi_fn_func_push_seal_generate(uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+external fun uniffi_waddle_xmpp_client_ffi_fn_func_push_seal_open(`privateKey`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 external fun ffi_waddle_xmpp_client_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun ffi_waddle_xmpp_client_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1566,6 +1574,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_func_parse_jid() != 54118) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_func_push_seal_generate() != 10516) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_func_push_seal_open() != 18620) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_connect() != 32392) {
@@ -14547,6 +14561,49 @@ public object FfiConverterTypeWaddlePresenceHat: FfiConverterRustBuffer<WaddlePr
 
 
 /**
+ * A fresh sealing key pair. `public_key` is the base64url value to
+ * register as the `fcm-seal-key`; `private_key` must be stored only
+ * under a platform key wrapper.
+ */
+data class WaddlePushSealKeyPair (
+    var `publicKey`: kotlin.String
+    ,
+    var `privateKey`: kotlin.ByteArray
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddlePushSealKeyPair: FfiConverterRustBuffer<WaddlePushSealKeyPair> {
+    override fun read(buf: ByteBuffer): WaddlePushSealKeyPair {
+        return WaddlePushSealKeyPair(
+            FfiConverterString.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddlePushSealKeyPair) = (
+            FfiConverterString.allocationSize(value.`publicKey`) +
+            FfiConverterByteArray.allocationSize(value.`privateKey`)
+    )
+
+    override fun write(value: WaddlePushSealKeyPair, buf: ByteBuffer) {
+            FfiConverterString.write(value.`publicKey`, buf)
+            FfiConverterByteArray.write(value.`privateKey`, buf)
+    }
+}
+
+
+
+/**
  * How an event repeats. Occurrences are worked out by the caller, in UTC.
  */
 data class WaddleRecurrence (
@@ -19573,14 +19630,13 @@ sealed class WaddlePushDeviceCredentials {
     }
 
     /**
-     * `p256dh` / `auth` are the device's RFC 8291 envelope-encryption
-     * keys (base64url, no padding); the Push Service encrypts every FCM
-     * message to them.
+     * `seal_key` is the device's base64url X-Wing public key (from
+     * `push_seal_generate`); the Push Service seals every FCM message
+     * to it with post-quantum hybrid HPKE.
      */
     data class Fcm(
         val `registrationToken`: kotlin.String,
-        val `p256dh`: kotlin.String,
-        val `auth`: kotlin.String) : WaddlePushDeviceCredentials()
+        val `sealKey`: kotlin.String) : WaddlePushDeviceCredentials()
 
     {
 
@@ -19615,7 +19671,6 @@ public object FfiConverterTypeWaddlePushDeviceCredentials : FfiConverterRustBuff
             3 -> WaddlePushDeviceCredentials.Fcm(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
-                FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -19643,8 +19698,7 @@ public object FfiConverterTypeWaddlePushDeviceCredentials : FfiConverterRustBuff
             (
                 4UL
                 + FfiConverterString.allocationSize(value.`registrationToken`)
-                + FfiConverterString.allocationSize(value.`p256dh`)
-                + FfiConverterString.allocationSize(value.`auth`)
+                + FfiConverterString.allocationSize(value.`sealKey`)
             )
         }
     }
@@ -19666,8 +19720,7 @@ public object FfiConverterTypeWaddlePushDeviceCredentials : FfiConverterRustBuff
             is WaddlePushDeviceCredentials.Fcm -> {
                 buf.putInt(3)
                 FfiConverterString.write(value.`registrationToken`, buf)
-                FfiConverterString.write(value.`p256dh`, buf)
-                FfiConverterString.write(value.`auth`, buf)
+                FfiConverterString.write(value.`sealKey`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -21498,6 +21551,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
+public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteArray?> {
+    override fun read(buf: ByteBuffer): kotlin.ByteArray? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterByteArray.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ByteArray?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterByteArray.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ByteArray?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterByteArray.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeWaddleActivity: FfiConverterRustBuffer<WaddleActivity?> {
     override fun read(buf: ByteBuffer): WaddleActivity? {
         if (buf.get().toInt() == 0) {
@@ -22160,6 +22245,38 @@ public object FfiConverterOptionalTypeWaddlePinPreview: FfiConverterRustBuffer<W
         } else {
             buf.put(1)
             FfiConverterTypeWaddlePinPreview.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeWaddlePushSealKeyPair: FfiConverterRustBuffer<WaddlePushSealKeyPair?> {
+    override fun read(buf: ByteBuffer): WaddlePushSealKeyPair? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWaddlePushSealKeyPair.read(buf)
+    }
+
+    override fun allocationSize(value: WaddlePushSealKeyPair?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWaddlePushSealKeyPair.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WaddlePushSealKeyPair?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWaddlePushSealKeyPair.write(value, buf)
         }
     }
 }
@@ -24906,6 +25023,34 @@ public typealias FfiConverterTypeStanzaId = FfiConverterString
     UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_func_parse_jid(
 
         FfiConverterString.lower(`input`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Generate a key pair; `None` only if the crypto library fails.
+         */ fun `pushSealGenerate`(): WaddlePushSealKeyPair? {
+            return FfiConverterOptionalTypeWaddlePushSealKeyPair.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_func_push_seal_generate(
+
+        _status)
+}
+    )
+    }
+
+
+        /**
+         * Open the FCM `payload` data value (base64url sealed envelope) with
+         * `private_key`. `None` for anything that does not open; the reason is
+         * logged, never the bytes.
+         */ fun `pushSealOpen`(`privateKey`: kotlin.ByteArray, `payload`: kotlin.String): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_func_push_seal_open(
+
+        FfiConverterByteArray.lower(`privateKey`),FfiConverterString.lower(`payload`),_status)
 }
     )
     }

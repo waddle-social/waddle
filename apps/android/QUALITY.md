@@ -28,7 +28,7 @@ churn test for session changes, and an on-device check before release.
 | History ingested once (MAM pages only) | ✅ | `TimelinePublishTest` | — | — |
 | Live rows and a later MAM catch-up interleave by time (an unstamped live row sorts at arrival, never before history already seen) | n/a | `TimelineStoreTest` | — | — |
 | Push over UnifiedPush (XEP-0357, Web Push provider) | ✅ | `PushRegistrarTest`, `PushMessageHandlerTest` | `settings` | — |
-| Push over FCM in the Play build (XEP-0357, FCM provider; RFC 8291 ciphertext only), one transport and one device at a time | n/a | `PushCoordinatorTest`, `FcmEnvelopeKeysTest`, `PushRegistrarTest`, `PushStateStoreTest` | — | — |
+| Push over FCM in the Play build (XEP-0357, FCM provider; X-Wing post-quantum HPKE ciphertext only), one transport and one device at a time | n/a | `PushCoordinatorTest`, `FcmEnvelopeKeysTest`, `PushRegistrarTest`, `PushStateStoreTest` | — | — |
 | Stay-connected foreground service (FOSS build; no distributor, or by choice) | n/a | — | `settings` | — |
 | Inline reply and mark-read hold the stream until delivered | n/a | — | — | — |
 | Own presence (ADR-010): available in the foreground or a live call; held in the background, away after 10 min and xa after 30 min with XEP-0319 idle, on a wake alarm that survives deep sleep; a manual status from another device overrides it; nothing for notification actions | 🟡 | `XmppSessionManagerPresenceTest`, `XmppSessionManagerStatusPreferenceTest`, `ConnectionDemandTest` (app) | — | — |
