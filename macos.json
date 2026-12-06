@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943133,
+    "build": 29943170,
     "version": "0.1.0",
-    "length": 55305735,
-    "edSignature": "cecm7TshVQ9AL4RwsJVTJ4DYCbWOw5XJtAW9XnNVDZTM0kR54iMUI0xywmPmlG6u0arJGM9BR7Tt1gdKq3xMBw==",
+    "length": 55305214,
+    "edSignature": "UtaqpQ5ETCm3h3NB0SL2lHFTaap8IbqWtq0b9SjmrPuJKXmQ9MJxq3WtRmWM7LMpG1ttAm4+2ngQ+o6TT7fXAA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943133-fd8ae2a/waddle-macos.dmg",
-    "notes": "fix(server): satisfy clippy after the dependency update (#3290)",
-    "publishedAt": "2026-12-06T20:21:27.844Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943170-8405871/waddle-macos.dmg",
+    "notes": "refactor(server): extract waddle-db and waddle-sm crates with domain nix layer (#3255)",
+    "publishedAt": "2026-12-06T21:00:34.856Z"
   }
 }
