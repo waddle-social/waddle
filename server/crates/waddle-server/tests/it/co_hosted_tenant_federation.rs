@@ -505,6 +505,87 @@ async fn a_guest_and_a_host_account_of_the_same_name_both_enter() {
     );
 }
 
+/// An attachment as the Android and web clients post it: an empty body and
+/// a XEP-0447 `file-sharing` whose source is `target`.
+fn attachment(room: &str, id: &str, target: &str) -> Element {
+    Element::builder("message", "jabber:client")
+        .attr(attr!("to"), room)
+        .attr(attr!("type"), "groupchat")
+        .attr(attr!("id"), id)
+        .append(
+            Element::builder("file-sharing", "urn:xmpp:sfs:0")
+                .append(
+                    Element::builder("file", "urn:xmpp:file:metadata:0")
+                        .append(
+                            Element::builder("media-type", "urn:xmpp:file:metadata:0")
+                                .append("image/png")
+                                .build(),
+                        )
+                        .append(
+                            Element::builder("name", "urn:xmpp:file:metadata:0")
+                                .append("shot.png")
+                                .build(),
+                        )
+                        .build(),
+                )
+                .append(
+                    Element::builder("sources", "urn:xmpp:sfs:0")
+                        .append(
+                            Element::builder("url-data", "http://jabber.org/protocol/url-data")
+                                .attr(attr!("target"), target)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        )
+        .build()
+}
+
+#[tokio::test]
+async fn a_guests_attachment_reaches_the_room_over_https_only() {
+    let server = Server::hosting().await;
+    let mut alice = server.room_owner(true).await;
+    let (mut guest, _) = guest_in_room(&server, &mut alice).await;
+
+    guest
+        .send(attachment(
+            ROOM,
+            "plain",
+            "http://waddle.rawkode.chat/api/upload/x/shot.png",
+        ))
+        .await;
+    assert!(
+        alice
+            .receives(QUIET, |stanza| {
+                stanza.name() == "message" && stanza.attr("from") == Some(GUEST_OCCUPANT)
+            })
+            .await
+            .is_none(),
+        "a source that is not https is not relayed"
+    );
+
+    guest
+        .send(attachment(
+            ROOM,
+            "secure",
+            "https://waddle.rawkode.chat/api/upload/x/shot.png",
+        ))
+        .await;
+    let at_owner = alice
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message" && stanza.attr("from") == Some(GUEST_OCCUPANT)
+        })
+        .await
+        .expect("the guest's attachment at the owner");
+    assert!(
+        at_owner
+            .children()
+            .any(|child| child.is("file-sharing", "urn:xmpp:sfs:0")),
+        "{at_owner:?}"
+    );
+}
+
 #[tokio::test]
 async fn messages_flow_both_ways_between_a_guest_and_the_room() {
     let server = Server::hosting().await;
