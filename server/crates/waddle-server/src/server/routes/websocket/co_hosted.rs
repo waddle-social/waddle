@@ -55,11 +55,11 @@
 //! are handled by the connection's own cleanup, which leaves every room of
 //! the process that seats the full JID under that generation.
 //!
-//! Limits: only the default tenant's rooms and Spaces host guests from
-//! other tenants, because grant decisions are still made for the default
-//! tenant's account domain alone (another tenant's MUC and Spaces services
-//! answer `service-unavailable`, and its server domain lists them as it
-//! lists them to a remote peer); a room another replica holds is not
+//! Every tenant hosts guests of every other tenant, the default tenant
+//! included, with its own rooms, Spaces, stores and grants deciding: the
+//! room and the Spaces host resolve the tenant from the address a request
+//! names and decide under that tenant's account domain
+//! (`principal_witness`). Limits: a room another replica holds is not
 //! reached (the room host carries no request between replicas for this
 //! path); and an event notification for a Space subscription a guest of
 //! another tenant made is not delivered, since notifications leave through
@@ -194,10 +194,10 @@ pub(crate) async fn offer(
     let reachable = state.co_hosted.reachable();
     let answered = match reach(target.local, &stanza, reachable) {
         InboundReach::Room(operation) => {
-            return rooms(state, sender, session, &target, operation, stanza).await;
+            return rooms(state, sender, session, operation, stanza).await;
         }
         InboundReach::Space(operation) => {
-            return spaces(state, sender, &target, operation, stanza).await;
+            return spaces(state, sender, operation, stanza).await;
         }
         InboundReach::ServerDiscoInfo => server_answers::disco_info(&stanza, home),
         InboundReach::ServerDiscoItems => {
@@ -231,21 +231,9 @@ async fn rooms(
     state: &WebSocketState,
     sender: &FullJid,
     session: OccupancySessionGeneration,
-    target: &CoHostedTarget,
     operation: RoomOperation,
     stanza: Stanza,
 ) -> Vec<Stanza> {
-    if target.served.local().as_str() != state.deps.auth_state.xmpp_domain {
-        return refuse(
-            &stanza,
-            StanzaError::new(
-                ErrorType::Cancel,
-                DefinedCondition::ServiceUnavailable,
-                "en",
-                "The rooms of this server do not host members of other servers yet.",
-            ),
-        );
-    }
     let (Some(host), Ok(principal)) = (
         state.co_hosted.rooms.get(),
         RemotePrincipal::co_hosted(sender),
@@ -271,21 +259,9 @@ async fn rooms(
 async fn spaces(
     state: &WebSocketState,
     sender: &FullJid,
-    target: &CoHostedTarget,
     operation: SpaceOperation,
     stanza: Stanza,
 ) -> Vec<Stanza> {
-    if target.served.local().as_str() != state.deps.auth_state.xmpp_domain {
-        return refuse(
-            &stanza,
-            StanzaError::new(
-                ErrorType::Cancel,
-                DefinedCondition::ServiceUnavailable,
-                "en",
-                "The Spaces of this server do not host members of other servers yet.",
-            ),
-        );
-    }
     let (Some(host), Ok(principal)) = (
         state.co_hosted.spaces.get(),
         RemotePrincipal::co_hosted(sender),

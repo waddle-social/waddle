@@ -10,16 +10,19 @@ use crate::permissions::{
 use crate::server::routes::websocket::ResolvedPrincipal;
 
 /// What `account` is to a decision its request reaches with `evidence`,
-/// under the account domain this deployment serves and the S2S snapshot the
-/// replica runs (ADR-0020 D1 and D8). `None` when the deployment's account
-/// domain is not canonical, which decides nothing: callers fail closed.
+/// under the account domain of the tenant that hosts `host` (a room or a
+/// Space service of it) and the S2S snapshot the replica runs (ADR-0020 D1
+/// and D8, ADR-0021). An address at no tenant of this process is the default
+/// tenant's. `None` when that account domain is not canonical, which decides
+/// nothing: callers fail closed.
 pub(crate) fn principal_witness(
     state: &WebSocketState,
+    host: &BareJid,
     account: &BareJid,
     evidence: &PrincipalEvidence,
 ) -> Option<PrincipalWitness> {
     let domain = waddle_xmpp::identity::CanonicalDomain::parse_canonical(
-        state.deps.auth_state.xmpp_domain.as_str(),
+        state.tenant_of(host).account_domain().as_str(),
     )
     .ok()?;
     Some(
@@ -40,6 +43,7 @@ pub(crate) fn principal_witness(
 /// a domain that is not admitted.
 pub(crate) fn honoured_legacy_affiliation(
     state: &WebSocketState,
+    host: &BareJid,
     account: &BareJid,
     evidence: &PrincipalEvidence,
     affiliation: Option<Affiliation>,
@@ -54,7 +58,7 @@ pub(crate) fn honoured_legacy_affiliation(
         Affiliation::Outcast => RoomAffiliation::Outcast,
         Affiliation::None => RoomAffiliation::None,
     };
-    let honoured = principal_witness(state, account, evidence)
+    let honoured = principal_witness(state, host, account, evidence)
         .map_or(RoomAffiliation::None, |witness| witness.honour(stored));
     match honoured {
         RoomAffiliation::Owner => Some(Affiliation::Owner),
@@ -129,7 +133,7 @@ pub(crate) async fn resolve_managed_channel_admission(
         allow_repairs && !remote,
     )
     .await?;
-    let affiliation = honoured_legacy_affiliation(state, user_jid, evidence, affiliation);
+    let affiliation = honoured_legacy_affiliation(state, room_jid, user_jid, evidence, affiliation);
     Ok((
         ManagedChannelAffiliation {
             affiliation,
@@ -307,7 +311,7 @@ pub async fn resolve_muc_room_archive_access_as(
     };
     let remote = matches!(evidence, PrincipalEvidence::Stream(_));
     if remote
-        && !principal_witness(state, requester, evidence)
+        && !principal_witness(state, room_jid, requester, evidence)
             .is_some_and(|witness| witness.grants_honoured())
     {
         return RoomArchiveAccess::Denied;
@@ -370,7 +374,8 @@ pub async fn resolve_muc_room_archive_access_as(
     if remote {
         if let Some(snapshot) = &snapshot {
             let stored = snapshot.room.affiliation(requester);
-            if honoured_legacy_affiliation(state, requester, evidence, Some(stored)) != Some(stored)
+            if honoured_legacy_affiliation(state, room_jid, requester, evidence, Some(stored))
+                != Some(stored)
             {
                 return RoomArchiveAccess::Denied;
             }

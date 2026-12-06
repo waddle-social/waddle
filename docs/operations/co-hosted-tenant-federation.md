@@ -58,13 +58,14 @@ authenticated the account itself.
 
 ## Limits
 
-- Only the rooms and Spaces of the default tenant
-  (`WADDLE_DEFAULT_TENANT_ID`, on waddle-next `waddle.social`) host guests.
-  The MUC and Spaces services of another tenant answer `service-unavailable`
-  (its server domain still answers discovery, listing them as it lists them
-  to a remote peer), because grant decisions are still made for the default
-  tenant's account domain alone. Lifting this depends on tenant-scoped rooms
-  and grants.
+- Every tenant hosts guests of every other tenant: the rooms and Spaces of a
+  non-default tenant take guests of the default tenant and of each other
+  non-default tenant as those of the default tenant do. The tenant is found
+  from the address a request names (its MUC or Spaces domain), and that
+  tenant's own account domain, grants, bans, membership, room settings and
+  stores decide the guest as a remote principal. Nothing is read from the
+  guest's tenant, and the host tenant's state reaches the guest only as it
+  reaches a remote peer.
 - `federation.peers` in a `WaddleTenant` is no longer read to decide who can
   reach whom. The server still refuses a malformed entry, and the operator
   still projects the field; it has no other effect.

@@ -611,7 +611,7 @@ pub(super) fn privilege_honoured_for_named(
         .iter()
         .all(|evidence| {
             crate::server::routes::websocket::handlers::presence::principal_witness(
-                state, account, evidence,
+                state, room_jid, account, evidence,
             )
             .is_some_and(|witness| witness.privilege_honoured())
         })
@@ -647,6 +647,7 @@ pub(crate) fn seats_honour_privilege(
         .all(|evidence| {
             crate::server::routes::websocket::handlers::presence::principal_witness(
                 state,
+                room_jid,
                 account,
                 &crate::permissions::host_grant::PrincipalEvidence::Stream(evidence),
             )
@@ -674,6 +675,7 @@ pub(crate) async fn seats_honour_privilege_anywhere(
     let recorded = seats.into_iter().all(|seat| {
         crate::server::routes::websocket::handlers::presence::principal_witness(
             state,
+            room_jid,
             account,
             &crate::permissions::host_grant::PrincipalEvidence::Stream(seat.evidence),
         )
