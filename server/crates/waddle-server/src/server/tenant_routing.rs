@@ -38,8 +38,8 @@ use crate::auth::ProviderRegistry;
 use crate::server::declared_rooms::DeclaredRooms;
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenancy_bootstrap::{
-    extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
-    RejectedManifestFile, TenantManifestSpec,
+    extract_openfga_store_refs, ManifestScanner, ManifestSet, RejectedManifestFile,
+    TenantManifestSpec,
 };
 use crate::server::tenant_admins::{TenantAdmins, TenantAdminsError};
 use crate::server::tenant_calls::{calls_policy_from_spec, InvalidTenantCalls};
@@ -50,7 +50,8 @@ use crate::server::tenant_sfu::{
     build_dedicated_sfu, sfu_config_from_spec, DedicatedSfu, TenantSfuEnvironment,
 };
 
-/// Default poll interval for `/etc/waddle/tenants` ConfigMap hot-reload.
+/// Poll interval for `/etc/waddle/tenants` hot-reload when no filesystem
+/// watcher runs, and the cadence at which a transient failure is retried.
 pub const TENANTS_DIR_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Resolved tenant identity and per-host public URLs attached to an HTTP request
@@ -1749,38 +1750,111 @@ pub async fn reconcile_tenants_dir_once(
     tenant_storage: Option<&dyn TenantStorageProvisioner>,
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
 ) -> anyhow::Result<TenantsReloadOutcome> {
-    let current_digest = hash_tenants_dir(tenants_dir).await?;
-    if resolver.reload_not_due(current_digest, *last_digest) {
-        return Ok(TenantsReloadOutcome::Unchanged);
+    let mut reloader = TenantsReloader::new(tenants_dir.to_path_buf(), *last_digest);
+    let outcome = reloader
+        .reconcile(true, resolver, tenant_storage, permission_backend)
+        .await;
+    *last_digest = reloader.last_digest;
+    outcome
+}
+
+/// The state a tenants-directory reload carries from one pass to the next, so
+/// a pass reads only the manifests that changed and provisions only the
+/// tenants whose manifest changed.
+#[derive(Debug)]
+pub struct TenantsReloader {
+    dir: PathBuf,
+    last_digest: Option<[u8; 32]>,
+    scanner: ManifestScanner,
+    /// The digest of the manifest each tenant was last provisioned from.
+    provisioned: HashMap<TenantId, [u8; 32]>,
+}
+
+impl TenantsReloader {
+    pub fn new(dir: PathBuf, applied_digest: Option<[u8; 32]>) -> Self {
+        Self {
+            dir,
+            last_digest: applied_digest,
+            scanner: ManifestScanner::default(),
+            provisioned: HashMap::new(),
+        }
     }
 
-    let Some(set) = load_tenant_manifest_set(tenants_dir).await? else {
-        *last_digest = None;
-        resolver.clear_reload_retry();
-        return Ok(TenantsReloadOutcome::Unchanged);
-    };
-    let digest = set.digest;
-    match reload_manifest_set(
-        &set,
-        resolver,
-        tenant_storage,
-        permission_backend,
-        tenants_dir,
-    )
-    .await
-    {
-        Ok((outcome, transient)) => {
-            if transient {
-                resolver.note_reload_failure(Some(digest));
-            } else {
-                *last_digest = Some(digest);
-                resolver.clear_reload_retry();
+    /// Read the directory once so the first change reads only what it
+    /// changed. When it is the directory `applied_digest` names, the tenants
+    /// the server booted with are known to be provisioned.
+    pub async fn prime(&mut self, resolver: &TenantHostResolver) {
+        let scan = match self.scanner.scan(&self.dir, true).await {
+            Ok(Some(scan)) => scan,
+            Ok(None) => return,
+            Err(err) => {
+                warn!(%err, dir = %self.dir.display(), "could not read WADDLE_TENANTS_DIR to prime the hot-reloader");
+                return;
             }
-            Ok(outcome)
+        };
+        if Some(scan.digest) != self.last_digest {
+            return;
         }
-        Err(err) => {
-            resolver.note_reload_failure(Some(digest));
-            Err(err)
+        let Ok(serving) = resolver.snapshot().map(|table| table.tenant_ids().clone()) else {
+            return;
+        };
+        for (tenant_id, digest) in scan.into_set().spec_digests {
+            if let Ok(tenant_id) = TenantId::parse(&tenant_id) {
+                if serving.contains(&tenant_id) {
+                    self.provisioned.insert(tenant_id, digest);
+                }
+            }
+        }
+    }
+
+    /// Perform one reload pass. `full` reads every file again instead of
+    /// trusting what the last pass remembers of the unchanged ones.
+    pub async fn reconcile(
+        &mut self,
+        full: bool,
+        resolver: &TenantHostResolver,
+        tenant_storage: Option<&dyn TenantStorageProvisioner>,
+        permission_backend: Option<&Arc<dyn PermissionBackend>>,
+    ) -> anyhow::Result<TenantsReloadOutcome> {
+        if full {
+            self.provisioned.clear();
+        }
+        let scan = self.scanner.scan(&self.dir, full).await?;
+        let current_digest = scan.as_ref().map(|scan| scan.digest);
+        if resolver.reload_not_due(current_digest, self.last_digest) {
+            return Ok(TenantsReloadOutcome::Unchanged);
+        }
+        let Some(scan) = scan else {
+            self.last_digest = None;
+            self.provisioned.clear();
+            resolver.clear_reload_retry();
+            return Ok(TenantsReloadOutcome::Unchanged);
+        };
+        let set = scan.into_set();
+        let digest = set.digest;
+        match reload_manifest_set(
+            &set,
+            resolver,
+            tenant_storage,
+            permission_backend,
+            &self.dir,
+            &mut self.provisioned,
+        )
+        .await
+        {
+            Ok((outcome, transient)) => {
+                if transient {
+                    resolver.note_reload_failure(Some(digest));
+                } else {
+                    self.last_digest = Some(digest);
+                    resolver.clear_reload_retry();
+                }
+                Ok(outcome)
+            }
+            Err(err) => {
+                resolver.note_reload_failure(Some(digest));
+                Err(err)
+            }
         }
     }
 }
@@ -1793,6 +1867,7 @@ async fn reload_manifest_set(
     tenant_storage: Option<&dyn TenantStorageProvisioner>,
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
     tenants_dir: &Path,
+    provisioned: &mut HashMap<TenantId, [u8; 32]>,
 ) -> anyhow::Result<(TenantsReloadOutcome, bool)> {
     let default_id = resolver.fallback.tenant_id.clone();
     if let Some(file) = resolver.default_tenant_file_rejection(&set.rejected_files) {
@@ -1847,10 +1922,20 @@ async fn reload_manifest_set(
             if done.contains(&tenant_id) {
                 continue;
             }
+            // A tenant whose manifest is the one it was last provisioned
+            // from has nothing to provision.
+            let spec_digest = set.spec_digests.get(&spec.tenant_id).copied();
+            if spec_digest.is_some() && provisioned.get(&tenant_id) == spec_digest.as_ref() {
+                done.insert(tenant_id);
+                continue;
+            }
             match provision_manifest_tenant(&spec, &tenant_id, tenant_storage, permission_backend)
                 .await
             {
                 Ok(()) => {
+                    if let Some(digest) = spec_digest {
+                        provisioned.insert(tenant_id.clone(), digest);
+                    }
                     done.insert(tenant_id);
                 }
                 Err(err) if tenant_id == default_id => {
@@ -1860,6 +1945,7 @@ async fn reload_manifest_set(
                 }
                 Err(err) => {
                     warn!(%tenant_id, %err, "failed to provision tenant during reload");
+                    provisioned.remove(&tenant_id);
                     failed.push(tenant_id);
                 }
             }
@@ -1898,6 +1984,9 @@ async fn reload_manifest_set(
 
     resolver.replace_table(next_table);
 
+    for removed in previous_tenants.difference(&next_tenants) {
+        provisioned.remove(removed);
+    }
     if let Some(storage) = tenant_storage {
         for removed in previous_tenants.difference(&next_tenants) {
             if *removed == resolver.fallback.tenant_id {
@@ -1926,7 +2015,37 @@ async fn reload_manifest_set(
     ))
 }
 
-/// Spawn the background 5s `/etc/waddle/tenants` hot-reloader task.
+/// Timing of the background tenants-directory reloader.
+#[derive(Debug, Clone, Copy)]
+pub struct TenantsReloaderConfig {
+    /// Quiet time after a filesystem event before the directory is read, so a
+    /// burst of events (a ConfigMap update rewrites every file) is one pass.
+    pub debounce: Duration,
+    /// Longest a continuous burst of events may postpone the pass.
+    pub max_debounce: Duration,
+    /// Poll interval used while no filesystem watcher runs.
+    pub poll_interval: Duration,
+    /// Interval of the full re-read that backs up missed events.
+    pub resync_interval: Duration,
+    /// How often a transient failure is checked for being due a retry.
+    pub retry_interval: Duration,
+}
+
+impl TenantsReloaderConfig {
+    pub const fn with_resync(resync_interval: Duration) -> Self {
+        Self {
+            debounce: Duration::from_millis(250),
+            max_debounce: Duration::from_secs(2),
+            poll_interval: TENANTS_DIR_RELOAD_INTERVAL,
+            resync_interval,
+            retry_interval: TENANTS_DIR_RELOAD_INTERVAL,
+        }
+    }
+}
+
+/// Spawn the background `WADDLE_TENANTS_DIR` hot-reloader: event-driven by a
+/// filesystem watcher, with a full resync every `resync_interval`, and
+/// polling every [`TENANTS_DIR_RELOAD_INTERVAL`] if the watcher cannot run.
 pub fn spawn_tenants_dir_reloader(
     tenants_dir: PathBuf,
     initial_digest: Option<[u8; 32]>,
@@ -1934,33 +2053,176 @@ pub fn spawn_tenants_dir_reloader(
     tenant_storage: Option<Arc<dyn TenantStorageProvisioner>>,
     permission_backend: Option<Arc<dyn PermissionBackend>>,
     stop_token: CancellationToken,
+    resync_interval: Duration,
 ) {
+    spawn_tenants_dir_reloader_with(
+        TenantsReloaderConfig::with_resync(resync_interval),
+        tenants_dir,
+        initial_digest,
+        resolver,
+        tenant_storage,
+        permission_backend,
+        stop_token,
+    );
+}
+
+/// [`spawn_tenants_dir_reloader`] with explicit timing.
+pub fn spawn_tenants_dir_reloader_with(
+    config: TenantsReloaderConfig,
+    tenants_dir: PathBuf,
+    initial_digest: Option<[u8; 32]>,
+    resolver: Arc<TenantHostResolver>,
+    tenant_storage: Option<Arc<dyn TenantStorageProvisioner>>,
+    permission_backend: Option<Arc<dyn PermissionBackend>>,
+    stop_token: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last_digest = initial_digest;
-        let mut ticker = tokio::time::interval(TENANTS_DIR_RELOAD_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Consume the immediate first tick so startup does not re-scan at t=0.
-        ticker.tick().await;
+        let mut reloader = TenantsReloader::new(tenants_dir.clone(), initial_digest);
+        reloader.prime(&resolver).await;
+        let mut watcher = start_watcher(&tenants_dir, true);
+        let mut resync = tokio::time::interval_at(
+            tokio::time::Instant::now() + config.resync_interval,
+            config.resync_interval,
+        );
+        resync.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut timer = tokio::time::interval_at(
+            tokio::time::Instant::now() + config.poll_interval.min(config.retry_interval),
+            if watcher.is_some() {
+                config.retry_interval
+            } else {
+                config.poll_interval
+            },
+        );
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
+            // Why a pass runs, and whether it re-reads every file.
+            let full = tokio::select! {
                 () = stop_token.cancelled() => {
                     info!("Stopping WADDLE_TENANTS_DIR hot-reloader");
                     break;
                 }
-                _ = ticker.tick() => {
-                    if let Err(err) = reconcile_tenants_dir_once(
-                        &tenants_dir,
-                        &mut last_digest,
-                        &resolver,
-                        tenant_storage.as_deref(),
-                        permission_backend.as_ref(),
-                    )
-                    .await
-                    {
-                        warn!(%err, dir = %tenants_dir.display(), "WADDLE_TENANTS_DIR hot-reload failed; retaining previous routing table");
+                signal = next_watch_signal(&mut watcher) => match signal {
+                    Some(()) => {
+                        if let Some(watch) = watcher.as_mut() {
+                            watch.settle(config.debounce, config.max_debounce).await;
+                        }
+                        false
                     }
-                }
+                    None => {
+                        warn!(dir = %tenants_dir.display(), "WADDLE_TENANTS_DIR watcher stopped; polling instead");
+                        watcher = None;
+                        timer = tokio::time::interval(config.poll_interval);
+                        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        continue;
+                    }
+                },
+                _ = resync.tick() => true,
+                _ = timer.tick() => match &watcher {
+                    // Watching: the tick only retries a transient failure.
+                    Some(_) if !resolver.reload_retry_pending() => continue,
+                    Some(_) => false,
+                    // Polling: look again for a way to watch, which also
+                    // covers the changes missed meanwhile.
+                    None => match start_watcher(&tenants_dir, false) {
+                        Some(watch) => {
+                            info!(dir = %tenants_dir.display(), "WADDLE_TENANTS_DIR watcher started; no longer polling");
+                            watcher = Some(watch);
+                            timer = tokio::time::interval_at(
+                                tokio::time::Instant::now() + config.retry_interval,
+                                config.retry_interval,
+                            );
+                            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                            true
+                        }
+                        None => false,
+                    },
+                },
+            };
+            if let Err(err) = reloader
+                .reconcile(
+                    full,
+                    &resolver,
+                    tenant_storage.as_deref(),
+                    permission_backend.as_ref(),
+                )
+                .await
+            {
+                warn!(%err, dir = %tenants_dir.display(), "WADDLE_TENANTS_DIR hot-reload failed; retaining previous routing table");
             }
         }
-    });
+    })
+}
+
+fn start_watcher(dir: &Path, announce: bool) -> Option<TenantsDirWatcher> {
+    match TenantsDirWatcher::start(dir) {
+        Ok(watcher) => Some(watcher),
+        Err(err) => {
+            if announce {
+                warn!(%err, dir = %dir.display(), interval = ?TENANTS_DIR_RELOAD_INTERVAL, "cannot watch WADDLE_TENANTS_DIR; polling it instead");
+            }
+            None
+        }
+    }
+}
+
+/// The next filesystem signal, or pending for ever while no watcher runs.
+/// `None` means the watcher is gone.
+async fn next_watch_signal(watcher: &mut Option<TenantsDirWatcher>) -> Option<()> {
+    match watcher {
+        Some(watch) => watch.signals.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A filesystem watcher on the tenants directory. Any change inside it (a
+/// file written, replaced or removed, or a Kubernetes volume swapping its
+/// `..data` symlink) is a signal to look again; it carries no detail, because
+/// the scan finds out what changed.
+struct TenantsDirWatcher {
+    _watcher: notify::RecommendedWatcher,
+    signals: tokio::sync::mpsc::UnboundedReceiver<()>,
+}
+
+impl TenantsDirWatcher {
+    fn start(dir: &Path) -> notify::Result<Self> {
+        use notify::Watcher as _;
+        let (tx, signals) = tokio::sync::mpsc::unbounded_channel();
+        let mut watcher = notify::recommended_watcher(
+            move |event: notify::Result<notify::Event>| {
+                match event {
+                    // Reading the manifests is not a change to them.
+                    Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
+                    Ok(_) => {
+                        let _ = tx.send(());
+                    }
+                    Err(err) => {
+                        warn!(%err, "WADDLE_TENANTS_DIR watcher error; reading the directory again");
+                        let _ = tx.send(());
+                    }
+                }
+            },
+        )?;
+        watcher.watch(dir, notify::RecursiveMode::NonRecursive)?;
+        Ok(Self {
+            _watcher: watcher,
+            signals,
+        })
+    }
+
+    /// Wait until the events stop for `quiet`, or `max` has passed, then
+    /// discard those that queued meanwhile: one pass covers them all.
+    async fn settle(&mut self, quiet: Duration, max: Duration) {
+        let give_up = tokio::time::Instant::now() + max;
+        loop {
+            let wait = quiet.min(give_up.saturating_duration_since(tokio::time::Instant::now()));
+            if wait.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(wait, self.signals.recv()).await {
+                Ok(Some(())) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        while self.signals.try_recv().is_ok() {}
+    }
 }
