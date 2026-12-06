@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943034,
+    "build": 29943133,
     "version": "0.1.0",
-    "length": 55306228,
-    "edSignature": "aFfQd0bAufalOnV1SnmJ/3dtGVqybe5jU0e1nhgc6ZH8DCQ70jfB3MuD1f4ehJPYrLx4AWz7zcinGEmSYe7YAQ==",
+    "length": 55305735,
+    "edSignature": "cecm7TshVQ9AL4RwsJVTJ4DYCbWOw5XJtAW9XnNVDZTM0kR54iMUI0xywmPmlG6u0arJGM9BR7Tt1gdKq3xMBw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943034-4fabaff/waddle-macos.dmg",
-    "notes": "fix(server): vendor prescience on tonic 0.14 so ring leaves the dependency graph (#3263)",
-    "publishedAt": "2026-12-06T18:42:33.567Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943133-fd8ae2a/waddle-macos.dmg",
+    "notes": "fix(server): satisfy clippy after the dependency update (#3290)",
+    "publishedAt": "2026-12-06T20:21:27.844Z"
   }
 }
