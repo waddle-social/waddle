@@ -11,7 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use waddle_server::db::Database;
 use waddle_server::db_params;
 use waddle_server::pubsub::DatabasePubSubStorage;
@@ -58,12 +58,12 @@ fn device(platform: PushDevicePlatform, node: &str) -> PushDeviceRegistration {
     if platform != PushDevicePlatform::Fcm {
         return registration;
     }
-    let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
     let auth: [u8; 16] = rand::random();
     registration
         .with_provider_token(Some("fcm-token-device".to_string()))
         .with_provider_key_material(Some(
-            URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes()),
+            URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()),
         ))
         .with_provider_auth(Some(URL_SAFE_NO_PAD.encode(auth)))
 }

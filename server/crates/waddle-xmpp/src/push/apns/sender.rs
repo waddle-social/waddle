@@ -314,7 +314,6 @@ mod tests {
     };
     use crate::push::apns::{ApnsKeyId, ApnsTeamId};
     use crate::push::envelope::NotificationClass;
-    use p256::elliptic_curve::rand_core::OsRng;
     use p256::pkcs8::EncodePrivateKey;
     use std::sync::Arc;
 
@@ -339,7 +338,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let pem = p256::SecretKey::random(&mut OsRng)
+            let pem = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
                 .to_pkcs8_pem(Default::default())
                 .expect("pem");
             let signer = CachingApnsTokenSigner::from_pkcs8_pem(

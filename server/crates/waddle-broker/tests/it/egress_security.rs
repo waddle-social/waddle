@@ -11,7 +11,6 @@ use async_trait::async_trait;
 use chrono::Utc;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::rand_core::OsRng;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::json;
@@ -739,12 +738,8 @@ async fn egress_error_strip_discards_upstream_error_bodies_and_headers_end_to_en
         .expect("tuple");
 
     let device_keys = Arc::new(DeviceKeyRegistry::new());
-    let sk = SigningKey::random(&mut OsRng);
-    let pubkey_sec1 = sk
-        .verifying_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec();
+    let sk = <SigningKey as p256::elliptic_curve::Generate>::generate();
+    let pubkey_sec1 = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
     let jkt = p256_jwk_thumbprint(&pubkey_sec1).expect("jkt");
     let dev_id = Uuid::new_v4();
     let now = Utc::now().timestamp_millis();
