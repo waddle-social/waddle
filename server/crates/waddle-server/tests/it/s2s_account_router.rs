@@ -1008,7 +1008,7 @@ async fn only_the_reviewed_profile_reads_of_a_bare_jid_reach_the_account_side() 
         id: "set".to_owned(),
         payload: Element::builder("vCard", NS_VCARD).build(),
     };
-    let other_node = items_get(BOB_PHONE, ALICE, "other", "urn:xmpp:avatar:metadata");
+    let other_node = items_get(BOB_PHONE, ALICE, "other", "http://jabber.org/protocol/tune");
     let mut extra_payload = items_payload(NS_PUBSUB, NS_NICK_NODE);
     extra_payload.append_child(Element::builder("subscriptions", NS_PUBSUB).build());
     let extra_child = Iq::Get {
