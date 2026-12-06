@@ -80,15 +80,16 @@ def plan(live, desired):
         raise ValueError("Unexpected fields in ruleset rules")
     queues = [r for r in rules if r["type"] == "merge_queue"]
     queue = desired["merge_queue"]
-    smoke = desired["required_status_check"]
+    required = desired["required_status_checks"]
     if len(queues) != 1 or queues[0].get("parameters", {}).keys() != queue.keys():
         raise ValueError("Expected a single merge_queue rule with the declared parameter names")
     current = queues[0]["parameters"]
     body = deepcopy({k: live[k] for k in WRITABLE})
     next(r for r in body["rules"] if r["type"] == "merge_queue")["parameters"] = queue
     changes = [f"{key}: {current[key]} -> {value}" for key, value in queue.items() if current[key] != value]
-    if add_required_check(body["rules"], smoke):
-        changes.append(f"Require {smoke['context']} from GitHub App {smoke['integration_id']}")
+    for check in required:
+        if add_required_check(body["rules"], check):
+            changes.append(f"Require {check['context']} from GitHub App {check['integration_id']}")
     fingerprint = json.dumps([{**live, **comparable({k: live[k] for k in WRITABLE})}, desired],
                              sort_keys=True, separators=(",", ":"))
     return changes, body, hashlib.sha256(fingerprint.encode()).hexdigest()

@@ -236,7 +236,13 @@ test("every ordinary PR has exactly one unfiltered read-only smoke job", () => {
     const { on } = Bun.YAML.parse(readFileSync(join(workflows, file), "utf8"));
     return Array.isArray(on) ? on.includes("pull_request") : on === "pull_request" || Object.hasOwn(on, "pull_request");
   });
-  expect(pullRequests).toEqual(["waddle-pr-smoke.yml"]);
+  // The pass-through supplies the required `integration` context on PRs only.
+  expect(pullRequests.sort()).toEqual(["waddle-integration-pr.yml", "waddle-pr-smoke.yml"]);
+  const stub = Bun.YAML.parse(readFileSync(join(workflows, "waddle-integration-pr.yml"), "utf8"));
+  expect(Object.keys(stub.on)).toEqual(["pull_request"]);
+  expect(Object.keys(stub.jobs)).toEqual(["integration"]);
+  expect(stub.jobs.integration.name).toBe("integration");
+  pullRequests.splice(0, pullRequests.length, "waddle-pr-smoke.yml");
   const smoke = Bun.YAML.parse(readFileSync(join(workflows, pullRequests[0]), "utf8"));
   expect(smoke.on.pull_request ?? {}).toEqual({});
   expect(smoke.on.merge_group).toEqual({ types: ["checks_requested"] });

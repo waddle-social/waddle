@@ -6,7 +6,13 @@ import (
 )
 
 let policy = {
-	required_status_check: {context: "PR smoke", integration_id: 15368}
+	// "PR smoke" runs on PRs and merge groups. "integration" aggregates the
+	// combined-candidate lanes on merge groups; a pass-through job with the same
+	// name satisfies it on the PR itself (waddle-integration-pr.yml).
+	required_status_checks: [
+		{context: "PR smoke", integration_id: 15368},
+		{context: "integration", integration_id: 15368},
+	]
 	merge_queue: {
 		merge_method:                      "SQUASH"
 		grouping_strategy:                 "HEADGREEN"

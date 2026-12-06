@@ -1,0 +1,18 @@
+# Pull requests cannot run the combined-candidate lanes, but the main ruleset
+# requires the `integration` check so the merge queue blocks on them. This
+# pass-through gives a PR the context it needs to enter the queue. It must never
+# run on merge_group: waddle-integration.yml owns `integration` there.
+name: waddle-integration-pr
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  integration:
+    name: integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Combined-candidate verification runs in the merge queue (waddle-integration.yml)."

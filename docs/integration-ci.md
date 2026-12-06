@@ -14,7 +14,7 @@ activation, not for the pre-production merge stack. Under the
 this CI-changing PR may merge only after exact-head review, successful hosted CI,
 and the existing merge queue. The later
 [CI review-gate override](https://github.com/waddle-social/waddle/issues/2047#issuecomment-6542325475)
-removed the separate human-review prerequisite. The [repository queue policy](../infrastructure/github/README.md) can require the fast `PR smoke` check so GitHub requests merge-group CI. Heavy integration results report independently and may still be running when main advances.
+removed the separate human-review prerequisite. The [repository queue policy](../infrastructure/github/README.md) can require the fast `PR smoke` check so GitHub requests merge-group CI. The `integration` aggregate is a required check: the queue waits for it, so a candidate that fails to compile, lint or test never reaches main.
 
 ## Coverage and candidate identity
 
@@ -141,8 +141,7 @@ On a PR that edits the workflow graph, the smoke job checks generated workflow
 parity and runs the planner contracts. The merge-group planner also checks the
 cuenv adapter and bootstrap contracts. Server `checkCiDrift` runs as part of
 the deeper project verification. With the repository queue policy applied, the
-queue waits for `PR smoke`. The combined candidate's integration results
-report separately. Several expensive jobs can overlap after their smoke checks
+queue waits for `PR smoke` and `integration`. Several expensive jobs can overlap after their smoke checks
 finish. Integration runners have no cross-ref Nix store cache beyond Hestia, which can
 increase compile and download time. The original cuenv reporter only uses
 check/PR write permissions for optional notifications; notification failures are

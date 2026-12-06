@@ -33,7 +33,7 @@ class RulesetRequestTest(unittest.TestCase):
 class MergeQueueTest(unittest.TestCase):
     def setUp(self):
         self.smoke = {"context": "PR smoke", "integration_id": 15368}
-        self.desired = {"merge_queue": {"min_entries_to_merge_wait_minutes": 30}, "required_status_check": self.smoke}
+        self.desired = {"merge_queue": {"min_entries_to_merge_wait_minutes": 30}, "required_status_checks": [self.smoke]}
         self.status_check = {"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": "CI", "integration_id": 15368}],
             "strict_required_status_checks_policy": False,
