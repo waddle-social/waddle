@@ -9,8 +9,8 @@
 //! channel binding guarantees that a stale pod cannot forge or replay another
 //! pod's proof on its own TLS connection.
 
-use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use thiserror::Error;
 
 use crate::identity::{HolderInstance, IncarnationPubKey, SpiffeId, TlsExporterProof};

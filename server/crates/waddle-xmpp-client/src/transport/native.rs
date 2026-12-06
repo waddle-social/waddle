@@ -303,10 +303,7 @@ pub(super) fn rustls_connector() -> ClientResult<Connector> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    // Deprecated in rustls 0.23.48 for lacking post-quantum key exchange. Kept
-    // until the aws-lc-rs provider is viable for the Android NDK build.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = Arc::new(
         rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

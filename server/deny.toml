@@ -1,0 +1,30 @@
+# cargo-deny policy. `bans` and `sources` run offline in the nix check
+# `waddle-server-deny`; `advisories` fetches the RustSec database and runs in
+# the scheduled `waddle-rustsec` workflow.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+# `ring` has no post-quantum key exchange (rustls 0.23.48 deprecates its
+# provider). Waddle's own TLS and crypto use aws-lc-rs. ring stays in the
+# graph only as an optional backend that third-party crates enable on rustls
+# and rustls-webpki: `tonic` 0.12 (via `prescience`, the SpiceDB client) turns
+# on tokio-rustls' ring feature, and webpki certificate-path code can use it.
+# Direct dependents other than those two fail the check.
+[[bans.deny]]
+crate = "ring"
+wrappers = ["rustls", "rustls-webpki"]
+reason = "no post-quantum support; use aws-lc-rs"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

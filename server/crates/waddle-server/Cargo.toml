@@ -152,7 +152,7 @@ mimalloc = { version = "0.1", default-features = false }
 waddle-extensions = { path = "../waddle-extensions", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = "0.26"
-rcgen = "0.13"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 tokio-tungstenite = { workspace = true }
 # Shared WebSocket integration-test harness (TestServer + WsXmppClient).
 # A separate library crate so per-test-binary `dead_code` lints cannot
