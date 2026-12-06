@@ -334,6 +334,10 @@ pub(super) async fn dispatch_fcm_device(
             log_skip(parsed, ATTEMPT_STATUS_FCM_PAYLOAD_TOO_LARGE);
             return FcmAttempt::failed(ATTEMPT_STATUS_FCM_PAYLOAD_TOO_LARGE, error.to_string());
         }
+        Err(error @ PushSealError::InvalidPublicKey) => {
+            log_skip(parsed, ATTEMPT_STATUS_FCM_INVALID_KEYS);
+            return FcmAttempt::failed(ATTEMPT_STATUS_FCM_INVALID_KEYS, error.to_string());
+        }
         Err(error) => {
             log_skip(parsed, ATTEMPT_STATUS_FCM_INTERNAL_ERROR);
             return FcmAttempt::failed(

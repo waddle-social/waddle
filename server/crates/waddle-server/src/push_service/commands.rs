@@ -788,20 +788,20 @@ mod tests {
 
     #[test]
     fn parse_fcm_request_carries_token_and_seal_key() {
-        let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
+        let seal_key = crate::push_service::test_support::fcm_seal_key();
         let request =
-            parse_register_request(&fcm_form("fcm-reg-token", &keys.seal_key)).expect("parses");
+            parse_register_request(&fcm_form("fcm-reg-token", &seal_key)).expect("parses");
         match request {
             RegisterDeviceRequest::Fcm {
                 app_id,
                 environment,
                 registration_token,
-                seal_key,
+                seal_key: key,
             } => {
                 assert_eq!(app_id, "social.waddle.android");
                 assert_eq!(environment, PushDeviceEnvironment::Production);
                 assert_eq!(registration_token.as_str(), "fcm-reg-token");
-                assert_eq!(seal_key.as_str(), keys.seal_key);
+                assert_eq!(key.as_str(), seal_key);
             }
             other => panic!("expected Fcm, got {other:?}"),
         }
@@ -821,8 +821,8 @@ mod tests {
 
     #[test]
     fn parse_fcm_request_rejects_malformed_token_and_seal_key() {
-        let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
-        let err = parse_register_request(&fcm_form("not a token", &keys.seal_key))
+        let seal_key = crate::push_service::test_support::fcm_seal_key();
+        let err = parse_register_request(&fcm_form("not a token", &seal_key))
             .expect_err("token with a space must reject");
         assert!(err.contains(FIELD_FCM_TOKEN), "{err}");
         for bad in ["not*base64", "c2hvcnQ"] {
@@ -834,9 +834,9 @@ mod tests {
 
     #[test]
     fn fcm_registration_seals_token_and_key_and_stores_no_auth() {
-        let keys = crate::push_service::test_support::FcmEnvelopeKeys::generate();
+        let seal_key = crate::push_service::test_support::fcm_seal_key();
         let request =
-            parse_register_request(&fcm_form("fcm-reg-token", &keys.seal_key)).expect("parses");
+            parse_register_request(&fcm_form("fcm-reg-token", &seal_key)).expect("parses");
         let registration = build_registration(&request, "device-1", "node-1");
         assert_eq!(
             registration.provider_token.as_deref(),
@@ -844,7 +844,7 @@ mod tests {
         );
         assert_eq!(
             registration.provider_key_material.as_deref(),
-            Some(keys.seal_key.as_str())
+            Some(seal_key.as_str())
         );
         assert_eq!(registration.provider_auth, None);
         assert_eq!(registration.provider_endpoint, None);
@@ -965,8 +965,7 @@ mod tests {
             FIELD_WEB_PUSH_AUTH,
             FIELD_APNS_TOKEN,
             FIELD_FCM_TOKEN,
-            FIELD_FCM_P256DH,
-            FIELD_FCM_AUTH,
+            FIELD_FCM_SEAL_KEY,
         ] {
             assert!(
                 form.field(var).is_some(),

@@ -7695,6 +7695,7 @@ dependencies = [
  "waddle-xmpp-client",
  "waddle-xmpp-core",
  "xmpp-parsers",
+ "zeroize",
 ]
 
 [[package]]

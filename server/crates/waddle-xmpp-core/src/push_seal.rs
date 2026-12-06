@@ -112,14 +112,18 @@ impl PushSealPublicKey {
     /// Validate a 1216-byte X-Wing encapsulation key.
     ///
     /// # Errors
-    /// [`PushSealError::InvalidPublicKey`] for a wrong length or an
-    /// ML-KEM key that fails the FIPS 203 check.
+    /// [`PushSealError::InvalidPublicKey`] for a wrong length, an
+    /// ML-KEM key that fails the FIPS 203 check, or an X25519 key that
+    /// no agreement accepts (a low-order point), so a key that could
+    /// never be sealed to is refused up front.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PushSealError> {
         if bytes.len() != PUBLIC_KEY_LEN {
             return Err(PushSealError::InvalidPublicKey);
         }
-        EncapsulationKey::new(&ML_KEM_768, &bytes[..ML_KEM_PUBLIC_KEY_LEN])
-            .map_err(|_| PushSealError::InvalidPublicKey)?;
+        let (pk_m, pk_x) = bytes.split_at(ML_KEM_PUBLIC_KEY_LEN);
+        EncapsulationKey::new(&ML_KEM_768, pk_m).map_err(|_| PushSealError::InvalidPublicKey)?;
+        let probe = agreement::PrivateKey::generate(&X25519)?;
+        x25519_agree(&probe, pk_x).map_err(|_| PushSealError::InvalidPublicKey)?;
         Ok(Self(bytes.into()))
     }
 
@@ -404,6 +408,17 @@ mod tests {
             base64url_len + "payload".len() <= FCM_MAX_DATA,
             "{base64url_len}"
         );
+    }
+
+    #[test]
+    fn low_order_x25519_half_is_rejected_at_parse() {
+        let (_, public) = pair();
+        let mut bytes = public.as_bytes().to_vec();
+        bytes[ML_KEM_PUBLIC_KEY_LEN..].fill(0);
+        assert!(matches!(
+            PushSealPublicKey::from_bytes(&bytes),
+            Err(PushSealError::InvalidPublicKey)
+        ));
     }
 
     #[test]

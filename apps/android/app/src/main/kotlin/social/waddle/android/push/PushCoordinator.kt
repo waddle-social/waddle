@@ -195,7 +195,7 @@ class PushCoordinator(
             val held = heldFcmEndpoint()
             // Keep the keys while they still open; a new install, a
             // restored backup or a lost keystore key gets fresh ones.
-            val usable = held?.takeIf { keyWrapper.unwrap(it.wrappedPrivateKey) != null }
+            val usable = held?.takeIf { keyWrapper.unwrap(it.wrappedPrivateKey)?.also { key -> key.fill(0) } != null }
             if (usable?.token == token) return
             val endpoint = usable?.copy(token = token)
                 ?: FcmEnvelopeKeys.generate(keyWrapper, envelopeCrypto)?.let { keys ->

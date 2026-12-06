@@ -38,6 +38,7 @@ pub fn push_seal_generate() -> Option<WaddlePushSealKeyPair> {
 /// logged, never the bytes.
 #[uniffi::export]
 pub fn push_seal_open(private_key: Vec<u8>, payload: String) -> Option<Vec<u8>> {
+    let private_key = zeroize::Zeroizing::new(private_key);
     let opened = PushSealPrivateKey::from_bytes(&private_key).and_then(|key| {
         let sealed = URL_SAFE_NO_PAD
             .decode(payload.trim_end_matches('='))
