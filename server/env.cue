@@ -1480,8 +1480,9 @@ schema.#Project & {
 					# jev-judgments observer is the deliberately released artifact
 					# pinned in observer-release.json.
 					ai_chatbot_digest="$(oras resolve "ghcr.io/waddle-social/waddle/extensions/ai-chatbot:sha-${SHORT_SHA}")"
+					github_digest="$(oras resolve "ghcr.io/waddle-social/waddle/extensions/github:sha-${SHORT_SHA}")"
 					jev_judgments_digest="$(python3 scripts/observer_release.py digest)"
-					for ext_digest in "${ai_chatbot_digest}" "${jev_judgments_digest}"; do
+					for ext_digest in "${ai_chatbot_digest}" "${github_digest}" "${jev_judgments_digest}"; do
 					  if ! [[ "${ext_digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || [ "${ext_digest}" = "${placeholder_digest}" ]; then
 					    echo "Invalid extension digest: ${ext_digest}" >&2
 					    exit 1
@@ -1490,10 +1491,10 @@ schema.#Project & {
 
 					stage="$(mktemp -d)"
 					cp ../infrastructure/waddle.cloud/gitops/waddle-next-server-image/*.yaml "${stage}/"
-					DIGEST="${digest}" FULL_SHA="${FULL_SHA}" AI_CHATBOT_DIGEST="${ai_chatbot_digest}" JEV_JUDGMENTS_DIGEST="${jev_judgments_digest}" yq -i '.data.WADDLE_NEXT_SERVER_IMAGE_DIGEST = strenv(DIGEST) | .data.WADDLE_NEXT_SERVER_GIT_SHA = strenv(FULL_SHA) | .data.WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST = strenv(AI_CHATBOT_DIGEST) | .data.WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST = strenv(JEV_JUDGMENTS_DIGEST)' "${stage}/configmap.yaml"
+					DIGEST="${digest}" FULL_SHA="${FULL_SHA}" AI_CHATBOT_DIGEST="${ai_chatbot_digest}" GITHUB_DIGEST="${github_digest}" JEV_JUDGMENTS_DIGEST="${jev_judgments_digest}" yq -i '.data.WADDLE_NEXT_SERVER_IMAGE_DIGEST = strenv(DIGEST) | .data.WADDLE_NEXT_SERVER_GIT_SHA = strenv(FULL_SHA) | .data.WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST = strenv(AI_CHATBOT_DIGEST) | .data.WADDLE_NEXT_EXT_GITHUB_DIGEST = strenv(GITHUB_DIGEST) | .data.WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST = strenv(JEV_JUDGMENTS_DIGEST)' "${stage}/configmap.yaml"
 					render="$(mktemp)"
 					kubectl kustomize "${stage}" > "${render}"
-					yq -e "select(.kind == \"ConfigMap\" and .metadata.name == \"waddle-next-server-image\" and .metadata.namespace == \"flux-system\") | .data.WADDLE_NEXT_SERVER_IMAGE_DIGEST == \"${digest}\" and .data.WADDLE_NEXT_SERVER_GIT_SHA == \"${FULL_SHA}\" and .data.WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST == \"${ai_chatbot_digest}\" and .data.WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST == \"${jev_judgments_digest}\"" "${render}" > /dev/null
+					yq -e "select(.kind == \"ConfigMap\" and .metadata.name == \"waddle-next-server-image\" and .metadata.namespace == \"flux-system\") | .data.WADDLE_NEXT_SERVER_IMAGE_DIGEST == \"${digest}\" and .data.WADDLE_NEXT_SERVER_GIT_SHA == \"${FULL_SHA}\" and .data.WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST == \"${ai_chatbot_digest}\" and .data.WADDLE_NEXT_EXT_GITHUB_DIGEST == \"${github_digest}\" and .data.WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST == \"${jev_judgments_digest}\"" "${render}" > /dev/null
 					if grep -q "${placeholder_digest}" "${render}"; then
 					  echo "refusing to publish the all-zero digest placeholder" >&2
 					  exit 1

@@ -8,6 +8,7 @@ resources:
   - openfga-service.yaml
   - scaleway-kms-external-secret.yaml
   - runtime-external-secret.yaml
+  - waddle-social-tenant-secrets-external-secret.yaml
   - apns-external-secret.yaml
   - livekit-external-secret.yaml
   - waddleserver.yaml
