@@ -16,6 +16,9 @@ struct SignInView: View {
             stage: SignInScreen.Stage(app),
             errorMessage: app.errorMessage
         )
+        // Sign-in covers the shell, or stands in for an account that has
+        // none: a call on another account is still seen and answered.
+        .safeAreaInset(edge: .top) { CallDock(isInSheet: true) }
         .safeAreaInset(edge: .bottom) {
             if isCancellable || !otherAccounts.isEmpty {
                 SignInAccountsBar(accounts: otherAccounts, isAddingAccount: isCancellable)

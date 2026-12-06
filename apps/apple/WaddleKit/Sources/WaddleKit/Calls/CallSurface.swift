@@ -71,8 +71,13 @@ public extension CallSurface {
     /// One surface draws a call's video and one set of controls is in reach:
     /// the shell's dock yields to a stage and to the sidebar's card, and a
     /// sheet's dock, which covers them, keeps only the controls of a call in session.
-    func dockContent(isInSession: Bool, isInSheet: Bool) -> DockContent {
+    ///
+    /// The call of an account that is not shown has no stage and no card
+    /// on screen (those are its own shell's), whatever its surface there
+    /// would be: the shell's dock always draws it whole.
+    func dockContent(isInSession: Bool, isInSheet: Bool, isOnShownAccount: Bool = true) -> DockContent {
         if isInSheet { return isInSession ? .controls : .call }
+        guard isOnShownAccount else { return .call }
         return self == .dock ? .call : .hidden
     }
 

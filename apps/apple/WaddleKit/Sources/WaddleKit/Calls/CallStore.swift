@@ -42,11 +42,19 @@ import Observation
                 }
             }
             if case .ended(let sid, _) = state { markFinished(sid: sid) }
+            if !oldValue.isLive, state.isLive { onWentLive?() }
             mediaSession?.update(state)
             if oldValue != state { onStateChanged?(oldValue, state) }
         }
     }
     @ObservationIgnored var onStateChanged: (@MainActor (CallState, CallState) -> Void)?
+    /// Set by the device's `CallLine`: another account's call has the line.
+    @ObservationIgnored var lineIsBusy: @MainActor () -> Bool = { false }
+    /// Tells the line that this slot's call has it now.
+    @ObservationIgnored var onWentLive: (@MainActor () -> Void)?
+    /// Whether this slot must not go live: the device's one line is another
+    /// account's. Its own call never makes it busy.
+    public var isLineBusy: Bool { lineIsBusy() }
     /// Last failed wire verb; fresh calls, inbound transitions, dismissal and clear reset it.
     public private(set) var lastError: String?
     @ObservationIgnored private var lifecycle = CallLifecycleTracker()
@@ -148,6 +156,14 @@ import Observation
         default: break
         }
         let isSelfOriginated = event.from.bare == ownBareJID
+        if case .propose = event.kind, !before.isLive, !isSelfOriginated, isLineBusy {
+            // The device is on another account's call. No answer goes out:
+            // a reject would speak for this account on all its devices, and
+            // tell the caller that the two accounts share a device. The
+            // call is over here; this account's other devices still ring.
+            markFinished(sid: event.sid)
+            return
+        }
         let next = reduceCallState(before, event, isOwn: isSelfOriginated)
         if next != before {
             exitCause = .remote(own: isSelfOriginated)
@@ -211,7 +227,7 @@ import Observation
 
     /// Claim the one slot before the propose send can suspend.
     public func startCall(to peer: BareJID, media: CallMedia) async -> Bool {
-        guard !state.isLive else { return false }
+        guard !state.isLive, !isLineBusy else { return false }
         cancelTimers()
         let sid = newSid()
         state = .outgoing(OutgoingCall(to: peer, sid: sid, media: media, initiator: ownJID()))
