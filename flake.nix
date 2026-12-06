@@ -1783,6 +1783,13 @@
               pkgs.jujutsu
               pkgs.cargo-chef
               pkgs.cargo-nextest
+              # Code-quality analysis (scripts/quality/run.sh)
+              pkgs.cargo-deny
+              pkgs.cargo-machete
+              pkgs.cargo-modules
+              pkgs.cargo-llvm-cov
+              pkgs.cargo-fuzz
+              pkgs.rust-code-analysis
               pkgs.wasm-pack
               pkgs.teleport
               pkgs.openssl
