@@ -12,7 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use tempfile::tempdir;
 use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver, IntoParams, Rows};
 use waddle_server::db_params;
@@ -81,12 +81,12 @@ async fn store_on(db: Database) -> DatabasePushServiceStore {
 /// A deliverable FCM device: registration token plus the client's
 /// RFC 8291 envelope keys.
 fn fcm_device(device_id: &str, node: &str) -> PushDeviceRegistration {
-    let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
     let auth: [u8; 16] = rand::random();
     PushDeviceRegistration::new(device_id, node, PushDevicePlatform::Fcm, "prod")
         .with_provider_token(Some(format!("fcm-token-{device_id}")))
         .with_provider_key_material(Some(
-            URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes()),
+            URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()),
         ))
         .with_provider_auth(Some(URL_SAFE_NO_PAD.encode(auth)))
 }

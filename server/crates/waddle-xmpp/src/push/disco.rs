@@ -39,7 +39,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use thiserror::Error;
 
 use crate::xep::xep0004::{DataForm, Field, FormType, FromElement, ToElement};
@@ -76,7 +76,7 @@ impl VapidAdvertisement {
     /// Matches the chat-side `applicationServerKey` and the
     /// `Authorization: vapid k=…` parameter format (RFC 8292 §3.2).
     pub fn public_key_base64url(&self) -> String {
-        let encoded = self.public_key.to_encoded_point(false);
+        let encoded = self.public_key.to_sec1_point(false);
         URL_SAFE_NO_PAD.encode(encoded.as_bytes())
     }
 }
@@ -171,10 +171,9 @@ pub fn parse_push_vapid_disco_form(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::elliptic_curve::rand_core::OsRng;
 
     fn sample_advertisement() -> VapidAdvertisement {
-        let secret = p256::SecretKey::random(&mut OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         VapidAdvertisement::new(secret.public_key(), Kid::new())
     }
 

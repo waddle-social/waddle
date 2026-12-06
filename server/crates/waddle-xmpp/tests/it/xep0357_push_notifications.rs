@@ -6,8 +6,7 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use url::Url;
 
 use waddle_xmpp::disco::{server_features, Feature};
@@ -66,8 +65,8 @@ fn rfc_8188_body_arithmetic() {
 // ── RFC 8291 encrypt — header-field round-trip and bucket determinism ────────
 
 fn sample_subscription() -> SubscriptionKeys {
-    let secret = p256::SecretKey::random(&mut OsRng);
-    let pk = secret.public_key().to_encoded_point(false);
+    let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
+    let pk = secret.public_key().to_sec1_point(false);
     let p256dh = URL_SAFE_NO_PAD.encode(pk.as_bytes());
     let auth = URL_SAFE_NO_PAD.encode([0xCDu8; 16]);
     SubscriptionKeys::from_base64url(&p256dh, &auth).expect("valid subscription")
@@ -94,7 +93,7 @@ fn dm_bucket_stays_under_web_push_max_body() {
 
 #[test]
 fn vapid_signer_produces_jwt_verifiable_under_own_public_key() {
-    let secret = p256::SecretKey::random(&mut OsRng);
+    let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
     let kid = Kid::new();
     let signer = InProcessVapidSigner::try_new(kid, secret).expect("signer");
     let aud = aud_for(&Url::parse("https://fcm.googleapis.com/fcm/send/abc").unwrap())
@@ -120,7 +119,7 @@ fn vapid_signer_produces_jwt_verifiable_under_own_public_key() {
 
 #[test]
 fn vapid_k_header_matches_signer_public_key() {
-    let secret = p256::SecretKey::random(&mut OsRng);
+    let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
     let signer = InProcessVapidSigner::try_new(Kid::new(), secret).expect("signer");
     let k = vapid_k_header(&signer.current_public_key());
     // Decoded bytes are exactly the uncompressed public-key point.
@@ -129,7 +128,7 @@ fn vapid_k_header_matches_signer_public_key() {
     assert_eq!(decoded[0], 0x04);
     let expected = signer
         .current_public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     assert_eq!(decoded, expected);

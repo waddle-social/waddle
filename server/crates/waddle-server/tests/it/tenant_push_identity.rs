@@ -18,8 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::{BareJid, FullJid};
 use minidom::Element;
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use waddle_server::notification_outbox::WADDLE_PUSH_CONTEXT_NS;
 use waddle_server::pubsub::DatabasePubSubStorage;
 use waddle_server::push_registrations::DatabasePushRegistrationStore;
@@ -361,8 +360,8 @@ fn notification_item(id: &str) -> PubSubItem {
 
 async fn register_web_device(push: &DatabasePushServiceStore, owner: &BareJid) -> String {
     let node = push.ensure_node(owner, "web").await.expect("push node");
-    let secret = p256::SecretKey::random(&mut OsRng);
-    let p256dh = URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes());
+    let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
+    let p256dh = URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes());
     let auth = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
     push.upsert_device(
         owner,

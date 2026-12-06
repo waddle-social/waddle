@@ -97,7 +97,7 @@ impl RootBkskSigner {
         let signing_key = SigningKey::from(&sk);
         let pub_sec1 = signing_key
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let root_kid = compute_root_kid(&pub_sec1);
@@ -114,7 +114,7 @@ impl RootBkskSigner {
     pub fn public_key_sec1(&self) -> Vec<u8> {
         self.signing_key
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec()
     }

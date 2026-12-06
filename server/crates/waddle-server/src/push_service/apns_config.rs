@@ -294,7 +294,7 @@ mod tests {
         use waddle_xmpp::push::apns::ApnsProviderTokenSource;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("AuthKey_KEY1234567.p8");
-        let pem = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+        let pem = <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
             .to_pkcs8_pem(Default::default())
             .expect("pem");
         std::fs::write(&path, pem.as_bytes()).expect("write key");

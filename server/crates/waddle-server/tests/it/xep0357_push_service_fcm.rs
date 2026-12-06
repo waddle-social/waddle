@@ -31,7 +31,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use waddle_server::db::{Database, IntoParams, Rows};
 use waddle_server::db_params;
 use waddle_server::push_registrations::DatabasePushRegistrationStore;
@@ -78,13 +78,13 @@ impl AndroidDevice {
     fn new(token: &str) -> Self {
         Self {
             token: token.to_string(),
-            secret: p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng),
+            secret: <p256::SecretKey as p256::elliptic_curve::Generate>::generate(),
             auth: rand::random(),
         }
     }
 
     fn p256dh(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.secret.public_key().to_encoded_point(false).as_bytes())
+        URL_SAFE_NO_PAD.encode(self.secret.public_key().to_sec1_point(false).as_bytes())
     }
 
     fn registration(&self, device_id: &str, node: &str) -> PushDeviceRegistration {

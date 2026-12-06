@@ -27,8 +27,7 @@ use aes_gcm::Aes256Gcm;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use rand::RngExt;
 use sha2::Sha256;
 use uuid::Uuid;
@@ -64,7 +63,7 @@ impl VapidStorage {
     /// attestation fails. This does not access storage or the environment.
     pub fn generate_ephemeral_signer() -> Result<Arc<dyn VapidSigner>, VapidLoadError> {
         let kid = Kid::new();
-        let secret_key = p256::SecretKey::random(&mut OsRng);
+        let secret_key = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         Ok(Arc::new(
             InProcessVapidSigner::try_new(kid, secret_key)
                 .map_err(|source| VapidLoadError::SignerInit { source })?,
@@ -94,7 +93,7 @@ impl VapidStorage {
             let scalar_bytes = Zeroizing::new(secret_key.to_bytes());
             let public_bytes = secret_key
                 .public_key()
-                .to_encoded_point(false)
+                .to_sec1_point(false)
                 .as_bytes()
                 .to_vec();
             // (a) signer-init (consumes secret_key — fallible).
@@ -117,11 +116,11 @@ impl VapidStorage {
 
         // 3. Generate fresh.
         let kid = Kid::new();
-        let secret_key = p256::SecretKey::random(&mut OsRng);
+        let secret_key = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         let scalar_bytes = Zeroizing::new(secret_key.to_bytes());
         let public_bytes = secret_key
             .public_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let signer = InProcessVapidSigner::try_new(kid, secret_key)

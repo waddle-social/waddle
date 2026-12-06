@@ -21,8 +21,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jid::BareJid;
 use minidom::Element;
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use waddle_server::db::{Database, IntoParams, Rows};
 use waddle_server::db_params;
 use waddle_server::notification_outbox::WADDLE_PUSH_CONTEXT_NS;
@@ -240,11 +239,14 @@ fn web_push_notification_item(
 /// sender ignores them, but the worker's encrypt + sign path runs
 /// for real so the keys must be valid.
 fn fresh_subscription_material() -> (String, String) {
-    subscription_material(&p256::SecretKey::random(&mut OsRng), rand::random())
+    subscription_material(
+        &<p256::SecretKey as p256::elliptic_curve::Generate>::generate(),
+        rand::random(),
+    )
 }
 
 fn subscription_material(secret: &p256::SecretKey, auth: [u8; 16]) -> (String, String) {
-    let p256dh_bytes = secret.public_key().to_encoded_point(false);
+    let p256dh_bytes = secret.public_key().to_sec1_point(false);
     let p256dh = URL_SAFE_NO_PAD.encode(p256dh_bytes.as_bytes());
     let auth = URL_SAFE_NO_PAD.encode(auth);
     (p256dh, auth)
@@ -474,7 +476,7 @@ async fn subscription_gone_marks_device_disabled_per_xep0357_6() {
 #[tokio::test]
 async fn notification_names_do_not_change_delivered_web_push_envelope() {
     let sender = Arc::new(ReceivingSender {
-        secret: p256::SecretKey::random(&mut OsRng),
+        secret: <p256::SecretKey as p256::elliptic_curve::Generate>::generate(),
         auth: rand::random(),
         envelopes: Mutex::default(),
     });
