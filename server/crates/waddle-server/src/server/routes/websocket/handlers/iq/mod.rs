@@ -58,7 +58,7 @@ use waddle_xmpp::xep::xep0430::{
 use waddle_xmpp::xep::{
     add_stanza_id_xep0359, build_command_items, build_command_result, build_last_activity_response,
     build_moderation_result_message, build_room_metadata_form, build_search_form_response,
-    build_search_response_with_rsm, build_server_role_form, build_space_node_iri,
+    build_search_response_with_rsm, build_server_info_form, build_space_node_iri,
     build_space_parent_form, build_spaces_metadata_form_for_requester_with_owners,
     is_last_activity_query, is_search_form_request, is_search_request, is_time_query,
     is_version_query, parse_command_from_iq, parse_moderation_iq, parse_search_request,
@@ -184,8 +184,8 @@ use muc_self_ping::handle_muc_self_ping_iq;
 use pep_addressing::is_pep_self_or_to;
 pub(crate) use permissions::managed_channel_permission_allowed;
 use permissions::{
-    build_muc_owner_config_response, build_xmpp_error_response, room_action_authorized,
-    server_affiliation_for_requester, space_affiliation_for_requester,
+    administered_tenants_for_requester, build_muc_owner_config_response, build_xmpp_error_response,
+    room_action_authorized, server_affiliation_for_requester, space_affiliation_for_requester,
     spaces_node_mutation_allowed,
 };
 use pin_query::{handle_pin_query_iq, is_pin_query_iq};

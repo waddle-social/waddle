@@ -7,18 +7,18 @@ use minidom::Element;
 use crate::xep::xep0050::{NS_COMMANDS, NS_DATA_FORMS};
 
 use super::{
-    build_admin_channels_create_iq, build_admin_channels_kick_iq, build_admin_spaces_delete_iq,
-    build_admin_spaces_list_iq, build_admin_users_list_iq,
+    admin_command_domain, build_admin_channels_create_iq, build_admin_channels_kick_iq,
+    build_admin_spaces_delete_iq, build_admin_spaces_list_iq, build_admin_users_list_iq,
     parse_admin_channels_affiliations_result, parse_admin_channels_kick_result,
     parse_admin_channels_list_result, parse_admin_channels_occupants_result,
     parse_admin_channels_set_affiliation_result, parse_admin_space_ref_result,
     parse_admin_spaces_list_result, parse_admin_spaces_members_result,
     parse_admin_spaces_set_role_result, parse_admin_users_list_result, AdminChannelsCreateArgs,
     AdminChannelsKickArgs, AdminResponseError, AdminSpacesDeleteArgs, AdminSpacesListArgs,
-    AdminUsersListArgs, CONFIRM_YES, NODE_ADMIN_CHANNELS_AFFILIATIONS, NODE_ADMIN_CHANNELS_KICK,
-    NODE_ADMIN_CHANNELS_LIST, NODE_ADMIN_CHANNELS_OCCUPANTS, NODE_ADMIN_CHANNELS_SET_AFFILIATION,
-    NODE_ADMIN_SPACES_CREATE, NODE_ADMIN_SPACES_LIST, NODE_ADMIN_SPACES_MEMBERS,
-    NODE_ADMIN_SPACES_SET_ROLE, NODE_ADMIN_USERS_LIST,
+    AdminUsersListArgs, CONFIRM_YES, NODE_ADMIN_CHANNELS_AFFILIATIONS, NODE_ADMIN_CHANNELS_CREATE,
+    NODE_ADMIN_CHANNELS_KICK, NODE_ADMIN_CHANNELS_LIST, NODE_ADMIN_CHANNELS_OCCUPANTS,
+    NODE_ADMIN_CHANNELS_SET_AFFILIATION, NODE_ADMIN_SPACES_CREATE, NODE_ADMIN_SPACES_LIST,
+    NODE_ADMIN_SPACES_MEMBERS, NODE_ADMIN_SPACES_SET_ROLE, NODE_ADMIN_USERS_LIST,
 };
 
 fn wrap_response(node: &str, form_inner: &str) -> Element {
@@ -419,4 +419,44 @@ fn parse_set_affiliation_and_set_role_results() {
     );
     let result = parse_admin_spaces_set_role_result(&set_role).expect("ok");
     assert_eq!(result.role, "admin");
+}
+
+#[test]
+fn builders_address_the_named_tenant_domain() {
+    let create = AdminChannelsCreateArgs {
+        name: "general".to_string(),
+        topic: None,
+        channel_type: None,
+        space_jid: None,
+        space_node: None,
+        is_public: None,
+        members_only: None,
+    };
+    let domain = admin_command_domain("rawkode.academy", Some("rawkode.chat")).expect("domain");
+    let iq = build_admin_channels_create_iq(&domain, &create);
+    assert_eq!(iq.attr("to"), Some("rawkode.chat"));
+    let command = iq.get_child("command", NS_COMMANDS).expect("command");
+    assert_eq!(command.attr("node"), Some(NODE_ADMIN_CHANNELS_CREATE));
+}
+
+#[test]
+fn admin_command_domain_defaults_to_home_and_rejects_non_domains() {
+    assert_eq!(
+        admin_command_domain("rawkode.academy", None).as_deref(),
+        Ok("rawkode.academy")
+    );
+    assert_eq!(
+        admin_command_domain("rawkode.academy", Some("  ")).as_deref(),
+        Ok("rawkode.academy")
+    );
+    assert_eq!(
+        admin_command_domain("rawkode.academy", Some("Rawkode.Chat")).as_deref(),
+        Ok("rawkode.chat")
+    );
+    for bad in ["david@rawkode.chat", "rawkode.chat/res", "a b"] {
+        assert!(
+            admin_command_domain("rawkode.academy", Some(bad)).is_err(),
+            "{bad} must be refused"
+        );
+    }
 }

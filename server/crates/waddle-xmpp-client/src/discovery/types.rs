@@ -100,6 +100,37 @@ impl DiscoInfoResult {
             .and_then(|field| field.values.first())
             .map(String::as_str)
     }
+
+    /// Every value of the requested field of the matching discovery data
+    /// form, in the order advertised; empty when the form or field is absent.
+    #[must_use]
+    pub fn form_values(&self, form_type: &str, field_var: &str) -> Vec<&str> {
+        self.forms
+            .iter()
+            .filter(|form| form.form_type.as_deref() == Some(form_type))
+            .flat_map(|form| &form.fields)
+            .filter(|field| field.var == field_var)
+            .flat_map(|field| &field.values)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The server domains of the other co-hosted tenants the authenticated
+    /// account administers (`waddle#administered_tenants` of the server
+    /// info form), as the home server's `disco#info` lists them. Empty
+    /// when the account administers none, or the answer is not the home
+    /// server's.
+    #[must_use]
+    pub fn administered_tenants(&self) -> Vec<String> {
+        self.form_values(
+            super::WADDLE_SERVER_INFO_FORM_TYPE,
+            super::WADDLE_ADMINISTERED_TENANTS_FIELD,
+        )
+        .into_iter()
+        .filter(|domain| !domain.is_empty())
+        .map(str::to_owned)
+        .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

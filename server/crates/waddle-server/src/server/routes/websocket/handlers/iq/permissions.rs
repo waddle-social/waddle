@@ -243,6 +243,43 @@ pub(super) async fn server_affiliation_for_requester(
     }
 }
 
+/// The server domains of the other tenants of this process whose configured
+/// administrators include the session's account, for the `disco#info` of the
+/// session's own server JID (`waddle#administered_tenants`): the tenants it
+/// may address admin commands to ([`crate::admin::administers_addressed_tenant`]).
+///
+/// Empty for an unauthenticated session, for a `domain` that is not the
+/// session's own (another tenant's `disco#info` names no other tenant), and
+/// for an account no other tenant lists as an administrator. The session's
+/// own tenant is never listed. In domain order, so the answer is stable.
+pub(super) async fn administered_tenants_for_requester(
+    state: &WebSocketState,
+    principal: Option<ResolvedPrincipal<'_>>,
+    domain: &str,
+) -> Vec<String> {
+    let Some(principal) = principal else {
+        return Vec::new();
+    };
+    let Some(bare_jid) = session_bare_jid(principal) else {
+        return Vec::new();
+    };
+    if bare_jid.domain().as_str() != domain {
+        return Vec::new();
+    }
+    let app_state = &state.deps.app_state;
+    let mut administered: Vec<String> = app_state
+        .tenant_resolver
+        .active_tenants()
+        .into_iter()
+        .filter(|tenant| tenant.xmpp_domain.as_str() != domain)
+        .filter(|tenant| app_state.tenant_scope(tenant).admits_admin(&bare_jid))
+        .map(|tenant| tenant.xmpp_domain.as_str().to_owned())
+        .collect();
+    administered.sort();
+    administered.dedup();
+    administered
+}
+
 /// Build the session's bare JID from `xmpp_localpart` and the domain of the
 /// tenant the session's account is of. Returns `None` if the localpart is
 /// missing or the combination fails to parse as a [`BareJid`] — both cases

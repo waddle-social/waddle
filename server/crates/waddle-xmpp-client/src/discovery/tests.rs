@@ -2089,3 +2089,63 @@ mod room_discovery {
         assert!(topology.bookmarks_loaded);
     }
 }
+
+#[test]
+fn administered_tenants_come_from_the_server_info_form() {
+    let info = DiscoInfoResult {
+        jid: "rawkode.academy".to_string(),
+        node: None,
+        identities: vec![],
+        features: vec![],
+        forms: vec![
+            DiscoDataForm {
+                form_type: Some(super::WADDLE_SERVER_INFO_FORM_TYPE.to_string()),
+                fields: vec![
+                    DiscoDataField {
+                        var: "waddle#server_affiliation".to_string(),
+                        values: vec!["owner".to_string()],
+                    },
+                    DiscoDataField {
+                        var: super::WADDLE_ADMINISTERED_TENANTS_FIELD.to_string(),
+                        values: vec!["rawkode.chat".to_string(), "waddle.social".to_string()],
+                    },
+                ],
+            },
+            DiscoDataForm {
+                form_type: Some(WADDLE_ROOM_METADATA_FORM_TYPE.to_string()),
+                fields: vec![DiscoDataField {
+                    var: super::WADDLE_ADMINISTERED_TENANTS_FIELD.to_string(),
+                    values: vec!["ignored.example".to_string()],
+                }],
+            },
+        ],
+    };
+    assert_eq!(
+        info.administered_tenants(),
+        vec!["rawkode.chat".to_string(), "waddle.social".to_string()]
+    );
+    let none = DiscoInfoResult {
+        forms: vec![],
+        ..info
+    };
+    assert!(none.administered_tenants().is_empty());
+}
+
+#[test]
+fn administered_tenants_parse_from_a_disco_info_answer() {
+    let iq: Element = format!(
+        "<iq xmlns='jabber:client' type='result' id='d' from='rawkode.academy'>\
+         <query xmlns='{DISCO_INFO_NS}'>\
+         <x xmlns='{DATA_FORMS_NS}' type='result'>\
+         <field var='FORM_TYPE' type='hidden'><value>urn:waddle:server-info:0</value></field>\
+         <field var='waddle#administered_tenants' type='list-multi'>\
+         <value>rawkode.chat</value></field></x></query></iq>"
+    )
+    .parse()
+    .expect("iq");
+    let info = parse_disco_info_result(&iq, "rawkode.academy").expect("disco");
+    assert_eq!(
+        info.administered_tenants(),
+        vec!["rawkode.chat".to_string()]
+    );
+}

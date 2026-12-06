@@ -690,18 +690,21 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     override suspend fun searchUsers(query: String): List<WaddleUserSearchEntry> =
         directory.searchUsers(query)
 
-    override suspend fun isCommunityOwner(): Boolean = directory.communityOwner
+    override suspend fun isCommunityOwner(tenantDomain: String?): Boolean = directory.communityOwner
+
+    override suspend fun administeredTenants(): List<String> = emptyList()
 
     override suspend fun adminUsersList(
         prefix: String?,
         pageSize: UInt?,
         afterCursor: String?,
+        tenantDomain: String?,
     ): WaddleAdminUsersPage = directory.adminUsersList(prefix, pageSize, afterCursor)
 
     override suspend fun adminSpacesList(args: WaddleAdminSpacesListArgs): WaddleAdminSpacesListPage = unused()
     override suspend fun adminSpacesCreate(args: WaddleAdminSpacesCreateArgs): WaddleAdminSpaceRef = unused()
     override suspend fun adminSpacesUpdate(args: WaddleAdminSpacesUpdateArgs): WaddleAdminSpaceRef = unused()
-    override suspend fun adminSpacesDelete(spaceJid: String, spaceNode: String?) = unused()
+    override suspend fun adminSpacesDelete(spaceJid: String, spaceNode: String?, tenantDomain: String?) = unused()
     override suspend fun adminSpacesMembers(args: WaddleAdminSpacesMembersArgs): WaddleAdminSpacesMembersPage =
         unused()
 
@@ -710,6 +713,7 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
         spaceNode: String?,
         memberJid: String,
         role: WaddleSpaceRole,
+        tenantDomain: String?,
     ): WaddleAdminSpacesSetRoleResult = unused()
 
     override suspend fun adminChannelsList(args: WaddleAdminChannelsListArgs): WaddleAdminChannelsListPage =
@@ -721,7 +725,7 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     override suspend fun adminChannelsUpdate(args: WaddleAdminChannelsUpdateArgs): WaddleAdminChannelRef =
         unused()
 
-    override suspend fun adminChannelsDelete(channelJid: String) = unused()
+    override suspend fun adminChannelsDelete(channelJid: String, tenantDomain: String?) = unused()
     override suspend fun adminChannelsOccupants(
         args: WaddleAdminChannelsOccupantsArgs,
     ): social.waddle.client.ffi.WaddleAdminChannelsOccupantsPage = unused()
@@ -735,12 +739,14 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
         memberJid: String,
         affiliation: WaddleMucAffiliation,
         reason: String?,
+        tenantDomain: String?,
     ): WaddleAdminChannelsSetAffiliationResult = unused()
 
     override suspend fun adminChannelsKick(
         channelJid: String,
         occupantJid: String,
         reason: String?,
+        tenantDomain: String?,
     ): WaddleAdminChannelsKickResult = unused()
 
     /** Recorded (conversation, state, audience) typing notifications. */
