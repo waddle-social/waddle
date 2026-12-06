@@ -1,4 +1,3 @@
-use super::PendingRowId;
 use crate::db::Database;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::PendingReceiptRepository;
@@ -6,7 +5,7 @@ use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use jid::BareJid;
 use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryOrdinal;
-use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, QuotaPolicy};
+use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, PendingRowId, QuotaPolicy};
 
 fn archived(id: PendingRowId, label: &str) -> PendingRow {
     let recipient: BareJid = "alice@example.com".parse().expect("recipient");

@@ -4,9 +4,11 @@ exclude = ["vendor/kameo", "vendor/minidom"]
 members = [
     "crates/waddle-broker",
     "crates/waddle-broker-core",
+    "crates/waddle-db",
     "crates/waddle-ecdysis",
     "crates/waddle-server",
     "crates/waddle-sfu",
+    "crates/waddle-sm",
     "crates/waddle-tenancy",
     "crates/waddle-xmpp",
     "crates/waddle-extensions",
