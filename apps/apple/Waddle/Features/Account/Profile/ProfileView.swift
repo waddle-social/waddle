@@ -8,6 +8,7 @@ import WaddleKit
 ///
 /// iPhone shows it as the "You" tab; iPad and Mac present it as a sheet.
 struct ProfileView: View {
+    @Environment(AppState.self) private var app
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(\.dismiss) private var dismiss
@@ -35,6 +36,9 @@ struct ProfileView: View {
                 }
             }
             Section {
+                FormActionButton(title: "Add account", symbol: "person.crop.circle.badge.plus") {
+                    Task { await app.beginAddAccount() }
+                }
                 AccountSignOutButton()
             }
         }

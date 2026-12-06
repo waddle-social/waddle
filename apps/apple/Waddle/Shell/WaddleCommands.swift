@@ -45,6 +45,18 @@ struct WaddleCommands: Commands {
             .disabled(navigation?.selection == nil)
         }
 
+        CommandMenu("Account") {
+            // The registry alone: a menu shows no connection or unread count.
+            let switcher = AccountSwitcher(tiles: AccountTile.tiles(in: appState.accounts) { _ in .init() })
+            ForEach(switcher.tiles) { tile in
+                AccountCommand(appState: appState, tile: tile, shortcut: switcher.shortcut(for: tile.id))
+            }
+            Divider()
+            // Signed out, the sign-in screen is already up.
+            Button("Add Account…") { Task { await appState.beginAddAccount() } }
+                .disabled(appState.session == nil)
+        }
+
         #if WADDLE_UPDATER
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
@@ -95,5 +107,31 @@ struct WaddleCommands: Commands {
         if let next = rotated.first(where: { coordinator.unread.count(for: $0) > 0 }) {
             session.navigation.open(next)
         }
+    }
+}
+
+/// An account in the Account menu: its address, a tick on the one shown,
+/// and Command with its place in the list, for the first nine.
+private struct AccountCommand: View {
+    let appState: AppState
+    let tile: AccountTile
+    let shortcut: Int?
+
+    var body: some View {
+        let item = Toggle(title, isOn: Binding(get: { tile.isSelected }, set: { _ in show() }))
+        if let shortcut, let key = "\(shortcut)".first {
+            item.keyboardShortcut(KeyEquivalent(key), modifiers: .command)
+        } else {
+            item
+        }
+    }
+
+    private func show() {
+        Task { await appState.switchAccount(to: tile.id) }
+    }
+
+    /// The server too when two accounts share an address.
+    private var title: String {
+        tile.server.map { "\(tile.jid) (\($0))" } ?? tile.jid.description
     }
 }

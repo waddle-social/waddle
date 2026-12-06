@@ -4,6 +4,7 @@ import WaddleKit
 /// iPad and Mac: sidebar, conversation, and an inspector for threads,
 /// details and pins. A call in session takes a stage beside its conversation.
 struct SplitShell: View {
+    @Environment(AppState.self) private var app
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(CallStageModel.self) private var callStage
@@ -21,9 +22,11 @@ struct SplitShell: View {
     var body: some View {
         @Bindable var navigation = navigation
         let isCallFullScreen = isCallFullScreen
+        // The account rail takes its width beside the sidebar, not out of it.
+        let rail = AccountSwitcher.showsRail(accountCount: app.accounts.accounts.count) ? AccountRail.width : 0
         NavigationSplitView(columnVisibility: columnBinding(hidingSidebar: isCallFullScreen)) {
             Sidebar()
-                .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+                .navigationSplitViewColumnWidth(min: 240 + rail, ideal: 280 + rail, max: 360 + rail)
         } detail: {
             NavigationStack {
                 CallSplitHost { detail }

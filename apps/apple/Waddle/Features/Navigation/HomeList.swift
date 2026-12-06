@@ -38,6 +38,11 @@ struct HomeList: View {
             }
         }
         .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarLeading) {
+                AccountSwitcherButton()
+            }
+            #endif
             ToolbarItem(placement: .primaryAction) {
                 NewMessageToolbarButton()
             }

@@ -65,15 +65,16 @@ final class AppState {
     let notifications: NotificationController
     @ObservationIgnored private let userInput = UserInputMonitor()
     @ObservationIgnored private let pdfAttachments = PDFAttachmentStore.shared
-    @ObservationIgnored private lazy var ringer = CallRinger(notifications: notifications)
-    @ObservationIgnored private lazy var backgroundCalls = BackgroundCallNotifier(notifications: notifications)
-    #if os(iOS)
-    @ObservationIgnored private lazy var systemCalls = makeSystemCalls()
-    @ObservationIgnored private var pendingCallPushes: [String: CallPush] = [:]
-    @ObservationIgnored private var pushDeadlines: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var finishedCallPushes: [CallPush] = []
-    @ObservationIgnored private var pendingCallDeclines: [String: CallPush] = [:]
-    #endif
+    /// The device's calls, whichever account they are on: the one line,
+    /// the ringer and the system's call screen.
+    @ObservationIgnored private(set) lazy var calls = DeviceCalls(
+        notifications: notifications,
+        hooks: .init(
+            accounts: { [weak self] in self?.accounts ?? AccountRegistry() },
+            bringUp: { [weak self] key in await self?.callSlot(for: key) ?? .gone },
+            heldAccountsChanged: { [weak self] in self?.runtimes.reconcile() },
+            show: { [weak self] key in await self?.showAnsweredCall(on: key) }
+        ))
     let preferences: Preferences
 
     @ObservationIgnored private let restorer: AccountSessionRestorer
@@ -115,9 +116,7 @@ final class AppState {
     var connectedAccounts: [AccountKey] { Array(runtimes.sessions.keys) }
 
     /// Whether any account has a call ringing, being placed or on.
-    var hasLiveCall: Bool {
-        runtimes.sessions.values.contains { $0.coordinator.calls.state.isLive }
-    }
+    var hasLiveCall: Bool { calls.isBusy }
 
     /// Privacy settings are the device's, for every account on it.
     func applyPrivacyPreferences() {
@@ -169,7 +168,9 @@ final class AppState {
                 Task { await self.settleShownAccount() }
             },
             // A call ends with its connection.
-            isPinned: { $0.coordinator.calls.state.isLive }
+            isPinned: { $0.coordinator.calls.state.isLive },
+            // A call push waits on these: its call arrives on their stream.
+            held: { [weak self] in self?.calls.heldAccounts ?? [] }
         ))
         userInput.onInput = { [weak self] instant in
             self?.runtimes.sessions.values.forEach { $0.coordinator.noteActivity(at: instant) }
@@ -239,11 +240,12 @@ final class AppState {
 
         /// Whether the action is about what is on screen, so its account
         /// is shown. A reply or Mark as Read never swaps the shown account
-        /// behind the person's back.
+        /// behind the person's back, and an answered call runs on its own
+        /// account whichever is shown (`DeviceCalls` shows it on a phone).
         var showsAccount: Bool {
             switch self {
-            case .open, .answerCall, .showCall: true
-            case .reply, .markRead, .declineCall: false
+            case .open, .showCall: true
+            case .reply, .markRead, .answerCall, .declineCall: false
             }
         }
 
@@ -283,13 +285,7 @@ final class AppState {
         }
         let coordinator = active.coordinator
         if action.showsAccount, session !== active {
-            guard await switchAccount(to: owner.key) else {
-                // The shown account has a call: this one cannot be answered.
-                if case let .answerCall(sid) = action, case .incoming = coordinator.calls.state {
-                    await coordinator.calls.end(sid: sid)
-                }
-                return
-            }
+            guard await switchAccount(to: owner.key) else { return }
         }
         switch action {
         case let .open(conversation):
@@ -309,72 +305,6 @@ final class AppState {
         case .showCall:
             break
         }
-    }
-
-    /// Keeps the ringer, and on an iPhone or iPad the system's call screen,
-    /// in step with the shown session's call slot. A session that is not
-    /// shown has neither: its ring is a notification, and it is declined
-    /// while the shown account has a call of its own.
-    private func followCalls(of active: ActiveSession) {
-        let coordinator = active.coordinator
-        // The shown account's call is read here too: a ring on an account
-        // that is not shown gives way the moment the shown one gets a call.
-        let (state, isDoNotDisturb, isMediaConnected, isMuted, isShown, isShownAccountBusy, _) = withObservationTracking {
-            (
-                coordinator.calls.state, coordinator.status.availability == .doNotDisturb,
-                active.callMedia.phase == .connected, active.callMedia.isMicrophoneMutedByChoice,
-                session === active, session?.coordinator.calls.state.isLive == true, coordinator.directory.channels
-            )
-        } onChange: { [weak self, weak active] in
-            Task { @MainActor in
-                guard let self, let active else { return }
-                self.followCalls(of: active)
-            }
-        }
-        let key = active.account.key
-        guard runtimes.sessions[key] === active else {
-            backgroundCalls.show(nil, for: active.account)
-            return
-        }
-        guard isShown else {
-            followBackgroundCall(
-                of: active, state: state, isDoNotDisturb: isDoNotDisturb, isShownAccountBusy: isShownAccountBusy)
-            return
-        }
-        backgroundCalls.show(nil, for: active.account)
-        #if os(iOS)
-        // A proposal and its end can both arrive before this observer runs.
-        // A finished invitation must not keep the pre-session screen ringing,
-        // nor an answer given before the session waiting on it: the stream
-        // has said the call is over, unlike a push deadline passing.
-        for (sid, push) in pendingCallPushes where coordinator.calls.isFinished(sid: sid) {
-            expireCallPush(push, cancellingAnswer: true)
-        }
-        systemCalls.update(state: state, isMediaConnected: isMediaConnected, isMuted: isMuted, isDoNotDisturb: isDoNotDisturb)
-        systemCalls.refreshName()
-        for sid in Array(pendingCallPushes.keys) where state.isLive && state.sid == sid {
-            pushDeadlines.removeValue(forKey: sid)?.cancel()
-            pendingCallPushes[sid] = nil
-        }
-        #else
-        _ = (isMediaConnected, isMuted)
-        #endif
-        ringer.show(CallAlert(state: state, isDoNotDisturb: isDoNotDisturb).map { alert in
-            var callerName = ""
-            if case .ring(let ring) = alert { callerName = coordinator.directory.title(for: .direct(ring.from)) }
-            return .init(alert: alert, account: active.account, callerName: callerName)
-        })
-    }
-
-    private func followBackgroundCall(
-        of active: ActiveSession, state: CallState, isDoNotDisturb: Bool, isShownAccountBusy: Bool
-    ) {
-        let coordinator = active.coordinator
-        backgroundCalls.follow(
-            state, isDoNotDisturb: isDoNotDisturb, for: active.account,
-            isShownAccountBusy: isShownAccountBusy,
-            callerName: { coordinator.directory.title(for: .direct($0)) },
-            decline: { sid in await coordinator.calls.end(sid: sid) })
     }
 
     /// Registration follows each account's connection, even on a launch
@@ -418,187 +348,39 @@ final class AppState {
         notifications.setBadge(total)
     }
 
-    #if os(iOS)
-    /// The system may act before there is a signed-in session.
-    private func makeSystemCalls() -> SystemCallCenter {
-        let center = SystemCallCenter()
-        center.handlers = .init(
-            answer: { [weak self] sid in
-                guard let active = self?.session, active.coordinator.connection == .online else { return false }
-                return await active.coordinator.calls.answer(sid: sid)
-            },
-            end: { [weak self] sid in await self?.session?.coordinator.calls.end(sid: sid) },
-            finish: { [weak self] sid, decline in self?.finishSystemCall(sid: sid, decline: decline) },
-            expirePush: { [weak self] sid in
-                guard let self, let push = self.pendingCallPushes[sid] else { return }
-                self.expireCallPush(push)
-            },
-            setMuted: { [weak self] sid, isMuted in
-                guard let active = self?.session, active.coordinator.calls.state.sid == sid else { return }
-                await active.callMedia.setMicrophone(!isMuted)
-            },
-            isReady: { [weak self] sid in
-                guard let active = self?.session else { return false }
-                return active.coordinator.connection == .online && active.coordinator.calls.state.sid == sid
-                    && active.coordinator.calls.state.isLive
-            },
-            state: { [weak self] in self?.session?.coordinator.calls.state ?? .idle },
-            isFinished: { [weak self] sid in
-                self?.session?.coordinator.calls.isFinished(sid: sid) == true
-                    || self?.finishedCallPushes.contains(where: { $0.sid == sid }) == true
-            },
-            name: { [weak self] conversation in
-                self?.session?.coordinator.directory.title(for: conversation)
-                    ?? DirectoryStore().title(for: conversation)
-            }
-        )
-        return center
+    /// Brings `key`'s session up for a call push that waits on it, and
+    /// wakes its connection: a session kept through suspension can still
+    /// say online on a dead socket, and no scene comes to probe it on a
+    /// push wake. With no key, the push's account is not known yet.
+    private func callSlot(for key: AccountKey?) async -> PushedCalls.Slot {
+        guard let key else {
+            // Only an install from before accounts can still gain the
+            // account: its credential becomes one when it is restored.
+            guard accounts.isEmpty, CredentialStore.readLegacySessionID(for: server) != .missing else { return .gone }
+            await ensureSession()
+            return .unavailable
+        }
+        guard let account = accounts[key], !account.needsSignIn else { return .gone }
+        await runtimes.sync(awaiting: key)
+        updateVoIPPush()
+        retryUnavailableAccounts()
+        guard let active = runtimes.sessions[key] else {
+            // Offline restoration and a keychain locked before first unlock
+            // are temporary; a refused or missing credential is not.
+            if accounts[key]?.needsSignIn != false || CredentialStore.readSessionID(for: key) == .missing { return .gone }
+            return .unavailable
+        }
+        active.coordinator.resume()
+        return .ready(active.coordinator.calls)
     }
 
-    /// Reports before any network work, including when no scene was created.
-    func receiveCallPush(_ push: CallPush?, callerName: String, completion: @escaping @MainActor () -> Void) {
-        let verdict = systemCalls.receive(push, callerName: callerName, completion: completion)
-        guard verdict == .awaiting, let push else { return }
-        pendingCallPushes[push.sid] = push
-        // Start the clock before restoration: authentication can take longer
-        // than the invitation has left to ring.
-        pushDeadlines[push.sid] = Task { [weak self] in
-            do {
-                while !push.isExpired(at: .now) {
-                    try await Task.sleep(for: .seconds(min(60, max(0, push.expires.timeIntervalSinceNow))))
-                }
-            } catch { return }
-            guard let self, self.pendingCallPushes[push.sid] == push else { return }
-            self.expireCallPush(push)
-        }
-        let generation = sessionGeneration
-        Task { [weak self] in
-            guard let self else { return }
-            var backoff = 0.5
-            while self.pendingCallPushes[push.sid] == push {
-                guard self.sessionGeneration == generation else {
-                    self.expireCallPush(push, cancellingAnswer: true)
-                    return
-                }
-                guard !Task.isCancelled, !push.isExpired(at: .now) else {
-                    self.expireCallPush(push)
-                    return
-                }
-                let active = await self.ensureSession()
-                guard self.sessionGeneration == generation else {
-                    self.expireCallPush(push, cancellingAnswer: true)
-                    return
-                }
-                guard !push.isExpired(at: .now) else {
-                    self.expireCallPush(push)
-                    return
-                }
-                guard self.pendingCallPushes[push.sid] == push else { return }
-                guard let active, self.session === active else {
-                    // Offline restoration and a keychain locked before first
-                    // unlock are temporary; neither means the call is over.
-                    if case .missing = self.storedCredential {
-                        self.expireCallPush(push)
-                        return
-                    }
-                    do {
-                        try await Task.sleep(for: .seconds(min(backoff, max(0, push.expires.timeIntervalSinceNow))))
-                    } catch {
-                        self.expireCallPush(push)
-                        return
-                    }
-                    backoff = min(backoff * 2, 2)
-                    continue
-                }
-                guard self.owns(push, in: active) else {
-                    // Another account's call: the system's call screen is
-                    // the shown account's, so it is put down, and the call
-                    // rings as that account's notification. Its session may
-                    // sit on a socket that died while the app was suspended.
-                    self.runtimes.sessions.values.first { self.owns(push, in: $0) }?.coordinator.resume()
-                    self.expireCallPush(push, cancellingAnswer: true)
-                    return
-                }
-                self.transferFinishedCallPushes(to: active)
-                guard !active.coordinator.calls.isFinished(sid: push.sid) else {
-                    self.expireCallPush(push)
-                    return
-                }
-                if active.coordinator.calls.state.isLive && active.coordinator.calls.state.sid != push.sid {
-                    // Leave the later stream proposal to the reducer's busy
-                    // handling, which sends the caller its normal rejection.
-                    self.expireCallPush(push)
-                    return
-                }
-                // CallKit waits for the stream proposal to fill the slot;
-                // push metadata never establishes protocol state. A session
-                // kept through suspension can still say online on a dead
-                // socket, and no scene comes to probe it on a push wake.
-                active.coordinator.resume()
-                return
-            }
-        }
+    /// A call was answered on `key`'s account, on a phone: it is shown,
+    /// unless the person is in the middle of signing in.
+    private func showAnsweredCall(on key: AccountKey) async {
+        if case .authorizing = phase { return }
+        guard !isAddingAccount else { return }
+        await switchAccount(to: key)
     }
-
-    private func owns(_ push: CallPush, in active: ActiveSession) -> Bool {
-        PushRegistrationStore.account(forNode: push.node) == active.pushOwner
-    }
-
-    private func rememberFinished(_ push: CallPush) {
-        if !finishedCallPushes.contains(where: { $0.sid == push.sid && $0.node == push.node }) {
-            finishedCallPushes.append(push)
-            if finishedCallPushes.count > 32 { finishedCallPushes.removeFirst() }
-        }
-        if let active = session, owns(push, in: active) { active.coordinator.calls.markFinished(sid: push.sid) }
-    }
-
-    private func transferFinishedCallPushes(to active: ActiveSession) {
-        for push in finishedCallPushes where owns(push, in: active) {
-            active.coordinator.calls.markFinished(sid: push.sid)
-        }
-        for (sid, push) in pendingCallDeclines where owns(push, in: active) {
-            _ = active.coordinator.calls.declinePushedCall(sid: sid)
-            pendingCallDeclines[sid] = nil
-        }
-    }
-
-    private func expireCallPush(_ push: CallPush, cancellingAnswer: Bool = false) {
-        // Once adopted, the slot owns the call's unanswered timer.
-        guard pendingCallPushes[push.sid] == push else { return }
-        if let active = session, active.coordinator.calls.state.isLive,
-           active.coordinator.calls.state.sid == push.sid, owns(push, in: active) {
-            pendingCallPushes[push.sid] = nil
-            pushDeadlines.removeValue(forKey: push.sid)?.cancel()
-            return
-        }
-        // The push deadline ends this wake attempt and its system screen,
-        // not the stream proposal's independent ring window. Unlike the
-        // plan's blanket "past deadline is over", do not suppress a later
-        // proposal when restoration never succeeded (or the slot was busy).
-        // A pending system answer instead has its own CallKit deadline.
-        let isAnswerPending = systemCalls.pushExpired(sid: push.sid, cancellingAnswer: cancellingAnswer)
-        // Keep the owner until an in-flight answer settles: the person can
-        // still decline before a session exists, even after push expiry.
-        if !isAnswerPending { pendingCallPushes[push.sid] = nil }
-        pushDeadlines.removeValue(forKey: push.sid)?.cancel()
-    }
-
-    private func finishSystemCall(sid: String, decline: Bool) {
-        if let push = pendingCallPushes.removeValue(forKey: sid) {
-            rememberFinished(push)
-            if decline {
-                if let active = session {
-                    if owns(push, in: active) { _ = active.coordinator.calls.declinePushedCall(sid: sid) }
-                } else {
-                    pendingCallDeclines[sid] = push
-                }
-            }
-            pushDeadlines.removeValue(forKey: sid)?.cancel()
-        } else {
-            session?.coordinator.calls.markFinished(sid: sid)
-        }
-    }
-    #endif
 
     // MARK: - Lifecycle
 
@@ -616,13 +398,6 @@ final class AppState {
         if accounts.isEmpty { await loadProviders() }
         _ = await ensureSession()
         hasBootstrapped = true
-    }
-
-    /// The shown account's credential, or the one a build without accounts
-    /// kept for the sign-in server.
-    private var storedCredential: CredentialStore.SessionIDRead {
-        guard let shown = accounts.active else { return CredentialStore.readLegacySessionID(for: server) }
-        return shown.needsSignIn ? .missing : CredentialStore.readSessionID(for: shown.key)
     }
 
     /// Brings every account's session up and returns the shown one's. The
@@ -779,16 +554,8 @@ final class AppState {
 
     // MARK: - Accounts
 
-    /// Whether another account can be shown. The call dock, the ringer and
-    /// the system's call screen follow the shown account, so not while it
-    /// has a call ringing or on.
-    var canSwitchAccounts: Bool {
-        session?.coordinator.calls.state.isLive != true
-    }
-
-    /// Shows `key`'s account. Every session keeps running; a paused account
-    /// is connected. False when refused (an unknown account, or the shown
-    /// one has a call).
+    /// Shows `key`'s account. Every session keeps running, a call
+    /// included; a paused account is connected. False for an unknown account.
     @discardableResult
     func switchAccount(to key: AccountKey) async -> Bool {
         guard let account = accounts[key] else { return false }
@@ -797,10 +564,11 @@ final class AppState {
             if isAddingAccount { await cancelAddAccount() }
             return true
         }
-        guard canSwitchAccounts else { return false }
         fenceSessionRestore()
         cancelSignIn()
         isAddingAccount = false
+        // The sheet the switch was made from must not come back with the account.
+        previous?.navigation.sheet = nil
         accounts.select(key)
         shownAccountChanged(from: previous)
         await show(account)
@@ -829,19 +597,12 @@ final class AppState {
     /// What follows the shown session lets go of `previous`, and takes up
     /// the one shown now.
     private func shownAccountChanged(from previous: ActiveSession?) {
-        if let previous {
-            #if os(iOS)
-            systemCalls.sessionEnded()
-            pendingCallPushes.removeAll()
-            for task in pushDeadlines.values { task.cancel() }
-            pushDeadlines.removeAll()
-            pendingCallDeclines.removeAll()
-            systemCalls.update(state: .idle, isMediaConnected: false, isMuted: false, isDoNotDisturb: false)
-            #endif
-            ringer.show(nil)
+        if previous != nil {
             DecryptedFileStore.purge()
             Task { await pdfAttachments.purge() }
         }
+        // A call stays on its account, whichever is shown.
+        calls.shownAccountChanged()
         tellSessionsWhoIsLookedAt()
     }
 
@@ -1053,8 +814,8 @@ final class AppState {
 
     /// `auth` is a fresh answer from `origin`: records its account, keeps
     /// the credential under it and starts its session, replacing any the
-    /// account had. The account is shown, unless the shown one has a call.
-    /// False when the answer cannot be used.
+    /// account had. The account is shown; a call on another account goes
+    /// on. False when the answer cannot be used.
     @discardableResult
     private func completeSignIn(_ auth: AuthSession, on origin: URL) async -> Bool {
         guard let jid = ActiveSession.jid(of: auth) else { return failSignIn() }
@@ -1075,14 +836,8 @@ final class AppState {
         // signs in again at the next launch.
         let saved = CredentialStore.save(auth.sessionID, for: account)
         let previous = session
-        if canSwitchAccounts {
-            // The shown account changes, unless this is the first: a call
-            // push that woke the app for it keeps waiting for its session.
-            if previous != nil { fenceSessionRestore() }
-            accounts.upsertAndSelect(account)
-        } else {
-            accounts.upsert(account)
-        }
+        if previous != nil { fenceSessionRestore() }
+        accounts.upsertAndSelect(account)
         restorer.forget(account.key)
         ServerSettings.save(origin)
         pollTask = nil
@@ -1123,10 +878,7 @@ final class AppState {
             guard let self, let active else { return }
             Task { await self.expireSession(active) }
         }
-        #if os(iOS)
-        transferFinishedCallPushes(to: active)
-        #endif
-        followCalls(of: active)
+        calls.started(active)
         followConnection(of: active)
         active.coordinator.start()
         if session === active, !isAddingAccount {
@@ -1164,11 +916,13 @@ final class AppState {
     }
 
     /// Ends one account's session and nothing else: the other accounts,
-    /// a sign-in in progress and the shown account's call are left alone.
+    /// a sign-in in progress and another account's call are left alone.
     /// The account's unsent messages stay for its next session.
     private func stop(_ active: ActiveSession) async {
         await detach(active)
         await active.coordinator.stop()
+        // Its call ended with it; only now is the line free.
+        calls.stopped(active)
     }
 
     private func detach(_ active: ActiveSession) async {
@@ -1176,7 +930,6 @@ final class AppState {
         #if os(macOS)
         active.callFloating.close()
         #endif
-        backgroundCalls.show(nil, for: active.account)
         pushRegistrationStatuses[active.account.key] = nil
     }
 
@@ -1234,6 +987,7 @@ final class AppState {
         await runtimes.remove(account.key) { [weak self] session in
             await self?.detach(session)
             await session.coordinator.signOut()
+            self?.calls.stopped(session)
         }
         restorer.forget(account.key)
         CredentialStore.remove(for: account.key)

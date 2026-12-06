@@ -24,6 +24,9 @@ public final class AccountRuntimes<Session: AnyObject> {
         public var stop: @MainActor (Session) async -> Void
         public var needsSignIn: @MainActor (AccountKey) -> Void
         public var isPinned: @MainActor (Session) -> Bool
+        /// Accounts that must be live although they have no session to pin
+        /// yet: a call push waits on them. Asked at every `reconcile()`.
+        public var held: @MainActor () -> Set<AccountKey>
 
         public init(
             registry: @escaping @MainActor () -> AccountRegistry,
@@ -31,7 +34,8 @@ public final class AccountRuntimes<Session: AnyObject> {
             started: @escaping @MainActor (Session, Account) -> Void,
             stop: @escaping @MainActor (Session) async -> Void,
             needsSignIn: @escaping @MainActor (AccountKey) -> Void,
-            isPinned: @escaping @MainActor (Session) -> Bool
+            isPinned: @escaping @MainActor (Session) -> Bool,
+            held: @escaping @MainActor () -> Set<AccountKey> = { [] }
         ) {
             self.registry = registry
             self.restore = restore
@@ -39,6 +43,7 @@ public final class AccountRuntimes<Session: AnyObject> {
             self.stop = stop
             self.needsSignIn = needsSignIn
             self.isPinned = isPinned
+            self.held = held
         }
     }
 
@@ -146,7 +151,8 @@ public final class AccountRuntimes<Session: AnyObject> {
         }
         let plan = LiveAccountPlan(
             accounts: accounts, shown: registry.activeKey,
-            pinned: Set(sessions.filter { hooks.isPinned($0.value) }.keys), lastUsed: lastUsed, cap: cap)
+            pinned: Set(sessions.filter { hooks.isPinned($0.value) }.keys).union(hooks.held()),
+            lastUsed: lastUsed, cap: cap)
         if paused != plan.paused { paused = plan.paused }
         unavailable.formIntersection(plan.live)
 
