@@ -9,6 +9,10 @@ spec:
   serverRef:
     name: waddle
   tenantId: waddle.social
+  # Mounted read-only at /etc/waddle/tenant-secrets/waddle.social/, one file
+  # per key (waddle-social-tenant-secrets-external-secret.yaml).
+  secretRef:
+    name: waddle-social-tenant-secrets
   placementMode: SharedPool
   # Keep the OpenFGA store and server data if this WaddleTenant is deleted;
   # re-creating the tenantId then needs waddle.social/adopt-retained-data.
@@ -76,6 +80,7 @@ spec:
   extensions:
     enabledPlugins:
       - ai-chatbot
+      - github
       - jev-judgments
     approvedProviders:
       - openrouter
@@ -94,6 +99,19 @@ spec:
           provider: openrouter
           deployment: default
           model: anthropic/claude-haiku-4.5
+      github:
+        config:
+          admins:
+            - rawkode@waddle.social
+        providerRoomGrants:
+          - github-actions@muc.waddle.social
+        providerWebhooks:
+          github:
+            secretFile: /etc/waddle/tenant-secrets/waddle.social/github-webhook
+            eventHeader: x-github-event
+            deliveryHeader: x-github-delivery
+            signatureHeader: x-hub-signature-256
+            signaturePrefix: sha256=
       jev-judgments:
         config:
           provider: openrouter

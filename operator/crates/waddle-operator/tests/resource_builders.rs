@@ -166,6 +166,7 @@ fn deployment_and_companion_manifests_match_waddle_server_contracts() {
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
         s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     };
 
     let sa = build_service_account(&ws).expect("sa");
@@ -584,6 +585,7 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
         s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     };
 
     let cm = build_config_map(&ws, &bindings).expect("configmap");
@@ -804,6 +806,7 @@ fn extensions_bindings() -> ResolvedRuntimeBindings {
         eso_api_version: Some(DiscoveredEsoVersion::V1),
         tenant_secret_mounts: Vec::new(),
         s2s_tls_mounts: Vec::new(),
+        s2s_config_checksum: None,
     }
 }
 

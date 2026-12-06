@@ -115,4 +115,6 @@ pub struct ResolvedRuntimeBindings {
     /// Tenant S2S TLS Secrets mounted at `/etc/waddle/s2s-tls/<tenantId>/`, ordered by tenant
     /// id. Empty unless the server sets `s2s.tlsClusterIssuer`.
     pub s2s_tls_mounts: Vec<S2sTlsMount>,
+    /// Checksum of the `s2s.toml` ConfigMap; a change rolls the pods.
+    pub s2s_config_checksum: Option<String>,
 }

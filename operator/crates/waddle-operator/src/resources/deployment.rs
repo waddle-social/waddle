@@ -27,7 +27,10 @@ use crate::error::OperatorError;
 use crate::resources::config_map::TENANTS_MOUNT_PATH;
 use crate::resources::labels;
 use crate::resources::secret;
-use crate::tenant_s2s_tls::{checksum_of as s2s_tls_checksum, ANNOTATION_TENANT_S2S_TLS_CHECKSUM};
+use crate::tenant_s2s_tls::{
+    checksum_of as s2s_tls_checksum, ANNOTATION_S2S_CONFIG_CHECKSUM,
+    ANNOTATION_TENANT_S2S_TLS_CHECKSUM,
+};
 use crate::tenant_secrets::{TenantSecretPlan, ANNOTATION_TENANT_SECRETS_CHECKSUM};
 
 /// Annotation key storing the desired workload spec + config + secret digest.
@@ -77,6 +80,9 @@ pub fn build_deployment(
     }
     if let Some(digest) = s2s_tls_checksum(&bindings.s2s_tls_mounts) {
         pod_annotations.insert(ANNOTATION_TENANT_S2S_TLS_CHECKSUM.to_owned(), digest);
+    }
+    if let Some(digest) = &bindings.s2s_config_checksum {
+        pod_annotations.insert(ANNOTATION_S2S_CONFIG_CHECKSUM.to_owned(), digest.clone());
     }
     if let Some(fp) = &bindings.session_key_fingerprint {
         pod_annotations.insert(
