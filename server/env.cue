@@ -223,14 +223,16 @@ schema.#Project & {
 			tasks: [_t.pullRequestChecks]
 		}
 		// The integration planner runs these builds on the merge group's SHA.
+		// Clippy covers every target and feature (--all-targets --all-features);
+		// the slower doctest and image builds run on main (mainDoctest,
+		// mainBuildImageStream) so they cannot hold up the queue.
 		queueChecks: {
 			when: manual: true
 			mode: "expanded"
 			provider: github: runner:      "ubuntu-24.04"
 			provider: github: permissions: {contents: "read", "id-token": "write"}
 			tasks: [
-				_t.nixClippy, _t.nixDoctest,
-				_t.nixBuildExtensionModules, _t.nixBuildImageStream,
+				_t.nixClippy, _t.nixBuildExtensionModules,
 			]
 		}
 		// Test-only native experiment: do not add these inputs to the image
