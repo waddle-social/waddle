@@ -34,8 +34,9 @@ final class DeviceCalls {
     @ObservationIgnored private let hooks: Hooks
     @ObservationIgnored private let ringer: CallRinger
     @ObservationIgnored private var selfMute: (marker: SelfMuteMarker.Marker, task: Task<Void, Never>)?
-    /// The call whose account was last shown because it was answered.
-    @ObservationIgnored private var shownForSid: String?
+    /// The call seen ringing here, and whether its account was shown when
+    /// it was answered.
+    @ObservationIgnored private var rang: (sid: String, wasShown: Bool)?
     #if os(iOS)
     @ObservationIgnored private lazy var systemCalls = makeSystemCalls()
     @ObservationIgnored private lazy var pushed = PushedCalls(hooks: .init(
@@ -92,8 +93,9 @@ final class DeviceCalls {
         guard sessions[key] === active else { return }
         sessions[key] = nil
         #if os(iOS)
-        // A pushed call waiting for this session cannot outlive it.
-        pushed.forget(key)
+        // A pushed call cannot outlive its account. One whose session is
+        // only being replaced or restored keeps waiting for the next.
+        if hooks.accounts()[key]?.needsSignIn != false { pushed.forget(key) }
         #endif
     }
 
@@ -136,6 +138,10 @@ final class DeviceCalls {
         // own account's slot.
         for active in sessions.values { _ = active.coordinator.calls.state }
         var snapshot = Snapshot(call: line.call)
+        #if os(iOS)
+        // The directory can name a pushed call while it still waits.
+        for key in pushed.waiting { _ = sessions[key]?.coordinator.directory.channels }
+        #endif
         guard let active = session else { return snapshot }
         let coordinator = active.coordinator
         snapshot.isDoNotDisturb = coordinator.status.availability == .doNotDisturb
@@ -189,13 +195,19 @@ final class DeviceCalls {
     /// stage can cover it.
     private func showAnsweredCall(_ call: CallLine.Call?) {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, let call, let sid = call.state.sid, shownForSid != sid else { return }
+        guard UIDevice.current.userInterfaceIdiom == .phone, let call, let sid = call.state.sid else { return }
         switch call.state {
-        case .incoming(let incoming) where incoming.isAccepting: break
-        case .active: break
-        case .idle, .incoming, .outgoing, .joiningGroup, .inGroup, .ended: return
+        case .incoming(let incoming) where !incoming.isAccepting:
+            if rang?.sid != sid { rang = (sid, false) }
+            return
+        case .incoming, .active: break
+        case .idle, .outgoing, .joiningGroup, .inGroup, .ended: return
         }
-        shownForSid = sid
+        // Only the call that rang and was just answered: not one placed
+        // from here, nor a session the other side replaced, which the
+        // person may have left for another account since.
+        guard let rang, rang.sid == sid, !rang.wasShown else { return }
+        self.rang = (sid, true)
         guard call.account != hooks.accounts().activeKey else { return }
         Task { await hooks.show(call.account) }
         #endif
@@ -281,10 +293,17 @@ final class DeviceCalls {
                 return self.pushed.isFinished(sid: sid)
                     || self.sessions.values.contains { $0.coordinator.calls.isFinished(sid: sid) }
             },
-            name: { [weak self] conversation in
-                guard let self, let active = self.session else { return DirectoryStore().title(for: conversation) }
-                return Self.name(
-                    active.coordinator.directory.title(for: conversation), on: active.account, in: self.hooks.accounts())
+            name: { [weak self] call in
+                // By the call's own account, which need not be the line's:
+                // a push can wait while another account's ended call shows.
+                guard let self else { return DirectoryStore().title(for: call.conversation) }
+                let registry = self.hooks.accounts()
+                let active = self.session(for: call.sid)
+                let title = (active?.coordinator.directory ?? DirectoryStore()).title(for: call.conversation)
+                guard let account = active?.account ?? self.pushed.account(for: call.sid).flatMap({ registry[$0] }) else {
+                    return title
+                }
+                return Self.name(title, on: account, in: registry)
             }
         )
         return center

@@ -302,6 +302,26 @@ import Testing
         device.clear()
     }
 
+    /// The device's line is another account's: the proposal will find it
+    /// taken, so nothing is left to wait for.
+    @Test func aPushWhoseLineIsAnotherAccountsLeavesTheScreen() async {
+        let line = CallLine()
+        let busy = CallFixture(sid: { "other" })
+        let session = CallFixture()
+        line.connect(busy.store, for: device.keyA)
+        line.connect(session.store, for: device.keyB)
+        device.sessions[device.keyB] = session
+        #expect(await busy.store.startCall(to: bare("carol@waddle.test"), media: callAudio))
+
+        device.pushed.received(device.push(node: "node-b"))
+        await eventually { !device.expired.isEmpty }
+
+        #expect(device.expired == ["c1"])
+        #expect(device.pushed.waiting.isEmpty)
+        busy.store.clear()
+        device.clear()
+    }
+
     @Test func anAccountLeavingTheDeviceTakesItsPushesOffTheScreen() async {
         device.sessions[device.keyB] = CallFixture()
         device.pushed.received(device.push())

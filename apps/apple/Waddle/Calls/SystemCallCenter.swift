@@ -26,8 +26,8 @@ final class SystemCallCenter: NSObject {
         var isReady: @MainActor (String) -> Bool
         var state: @MainActor () -> CallState
         var isFinished: @MainActor (String) -> Bool
-        /// The name to show for a person or a room.
-        var name: @MainActor (ConversationID) -> String
+        /// The name to show for a call's person or room.
+        var name: @MainActor (SystemCall) -> String
     }
 
     var handlers: Handlers?
@@ -197,7 +197,7 @@ final class SystemCallCenter: NSObject {
     private func describe(_ call: SystemCall, callerName: String? = nil) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = handle(for: call)
-        update.localizedCallerName = callerName ?? handlers?.name(call.conversation)
+        update.localizedCallerName = callerName ?? handlers?.name(call)
             ?? DirectoryStore().title(for: call.conversation)
         update.hasVideo = call.isVideo
         update.supportsHolding = false

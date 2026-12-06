@@ -52,7 +52,7 @@ struct MessageReadOnlyContent: View {
             )
         }
         ForEach(Array(media.linkPreviews.enumerated()), id: \.offset) { _, preview in
-            MessageLinkPreviewCard(preview: preview) { session.calls.state.isLive }
+            MessageLinkPreviewCard(preview: preview) { session.calls.state.isLive || session.calls.isLineBusy }
                 .id(preview)
         }
     }
