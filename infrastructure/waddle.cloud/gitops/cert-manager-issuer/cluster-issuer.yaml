@@ -9,6 +9,25 @@ spec:
     privateKeySecretRef:
       name: letsencrypt-production-account-key
     solvers:
+      # Tenant S2S certificates (labelled by the operator) for domains whose
+      # DNS Waddle cannot edit. The tenant publishes
+      #   _acme-challenge.<name> CNAME <name>.acme.waddle.social.
+      # for each name on the certificate. cnameStrategy: Follow makes
+      # cert-manager write the TXT challenge at the CNAME target, in the
+      # waddle.social zone this token owns, so no credential for the tenant's
+      # zone is ever held (RFC 8555 section 8.4, DNS-01 delegation).
+      - dns01:
+          cnameStrategy: Follow
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-api-token
+              key: api-token
+        selector:
+          matchLabels:
+            waddle.social/acme-solver: dns01-delegated
+      # Names inside the zones this token owns. Tenant zones are deliberately
+      # absent: they sit in other Cloudflare accounts, so their web
+      # certificates use HTTP-01 below.
       - dns01:
           cloudflare:
             apiTokenSecretRef:
@@ -18,8 +37,6 @@ spec:
           dnsZones:
             - waddle.chat
             - waddle.social
-            - rawkode.chat
-            - rawkode.academy
       - http01:
           gatewayHTTPRoute:
             parentRefs:
