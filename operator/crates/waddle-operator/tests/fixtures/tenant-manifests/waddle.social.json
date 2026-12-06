@@ -66,6 +66,7 @@
   "extensions": {
     "enabledPlugins": [
       "ai-chatbot",
+      "github",
       "jev-judgments"
     ],
     "approvedProviders": [
@@ -84,6 +85,25 @@
           "deployment": "default",
           "model": "anthropic/claude-haiku-4.5",
           "provider": "openrouter"
+        }
+      },
+      "github": {
+        "config": {
+          "admins": [
+            "rawkode@waddle.social"
+          ]
+        },
+        "providerRoomGrants": [
+          "github-actions@muc.waddle.social"
+        ],
+        "providerWebhooks": {
+          "github": {
+            "secretFile": "/etc/waddle/tenant-secrets/waddle.social/github-webhook",
+            "eventHeader": "x-github-event",
+            "deliveryHeader": "x-github-delivery",
+            "signatureHeader": "x-hub-signature-256",
+            "signaturePrefix": "sha256="
+          }
         }
       },
       "jev-judgments": {

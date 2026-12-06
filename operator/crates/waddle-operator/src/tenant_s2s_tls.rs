@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use k8s_openapi::api::core::v1::Secret;
+use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::api::{Api, DynamicObject, ListParams};
 use kube::{Client, ResourceExt};
@@ -177,6 +177,57 @@ pub async fn load_s2s_tls_mounts(
         })?
         .items;
     Ok(plan_s2s_tls_mounts(&tenants, ws))
+}
+
+/// Pod annotation carrying the checksum of the `s2s.toml` ConfigMap.
+pub const ANNOTATION_S2S_CONFIG_CHECKSUM: &str = "waddle.social/s2s-config-checksum";
+
+/// SHA-256 hex of a ConfigMap's keys and values (text and binary), in key order.
+#[must_use]
+pub fn config_map_checksum(cm: &ConfigMap) -> String {
+    let mut hasher = Sha256::new();
+    for (key, value) in cm.data.iter().flatten() {
+        hasher.update(b"d:");
+        hasher.update(key.as_bytes());
+        hasher.update(b"=");
+        hasher.update(value.as_bytes());
+        hasher.update(b"\n");
+    }
+    for (key, value) in cm.binary_data.iter().flatten() {
+        hasher.update(b"b:");
+        hasher.update(key.as_bytes());
+        hasher.update(b"=");
+        hasher.update(&value.0);
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Checksum of the ConfigMap named by `spec.s2s.configMapName`, so a change to `s2s.toml`
+/// rolls the pods (the server reads the file once at startup). `None` when S2S is off, no
+/// ConfigMap is named, or it does not exist yet.
+///
+/// # Errors
+/// Returns [`OperatorError::Kube`] when the ConfigMap cannot be read.
+pub async fn load_s2s_config_checksum(
+    client: &Client,
+    ns: &str,
+    ws: &WaddleServer,
+) -> Result<Option<String>, OperatorError> {
+    if !ws.spec.s2s.enabled {
+        return Ok(None);
+    }
+    let Some(name) = ws.spec.s2s.config_map_name.as_deref() else {
+        return Ok(None);
+    };
+    let cm = Api::<ConfigMap>::namespaced(client.clone(), ns)
+        .get_opt(name)
+        .await
+        .map_err(|source| OperatorError::Kube {
+            context: "read the S2S config ConfigMap",
+            source,
+        })?;
+    Ok(cm.as_ref().map(config_map_checksum))
 }
 
 /// Builds the `cert-manager.io/v1` `Certificate` of one tenant's S2S domains.
@@ -435,6 +486,17 @@ mod tests {
             controller: Some(true),
             block_owner_deletion: Some(true),
         }
+    }
+
+    #[test]
+    fn config_checksum_tracks_content() {
+        let with = |value: &str| ConfigMap {
+            data: Some([("s2s.toml".to_owned(), value.to_owned())].into()),
+            ..ConfigMap::default()
+        };
+        let first = config_map_checksum(&with("a"));
+        assert_eq!(first, config_map_checksum(&with("a")));
+        assert_ne!(first, config_map_checksum(&with("b")));
     }
 
     #[test]
