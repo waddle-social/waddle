@@ -9,7 +9,7 @@ use std::sync::RwLock;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use async_trait::async_trait;
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use waddle_broker_core::identity::{AccountId, TenantId};
 
 use crate::error::KmsError;

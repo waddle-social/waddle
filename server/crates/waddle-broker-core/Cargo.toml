@@ -10,7 +10,7 @@ description = "Pure-Rust tenant isolation domain types, storage/authz/admission 
 [dependencies]
 async-trait = "0.1"
 hex = { workspace = true }
-ring = "0.17"
+aws-lc-rs = "1.17"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

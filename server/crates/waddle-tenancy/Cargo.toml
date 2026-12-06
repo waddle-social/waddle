@@ -10,7 +10,6 @@ description = "Turso PlacementLeaseStore, per-tenant TenantDb, SPIFFE X.509 extr
 [dependencies]
 async-trait = "0.1"
 hex = { workspace = true }
-ring = "0.17"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
