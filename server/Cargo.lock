@@ -5104,7 +5104,6 @@ checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
 dependencies = [
  "aws-lc-rs",
  "pem",
- "ring",
  "rustls-pki-types",
  "time",
  "yasna",
@@ -7527,6 +7526,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
  "elliptic-curve",
@@ -7537,7 +7537,6 @@ dependencies = [
  "proptest",
  "rcgen",
  "reqwest",
- "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -7561,10 +7560,10 @@ name = "waddle-broker-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "hex",
  "libc",
  "proptest",
- "ring",
  "serde",
  "serde_json",
  "tempfile",
@@ -7742,7 +7741,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "hex",
- "ring",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",

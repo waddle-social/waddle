@@ -16,9 +16,9 @@ publish = false
 gtk = { package = "gtk4", version = "0.11", features = ["gnome_48", "blueprint"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 # HTTP for RFC 8628 sign-in and fetching media URLs carried in XMPP messages.
-# rustls with ring, matching waddle-xmpp-client.
+# rustls with aws-lc-rs (post-quantum key exchange), matching waddle-xmpp-client.
 reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "http2", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 # Secret Service (works in and outside Flatpak through the portal).
 oo7 = "0.6"
 tokio = { version = "1.52", features = ["rt-multi-thread", "time", "sync", "macros"] }
@@ -31,9 +31,9 @@ tracing = "0.1"
 async-channel = "2.5"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 uuid = { version = "1", features = ["v4"] }
-# Attachment encryption (XEP-0448 AES-GCM) and hashes; ring is already
+# Attachment encryption (XEP-0448 AES-GCM) and hashes; aws-lc-rs is already
 # rustls's provider.
-ring = "0.17"
+aws-lc-rs = "1.17"
 base64 = "0.22"
 # The shared client core (ADR-0019) and the protocol facade the phones use.
 waddle-client-session = { path = "../../server/crates/waddle-client-session" }
