@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use waddle_operator_crd::{
     ResolvedIngressMode, ResolvedTenantIngress, TenantDnsRecord, TenantDnsRecordManagement,
-    WaddleServer, WaddleTenant,
+    WaddleServer, WaddleTenant, TENANT_S2S_COMPONENT_PREFIXES,
 };
 
 /// What a tenant's hostnames and XMPP domain need from DNS and from its sign-in providers.
@@ -81,13 +81,24 @@ pub fn tenant_dns_plan(
 
     let tenant_id = &wt.spec.tenant_id;
     let primary_host = resolved.hostnames.first().cloned().unwrap_or_default();
-    if ws.spec.s2s.enabled && !primary_host.is_empty() {
-        records.push(TenantDnsRecord {
-            name: format!("_xmpp-server._tcp.{tenant_id}"),
-            record_type: "SRV".to_owned(),
-            targets: vec![format!("0 5 {} {primary_host}.", ws.spec.s2s.port)],
-            managed_by: TenantDnsRecordManagement::Manual,
-        });
+    // Peers find the server through SRV for the tenant's domain and for each component
+    // domain, and the target is the server's canonical host
+    // (docs/operations/tenant-domain-onboarding.md), not a tenant hostname.
+    let s2s_host = canonical_server_host(&ws.spec.base_url).unwrap_or_else(|| primary_host.clone());
+    if ws.spec.s2s.enabled && !s2s_host.is_empty() {
+        let domains = std::iter::once(tenant_id.clone()).chain(
+            TENANT_S2S_COMPONENT_PREFIXES
+                .iter()
+                .map(|prefix| format!("{prefix}.{tenant_id}")),
+        );
+        for domain in domains {
+            records.push(TenantDnsRecord {
+                name: format!("_xmpp-server._tcp.{domain}"),
+                record_type: "SRV".to_owned(),
+                targets: vec![format!("0 5 {} {s2s_host}.", ws.spec.s2s.port)],
+                managed_by: TenantDnsRecordManagement::Manual,
+            });
+        }
     }
 
     let mut notes = Vec::new();
@@ -112,7 +123,7 @@ pub fn tenant_dns_plan(
     }
     if resolved.mode == ResolvedIngressMode::CustomDomain {
         notes.push(
-            "the TLS certificate is issued only after the A/AAAA records resolve to the Gateway"
+            "the TLS certificate is issued only after the hostnames resolve to the Gateway (A/AAAA records, or a CNAME to the server's canonical host)"
                 .to_owned(),
         );
     }
@@ -135,6 +146,15 @@ pub fn tenant_dns_plan(
         auth_redirect_uris,
         condition,
     }
+}
+
+/// The host of the server's base URL: the canonical name tenants point their SRV records
+/// and, as an alternative to an address record, their web hostnames at.
+fn canonical_server_host(base_url: &str) -> Option<String> {
+    url::Url::parse(base_url)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
 }
 
 /// Splits the parseable addresses in `raw` into `(ipv4, ipv6)` text.
@@ -215,14 +235,33 @@ mod tests {
             plan.auth_redirect_uris,
             vec!["https://waddle.rawkode.chat/api/auth/callback"]
         );
-        assert_eq!(plan.records.len(), 3);
+        assert_eq!(plan.records.len(), 5);
         assert_eq!(plan.records[0].record_type, "A");
         assert_eq!(plan.records[0].targets, vec!["51.159.109.202"]);
         assert_eq!(plan.records[1].record_type, "AAAA");
         assert_eq!(plan.records[2].name, "_xmpp-server._tcp.rawkode.chat");
+        // Peers are sent to the server's canonical host, for the domain and for each S2S
+        // component.
+        let srv: Vec<_> = plan.records[2..]
+            .iter()
+            .map(|r| (r.name.as_str(), r.targets[0].as_str()))
+            .collect();
         assert_eq!(
-            plan.records[2].targets,
-            vec!["0 5 5269 waddle.rawkode.chat."]
+            srv,
+            [
+                (
+                    "_xmpp-server._tcp.rawkode.chat",
+                    "0 5 5269 next.apps.waddle.chat."
+                ),
+                (
+                    "_xmpp-server._tcp.muc.rawkode.chat",
+                    "0 5 5269 next.apps.waddle.chat."
+                ),
+                (
+                    "_xmpp-server._tcp.spaces.rawkode.chat",
+                    "0 5 5269 next.apps.waddle.chat."
+                ),
+            ]
         );
         assert!(plan
             .records
