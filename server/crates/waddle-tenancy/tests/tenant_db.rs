@@ -11,6 +11,7 @@ use waddle_tenancy::tenant_db::{
     TenantDbOptions, TxMode, Value,
 };
 use waddle_tenancy::tenant_params;
+use waddle_tenancy::tenant_schema::TenantMigration;
 
 const SCHEMA: &str = "\
 CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL);\
@@ -670,6 +671,140 @@ async fn schema_version_mismatch_and_missing_fail_open() {
         ),
         "{bare:?}"
     );
+}
+
+/// A test chain: 2 -> 3 adds a column (fails if applied twice), 3 -> 4 adds a
+/// table, and nothing leads from 5.
+const STEPS: &[TenantMigration] = &[
+    TenantMigration {
+        from: 2,
+        to: 3,
+        sql: "ALTER TABLE kv ADD COLUMN extra TEXT;",
+    },
+    TenantMigration {
+        from: 3,
+        to: 4,
+        sql: "CREATE TABLE added (id INTEGER PRIMARY KEY);",
+    },
+    TenantMigration {
+        from: 5,
+        to: 6,
+        sql: "CREATE TABLE never (id INTEGER PRIMARY KEY);",
+    },
+];
+
+async fn stored_version(db: &TenantDb) -> i64 {
+    let rows = db
+        .query("SELECT version FROM schema_version", tenant_params![])
+        .await
+        .expect("version");
+    rows[0].i64(0).expect("int")
+}
+
+#[tokio::test]
+async fn open_migrates_an_older_version_forward_once() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("old.db");
+    build_template(&path, SCHEMA, 2).await.expect("template");
+    let opts = TenantDbOptions::default()
+        .with_expected_schema_version(4)
+        .with_migrations(STEPS);
+
+    let db = TenantDb::open(&path, opts.clone()).await.expect("migrate");
+    assert_eq!(stored_version(&db).await, 4);
+    db.execute(
+        "INSERT INTO kv (k, v, extra) VALUES ('a', 1, 'x')",
+        tenant_params![],
+    )
+    .await
+    .expect("2 -> 3 applied");
+    assert_eq!(count(&db, "added").await, 0, "3 -> 4 applied");
+    db.close().await.expect("close");
+
+    // Re-opening at the current version runs no step (2 -> 3 would fail on
+    // the existing column).
+    let again = TenantDb::open(&path, opts).await.expect("reopen");
+    assert_eq!(stored_version(&again).await, 4);
+    assert_eq!(count(&again, "kv").await, 1);
+    again.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn concurrent_opens_migrate_exactly_once() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("old.db");
+    build_template(&path, SCHEMA, 2).await.expect("template");
+    let opts = TenantDbOptions::default()
+        .with_expected_schema_version(4)
+        .with_migrations(STEPS);
+    let (a, b) = tokio::join!(
+        TenantDb::open(&path, opts.clone()),
+        TenantDb::open(&path, opts.clone())
+    );
+    let a = a.expect("open a");
+    let b = b.expect("open b");
+    assert_eq!(stored_version(&a).await, 4);
+    assert_eq!(stored_version(&b).await, 4);
+    a.close().await.expect("close a");
+    b.close().await.expect("close b");
+}
+
+#[tokio::test]
+async fn open_refuses_gaps_and_newer_versions_without_writing() {
+    let dir = TempDir::new().expect("tmp");
+    let gap = dir.path().join("gap.db");
+    build_template(&gap, SCHEMA, 4).await.expect("template");
+    let refused = TenantDb::open(
+        &gap,
+        TenantDbOptions::default()
+            .with_expected_schema_version(6)
+            .with_migrations(STEPS),
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(TenantDbError::SchemaVersion {
+                expected: 6,
+                found: Some(4),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+
+    let newer = TenantDb::open(
+        &gap,
+        TenantDbOptions::default()
+            .with_expected_schema_version(3)
+            .with_migrations(STEPS),
+    )
+    .await;
+    assert!(
+        matches!(
+            newer,
+            Err(TenantDbError::SchemaVersion {
+                expected: 3,
+                found: Some(4),
+                ..
+            })
+        ),
+        "{newer:?}"
+    );
+
+    let db = TenantDb::open(&gap, TenantDbOptions::default())
+        .await
+        .expect("open unchecked");
+    assert_eq!(stored_version(&db).await, 4);
+    let never = db
+        .query(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'never'",
+            tenant_params![],
+        )
+        .await
+        .expect("master");
+    assert_eq!(never[0].i64(0).expect("int"), 0);
+    db.close().await.expect("close");
 }
 
 #[tokio::test]

@@ -51,7 +51,10 @@ tenant file leaves the run already enrolled in lineage, so no
    `--force-empty-check` moves it aside as `<file>.replaced-<time>` (never
    deleted) and migrates into a fresh file.
 
-   Inside the run, each tenant file is created from the baseline template,
+   Inside the run, each tenant file is created from the baseline template
+   (a `template.db` left by an older release is still used: files provisioned
+   from it migrate forward to the current tenant schema version when opened,
+   see ADR-0022 "Tenant schema versions"),
    enrolled in lineage under the deployment UUID, then filled in one write
    transaction. Commits happen only after every destination table was counted
    against what was written. After the commits every file is reopened and

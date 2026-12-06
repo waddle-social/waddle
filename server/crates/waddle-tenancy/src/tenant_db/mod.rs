@@ -10,7 +10,8 @@
 //!
 //! No turso types appear in this API. Provisioning goes through a prebuilt
 //! template file ([`build_template`], [`provision_from_template`]) and opening
-//! a tenant only version-checks the schema, never re-runs DDL.
+//! a tenant never re-runs the baseline DDL: it checks the schema version and
+//! applies forward migrations to an older file.
 
 mod blocking;
 mod error;
