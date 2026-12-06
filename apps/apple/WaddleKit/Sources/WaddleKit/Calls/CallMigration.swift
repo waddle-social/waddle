@@ -32,8 +32,9 @@ extension CallStore {
                 retireOldSession(previous, epoch: epoch)
                 return
             }
-            guard !proposalDied, case .ended(sid: previous.sid, reason: _) = state else {
-                // A local hang-up walked away before we answered: decline.
+            guard !proposalDied, case .ended(sid: previous.sid, reason: _) = state, !isLineBusy else {
+                // A local hang-up walked away before we answered, or another
+                // account's call has the line by now: decline.
                 _ = await send(epoch: epoch, error: "call reject failed") {
                     await port.sendCallReject(to: event.from, sid: event.sid, tieBreak: false)
                 }
