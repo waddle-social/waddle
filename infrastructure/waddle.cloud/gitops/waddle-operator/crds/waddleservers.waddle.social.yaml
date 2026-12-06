@@ -1003,6 +1003,15 @@ spec:
                   serviceType: NodePort
                 description: Server-to-server XMPP federation configuration.
                 properties:
+                  acmeDelegationDomain:
+                    description: |-
+                      Zone Waddle controls that tenants delegate ACME DNS-01 to, e.g. `acme.waddle.social`.
+                      Only used to tell a tenant which CNAME to publish
+                      (`_acme-challenge.<name>. CNAME <name>.<acmeDelegationDomain>.`).
+                    nullable: true
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: self.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') && size(self) <= 190
                   configMapName:
                     description: Same-namespace ConfigMap holding `s2s.toml`, mounted at `/etc/waddle/s2s`.
                     nullable: true
@@ -1034,6 +1043,19 @@ spec:
                     - NodePort
                     - LoadBalancer
                     type: string
+                  tlsClusterIssuer:
+                    description: |-
+                      `cert-manager` `ClusterIssuer` that issues each tenant's S2S certificate. When set (and
+                      `enabled`), the operator requests one `Certificate` per `WaddleTenant` naming the tenant
+                      domain and each component domain (`muc.<tenantId>`, `spaces.<tenantId>`, ...) and mounts
+                      its Secret at `/etc/waddle/s2s-tls/<tenantId>/` (`tls.crt`, `tls.key`). The issuer must
+                      have a DNS-01 solver that follows CNAMEs and selects on the label
+                      `waddle.social/acme-solver=dns01-delegated`, so a tenant delegates
+                      `_acme-challenge.<name>` to `acmeDelegationDomain` instead of handing over DNS access.
+                    nullable: true
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: size(self) > 0 && size(self) <= 253
                 type: object
               s3:
                 description: Optional S3-compatible blob storage for uploads.

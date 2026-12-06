@@ -42,6 +42,7 @@ use crate::resources::{
     ANNOTATION_SPEC_HASH, KEY_DEPLOYMENT_UUID, KEY_OCCUPANT_ID_SECRET, KEY_SESSION_KEY,
     KEY_SPICEDB_PRESHARED_KEY,
 };
+use crate::tenant_s2s_tls::load_s2s_tls_mounts;
 use crate::tenant_secrets::load_tenant_secret_plan;
 use crate::yolo;
 
@@ -143,6 +144,7 @@ pub async fn observe_world(
     };
 
     let tenant_secret_plan = load_tenant_secret_plan(client, ns, name).await?;
+    let s2s_tls_mounts = load_s2s_tls_mounts(client, ns, ws).await?;
 
     let (storage_health, storage_binding, storage_digest) =
         observe_storage(client, ns, ws, policy.capabilities.has_cnpg).await?;
@@ -196,6 +198,7 @@ pub async fn observe_world(
             occupant_id_fingerprint: secret_obs.occupant_id_fingerprint,
             eso_api_version: secret_obs.eso_api_version,
             tenant_secret_mounts: tenant_secret_plan.mounts,
+            s2s_tls_mounts,
         })
     } else {
         None
