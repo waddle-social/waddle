@@ -101,7 +101,42 @@ pub(super) struct PeerStreamParts<'a> {
     pub(super) generation: Uuid,
 }
 
+/// The connection identifier of the in-process loopback stream between
+/// co-hosted tenants, which no real connection carries.
+const LOOPBACK_CONNECTION: u64 = u64::MAX;
+
 impl VerifiedPeerStream {
+    /// The inbound stream through which a stanza from `remote` reaches
+    /// `local`, both domains of different tenants of this process. No
+    /// connection carries it and no certificate stands behind it: it has
+    /// `pkix` strength and no trust profile, the evidence of a co-hosted
+    /// principal, which no real stream has.
+    pub(crate) fn loopback(
+        local: CanonicalDomain,
+        remote: CanonicalDomain,
+        generation: Uuid,
+    ) -> Self {
+        Self {
+            connection: LOOPBACK_CONNECTION,
+            direction: StreamDirection::Inbound,
+            local,
+            remote,
+            strength: AuthenticationStrength::Pkix,
+            certificate: None,
+            tls: TlsParameters {
+                version: None,
+                cipher_suite: None,
+            },
+            generation,
+            established_at: Instant::now(),
+        }
+    }
+
+    /// Whether this is an in-process loopback stream ([`Self::loopback`]).
+    pub fn is_loopback(&self) -> bool {
+        self.connection == LOOPBACK_CONNECTION
+    }
+
     pub(super) fn new(parts: PeerStreamParts<'_>) -> Self {
         Self {
             connection: parts.connection,

@@ -58,7 +58,10 @@ use super::{
 };
 use crate::destination::{SeatAdoption, ServedService};
 use crate::permissions::host_grant::StreamEvidence;
-use crate::s2s::conn::{SinkVerdict, SinkWait, StreamDirection, VerifiedPeerStream, Waited};
+use crate::s2s::config::STREAM_CODEC_LIMITS;
+use crate::s2s::conn::{
+    SinkVerdict, SinkWait, StreamDirection, TransmitError, VerifiedPeerStream, Waited,
+};
 use crate::s2s::route::local_rooms::{
     CarriedRoomOutcome, CarriedRoomRequest, RoomPlacement, RoomRequest, SeatChange, SeatEnd, Taken,
 };
@@ -596,8 +599,49 @@ impl Inner {
     }
 
     /// Whether peer admission admits `remote` now (ADR-0020 D1).
-    pub(super) fn admits(&self, remote: &CanonicalDomain) -> bool {
-        self.config.admission().decide(remote).is_ok()
+    ///
+    /// A pair of two tenants of this process is admitted whatever the
+    /// snapshot says: its principals are co-hosted principals, which every
+    /// tenant admits as it admits a remote home in open admission mode.
+    /// Hand `element`, a stanza of the sending tenant, to the receiving
+    /// tenant's inbound handling through the loopback `stream`, as a wire
+    /// stream would hand it a stanza it had read: the same reach, policy,
+    /// rate limits, correlation and account side decide it.
+    pub(super) async fn loopback_transmit(
+        self: &Arc<Self>,
+        stream: &VerifiedPeerStream,
+        element: Element,
+    ) -> Result<(), TransmitError> {
+        if !stream.is_loopback() {
+            return Err(TransmitError::Unknown);
+        }
+        // The wire codec's bound on one stanza.
+        if String::from(&element).len() > STREAM_CODEC_LIMITS.max_stanza_bytes {
+            return Err(TransmitError::Refused(waddle_xmpp::s2s::SendError::Encode));
+        }
+        // What the receiving side did not take is returned unchanged, as a
+        // stream that did not take it returns it.
+        let returned = element.clone();
+        match self.inbound(stream, element, false) {
+            SinkVerdict::Accepted => Ok(()),
+            SinkVerdict::Refuse => Err(TransmitError::NotTaken(returned)),
+            SinkVerdict::Wait(wait) => match wait.await {
+                Waited::Taken => Ok(()),
+                Waited::Overloaded | Waited::Stopping => Err(TransmitError::NotTaken(returned)),
+            },
+        }
+    }
+
+    pub(super) fn admits(&self, pair: &Pair) -> bool {
+        self.served
+            .co_hosted(pair.local.as_domain_ref(), pair.remote.as_domain_ref())
+            || self.config.admission().decide(&pair.remote).is_ok()
+    }
+
+    /// Snapshot admission alone: a co-hosted tenant's Spaces are reached
+    /// in-process, never through a remote delivery.
+    pub(super) fn admits_remote(&self, pair: &Pair) -> bool {
+        self.config.admission().decide(&pair.remote).is_ok()
     }
 
     fn seat_limits(&self) -> SeatLimits {
