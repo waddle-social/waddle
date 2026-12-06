@@ -39,7 +39,7 @@ jobs:
               [ -f "target/quality/$f" ] && { echo; echo "### $f"; echo '```'; sed 's/\x1b\[[0-9;]*m//g' "target/quality/$f"; echo '```'; }
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
           name: quality-reports
