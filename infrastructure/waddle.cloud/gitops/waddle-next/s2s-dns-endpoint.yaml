@@ -1,4 +1,5 @@
-# SRV records for S2S (RFC 6120 section 3.2.1) of the waddle.social tenant.
+# SRV records for S2S (RFC 6120 section 3.2.1) of every tenant domain. All
+# point at the one S2S endpoint, xmpp.waddle.social:5269.
 apiVersion: externaldns.k8s.io/v1alpha1
 kind: DNSEndpoint
 metadata:
@@ -17,6 +18,51 @@ spec:
       targets:
         - "0 5 5269 xmpp.waddle.social."
     - dnsName: _xmpp-server._tcp.spaces.waddle.social
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.example.waddle.social
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.muc.example.waddle.social
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.spaces.example.waddle.social
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.rawkode.chat
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.muc.rawkode.chat
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.spaces.rawkode.chat
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.rawkode.academy
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.muc.rawkode.academy
+      recordType: SRV
+      recordTTL: 300
+      targets:
+        - "0 5 5269 xmpp.waddle.social."
+    - dnsName: _xmpp-server._tcp.spaces.rawkode.academy
       recordType: SRV
       recordTTL: 300
       targets:

@@ -17,3 +17,12 @@ spec:
     - waddle.social
     - muc.waddle.social
     - spaces.waddle.social
+    - example.waddle.social
+    - muc.example.waddle.social
+    - spaces.example.waddle.social
+    - rawkode.chat
+    - muc.rawkode.chat
+    - spaces.rawkode.chat
+    - rawkode.academy
+    - muc.rawkode.academy
+    - spaces.rawkode.academy
