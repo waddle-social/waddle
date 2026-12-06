@@ -31,6 +31,11 @@ macro_rules! attr {
     };
 }
 
+// Only its router wiring is used here.
+#[allow(dead_code, unused_imports)]
+#[path = "s2s_inbound_muc_support/mod.rs"]
+mod s2s_inbound_muc_support;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,7 +44,8 @@ use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::server::tenancy_bootstrap::{TenantFederationSpec, TenantManifestSpec};
 use waddle_server::server::tenant_routing::resolve_tenant_host;
 use waddle_server::test_support::{
-    make_deployment_owner, router, seed_local_account, websocket_state_with_tenants, WebSocketState,
+    make_deployment_owner, router, seed_local_account, websocket_state_with_tenants_running_router,
+    WebSocketState,
 };
 use waddle_ws_test_support::WsXmppClient;
 
@@ -100,7 +106,10 @@ impl Drop for Server {
 
 impl Server {
     pub(crate) async fn start(manifests: &[TenantManifestSpec]) -> Self {
-        let state = websocket_state_with_tenants(manifests).await;
+        // The production remote route: the S2S router, whose loopback
+        // carries the traffic between the process's tenants.
+        let config = s2s_inbound_muc_support::Wiring::new(|_| {}).await.config;
+        let (state, _router) = websocket_state_with_tenants_running_router(manifests, config).await;
         let resolver = Arc::clone(&state.deps.app_state.tenant_resolver);
         let app = router(Arc::clone(&state)).layer(axum::middleware::from_fn_with_state(
             resolver,
@@ -121,7 +130,7 @@ impl Server {
     }
 
     /// Three tenants, none of which lists a federation peer.
-    async fn hosting() -> Self {
+    pub(crate) async fn hosting() -> Self {
         Self::start(&[
             tenant("example.com", "example.com", &[]),
             tenant("rawkode.chat", "waddle.rawkode.chat", &[]),
@@ -892,7 +901,7 @@ async fn another_tenants_spaces_service_lists_its_public_spaces() {
 }
 
 #[tokio::test]
-async fn other_services_and_accounts_of_another_tenant_are_not_reached() {
+async fn other_services_and_account_requests_of_another_tenant_are_refused() {
     let server = Server::hosting().await;
     let _alice = server.room_owner(true).await;
     let mut guest = server.guest().await;
@@ -929,7 +938,7 @@ async fn other_services_and_accounts_of_another_tenant_are_not_reached() {
         .await;
     assert_eq!(
         error_condition(&roster).as_deref(),
-        Some("remote-server-not-found"),
+        Some("service-unavailable"),
         "{roster:?}"
     );
 }
@@ -1029,13 +1038,14 @@ async fn a_guest_is_never_given_moderation() {
 }
 
 #[tokio::test]
-async fn a_guest_reaches_no_account_of_the_host_tenant() {
+async fn a_guest_messages_an_account_of_the_host_tenant_as_a_remote_sender_would() {
     let server = Server::hosting().await;
     let mut alice = server.room_owner(true).await;
     let (mut guest, _) = guest_in_room(&server, &mut alice).await;
 
     // The host tenant's accounts are another server's to the guest's home:
-    // not routed in-process.
+    // a chat message reaches them through the loopback as a remote
+    // sender's does.
     let direct = Element::builder("message", "jabber:client")
         .attr(attr!("to"), "alice@example.com")
         .attr(attr!("type"), "chat")
@@ -1047,22 +1057,12 @@ async fn a_guest_reaches_no_account_of_the_host_tenant() {
         )
         .build();
     guest.send(direct).await;
-    let bounced = guest
-        .receives(ARRIVES, |stanza| {
-            stanza.name() == "message" && stanza.attr("id") == Some("dm")
-        })
-        .await
-        .expect("the direct message's bounce");
-    assert_eq!(
-        error_condition(&bounced).as_deref(),
-        Some("remote-server-not-found")
-    );
     assert!(
         alice
-            .receives(QUIET, |stanza| body(stanza).as_deref() == Some("psst"))
+            .receives(ARRIVES, |stanza| body(stanza).as_deref() == Some("psst"))
             .await
-            .is_none(),
-        "the direct message never reaches the host tenant's account"
+            .is_some(),
+        "the direct message reaches the host tenant's account"
     );
     // Its services other than the server domain, Spaces and rooms are
     // refused as to any remote server.
@@ -1774,7 +1774,7 @@ async fn a_rooms_admission_is_decided_by_the_tenant_that_hosts_it() {
 }
 
 #[tokio::test]
-async fn a_guest_reaches_no_account_of_a_non_default_host_tenant() {
+async fn a_guest_is_refused_a_request_to_an_account_of_a_non_default_host_tenant() {
     let server = Server::hosting().await;
     let _alice = server.owner_of(&RAWKODE, true).await;
     let mut guest = server.account_of(&DEFAULT, "gus").await;
@@ -1783,7 +1783,7 @@ async fn a_guest_reaches_no_account_of_a_non_default_host_tenant() {
         assert_eq!(answer.attr("type"), Some("error"), "{answer:?}");
         assert_eq!(
             error_condition(&answer).as_deref(),
-            Some("remote-server-not-found"),
+            Some("service-unavailable"),
             "{answer:?}"
         );
     }

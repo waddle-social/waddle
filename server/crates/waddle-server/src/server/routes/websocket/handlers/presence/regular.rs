@@ -542,10 +542,10 @@ async fn run_initial_presence_probes(
                 return false;
             }
             let contact_jid = Jid::from(contact.clone());
-            // Remote contacts are probed over S2S by `spawn_probe_remote_contacts`.
-            // Only a contact of the account's own tenant is probed here:
-            // a remote one is probed over S2S, and one of another tenant of
-            // this process is reached by neither.
+            // Only a contact of the account's own tenant is probed here: a
+            // remote one, and one of another tenant of this process (remote
+            // to the account), is probed over S2S by
+            // `spawn_probe_remote_contacts`.
             let own_tenant = deps
                 .hosted
                 .tenant_for_domain(contact.domain())
@@ -756,13 +756,6 @@ async fn broadcast_presence_to_subscribers(
         .into_iter()
         .partition(|subscriber| super::remote::is_remote_contact(state, &sender_bare, subscriber));
 
-    // A subscriber that is an account of another tenant of this process is
-    // not a local contact: its roster row, kept from an earlier deployment,
-    // is never delivered to in-process.
-    let local_candidates: Vec<BareJid> = local_candidates
-        .into_iter()
-        .filter(|subscriber| !state.at_different_tenants(&sender_bare, subscriber))
-        .collect();
     let mut targets = remote_candidates;
     if !local_candidates.is_empty() {
         let sender_full_jid = Jid::from(sender_jid.clone());

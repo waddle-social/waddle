@@ -97,6 +97,10 @@ pub(super) async fn roster_caps_fan_out(
     let unblocked_by_owner: Vec<BareJid> = presence_subscribers
         .into_iter()
         .filter(|contact_bare| !owner_blocklist.contains(contact_bare))
+        // A contact at another tenant of this process is remote to the
+        // publisher: its blocklist is in its own tenant's store, which this
+        // pass does not read, so nothing is delivered to it from here.
+        .filter(|contact_bare| !state.at_different_tenants(owner, contact_bare))
         .filter(|contact_bare| {
             roster_allowed
                 .as_ref()

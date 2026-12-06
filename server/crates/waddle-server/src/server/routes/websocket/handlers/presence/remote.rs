@@ -452,7 +452,9 @@ pub(crate) async fn pending_remote_subscriptions(
     requests
         .into_iter()
         .filter(|(contact, _)| {
-            admits_domain(state, contact.domain())
+            // A co-hosted tenant's account is admitted as an open-mode home
+            // is, not by the snapshot's list.
+            (admits_domain(state, contact.domain()) || state.serves(contact))
                 && !blocked.contains_jid(&Jid::from(contact.clone()))
         })
         .filter_map(|(_, stanza)| Presence::try_from(stanza).ok().map(Stanza::Presence))
@@ -805,7 +807,6 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
     if !s2s_enabled(state) {
         return;
     }
-    let hosted = state.hosted();
     // The account's own tenant decides which domains are not remote, and
     // holds its roster and blocking list.
     let Some(served) = state.tenant_of(account).served_domains().cloned() else {
@@ -817,15 +818,7 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
     let account = account.clone();
     tokio::spawn(
         async move {
-            probe_remote_contacts(
-                route.as_ref(),
-                &hosted,
-                &served,
-                &roster,
-                &blocking,
-                &account,
-            )
-            .await
+            probe_remote_contacts(route.as_ref(), &served, &roster, &blocking, &account).await
         }
         .instrument(tracing::Span::current()),
     );
@@ -833,14 +826,13 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
 
 async fn probe_remote_contacts(
     route: &dyn RemoteRoute,
-    hosted: &crate::server::routes::websocket::tenancy::HostedDomains,
     served: &crate::destination::ServedDomains,
     roster: &crate::db::roster::DatabaseRosterStorage,
     blocking: &crate::db::blocking::DatabaseBlockingStorage,
     account: &BareJid,
 ) {
-    // A contact at any tenant of this process is not remote: it is never
-    // probed over S2S.
+    // A contact at another tenant of this process is remote to the account
+    // and probed through the router's loopback like any other.
     let subscribed = match roster.get_presence_subscription_jids(account).await {
         Ok(subscribed) => subscribed,
         Err(error) => {
@@ -850,7 +842,6 @@ async fn probe_remote_contacts(
     };
     let contacts: Vec<(BareJid, RemoteDestination)> = subscribed
         .into_iter()
-        .filter(|contact| !hosted.serves(contact))
         .filter_map(|contact| {
             match served
                 .classify(Some(&Jid::from(contact.clone())))

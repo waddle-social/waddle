@@ -557,6 +557,32 @@ pub async fn websocket_state_with_tenants_running_s2s(
     .await
 }
 
+/// [`websocket_state_with_tenants`] whose remote route is the production S2S
+/// router over the process's tenants, running the snapshot `config`, with
+/// the account side attached: no transport is attached, so only
+/// co-hosted tenants are reachable, through the router's loopback.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_running_router(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    config: Arc<crate::s2s::config::S2sConfig>,
+) -> (Arc<WebSocketState>, crate::s2s::route::S2sRouter) {
+    let (state, router) = multi_tenant_websocket_state_with(
+        manifests,
+        None,
+        Some(crate::permissions::host_grant::FederationSnapshot::of(
+            &config,
+        )),
+        None,
+        Vec::new(),
+        None,
+        Some(config),
+    )
+    .await;
+    (state, router.expect("a routed state has its router"))
+}
+
 /// [`websocket_state_with_tenants`] whose extension manager is
 /// `extension_manager`, for suites that exercise which tenant's rooms an
 /// observer of that manager sees.
@@ -607,8 +633,17 @@ pub async fn websocket_state_with_tenants_and_extensions(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     extensions: Arc<crate::server::tenant_extensions::TenantExtensions>,
 ) -> Arc<WebSocketState> {
-    multi_tenant_websocket_state_with(manifests, None, None, None, Vec::new(), Some(extensions))
-        .await
+    multi_tenant_websocket_state_with(
+        manifests,
+        None,
+        None,
+        None,
+        Vec::new(),
+        Some(extensions),
+        None,
+    )
+    .await
+    .0
 }
 
 /// Handle `iq` as sent by the session bound as `bound`, an account of the
@@ -727,8 +762,10 @@ async fn multi_tenant_websocket_state(
         extension_manager,
         tenant_extension_managers,
         None,
+        None,
     )
     .await
+    .0
 }
 
 async fn multi_tenant_websocket_state_with(
@@ -741,7 +778,8 @@ async fn multi_tenant_websocket_state_with(
         Arc<waddle_extensions::ExtensionManager>,
     )>,
     extensions: Option<Arc<crate::server::tenant_extensions::TenantExtensions>>,
-) -> Arc<WebSocketState> {
+    routed: Option<Arc<crate::s2s::config::S2sConfig>>,
+) -> (Arc<WebSocketState>, Option<crate::s2s::route::S2sRouter>) {
     use std::str::FromStr;
     let db_pool = Arc::new(
         DatabasePool::try_new(crate::db::DatabaseConfig::default())
@@ -766,6 +804,26 @@ async fn multi_tenant_websocket_state_with(
         crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
             .expect("tenant manifests"),
     );
+    // A routed state's remote route is the production S2S router over the
+    // process's tenants, so another tenant's accounts are reached through
+    // its in-process loopback.
+    let router = routed.map(|config| {
+        let global = db_pool.global().clone();
+        crate::s2s::route::S2sRouter::new(crate::s2s::route::RouterOptions {
+            config,
+            served: crate::s2s::route::ServedTenants::of_resolver(Arc::clone(
+                &app_state.tenant_resolver,
+            )),
+            correlations: Arc::new(crate::s2s::route::SqlIqCorrelations::new(global.clone())),
+            rooms: Arc::new(crate::s2s::route::SqlRemoteRoomStore::new(global)),
+            limits: crate::s2s::route::RouterLimits::default(),
+            stop: None,
+        })
+    });
+    let route = match &router {
+        Some(router) => Some(Arc::new(router.clone()) as Arc<dyn crate::destination::RemoteRoute>),
+        None => route,
+    };
     // Every tenant of the manifests runs its own runtime, as the startup
     // reconciliation binds one for each served tenant.
     app_state.rebind_tenant_runtimes();
@@ -787,7 +845,15 @@ async fn multi_tenant_websocket_state_with(
     )
     .await;
     crate::server::routes::websocket::co_hosted::CoHosted::attach(&state);
-    state
+    if let Some(router) = &router {
+        router.attach_local(Arc::new(
+            crate::server::routes::websocket::s2s_delivery::WebSocketLocalDelivery::new(&state),
+        ));
+        router.attach_accounts(Arc::new(
+            crate::server::routes::websocket::s2s_accounts::WebSocketLocalAccounts::new(&state),
+        ));
+    }
+    (state, router)
 }
 
 /// Run one timed notification outbox janitor sweep over `state`, as the
