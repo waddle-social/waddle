@@ -53,6 +53,9 @@ final class AppState {
     private(set) var isLoadingProviders = false
     var errorMessage: String?
     private var pushRegistrationStatuses: [AccountKey: PushRegistrationStatus] = [:]
+    /// An account being removed cannot start another restoration, sign-in
+    /// or notification action. Also drives the sign-out controls.
+    private(set) var signingOutAccounts: Set<AccountKey> = []
     private(set) var notificationPermission: NotificationControl.Permission = .undetermined
     /// One session per account the live plan keeps connected.
     @ObservationIgnored private(set) var runtimes: AccountRuntimes<ActiveSession>!
@@ -109,7 +112,8 @@ final class AppState {
 
     /// The coordinator of `key`'s account, while it has a session.
     func coordinator(for key: AccountKey) -> SessionCoordinator? {
-        runtimes.sessions[key]?.coordinator
+        guard !signingOutAccounts.contains(key) else { return nil }
+        return runtimes.sessions[key]?.coordinator
     }
 
     /// The accounts with a session now.
@@ -132,6 +136,7 @@ final class AppState {
     }
 
     func setPushRegistrationStatus(_ status: PushRegistrationStatus, for key: AccountKey) {
+        guard accounts[key] != nil, !signingOutAccounts.contains(key) else { return }
         pushRegistrationStatuses[key] = status
     }
 
@@ -158,11 +163,14 @@ final class AppState {
         self.client = AuthClient(baseURL: server)
         runtimes = AccountRuntimes(hooks: .init(
             registry: { [weak self] in self?.accounts ?? AccountRegistry() },
-            restore: { [weak self] account in await self?.restorer.restore(account) ?? .unavailable },
+            restore: { [weak self] account in
+                guard let self, !self.signingOutAccounts.contains(account.key) else { return .unavailable }
+                return await self.restorer.restore(account)
+            },
             started: { [weak self] session, account in self?.wire(session, as: account) },
             stop: { [weak self] session in await self?.stop(session) },
             needsSignIn: { [weak self] key in
-                guard let self else { return }
+                guard let self, !self.signingOutAccounts.contains(key) else { return }
                 self.accounts.setNeedsSignIn(key, true)
                 // The shown account's sign-in does not wait for the others.
                 Task { await self.settleShownAccount() }
@@ -182,6 +190,7 @@ final class AppState {
             }
         }
         userInput.start()
+        notifications.accounts = { [weak self] in self?.accounts ?? AccountRegistry() }
         notifications.onAuthorizationResult = { [weak self] permission in
             self?.notificationPermission = permission
         }
@@ -222,7 +231,8 @@ final class AppState {
 
     /// The live session of the account `target` names, shown or not.
     private func liveSession(for target: AccountTarget) -> ActiveSession? {
-        accounts.resolve(target).flatMap { runtimes.sessions[$0.key] }
+        guard let account = accounts.resolve(target), !signingOutAccounts.contains(account.key) else { return nil }
+        return runtimes.sessions[account.key]
     }
 
     /// A notification action. One that arrives before its account has a
@@ -263,12 +273,14 @@ final class AppState {
         guard let owner = accounts.resolve(target) else {
             // The first launch after the upgrade to accounts registers the
             // account only once its session is restored: wait for that.
-            if accounts.isEmpty { pendingNotificationActions.append((target, action)) }
+            if accounts.isEmpty, signingOutAccounts.isEmpty, CredentialStore.readLegacySessionID(for: server) != .missing {
+                pendingNotificationActions.append((target, action))
+            }
             // Otherwise an account this device no longer has, or a target
             // two accounts could own: never guess.
             return
         }
-        guard !owner.needsSignIn else { return }
+        guard !owner.needsSignIn, !signingOutAccounts.contains(owner.key) else { return }
         guard let active = runtimes.sessions[owner.key] else {
             // Not restored yet, or paused. A decline is for a call ringing
             // now, and an account with no session has none.
@@ -287,6 +299,8 @@ final class AppState {
         if action.showsAccount, session !== active {
             guard await switchAccount(to: owner.key) else { return }
         }
+        guard accounts[owner.key] != nil, !signingOutAccounts.contains(owner.key),
+              runtimes.sessions[owner.key] === active else { return }
         switch action {
         case let .open(conversation):
             active.navigation.open(conversation)
@@ -318,7 +332,8 @@ final class AppState {
                 self.followConnection(of: active)
             }
         }
-        guard runtimes.sessions[active.account.key] === active else { return }
+        guard runtimes.sessions[active.account.key] === active,
+              !signingOutAccounts.contains(active.account.key) else { return }
         // Several buffered connection events can arrive before this task
         // rearms. Process a final online state even if the offline state
         // between two online states was not observed.
@@ -360,10 +375,11 @@ final class AppState {
             await ensureSession()
             return .unavailable
         }
-        guard let account = accounts[key], !account.needsSignIn else { return .gone }
+        guard let account = accounts[key], !account.needsSignIn, !signingOutAccounts.contains(key) else { return .gone }
         await runtimes.sync(awaiting: key)
         updateVoIPPush()
         retryUnavailableAccounts()
+        guard !signingOutAccounts.contains(key) else { return .gone }
         guard let active = runtimes.sessions[key] else {
             // Offline restoration and a keychain locked before first unlock
             // are temporary; a refused or missing credential is not.
@@ -558,7 +574,7 @@ final class AppState {
     /// included; a paused account is connected. False for an unknown account.
     @discardableResult
     func switchAccount(to key: AccountKey) async -> Bool {
-        guard let account = accounts[key] else { return false }
+        guard let account = accounts[key], !signingOutAccounts.contains(key) else { return false }
         let previous = session
         if accounts.activeKey == key {
             if isAddingAccount { await cancelAddAccount() }
@@ -821,6 +837,12 @@ final class AppState {
         guard let jid = ActiveSession.jid(of: auth) else { return failSignIn() }
         var account = accounts[AccountKey(origin: origin, jid: jid)] ?? Account(origin: origin, jid: jid)
         account.needsSignIn = false
+        if signingOutAccounts.contains(account.key) {
+            Task { try? await AuthClient(baseURL: origin).logout(auth.sessionID) }
+            errorMessage = "Sign-out for \(jid) is still in progress. Try again shortly."
+            phase = .signedOut
+            return false
+        }
         if runtimes.sessions[account.key]?.coordinator.calls.state.isLive == true {
             // Its session would be replaced, and the call would end with it.
             // The session just made is not kept: its server forgets it.
@@ -845,6 +867,7 @@ final class AppState {
         // The sign-in is over; what shows next follows the shown account.
         phase = .launching
         await runtimes.install(active, for: account)
+        guard accounts[account.key] != nil, !signingOutAccounts.contains(account.key) else { return false }
         if session !== previous { shownAccountChanged(from: previous) }
         if session != nil {
             errorMessage = nil
@@ -867,7 +890,8 @@ final class AppState {
     /// `active` has just become its account's session, shown or not.
     private func wire(_ active: ActiveSession, as account: Account) {
         active.coordinator.onAlert = { [weak self, weak active] alert in
-            guard let self, let active else { return }
+            guard let self, let active, !self.signingOutAccounts.contains(account.key),
+                  self.runtimes.sessions[account.key] === active else { return }
             self.notifications.post(
                 alert, for: account, isVisible: self.isOnScreen(alert.conversation, in: active),
                 sharedWithAnotherAccount: self.isSharedRoom(alert.conversation, besides: active))
@@ -955,53 +979,106 @@ final class AppState {
         #endif
     }
 
-    /// Signs the shown account out of this device and shows the next one,
-    /// or sign-in when it was the last. Only a sign-out deletes the
-    /// account's unsent messages.
-    func signOut() async {
-        guard let active = session else { return }
-        let account = active.account
-        fenceSessionRestore()
-        cancelSignIn()
-        isAddingAccount = false
-        let sessionID = active.auth.sessionID
-        // Before its push registrations are forgotten: they say which
-        // delivered pushes are this account's.
+    /// Signs an account out of this device without switching to it. Only
+    /// removing the shown account changes the shell or cancels sign-in.
+    func signOut(_ key: AccountKey) async {
+        guard let account = accounts[key], signingOutAccounts.insert(key).inserted else { return }
+        defer { signingOutAccounts.remove(key) }
+
+        // Fence a pending registrar while its account still exists. No new
+        // registration can start: coordinator(for:) hides this account.
+        if let active = runtimes.sessions[key] {
+            await finishPendingPushRegistration?(active.coordinator)
+        }
+        // The registration's node still says which delivered pushes were
+        // for this account. Clear them before it moves to the retirement queue.
         await clearNotifications(of: account)
-        let coordinator = active.coordinator
-        await finishPendingPushRegistration?(coordinator)
-        let owner = active.pushOwner
-        for kind in PushTokenKind.allCases {
-            for registration in PushRegistrationStore.pendingRetirements(for: owner, kind: kind) {
-                if await coordinator.disablePush(registration) {
-                    PushRegistrationStore.removePendingRetirement(registration, for: owner, kind: kind)
+
+        let registry = accounts
+        let shown = registry.activeKey == key
+        let active = runtimes.sessions[key]
+        let ownCredential = CredentialStore.readSessionID(for: key)
+        let legacyCredential = CredentialStore.readLegacySessionID(for: account.origin)
+        let hasOtherAccountOnOrigin = registry.accounts.contains { $0.key != key && $0.origin == account.origin }
+        // A legacy credential was not keyed by JID. Do not remove the
+        // credential of another account on the same server.
+        let usesLegacy = if case let .stored(value) = legacyCredential {
+            active?.auth.sessionID == value || (ownCredential == .missing && !hasOtherAccountOnOrigin)
+        } else {
+            ownCredential == .missing && !hasOtherAccountOnOrigin
+        }
+        let sessionID: String? = if let active {
+            active.auth.sessionID
+        } else if case let .stored(value) = ownCredential {
+            value
+        } else if usesLegacy, case let .stored(value) = legacyCredential {
+            value
+        } else {
+            nil
+        }
+
+        if shown {
+            fenceSessionRestore()
+            cancelSignIn()
+            isAddingAccount = false
+        }
+        let generation = sessionGeneration
+        pendingNotificationActions.removeAll { registry.resolve($0.owner)?.key == key }
+        accounts.remove(key)
+        CredentialStore.remove(for: key)
+        if usesLegacy { CredentialStore.removeLegacy(for: account.origin) }
+
+        let owner = PushRegistrationStore.Owner(server: account.origin, account: account.jid)
+        for kind in PushTokenKind.allCases { PushRegistrationStore.retire(owner, kind: kind) }
+        await runtimes.remove(key) { [weak self] session in
+            await self?.detach(session)
+            for kind in PushTokenKind.allCases {
+                for registration in PushRegistrationStore.pendingRetirements(for: owner, kind: kind) {
+                    if await session.coordinator.disablePush(registration) {
+                        PushRegistrationStore.removePendingRetirement(registration, for: owner, kind: kind)
+                    }
                 }
             }
-            if let registration = PushRegistrationStore.registration(for: owner, kind: kind),
-               await coordinator.disablePush(registration) {
-                PushRegistrationStore.forget(owner, kind: kind)
-            }
-        }
-        accounts.remove(account.key)
-        shownAccountChanged(from: active)
-        await runtimes.remove(account.key) { [weak self] session in
-            await self?.detach(session)
             await session.coordinator.signOut()
             self?.calls.stopped(session)
         }
-        restorer.forget(account.key)
-        CredentialStore.remove(for: account.key)
+        // A pending call push may have been holding a paused account's
+        // place on the line even though no session ever started.
+        calls.forget(key)
+        // A previously paused account has no coordinator to clear its
+        // outbox. Wait for the runtime's restore/stop chain first so that
+        // no old session can rewrite the file after it is deleted.
+        FileOutboxStore.removeApplicationSupport(
+            for: account, includingLegacy: !accounts.accounts.contains { $0.jid == account.jid })
+        // A stale restoration could have migrated the legacy credential
+        // while it was being stopped. It no longer belongs on this device.
+        CredentialStore.remove(for: key)
+        // Without a live session, retirement remains queued. In either
+        // case the registration no longer routes this account's pushes.
+        for kind in PushTokenKind.allCases { PushRegistrationStore.retire(owner, kind: kind) }
+        restorer.forget(key)
+        pushRegistrationStatuses[key] = nil
         updateVoIPPush()
-        if let next = accounts.active {
-            await show(next)
-        } else {
-            notifications.clearAll()
-            await showSignIn(on: account.origin)
+        runtimes.reconcile()
+
+        if shown, generation == sessionGeneration, !isAddingAccount {
+            shownAccountChanged(from: active)
+            if let next = accounts.active {
+                await show(next)
+            } else {
+                notifications.clearAll()
+                await showSignIn(on: account.origin)
+            }
         }
-        // Last, and to the account's own server whatever the sign-in screen
-        // is on: by the time it answers the person may have started a
-        // sign-in on the account now shown, which nothing here may undo.
-        try? await AuthClient(baseURL: account.origin).logout(sessionID)
+        // Last, and always to the removed account's own server. This uses
+        // the old credential, never the sign-in screen's current server.
+        if let sessionID { try? await AuthClient(baseURL: account.origin).logout(sessionID) }
+    }
+
+    /// Signs out the shown account.
+    func signOut() async {
+        guard let key = accounts.activeKey else { return }
+        await signOut(key)
     }
 
     /// The server rejected the account's credential: forget it and ask
@@ -1010,7 +1087,8 @@ final class AppState {
     /// Another account being shown stays shown.
     private func expireSession(_ expired: ActiveSession) async {
         let account = expired.account
-        guard runtimes.sessions[account.key] === expired else { return }
+        guard runtimes.sessions[account.key] === expired,
+              !signingOutAccounts.contains(account.key) else { return }
         let wasShown = session === expired
         CredentialStore.remove(for: account.key)
         accounts.setNeedsSignIn(account.key, true)

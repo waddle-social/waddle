@@ -125,13 +125,18 @@ public final class AccountRuntimes<Session: AnyObject> {
 
     /// Ends the account's session, with `stop` in place of the usual stop
     /// (a sign-out does more). The caller takes the account off the registry.
+    /// Even with no session to stop, wait for an earlier restore or stop:
+    /// it may still be using the account's persistent outbox.
     public func remove(_ key: AccountKey, stop: (@MainActor (Session) async -> Void)? = nil) async {
         fence(key)
         refused.remove(key)
         unavailable.remove(key)
         lastUsed[key] = nil
-        guard let session = sessions.removeValue(forKey: key) else { return }
-        await enqueue(key) { [hooks] in await (stop ?? hooks.stop)(session) }.value
+        if let session = sessions.removeValue(forKey: key) {
+            await enqueue(key) { [hooks] in await (stop ?? hooks.stop)(session) }.value
+        } else {
+            await chains[key]?.value
+        }
     }
 
     /// As `sync()`, without waiting for what it starts: one account's slow

@@ -220,4 +220,26 @@ struct AccountOutboxTests {
         #expect(try FileOutboxStore.store(for: home, in: base).load() == [entry("current")])
         #expect(FileManager.default.fileExists(atPath: legacy.url.path))
     }
+    @Test func removingAStoredAccountKeepsTheOtherAccountsOutboxes() throws {
+        let base = supportDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let home = account(waddle, "rawkode@waddle.social")
+        let mirror = account(rawkodeChat, "rawkode@waddle.social")
+        let homeStore = FileOutboxStore(url: FileOutboxStore.url(for: home.key, in: base))
+        let mirrorStore = FileOutboxStore(url: FileOutboxStore.url(for: mirror.key, in: base))
+        let legacy = FileOutboxStore(url: FileOutboxStore.legacyURL(for: home.jid, in: base))
+        try homeStore.save([entry("home")])
+        try mirrorStore.save([entry("mirror")])
+        try legacy.save([entry("legacy")])
+
+        FileOutboxStore.remove(for: home, in: base, includingLegacy: false)
+        #expect(try homeStore.load().isEmpty)
+        #expect(try mirrorStore.load() == [entry("mirror")])
+        #expect(try legacy.load() == [entry("legacy")])
+
+        FileOutboxStore.remove(for: mirror, in: base, includingLegacy: true)
+        #expect(try mirrorStore.load().isEmpty)
+        #expect(try legacy.load().isEmpty)
+    }
+
 }

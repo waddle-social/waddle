@@ -124,4 +124,36 @@ final class PushRegistrationStoreTests: XCTestCase {
         XCTAssertTrue(PushRegistrationStore.pendingRetirements(for: owner, kind: .voip).contains(first))
         XCTAssertTrue(PushRegistrationStore.pendingRetirements(for: other, kind: .voip).contains(second))
     }
+    func testRetiringOneAccountKeepsOtherAccountsAndStopsRoutingItsPushes() {
+        let other = PushRegistrationStore.Owner(server: URL(string: "https://other-push-store-tests.waddle.test")!, account: owner.account)
+        let voip = PushRegistration(serviceJID: "push.waddle.test", node: "store-test-voip", deviceID: "voip-device")
+        let otherAlert = PushRegistration(serviceJID: "push.waddle.test", node: "store-test-other-alert", deviceID: "other-device")
+        defer {
+            for kind in PushTokenKind.allCases {
+                PushRegistrationStore.forget(owner, kind: kind)
+                PushRegistrationStore.forget(other, kind: kind)
+                PushRegistrationStore.removePendingRetirement(alert, for: owner, kind: kind)
+                PushRegistrationStore.removePendingRetirement(voip, for: owner, kind: kind)
+            }
+        }
+        PushRegistrationStore.save(alert, token: "alert-token", environment: .sandbox, appID: "waddle.test", for: owner)
+        PushRegistrationStore.save(voip, token: "voip-token", environment: .sandbox, appID: "waddle.test.voip", for: owner, kind: .voip)
+        PushRegistrationStore.save(otherAlert, token: "alert-token", environment: .sandbox, appID: "waddle.test", for: other)
+
+        for kind in PushTokenKind.allCases {
+            PushRegistrationStore.retire(owner, kind: kind)
+            PushRegistrationStore.retire(owner, kind: kind)
+        }
+
+        XCTAssertNil(PushRegistrationStore.account(forNode: alert.node))
+        XCTAssertNil(PushRegistrationStore.account(forNode: voip.node))
+        XCTAssertNil(PushRegistrationStore.registration(for: owner))
+        XCTAssertNil(PushRegistrationStore.registration(for: owner, kind: .voip))
+        XCTAssertFalse(PushRegistrationStore.contextMatches(token: "alert-token", environment: .sandbox, appID: "waddle.test", for: owner))
+        XCTAssertEqual(PushRegistrationStore.pendingRetirements(for: owner), [alert])
+        XCTAssertEqual(PushRegistrationStore.pendingRetirements(for: owner, kind: .voip), [voip])
+        XCTAssertEqual(PushRegistrationStore.account(forNode: otherAlert.node), other)
+        XCTAssertEqual(PushRegistrationStore.registration(for: other), otherAlert)
+    }
+
 }

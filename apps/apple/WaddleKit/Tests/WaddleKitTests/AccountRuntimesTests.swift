@@ -233,11 +233,17 @@ struct AccountRuntimesTests {
         let syncing = Task { await device.runtimes.sync() }
         await device.reach("restore a")
         device.registry.remove(a.key)
-        await device.runtimes.remove(a.key)
+        let removing = Task {
+            await device.runtimes.remove(a.key)
+            device.log.append("removed a")
+        }
+        await Task.yield()
+        #expect(!device.log.contains("removed a"))
         gate.open()
         await syncing.value
+        await removing.value
         #expect(device.runtimes.sessions.isEmpty)
-        #expect(device.log == ["restore a", "stop a"])
+        #expect(device.log == ["restore a", "stop a", "removed a"])
     }
 
     /// The two would share the account's unsent messages and its resource.
@@ -263,6 +269,33 @@ struct AccountRuntimesTests {
         await resuming.value
         #expect(device.log.firstIndex(of: "stop a")! < device.log.firstIndex(of: "restore a")!)
         #expect(device.live == ["a"])
+    }
+
+    @Test func removingAPausedAccountWaitsForItsEarlierStop() async {
+        let device = Device(cap: 1)
+        let a = device.add("a")
+        let b = device.add("b")
+        await device.runtimes.sync()
+        let gate = Gate()
+        device.stopGates["a"] = gate
+        device.log = []
+
+        device.registry.select(b.key)
+        device.runtimes.reconcile()
+        await device.runtimes.sync(awaiting: b.key)
+        #expect(device.live == ["b"])
+        device.registry.remove(a.key)
+        let removing = Task {
+            await device.runtimes.remove(a.key)
+            device.log.append("removed a")
+        }
+        await Task.yield()
+        #expect(!device.log.contains("removed a"))
+        gate.open()
+        await removing.value
+        await device.runtimes.sync()
+        #expect(device.log == ["restore b", "start b", "stop a", "removed a"])
+        #expect(device.live == ["b"])
     }
 
     @Test func signingInAgainReplacesTheLiveSessionAfterStoppingIt() async {
@@ -302,6 +335,31 @@ struct AccountRuntimesTests {
         await device.runtimes.remove(a.key) { session in device.log.append("sign out \(session.name)") }
         #expect(device.runtimes.sessions.isEmpty)
         #expect(device.log == ["sign out a"])
+    }
+
+    @Test func removingABackgroundAccountKeepsTheShownSessionAndMakesRoomForAPausedAccount() async {
+        let device = Device(cap: 2)
+        let shown = device.add("shown")
+        let paused = device.add("paused")
+        let removed = device.add("removed")
+        await device.runtimes.sync()
+        let original = device.runtimes.sessions[shown.key]
+        original?.isInCall = true
+        #expect(device.runtimes.paused == [paused.key])
+
+        device.registry.remove(removed.key)
+        await device.runtimes.remove(removed.key) { session in
+            device.log.append("sign out \(session.name)")
+        }
+        await device.runtimes.sync()
+
+        #expect(device.registry.activeKey == shown.key)
+        #expect(device.runtimes.sessions[shown.key] === original)
+        #expect(original?.isInCall == true)
+        #expect(device.runtimes.sessions[paused.key] != nil)
+        #expect(device.runtimes.sessions[removed.key] == nil)
+        #expect(device.log.contains("sign out removed"))
+        #expect(!device.log.contains("stop shown"))
     }
 
     /// A call push for the shown account cannot wait on another account's

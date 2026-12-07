@@ -12,6 +12,21 @@ extension FileOutboxStore {
         return store(for: account, in: base)
     }
 
+    /// Removes an account's outbox even when it has no live session.
+    /// A legacy file only belongs to the account when no other account on
+    /// the device has that JID.
+    public static func removeApplicationSupport(for account: Account, includingLegacy: Bool) {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        remove(for: account, in: base, includingLegacy: includingLegacy)
+    }
+
+    static func remove(for account: Account, in applicationSupport: URL, includingLegacy: Bool) {
+        FileOutboxStore(url: url(for: account.key, in: applicationSupport)).remove()
+        if includingLegacy {
+            FileOutboxStore(url: legacyURL(for: account.jid, in: applicationSupport)).remove()
+        }
+    }
+
     static func store(for account: Account, in applicationSupport: URL) -> FileOutboxStore {
         let destination = url(for: account.key, in: applicationSupport)
         adoptLegacyFile(at: legacyURL(for: account.jid, in: applicationSupport), into: destination)
