@@ -37,6 +37,7 @@ pub mod credential_iq_four_bounce_paths;
 pub mod credential_iq_malformed_xml;
 pub mod credential_iq_nonce_boundaries;
 pub mod credential_iq_sm_replay;
+pub mod db_writer_metrics;
 pub mod dm_pinned_messages_ws;
 pub mod e2e_gate1_noisy_neighbor_saturation;
 pub mod e2e_gate2_eight_barrier_matrix;

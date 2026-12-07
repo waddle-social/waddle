@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 use tokio::task::{self, Id};
 
 use crate::tenant_db::error::TenantDbError;
+use crate::tenant_db::observe::TxSite;
 use crate::tenant_db::value::{Row, Value};
 
 /// How a transaction begins.
@@ -132,6 +133,10 @@ pub(crate) struct BeginReq {
     pub(crate) shared: Arc<TxShared>,
     pub(crate) cmds: Receiver<TxCmd>,
     pub(crate) reply: Reply<()>,
+    /// The call site that asked for the transaction.
+    pub(crate) site: TxSite,
+    /// When the request was queued, for the writer wait time.
+    pub(crate) queued: std::time::Instant,
 }
 
 /// Marks the tasks that currently hold a write transaction on one tenant, so

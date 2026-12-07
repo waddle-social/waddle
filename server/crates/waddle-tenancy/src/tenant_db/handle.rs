@@ -1,15 +1,18 @@
 //! The cloneable async handle to a tenant's owner thread.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel as std_channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::oneshot;
 
 use crate::tenant_db::error::TenantDbError;
+use crate::tenant_db::observe::{report_job, JobReport, TxSite};
 use crate::tenant_db::options::TenantDbOptions;
 use crate::tenant_db::tx::{
     BeginReq, Faults, Stats, TenantTxHandle, TxMode, TxShared, TxStats, WriteRegistry,
@@ -185,14 +188,15 @@ impl TenantDb {
     }
 
     /// Send a job to the owner thread. If the caller drops this future before
-    /// the thread starts the job, the job is skipped.
-    async fn call<T, F>(&self, f: F) -> Result<T, TenantDbError>
+    /// the thread starts the job, the job is skipped. The wait and run time
+    /// are reported against `site`.
+    async fn call<T, F>(&self, site: TxSite, f: F) -> Result<T, TenantDbError>
     where
         T: Send + 'static,
         F: FnOnce(&mut Worker) -> T + Send + 'static,
     {
         self.inner.writers.check()?;
-        self.call_on(&self.inner.tx, f).await
+        self.call_on(&self.inner.tx, Some(site), f).await
     }
 
     /// The thread that serves reads: a read connection if any, else the owner.
@@ -205,17 +209,34 @@ impl TenantDb {
         readers.get(i).map_or(&self.inner.tx, |r| &r.tx)
     }
 
-    async fn call_on<T, F>(&self, target: &UnboundedSender<Msg>, f: F) -> Result<T, TenantDbError>
+    /// `site` is `Some` only for jobs on the owner thread, whose queue is the
+    /// one that matters; reads on a reader connection are not reported.
+    async fn call_on<T, F>(
+        &self,
+        target: &UnboundedSender<Msg>,
+        site: Option<TxSite>,
+        f: F,
+    ) -> Result<T, TenantDbError>
     where
         T: Send + 'static,
         F: FnOnce(&mut Worker) -> T + Send + 'static,
     {
         let (reply, rx) = oneshot::channel();
+        let queued = Instant::now();
         let job: Job = Box::new(move |worker| {
             if reply.is_closed() {
                 return;
             }
-            let _ = reply.send(f(worker));
+            let started = Instant::now();
+            let value = f(worker);
+            if let Some(site) = site {
+                report_job(&JobReport {
+                    site,
+                    wait: started.saturating_duration_since(queued),
+                    run: started.elapsed(),
+                });
+            }
+            let _ = reply.send(value);
         });
         target
             .send(Msg::Job(job))
@@ -233,7 +254,25 @@ impl TenantDb {
     /// task already holds a write transaction on this tenant (and, for reads
     /// served by the owner, for `Read` too). Spawned tasks do not inherit that
     /// identity.
-    pub async fn begin(&self, mode: TxMode) -> Result<TenantTxHandle, TenantDbError> {
+    ///
+    /// Not an `async fn` so that `#[track_caller]` can label the transaction
+    /// with the code that began it; use [`TenantDb::begin_at`] to pass on a
+    /// caller captured by a wrapper.
+    #[track_caller]
+    pub fn begin(
+        &self,
+        mode: TxMode,
+    ) -> impl Future<Output = Result<TenantTxHandle, TenantDbError>> + '_ {
+        self.begin_at(mode, TxSite::caller())
+    }
+
+    /// [`TenantDb::begin`] with an explicit call site, for wrappers that
+    /// captured their own caller.
+    pub async fn begin_at(
+        &self,
+        mode: TxMode,
+        site: TxSite,
+    ) -> Result<TenantTxHandle, TenantDbError> {
         let (guard, target) = match mode {
             TxMode::Write => (self.inner.writers.enter()?, &self.inner.tx),
             TxMode::Read => {
@@ -252,6 +291,8 @@ impl TenantDb {
                 shared: Arc::clone(&shared),
                 cmds,
                 reply,
+                site,
+                queued: Instant::now(),
             }))
             .map_err(|_| TenantDbError::Closed)?;
         rx.await.map_err(|_| TenantDbError::Closed)??;
@@ -277,28 +318,46 @@ impl TenantDb {
     /// Execute a statement that returns no rows; returns rows changed. For
     /// `SELECT` and `... RETURNING` use [`TenantDb::query`] (turso's execute
     /// rejects row-returning statements).
-    pub async fn execute(
+    #[track_caller]
+    pub fn execute(
         &self,
         sql: impl Into<String>,
         params: impl Into<Vec<Value>>,
+    ) -> impl Future<Output = Result<u64, TenantDbError>> + '_ {
+        self.execute_at(TxSite::caller(), sql.into(), params.into())
+    }
+
+    /// [`TenantDb::execute`] with an explicit call site.
+    pub async fn execute_at(
+        &self,
+        site: TxSite,
+        sql: String,
+        params: Vec<Value>,
     ) -> Result<u64, TenantDbError> {
-        let sql = sql.into();
-        let params = params.into();
-        self.call(move |w| w.execute(&sql, &params)).await?
+        self.call(site, move |w| w.execute(&sql, &params)).await?
     }
 
     /// Run a row-returning statement and collect all rows.
-    pub async fn query(
+    #[track_caller]
+    pub fn query(
         &self,
         sql: impl Into<String>,
         params: impl Into<Vec<Value>>,
+    ) -> impl Future<Output = Result<Vec<Row>, TenantDbError>> + '_ {
+        self.query_at(TxSite::caller(), sql.into(), params.into())
+    }
+
+    /// [`TenantDb::query`] with an explicit call site.
+    pub async fn query_at(
+        &self,
+        site: TxSite,
+        sql: String,
+        params: Vec<Value>,
     ) -> Result<Vec<Row>, TenantDbError> {
-        let sql = sql.into();
-        let params = params.into();
         if self.inner.readers.is_empty() || !is_plain_select(&sql) {
-            self.call(move |w| w.query(&sql, &params)).await?
+            self.call(site, move |w| w.query(&sql, &params)).await?
         } else {
-            self.call_on(self.read_target(), move |w| w.query(&sql, &params))
+            self.call_on(self.read_target(), None, move |w| w.query(&sql, &params))
                 .await?
         }
     }
@@ -310,13 +369,27 @@ impl TenantDb {
     /// the transaction. Once started it runs to completion (commit or
     /// rollback) regardless; the caller just no longer sees the result.
     /// `BEGIN`/`COMMIT` are retried on busy/conflict; `f` is never re-run.
-    pub async fn transaction<T, E, F>(&self, f: F) -> Result<T, E>
+    ///
+    /// Reported as a job (wait and run time) against the caller's site, since
+    /// the closure holds the writer for its whole run.
+    #[track_caller]
+    pub fn transaction<T, E, F>(&self, f: F) -> impl Future<Output = Result<T, E>> + '_
     where
         T: Send + 'static,
         E: From<TenantDbError> + Send + 'static,
         F: FnOnce(&mut Tx<'_>) -> Result<T, E> + Send + 'static,
     {
-        match self.call(move |w| w.run_tx(f)).await {
+        self.transaction_at(TxSite::caller(), f)
+    }
+
+    /// [`TenantDb::transaction`] with an explicit call site.
+    pub async fn transaction_at<T, E, F>(&self, site: TxSite, f: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<TenantDbError> + Send + 'static,
+        F: FnOnce(&mut Tx<'_>) -> Result<T, E> + Send + 'static,
+    {
+        match self.call(site, move |w| w.run_tx(f)).await {
             Ok(result) => result,
             Err(e) => Err(E::from(e)),
         }
@@ -324,12 +397,13 @@ impl TenantDb {
 
     /// Verify the `schema_version` row equals `expected`.
     pub async fn ensure_schema_version(&self, expected: i64) -> Result<(), TenantDbError> {
-        self.call(move |w| w.check_schema_version(expected)).await?
+        self.call(TxSite::caller(), move |w| w.check_schema_version(expected))
+            .await?
     }
 
     /// `PRAGMA wal_checkpoint(TRUNCATE)`.
     pub async fn checkpoint(&self) -> Result<(), TenantDbError> {
-        self.call(Worker::checkpoint).await?
+        self.call(TxSite::caller(), Worker::checkpoint).await?
     }
 
     /// Stop the owner thread after queued work, checkpoint, and join it. Other

@@ -55,13 +55,21 @@ impl DurableSmStore {
     /// transaction proves the live protocol epoch before its first
     /// statement: a write this binary's epoch does not cover is refused
     /// here, and the epoch row lock precedes every session row lock.
-    pub(super) async fn begin_write(&self) -> Result<EnteredTransaction<'_>, DurableSmError> {
-        Ok(waddle_db::typed_entry::begin_guarded_store_writer(
-            &self.db,
-            LOCK_TIMEOUT,
-            STATEMENT_TIMEOUT,
-        )
-        .await?)
+    #[track_caller]
+    pub(super) fn begin_write(
+        &self,
+    ) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, DurableSmError>> + '_
+    {
+        let site = waddle_db::TxSite::caller();
+        async move {
+            Ok(waddle_db::typed_entry::begin_guarded_store_writer_at(
+                site,
+                &self.db,
+                LOCK_TIMEOUT,
+                STATEMENT_TIMEOUT,
+            )
+            .await?)
+        }
     }
 
     /// The claim a write must assert: none, because a single node holds no

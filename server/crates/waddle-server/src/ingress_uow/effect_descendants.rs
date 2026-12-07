@@ -11,11 +11,11 @@ use waddle_xmpp::ingress::{DeliveryKey, IngressEffectKey, MessageKey};
 use super::{IngressUowError, IngressUowTransaction};
 use crate::db::{Database, IntoParams, Transaction};
 use crate::ingress_substrate::DefinerApiCandidateContext;
+use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::{
     acquire_epoch_lock_first, prepared_ingress_sql, supported_protocol_epoch,
     PreparedAttestedReceiptWriter, PreparedIngressRelation,
 };
-use crate::ingress_substrate::{begin_unattested_raw_writer, EnteredTransaction};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EffectDescendantRepository;
@@ -28,10 +28,12 @@ pub enum EffectDeliveryBinding {
 
 /// Begin a raw scheduler writer. Stores that schedule ingress descendants may
 /// run standalone, so the handle needs no ingress foundation.
-pub(crate) async fn begin_raw_ingress_writer(
+#[track_caller]
+pub(crate) fn begin_raw_ingress_writer(
     db: &Database,
-) -> Result<EnteredTransaction<'_>, IngressUowError> {
-    Ok(begin_unattested_raw_writer(db).await?)
+) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, IngressUowError>> + '_ {
+    let site = waddle_db::TxSite::caller();
+    async move { Ok(crate::ingress_substrate::begin_unattested_raw_writer_at(site, db).await?) }
 }
 
 impl EffectDescendantRepository {
