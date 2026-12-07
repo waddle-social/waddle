@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943999,
+    "build": 29944019,
     "version": "0.1.0",
-    "length": 55245066,
-    "edSignature": "ZDl0zFP0uSz9r97fun0I2enIcn3+JuUQv+g1UiUgNBccJyRo3JKYNQ7idMB4WwqnsdZ/VToIW3lRX/4QQJrMAA==",
+    "length": 55288661,
+    "edSignature": "1y8i+27ylNLuv3hHdVaJryb7IRQC6zrfZhLSTNOfsJ172jYGXAOzNZ+1f1tHbuNRyuZ2FzTJ/oKn8lzQjD+QBA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943999-d468e51/waddle-macos.dmg",
-    "notes": "feat(client): plumb the server's rejection reason through Apple and Linux clients (#3421)",
-    "publishedAt": "2026-12-07T10:47:25.987Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29944019-8394d46/waddle-macos.dmg",
+    "notes": "feat(apple): disable the composer in rooms where the account has no voice (#3424)",
+    "publishedAt": "2026-12-07T11:07:44.405Z"
   }
 }
