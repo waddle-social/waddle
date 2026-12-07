@@ -1,7 +1,6 @@
 package social.waddle.android.feature.rooms
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,13 +34,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -217,7 +213,11 @@ fun RoomsContent(
                     is RoomListItem.GroupHeading -> SpaceTitle(
                         name = item.name ?: stringResource(R.string.rooms_group_other),
                         count = item.count,
-                        modifier = Modifier.padding(top = Waddle.space.md, bottom = Waddle.space.xs, start = Waddle.space.xs),
+                        modifier = Modifier.padding(
+                            top = Waddle.space.md,
+                            bottom = Waddle.space.xs,
+                            start = Waddle.space.xs,
+                        ),
                     )
                     is RoomListItem.Row -> Column(
                         Modifier
