@@ -21,6 +21,7 @@ import social.waddle.android.client.VerbResult
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.canManageMembersOf
 import social.waddle.android.client.canModerateOf
+import social.waddle.android.client.hasNoVoiceOf
 import social.waddle.android.client.isRoomOwnerOf
 import social.waddle.android.client.mentionCandidatesOf
 import social.waddle.android.client.normalizedBareJid
@@ -73,6 +74,9 @@ class ChannelViewModel(
     notifyMode = sessionManager.notifySettingsStore.modeFlow(roomJid, ConversationKind.PRIVATE_GROUP),
     canModerate = sessionManager.presenceStore.occupants
         .map { rooms -> canModerateOf(rooms[roomJid].orEmpty()) }
+        .distinctUntilChanged(),
+    noVoice = sessionManager.presenceStore.occupants
+        .map { rooms -> hasNoVoiceOf(rooms[roomJid].orEmpty()) }
         .distinctUntilChanged(),
     timelineDirection = timelineDirection,
     uploader = uploader,

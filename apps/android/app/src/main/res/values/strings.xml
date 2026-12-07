@@ -826,6 +826,7 @@
     <string name="media_viewer_open">View image</string>
     <string name="media_viewer_close">Close</string>
     <string name="composer_placeholder_to">Message %1$s</string>
+    <string name="composer_read_only">Only moderators can post in this room</string>
     <string name="composer_placeholder_thread">Reply in thread</string>
     <string name="timeline_empty_room_title">It\'s quiet in %1$s</string>
     <string name="timeline_empty_room_title_unnamed">It\'s quiet in here</string>
