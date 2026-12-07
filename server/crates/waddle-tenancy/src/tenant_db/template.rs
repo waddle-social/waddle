@@ -30,7 +30,7 @@ pub async fn build_template(
     version: i64,
 ) -> Result<(), TenantDbError> {
     let path = path.as_ref().to_path_buf();
-    if fs::metadata(&path).is_ok() {
+    if tokio::fs::metadata(&path).await.is_ok() {
         return Err(TenantDbError::io(
             format!("template {} already exists", path.display()),
             std::io::Error::from(ErrorKind::AlreadyExists),

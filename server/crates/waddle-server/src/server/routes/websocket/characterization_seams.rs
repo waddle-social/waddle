@@ -641,7 +641,7 @@ pub(in crate::server::routes::websocket) async fn hold_sm_enable_before_start(
     if !jid.is_some_and(|jid| jid.to_string() == target) {
         return SmEnableHoldOutcome::Continue;
     }
-    if let Err(error) = std::fs::write(directory.join("held"), stream.as_str()) {
+    if let Err(error) = tokio::fs::write(directory.join("held"), stream.as_str()).await {
         tracing::error!(%error, "could not record SM enable hold");
         return SmEnableHoldOutcome::Refused;
     }
@@ -653,7 +653,7 @@ pub(in crate::server::routes::websocket) async fn hold_sm_enable_before_start(
             }
             tokio::select! {
                 _ = permit.revoked() => {
-                    std::fs::write(directory.join("revoked"), stream.as_str())?;
+                    tokio::fs::write(directory.join("revoked"), stream.as_str()).await?;
                     while !release.exists() {
                         tokio::time::sleep(HOLD_POLL_INTERVAL).await;
                     }

@@ -122,20 +122,21 @@ async fn baseline_template() -> Result<&'static Path, DatabaseError> {
             if path.is_file() {
                 return Ok::<_, DatabaseError>(path);
             }
-            std::fs::create_dir_all(&dir)
+            tokio::fs::create_dir_all(&dir)
+                .await
                 .map_err(|e| connection_failed("create template directory", e))?;
             let staging = dir.join(format!("template.db.{}", std::process::id()));
-            let _ = std::fs::remove_file(&staging);
+            let _ = tokio::fs::remove_file(&staging).await;
             build_template(&staging, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION).await?;
             // hard_link never replaces a template another process published
             // first; both are built from the same baseline.
-            let published = match std::fs::hard_link(&staging, &path) {
+            let published = match tokio::fs::hard_link(&staging, &path).await {
                 Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
                     Err(connection_failed("publish template", e))
                 }
                 _ => Ok(path),
             };
-            let _ = std::fs::remove_file(&staging);
+            let _ = tokio::fs::remove_file(&staging).await;
             published
         })
         .await?;
@@ -270,7 +271,8 @@ impl Database {
     async fn open_file(path: &str) -> Result<TenantDb, DatabaseError> {
         let path = PathBuf::from(path);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
+            tokio::fs::create_dir_all(parent)
+                .await
                 .map_err(|e| connection_failed("create database directory", e))?;
         }
         let key = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
