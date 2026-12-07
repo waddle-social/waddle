@@ -169,7 +169,9 @@ fun RoomsContent(
     )
     val needle = query.trim()
     val visible = if (needle.isEmpty()) ordered else ordered.filter { it.name.contains(needle, ignoreCase = true) }
-    val listItems = remember(visible, state.followed) { roomListItemsOf(groupRooms(visible, state.followed)) }
+    val listItems = remember(visible, state.followed, state.homeDomain) {
+        roomListItemsOf(groupRooms(visible, state.followed), state.homeDomain)
+    }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(
@@ -209,7 +211,7 @@ fun RoomsContent(
                 when (item) {
                     is RoomListItem.ServerHeading -> ServerHeader(
                         domain = item.domain,
-                        own = false,
+                        own = item.own,
                         modifier = Modifier.padding(top = Waddle.space.xl),
                     )
                     is RoomListItem.GroupHeading -> SpaceTitle(
