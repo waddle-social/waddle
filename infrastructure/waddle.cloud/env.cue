@@ -62,6 +62,8 @@ schema.#Project & {
 
 	ci: pipelines: {
 		default: {
+			// A push to main publishes or deploys: let a running one finish.
+			concurrency: cancelInProgress: false
 			derivePaths: true
 			environment: "production"
 			when: {

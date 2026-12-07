@@ -15,7 +15,7 @@
 //! and handshake count of ordinary connections, so verifications that
 //! remote parties cause can never take capacity from ordinary streams.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -114,6 +114,71 @@ struct AddressState {
     last_seen: Instant,
 }
 
+/// The tracked source addresses, bounded by the caller, with an index of
+/// those that hold no unauthenticated socket by when they were last seen:
+/// the ones that expire. Expiring and counting cost the logarithm of the
+/// table, however many addresses scan the port, where a pass over the table
+/// per new address would cost each of them its size.
+#[derive(Debug, Default)]
+struct AddressTable {
+    entries: HashMap<IpAddr, AddressState>,
+    /// Addresses with no unauthenticated socket, by last connection.
+    idle: BTreeSet<(Instant, IpAddr)>,
+}
+
+impl AddressTable {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn get_mut(&mut self, key: &IpAddr) -> Option<&mut AddressState> {
+        self.entries.get_mut(key)
+    }
+
+    /// Forget the addresses with no unauthenticated socket whose last
+    /// connection was [`ADDRESS_EXPIRY`] ago or longer.
+    fn expire(&mut self, now: Instant) {
+        while let Some((last_seen, _)) = self.idle.first() {
+            if now.saturating_duration_since(*last_seen) < ADDRESS_EXPIRY {
+                break;
+            }
+            if let Some((_, key)) = self.idle.pop_first() {
+                self.entries.remove(&key);
+            }
+        }
+    }
+
+    /// Count one more unauthenticated socket from `key`, a new address
+    /// starting with a full bucket from `limit`.
+    fn admit(&mut self, key: IpAddr, limit: RateLimit, now: Instant) -> &mut AddressState {
+        let entry = self.entries.entry(key).or_insert_with(|| AddressState {
+            bucket: TokenBucket::new(limit, now),
+            unauthenticated: 0,
+            last_seen: now,
+        });
+        if entry.unauthenticated == 0 {
+            self.idle.remove(&(entry.last_seen, key));
+        }
+        entry.last_seen = now;
+        entry.unauthenticated += 1;
+        entry
+    }
+
+    /// One unauthenticated socket from `key` authenticated or closed.
+    fn release(&mut self, key: &IpAddr) {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        if entry.unauthenticated == 0 {
+            return;
+        }
+        entry.unauthenticated -= 1;
+        if entry.unauthenticated == 0 {
+            self.idle.insert((entry.last_seen, *key));
+        }
+    }
+}
+
 #[derive(Debug)]
 struct State {
     sockets: usize,
@@ -126,7 +191,7 @@ struct State {
     verification_rate: TokenBucket,
     accept: TokenBucket,
     input: TokenBucket,
-    addresses: HashMap<IpAddr, AddressState>,
+    addresses: AddressTable,
 }
 
 /// The process-wide S2S socket, handshake and rate limits.
@@ -152,7 +217,7 @@ impl Capacity {
                 verification_rate: TokenBucket::new(limits.verification_rate, now),
                 accept: TokenBucket::new(limits.accept_rate, now),
                 input: TokenBucket::new(limits.input_rate_global, now),
-                addresses: HashMap::new(),
+                addresses: AddressTable::default(),
             }),
         })
     }
@@ -224,10 +289,7 @@ impl Capacity {
                 }
             }
             None => {
-                state.addresses.retain(|_, entry| {
-                    entry.unauthenticated > 0
-                        || now.saturating_duration_since(entry.last_seen) < ADDRESS_EXPIRY
-                });
+                state.addresses.expire(now);
                 if state.addresses.len() >= limits.max_tracked_addresses {
                     return Err(S2sResource::SourceAddress);
                 }
@@ -244,14 +306,10 @@ impl Capacity {
         // Every limit admits the socket; spend and count, under the same
         // lock and at the same instant as the checks above.
         state.accept.try_take(now);
-        let entry = state.addresses.entry(key).or_insert_with(|| AddressState {
-            bucket: TokenBucket::new(limits.accept_rate_per_address, now),
-            unauthenticated: 0,
-            last_seen: now,
-        });
-        entry.last_seen = now;
+        let entry = state
+            .addresses
+            .admit(key, limits.accept_rate_per_address, now);
         entry.bucket.try_take(now);
-        entry.unauthenticated += 1;
         state.sockets += 1;
         state.inbound += 1;
         state.unauthenticated += 1;
@@ -427,9 +485,7 @@ impl InboundSlot {
         self.authenticated = true;
         let mut state = self.socket.capacity.state();
         state.unauthenticated = state.unauthenticated.saturating_sub(1);
-        if let Some(entry) = state.addresses.get_mut(&self.address) {
-            entry.unauthenticated = entry.unauthenticated.saturating_sub(1);
-        }
+        state.addresses.release(&self.address);
     }
 }
 
@@ -487,5 +543,102 @@ impl Drop for HandshakeSlot {
             StreamDirection::Outbound => &mut state.outbound_handshakes,
         };
         *count = count.saturating_sub(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    fn address(index: u32) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + index))
+    }
+
+    const LIMIT: RateLimit = RateLimit {
+        per_second: 2,
+        burst: 4,
+    };
+
+    #[test]
+    fn an_address_with_a_socket_stays_and_an_idle_one_expires() {
+        let mut table = AddressTable::default();
+        let start = Instant::now();
+        table.admit(address(1), LIMIT, start);
+        table.admit(address(2), LIMIT, start);
+        table.release(&address(2));
+        // Neither has been quiet for the expiry yet.
+        table.expire(start + ADDRESS_EXPIRY - Duration::from_millis(1));
+        assert_eq!(table.len(), 2);
+        // Address 1 still holds a socket, so only address 2 goes.
+        table.expire(start + ADDRESS_EXPIRY);
+        assert_eq!(table.len(), 1);
+        assert!(table.get_mut(&address(1)).is_some());
+        // Once its socket is released it expires from its last connection.
+        table.release(&address(1));
+        table.expire(start + ADDRESS_EXPIRY + Duration::from_secs(1));
+        assert_eq!(table.len(), 0);
+        assert!(table.idle.is_empty());
+    }
+
+    #[test]
+    fn a_new_connection_keeps_an_address_from_expiring() {
+        let mut table = AddressTable::default();
+        let start = Instant::now();
+        table.admit(address(1), LIMIT, start);
+        table.release(&address(1));
+        let again = start + ADDRESS_EXPIRY - Duration::from_secs(1);
+        table.admit(address(1), LIMIT, again);
+        assert!(table.idle.is_empty());
+        table.release(&address(1));
+        table.expire(start + ADDRESS_EXPIRY);
+        assert_eq!(table.len(), 1);
+        table.expire(again + ADDRESS_EXPIRY);
+        assert_eq!(table.len(), 0);
+    }
+
+    /// The ceiling's 65,536 tracked addresses, each admitted by a new
+    /// source while the table is full of expiring ones: no scan of the
+    /// table per new address.
+    #[test]
+    fn a_full_table_of_tracked_addresses_expires_without_scanning() {
+        let capacity = 65_536usize;
+        let mut table = AddressTable::default();
+        let start = Instant::now();
+        for index in 0..capacity as u32 {
+            table.admit(address(index), LIMIT, start);
+            table.release(&address(index));
+        }
+        assert_eq!(table.len(), capacity);
+        let clock = Instant::now();
+        let mut now = start;
+        let (mut admitted, mut refused) = (0usize, 0usize);
+        for index in capacity as u32..capacity as u32 + 200_000 {
+            // One new source per millisecond, as `admit_inbound` handles a
+            // new address: expire, refuse while full, otherwise admit.
+            now += Duration::from_millis(1);
+            table.expire(now);
+            if table.len() >= capacity {
+                refused += 1;
+                continue;
+            }
+            table.admit(address(index), LIMIT, now);
+            table.release(&address(index));
+            admitted += 1;
+        }
+        let elapsed = clock.elapsed();
+        // Full until the first entries are a minute old, then everything
+        // that was idle at once expires and the table fills again.
+        assert!(refused >= 59_999, "{refused}");
+        assert!(admitted >= capacity, "{admitted}");
+        assert!(table.len() <= capacity);
+        assert_eq!(
+            table.idle.len(),
+            table.len(),
+            "every address is idle: the index agrees with the entries"
+        );
+        // 200,000 scans of a 65,536-entry table are 1.3e10 visits.
+        assert!(elapsed < Duration::from_secs(30), "took {elapsed:?}");
     }
 }

@@ -4,12 +4,13 @@
 //! Every value has a default and a ceiling, and configuration may set any
 //! value from one up to its ceiling, never beyond, so a configuration file
 //! cannot weaken the bounds recorded in
-//! `server/docs/planning/s2s-connection-manager-2047.md`. Every rate and
-//! most caps default to their ceilings, so those can only be lowered; the
-//! unauthenticated sockets per source address, the negotiating streams
-//! per peer, the inbound streams per peer and the router's pair queues
-//! default below their ceilings and can also be raised. Six
-//! deadlines default below their ceilings and can also be raised: the
+//! `server/docs/planning/s2s-connection-manager-2047.md`. The ceilings are
+//! absolute bounds sized for a federation of thousands of peers (10,000
+//! remote domains with established streams at most); the defaults are sized
+//! for a few hundred peers, and an operator raises the caps the deployment
+//! needs, all through the `[limits]` table of the S2S configuration
+//! document. Every cap, rate and deadline is configurable. Six deadlines
+//! default below their ceilings and can also be raised: the
 //! established-stream idle timeout, the maximum connection age, the
 //! eviction idle time, the replacement interval and the two backoff
 //! durations.
@@ -20,7 +21,13 @@
 //! not fit together: established streams and unauthenticated sockets
 //! together must fit the socket cap, so negotiation always has sockets;
 //! the peer cap must stay below the inbound socket cap; and the global
-//! input rate and burst must be at least the per-socket ones.
+//! input rate and burst must be at least the per-socket ones. The ceilings
+//! themselves fit together the same way, and a test holds them to it.
+//!
+//! Nothing here is sized by scanning: the registry, the backoff tables and
+//! the source-address table keep ordered indexes, so admitting, evicting
+//! and expiring cost the logarithm of the table, not its size, at the
+//! ceilings.
 
 use std::time::Duration;
 
@@ -176,59 +183,99 @@ pub struct ResourceLimits {
 }
 
 impl ResourceLimits {
-    /// The defaults: every value at its ceiling except the unauthenticated
-    /// sockets per source address, the negotiating streams per peer, the
-    /// inbound streams per peer and the router's pair queues.
+    /// The defaults, sized for a few hundred peers: 256 peers, 1,024
+    /// established streams and 2,048 sockets. Raise them in `[limits]` up
+    /// to [`Self::CEILING`] for a larger federation.
     pub const DEFAULT: Self = Self {
+        max_sockets: 2_048,
+        max_inbound_sockets: 1_024,
+        max_outbound_sockets: 1_024,
+        max_unauthenticated: 256,
         max_unauthenticated_per_address: 2,
+        max_inbound_handshakes: 64,
+        max_outbound_handshakes: 32,
+        max_streams: 1_024,
+        max_peers: 256,
         max_negotiating_per_peer: 3,
         max_inbound_streams_per_peer: 4,
-        max_pair_queues: 64,
-        ..Self::CEILING
-    };
-
-    /// The ceilings.
-    pub const CEILING: Self = Self {
-        max_sockets: 32,
-        max_inbound_sockets: 16,
-        max_outbound_sockets: 16,
-        max_unauthenticated: 8,
-        max_unauthenticated_per_address: 4,
-        max_inbound_handshakes: 4,
-        max_outbound_handshakes: 2,
-        max_streams: 24,
-        max_peers: 12,
-        max_negotiating_per_peer: 4,
-        max_inbound_streams_per_peer: 8,
         accept_rate: RateLimit {
-            per_second: 8,
-            burst: 8,
+            per_second: 128,
+            burst: 256,
         },
         accept_rate_per_address: RateLimit {
             per_second: 2,
             burst: 4,
         },
-        max_tracked_addresses: 256,
-        max_dialing: 8,
+        max_tracked_addresses: 4_096,
+        max_dialing: 64,
         dial_rate: RateLimit {
-            per_second: 4,
-            burst: 8,
+            per_second: 32,
+            burst: 64,
         },
-        max_backoff_destinations: 256,
-        max_verifications: 4,
+        max_backoff_destinations: 4_096,
+        max_verifications: 32,
         verification_rate: RateLimit {
-            per_second: 2,
-            burst: 4,
+            per_second: 16,
+            burst: 32,
         },
         input_rate_per_socket: RateLimit {
             per_second: 64 * 1024,
             burst: 128 * 1024,
         },
         input_rate_global: RateLimit {
-            per_second: 512 * 1024,
-            burst: 1024 * 1024,
+            per_second: 16 * 1024 * 1024,
+            burst: 32 * 1024 * 1024,
         },
-        max_pair_queues: 256,
+        max_pair_queues: 1_024,
+    };
+
+    /// The ceilings: absolute bounds for thousands of peers. The peer cap
+    /// reaches 10,000 remote domains; the stream and socket caps leave each
+    /// of them about three streams, and the socket cap also the
+    /// unauthenticated sockets and the dials in progress. Per-peer shares
+    /// stay small: no peer holds more than 8 negotiating streams per
+    /// direction or 32 inbound streams for a pair.
+    pub const CEILING: Self = Self {
+        max_sockets: 40_960,
+        max_inbound_sockets: 20_480,
+        max_outbound_sockets: 20_480,
+        max_unauthenticated: 4_096,
+        max_unauthenticated_per_address: 16,
+        max_inbound_handshakes: 512,
+        max_outbound_handshakes: 256,
+        max_streams: 32_768,
+        max_peers: 10_000,
+        max_negotiating_per_peer: 8,
+        max_inbound_streams_per_peer: 32,
+        accept_rate: RateLimit {
+            per_second: 2_048,
+            burst: 4_096,
+        },
+        accept_rate_per_address: RateLimit {
+            per_second: 32,
+            burst: 64,
+        },
+        max_tracked_addresses: 65_536,
+        max_dialing: 1_024,
+        dial_rate: RateLimit {
+            per_second: 512,
+            burst: 1_024,
+        },
+        max_backoff_destinations: 65_536,
+        max_verifications: 512,
+        verification_rate: RateLimit {
+            per_second: 256,
+            burst: 512,
+        },
+        input_rate_per_socket: RateLimit {
+            per_second: 1024 * 1024,
+            burst: 2 * 1024 * 1024,
+        },
+        input_rate_global: RateLimit {
+            per_second: 128 * 1024 * 1024,
+            burst: 256 * 1024 * 1024,
+        },
+        max_pair_queues: 32_768,
     };
 }
 
@@ -354,9 +401,12 @@ impl Default for Deadlines {
 /// and node structure of about 130 bytes per element plus about 1.1 KiB per
 /// element with attributes, about 4.9 MiB at 4,096 elements. The worst case
 /// is therefore about 9 MiB for a peer that keeps one maximal stanza
-/// unfinished, which it can do for at most [`MAX_INCOMPLETE_ELEMENT_TIME`],
-/// and about 220 MiB across the 24 established streams the stream cap
-/// allows. This is an analysis, not a measurement; the verification phase
+/// unfinished, which it can do for at most [`MAX_INCOMPLETE_ELEMENT_TIME`].
+/// Every established stream doing so at once would need about 9 MiB times
+/// the stream cap, 9 GiB at the 1,024 default streams, so an operator who
+/// raises `max_streams` also sizes the process's memory (and file
+/// descriptor limit) for it; the input rates bound how many streams can
+/// have a stanza in flight at once. This is an analysis, not a measurement; the verification phase
 /// measures it.
 pub const STREAM_CODEC_LIMITS: CodecLimits = CodecLimits {
     max_header_bytes: 8 * 1024,

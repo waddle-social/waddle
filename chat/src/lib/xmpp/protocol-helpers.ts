@@ -17,8 +17,46 @@ type HybridClient = Partial<WaddleClient> & {
 export const FIELD_PIN_PERMISSION = "{urn:waddle:roomconfig}pinpermission";
 const FIELD_ROOM_NAME = "muc#roomconfig_roomname";
 const FIELD_ROOM_DESC = "muc#roomconfig_roomdesc";
+const FIELD_PUBLIC_ROOM = "muc#roomconfig_publicroom";
+const FIELD_MEMBERS_ONLY = "muc#roomconfig_membersonly";
+const FIELD_PASSWORD_PROTECTED = "muc#roomconfig_passwordprotectedroom";
+const FIELD_ROOM_SECRET = "muc#roomconfig_roomsecret";
 
-interface CreateMucRoomParams {
+/** Who may find and enter a room: the standard muc#owner access fields. */
+interface MucRoomAccessParams {
+  /** `muc#roomconfig_publicroom`: listed in discovery. */
+  isPublic?: boolean;
+  /** `muc#roomconfig_membersonly`: only members may enter. */
+  membersOnly?: boolean;
+  /** Entry password (`muc#roomconfig_roomsecret`). Blank is ignored. */
+  password?: string;
+}
+
+/** The owner form's current access settings; `null` where it offers none. */
+export interface MucRoomAccessSettings {
+  isPublic: boolean | null;
+  membersOnly: boolean | null;
+  /** The secret itself is never returned, only whether one is set. */
+  passwordProtected: boolean | null;
+}
+
+function boolField(value: string | undefined): boolean | null {
+  if (value === undefined) return null;
+  return value === "1" || value.toLowerCase() === "true";
+}
+
+function accessFields(access: MucRoomAccessParams): Array<{ name: string; value: string }> {
+  const fields: Array<{ name: string; value: string }> = [];
+  if (access.isPublic !== undefined) fields.push(dataField(FIELD_PUBLIC_ROOM, access.isPublic ? "1" : "0"));
+  if (access.membersOnly !== undefined) fields.push(dataField(FIELD_MEMBERS_ONLY, access.membersOnly ? "1" : "0"));
+  const password = access.password?.trim() ? access.password : "";
+  if (password) {
+    fields.push(dataField(FIELD_PASSWORD_PROTECTED, "1"), dataField(FIELD_ROOM_SECRET, password));
+  }
+  return fields;
+}
+
+interface CreateMucRoomParams extends MucRoomAccessParams {
   roomLocalpart: string;
   nick: string;
   name: string;
@@ -26,9 +64,11 @@ interface CreateMucRoomParams {
   mucType?: "text" | "forum";
 }
 
-interface ConfigureMucRoomParams {
+interface ConfigureMucRoomParams extends MucRoomAccessParams {
   name: string;
   description?: string;
+  /** Remove the entry password (`muc#roomconfig_passwordprotectedroom` off). */
+  removePassword?: boolean;
   /** #415: per-room pin permission. */
   pinPermission?: PinPermission;
 }
@@ -44,6 +84,9 @@ interface CreateSpaceWithMucParams {
   mucName: string;
   mucDescription?: string;
   mucType?: "text" | "forum";
+  isPublic?: boolean;
+  membersOnly?: boolean;
+  password?: string;
 }
 
 function dataField(name: string, value: string) {
@@ -110,6 +153,16 @@ async function fetchMucOwnerConfig(
   return fields;
 }
 
+/** The room's current access settings, read from its owner form. Owner-only. */
+export async function fetchMucRoomAccess(client: HybridClient, roomJid: string): Promise<MucRoomAccessSettings> {
+  const form = await fetchMucOwnerConfig(client, roomJid);
+  return {
+    isPublic: boolField(form.get(FIELD_PUBLIC_ROOM)),
+    membersOnly: boolField(form.get(FIELD_MEMBERS_ONLY)),
+    passwordProtected: boolField(form.get(FIELD_PASSWORD_PROTECTED)),
+  };
+}
+
 /** #415: XEP-0045 §10.2 owner-config GET-then-SET. Owner-only.
  *
  * Fetches the current room config form, applies the caller's
@@ -126,6 +179,11 @@ export async function configureMucRoom(
   current.set(FIELD_ROOM_NAME, params.name);
   if (params.description !== undefined) current.set(FIELD_ROOM_DESC, params.description);
   if (params.pinPermission) current.set(FIELD_PIN_PERMISSION, params.pinPermission);
+  for (const field of accessFields(params)) current.set(field.name, field.value);
+  if (params.removePassword && !params.password?.trim()) {
+    current.set(FIELD_PASSWORD_PROTECTED, "0");
+    current.delete(FIELD_ROOM_SECRET);
+  }
   current.set("FORM_TYPE", NS_MUC_ROOMCONFIG);
   const fields = Array.from(current.entries()).map(([name, value]) => dataField(name, value));
   await sendIq(client, "set", { name: "query", ns: NS_MUC_OWNER, children: [submitForm(fields)] }, roomJid);
@@ -139,6 +197,7 @@ export async function createMucRoom(client: HybridClient, mucServiceJid: string,
     dataField("muc#roomconfig_roomname", params.name),
     ...(params.description ? [dataField("muc#roomconfig_roomdesc", params.description)] : []),
     ...(params.mucType === "forum" ? [dataField("{urn:waddle:roomconfig}forum", "1")] : []),
+    ...accessFields(params),
   ];
   await sendIq(client, "set", { name: "query", ns: NS_MUC_OWNER, children: [submitForm(fields)] }, roomJid);
   try { await leaveRoom(client, roomJid, params.nick); } catch {}
@@ -211,7 +270,7 @@ export async function createMucInSpace(client: HybridClient, mucServiceJid: stri
 
 export async function createSpaceWithMuc(client: HybridClient, mucServiceJid: string, spacesServiceJid: string, params: CreateSpaceWithMucParams): Promise<{ roomJid: string; spaceNode: string; spacesServiceJid: string }> {
   const { node: spaceNode } = await createSpaceNode(client, spacesServiceJid, { nodeId: params.spaceNodeId, name: params.spaceName, description: params.spaceDescription });
-  const { roomJid } = await createMucRoom(client, mucServiceJid, { roomLocalpart: params.roomLocalpart, nick: params.nick, name: params.mucName, description: params.mucDescription, mucType: params.mucType });
+  const { roomJid } = await createMucRoom(client, mucServiceJid, { roomLocalpart: params.roomLocalpart, nick: params.nick, name: params.mucName, description: params.mucDescription, mucType: params.mucType, isPublic: params.isPublic, membersOnly: params.membersOnly, password: params.password });
   await publishMucToSpace(client, spacesServiceJid, spaceNode, roomJid, { name: params.mucName, autojoin: true });
   return { roomJid, spaceNode, spacesServiceJid };
 }

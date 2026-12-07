@@ -14,7 +14,7 @@ activation, not for the pre-production merge stack. Under the
 this CI-changing PR may merge only after exact-head review, successful hosted CI,
 and the existing merge queue. The later
 [CI review-gate override](https://github.com/waddle-social/waddle/issues/2047#issuecomment-6542325475)
-removed the separate human-review prerequisite. The [repository queue policy](../infrastructure/github/README.md) can require the fast `PR smoke` check so GitHub requests merge-group CI. The `integration` aggregate is a required check: the queue waits for it, so a candidate that fails to compile, lint or test never reaches main.
+removed the separate human-review prerequisite. The [repository queue policy](../infrastructure/github/README.md) can require the fast `PR smoke` check so GitHub requests merge-group CI. The `integration` aggregate always includes `cargo_gate`: one incremental `cargo clippy --workspace --all-targets --all-features -D warnings` on a Namespace runner with a cache volume for `target/` and the cargo registry (about 3.5 minutes cold, under 2 warm), so every target compiles on the combined candidate. The hermetic Nix clippy, doctest and image build run on main. The `integration` aggregate is a required check: the queue waits for it, so a candidate that fails to compile, lint or test never reaches main.
 
 ## Coverage and candidate identity
 

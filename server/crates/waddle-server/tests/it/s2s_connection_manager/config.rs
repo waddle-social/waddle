@@ -285,21 +285,147 @@ fn the_default_caps_leave_room_for_negotiation() {
     assert!(limits.max_peers <= limits.max_streams);
     // One source address cannot hold every inbound handshake.
     assert!(limits.max_unauthenticated_per_address < limits.max_inbound_handshakes);
-    // Four caps default below ceilings an operator may raise them to.
+    // The defaults are sized for a few hundred peers.
+    assert_eq!(limits.max_peers, 256);
+    // The per-peer shares default below the ceilings an operator may raise
+    // them to.
     let ceiling = ResourceLimits::CEILING;
     assert_eq!(limits.max_unauthenticated_per_address, 2);
-    assert_eq!(ceiling.max_unauthenticated_per_address, 4);
     assert_eq!(limits.max_negotiating_per_peer, 3);
-    assert_eq!(ceiling.max_negotiating_per_peer, 4);
     // A clustered peer's streams for one pair, inbound only.
     assert_eq!(limits.max_inbound_streams_per_peer, 4);
-    assert_eq!(ceiling.max_inbound_streams_per_peer, 8);
     assert!(limits.max_inbound_streams_per_peer <= limits.max_streams);
+    assert!(limits.max_inbound_streams_per_peer < ceiling.max_inbound_streams_per_peer);
     // The router's pair queues: more of them than peers can hold streams,
     // since a pair is directional and a queue outlives its stream.
-    assert_eq!(limits.max_pair_queues, 64);
-    assert_eq!(ceiling.max_pair_queues, 256);
     assert!(limits.max_pair_queues >= limits.max_peers);
+    assert!(limits.max_pair_queues < ceiling.max_pair_queues);
+}
+
+#[test]
+fn the_ceilings_are_sized_for_thousands_of_peers_and_fit_together() {
+    let ceiling = ResourceLimits::CEILING;
+    let limits = ResourceLimits::default();
+    assert_eq!(ceiling.max_peers, 10_000);
+    // The same invariants the loader enforces on configured values hold for
+    // the ceilings themselves, so a configuration at every ceiling loads.
+    assert!(ceiling.max_streams + ceiling.max_unauthenticated <= ceiling.max_sockets);
+    assert!(ceiling.max_peers < ceiling.max_inbound_sockets);
+    assert!(ceiling.max_peers < ceiling.max_outbound_sockets);
+    assert!(ceiling.max_peers <= ceiling.max_streams);
+    assert!(ceiling.max_inbound_sockets + ceiling.max_outbound_sockets <= ceiling.max_sockets);
+    assert!(ceiling.max_pair_queues >= ceiling.max_peers);
+    assert!(ceiling.input_rate_global.per_second >= ceiling.input_rate_per_socket.per_second);
+    assert!(ceiling.input_rate_global.burst >= ceiling.input_rate_per_socket.burst);
+    // Per-peer fairness shares stay a small fraction of every global cap.
+    assert!(ceiling.max_negotiating_per_peer * 100 <= ceiling.max_unauthenticated);
+    assert!(ceiling.max_inbound_streams_per_peer * 100 <= ceiling.max_streams);
+    assert!(ceiling.max_unauthenticated_per_address <= ceiling.max_unauthenticated / 100);
+    assert!(ceiling.max_unauthenticated_per_address < ceiling.max_inbound_handshakes);
+    // Every default is within its ceiling.
+    assert!(limits.max_sockets <= ceiling.max_sockets);
+    assert!(limits.max_streams <= ceiling.max_streams);
+    assert!(limits.max_peers <= ceiling.max_peers);
+    assert!(limits.max_tracked_addresses <= ceiling.max_tracked_addresses);
+    assert!(limits.max_backoff_destinations <= ceiling.max_backoff_destinations);
+    assert!(limits.max_pair_queues <= ceiling.max_pair_queues);
+    assert!(limits.input_rate_global.per_second <= ceiling.input_rate_global.per_second);
+}
+
+#[tokio::test]
+async fn every_limit_loads_at_its_ceiling() {
+    let pki = Pki::new();
+    let ceiling = ResourceLimits::CEILING;
+    let mut spec = Spec::new(HOME_A, HOME_B);
+    spec.limits = vec![
+        format!("max_sockets = {}", ceiling.max_sockets),
+        format!("max_inbound_sockets = {}", ceiling.max_inbound_sockets),
+        format!("max_outbound_sockets = {}", ceiling.max_outbound_sockets),
+        format!("max_unauthenticated = {}", ceiling.max_unauthenticated),
+        format!(
+            "max_unauthenticated_per_address = {}",
+            ceiling.max_unauthenticated_per_address
+        ),
+        format!(
+            "max_inbound_handshakes = {}",
+            ceiling.max_inbound_handshakes
+        ),
+        format!(
+            "max_outbound_handshakes = {}",
+            ceiling.max_outbound_handshakes
+        ),
+        format!("max_streams = {}", ceiling.max_streams),
+        format!("max_peers = {}", ceiling.max_peers),
+        format!(
+            "max_negotiating_per_peer = {}",
+            ceiling.max_negotiating_per_peer
+        ),
+        format!(
+            "max_inbound_streams_per_peer = {}",
+            ceiling.max_inbound_streams_per_peer
+        ),
+        format!("max_tracked_addresses = {}", ceiling.max_tracked_addresses),
+        format!("max_dialing = {}", ceiling.max_dialing),
+        format!("max_verifications = {}", ceiling.max_verifications),
+        format!(
+            "max_backoff_destinations = {}",
+            ceiling.max_backoff_destinations
+        ),
+        format!("max_pair_queues = {}", ceiling.max_pair_queues),
+        format!("accept_per_second = {}", ceiling.accept_rate.per_second),
+        format!("accept_burst = {}", ceiling.accept_rate.burst),
+        format!(
+            "accept_per_address_per_second = {}",
+            ceiling.accept_rate_per_address.per_second
+        ),
+        format!(
+            "accept_per_address_burst = {}",
+            ceiling.accept_rate_per_address.burst
+        ),
+        format!("dial_per_second = {}", ceiling.dial_rate.per_second),
+        format!("dial_burst = {}", ceiling.dial_rate.burst),
+        format!(
+            "verification_per_second = {}",
+            ceiling.verification_rate.per_second
+        ),
+        format!("verification_burst = {}", ceiling.verification_rate.burst),
+        format!(
+            "input_per_socket_per_second = {}",
+            ceiling.input_rate_per_socket.per_second
+        ),
+        format!(
+            "input_per_socket_burst = {}",
+            ceiling.input_rate_per_socket.burst
+        ),
+        format!(
+            "input_per_second = {}",
+            ceiling.input_rate_global.per_second
+        ),
+        format!("input_burst = {}", ceiling.input_rate_global.burst),
+    ];
+    let config = spec.load(&pki).await.expect("every limit at its ceiling");
+    assert_eq!(config.limits(), &ceiling);
+
+    // One above any of them is refused.
+    for (name, beyond) in [
+        ("max_peers", ceiling.max_peers + 1),
+        ("max_streams", ceiling.max_streams + 1),
+        ("max_sockets", ceiling.max_sockets + 1),
+        ("max_tracked_addresses", ceiling.max_tracked_addresses + 1),
+        (
+            "max_backoff_destinations",
+            ceiling.max_backoff_destinations + 1,
+        ),
+        ("max_dialing", ceiling.max_dialing + 1),
+    ] {
+        let mut spec = Spec::new(HOME_A, HOME_B);
+        spec.limits = vec![format!("{name} = {beyond}")];
+        let error = spec.load(&pki).await.expect_err("a cap above its ceiling");
+        assert!(
+            matches!(error, ConfigError::LimitOutOfRange(refused) if refused == name),
+            "{name}: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -608,7 +734,10 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
     .await;
 
     let mut spec = Spec::new(HOME_A, HOME_B);
-    spec.limits = vec!["max_sockets = 33".to_owned()];
+    spec.limits = vec![format!(
+        "max_sockets = {}",
+        ResourceLimits::CEILING.max_sockets + 1
+    )];
     check(
         spec,
         |error| matches!(error, ConfigError::LimitOutOfRange("max_sockets")),
@@ -626,7 +755,7 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
     .await;
 
     let mut spec = Spec::new(HOME_A, HOME_B);
-    spec.limits = vec!["max_negotiating_per_peer = 5".to_owned()];
+    spec.limits = vec!["max_negotiating_per_peer = 9".to_owned()];
     check(
         spec,
         |error| {
@@ -640,7 +769,7 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
     .await;
 
     for beyond in [
-        "max_inbound_streams_per_peer = 9",
+        "max_inbound_streams_per_peer = 33",
         "max_inbound_streams_per_peer = 0",
     ] {
         let mut spec = Spec::new(HOME_A, HOME_B);
@@ -658,7 +787,7 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
         .await;
     }
 
-    for beyond in ["max_pair_queues = 257", "max_pair_queues = 0"] {
+    for beyond in ["max_pair_queues = 32769", "max_pair_queues = 0"] {
         let mut spec = Spec::new(HOME_A, HOME_B);
         spec.limits = vec![beyond.to_owned()];
         check(
@@ -684,7 +813,7 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
     .await;
 
     let mut spec = Spec::new(HOME_A, HOME_B);
-    spec.limits = vec!["input_per_second = 1048576".to_owned()];
+    spec.limits = vec!["input_per_second = 134217729".to_owned()];
     check(
         spec,
         |error| matches!(error, ConfigError::LimitOutOfRange("input_per_second")),
@@ -692,9 +821,9 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
     )
     .await;
 
-    // The default 24 streams and 8 unauthenticated sockets need 32.
+    // The default 1,024 streams and 256 unauthenticated sockets need 1,280.
     let mut spec = Spec::new(HOME_A, HOME_B);
-    spec.limits = vec!["max_sockets = 31".to_owned()];
+    spec.limits = vec!["max_sockets = 1279".to_owned()];
     check(
         spec,
         |error| matches!(error, ConfigError::InconsistentLimit("max_streams")),
@@ -702,9 +831,9 @@ async fn contradictory_or_incomplete_configurations_fail_to_load() {
     )
     .await;
 
-    // The default peer cap is 12.
+    // The default peer cap is 256.
     let mut spec = Spec::new(HOME_A, HOME_B);
-    spec.limits = vec!["max_inbound_sockets = 12".to_owned()];
+    spec.limits = vec!["max_inbound_sockets = 256".to_owned()];
     check(
         spec,
         |error| matches!(error, ConfigError::InconsistentLimit("max_peers")),

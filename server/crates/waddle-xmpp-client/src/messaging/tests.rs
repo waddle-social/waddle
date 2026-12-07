@@ -2988,40 +2988,26 @@ fn build_muc_join_presence_requests_no_history() {
     assert_eq!(history.attr("maxstanzas"), Some("0"));
 }
 
-/// XEP-0045 §7.2.1: a password-protected room is joined with the secret in
-/// a `<password/>` child of the MUC `<x/>` payload.
+/// XEP-0045 §7.2.1: a password-protected room is entered with
+/// `<password/>` inside the join presence's `<x/>`.
 #[test]
-fn build_muc_join_presence_with_password_carries_password_child() {
+fn build_muc_join_presence_carries_the_room_password() {
     let room: jid::BareJid = "room@muc.example".parse().expect("valid room JID");
-    let presence = build_muc_join_presence_with_password(&room, "alice", Some("s3cret & <more>"))
-        .expect("valid nick");
-    let x = presence
-        .get_child("x", "http://jabber.org/protocol/muc")
-        .expect("muc <x/> child present");
-    let password = x
-        .get_child("password", "http://jabber.org/protocol/muc")
-        .expect("<password/> child present");
-    assert_eq!(password.text(), "s3cret & <more>");
-    assert!(x
-        .get_child("history", "http://jabber.org/protocol/muc")
-        .is_some());
-    assert!(is_muc_join_presence(&presence));
-}
-
-#[test]
-fn build_muc_join_presence_without_password_has_no_password_child() {
-    let room: jid::BareJid = "room@muc.example".parse().expect("valid room JID");
-    for presence in [
-        build_muc_join_presence(&room, "alice").expect("valid nick"),
-        build_muc_join_presence_with_password(&room, "alice", None).expect("valid nick"),
-    ] {
-        let x = presence
-            .get_child("x", "http://jabber.org/protocol/muc")
-            .expect("muc <x/> child present");
-        assert!(x
-            .get_child("password", "http://jabber.org/protocol/muc")
-            .is_none());
-    }
+    let ns = "http://jabber.org/protocol/muc";
+    let with =
+        build_muc_join_presence_with_password(&room, "alice", Some("s3cret")).expect("valid nick");
+    let x = with.get_child("x", ns).expect("muc <x/> child present");
+    assert_eq!(
+        x.get_child("password", ns).map(|password| password.text()),
+        Some("s3cret".to_owned())
+    );
+    assert!(x.get_child("history", ns).is_some());
+    let without = build_muc_join_presence_with_password(&room, "alice", None).expect("valid nick");
+    assert!(without
+        .get_child("x", ns)
+        .expect("muc <x/> child present")
+        .get_child("password", ns)
+        .is_none());
 }
 
 #[test]

@@ -775,6 +775,11 @@ fn resource_limits(document: &LimitsDocument) -> Result<ResourceLimits, ConfigEr
             document.max_outbound_handshakes,
             |l| l.max_outbound_handshakes,
         )?,
+        max_tracked_addresses: cap(
+            "max_tracked_addresses",
+            document.max_tracked_addresses,
+            |l| l.max_tracked_addresses,
+        )?,
         max_dialing: cap("max_dialing", document.max_dialing, |l| l.max_dialing)?,
         max_backoff_destinations: cap(
             "max_backoff_destinations",

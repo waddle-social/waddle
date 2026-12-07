@@ -30,7 +30,8 @@
 //! A new socket whose stream is not yet known, at accept, never evicts a
 //! reserved peer's stream in `open` mode either.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -39,10 +40,12 @@ use tokio_util::sync::CancellationToken;
 use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::telemetry::attributes::S2sResource;
 
+use super::backoff::{BackoffTable, BackoffTiming, NoEndpointTable};
 use super::capacity::{SocketCount, TokenBucket};
 use super::endpoints::ResolveError;
 use super::outbox::Outbox;
 use super::peer_stream::{AuthenticationStrength, StreamDirection, VerifiedPeerStream};
+use super::stream_table::{Removals, StreamKey, StreamTable, Tracked};
 use crate::s2s::config::{Deadlines, ResourceLimits, NO_ENDPOINT_WAIT};
 
 /// When a connection last carried anything, and when it last carried
@@ -89,6 +92,11 @@ impl Activity {
         self.traffic_millis.store(now, Ordering::Relaxed);
     }
 
+    /// When the last traffic was; the eviction order.
+    pub(super) fn last_traffic(&self) -> Instant {
+        self.epoch + Duration::from_millis(self.traffic_millis.load(Ordering::Relaxed))
+    }
+
     /// How long since anything was received or sent; the idle timeout.
     pub(super) fn idle(&self, now: Instant) -> Duration {
         self.since(&self.alive_millis, now)
@@ -108,25 +116,6 @@ pub(super) enum RegisterRefusal {
     Conflict,
     /// A cap is reached and nothing can be evicted.
     Full(S2sResource),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct StreamKey {
-    direction: StreamDirection,
-    local: CanonicalDomain,
-    remote: CanonicalDomain,
-    /// The connection carrying the stream: a pair has at most one outbound
-    /// stream but may have several inbound ones.
-    connection: u64,
-}
-
-impl StreamKey {
-    /// Whether `other` carries the same directional pair.
-    fn same_pair(&self, other: &StreamKey) -> bool {
-        self.direction == other.direction
-            && self.local == other.local
-            && self.remote == other.remote
-    }
 }
 
 /// How the registry ends a registered stream's life early.
@@ -166,18 +155,13 @@ struct Entry {
     outbox: Option<Outbox>,
 }
 
-/// What registering a stream would do to the registered ones.
-#[derive(Debug, Default)]
-struct Plan {
-    /// The pair's existing outbound stream, which the new one replaces.
-    replaced: Option<StreamKey>,
-    /// Streams evicted to stay within the caps.
-    evicted: BTreeSet<StreamKey>,
-}
+impl Tracked for Entry {
+    fn activity(&self) -> &Activity {
+        &self.activity
+    }
 
-impl Plan {
-    fn removes(&self, key: &StreamKey) -> bool {
-        self.replaced.as_ref() == Some(key) || self.evicted.contains(key)
+    fn reserved(&self) -> bool {
+        self.reserved
     }
 }
 
@@ -190,36 +174,20 @@ enum Need {
     Stream { general: bool },
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Backoff {
-    failures: u32,
-    retry_at: Instant,
-    /// When the entry last recorded a failure.
-    updated: Instant,
-}
-
 #[derive(Debug)]
 struct State {
-    streams: BTreeMap<StreamKey, Entry>,
+    streams: StreamTable<Entry>,
     /// Streams negotiating with each remote domain, per direction.
     negotiating: HashMap<(StreamDirection, CanonicalDomain), usize>,
     /// Directional `(local, remote)` pairs with an outbound attempt in
     /// progress.
     dialing: HashSet<(CanonicalDomain, CanonicalDomain)>,
     /// Outbound backoff of failing remote domains.
-    backoff: HashMap<CanonicalDomain, Backoff>,
-    /// Remote domains whose endpoint lookup found nothing, until when that
-    /// answer is repeated without a new lookup.
-    no_endpoints: HashMap<CanonicalDomain, NoEndpoint>,
+    backoff: BackoffTable,
+    /// Remote domains whose endpoint lookup found nothing.
+    no_endpoints: NoEndpointTable,
     /// New outbound connections across every remote domain.
     dial_rate: TokenBucket,
-}
-
-/// A remembered lookup that found no endpoint.
-#[derive(Debug, Clone, Copy)]
-struct NoEndpoint {
-    until: Instant,
-    error: ResolveError,
 }
 
 /// What [`Registry::begin_dial`] found for a directional pair.
@@ -267,11 +235,11 @@ impl Registry {
             limits,
             deadlines,
             state: Mutex::new(State {
-                streams: BTreeMap::new(),
+                streams: StreamTable::new(),
                 negotiating: HashMap::new(),
                 dialing: HashSet::new(),
-                backoff: HashMap::new(),
-                no_endpoints: HashMap::new(),
+                backoff: BackoffTable::new(limits.max_backoff_destinations),
+                no_endpoints: NoEndpointTable::new(limits.max_backoff_destinations),
                 dial_rate: TokenBucket::new(limits.dial_rate, Instant::now()),
             }),
         })
@@ -331,8 +299,8 @@ impl Registry {
             remote: remote.clone(),
             connection: u64::MAX,
         };
-        let state = self.state();
-        self.plan(&state, &key, strength, reserved, Instant::now())
+        let mut state = self.state();
+        self.plan(&mut state, &key, strength, reserved, Instant::now())
             .map(|_| ())
     }
 
@@ -352,7 +320,7 @@ impl Registry {
         let now = Instant::now();
         let mut state = self.state();
         let plan = self.plan(
-            &state,
+            &mut state,
             &key,
             registration.stream.strength(),
             registration.reserved,
@@ -393,18 +361,14 @@ impl Registry {
     /// none for the eviction idle time.
     fn plan(
         &self,
-        state: &State,
+        state: &mut State,
         key: &StreamKey,
         strength: AuthenticationStrength,
         reserved: bool,
         now: Instant,
-    ) -> Result<Plan, RegisterRefusal> {
-        let mut plan = Plan::default();
-        let pair: Vec<(&StreamKey, &Entry)> = state
-            .streams
-            .iter()
-            .filter(|(existing, _)| existing.same_pair(key))
-            .collect();
+    ) -> Result<Removals, RegisterRefusal> {
+        let mut plan = Removals::default();
+        let pair = state.streams.pair(key);
         if pair
             .iter()
             .any(|(_, existing)| strength.is_weaker_than(existing.stream.strength()))
@@ -437,17 +401,12 @@ impl Registry {
         }
         // Each pass evicts at least one stream or ends, so this terminates.
         loop {
-            let live: Vec<(&StreamKey, &Entry)> = state
-                .streams
-                .iter()
-                .filter(|(existing, _)| !plan.removes(existing))
-                .collect();
-            let Some(need) = self.need(&live, key, reserved) else {
+            let Some(need) = self.need(state, &plan, key, reserved) else {
                 return Ok(plan);
             };
             let victims = match need {
-                Need::Peer { general } => self.peer_victim(&live, &key.remote, general, now),
-                Need::Stream { general } => self.stream_victim(&live, general, now),
+                Need::Peer { general } => self.peer_victim(state, &plan, general, now),
+                Need::Stream { general } => self.stream_victim(state, &plan, general, now),
             };
             if victims.is_empty() {
                 let resource = match need {
@@ -460,28 +419,31 @@ impl Registry {
         }
     }
 
-    /// The first cap a new stream for `key` would exceed among the `live`
-    /// streams, if any.
-    fn need(&self, live: &[(&StreamKey, &Entry)], key: &StreamKey, reserved: bool) -> Option<Need> {
-        let new_peer = !live
-            .iter()
-            .any(|(existing, _)| existing.remote == key.remote);
+    /// The first cap a new stream for `key` would exceed among the streams
+    /// `plan` leaves, if any.
+    fn need(
+        &self,
+        state: &State,
+        plan: &Removals,
+        key: &StreamKey,
+        reserved: bool,
+    ) -> Option<Need> {
+        let live = state.streams.live(&key.remote, plan);
         // A stream outside the reserve makes room only among streams
         // outside it, also when the whole cap rather than its general share
         // is full: it never evicts a reserved peer's stream.
-        if new_peer {
-            if !reserved && peers(live, true) >= general_share(self.limits.max_peers) {
+        if !live.remote_present {
+            if !reserved && live.general_peers >= general_share(self.limits.max_peers) {
                 return Some(Need::Peer { general: true });
             }
-            if peers(live, false) >= self.limits.max_peers {
+            if live.peers >= self.limits.max_peers {
                 return Some(Need::Peer { general: !reserved });
             }
         }
-        let general_streams = live.iter().filter(|(_, entry)| !entry.reserved).count();
-        if !reserved && general_streams >= general_share(self.limits.max_streams) {
+        if !reserved && live.general_streams >= general_share(self.limits.max_streams) {
             return Some(Need::Stream { general: true });
         }
-        if live.len() >= self.limits.max_streams {
+        if live.streams >= self.limits.max_streams {
             return Some(Need::Stream { general: !reserved });
         }
         None
@@ -498,53 +460,38 @@ impl Registry {
     /// peer loses its pair.
     fn stream_victim(
         &self,
-        live: &[(&StreamKey, &Entry)],
+        state: &mut State,
+        plan: &Removals,
         general: bool,
         now: Instant,
     ) -> Vec<StreamKey> {
-        let keys: Vec<&StreamKey> = live.iter().map(|(key, _)| *key).collect();
-        live.iter()
-            .filter(|(_, entry)| !general || !entry.reserved)
-            .filter(|(_, entry)| self.evictable(entry, now))
-            .max_by_key(|(key, entry)| (shares_pair(&keys, key), entry.activity.quiet(now)))
-            .map(|(key, _)| (*key).clone())
+        state
+            .streams
+            .quietest_stream(
+                None,
+                general.then_some(false),
+                plan,
+                now,
+                self.deadlines.eviction_idle,
+            )
             .into_iter()
             .collect()
     }
 
-    /// Every stream of the peer, other than `keep`, whose latest traffic is
-    /// the oldest, when all its streams can be evicted; only among peers
-    /// outside the reserve when `general`.
+    /// Every stream of the peer whose latest traffic is the oldest, when
+    /// all its streams can be evicted; only among peers outside the reserve
+    /// when `general`. The peer being registered has no stream here, or it
+    /// would not need a peer slot.
     fn peer_victim(
         &self,
-        live: &[(&StreamKey, &Entry)],
-        keep: &CanonicalDomain,
+        state: &mut State,
+        plan: &Removals,
         general: bool,
         now: Instant,
     ) -> Vec<StreamKey> {
-        let mut peers: BTreeMap<&CanonicalDomain, (bool, Duration)> = BTreeMap::new();
-        for (key, entry) in live {
-            if &key.remote == keep || (general && entry.reserved) {
-                continue;
-            }
-            let quiet = entry.activity.quiet(now);
-            let evictable = self.evictable(entry, now);
-            let peer = peers.entry(&key.remote).or_insert((true, quiet));
-            peer.0 &= evictable;
-            peer.1 = peer.1.min(quiet);
-        }
-        let Some(victim) = peers
-            .into_iter()
-            .filter(|(_, (evictable, _))| *evictable)
-            .max_by_key(|(_, (_, quiet))| *quiet)
-            .map(|(domain, _)| domain)
-        else {
-            return Vec::new();
-        };
-        live.iter()
-            .filter(|(key, _)| &key.remote == victim)
-            .map(|(key, _)| (*key).clone())
-            .collect()
+        state
+            .streams
+            .quietest_peer(general, plan, now, self.deadlines.eviction_idle)
     }
 
     /// Make room for a new socket in `direction` when its socket cap is
@@ -569,18 +516,12 @@ impl Registry {
         now: Instant,
     ) -> Option<Arc<SocketCount>> {
         let mut state = self.state();
-        let keys: Vec<&StreamKey> = state.streams.keys().collect();
-        let quietest = |reserved: bool| {
+        let none = Removals::default();
+        let idle = self.deadlines.eviction_idle;
+        let mut quietest = |reserved: bool| {
             state
                 .streams
-                .iter()
-                .filter(|(key, entry)| {
-                    key.direction == direction
-                        && entry.reserved == reserved
-                        && self.evictable(entry, now)
-                })
-                .max_by_key(|(key, entry)| (shares_pair(&keys, key), entry.activity.quiet(now)))
-                .map(|(key, _)| key.clone())
+                .quietest_stream(Some(direction), Some(reserved), &none, now, idle)
         };
         let victim = quietest(false).or_else(|| {
             if newcomer_reserved {
@@ -624,19 +565,22 @@ impl Registry {
     /// Whether a stream between `local` and `remote` is registered, in
     /// either direction.
     pub(super) fn carries(&self, local: &CanonicalDomain, remote: &CanonicalDomain) -> bool {
-        self.state()
-            .streams
-            .keys()
-            .any(|key| &key.local == local && &key.remote == remote)
+        let state = self.state();
+        [StreamDirection::Inbound, StreamDirection::Outbound]
+            .into_iter()
+            .any(|direction| {
+                state.streams.carries_pair(&StreamKey {
+                    direction,
+                    local: local.clone(),
+                    remote: remote.clone(),
+                    connection: 0,
+                })
+            })
     }
 
     /// Established streams in `direction`.
     pub(super) fn count(&self, direction: StreamDirection) -> usize {
-        self.state()
-            .streams
-            .keys()
-            .filter(|key| key.direction == direction)
-            .count()
+        self.state().streams.count(direction)
     }
 
     /// The established outbound stream from `local` to `remote`, or else a
@@ -660,27 +604,24 @@ impl Registry {
         now: Instant,
     ) -> Result<DialStart, DialRefusal> {
         let mut state = self.state();
-        let established = state.streams.iter().find(|(key, _)| {
-            key.direction == StreamDirection::Outbound
-                && &key.local == local
-                && &key.remote == remote
-        });
-        if let Some((_, entry)) = established {
+        let outbound = StreamKey {
+            direction: StreamDirection::Outbound,
+            local: local.clone(),
+            remote: remote.clone(),
+            connection: 0,
+        };
+        if let Some((_, entry)) = state.streams.pair(&outbound).first() {
             return Ok(DialStart::Established(entry.stream.clone()));
         }
         if state
             .backoff
-            .get(remote)
-            .is_some_and(|backoff| backoff.retry_at > now)
+            .retry_at(remote)
+            .is_some_and(|retry_at| retry_at > now)
         {
             return Err(DialRefusal::BackingOff);
         }
-        if let Some(entry) = state
-            .no_endpoints
-            .get(remote)
-            .filter(|entry| entry.until > now)
-        {
-            return Err(DialRefusal::NoEndpoint(entry.error));
+        if let Some(error) = state.no_endpoints.get(remote, now) {
+            return Err(DialRefusal::NoEndpoint(error));
         }
         let pair = (local.clone(), remote.clone());
         if state.dialing.contains(&pair) {
@@ -706,27 +647,9 @@ impl Registry {
     /// which costs that domain only one more token later.
     pub(super) fn record_no_endpoints(&self, remote: &CanonicalDomain, error: ResolveError) {
         let now = Instant::now();
-        let mut state = self.state();
-        state.no_endpoints.retain(|_, entry| entry.until > now);
-        if !state.no_endpoints.contains_key(remote)
-            && state.no_endpoints.len() >= self.limits.max_backoff_destinations
-        {
-            let first = state
-                .no_endpoints
-                .iter()
-                .min_by_key(|(_, entry)| entry.until)
-                .map(|(domain, _)| domain.clone());
-            if let Some(first) = first {
-                state.no_endpoints.remove(&first);
-            }
-        }
-        state.no_endpoints.insert(
-            remote.clone(),
-            NoEndpoint {
-                until: now + NO_ENDPOINT_WAIT,
-                error,
-            },
-        );
+        self.state()
+            .no_endpoints
+            .record(remote, error, now, now + NO_ENDPOINT_WAIT);
     }
 
     /// Record a failed outbound attempt to `remote` that the peer or the
@@ -744,80 +667,23 @@ impl Registry {
     /// recorded is dialled again only within the global dial rate. The
     /// table bounds memory, never which domains can be dialled.
     pub(super) fn record_failure(&self, remote: &CanonicalDomain) {
-        let now = Instant::now();
-        let horizon = self.deadlines.backoff_max;
-        let mut state = self.state();
-        state
+        let timing = BackoffTiming {
+            initial: self.deadlines.backoff_initial,
+            max: self.deadlines.backoff_max,
+        };
+        if !self
+            .state()
             .backoff
-            .retain(|_, backoff| now.saturating_duration_since(backoff.retry_at) < horizon);
-        if !state.backoff.contains_key(remote)
-            && state.backoff.len() >= self.limits.max_backoff_destinations
+            .record_failure(remote, Instant::now(), timing)
         {
-            match oldest_backoff(&state.backoff, now) {
-                Some(victim) => {
-                    state.backoff.remove(&victim);
-                }
-                None => {
-                    tracing::debug!(
-                        "s2s backoff table full of waiting entries; failure not recorded"
-                    );
-                    return;
-                }
-            }
+            tracing::debug!("s2s backoff table full of waiting entries; failure not recorded");
         }
-        let failures = state
-            .backoff
-            .get(remote)
-            .map_or(1, |backoff| backoff.failures.saturating_add(1));
-        let exponent = failures.saturating_sub(1).min(31);
-        let wait = self
-            .deadlines
-            .backoff_initial
-            .saturating_mul(1u32 << exponent)
-            .min(self.deadlines.backoff_max);
-        state.backoff.insert(
-            remote.clone(),
-            Backoff {
-                failures,
-                retry_at: now + wait,
-                updated: now,
-            },
-        );
     }
 
     /// Forget the backoff of `remote` after a successful attempt.
     pub(super) fn record_success(&self, remote: &CanonicalDomain) {
         self.state().backoff.remove(remote);
     }
-}
-
-/// The backoff entry updated longest ago among those whose wait has passed
-/// by `now`.
-fn oldest_backoff(
-    backoff: &HashMap<CanonicalDomain, Backoff>,
-    now: Instant,
-) -> Option<CanonicalDomain> {
-    backoff
-        .iter()
-        .filter(|(_, entry)| entry.retry_at <= now)
-        .min_by_key(|(_, entry)| entry.updated)
-        .map(|(domain, _)| domain.clone())
-}
-
-/// Whether another of `keys` carries the same directional pair as `key`.
-fn shares_pair(keys: &[&StreamKey], key: &StreamKey) -> bool {
-    keys.iter()
-        .any(|other| other.connection != key.connection && other.same_pair(key))
-}
-
-/// Distinct remote domains among `live` streams; only those outside the
-/// reserve when `general`.
-fn peers(live: &[(&StreamKey, &Entry)], general: bool) -> usize {
-    live.iter()
-        .filter(|(_, entry)| !general || !entry.reserved)
-        .map(|(key, _)| &key.remote)
-        .collect::<BTreeSet<_>>()
-        .len()
 }
 
 /// One stream negotiating with a remote domain in one direction.

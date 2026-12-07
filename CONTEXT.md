@@ -107,3 +107,37 @@ _Avoid_: Mood (mood is the XEP-0107 concept).
 **Out-of-office**:
 An away-message / auto-reply state (Teams-style), separate from availability. Needs message storage and an auto-reply path.
 _Avoid_: Extended Away (that is only a Show, with no message).
+
+## Calls and tenancy
+
+**Tenant**:
+One hosted community, identified by its XMPP domain. Everything a call uses or produces belongs to exactly one tenant.
+_Avoid_: Server, workspace, organisation.
+
+**Owning tenant**:
+The one tenant a call belongs to, and the only tenant with authority over it. For a room call it is the tenant that hosts the room; for a 1:1 call it is the tenant of the person who started it. It does not change while the call lasts.
+_Avoid_: Host tenant (a *host* is a person in a call), home tenant (that is a participant's own tenant).
+
+**Visitor**:
+A participant in a call whose own tenant is not the owning tenant. A visitor is subject to the owning tenant's rules and counts against its limits.
+_Avoid_: Guest (a guest is a person without an account, joining by invitation), external user.
+
+**Shared SFU**:
+The media server a deployment offers to every tenant that does not bring its own. A deployment may have none.
+_Avoid_: Default SFU, global SFU.
+
+**Dedicated SFU**:
+A media server that serves one tenant only. It may be run by the tenant itself, so nothing it reports is believed about any other tenant.
+_Avoid_: Private SFU, tenant cluster.
+
+**Companion service**:
+A service that must run beside an SFU for a call feature to work there, such as the recorder or the captioning worker. A dedicated SFU comes with every companion that shipped features need.
+_Avoid_: Sidecar, add-on.
+
+**Call binding**:
+The lasting association between a live call and the SFU it started on. Everything done to the call follows the binding until the call ends.
+_Avoid_: Call route, pin (a *pin* is a participant's own layout choice).
+
+**Calls quota**:
+A limit on how many calls, and how many participants per call, an owning tenant may have at once, counted across the whole deployment.
+_Avoid_: Rate limit (that protects the server and belongs to no tenant).

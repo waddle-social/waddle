@@ -467,6 +467,7 @@ pub async fn start_with_config(
             Some(storage.provisioner(Arc::clone(&state))),
             broker_permission_backend,
             stop_token.clone(),
+            server_config.tenancy.tenants_dir_resync_interval(),
         );
     }
     super::tenant_runtime::spawn_tenant_runtime_reconciler(Arc::clone(&state), stop_token.clone());

@@ -225,6 +225,9 @@ pub(super) struct LimitsDocument {
     pub(super) max_unauthenticated_per_address: Option<usize>,
     pub(super) max_inbound_handshakes: Option<usize>,
     pub(super) max_outbound_handshakes: Option<usize>,
+    /// Source addresses (IPv6 /64 prefixes) whose rate and socket counts
+    /// are tracked.
+    pub(super) max_tracked_addresses: Option<usize>,
     pub(super) max_dialing: Option<usize>,
     /// New outbound connections per second across every remote domain.
     pub(super) dial_per_second: Option<u32>,

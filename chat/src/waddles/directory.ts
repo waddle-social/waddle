@@ -3,10 +3,11 @@ import type { SpaceSummary, ChannelSummary, GroupDmSummary, MemberSummary, RoomB
 import type { WaddleSession } from "@/lib/server-auth";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { RemoteRoomSuggestion, UnavailableRemoteRoom } from "@/lib/xmpp/types";
-import type { CommunityFormData, CreateFormData, ChannelEditFormData, CreateChannelResult } from "@/lib/chat-ui";
+import type { CommunityFormData, CreateFormData, ChannelEditFormData, CreateChannelResult, MucAccessFormData } from "@/lib/chat-ui";
 import { defaultCreateForm, defaultCreateFormForContext } from "@/lib/chat-ui";
 import {
   configureMucRoom,
+  fetchMucRoomAccess,
   createMucRoom,
   createSpaceNode,
   createMucInSpace,
@@ -27,6 +28,15 @@ interface LoadStructureOptions {
 }
 
 export type MemberLoadState = "idle" | "loading" | "ready" | "unavailable";
+
+/** The access fields of a create or edit form as owner-form parameters. */
+function mucAccessParams(form: MucAccessFormData) {
+  return {
+    ...(form.is_public !== undefined ? { isPublic: form.is_public } : {}),
+    ...(form.members_only !== undefined ? { membersOnly: form.members_only } : {}),
+    ...(form.password?.trim() ? { password: form.password } : {}),
+  };
+}
 
 export function useWaddleDirectory(
   xmppClient: Ref<BrowserXmppClient | null>,
@@ -487,6 +497,7 @@ export function useWaddleDirectory(
           name: form.name.trim(),
           description: form.description.trim() || undefined,
           mucType: form.muc_type,
+          ...mucAccessParams(form),
         });
 
         if (generation !== clientGeneration) return undefined;
@@ -534,6 +545,7 @@ export function useWaddleDirectory(
           description: form.description.trim() || undefined,
           mucType: form.muc_type,
           spaceNode,
+          ...mucAccessParams(form),
         });
 
         if (generation !== clientGeneration) return undefined;
@@ -566,6 +578,7 @@ export function useWaddleDirectory(
             mucName: form.muc_name.trim(),
             mucDescription: form.muc_description.trim() || undefined,
             mucType: form.muc_type,
+            ...mucAccessParams(form),
           },
         );
 
@@ -612,8 +625,23 @@ export function useWaddleDirectory(
         name: editChannelForm.value.name.trim(),
         description: editChannelForm.value.description.trim(),
         pinPermission: editChannelForm.value.pinPermission,
+        ...mucAccessParams(editChannelForm.value),
+        removePassword: editChannelForm.value.remove_password,
       });
       if (generation !== clientGeneration) return false;
+      // The secret is write-only: drop it and show the room's new state.
+      if (editChannelForm.value.password_protected !== undefined) {
+        editChannelForm.value = {
+          ...editChannelForm.value,
+          password: "",
+          remove_password: false,
+          password_protected: editChannelForm.value.password?.trim()
+            ? true
+            : editChannelForm.value.remove_password
+              ? false
+              : editChannelForm.value.password_protected,
+        };
+      }
       // Optimistically apply locally so the action-sheet visibility
       // updates without waiting for a re-fetch. The server is
       // authoritative — a subsequent owner-config GET would refresh.
@@ -637,6 +665,33 @@ export function useWaddleDirectory(
       return false;
     } finally {
       if (generation === clientGeneration) isSubmitting.value = false;
+    }
+  }
+
+  /**
+   * Read the open room's access settings from its owner form so the edit
+   * dialog shows the current state. A room the user does not own refuses
+   * the form; its access controls then stay hidden.
+   */
+  async function loadChannelAccessSettings(): Promise<void> {
+    const generation = clientGeneration;
+    const channel = currentChannel.value;
+    const client = xmppClient.value;
+    if (!channel?.jid || !client) return;
+    try {
+      const access = await fetchMucRoomAccess(client, channel.jid);
+      if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
+      if (access.isPublic === null) return;
+      editChannelForm.value = {
+        ...editChannelForm.value,
+        is_public: access.isPublic,
+        members_only: access.membersOnly ?? false,
+        password_protected: access.passwordProtected ?? false,
+        password: "",
+        remove_password: false,
+      };
+    } catch {
+      // Not an owner: the form is unavailable, so access stays read-only.
     }
   }
 
@@ -758,6 +813,7 @@ export function useWaddleDirectory(
     editWaddleForm,
     createChannelForm,
     editChannelForm,
+    loadChannelAccessSettings,
     currentSpace,
     isEmptyDeployment,
     currentChannel,
