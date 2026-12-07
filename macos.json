@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943242,
+    "build": 29943364,
     "version": "0.1.0",
-    "length": 55306474,
-    "edSignature": "ELiHXXoR3yX+IgSXzOxOLi5Np/M6EgdPjmhQ8U1Xk/HB1UtTliEjueT0NAanhrhxbXNFCCWvlmdZVf/UnThiCg==",
+    "length": 55306066,
+    "edSignature": "ihLPfVHwZMc7Gz7PHS0bp2Uyc0snfVxLkWFPpbJhzmWmUbWxHpUF5bNQUtryAxsGm4reLcMTXjh93AcgODkxCA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943242-901f99a/waddle-macos.dmg",
-    "notes": "feat(server): password-protected MUC rooms (XEP-0045 §7.2.1) (#3304)",
-    "publishedAt": "2026-12-06T22:10:43.305Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943364-5f6d7ea/waddle-macos.dmg",
+    "notes": "feat(server): reload tenant manifests from filesystem events (#3325)",
+    "publishedAt": "2026-12-07T00:12:42.177Z"
   }
 }
