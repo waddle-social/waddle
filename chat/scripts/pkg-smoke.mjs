@@ -54,22 +54,27 @@ try {
     }
   });
 
-  for (const path of ["/", "/r/some-room"]) {
+  const checkPage = async (path) => {
     await tab.goto(origin + path);
     await tab
       .waitForFunction(() => document.querySelector("[data-waddle-chat]")?.textContent?.trim().length > 0, null, { timeout: 30_000 })
       .catch(() => failures.push(`the chat rendered nothing at ${path}`));
-    if ((await tab.title()) !== "Fixture Chat") failures.push(`title at ${path} is ${JSON.stringify(await tab.title())}`);
-  }
+    const title = await tab.title();
+    if (title !== "Fixture Chat") failures.push(`title at ${path} is ${JSON.stringify(title)}`);
+  };
+  await checkPage("/");
+  await checkPage("/r/some-room");
   const variable = await tab.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--waddle-fixture").trim());
   if (variable !== "on") failures.push(`brand cssVars were not applied (--waddle-fixture=${JSON.stringify(variable)})`);
 
-  for (const path of ["/sw.js", "/offline.html", "/manifest.webmanifest", "/waddle-logo.svg", "/favicon-32x32.png"]) {
-    const response = await tab.request.get(origin + path);
-    if (!response.ok() || (path === "/sw.js" && !(await response.text()).includes("self.addEventListener"))) {
-      failures.push(`${path} is not served from the site root (${response.status()})`);
-    }
-  }
+  await Promise.all(
+    ["/sw.js", "/offline.html", "/manifest.webmanifest", "/waddle-logo.svg", "/favicon-32x32.png"].map(async (path) => {
+      const response = await tab.request.get(origin + path);
+      if (!response.ok() || (path === "/sw.js" && !(await response.text()).includes("self.addEventListener"))) {
+        failures.push(`${path} is not served from the site root (${response.status()})`);
+      }
+    }),
+  );
   failures.push(...bad);
 } finally {
   await browser.close();

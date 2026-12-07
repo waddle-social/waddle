@@ -14,10 +14,10 @@ repository="ghcr.io/waddle-social/waddle/chat-lib"
 GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
 GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
 
-test -s dist-pkg/package.json
-test -s dist-pkg/index.js
-test -s dist-pkg/sw.js
-test -s dist-pkg/astro/index.mjs
+[[ -s dist-pkg/package.json ]] || { echo "missing dist-pkg/package.json" >&2; exit 1; }
+[[ -s dist-pkg/index.js ]] || { echo "missing dist-pkg/index.js" >&2; exit 1; }
+[[ -s dist-pkg/sw.js ]] || { echo "missing dist-pkg/sw.js" >&2; exit 1; }
+[[ -s dist-pkg/astro/index.mjs ]] || { echo "missing dist-pkg/astro/index.mjs" >&2; exit 1; }
 if find dist-pkg -name '*.map' -print -quit | grep -q .; then
 	echo "Refusing to publish dist-pkg with source maps" >&2
 	exit 1

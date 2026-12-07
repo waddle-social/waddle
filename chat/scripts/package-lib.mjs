@@ -1,14 +1,14 @@
 // Assembles the publishable package (`dist-pkg/`) from the library build
 // (`dist-lib/`, see vite.lib.config.mjs), the Astro integration (`integration/`, shipped as `astro/`),
 // the hand-written typings (`package/`) and the generated service worker.
-import { cp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const out = join(root, "dist-pkg");
-const revision = process.env.GITHUB_SHA ?? execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+// CI always sets GITHUB_SHA; a local package is marked as such.
+const revision = process.env.GITHUB_SHA ?? "0".repeat(40);
 
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });

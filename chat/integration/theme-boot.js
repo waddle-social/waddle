@@ -4,6 +4,6 @@
 try {
   const theme = localStorage.getItem("waddle:theme");
   if (theme === "daylight" || (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches)) {
-    document.documentElement.setAttribute("data-theme", "daylight");
+    document.documentElement.dataset.theme = "daylight";
   }
 } catch {}
