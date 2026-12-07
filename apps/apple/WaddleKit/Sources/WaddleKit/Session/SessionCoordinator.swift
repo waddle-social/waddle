@@ -682,8 +682,8 @@ public final class SessionCoordinator {
             persistOutbox()
         case let .deliveryFailed(stanzaID):
             sentMessageFailed(stanzaID, bounced: false)
-        case let .messageRejected(stanzaID, from, to):
-            messageRejected(stanzaID, from: from, to: to)
+        case let .messageRejected(stanzaID, from, to, reason):
+            messageRejected(stanzaID, from: from, to: to, reason: reason)
         case let .avatarChanged(jid, id):
             avatars.avatarChanged(jid, id: id)
         case let .presenceModeChanged(mode):

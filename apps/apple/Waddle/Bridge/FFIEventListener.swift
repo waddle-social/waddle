@@ -53,11 +53,11 @@ final class FFIEventListener: WaddleEventListener {
             return .deliveryAcked(stanzaID: stanzaId)
         case let .deliveryFailed(stanzaId):
             return .deliveryFailed(stanzaID: stanzaId)
-        case let .messageRejected(stanzaId, from, to, _):
+        case let .messageRejected(stanzaId, from, to, reason):
             guard let sender = JID(parsing: from) else { return nil }
             let recipient = to.flatMap(JID.init(parsing:))
             guard to == nil || recipient != nil else { return nil }
-            return .messageRejected(stanzaID: stanzaId, from: sender, to: recipient)
+            return .messageRejected(stanzaID: stanzaId, from: sender, to: recipient, reason: reason)
         case let .avatarChanged(jid, avatarId):
             // The core emits this only for a bare `from`; the strict parse
             // just refuses anything else rather than truncating it.

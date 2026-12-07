@@ -126,9 +126,14 @@ struct MessageDeliveryView: View {
         }
     }
 
+    private var failureLabel: String {
+        guard let reason = session.deliveries.failureReasons[item.id] else { return "Not sent" }
+        return "Not sent: \(reason)"
+    }
+
     private var failed: some View {
         HStack(spacing: Theme.Spacing.s) {
-            Label("Not sent", systemImage: "exclamationmark.circle.fill")
+            Label(failureLabel, systemImage: "exclamationmark.circle.fill")
                 .foregroundStyle(Theme.Colors.dangerText)
             Button("Retry") {
                 Task { await session.retry(clientID: item.id) }

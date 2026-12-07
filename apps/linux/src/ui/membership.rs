@@ -315,7 +315,13 @@ impl WaddleWindow {
         self.flush_outbox();
     }
 
-    pub(super) fn on_message_rejected(&self, id: String, from: String, to: Option<String>) {
+    pub(super) fn on_message_rejected(
+        &self,
+        id: String,
+        from: String,
+        to: Option<String>,
+        reason: Option<String>,
+    ) {
         let imp = self.imp();
         let Some(conversation) = imp.outbound.borrow().get(&id).cloned() else {
             return;
@@ -335,7 +341,10 @@ impl WaddleWindow {
         imp.outbound.borrow_mut().remove(&id);
         self.edit_conversation(&conversation.key(), |timeline| timeline.reject_send(&id));
         self.outbox_rejected(&id);
-        self.toast("The server rejected the message.");
+        match reason.as_deref().filter(|reason| !reason.is_empty()) {
+            Some(reason) => self.toast(&format!("The server rejected the message: {reason}")),
+            None => self.toast("The server rejected the message."),
+        }
     }
 }
 
