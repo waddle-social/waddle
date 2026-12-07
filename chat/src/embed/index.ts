@@ -4,6 +4,7 @@ import { createApp, type App } from "vue";
 import { consumeRedirectSession } from "@/auth/redirect-session";
 import { suspendCallForPageHide } from "@/lib/calls/call-controls";
 import { setAssetBase } from "@/lib/asset-url";
+import { brandDocumentTitle, setBrand, setHomeserverLocked, type Brand } from "@/lib/brand";
 import { normalizeHomeServer } from "@/auth/home-server";
 import queryClientPlugin from "@/vue-app";
 import EmbedRoot from "./EmbedRoot.vue";
@@ -18,6 +19,13 @@ export interface WaddleChatConfig {
    * configuration.
    */
   assetBase?: string;
+  /** Name, logo, favicon, tab title and theme variables; defaults to Waddle's. */
+  brand?: Brand;
+  /**
+   * Hide the homeserver picker on the sign-in screen: the host fixes which
+   * server the client uses. Default false.
+   */
+  lockHomeserver?: boolean;
 }
 
 export interface WaddleChatHandle {
@@ -26,6 +34,7 @@ export interface WaddleChatHandle {
 
 interface Mounted {
   el: Element;
+  clearVars: () => void;
   handle: WaddleChatHandle;
   ready: Promise<void>;
   app: App | null;
@@ -51,6 +60,7 @@ export async function mount(el: Element, config: WaddleChatConfig): Promise<Wadd
 
   const entry: Mounted = {
     el,
+    clearVars: () => {},
     app: null,
     torndown: false,
     ready: Promise.resolve(),
@@ -63,6 +73,7 @@ export async function mount(el: Element, config: WaddleChatConfig): Promise<Wadd
         // and the LiveKit room; the call itself can still be resumed.
         suspendCallForPageHide();
         entry.app?.unmount();
+        entry.clearVars();
         if (active === entry) active = null;
       },
     },
@@ -71,6 +82,10 @@ export async function mount(el: Element, config: WaddleChatConfig): Promise<Wadd
 
   entry.ready = (async () => {
     setAssetBase(config.assetBase ?? "/_waddle/");
+    setBrand(config.brand);
+    setHomeserverLocked(config.lockHomeserver === true);
+    entry.clearVars = applyBrandVars(el.ownerDocument, config.brand?.cssVars);
+    el.ownerDocument.title = brandDocumentTitle();
     // The sign-in return hash must be consumed and cleared before any host
     // router sees it.
     await consumeRedirectSession().catch(() => {});
@@ -87,4 +102,17 @@ export async function mount(el: Element, config: WaddleChatConfig): Promise<Wadd
     throw error;
   }
   return entry.handle;
+}
+
+/** Set the brand's CSS variables on the document root; returns the undo. */
+function applyBrandVars(doc: Document, vars: Record<string, string> | undefined): () => void {
+  const root = doc.documentElement;
+  const names = Object.keys(vars ?? {});
+  for (const name of names) {
+    if (!name.startsWith("--")) throw new Error(`brand.cssVars key must be a custom property: ${name}`);
+    root.style.setProperty(name, vars?.[name] ?? "");
+  }
+  return () => {
+    for (const name of names) root.style.removeProperty(name);
+  };
 }

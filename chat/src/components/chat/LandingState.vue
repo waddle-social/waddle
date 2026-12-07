@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { brandName } from "@/lib/brand";
 import { css, cx } from "styled-system/css";
 import { btn, waddle } from "styled-system/recipes";
 import spot from "@waddle/design/assets/spot-conversation.svg?url";
@@ -30,7 +31,7 @@ const spinner = waddle();
 <template>
   <div :class="page">
     <section :class="column">
-      <img :src="spot" alt="Waddle" :class="spotClass" width="120" height="120" />
+      <img :src="spot" :alt="brandName()" :class="spotClass" width="120" height="120" />
       <h1 :class="titleClass">{{ title }}</h1>
       <p v-if="copy" :class="copyClass">{{ copy }}</p>
       <button v-if="actionLabel" :class="actionClass" type="button" @click="$emit('action')">

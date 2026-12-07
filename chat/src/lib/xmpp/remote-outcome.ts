@@ -1,3 +1,4 @@
+import { brandName } from "@/lib/brand";
 // What a failed request to a remote community means for the user.
 //
 // The server that hosts a room or Space, or this deployment's router on its
@@ -155,7 +156,7 @@ export function describeRemoteFailure(
       return {
         title: `The ${noun}'s server can't be reached`,
         detail: failure.retry === "automatic"
-          ? "Its server did not answer in time. This is usually temporary; Waddle will try again."
+          ? `Its server did not answer in time. This is usually temporary; ${brandName()} will try again.`
           : "Its server could not be found. Check the address, or try again later.",
       };
     case "denial":
@@ -171,7 +172,7 @@ export function describeRemoteFailure(
       if (failure.roomMissing && subject === "room") {
         return {
           title: "This room doesn't exist",
-          detail: "Its server has no room at this address. Waddle left without creating one there, and no longer joins it at sign-in.",
+          detail: `Its server has no room at this address. ${brandName()} left without creating one there, and no longer joins it at sign-in.`,
         };
       }
       return {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { assetUrl } from "@/lib/asset-url";
+import { brandLogoUrl } from "@/lib/brand";
 import { dmPeerLabel, personLabel } from "@/lib/display-names";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useStore } from "@nanostores/vue";
@@ -771,7 +771,7 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
       </header>
 
       <div v-if="isQuiet && channels.length === 0" :class="pc.empty" role="status">
-        <span :class="bellyClass" aria-hidden="true"><img :src="assetUrl('waddle-logo.svg')" alt="" /></span>
+        <span :class="bellyClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
         <h2 :class="pc.emptyTitle">Nothing here yet</h2>
         <p>Join a room and your mentions, events and people show up here.</p>
       </div>

@@ -1,9 +1,9 @@
-import { assetUrl } from "@/lib/asset-url";
+import { brandDocumentTitle, brandFaviconUrl } from "@/lib/brand";
 import { getCurrentInstance, onUnmounted, watch, type Ref } from "vue";
 
-const BASE_TITLE = "Waddle";
-const UNREAD_TITLE = "* Waddle";
-const faviconUrl = () => assetUrl("favicon-32x32.png");
+const baseTitle = () => brandDocumentTitle();
+const unreadTitle = () => brandDocumentTitle("* ");
+const faviconUrl = () => brandFaviconUrl();
 const MESSAGE_TYPE = "waddle:unread-count";
 
 interface TabUnreadIndicatorOptions {
@@ -46,7 +46,7 @@ export function useChatTabUnreadIndicator(
 
   async function applyTabUnread(hasUnread: boolean) {
     const generation = ++faviconGeneration;
-    document.title = hasUnread ? UNREAD_TITLE : BASE_TITLE;
+    document.title = hasUnread ? unreadTitle() : baseTitle();
     if (!hasUnread) {
       restoreFaviconLinks(faviconLinks);
       return;
@@ -120,7 +120,7 @@ export function useChatTabUnreadIndicator(
     stopTabWatch();
     stopAppBadgeWatch();
     navigator.serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
-    document.title = BASE_TITLE;
+    document.title = baseTitle();
     restoreFaviconLinks(faviconLinks);
     void updateAppBadge(0);
   }

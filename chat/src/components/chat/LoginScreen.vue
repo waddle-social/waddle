@@ -5,6 +5,7 @@ import type { AuthProvider } from "@/lib/server-auth";
 import { homeServerDisplay } from "@/auth/tenant-domain";
 import { css, cx } from "styled-system/css";
 import { btn, input, kicker } from "styled-system/recipes";
+import { brandName, isHomeserverLocked } from "@/lib/brand";
 import spot from "@waddle/design/assets/spot-conversation.svg?url";
 
 // App-SignIn board: illustration, title block, then one homeserver +
@@ -150,9 +151,9 @@ function handleLogin(providerId?: string) {
 <template>
   <div :class="page">
     <section :class="column">
-      <img :src="spot" alt="Waddle" :class="spotClass" width="120" height="120" />
+      <img :src="spot" :alt="brandName()" :class="spotClass" width="120" height="120" />
       <div :class="heading">
-        <h1 :class="title">{{ cancelable ? "Add an account" : "Sign in to Waddle" }}</h1>
+        <h1 :class="title">{{ cancelable ? "Add an account" : `Sign in to ${brandName()}` }}</h1>
         <p :class="lead">Rooms, discussions, and the people in them.</p>
       </div>
 
@@ -160,6 +161,7 @@ function handleLogin(providerId?: string) {
         <div :class="row">
           <span :class="grow">Homeserver</span>
           <button
+            v-if="!isHomeserverLocked()"
             :class="editButton"
             type="button"
             aria-controls="login-server-options"
@@ -171,7 +173,7 @@ function handleLogin(providerId?: string) {
           </button>
         </div>
 
-        <span v-if="!showCustomServer" :class="serverLine">
+        <span v-if="!showCustomServer || isHomeserverLocked()" :class="serverLine">
           <span :class="liveDotClass" aria-hidden="true" />
           {{ activeServerDisplay }}
         </span>

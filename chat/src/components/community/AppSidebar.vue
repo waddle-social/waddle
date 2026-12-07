@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { assetUrl } from "@/lib/asset-url";
+import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
 import { computed, useId } from "vue";
 import {
@@ -107,7 +107,7 @@ const activeView = computed<ViewId | null>(() => {
 });
 
 /** The header names the account's home server (the tenant), not a space. */
-const communityName = computed(() => selfDomain.value || "Waddle");
+const communityName = computed(() => selfDomain.value || brandName());
 
 const inConversation = computed(() => ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null);
 
@@ -324,7 +324,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         :aria-label="`${communityName}, go to Home`"
         @click="go(openHome)"
       >
-        <span :class="markClass" aria-hidden="true"><img :src="assetUrl('waddle-logo.svg')" alt="" /></span>
+        <span :class="markClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
         <span :class="communityNameClass">{{ communityName }}</span>
         <ChevronDown aria-hidden="true" />
       </button>
