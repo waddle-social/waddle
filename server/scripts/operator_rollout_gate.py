@@ -78,6 +78,13 @@ def is_ancestor(required, published):
     return git("merge-base", "--is-ancestor", required, published, check=False).returncode == 0
 
 
+def artifact_reference(value):
+    """An artifact reference that oras cannot read as one of its options."""
+    if not value or value.startswith("-"):
+        raise argparse.ArgumentTypeError(f"{value!r} is not an artifact reference")
+    return value
+
+
 def annotations(reference):
     result = subprocess.run(
         ["oras", "manifest", "fetch", reference], capture_output=True, text=True, check=False
@@ -90,7 +97,7 @@ def annotations(reference):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--artifact", required=True)
+    parser.add_argument("--artifact", required=True, type=artifact_reference)
     parser.add_argument("--settle-seconds", type=int, default=600)
     parser.add_argument("--timeout-seconds", type=int, default=5400)
     parser.add_argument("--poll-seconds", type=int, default=30)

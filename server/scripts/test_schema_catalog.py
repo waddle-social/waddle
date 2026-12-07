@@ -163,6 +163,24 @@ class SqliteCatalogTests(unittest.TestCase):
         self.assertEqual(
             catalog.compare(first, second, include_rows=True)[0], "~ contents t")
 
+    def test_names_with_quotes_reach_sqlite_as_values(self):
+        script = (
+            'CREATE TABLE "it\'s ""odd""" (a TEXT REFERENCES "it\'s ""odd"""(a));'
+            'CREATE INDEX "ix\'" ON "it\'s ""odd""" (a);'
+            "INSERT INTO \"it's \"\"odd\"\"\" VALUES ('v');"
+        )
+        document = sqlite_document(
+            self.directory.name, "quotes.db", script,
+            rows=['it\'s "odd"', "x'); DROP TABLE t; --"])
+        self.assertIn('column it\'s "odd".a', document["objects"])
+        self.assertIn("index ix'", document["objects"])
+        self.assertEqual(document["rows"], {'it\'s "odd"': [{"a": "'v'"}]})
+
+    def test_uri_characters_in_the_path_stay_part_of_the_file_name(self):
+        document = sqlite_document(
+            self.directory.name, "a?mode=rwc#b%41.db", "CREATE TABLE t (a TEXT);")
+        self.assertIn("table t", document["objects"])
+
     def test_row_counts_are_compared_only_on_request(self):
         empty = self.document("empty.db", "CREATE TABLE t (a TEXT);")
         filled = self.document("filled.db", "CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('x');")

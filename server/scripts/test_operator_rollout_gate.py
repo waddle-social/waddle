@@ -63,6 +63,15 @@ class EvaluateTest(unittest.TestCase):
         self.assertFalse(self.evaluate(None, required=None))
 
 
+class ArgumentTest(unittest.TestCase):
+    def test_artifact_reference_cannot_be_an_oras_option(self):
+        reference = "ghcr.io/waddle-social/waddle/gitops-waddle-operator:latest"
+        self.assertEqual(reference, gate.artifact_reference(reference))
+        for value in ("", "--plain-http", "-o"):
+            with self.assertRaises(gate.argparse.ArgumentTypeError):
+                gate.artifact_reference(value)
+
+
 class GitTest(unittest.TestCase):
     def test_last_change_and_ancestry_follow_history(self):
         with tempfile.TemporaryDirectory() as directory:

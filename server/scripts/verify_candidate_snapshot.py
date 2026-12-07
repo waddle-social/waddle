@@ -4,6 +4,7 @@ from collections import deque
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -47,6 +48,10 @@ def validate_symlink(source: Path, path: Path) -> None:
 
 
 def verify(candidate: str, source: Path) -> None:
+    # Only a full commit ID reaches git, so the argument can never be read as
+    # an option or a revision expression.
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", candidate):
+        fail(f"candidate is not a full commit ID: {candidate!r}")
     git_environment = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
     object_format = subprocess.check_output(
         ["git", "rev-parse", "--show-object-format"], text=True, env=git_environment

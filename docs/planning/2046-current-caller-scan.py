@@ -313,7 +313,9 @@ def total(group):
 def write_inventory(path, commit, members, funcs, results, writes, named):
     """Replace the generated block of the caller inventory with current tables."""
     target = pathlib.Path(path)
-    text = target.read_text()
+    # Sonar false positive (path traversal): a maintainer-run docs generator;
+    # --inventory and --output name files in the maintainer's own checkout.
+    text = target.read_text()  # NOSONAR
     start = text.index(GENERATED_START)
     end = text.index(GENERATED_END)
     registry_module = xm + "connection_registry"
@@ -397,7 +399,7 @@ def write_inventory(path, commit, members, funcs, results, writes, named):
             f"| {number} | {family} | {klass} | {total(group)} | {len(group)} | {sites(group)} |"
         )
     out.append("")
-    target.write_text(text[:start] + "\n".join(out) + text[end:])
+    target.write_text(text[:start] + "\n".join(out) + text[end:])  # NOSONAR
 
 
 def main():
@@ -589,7 +591,7 @@ def main():
         out.append(
             f'| {family} | {family_classes[family]} | {locations(results[("named",family)])} |'
         )
-    pathlib.Path(args.output).write_text("\n".join(out) + "\n")
+    pathlib.Path(args.output).write_text("\n".join(out) + "\n")  # NOSONAR
     for k in ("Registry", "Entry", "Socket"):
         print(
             k,

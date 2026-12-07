@@ -89,7 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     with args.messages.open(encoding="utf-8") as handle:
         stats, member_compiled = check(handle, PurePosixPath(args.root))
     if args.output:
-        with (Path(args.root) / "Cargo.toml").open("rb") as manifest:
+        # Sonar false positive (path traversal): --root and --output come from
+        # the Nix derivation in flake.nix, inside the build sandbox, not from
+        # untrusted input.
+        with (Path(args.root) / "Cargo.toml").open("rb") as manifest:  # NOSONAR
             members = set(tomllib.load(manifest)["workspace"]["members"])
         missing = members.difference(member_compiled)
         if missing:
@@ -98,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
             "built": sorted(m for m in members if member_compiled[m]),
             "fresh": sorted(m for m in members if not member_compiled[m]),
         }
-        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")  # NOSONAR
         for state, paths in report.items():
             print(f"Workspace members {state} ({len(paths)}): {', '.join(paths) or 'none'}")
     fields = " ".join(f"{key}={value}" for key, value in stats.items())
