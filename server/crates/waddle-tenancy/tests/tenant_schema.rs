@@ -460,6 +460,30 @@ async fn audit_records_are_immutable_and_per_tenant() {
 }
 
 #[tokio::test]
+async fn audit_records_reject_empty_required_text() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _b) = two_tenants(&dir).await;
+    let insert = "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+                  VALUES (?1, 10, 'call', ?2, ?3, ?4)";
+    // These fields check SQLite empty strings, which are distinct from NULL.
+    for values in [
+        ["", "policy_changed", "{}", "correlation"],
+        ["r1", "", "{}", "correlation"],
+        ["r1", "policy_changed", "", "correlation"],
+        ["r1", "policy_changed", "{}", ""],
+    ] {
+        let rejected = db
+            .execute(
+                insert,
+                tenant_params![values[0], values[1], values[2], values[3]],
+            )
+            .await;
+        assert!(rejected.is_err(), "empty text was accepted: {values:?}");
+    }
+    assert_eq!(count(&db, "audit_records").await, 0);
+}
+
+#[tokio::test]
 async fn audit_records_are_scoped_to_calls_or_moderated_spaces() {
     let dir = TempDir::new().expect("tmp");
     let (db, _b) = two_tenants(&dir).await;
