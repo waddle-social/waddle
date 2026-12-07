@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
+use tokio_util::sync::CancellationToken;
 
 use super::{CallTeardownIntent, CallTeardownOutboxStore};
 
@@ -22,18 +23,31 @@ pub(crate) struct CallTeardownPersistenceSupervisor {
     store: Arc<CallTeardownOutboxStore>,
     runtime: Handle,
     state: Arc<Mutex<RetryState>>,
+    stop: CancellationToken,
 }
 
 impl CallTeardownPersistenceSupervisor {
     pub(crate) fn new(store: Arc<CallTeardownOutboxStore>, runtime: Handle) -> Self {
+        Self::new_cancellable(store, runtime, CancellationToken::new())
+    }
+
+    pub(crate) fn new_cancellable(
+        store: Arc<CallTeardownOutboxStore>,
+        runtime: Handle,
+        stop: CancellationToken,
+    ) -> Self {
         Self {
             store,
             runtime,
             state: Arc::new(Mutex::new(RetryState::default())),
+            stop,
         }
     }
 
     pub(crate) fn retry_batch(&self, intents: Vec<CallTeardownIntent>) {
+        if self.stop.is_cancelled() {
+            return;
+        }
         {
             let mut state = self
                 .state
@@ -48,24 +62,37 @@ impl CallTeardownPersistenceSupervisor {
 
         let store = Arc::clone(&self.store);
         let state = Arc::clone(&self.state);
+        let stop = self.stop.clone();
         self.runtime.spawn(async move {
             loop {
-                let batches = {
+                let batch = {
                     let mut state = state
                         .lock()
                         .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                    state.pending.drain().collect::<Vec<_>>()
+                    if stop.is_cancelled() {
+                        state.pending.clear();
+                        state.running = false;
+                        break;
+                    }
+                    // Keep the in-flight batch in the set until successful
+                    // persistence, so identical redeliveries during backoff
+                    // don't create separate retry work or duplicate rows.
+                    let Some(batch) = state.pending.iter().next().cloned() else {
+                        state.running = false;
+                        break;
+                    };
+                    batch
                 };
-                for batch in batches {
-                    persist_with_retry(&store, &batch).await;
-                }
+                let persisted = persist_with_retry(&store, &batch, &stop).await;
                 let mut state = state
                     .lock()
                     .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                if state.pending.is_empty() {
+                if !persisted {
+                    state.pending.clear();
                     state.running = false;
                     break;
                 }
+                state.pending.remove(&batch);
             }
         });
     }
@@ -80,18 +107,31 @@ impl CallTeardownPersistenceSupervisor {
     }
 }
 
-async fn persist_with_retry(store: &CallTeardownOutboxStore, intents: &[CallTeardownIntent]) {
+async fn persist_with_retry(
+    store: &CallTeardownOutboxStore,
+    intents: &[CallTeardownIntent],
+    stop: &CancellationToken,
+) -> bool {
     let mut retry_delay = Duration::from_secs(5);
     loop {
-        match store.enqueue_batch(intents).await {
-            Ok(_) => break,
+        let attempt = tokio::select! {
+            biased;
+            () = stop.cancelled() => return false,
+            attempt = store.enqueue_batch(intents) => attempt,
+        };
+        match attempt {
+            Ok(_) => return true,
             Err(error) => {
                 tracing::warn!(
                     %error,
                     retry_delay_ms = retry_delay.as_millis(),
                     "call teardown producer persistence retry failed"
                 );
-                tokio::time::sleep(retry_delay).await;
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => return false,
+                    () = tokio::time::sleep(retry_delay) => {}
+                }
                 retry_delay = retry_delay
                     .saturating_mul(2)
                     .min(Duration::from_secs(10 * 60));
@@ -112,9 +152,9 @@ pub(crate) async fn enqueue_for_call(
             .binding_outbox(&intent.call_id)
             .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
         if let Err(error) = store.enqueue(intent.clone()).await {
-            tokio::spawn(async move {
-                persist_with_retry(&store, &[intent]).await;
-            });
+            if let Some(supervisor) = manager.binding_persistence(&intent.call_id) {
+                supervisor.retry_batch(vec![intent]);
+            }
             return Err(error);
         }
     } else if let Err(error) = state
@@ -150,9 +190,9 @@ pub(crate) async fn enqueue_batch_for_call(
             .binding_outbox(&first.call_id)
             .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
         if let Err(error) = store.enqueue_batch(&intents).await {
-            tokio::spawn(async move {
-                persist_with_retry(&store, &intents).await;
-            });
+            if let Some(supervisor) = manager.binding_persistence(&first.call_id) {
+                supervisor.retry_batch(intents);
+            }
             return Err(error);
         }
     } else if let Err(error) = state

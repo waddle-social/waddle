@@ -21,7 +21,7 @@ use crate::call_binding::{
     ProviderDescriptor, ProviderKind, ProviderState,
 };
 use crate::call_binding_authority::{CallBindingAuthority, CallBindingAuthorityError};
-use crate::call_teardown_outbox::CallTeardownOutboxStore;
+use crate::call_teardown_outbox::{CallTeardownOutboxStore, CallTeardownPersistenceSupervisor};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_routing::{
     ResolvedTenant, TenantHostError, TenantHostResolver, TenantRoutingTable,
@@ -227,10 +227,18 @@ struct TenantBindingEntry {
     // do not retain all unrelated service/actor handles merely to do so.
     services: Weak<TenantServices>,
     outbox: Arc<CallTeardownOutboxStore>,
+    persistence: CallTeardownPersistenceSupervisor,
+    persistence_stop: tokio_util::sync::CancellationToken,
     deliveries: Arc<crate::server::routes::webhook_delivery::DatabaseWebhookDeliveryStore>,
     store: CallBindingStore,
     authority: Arc<CallBindingAuthority>,
     selection: Mutex<TenantSelection>,
+}
+
+impl Drop for TenantBindingEntry {
+    fn drop(&mut self) {
+        self.persistence_stop.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -325,11 +333,18 @@ impl CallBindingManager {
             .entries
             .entry(tenant.tenant_id.clone())
             .or_insert_with(|| {
+                let persistence_stop = tokio_util::sync::CancellationToken::new();
                 Arc::new(TenantBindingEntry {
                     account_domain: tenant.xmpp_domain.clone(),
                     muc_domain: muc.clone(),
                     services: Arc::downgrade(services),
                     outbox: Arc::clone(&services.call_teardown_outbox),
+                    persistence: CallTeardownPersistenceSupervisor::new_cancellable(
+                        Arc::clone(&services.call_teardown_outbox),
+                        tokio::runtime::Handle::current(),
+                        persistence_stop.clone(),
+                    ),
+                    persistence_stop,
                     deliveries: Arc::clone(runtime.webhook_deliveries()),
                     store: services.call_bindings.clone(),
                     authority: Arc::new(CallBindingAuthority::new(
@@ -633,6 +648,38 @@ impl CallBindingManager {
         binding.ok_or(CallBindingManagerError::NoBinding)
     }
 
+    /// Continue an already observed binding without ever creating or
+    /// refreshing a different incarnation if it ended during authorization.
+    pub async fn admit_exact(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+    ) -> Result<CallBinding, CallBindingManagerError> {
+        let state = self.state()?;
+        let resolver = &state.tenant_resolver;
+        let table = resolver.snapshot()?;
+        let tenant = self
+            .active_owner(&state, &table, call_id)
+            .ok_or(CallBindingManagerError::UnknownOwner)?;
+        let entry = self.entry(&state, &tenant)?;
+        self.sync_selection(resolver, &table, &tenant, &entry)
+            .await?;
+        let admit = || {
+            entry
+                .authority
+                .admit_exact(call_id, binding_id, crate::time::now_ms())
+        };
+        let binding = match admit().await {
+            Err(CallBindingAuthorityError::ProviderUnavailable) => {
+                self.recover_entry(resolver, &tenant.tenant_id, &entry)
+                    .await?;
+                admit().await?
+            }
+            other => other?,
+        };
+        binding.ok_or(CallBindingManagerError::NoBinding)
+    }
+
     /// Final authorized token publication must remain within the exact
     /// tenant database transaction, not only a process-local router lock.
     /// An end/rebind on another replica cannot overtake these events before
@@ -703,7 +750,7 @@ impl CallBindingManager {
         intent: &waddle_sfu::CallTeardownIntentLite,
     ) -> Result<waddle_sfu::TeardownExecution, CallBindingManagerError> {
         let state = self.state()?;
-        let (_, entry) = self.entry_for_existing(&state, &intent.call_id).await?;
+        let (_, entry) = self.entry_for_existing(&state, &intent.call_id)?;
         Ok(entry.authority.execute_teardown(intent).await?)
     }
 
@@ -767,6 +814,14 @@ impl CallBindingManager {
             .map(|(_, entry)| Arc::clone(&entry.outbox))
     }
 
+    pub(crate) fn binding_persistence(
+        &self,
+        call_id: &CallId,
+    ) -> Option<CallTeardownPersistenceSupervisor> {
+        self.existing_entry(call_id)
+            .map(|(_, entry)| entry.persistence.clone())
+    }
+
     pub(crate) fn binding_webhook_deliveries(
         &self,
         call_id: &CallId,
@@ -799,6 +854,7 @@ impl CallBindingManager {
     pub(crate) async fn detach_tenant(&self, tenant_id: &TenantId) {
         if let Some((_, entry)) = self.entries.remove(tenant_id) {
             let _selection = entry.selection.lock().await;
+            entry.persistence_stop.cancel();
             entry.authority.detach().await;
         }
     }

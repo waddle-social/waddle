@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +13,9 @@ use waddle_server::call_binding::{CallBindingStore, ProviderDescriptor, Provider
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
-    dispatch_bound_iq, register_test_connection, reload_tenants, seed_local_account,
-    websocket_state_with_durable_calls, WebSocketState,
+    dispatch_bound_iq, make_deployment_owner, register_test_connection, reload_tenants,
+    seed_local_account, websocket_state_with_durable_calls, DurableCallTestConnection,
+    WebSocketState,
 };
 use waddle_sfu::{
     ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
@@ -36,11 +38,36 @@ const REPLACEMENT_SECRET: &str = "test-only-dedicated-secret-at-least-32-bytes";
 
 type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
 
-struct EmptyAdmin;
+#[derive(Default)]
+struct CountingAdmin {
+    room_lists: AtomicUsize,
+    room_lookups: AtomicUsize,
+    occupancy_probes: AtomicUsize,
+}
 
-impl LiveKitAdmin for EmptyAdmin {
+impl CountingAdmin {
+    fn counts(&self) -> [usize; 3] {
+        [
+            self.room_lists.load(Ordering::SeqCst),
+            self.room_lookups.load(Ordering::SeqCst),
+            self.occupancy_probes.load(Ordering::SeqCst),
+        ]
+    }
+}
+
+impl LiveKitAdmin for CountingAdmin {
     fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async {
+            self.room_lists.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        })
+    }
+
+    fn lookup_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, Option<ListedRoom>> {
+        Box::pin(async {
+            self.room_lookups.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        })
     }
 
     fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
@@ -62,6 +89,7 @@ impl LiveKitAdmin for EmptyAdmin {
 
     fn room_occupancy<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async {
+            self.occupancy_probes.fetch_add(1, Ordering::SeqCst);
             Ok(RoomOccupancy {
                 waddle: Vec::new(),
                 foreign: 0,
@@ -70,7 +98,7 @@ impl LiveKitAdmin for EmptyAdmin {
     }
 }
 
-fn provider() -> (ProviderDescriptor, Arc<TenantSfu>) {
+fn provider() -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
     let config = SfuConfig {
         api_key: ApiKey::new("fixture-binding-key"),
         api_secret: ApiSecret::from_text(SECRET).expect("fixture secret"),
@@ -85,11 +113,12 @@ fn provider() -> (ProviderDescriptor, Arc<TenantSfu>) {
     };
     let descriptor =
         ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key).expect("descriptor");
+    let admin = Arc::new(CountingAdmin::default());
     let provider = Arc::new(TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
         config,
-        Arc::new(EmptyAdmin),
+        Arc::clone(&admin) as Arc<dyn LiveKitAdmin>,
     ))));
-    (descriptor, provider)
+    (descriptor, provider, admin)
 }
 
 fn manifest(enabled: bool) -> TenantManifestSpec {
@@ -254,7 +283,7 @@ async fn strict_jingle_admission_persists_before_delivery_and_retains_incumbent_
         .expect("replacement API secret");
     std::fs::write(tenant_secrets.join("turn-secret"), "fixture-turn-secret")
         .expect("replacement TURN secret");
-    let (descriptor, provider) = provider();
+    let (descriptor, provider, _) = provider();
     let (state, binding_database, manager) = websocket_state_with_durable_calls(
         descriptor,
         Arc::clone(&provider),
@@ -438,4 +467,191 @@ async fn strict_jingle_admission_persists_before_delivery_and_retains_incumbent_
         .expect("persisted")
         .end
         .is_none());
+}
+
+async fn join_and_unlock_room(
+    state: &WebSocketState,
+    connection: &mut DurableCallTestConnection,
+    occupant: &FullJid,
+    room: &jid::BareJid,
+) {
+    use waddle_xmpp::muc::presence::NS_MUC;
+    use waddle_xmpp::muc::room_actor::GetSnapshot;
+    use waddle_xmpp::muc::room_registry_actor::GetRoom;
+    use waddle_xmpp::muc::NS_MUC_OWNER;
+    use waddle_xmpp::xep::xep0004::NS_DATA_FORMS;
+
+    let join = Element::builder("presence", waddle_xmpp::ns::JABBER_CLIENT)
+        .attr(
+            minidom::rxml::xml_ncname!("to").to_owned(),
+            format!("{room}/alice"),
+        )
+        .append(Element::builder("x", NS_MUC).build())
+        .build();
+    let frames = connection.dispatch(join).await;
+    assert!(
+        frames.iter().all(|frame| !frame
+            .parse::<Element>()
+            .is_ok_and(|element| element.attr("type") == Some("error"))),
+        "occupant join failed: {frames:?}"
+    );
+    // Submit the empty XEP-0045 owner form to unlock an instant room.
+    let form = Element::builder("x", NS_DATA_FORMS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "submit")
+        .build();
+    let iq = Iq::Set {
+        from: None,
+        to: Some(room.clone().into()),
+        id: format!("unlock-{}", room.node().expect("room node")),
+        payload: Element::builder("query", NS_MUC_OWNER).append(form).build(),
+    };
+    let frames = connection.dispatch(iq.into()).await;
+    assert!(
+        frames.iter().any(|frame| frame
+            .parse::<Element>()
+            .is_ok_and(|element| element.attr("type") == Some("result"))),
+        "instant room unlock failed: {frames:?}"
+    );
+    let actor = state
+        .deps
+        .protocol
+        .room_registry
+        .ask(GetRoom {
+            room_jid: room.clone(),
+        })
+        .await
+        .expect("room lookup")
+        .expect("created room");
+    let snapshot = actor.ask(GetSnapshot).await.expect("room snapshot");
+    assert!(
+        snapshot.room.session_generation(occupant).is_some(),
+        "refusal needs a genuinely seated MUC occupant"
+    );
+}
+
+#[tokio::test]
+async fn occupied_muji_policy_and_rate_refusals_do_not_prepare_or_bind_provider() {
+    use waddle_xmpp::protocol::handlers::session_initiate_rate_limit::DEFAULT_MAX_INITIATES;
+
+    let (descriptor, provider, admin) = provider();
+    let (state, binding_database, manager) = websocket_state_with_durable_calls(
+        descriptor,
+        Arc::clone(&provider),
+        &manifest(true),
+        None,
+    )
+    .await;
+    seed_local_account(&state, "alice").await;
+    make_deployment_owner(&state, "alice").await;
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let mut connection = DurableCallTestConnection::bind(Arc::clone(&state), alice.clone()).await;
+    let control_room: jid::BareJid = "binding-control@muc.example.com"
+        .parse()
+        .expect("control room");
+    let denied_room: jid::BareJid = "binding-denied@muc.example.com"
+        .parse()
+        .expect("denied room");
+    join_and_unlock_room(&state, &mut connection, &alice, &control_room).await;
+    join_and_unlock_room(&state, &mut connection, &alice, &denied_room).await;
+    let mixer: jid::Jid = "calls.example.com".parse().expect("mixer");
+    let control_call = CallId::try_new(control_room.as_str()).expect("control call");
+    let denied_call = CallId::try_new(denied_room.as_str()).expect("denied call");
+    let alice_identity = Identity::from_jid(alice.clone());
+
+    // Positive control: an occupied, authorized initiate traverses the
+    // concrete provider preparation and registers with a durable binding.
+    let admitted = connection
+        .dispatch(
+            jingle_iq(
+                &alice,
+                mixer.clone(),
+                "control-admitted",
+                Action::SessionInitiate,
+                Some(control_room.as_str()),
+            )
+            .into(),
+        )
+        .await;
+    assert!(
+        admitted
+            .iter()
+            .any(|frame| frame.contains("session-accept") && frame.contains("<token")),
+        "control must issue Muji credentials: {admitted:?}"
+    );
+    let store = CallBindingStore::new(binding_database.clone());
+    assert!(store
+        .active_binding(&control_call)
+        .await
+        .expect("lookup")
+        .is_some());
+    assert!(provider
+        .service
+        .has_call_participant(&control_call, &alice_identity));
+    let counts_before_denials = admin.counts();
+    assert!(
+        counts_before_denials[1] > 0 && counts_before_denials[2] > 0,
+        "positive control must actually probe provider"
+    );
+
+    reload_tenants(&state, &[manifest(false)]);
+    manager.refresh().await.expect("disable calls");
+    // These valid, occupied requests hit the policy gate after consuming the
+    // initiate budget, but before constructing any binding or provider work.
+    for n in 1..DEFAULT_MAX_INITIATES {
+        let sid = format!("policy-denied-{n}");
+        let frames = connection
+            .dispatch(
+                jingle_iq(
+                    &alice,
+                    mixer.clone(),
+                    &sid,
+                    Action::SessionInitiate,
+                    Some(denied_room.as_str()),
+                )
+                .into(),
+            )
+            .await;
+        assert_rejected(&frames);
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame.contains("calls are not available on this server")),
+            "must reach tenant policy denial, not the occupancy gate: {frames:?}"
+        );
+        assert_never_bound(&binding_database, &denied_call).await;
+        assert_eq!(admin.counts(), counts_before_denials);
+        assert!(!provider
+            .service
+            .has_call_participant(&denied_call, &alice_identity));
+    }
+    reload_tenants(&state, &[manifest(true)]);
+    manager.refresh().await.expect("enable calls");
+    let frames = connection
+        .dispatch(
+            jingle_iq(
+                &alice,
+                mixer,
+                "rate-denied",
+                Action::SessionInitiate,
+                Some(denied_room.as_str()),
+            )
+            .into(),
+        )
+        .await;
+    assert_rejected(&frames);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains("session-initiate rate limit exceeded")),
+        "must hit the exhausted initiate rate budget: {frames:?}"
+    );
+    assert_never_bound(&binding_database, &denied_call).await;
+    assert_eq!(
+        admin.counts(),
+        counts_before_denials,
+        "no SFU list/lookup/occupancy attempts on denied Muji"
+    );
+    assert!(!provider
+        .service
+        .has_call_participant(&denied_call, &alice_identity));
 }

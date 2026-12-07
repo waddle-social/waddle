@@ -194,13 +194,23 @@ fn authority(db: Database, router: Arc<SfuRouter>) -> CallBindingAuthority {
     )
 }
 
+// These authority tests isolate the durable/route seam from MUC actor
+// delivery. Completing the queued actor work permits name reuse.
+async fn finish_terminal_cleanup(db: &Database, id: CallBindingId) {
+    let conn = db.guard().await.expect("db guard");
+    conn.execute(
+        "UPDATE call_teardown_outbox SET status='done' WHERE binding_id=? AND action='muji_room_sweep'",
+        waddle_server::db_params![id.to_string()],
+    ).await.expect("terminal actor cleanup completed");
+}
+
 #[tokio::test]
 async fn a_bound_call_keeps_its_provider_until_a_confirmed_end() {
     let db = Database::in_memory("binding-router").await.expect("db");
     let (old_descriptor, old) = provider("wss://old.example.test/");
     let (new_descriptor, new) = provider("wss://new.example.test/");
     let router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
-    let authority = authority(db, Arc::clone(&router));
+    let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&old_descriptor, Arc::clone(&old))), 10, 50)
         .await
@@ -248,6 +258,7 @@ async fn a_bound_call_keeps_its_provider_until_a_confirmed_end() {
         .end_confirmed(&original, 51, BindingEndReason::SfuDrained)
         .await
         .expect("end"));
+    finish_terminal_cleanup(&db, original.id).await;
     let next = authority
         .bind_authorized(&room, 52)
         .await
@@ -338,7 +349,7 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
     let router_a = Arc::new(SfuRouter::new((*new_a).clone(), Arc::new(NoDedicated)));
     let router_b = Arc::new(SfuRouter::new((*new_b).clone(), Arc::new(NoDedicated)));
     let authority_a = authority(db.clone(), Arc::clone(&router_a));
-    let authority_b = authority(db, Arc::clone(&router_b));
+    let authority_b = authority(db.clone(), Arc::clone(&router_b));
     let room = call("room@muc.example.test");
     authority_a
         .select_current(Some((&old_descriptor, Arc::clone(&old_a))), 10, 50)
@@ -371,6 +382,7 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
         .end_confirmed(&first, 20, BindingEndReason::Completed)
         .await
         .expect("remote end"));
+    finish_terminal_cleanup(&db, first.id).await;
     let second = authority_b
         .bind_authorized(&room, 21)
         .await
@@ -412,6 +424,7 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
         .await
         .expect("duplicate end"));
     assert_eq!(router_a.binding_id(&room), None);
+    finish_terminal_cleanup(&db, second.id).await;
 
     // Resolve also replaces a stale incumbent and clears it when the
     // durable store proves that exact incarnation is terminal.
@@ -427,6 +440,7 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
         .end_confirmed(&third, 27, BindingEndReason::Completed)
         .await
         .expect("remote end"));
+    finish_terminal_cleanup(&db, third.id).await;
     let fourth = authority_b
         .bind_authorized(&room, 28)
         .await
@@ -452,6 +466,7 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
         None
     );
     assert_eq!(router_a.binding_id(&room), None);
+    finish_terminal_cleanup(&db, fourth.id).await;
 
     // Recovery on an already-live replica must reconcile the same stale
     // route, both when a new incumbent exists and when none exists.
@@ -465,6 +480,7 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
         .end_confirmed(&fifth, 31, BindingEndReason::Completed)
         .await
         .expect("remote end"));
+    finish_terminal_cleanup(&db, fifth.id).await;
     let sixth = authority_b
         .bind_authorized(&room, 32)
         .await
@@ -697,6 +713,13 @@ async fn forced_drain_retries_the_exact_provider_and_keeps_room_reserved_until_c
         "one exact cleanup"
     );
     assert!(router.binding_id(&room).is_none());
+    assert!(matches!(
+        authority.bind_authorized(&room, 54).await,
+        Err(CallBindingAuthorityError::Store(
+            CallBindingError::TerminalCleanupPending
+        ))
+    ));
+    finish_terminal_cleanup(&db, binding.id).await;
     let next = authority
         .bind_authorized(&room, 54)
         .await
@@ -766,6 +789,7 @@ async fn room_finished_needs_the_exact_observed_sid_after_name_reuse() {
         .end_observed_room(&room, first.id, &old_sid, refreshed.last_admitted_at_ms, 14)
         .await
         .expect("end exact room"));
+    finish_terminal_cleanup(&db, first.id).await;
     let next = current.bind_authorized(&room, 15).await.expect("new call");
     assert_ne!(first.id, next.id);
     assert!(!current
@@ -991,7 +1015,36 @@ async fn publication_refreshes_only_the_exact_incarnation_and_rolls_back_unsent_
         .end_confirmed(&committed, 20, BindingEndReason::Completed)
         .await
         .expect("end"));
+    assert_eq!(
+        authority
+            .admit_exact(&room, first.id, 20)
+            .await
+            .expect("stale exact admission"),
+        None
+    );
+    assert_eq!(
+        authority
+            .resolve_existing(&room)
+            .await
+            .expect("no successor"),
+        None
+    );
+    finish_terminal_cleanup(&db, committed.id).await;
     let next = authority.bind_authorized(&room, 21).await.expect("reuse");
+    assert_eq!(
+        authority
+            .admit_exact(&room, first.id, 22)
+            .await
+            .expect("stale exact admission with successor"),
+        None
+    );
+    assert_eq!(
+        authority
+            .binding(&room, next.id)
+            .await
+            .expect("successor unchanged"),
+        Some(next.clone())
+    );
     assert_eq!(
         authority
             .publish::<()>(&room, first.id, 22, || panic!("stale closure must not run"))
@@ -1037,7 +1090,7 @@ async fn provider_teardown_is_fenced_by_the_durable_binding_not_the_latest_route
     let (new_descriptor, new) =
         provider_with_admin("wss://new.example.test/", Arc::clone(&new_admin));
     let router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
-    let authority = authority(db, Arc::clone(&router));
+    let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&old_descriptor, Arc::clone(&old))), 10, 50)
         .await
@@ -1073,6 +1126,7 @@ async fn provider_teardown_is_fenced_by_the_durable_binding_not_the_latest_route
         .end_confirmed(&binding, 21, BindingEndReason::Completed)
         .await
         .expect("end"));
+    finish_terminal_cleanup(&db, binding.id).await;
     let next = authority.bind_authorized(&room, 22).await.expect("reuse");
     assert_ne!(binding.id, next.id);
     assert_eq!(

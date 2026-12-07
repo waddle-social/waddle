@@ -353,9 +353,8 @@ async fn classify_binding(
     };
     if persisted.end.is_some() {
         let terminal_sweep = matches!(&intent.target, TeardownTarget::MujiRoomSweep {
-            expected_admission_ms: Some(expected), ..,
+            expected_admission_ms: Some(expected), ..
         } if *expected == persisted.last_admitted_at_ms)
-            && intent.room_sid.is_some()
             && intent.room_sid == persisted.observed_room_sid;
         if !terminal_sweep {
             return BoundIntentDisposition::Stale;
@@ -500,7 +499,9 @@ fn stale_superseded_by_live_participant(
 /// Occupant/session bindings are node-local evidence: an unlocked claim-absence
 /// lookup cannot prevent another owner admitting the same LiveKit identity.
 /// Room teardown retains its room-SID fence resolved against LiveKit state.
-/// Muji presence effects require the owning room actor and stay gated.
+/// Ordinary Muji presence effects require the owning room actor and stay
+/// gated. A durable terminal sweep can also establish single-node absence
+/// from the authoritative room registry without accessing the SFU.
 fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
     match &intent.target {
         TeardownTarget::CallThreadEndRetry { .. } => true,
@@ -509,9 +510,13 @@ fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
             participant_sid, ..
         } => participant_sid.is_some(),
         TeardownTarget::Room => intent.room_sid.is_some(),
-        TeardownTarget::MujiPresenceClear { .. }
-        | TeardownTarget::MujiPresenceClearOnly { .. }
-        | TeardownTarget::MujiRoomSweep { .. } => false,
+        TeardownTarget::MujiRoomSweep {
+            expected_admission_ms,
+            ..
+        } => intent.binding_id.is_some() && expected_admission_ms.is_some(),
+        TeardownTarget::MujiPresenceClear { .. } | TeardownTarget::MujiPresenceClearOnly { .. } => {
+            false
+        }
     }
 }
 

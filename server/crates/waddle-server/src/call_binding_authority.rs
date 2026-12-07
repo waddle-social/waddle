@@ -378,6 +378,44 @@ impl CallBindingAuthority {
         Ok(Some(binding))
     }
 
+    /// Admit a request that sampled a specific incumbent before asynchronous
+    /// validation. A terminal/replaced incumbent never becomes a fresh call
+    /// and never refreshes the admission marker of its successor.
+    pub async fn admit_exact(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+    ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        self.check_owner(call_id)?;
+        let mut projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let mut tx = self.db.begin_immediate().await?;
+        let Some(exact) = CallBindingStore::binding_in(&mut tx, id).await? else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        if exact.call_id != *call_id {
+            return Err(CallBindingError::InvalidRecord.into());
+        }
+        if exact.end.is_some() {
+            tx.rollback().await?;
+            self.release_projection(&exact, &mut projection);
+            return Ok(None);
+        }
+        let incumbent = CallBindingStore::admit_existing(&mut tx, call_id, now_ms).await?;
+        let Some(incumbent) = incumbent.filter(|binding| binding.id == id) else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        tx.commit().await?;
+        self.project(&incumbent, &mut projection).await?;
+        if !projection.providers.contains_key(&incumbent.provider_id) {
+            return Err(CallBindingAuthorityError::ProviderUnavailable);
+        }
+        Ok(Some(incumbent))
+    }
+
     /// Publish token-bearing synchronous signaling effects while this
     /// exact binding's durable admission and the caller's router permit
     /// are both current. No network I/O is allowed inside `apply`.

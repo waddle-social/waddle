@@ -597,33 +597,107 @@ async fn a_version_four_database_migrates_to_the_current_baseline() {
 }
 
 #[tokio::test]
-async fn a_version_three_database_migrates_to_durable_call_bindings() {
+async fn a_version_five_database_migrates_to_durable_call_bindings() {
     let dir = TempDir::new().expect("tmp");
-    let old = dir.path().join("v3.db");
-    build_template(&old, TENANT_BASELINE_V3_SQL, 3)
+    let old = dir.path().join("v5.db");
+    build_template(&old, TENANT_BASELINE_V5_SQL, 5)
         .await
-        .expect("v3 template");
+        .expect("v5 template");
     let old_db = TenantDb::open(&old, TenantDbOptions::default())
         .await
-        .expect("v3 database");
+        .expect("v5 database");
     old_db
         .execute(
             "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
             tenant_params![],
         )
         .await
-        .expect("existing v3 data");
-    old_db.close().await.expect("close v3");
+        .expect("existing v5 data");
+    // The v6 outbox target constraint requires a table rebuild: preserve
+    // all pre-existing work, including in-progress claim and retry state.
+    old_db.execute(
+        "INSERT INTO call_teardown_outbox (intent_id,call_id,room_jid,room_sid,action,status,attempt_count,last_error,next_attempt_at_ms,claimed_at_ms,claim_token,created_at_ms,updated_at_ms) VALUES ('legacy','room@muc.example','room@muc.example','room-sid','muji_room_sweep','in-progress',2,'retry',30,40,'claim',10,20)",
+        tenant_params![],
+    ).await.expect("v5 outbox row");
+    let old_values = old_db
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy'",
+            tenant_params![],
+        )
+        .await
+        .expect("read v5 row")
+        .remove(0)
+        .into_values();
+    old_db.close().await.expect("close v5");
     let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
-    let migrated = TenantDb::open(&old, opts).await.expect("migrate v3");
+    let migrated = TenantDb::open(&old, opts).await.expect("migrate v5");
     let (fresh, other) = two_tenants(&dir).await;
     assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
     assert_eq!(count(&migrated, "channels").await, 1);
     assert_eq!(count(&migrated, "call_sfu_providers").await, 0);
     assert_eq!(count(&migrated, "call_sfu_bindings").await, 0);
+    let rebuilt = migrated
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy'",
+            tenant_params![],
+        )
+        .await
+        .expect("rebuilt outbox")
+        .remove(0);
+    assert_eq!(&rebuilt.values()[..old_values.len()], old_values.as_slice());
+    assert_eq!(rebuilt.len(), old_values.len() + 2);
+    assert_eq!(
+        rebuilt.opt_text(old_values.len()).expect("binding id"),
+        None
+    );
+    assert_eq!(
+        rebuilt
+            .opt_i64(old_values.len() + 1)
+            .expect("admission marker"),
+        None
+    );
     migrated.close().await.expect("close migrated");
     fresh.close().await.expect("close fresh");
     other.close().await.expect("close other");
+}
+
+#[tokio::test]
+async fn room_sweep_without_sid_requires_both_durable_binding_and_admission_fence() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _) = two_tenants(&dir).await;
+    let insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,room_jid,room_sid,binding_id,expected_admission_ms,action,status,created_at_ms,updated_at_ms) VALUES (?1,'room@muc.example','room@muc.example',?2,?3,?4,'muji_room_sweep','queued',10,10)";
+    db.execute(
+        insert,
+        tenant_params!["legacy", Some("room-sid"), None::<&str>, None::<i64>],
+    )
+    .await
+    .expect("legacy SID sweep");
+    db.execute(
+        insert,
+        tenant_params!["terminal", None::<&str>, Some("binding"), Some(10_i64)],
+    )
+    .await
+    .expect("attributed terminal sweep without SID");
+    assert!(db
+        .execute(
+            insert,
+            tenant_params!["missing-binding", None::<&str>, None::<&str>, Some(10_i64)]
+        )
+        .await
+        .is_err());
+    assert!(db
+        .execute(
+            insert,
+            tenant_params![
+                "missing-admission",
+                None::<&str>,
+                Some("binding"),
+                None::<i64>
+            ]
+        )
+        .await
+        .is_err());
+    assert_eq!(count(&db, "call_teardown_outbox").await, 2);
 }
 
 #[tokio::test]
@@ -800,17 +874,4 @@ async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
     assert_eq!(count(&db, "call_sfu_bindings").await, 2);
     assert_eq!(count(&other, "call_sfu_providers").await, 0);
     assert_eq!(count(&other, "call_sfu_bindings").await, 0);
-}
-
-#[tokio::test]
-async fn a_version_five_database_migrates_to_the_current_baseline() {
-    migrates_keeping(
-        TENANT_BASELINE_V5_SQL,
-        5,
-        &["INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')"],
-        "SELECT (SELECT COUNT(*) FROM channels) || ':' || (SELECT COUNT(*) FROM call_sfu_bindings)",
-        "1:0",
-        "existing rooms survive and no call is bound",
-    )
-    .await;
 }

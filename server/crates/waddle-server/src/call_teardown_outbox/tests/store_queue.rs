@@ -551,6 +551,32 @@ async fn producer_retry_supervisor_coalesces_duplicate_batches() {
     .expect("supervised producer retry must persist and quiesce");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_tenant_retry_supervisor_drops_unstarted_and_future_work() {
+    let store = Arc::new(store("call-teardown-producer-cancelled").await);
+    let stop = tokio_util::sync::CancellationToken::new();
+    let supervisor = CallTeardownPersistenceSupervisor::new_cancellable(
+        Arc::clone(&store),
+        tokio::runtime::Handle::current(),
+        stop.clone(),
+    );
+    supervisor.retry_batch(vec![participant_intent()]);
+    stop.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while supervisor.state_snapshot() != (false, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancelled retry task must quiesce");
+    supervisor.retry_batch(vec![participant_intent()]);
+    assert_eq!(supervisor.state_snapshot(), (false, 0));
+    assert_eq!(
+        store.queue_stats().await.expect("queue stats").queued_count,
+        0
+    );
+}
+
 #[tokio::test]
 async fn ownership_release_defers_old_row_so_later_work_can_be_claimed() {
     let store = store("call-teardown-ownership-deferral").await;

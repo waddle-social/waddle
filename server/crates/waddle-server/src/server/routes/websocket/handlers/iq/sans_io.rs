@@ -27,6 +27,9 @@ struct BoundPublication {
     registration: Option<ParticipantRegistrationExpectation>,
     capabilities: Option<MediaCapabilities>,
     muji_completion: Option<MujiPublicationCompletion>,
+    /// The held Muji token's durable incarnation, not a fresh admission
+    /// candidate. Post-publication persistence may outlive it.
+    muji_binding: Option<(CallId, CallBindingId)>,
 }
 
 fn fail_prepared(
@@ -133,6 +136,7 @@ async fn publish_prepared_binding(
             registration: None,
             capabilities: ctx.media_capabilities,
             muji_completion: None,
+            muji_binding: None,
         });
     }
     // Recheck the room after the durable lookup, before opening a fresh
@@ -165,16 +169,14 @@ async fn publish_prepared_binding(
             forbidden_iq_error("resource binding changed before call authorization"),
         ));
     };
-    let binding = match manager.admit(&call_id, allow_new).await {
-        Ok(binding) if existing_id.is_none() || existing_id == Some(binding.id) => binding,
-        Ok(_) => {
-            return Err(fail_prepared(
-                prepared,
-                CallSetupFailureReason::NotAuthorized,
-                reply,
-                forbidden_iq_error("call incarnation changed; retry setup"),
-            ))
-        }
+    // Once an incumbent was observed, never use fresh admission: if that
+    // incarnation ended meanwhile, this request must not create a successor.
+    let admission = match existing_id {
+        Some(expected) => manager.admit_exact(&call_id, expected).await,
+        None => manager.admit(&call_id, allow_new).await,
+    };
+    let binding = match admission {
+        Ok(binding) => binding,
         Err(error) => {
             warn!(%error, "durable call admission refused");
             return Err(fail_prepared(
@@ -250,6 +252,7 @@ async fn publish_prepared_binding(
                 registration: None,
                 capabilities: ctx.media_capabilities,
                 muji_completion: None,
+                muji_binding: None,
             });
         }
     } else {
@@ -286,11 +289,16 @@ async fn publish_prepared_binding(
             if let Some(completion) = publication.direct_completion {
                 completion.complete();
             }
+            let muji_binding = publication
+                .muji_completion
+                .as_ref()
+                .map(|_| (call_id, binding.id));
             Ok(BoundPublication {
                 events: publication.events,
                 registration: ctx.participant_registration,
                 capabilities: ctx.media_capabilities,
                 muji_completion: publication.muji_completion,
+                muji_binding,
             })
         }
         Ok(None) => Err(vec![build_iq_error_xml_typed(
@@ -318,6 +326,52 @@ async fn publish_prepared_binding(
             )])
         }
     }
+}
+
+/// Final authorization of a held token after Muji's displaced-media outbox
+/// writes and actor checks. A terminal transition or drain cutoff can win
+/// that wait; neither an absent route nor a replacement may receive the
+/// original token. Rollback uses the exact prepared registration fence.
+async fn confirm_held_muji_binding(
+    state: &WebSocketState,
+    call_id: &CallId,
+    binding_id: CallBindingId,
+    full_jid: &FullJid,
+    registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
+    registration: Option<ParticipantRegistrationExpectation>,
+) -> Result<(), StanzaError> {
+    let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
+        match manager.admit_exact(call_id, binding_id).await {
+            Ok(binding) => {
+                binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
+            }
+            Err(error) => {
+                warn!(%error, "held Muji token no longer has an admissible call incarnation");
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let owner_current = registry_owner
+        .and_then(|owner| {
+            state
+                .deps
+                .protocol
+                .connection_registry
+                .local_binding_permit_if_owner(full_jid, owner)
+        })
+        .is_some_and(|permit| permit.is_active());
+    if current && owner_current {
+        return Ok(());
+    }
+    if let (Some(expected), Some(sfu)) = (registration, state.deps.protocol.sfu.as_ref()) {
+        let identity = Identity::from_jid(full_jid.clone());
+        let _ = sfu.rollback_participant_registration(call_id, &identity, expected);
+    }
+    Err(service_unavailable_iq_error(
+        "call or resource binding ended before token delivery; please retry",
+    ))
 }
 
 enum FollowupResolution {
@@ -855,6 +909,7 @@ async fn handle_sans_io_iq_with_relay_override(
         };
         let mut terminate_binding = None;
         let mut muji_completion = None;
+        let mut muji_binding = None;
         let events = if durable_jingle {
             let followup = match resolve_bound_followups(state, iq, full_jid, domain).await {
                 Ok(resolved) => resolved,
@@ -935,6 +990,7 @@ async fn handle_sans_io_iq_with_relay_override(
                                 participant_registration = publication.registration;
                                 media_capabilities = publication.capabilities;
                                 muji_completion = publication.muji_completion;
+                                muji_binding = publication.muji_binding;
                                 publication.events
                             }
                             Err(frames) => return Some(frames),
@@ -960,6 +1016,24 @@ async fn handle_sans_io_iq_with_relay_override(
                     return Some(vec![build_iq_error_xml_typed(
                         reply_id, reply_from, reply_to, *error,
                     )]);
+                }
+                if let Some((call_id, binding_id)) = muji_binding.as_ref() {
+                    if let Err(error) = confirm_held_muji_binding(
+                        state,
+                        call_id,
+                        *binding_id,
+                        full_jid,
+                        conn_state.registry_owner,
+                        participant_registration,
+                    )
+                    .await
+                    {
+                        // The events and live completion ticket drop without
+                        // exposing any credential from the ended incarnation.
+                        return Some(vec![build_iq_error_xml_typed(
+                            reply_id, reply_from, reply_to, error,
+                        )]);
+                    }
                 }
                 record_initiated_session();
                 if let Some(completion) = muji_completion.take() {

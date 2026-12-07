@@ -96,7 +96,7 @@ const TARGET_CHECK: &str = "\
     OR (action = 'delete_room' AND identity IS NULL AND room_jid IS NULL AND participant_sid IS NULL) \
     OR (action = 'muji_presence_clear' AND identity IS NOT NULL AND room_jid IS NOT NULL) \
     OR (action = 'muji_presence_clear_only' AND identity IS NOT NULL AND room_jid IS NOT NULL AND participant_sid IS NULL) \
-    OR (action = 'muji_room_sweep' AND identity IS NULL AND room_jid IS NOT NULL AND room_sid IS NOT NULL AND participant_sid IS NULL) \
+    OR (action = 'muji_room_sweep' AND identity IS NULL AND room_jid IS NOT NULL AND participant_sid IS NULL AND (room_sid IS NOT NULL OR (binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL))) \
     OR (action = 'call_thread_end_retry' AND identity IS NULL AND room_jid IS NOT NULL AND participant_sid IS NULL AND thread_id IS NOT NULL AND anchor_origin_id IS NOT NULL AND thread_started_at_ms IS NOT NULL AND thread_ended_at_ms IS NOT NULL)";
 
 // Both arguments are compile-time identifiers/types supplied below, never input.
@@ -135,7 +135,7 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
     )
 }
 
-/// Expand the action set atomically. This outbox predates the migration ledger;
+/// Expand the action set and durable sweep fence atomically. This outbox predates the migration ledger;
 /// like its existing column upgrades, its schema is initialized by the store.
 async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutboxError> {
     let mut transaction = db.begin_immediate().await?;
@@ -154,6 +154,7 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
         drop(rows);
         if !current.contains("participant_sid IS NOT NULL OR occupant IS NOT NULL")
             || !current.contains("'muji_presence_clear_only'")
+            || !current.contains("room_sid IS NOT NULL OR (binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL)")
         {
             let mut rows = transaction
                 .query(

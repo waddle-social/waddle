@@ -31,6 +31,9 @@ provides the transaction boundary for #1569.
 
 The tenant DB schema stores provider descriptors and call incarnations. The
 caller-owned transaction API is the binding transition boundary for #1569.
+This PR introduces the previously unshipped v4 schema as one migration from
+the shipped v3 baseline; development databases built from earlier revisions
+of this draft must be recreated before testing the final migration.
 Production startup enables strict binding-only routing, selects each served
 tenant's accepting provider on its own database, and rehydrates active
 bindings and retained providers before admitting call traffic. Missing
@@ -96,3 +99,8 @@ their provider-enforced expiry. Likewise, projected tenant manifests do not
 carry a cross-replica monotonic generation; startup refuses to re-accept a
 known non-accepting endpoint merely because a stale replica boots, and an
 explicitly observed local accepted configuration transition may reactivate it.
+An intentional re-enable of a known retired endpoint while all replicas are
+stopped consequently requires a live accepted transition after startup. A
+stale disabled replica can conservatively drain the durable accepting row;
+deployment rollouts must keep the manifest snapshots consistent until an
+authoritative configuration generation is available.

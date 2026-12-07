@@ -101,7 +101,7 @@ impl CallTeardownOutboxStore {
             return Ok(());
         };
         let mut existing = tx.query(
-            "SELECT 1 FROM call_teardown_outbox WHERE call_id=? AND binding_id=? AND action='muji_room_sweep' AND expected_admission_ms=? AND room_sid=? AND status IN (?,?) LIMIT 1",
+            "SELECT 1 FROM call_teardown_outbox WHERE call_id=? AND binding_id=? AND action='muji_room_sweep' AND expected_admission_ms=? AND room_sid IS ? AND status IN (?,?) LIMIT 1",
             crate::db_params![binding.call_id.as_str(), binding.id.as_uuid().to_string(), binding.last_admitted_at_ms,
                 intent.room_sid.as_ref().map(RoomSid::as_str), STATUS_QUEUED, STATUS_IN_PROGRESS],
         ).await?;
@@ -298,7 +298,7 @@ impl CallTeardownOutboxStore {
                     "SELECT 1 FROM call_teardown_outbox \
                  WHERE call_id = ? AND identity = ? AND action = ? \
                    AND binding_id {} ? AND status IN (?, ?) LIMIT 1",
-                    crate::db::null_safe_eq(self.db.driver())
+                    crate::db::null_safe_eq()
                 ),
                 crate::db_params![
                     call_id.as_str(),

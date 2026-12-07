@@ -183,15 +183,16 @@ pub async fn websocket_state_with_durable_calls(
         .with_server_hats(app_state.server_hats.clone()),
     );
     app_state.rebind_tenant_runtimes();
-    let services = Arc::new(
-        TenantServices::from_database(
-            db_pool.global().clone(),
-            SharedNodeIdentity::new(NodeIdentity::local()),
-        )
-        .expect("tenant baseline services"),
-    );
+    let services = TenantServices::from_database(
+        db_pool.global().clone(),
+        SharedNodeIdentity::new(NodeIdentity::local()),
+    )
+    .expect("tenant baseline services");
     let binding_database = services.db.global().clone();
-    app_state.install_tenant_services(&tenant_id, services);
+    app_state
+        .serve_tenant_services(&tenant_id, services, &|address| app_state.served_tenant_of(address))
+        .await
+        .expect("serve fixture tenant");
     let app_state = Arc::new(app_state);
     let provider_router = Arc::new(waddle_sfu::SfuRouter::new(
         (*provider).clone(),
@@ -781,6 +782,60 @@ pub async fn dispatch_bound_iq(
     )
     .await
     .into_serialized_frames()
+}
+
+/// Bound synthetic connection preserving its connection registry ownership and
+/// MUC occupancy generation across production frame-handler calls. Unlike
+/// `dispatch_bound_iq`, this can join a room and act on the same occupant.
+#[cfg(feature = "test-support")]
+pub struct DurableCallTestConnection {
+    state: Arc<WebSocketState>,
+    bound: jid::FullJid,
+    conn: crate::server::routes::websocket::WsConnState,
+    lifecycle: crate::node_lifecycle::NodeLifecycle,
+    _receiver: tokio::sync::mpsc::Receiver<waddle_xmpp::registry::OutboundStanza>,
+}
+
+#[cfg(feature = "test-support")]
+impl DurableCallTestConnection {
+    pub async fn bind(state: Arc<WebSocketState>, bound: jid::FullJid) -> Self {
+        use crate::server::routes::websocket::WsConnState;
+        let (sender, receiver) = tokio::sync::mpsc::channel(64);
+        let mut conn =
+            WsConnState::new_for_connection_ref(waddle_xmpp::ownership::ConnectionRef::fresh(
+                waddle_xmpp::ownership::NodeLeaseIdentity::local_process(),
+            ));
+        conn.phase = waddle_xmpp::protocol::ConnectionPhase::ready(bound.clone(), false);
+        let localpart = bound.node().map_or("", |node| node.as_str());
+        conn.authenticated_session = Some(crate::auth::Session::new(
+            bound.to_bare().as_str(),
+            localpart,
+            localpart,
+        ));
+        conn.registry_owner = Some(register_test_connection(&state, &bound, sender).await);
+        Self {
+            state,
+            bound,
+            conn,
+            lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
+            _receiver: receiver,
+        }
+    }
+
+    pub async fn dispatch(&mut self, element: minidom::Element) -> Vec<String> {
+        let permit = self.lifecycle.admit().expect("serving permit");
+        let stop = self.state.deps.shutdown.stop_token();
+        crate::server::routes::websocket::handle_xmpp_frame_with_admission(
+            &String::from(&element),
+            self.bound.domain().as_str(),
+            &self.state,
+            &mut self.conn,
+            &permit,
+            &stop,
+        )
+        .await
+        .into_serialized_frames()
+    }
 }
 
 /// The replies the pre-interpreter message path answers `message`, sent by

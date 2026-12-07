@@ -256,6 +256,16 @@ that call rather than routing it to a different provider. Keep at least the
 current or a retained shared provider handle while upgrading a deployment;
 dedicated-only discovery without any shared anchor remains #3300.
 
+Provider selection uses the durable accepting-provider row, but the current
+manifest format does not supply a monotonic cross-replica configuration
+generation. Keep replica manifests consistent during rollout. A server
+starting with an endpoint already recorded as draining or retired does not
+silently reactivate it: to deliberately re-enable that endpoint after a full
+outage, first start with the previous disabled/replacement selection and then
+publish the re-enable as a live accepted manifest transition. A replica
+starting from stale disabled configuration may conservatively drain an
+accepting provider; do not start replicas with superseded manifests.
+
 The call binding ID is present in server-issued LiveKit participant attributes,
 so stale media observations cannot be attributed to a successor binding. LiveKit
 itself does not consult the server's revocation registry when a bearer token

@@ -49,6 +49,32 @@ async fn durable_room_sweep_deduplication_preserves_binding_and_admission_fences
     assert_ne!(original_id, refreshed_id);
     assert_ne!(original_id, successor_id);
 
+    // A terminal binding may have advertised Muji before any provider room
+    // was observed. Its binding/admission fences are sufficient for an
+    // actor-only sweep, but an unbound legacy sweep still needs a room SID.
+    let never_observed = CallTeardownIntent {
+        room_sid: None,
+        ..successor.clone()
+    };
+    let never_observed_id = store
+        .enqueue(never_observed.clone())
+        .await
+        .expect("unobserved terminal sweep");
+    assert_eq!(
+        store
+            .enqueue(never_observed.clone())
+            .await
+            .expect("nullable SID dedupe"),
+        never_observed_id
+    );
+    assert!(store
+        .enqueue(CallTeardownIntent {
+            binding_id: None,
+            ..never_observed.clone()
+        })
+        .await
+        .is_err());
+
     // Reopening the outbox must restore the same typed fences, not derive
     // them from a call name or current provider.
     drop(store);
@@ -57,6 +83,7 @@ async fn durable_room_sweep_deduplication_preserves_binding_and_admission_fences
         (original_id, original),
         (refreshed_id, refreshed),
         (successor_id, successor),
+        (never_observed_id, never_observed),
     ] {
         let job = reopened
             .find(&id)

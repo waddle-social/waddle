@@ -200,15 +200,15 @@ impl From<waddle_sfu::CallTeardownIntentLite> for CallTeardownIntent {
 
 impl CallTeardownIntent {
     /// Provider-confirmed terminal bindings can owe only actor advertisement
-    /// cleanup. Preserve their durable room SID and admission marker in the
-    /// existing owner-gated room sweep; this intent never guesses a provider.
+    /// cleanup. Preserve their optional observed SID and admission marker:
+    /// even an unobserved admission can leave a Muji advertisement before
+    /// any media connects. This intent never guesses a provider.
     pub(crate) fn terminal_room_sweep(binding: &crate::call_binding::CallBinding) -> Option<Self> {
         let waddle_sfu::CallRoomOwner::MucRoom(room_jid) =
             waddle_sfu::CallRoomOwner::parse(binding.call_id.as_str())?
         else {
             return None;
         };
-        let room_sid = binding.observed_room_sid.clone()?;
         Some(Self {
             call_id: binding.call_id.clone(),
             binding_id: Some(binding.id),
@@ -219,7 +219,7 @@ impl CallTeardownIntent {
             generation: None,
             occupant: None,
             unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
-            room_sid: Some(room_sid),
+            room_sid: binding.observed_room_sid.clone(),
             session: None,
         })
     }
@@ -338,7 +338,7 @@ pub enum CallTeardownLastError {
     Retryable(CallTeardownRetryReason),
     RoomNeverOwned,
     ProducerNeverDrained,
-    /// A `MujiRoomSweep` row without its webhook room SID: the schema
+    /// A legacy, unbound `MujiRoomSweep` row without its webhook room SID: the schema
     /// CHECK forbids inserting one, but `CREATE TABLE IF NOT EXISTS`
     /// does not retrofit the constraint onto pre-existing tables, so a
     /// legacy/corrupted row must dead-letter for investigation instead

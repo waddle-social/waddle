@@ -505,3 +505,73 @@ async fn due_drain_request_is_atomic_and_survives_provider_reactivation() {
         BindingEndReason::SfuDrained
     );
 }
+
+#[tokio::test]
+async fn pending_terminal_actor_cleanup_fences_only_fresh_binding_creation() {
+    let db = Database::in_memory("terminal-actor-cleanup")
+        .await
+        .expect("db");
+    let room = call("room@muc.example");
+    let provider = shared("wss://provider.example");
+    let mut tx = db.begin_immediate().await.expect("begin");
+    CallBindingStore::select_provider(&mut tx, Some(&provider), 10, 50)
+        .await
+        .expect("select provider");
+    let first = CallBindingStore::bind(&mut tx, &room, 11)
+        .await
+        .expect("bind");
+    tx.execute(
+        "INSERT INTO call_teardown_outbox (intent_id,call_id,room_jid,room_sid,binding_id,action,status,created_at_ms,updated_at_ms) VALUES ('terminal-sweep',?,?, 'room-sid',?,'muji_room_sweep','queued',12,12)",
+        waddle_server::db_params![room.as_str(), room.as_str(), first.id.to_string()],
+    ).await.expect("queued exact sweep");
+    assert_eq!(
+        CallBindingStore::bind(&mut tx, &room, 13)
+            .await
+            .expect("incumbent")
+            .id,
+        first.id
+    );
+    assert!(
+        CallBindingStore::end(&mut tx, first.id, 14, BindingEndReason::Completed)
+            .await
+            .expect("end")
+    );
+    assert!(matches!(
+        CallBindingStore::bind(&mut tx, &room, 15).await,
+        Err(CallBindingError::TerminalCleanupPending)
+    ));
+    tx.execute(
+        "UPDATE call_teardown_outbox SET status='in-progress' WHERE intent_id='terminal-sweep'",
+        (),
+    )
+    .await
+    .expect("claimed cleanup");
+    assert!(matches!(
+        CallBindingStore::bind(&mut tx, &room, 16).await,
+        Err(CallBindingError::TerminalCleanupPending)
+    ));
+    tx.execute(
+        "UPDATE call_teardown_outbox SET status='done' WHERE intent_id='terminal-sweep'",
+        (),
+    )
+    .await
+    .expect("finished cleanup");
+    let next = CallBindingStore::bind(&mut tx, &room, 17)
+        .await
+        .expect("name may be reused");
+    assert_ne!(next.id, first.id);
+    tx.execute(
+        "UPDATE call_teardown_outbox SET status='queued' WHERE intent_id='terminal-sweep'",
+        (),
+    )
+    .await
+    .expect("requeued old cleanup");
+    assert_eq!(
+        CallBindingStore::bind(&mut tx, &room, 18)
+            .await
+            .expect("active successor still joins")
+            .id,
+        next.id
+    );
+    tx.commit().await.expect("commit");
+}

@@ -206,6 +206,8 @@ pub enum CallBindingError {
     DrainDeadlineReached,
     #[error("the call's SFU termination is in progress")]
     TerminationInProgress,
+    #[error("the previous call's terminal room cleanup is still pending")]
+    TerminalCleanupPending,
 }
 
 /// Tenant-local durable store. Select this handle through the call's owning
@@ -303,6 +305,20 @@ impl CallBindingStore {
     ) -> Result<CallBinding, CallBindingError> {
         if let Some(existing) = Self::admit_existing(tx, call_id, now_ms).await? {
             return Ok(existing);
+        }
+        // Terminal MUC cleanup is owed atomically with the previous end.
+        // Keep the room name reserved until actor cleanup completes so a
+        // successor cannot admit occupants between the worker's durable
+        // no-successor check and its ClearMujiPresence actor operation.
+        let mut pending_cleanup = tx.query(
+            "SELECT 1 FROM call_teardown_outbox AS sweep \
+             JOIN call_sfu_bindings AS previous ON previous.binding_id=sweep.binding_id AND previous.call_id=sweep.call_id \
+             WHERE sweep.call_id=? AND sweep.action='muji_room_sweep' AND sweep.status IN ('queued','in-progress') \
+               AND previous.ended_at_ms IS NOT NULL LIMIT 1",
+            crate::db_params![call_id.as_str()],
+        ).await?;
+        if pending_cleanup.next().await?.is_some() {
+            return Err(CallBindingError::TerminalCleanupPending);
         }
         let provider = first_provider(
             tx.query(
