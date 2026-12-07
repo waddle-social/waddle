@@ -169,7 +169,7 @@ pub struct IngressRelayAdmission {
     pub canonical: IngressCanonicalRef,
     pub principal: AuthenticatedPrincipalRef,
     /// Original top-level xml:lang, which the parsed Message does not retain.
-    #[serde(with = "stanza_lang_serde")]
+    #[serde(default, with = "stanza_lang_serde")]
     pub stanza_lang: Option<xmpp_parsers::message::Lang>,
 }
 

@@ -266,16 +266,15 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
             }
             OutboundEvent::Log { level, message } => {
                 // Route the log back through tracing so it ends up in the
-                // application's log pipeline. We format the state-machine
-                // message into the event text (via `%message`) rather than
-                // as a structured field so it renders the same as the rest
-                // of the codebase's logs.
+                // application's log pipeline. The state-machine message is
+                // recorded as `protocol_message` because `message` is the
+                // reserved name of the event's own message.
                 match level {
-                    tracing::Level::ERROR => error!(%message, "protocol"),
-                    tracing::Level::WARN => warn!(%message, "protocol"),
-                    tracing::Level::INFO => info!(%message, "protocol"),
+                    tracing::Level::ERROR => error!(protocol_message = %message, "protocol"),
+                    tracing::Level::WARN => warn!(protocol_message = %message, "protocol"),
+                    tracing::Level::INFO => info!(protocol_message = %message, "protocol"),
                     tracing::Level::DEBUG | tracing::Level::TRACE => {
-                        debug!(%message, "protocol")
+                        debug!(protocol_message = %message, "protocol")
                     }
                 }
             }
