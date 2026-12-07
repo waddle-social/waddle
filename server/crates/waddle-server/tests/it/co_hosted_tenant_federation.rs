@@ -70,7 +70,7 @@ pub(crate) const ARRIVES: Duration = Duration::from_secs(10);
 /// How long a case waits before concluding that nothing arrives.
 const QUIET: Duration = Duration::from_secs(1);
 
-fn tenant(tenant_id: &str, host: &str) -> TenantManifestSpec {
+pub(crate) fn tenant(tenant_id: &str, host: &str) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,

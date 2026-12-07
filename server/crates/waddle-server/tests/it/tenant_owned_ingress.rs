@@ -15,83 +15,42 @@
 //! the message, on the recipient's.
 #![cfg(feature = "test-support")]
 
-/// An attribute name for an element builder.
-macro_rules! attr {
-    ($name:literal) => {
-        minidom::rxml::xml_ncname!($name).to_owned()
-    };
-}
-
-use std::sync::Arc;
+use std::ops::Deref;
 use std::time::Duration;
 
-use minidom::Element;
-use waddle_broker_core::identity::TenantId;
-use waddle_server::db::actor::{DbActor, DbQueryOne};
 use waddle_server::db::{DatabasePool, Value};
-use waddle_server::server::tenant_services::TenantServicesFactory;
 
-use crate::co_hosted_tenant_federation::{Client, Server, ARRIVES};
+use crate::co_hosted_tenant_federation::{Client, Server};
+use crate::tenant_owned_support::{
+    archived_with, body, count, forwarded, online, send_and_deliver, TenantOwned, TENANT,
+    TENANT_HOST,
+};
 
-const TENANT: &str = "rawkode.chat";
-const TENANT_HOST: &str = "waddle.rawkode.chat";
 const OTHER: &str = "stranger.test";
 const SENDER: &str = "rawkode@rawkode.chat";
 const PEER: &str = "friend@rawkode.chat";
 const STRANGER: &str = "visitor@stranger.test";
-
-const NS_MAM: &str = "urn:xmpp:mam:2";
-const NS_FORWARD: &str = "urn:xmpp:forward:0";
-const NS_DATA: &str = "jabber:x:data";
+/// The id of each direct message a case sends.
+const MESSAGE_ID: &str = "tenant-dm";
 
 /// How long a case waits for a write that lands after delivery.
 const SETTLES: Duration = Duration::from_secs(10);
 
-struct Fixture {
-    server: Server,
-    _data: tempfile::TempDir,
+struct Fixture(TenantOwned);
+
+impl Deref for Fixture {
+    type Target = TenantOwned;
+
+    fn deref(&self) -> &TenantOwned {
+        &self.0
+    }
 }
 
 impl Fixture {
     /// The three-tenant server, `rawkode.chat` and `stranger.test` each on
     /// a database of its own.
     async fn start() -> Self {
-        let server = Server::hosting().await;
-        let data = tempfile::tempdir().expect("data dir");
-        let factory = TenantServicesFactory::new(data.path());
-        for tenant in [TENANT, OTHER] {
-            server
-                .state
-                .deps
-                .app_state
-                .open_tenant_services(&factory, &TenantId::parse(tenant).expect("tenant id"))
-                .await
-                .expect("the tenant's own database opens");
-        }
-        let fixture = Self {
-            server,
-            _data: data,
-        };
-        for tenant in [TENANT, OTHER] {
-            assert!(
-                !Arc::ptr_eq(&fixture.tenant_db(tenant), &fixture.deployment_db()),
-                "{tenant} has a database of its own"
-            );
-        }
-        fixture
-    }
-
-    fn tenant_db(&self, tenant: &str) -> Arc<DatabasePool> {
-        let app = &self.server.state.deps.app_state;
-        Arc::clone(
-            &app.tenant_runtime(&TenantId::parse(tenant).expect("tenant id"))
-                .expect("tenant runtime")
-                .db,
-        )
-    }
-
-    fn deployment_db(&self) -> Arc<DatabasePool> {
-        Arc::clone(&self.server.state.deps.app_state.db_pool)
+        Self(TenantOwned::open(Server::hosting().await, &[TENANT, OTHER]).await)
     }
 
     /// `localpart@rawkode.chat` on `resource`, available.
@@ -103,43 +62,6 @@ impl Fixture {
         )
         .await
     }
-}
-
-async fn online(mut client: Client) -> Client {
-    client
-        .send(Element::builder("presence", "jabber:client").build())
-        .await;
-    client
-}
-
-fn body(message: &Element) -> Option<String> {
-    message
-        .get_child("body", "jabber:client")
-        .map(Element::text)
-}
-
-/// Send a chat message carrying `text` from `from` to `to`, and wait until
-/// `recipient` has it.
-async fn send_and_deliver(from: &mut Client, recipient: &mut Client, to: &str, text: &str) {
-    from.send(
-        Element::builder("message", "jabber:client")
-            .attr(attr!("to"), to)
-            .attr(attr!("type"), "chat")
-            .attr(attr!("id"), "tenant-dm")
-            .append(
-                Element::builder("body", "jabber:client")
-                    .append(text)
-                    .build(),
-            )
-            .build(),
-    )
-    .await;
-    recipient
-        .receives(ARRIVES, |stanza| {
-            stanza.name() == "message" && body(stanza).as_deref() == Some(text)
-        })
-        .await
-        .expect("the message reaches its recipient");
 }
 
 /// The archived messages of `archive` carrying `text` on `db`.
@@ -175,21 +97,6 @@ async fn journalled(db: &DatabasePool) -> i64 {
     .await
 }
 
-async fn count(actor: &kameo::actor::ActorRef<DbActor>, sql: &str, params: Vec<Value>) -> i64 {
-    let row = actor
-        .ask(DbQueryOne {
-            sql: sql.to_owned(),
-            params,
-        })
-        .await
-        .expect("count query")
-        .expect("count row");
-    match row.first() {
-        Some(Value::Integer(count)) => *count,
-        other => panic!("unexpected count {other:?}"),
-    }
-}
-
 /// Wait until `archive` has `expected` archived messages carrying `text` on
 /// `db`, and return how many it has then.
 async fn settle(db: &DatabasePool, archive: &str, text: &str, expected: i64) -> i64 {
@@ -203,72 +110,6 @@ async fn settle(db: &DatabasePool, archive: &str, text: &str, expected: i64) -> 
     }
 }
 
-/// The messages a XEP-0313 query of the account's own archive, filtered to
-/// the conversation `with`, returns.
-async fn archive_query(client: &mut Client, with: &str, id: &str) -> Vec<Element> {
-    let form = Element::builder("x", NS_DATA)
-        .attr(attr!("type"), "submit")
-        .append(
-            Element::builder("field", NS_DATA)
-                .attr(attr!("var"), "FORM_TYPE")
-                .attr(attr!("type"), "hidden")
-                .append(Element::builder("value", NS_DATA).append(NS_MAM).build())
-                .build(),
-        )
-        .append(
-            Element::builder("field", NS_DATA)
-                .attr(attr!("var"), "with")
-                .append(Element::builder("value", NS_DATA).append(with).build())
-                .build(),
-        )
-        .build();
-    client
-        .send(
-            Element::builder("iq", "jabber:client")
-                .attr(attr!("type"), "set")
-                .attr(attr!("id"), id)
-                .append(
-                    Element::builder("query", NS_MAM)
-                        .attr(attr!("queryid"), id)
-                        .append(form)
-                        .build(),
-                )
-                .build(),
-        )
-        .await;
-    let mut results = Vec::new();
-    loop {
-        let stanza = client
-            .receives(ARRIVES, |stanza| {
-                (stanza.name() == "iq" && stanza.attr("id") == Some(id))
-                    || (stanza.name() == "message"
-                        && stanza
-                            .children()
-                            .any(|c| c.is("result", NS_MAM) && c.attr("queryid") == Some(id)))
-            })
-            .await
-            .expect("the archive's answer");
-        if stanza.name() == "iq" {
-            assert_eq!(stanza.attr("type"), Some("result"), "{stanza:?}");
-            return results;
-        }
-        results.extend(
-            stanza
-                .children()
-                .filter(|c| c.is("result", NS_MAM))
-                .cloned(),
-        );
-    }
-}
-
-/// The archived message a MAM `<result/>` forwards.
-fn forwarded(result: &Element) -> Option<&Element> {
-    result
-        .get_child("forwarded", NS_FORWARD)?
-        .children()
-        .find(|child| child.name() == "message")
-}
-
 #[tokio::test]
 async fn a_direct_message_within_a_tenant_is_archived_on_its_database() {
     const TEXT: &str = "kept on the tenant's own database";
@@ -278,7 +119,7 @@ async fn a_direct_message_within_a_tenant_is_archived_on_its_database() {
     let mut sender = fixture.tenant_account("rawkode", "web").await;
     let mut peer = fixture.tenant_account("friend", "desk").await;
 
-    send_and_deliver(&mut sender, &mut peer, PEER, TEXT).await;
+    send_and_deliver(&mut sender, &mut peer, PEER, MESSAGE_ID, TEXT).await;
 
     assert_eq!(
         settle(&tenant, SENDER, TEXT, 1).await,
@@ -309,7 +150,7 @@ async fn a_direct_message_within_a_tenant_is_archived_on_its_database() {
     // its archive.
     drop(sender);
     let mut later = fixture.tenant_account("rawkode", "phone").await;
-    let results = archive_query(&mut later, PEER, "mam-after-reconnect").await;
+    let results = archived_with(&mut later, PEER, "mam-after-reconnect").await;
     let found = results
         .iter()
         .find(|result| forwarded(result).and_then(body).as_deref() == Some(TEXT))
@@ -328,7 +169,7 @@ async fn a_direct_message_between_tenants_is_archived_on_each_tenants_database()
     let mut sender = fixture.tenant_account("rawkode", "web").await;
     let mut stranger = online(fixture.server.client(OTHER, OTHER, "visitor", "web").await).await;
 
-    send_and_deliver(&mut sender, &mut stranger, STRANGER, TEXT).await;
+    send_and_deliver(&mut sender, &mut stranger, STRANGER, MESSAGE_ID, TEXT).await;
 
     assert_eq!(
         settle(&sender_db, SENDER, TEXT, 1).await,

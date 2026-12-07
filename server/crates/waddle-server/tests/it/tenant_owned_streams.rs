@@ -12,25 +12,19 @@
 //! another tenant names no session.
 #![cfg(feature = "test-support")]
 
-use std::sync::Arc;
+use std::ops::Deref;
 use std::time::Duration;
 
 use minidom::Element;
-use waddle_broker_core::identity::TenantId;
-use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::db::actor::{DbActor, DbQueryOne};
-use waddle_server::db::{DatabasePool, Value};
-use waddle_server::server::tenancy_bootstrap::{TenantFederationSpec, TenantManifestSpec};
-use waddle_server::server::tenant_services::TenantServicesFactory;
+use waddle_server::db::Value;
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::stream_management::SM_NS;
 
 use crate::co_hosted_tenant_federation::Server;
+use crate::tenant_owned_support::{register, rows, TenantOwned, TENANT, TENANT_HOST};
 
-const TENANT: &str = "rawkode.chat";
-const TENANT_HOST: &str = "waddle.rawkode.chat";
 const RESOURCE: &str = "rawkode@rawkode.chat/phone";
-const PASSWORD: &str = "correct horse battery staple";
 
 /// `sm_durable_sessions.state` of a session a connection owns.
 const STATE_LIVE: i64 = 1;
@@ -44,26 +38,14 @@ macro_rules! nc {
     };
 }
 
-fn tenant(tenant_id: &str, host: &str) -> TenantManifestSpec {
-    TenantManifestSpec {
-        tenant_id: tenant_id.to_owned(),
-        openfga_store_id: None,
-        openfga_model_id: None,
-        admins: vec![format!("admin@{tenant_id}")],
-        placement_mode: None,
-        hostnames: vec![host.to_owned()],
-        auth_providers: Vec::new(),
-        cors_origins: Vec::new(),
-        gif_proxy_origin: None,
-        federation: TenantFederationSpec::default(),
-        rooms: None,
-        ..Default::default()
-    }
-}
+struct Fixture(TenantOwned);
 
-struct Fixture {
-    server: Server,
-    _data: tempfile::TempDir,
+impl Deref for Fixture {
+    type Target = TenantOwned;
+
+    fn deref(&self) -> &TenantOwned {
+        &self.0
+    }
 }
 
 impl Fixture {
@@ -71,65 +53,23 @@ impl Fixture {
     /// the account `rawkode` registered there, and `bob` of the default
     /// tenant on the deployment database.
     async fn start() -> Self {
-        let server = Server::start(&[
-            tenant("example.com", "example.com"),
-            tenant(TENANT, TENANT_HOST),
-            tenant("stranger.test", "stranger.test"),
-        ])
-        .await;
-        let data = tempfile::tempdir().expect("data dir");
-        server
-            .state
-            .deps
-            .app_state
-            .open_tenant_services(
-                &TenantServicesFactory::new(data.path()),
-                &TenantId::parse(TENANT).expect("tenant id"),
-            )
-            .await
-            .expect("the tenant's own database opens");
-        let fixture = Self {
-            server,
-            _data: data,
-        };
-        assert!(
-            !Arc::ptr_eq(&fixture.tenant_db(), &fixture.deployment_db()),
-            "the tenant has a database of its own"
-        );
-        register(&fixture.tenant_db(), "rawkode", TENANT).await;
+        let fixture = Self(TenantOwned::open(Server::hosting().await, &[TENANT]).await);
+        register(&fixture.tenant_db(TENANT), "rawkode", TENANT).await;
         register(&fixture.deployment_db(), "bob", "example.com").await;
         fixture
     }
 
-    fn tenant_db(&self) -> Arc<DatabasePool> {
-        let app = &self.server.state.deps.app_state;
-        Arc::clone(
-            &app.tenant_runtime(&TenantId::parse(TENANT).expect("tenant id"))
-                .expect("tenant runtime")
-                .db,
-        )
-    }
-
-    fn deployment_db(&self) -> Arc<DatabasePool> {
-        Arc::clone(&self.server.state.deps.app_state.db_pool)
-    }
-
     /// `username@domain`, signed in with SCRAM through `host`.
-    async fn sign_in(&self, host: &str, domain: &str, username: &str) -> WsXmppClient {
-        let mut client = WsXmppClient::connect_with_host(&self.server.url, host)
+    async fn signed_in(&self, host: &str, domain: &str, username: &str) -> WsXmppClient {
+        self.sign_in(host, domain, username)
             .await
-            .expect("connect");
-        client
-            .authenticate(domain, username, PASSWORD)
-            .await
-            .expect("authenticate");
-        client
+            .expect("authenticate")
     }
 
     /// `rawkode` with a resumable stream on `phone`; returns the client and
     /// its resume token.
     async fn resumable_stream(&self) -> (WsXmppClient, String) {
-        let mut client = self.sign_in(TENANT_HOST, TENANT, "rawkode").await;
+        let mut client = self.signed_in(TENANT_HOST, TENANT, "rawkode").await;
         assert_eq!(client.bind("phone").await.expect("bind"), RESOURCE);
         send(
             &mut client,
@@ -144,7 +84,7 @@ impl Fixture {
     /// The `(state, generation)` of the durable session of `RESOURCE`,
     /// once `accept` holds for it on the tenant's database.
     async fn wait_for_session(&self, accept: impl Fn(i64) -> bool) -> (i64, i64) {
-        let tenant = self.tenant_db();
+        let tenant = self.tenant_db(TENANT);
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 if let Some(session) = session(tenant.global_actor()).await {
@@ -158,18 +98,6 @@ impl Fixture {
         .await
         .expect("the durable session reaches the expected state")
     }
-}
-
-async fn register(db: &DatabasePool, username: &str, domain: &str) {
-    NativeUserStore::new(db.global_actor().clone())
-        .register(RegisterRequest {
-            username: username.to_owned(),
-            domain: domain.to_owned(),
-            password: PASSWORD.to_owned(),
-            email: None,
-        })
-        .await
-        .expect("register the account");
 }
 
 fn sm(name: &str) -> minidom::ElementBuilder {
@@ -204,27 +132,6 @@ async fn recv_sm(client: &mut WsXmppClient, name: &str) -> Element {
     frame.parse().expect("server XML")
 }
 
-/// The rows of `table` whose `column` is `value`.
-async fn rows(
-    actor: &kameo::actor::ActorRef<DbActor>,
-    table: &str,
-    column: &str,
-    value: &str,
-) -> i64 {
-    let row = actor
-        .ask(DbQueryOne {
-            sql: format!("SELECT count(*) FROM {table} WHERE {column} = ?"),
-            params: vec![Value::from(value.to_owned())],
-        })
-        .await
-        .expect("count query")
-        .expect("count row");
-    match row.first() {
-        Some(Value::Integer(count)) => *count,
-        other => panic!("unexpected count {other:?}"),
-    }
-}
-
 /// The `(state, generation)` of the durable session of `RESOURCE`.
 async fn session(actor: &kameo::actor::ActorRef<DbActor>) -> Option<(i64, i64)> {
     let row = actor
@@ -246,7 +153,7 @@ async fn session(actor: &kameo::actor::ActorRef<DbActor>) -> Option<(i64, i64)> 
 async fn an_enabled_stream_keeps_its_state_on_its_tenants_database() {
     let fixture = Fixture::start().await;
     let (_client, _token) = fixture.resumable_stream().await;
-    let tenant = fixture.tenant_db();
+    let tenant = fixture.tenant_db(TENANT);
     let deployment = fixture.deployment_db();
 
     assert_eq!(
@@ -288,7 +195,7 @@ async fn a_detached_stream_resumes_at_its_tenant() {
     // The detached resource snapshot is the tenant's too.
     assert_eq!(
         rows(
-            fixture.tenant_db().global_actor(),
+            fixture.tenant_db(TENANT).global_actor(),
             "sm_sessions",
             "full_jid",
             RESOURCE
@@ -310,7 +217,7 @@ async fn a_detached_stream_resumes_at_its_tenant() {
         );
     }
 
-    let mut client = fixture.sign_in(TENANT_HOST, TENANT, "rawkode").await;
+    let mut client = fixture.signed_in(TENANT_HOST, TENANT, "rawkode").await;
     send(&mut client, resume(&token)).await;
     let resumed = recv_sm(&mut client, "resumed").await;
     assert_eq!(resumed.attr("previd"), Some(token.as_str()));
@@ -332,7 +239,7 @@ async fn a_stream_does_not_resume_through_another_tenant() {
 
     // The default tenant's authority is the deployment database, which
     // holds no session of `rawkode.chat`.
-    let mut bob = fixture.sign_in("example.com", "example.com", "bob").await;
+    let mut bob = fixture.signed_in("example.com", "example.com", "bob").await;
     send(&mut bob, resume(&token)).await;
     let failed = recv_sm(&mut bob, "failed").await;
     assert!(
@@ -342,13 +249,13 @@ async fn a_stream_does_not_resume_through_another_tenant() {
         "the token names no session at another tenant: {failed:?}"
     );
     assert_eq!(
-        session(fixture.tenant_db().global_actor()).await,
+        session(fixture.tenant_db(TENANT).global_actor()).await,
         Some((STATE_DETACHED, 1)),
         "the tenant's session is untouched"
     );
 
     // It still resumes at its own tenant.
-    let mut client = fixture.sign_in(TENANT_HOST, TENANT, "rawkode").await;
+    let mut client = fixture.signed_in(TENANT_HOST, TENANT, "rawkode").await;
     send(&mut client, resume(&token)).await;
     recv_sm(&mut client, "resumed").await;
 }

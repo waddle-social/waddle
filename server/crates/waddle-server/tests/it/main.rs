@@ -130,6 +130,7 @@ pub mod tenant_manifest_isolation;
 pub mod tenant_owned_accounts;
 pub mod tenant_owned_ingress;
 pub mod tenant_owned_streams;
+pub mod tenant_owned_support;
 pub mod tenant_projection_sql;
 pub mod tenant_push_credentials;
 pub mod tenant_push_identity;
