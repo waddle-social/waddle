@@ -26,7 +26,7 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>embed smok
 <link rel="stylesheet" href="/style.css"></head><body><div id="app" style="height:100vh"></div>
 <script type="module" src="/__smoke.js"></script></body></html>`;
 const smokeScript = `import { mount } from "/index.js";
-window.__mounted = mount(document.getElementById("app"), { serverUrl: "https://chat.invalid", assetBase: "/static/" })
+window.__mounted = mount(document.getElementById("app"), { serverUrl: "https://chat.invalid", assetBase: "/static/", brand: { name: "Smoke Chat" }, lockHomeserver: true })
   .then(() => "ok", (e) => "error: " + e);`;
 
 const server = createServer(async (req, res) => {
@@ -79,6 +79,8 @@ try {
   if (mounted !== "ok") failures.push(`mount() ${mounted}`);
   await tab.waitForFunction(() => document.getElementById("app")?.textContent?.trim().length > 0, null, { timeout: 30_000 })
     .catch(() => failures.push("chat rendered nothing"));
+
+  if ((await tab.title()) !== "Smoke Chat") failures.push(`document title is ${JSON.stringify(await tab.title())}, expected the brand name`);
 
   // The client is loaded lazily on first connect, so exercise the built glue
   // chunk directly: instantiate the real WASM and call into it.
