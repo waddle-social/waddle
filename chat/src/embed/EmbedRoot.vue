@@ -14,6 +14,6 @@ const match = useRouteMatch();
 <template>
   <XmppProvider :server-base-url="serverBaseUrl" />
   <AppShell>
-    <RoutePageShell :key="match.id" :route-id="match.id" />
+    <RoutePageShell :route-id="match.id" />
   </AppShell>
 </template>

@@ -46,7 +46,12 @@ export function waddleEmitAssets() {
         const source = readFileSync(file);
         const hash = createHash("sha256").update(source).digest("hex").slice(0, 8);
         const ext = extname(file);
-        name = `_waddle/${basename(file, ext)}-${hash}${ext}`;
+        // The noise-suppression runtime derives its LiteRT file paths from the
+        // folder of one vendor file plus fixed names, so that package keeps its
+        // original names, together in one folder.
+        name = file.includes("/@workadventure/noise-suppression/")
+          ? `_waddle/noise-suppression/${basename(file)}`
+          : `_waddle/${basename(file, ext)}-${hash}${ext}`;
         this.emitFile({ type: "asset", fileName: name, source });
         emitted.set(file, name);
       }
