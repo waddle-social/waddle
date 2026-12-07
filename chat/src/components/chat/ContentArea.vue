@@ -920,9 +920,9 @@ const cls = {
       @select-member="(jid: string) => emit('openDm', jid)"
       @add-people="dmPeer?.peerJid && emit('addPeopleToDm', dmPeer.peerJid)"
     />
-    <p v-if="location?.remote" :class="remoteNoticeClass" data-remote-room-notice>
+    <p v-if="location?.remoteServer" :class="remoteNoticeClass" data-remote-room-notice>
       <Globe aria-hidden="true" />
-      <span>This room is on <strong>{{ location.server }}</strong>. Its moderators set the rules.</span>
+      <span>This room is on <strong>{{ location.remoteServer }}</strong>. Its moderators set the rules.</span>
     </p>
     <ConversationCallBanner
       :room-jid="callRoomJid"

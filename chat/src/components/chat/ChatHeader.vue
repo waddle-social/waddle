@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { computed, onBeforeUnmount, onMounted, ref, type Component } from "vue";
-import { ChevronLeft, ChevronRight, Globe, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
+import { ChevronLeft, Globe, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { avatar, header, iconbtn, tag } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
@@ -46,7 +46,7 @@ export interface ChannelHeaderMember {
 const props = withDefaults(defineProps<{
   waddle: SpaceSummary | null;
   channel: ChannelSummary | null;
-  /** Server and space of the open room, shown as a breadcrumb above its name. */
+  /** Space and, for a room on another server, that server; shown beside the room name. */
   location?: RoomLocation | null;
   dmPeer?: {
     peerJid?: string;
@@ -128,7 +128,7 @@ const dmCallActivityLabel = computed(() => {
   const media = activity.media.video ? "Video" : "Voice";
   if (activity.state === "accepted") return `${media} call active`;
   if (activity.direction === "incoming") return `Incoming ${media.toLowerCase()} call`;
-  if (activity.direction === "outgoing") return `Calling ${media.toLowerCase()} call`;
+  if (activity.direction === "outgoing") return `Calling (${media.toLowerCase()})`;
   return `${media} call ringing`;
 });
 const showDmCallActivityStatus = computed(() =>
@@ -173,6 +173,12 @@ const dmPeerPresenceText = computed(() => {
 // Whether the peer is in a call elsewhere (their XEP-0108 overlay, ADR-010
 // Phase 3) — distinct from a call *with* us (`dmCallActivity`).
 const dmPeerInCall = useInCallOverlay(() => props.dmPeer?.peerJid);
+// "Space · description" for a room, whichever parts it has.
+const roomCaption = computed(() =>
+  [props.location ? props.location.space : props.channel ? props.waddle?.name : null, props.channel?.description]
+    .filter(Boolean)
+    .join(" · "),
+);
 const dmHeaderSecondaryText = computed(() =>
   showDmCallActivityStatus.value
     ? dmCallActivityLabel.value
@@ -214,6 +220,10 @@ function presenceLabel(p: OccupantPresence): string {
   }
 }
 
+function memberLabel(member: ChannelHeaderMember): string {
+  return member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name;
+}
+
 function onAvatarClick(member: ChannelHeaderMember) {
   if (!member.jid) {
     emit("openDetails");
@@ -245,22 +255,24 @@ const sigilClass = css({ display: "none", flex: "none", color: "fg.soft", "& svg
 const avatarSlotClass = css({ display: "none", flex: "none", md: { display: "inline-flex" } });
 // Same 36px tile as the 1:1 DM header avatar.
 const groupAvatarClass = cx(avatar(), css({ "& svg": { width: "20px", height: "20px" } }));
-const titleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3, md: { flexDirection: "row", alignItems: "baseline", gap: "3" } });
+const titleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3, md: { flex: 1, flexDirection: "row", alignItems: "baseline", gap: "3" } });
 const dmTitleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3 });
-const headStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0 });
-// Breadcrumb (server › space) from md up; narrow screens keep the space caption.
-const crumbClass = css({
-  display: "none",
+const markWrapClass = css({ position: "relative", display: "inline-flex" });
+// Federation marker on a remote room's sigil, as in the sidebar.
+const originMarkClass = css({
+  position: "absolute",
+  right: "-4px",
+  bottom: "-4px",
+  display: "flex",
   alignItems: "center",
-  gap: "1",
-  minWidth: 0,
-  textStyle: "caption",
-  color: "fg.muted",
-  "& svg": { width: "14px", height: "14px", flex: "none" },
-  md: { display: "flex" },
+  justifyContent: "center",
+  width: "14px",
+  height: "14px",
+  borderRadius: "pill",
+  bg: "bg",
+  "& svg": { width: "12px", height: "12px", color: "fg.muted" },
 });
-const crumbPartClass = css({ truncate: true, minWidth: 0 });
-const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
+const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0, md: { flexShrink: 0, maxWidth: "60%" } });
 const titleClass = css({ margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true, md: { fontSize: "18px" } });
 const captionClass = css({ textStyle: "caption", color: "fg.muted", truncate: true });
 const callStatusClass = css({
@@ -284,23 +296,30 @@ const wideOnlyClass = css({ display: "none", alignItems: "center", gap: "1", lg:
 const compactOnlyClass = css({ display: "flex", alignItems: "center", gap: "1", lg: { display: "none" } });
 const navButtonClass = cx(iconbtn(), css({ ml: "-1", md: { display: "none" }, _coarse: { width: "44px", height: "44px" } }));
 const connectionChipClass = css({ display: "none", md: { display: "inline-flex" } });
-const stackClass = css({
+const stackClass = css({ display: "inline-flex", alignItems: "center", gap: "1", height: "36px", ml: "1" });
+const stackDetailsClass = css({
   display: "inline-flex",
   alignItems: "center",
-  gap: "1",
+  gap: "1.5",
   height: "36px",
-  ml: "1",
   px: "1.5",
   border: 0,
   borderRadius: "pill",
   bg: "transparent",
   color: "fg.muted",
   cursor: "pointer",
+  textStyle: "caption",
+  fontWeight: 600,
   _hover: { bg: "state.hover", color: "fg" },
+  "& svg": { width: "16px", height: "16px" },
 });
 const stackFacesClass = css({ display: "inline-flex", "& > * + *": { ml: "-6px" } });
 const stackFaceClass = css({
   display: "inline-flex",
+  padding: 0,
+  border: 0,
+  bg: "transparent",
+  cursor: "pointer",
   borderRadius: "pill",
   boxShadow: "0 0 0 2px {colors.bg}",
   outline: "none",
@@ -308,7 +327,6 @@ const stackFaceClass = css({
   "&[data-presence=offline]": { opacity: 0.6 },
 });
 const stackMoreClass = css({ textStyle: "caption", fontWeight: 600, fontVariantNumeric: "tabular-nums", px: "1" });
-const stackFallbackClass = css({ display: "inline-flex", alignItems: "center", gap: "1.5", textStyle: "caption", fontWeight: 600, px: "1", "& svg": { width: "16px", height: "16px" } });
 
 const memberButtonCopy = computed(() => {
   if (props.memberCount !== null) {
@@ -334,7 +352,7 @@ const memberButtonCopy = computed(() => {
   return {
     title: "Members unavailable",
     aria: "Open details (members unavailable)",
-    primary: "Unavailable",
+    primary: "Members unavailable",
     secondary: "members",
   };
 });
@@ -342,7 +360,7 @@ const memberButtonCopy = computed(() => {
 
 <template>
   <!-- With nothing open (App-DMs, Pick a room) only the phone keeps the bar, for its sidebar button. -->
-  <div :class="cx(rootClass, !channel && !dmPeer && emptyClass)">
+  <header :class="cx(rootClass, !channel && !dmPeer && emptyClass)">
     <button
       :class="navButtonClass"
       type="button"
@@ -364,35 +382,27 @@ const memberButtonCopy = computed(() => {
         <span :class="groupAvatarClass"><Users :stroke-width="1.75" /></span>
       </span>
       <span v-else :class="sigilClass" aria-hidden="true">
-        <component :is="dmPeer ? MessageCircle : isForumChannel ? MessagesSquare : Hash" :stroke-width="1.75" />
+        <span :class="markWrapClass">
+          <component :is="dmPeer ? MessageCircle : isForumChannel ? MessagesSquare : Hash" :stroke-width="1.75" />
+          <span v-if="!dmPeer && location?.remoteServer" :class="originMarkClass"><Globe /></span>
+        </span>
       </span>
-      <div :class="headStackClass">
-        <nav v-if="!dmPeer && location" aria-label="Room location" :class="crumbClass" :title="location.remote ? `Hosted on ${location.server}` : undefined">
-          <Globe v-if="location.remote" aria-hidden="true" />
-          <span :class="crumbPartClass">{{ location.server }}</span>
-          <template v-if="location.space">
-            <ChevronRight aria-hidden="true" />
-            <span :class="crumbPartClass">{{ location.space }}</span>
-          </template>
-        </nav>
-        <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
-          <div :class="titleRowClass">
-            <h1 :class="titleClass">
-              {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
-            </h1>
-            <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
-            <span v-if="isForumChannel" :class="tag()">Forum</span>
-            <span v-if="showDmCallActivityStatus" :class="callStatusClass">
-              <PhoneCall aria-hidden="true" />
-              <span :class="css({ truncate: true })">{{ dmCallActivityLabel }}</span>
-            </span>
-          </div>
-          <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
-          <!-- The room's own description (its topic) when it has one,
-               otherwise the space name on narrow screens. -->
-          <span v-else-if="channel?.description" :class="captionClass">{{ channel.description }}</span>
-          <span v-else-if="channel && waddle" :class="cx(captionClass, css({ md: { display: 'none' } }))">{{ waddle.name }}</span>
+      <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
+        <div :class="titleRowClass">
+          <h1 :class="titleClass">
+            {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
+          </h1>
+          <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
+          <span v-if="isForumChannel" :class="tag()">Forum</span>
+          <span v-if="showDmCallActivityStatus" :class="callStatusClass">
+            <PhoneCall aria-hidden="true" />
+            <span :class="css({ truncate: true })">{{ dmCallActivityLabel }}</span>
+          </span>
         </div>
+        <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
+        <!-- The room's space and its description (topic). The server is left
+             to the remote-room notice below the header. -->
+        <span v-else-if="roomCaption" :class="captionClass" :title="roomCaption">{{ roomCaption }}</span>
       </div>
     </div>
     <div :class="actionsClass">
@@ -449,7 +459,7 @@ const memberButtonCopy = computed(() => {
         <AppTooltip v-if="canManageChannels && channel" label="Room settings">
           <button
             :class="iconbtn()"
-            aria-label="Channel settings"
+            aria-label="Room settings"
             type="button"
             @click="emit('editChannel')"
           >
@@ -467,44 +477,40 @@ const memberButtonCopy = computed(() => {
           :show-active-pill="showCallActivePill !== false"
           :hide-start-controls-when-active-call="hideMucStartControlsWhenActiveCall"
         />
-        <!-- Who is here right now: opens the room details; a face opens that person. -->
-        <AppTooltip v-if="channel" :label="memberButtonCopy.title">
-          <button
-            :class="stackClass"
-            type="button"
-            :aria-label="`${memberButtonCopy.aria}. ${onlineCount} online.`"
-            @click="emit('openDetails')"
-          >
-            <span v-if="visibleMembers.length > 0" :class="stackFacesClass" @click.stop @keydown.enter.stop>
-              <span
-                v-for="member in visibleMembers"
-                :key="`hdr-avatar:${member.nick}`"
-                :class="stackFaceClass"
-                :data-presence="member.presence"
-                :title="member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name"
-                tabindex="0"
-                @click.stop="onAvatarClick(member)"
-                @keydown.enter.stop="onAvatarClick(member)"
-              >
-                <UserAvatar
-                  :name="member.name"
-                  :jid="member.avatarJid"
-                  :presence="member.presence"
-                  size="sm"
-                />
-              </span>
-            </span>
-            <span
-              v-if="overflowCount > 0"
-              :class="stackMoreClass"
-              :title="`${overflowCount} more`"
-            >+{{ overflowCount }}</span>
-            <span v-else-if="visibleMembers.length === 0" :class="stackFallbackClass">
-              <Users aria-hidden="true" />
-              <span>{{ memberButtonCopy.primary }}</span>
-            </span>
-          </button>
-        </AppTooltip>
+        <!-- Who is here right now: each face opens that person, the count opens the room details. -->
+        <div v-if="channel" role="group" aria-label="People here" :class="stackClass">
+          <span v-if="visibleMembers.length > 0" :class="stackFacesClass">
+            <button
+              v-for="member in visibleMembers"
+              :key="`hdr-avatar:${member.nick}`"
+              type="button"
+              :class="stackFaceClass"
+              :data-presence="member.presence"
+              :title="memberLabel(member)"
+              :aria-label="memberLabel(member)"
+              @click="onAvatarClick(member)"
+            >
+              <UserAvatar
+                :name="member.name"
+                :jid="member.avatarJid"
+                :presence="member.presence"
+                size="sm"
+              />
+            </button>
+          </span>
+          <AppTooltip :label="memberButtonCopy.title">
+            <button
+              :class="stackDetailsClass"
+              type="button"
+              :aria-label="`${memberButtonCopy.aria}. ${onlineCount} online.`"
+              @click="emit('openDetails')"
+            >
+              <span v-if="overflowCount > 0" :class="stackMoreClass">+{{ overflowCount }}</span>
+              <Users v-else aria-hidden="true" />
+              <span v-if="visibleMembers.length === 0">{{ memberButtonCopy.primary }}</span>
+            </button>
+          </AppTooltip>
+        </div>
         <!-- Where a room shows who is here, a 1:1 DM offers to bring more people in. -->
         <AppTooltip v-else-if="dmPeer && !dmPeer.mucPm" label="Add people">
           <button :class="iconbtn()" type="button" aria-label="Add people to this conversation" @click="emit('addPeople')">
@@ -553,7 +559,7 @@ const memberButtonCopy = computed(() => {
             v-else-if="dmPeer?.peerJid"
             variant="submenu"
             :room-jid="dmPeer.peerJid"
-            :room-name="dmPeer.peerUsername"
+            :room-name="dmPeerTitle"
             conversation-kind="direct-chat"
             :client="xmppClient ?? null"
             :store="notifySettings"
@@ -561,5 +567,5 @@ const memberButtonCopy = computed(() => {
         </ChatHeaderOverflowMenu>
       </div>
     </div>
-  </div>
+  </header>
 </template>
