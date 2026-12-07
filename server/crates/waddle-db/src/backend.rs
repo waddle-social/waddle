@@ -1,6 +1,7 @@
+use std::future::Future;
 use std::marker::PhantomData;
 
-use waddle_tenancy::tenant_db::{TenantTxHandle, TxMode};
+use waddle_tenancy::tenant_db::{TenantTxHandle, TxMode, TxSite};
 use waddle_tenancy::TenantDb;
 
 use super::{DatabaseError, IntoParams, Row, Rows, Value};
@@ -68,26 +69,45 @@ impl ConnectionGuard {
         Self { db }
     }
 
-    pub async fn execute(&self, sql: &str, params: impl IntoParams) -> Result<u64, DatabaseError> {
-        Ok(self
-            .db
-            .execute(sql, tenant_params(params.into_params()))
-            .await?)
+    /// Not an `async fn`: the returned future carries the caller's source
+    /// location (`#[track_caller]`) as the call-site label of the job's
+    /// wait and run time.
+    #[track_caller]
+    pub fn execute(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = Result<u64, DatabaseError>> + '_ {
+        let site = TxSite::caller();
+        let (sql, params) = (sql.to_owned(), tenant_params(params.into_params()));
+        async move { Ok(self.db.execute_at(site, sql, params).await?) }
     }
 
-    pub async fn execute_batch(&self, sql: &str) -> Result<(), DatabaseError> {
-        let mut tx = self.db.begin(TxMode::Write).await?;
-        tx.execute_batch(sql).await?;
-        tx.commit().await?;
-        Ok(())
+    #[track_caller]
+    pub fn execute_batch(&self, sql: &str) -> impl Future<Output = Result<(), DatabaseError>> + '_ {
+        let site = TxSite::caller();
+        let sql = sql.to_owned();
+        async move {
+            let mut tx = self.db.begin_at(TxMode::Write, site).await?;
+            tx.execute_batch(sql).await?;
+            tx.commit().await?;
+            Ok(())
+        }
     }
 
-    pub async fn query(&self, sql: &str, params: impl IntoParams) -> Result<Rows, DatabaseError> {
-        Ok(tenant_rows_to_rows(
-            self.db
-                .query(sql, tenant_params(params.into_params()))
-                .await?,
-        ))
+    #[track_caller]
+    pub fn query(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = Result<Rows, DatabaseError>> + '_ {
+        let site = TxSite::caller();
+        let (sql, params) = (sql.to_owned(), tenant_params(params.into_params()));
+        async move {
+            Ok(tenant_rows_to_rows(
+                self.db.query_at(site, sql, params).await?,
+            ))
+        }
     }
 }
 
@@ -108,9 +128,13 @@ impl<'a> Transaction<'a> {
     }
 
     /// Begin a tenant transaction in `mode`.
-    pub(super) async fn begin(db: &'a TenantDb, mode: TxMode) -> Result<Self, DatabaseError> {
+    pub(super) async fn begin(
+        db: &'a TenantDb,
+        mode: TxMode,
+        site: TxSite,
+    ) -> Result<Self, DatabaseError> {
         Ok(Self {
-            tx: db.begin(mode).await?,
+            tx: db.begin_at(mode, site).await?,
             _database: PhantomData,
         })
     }

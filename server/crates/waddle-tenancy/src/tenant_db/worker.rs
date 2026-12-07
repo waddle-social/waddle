@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 
 use crate::tenant_db::blocking::block_on;
 use crate::tenant_db::error::TenantDbError;
+use crate::tenant_db::observe::{report_tx, TxEnd, TxReport};
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
 use crate::tenant_db::value::{Row, Value};
@@ -216,25 +217,53 @@ impl Worker {
             shared,
             cmds,
             reply,
+            site,
+            queued,
         } = req;
         if reply.is_closed() {
             shared.ended();
             return;
         }
-        if let Err(e) = self.begin_tx(mode) {
+        let write = mode == TxMode::Write;
+        let begun = self.begin_tx(mode);
+        let acquired = Instant::now();
+        let wait = acquired.saturating_duration_since(queued);
+        let mut report = TxReport {
+            site,
+            wait,
+            hold: Duration::ZERO,
+            statements: 0,
+            max_gap: Duration::ZERO,
+            end: TxEnd::BeginFailed,
+        };
+        if let Err(e) = begun {
             shared.ended();
             let _ = reply.send(Err(e));
+            if write {
+                report_tx(&report);
+            }
             return;
         }
         if reply.send(Ok(())).is_err() {
             self.rollback();
             shared.ended();
+            report.end = TxEnd::Drop;
+            report.hold = acquired.elapsed();
+            if write {
+                report_tx(&report);
+            }
             return;
         }
-        self.drive_tx(&shared, &cmds);
+        self.drive_tx(&shared, &cmds, &mut report);
+        if write {
+            report.hold = acquired.elapsed();
+            report_tx(&report);
+        }
     }
 
-    fn drive_tx(&mut self, shared: &TxShared, cmds: &Receiver<TxCmd>) {
+    /// Serve one transaction's commands; records the end reason, statement
+    /// count and largest gap in `report`.
+    fn drive_tx(&mut self, shared: &TxShared, cmds: &Receiver<TxCmd>, report: &mut TxReport) {
         let mut last = Instant::now();
         loop {
             let remaining = self.idle_timeout.saturating_sub(last.elapsed());
@@ -249,15 +278,20 @@ impl Worker {
                         idle_ms = millis(self.idle_timeout),
                         "tenant db transaction idle timeout; rolled back"
                     );
+                    report.max_gap = report.max_gap.max(self.idle_timeout);
+                    report.end = TxEnd::IdleTimeout;
                     return;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.rollback();
                     shared.ended();
+                    report.max_gap = report.max_gap.max(last.elapsed());
+                    report.end = TxEnd::Drop;
                     return;
                 }
             };
             let gap = last.elapsed();
+            report.max_gap = report.max_gap.max(gap);
             if gap > self.gap_warn {
                 self.stats.slow_gap();
                 tracing::warn!(
@@ -267,39 +301,48 @@ impl Worker {
                     "tenant db transaction idle between statements; non-database await inside the transaction?"
                 );
             }
-            if !self.run_cmd(cmd, shared) {
+            if !matches!(cmd, TxCmd::Commit { .. } | TxCmd::Rollback { .. }) {
+                report.statements += 1;
+            }
+            if let Some(end) = self.run_cmd(cmd, shared) {
+                report.end = end;
                 return;
             }
             last = Instant::now();
         }
     }
 
-    /// Run one command; false when the transaction has ended.
-    fn run_cmd(&mut self, cmd: TxCmd, shared: &TxShared) -> bool {
+    /// Run one command; `Some` with the end reason when the transaction has ended.
+    fn run_cmd(&mut self, cmd: TxCmd, shared: &TxShared) -> Option<TxEnd> {
         match cmd {
             TxCmd::Execute { sql, params, reply } => {
                 if reply.is_closed() {
-                    return true;
+                    return None;
                 }
                 let result = self.raw_execute(&sql, &params);
                 self.finish_statement(result, reply, shared)
             }
             TxCmd::Query { sql, params, reply } => {
                 if reply.is_closed() {
-                    return true;
+                    return None;
                 }
                 let result = self.raw_query(&sql, &params);
                 self.finish_statement(result, reply, shared)
             }
             TxCmd::Batch { sql, reply } => {
                 if reply.is_closed() {
-                    return true;
+                    return None;
                 }
                 let result = self.raw_batch(&sql);
                 self.finish_statement(result, reply, shared)
             }
             TxCmd::Commit { reply } => {
                 let result = self.retrying("COMMIT");
+                let end = if result.is_ok() {
+                    TxEnd::Commit
+                } else {
+                    TxEnd::Failed
+                };
                 if result.is_err() {
                     self.rollback();
                 }
@@ -313,13 +356,13 @@ impl Worker {
                 } else {
                     let _ = reply.send(result);
                 }
-                false
+                Some(end)
             }
             TxCmd::Rollback { reply } => {
                 self.rollback();
                 shared.ended();
                 let _ = reply.send(Ok(()));
-                false
+                Some(TxEnd::Rollback)
             }
         }
     }
@@ -331,7 +374,7 @@ impl Worker {
         mut result: Result<T, TenantDbError>,
         reply: Reply<T>,
         shared: &TxShared,
-    ) -> bool {
+    ) -> Option<TxEnd> {
         let ended = matches!(self.conn.is_autocommit(), Ok(true));
         if ended {
             if result.is_ok() {
@@ -340,7 +383,7 @@ impl Worker {
             shared.ended();
         }
         let _ = reply.send(result);
-        !ended
+        ended.then_some(TxEnd::Failed)
     }
 
     fn pragma(&self, name: &str, value: impl std::fmt::Display) -> Result<(), TenantDbError> {

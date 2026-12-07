@@ -16,6 +16,7 @@
 mod blocking;
 mod error;
 mod handle;
+mod observe;
 mod options;
 mod template;
 mod tx;
@@ -24,6 +25,9 @@ mod worker;
 
 pub use error::TenantDbError;
 pub use handle::TenantDb;
+pub use observe::{
+    set_tx_observer, JobReport, TxEnd, TxObserver, TxReport, TxSite, OVERFLOW_LABEL,
+};
 pub use options::{OpenLimit, TenantDbOptions, DEFAULT_MAX_OPEN};
 pub use template::{build_template, provision_from_template};
 pub use tx::{reentrancy_scope, TenantTxHandle, TxMode, TxStats};

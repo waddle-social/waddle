@@ -33,7 +33,7 @@ and preserves links and history.
 | `04-client-experience.json` | Waddle client experience | Panel-complete; all signals come from Faro in Loki. |
 | `05-calls.json` | Waddle calls | Panel-complete: setup, tokens and gates, webhooks and teardown, reconciliation, SFU capacity, and media quality. |
 | `06-state-inventory.json` | Waddle server — long-lived state inventory | Migrated from `scripts/` with its existing `waddle-state-inventory` UID. |
-| `07-actors.json` | Waddle actors | Panel-complete: actor progress and lifecycle, registry mailboxes, and connection actor and transport health. |
+| `07-actors.json` | Waddle actors | Panel-complete: actor progress and lifecycle, registry mailboxes, connection actor and transport health, and tenant database writer hold, wait and gap by call site (#3312). |
 
 Dark panels are real queries that intentionally render no data until their
 producer lands or their first event occurs; the calls dashboard includes SFU

@@ -92,6 +92,7 @@ pub mod actor;
 pub mod attributes;
 pub mod authority;
 pub mod call;
+pub mod db_writer;
 pub mod messages;
 pub mod producer_trace;
 pub mod push_pipeline;
