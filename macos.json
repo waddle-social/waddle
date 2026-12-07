@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943364,
+    "build": 29943463,
     "version": "0.1.0",
-    "length": 55306066,
-    "edSignature": "ihLPfVHwZMc7Gz7PHS0bp2Uyc0snfVxLkWFPpbJhzmWmUbWxHpUF5bNQUtryAxsGm4reLcMTXjh93AcgODkxCA==",
+    "length": 55309711,
+    "edSignature": "T04QaTFZRXuiu5VnxEVLx/tT6E9iNuLredTgY1LdKPalYjvh+/aAmlsOIlbrwUMtIvzsPRkTMi4bpwgUaySrCQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943364-5f6d7ea/waddle-macos.dmg",
-    "notes": "feat(server): reload tenant manifests from filesystem events (#3325)",
-    "publishedAt": "2026-12-07T00:12:42.177Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943463-c9243da/waddle-macos.dmg",
+    "notes": "feat(android): enter room passwords when joining (#3319)",
+    "publishedAt": "2026-12-07T01:50:47.812Z"
   }
 }
