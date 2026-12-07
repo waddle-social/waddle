@@ -23,9 +23,9 @@ import social.waddle.android.client.canManageMembersOf
 import social.waddle.android.client.canModerateOf
 import social.waddle.android.client.isRoomOwnerOf
 import social.waddle.android.client.mentionCandidatesOf
-import social.waddle.android.client.tenantOfRoom
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.store.ConversationKind
+import social.waddle.android.client.tenantOfRoom
 import social.waddle.android.feature.conversation.AttachmentUploader
 import social.waddle.android.feature.conversation.ConversationIo
 import social.waddle.android.feature.conversation.ConversationViewModel
