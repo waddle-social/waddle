@@ -4,11 +4,11 @@
 import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveCommitSha } from "./resolve-commit-sha.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const out = join(root, "dist-pkg");
-// CI always sets GITHUB_SHA; a local package is marked as such.
-const revision = process.env.GITHUB_SHA ?? "0".repeat(40);
+const revision = resolveCommitSha();
 
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
@@ -22,7 +22,7 @@ await writeFile(
   `${JSON.stringify(
     {
       name: "@waddle-social/chat",
-      version: `0.0.0-${revision.slice(0, 12)}`,
+      version: `0.0.0-${revision}`,
       description: "Embeddable Waddle chat client",
       license: "AGPL-3.0-or-later",
       type: "module",
@@ -40,4 +40,4 @@ await writeFile(
     "\t",
   )}\n`,
 );
-console.log(`packaged @waddle-social/chat at ${revision.slice(0, 12)} -> dist-pkg/`);
+console.log(`packaged @waddle-social/chat at ${revision} -> dist-pkg/`);

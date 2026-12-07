@@ -230,6 +230,8 @@ schema.#Project & {
 					"scripts/check-native-remote-telemetry.sh",
 					"server/crates/waddle-xmpp-client-wasm/Cargo.toml",
 					"server/crates/waddle-xmpp-client-wasm/src/**",
+					// tests/giphy-allowed-origins.test.ts reads the tenant manifests.
+					"infrastructure/waddle.cloud/gitops/waddle-next/*.yaml",
 				]},
 				"src/**",
 				"tests/**",
