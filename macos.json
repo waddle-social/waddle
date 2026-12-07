@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29944019,
+    "build": 29944052,
     "version": "0.1.0",
-    "length": 55288661,
-    "edSignature": "1y8i+27ylNLuv3hHdVaJryb7IRQC6zrfZhLSTNOfsJ172jYGXAOzNZ+1f1tHbuNRyuZ2FzTJ/oKn8lzQjD+QBA==",
+    "length": 55288689,
+    "edSignature": "KLybfsDYOvmkfFMktCYYFeCS0nz7Tz/ywSbXcyV7UyGCgvaTiw78g94JMlDTN6SFai+45Z2pMA9/3hajySaeDQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29944019-8394d46/waddle-macos.dmg",
-    "notes": "feat(apple): disable the composer in rooms where the account has no voice (#3424)",
-    "publishedAt": "2026-12-07T11:07:44.405Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29944052-4382081/waddle-macos.dmg",
+    "notes": "fix(server): repair main's red server checks (#3427)",
+    "publishedAt": "2026-12-07T11:40:25.440Z"
   }
 }
