@@ -7,7 +7,11 @@
     "src/service-worker/sw-template.js",
     "scripts/*.mjs",
     "tests/**/*.test.ts",
-    "src/embed/index.ts"
+    "src/embed/index.ts",
+    "integration/index.mjs",
+    "integration/Page.astro",
+    "integration/WaddleChat.astro",
+    "fixtures/astro-host/astro.config.mjs"
   ],
   "project": [
     "src/**/*.{ts,vue,astro,mjs}",
@@ -22,5 +26,8 @@
     "@fontsource-variable/atkinson-hyperlegible-mono",
     "@fontsource-variable/atkinson-hyperlegible-next",
     "@fontsource-variable/bricolage-grotesque"
+  ],
+  "ignoreUnresolved": [
+    "../index.js"
   ]
 }

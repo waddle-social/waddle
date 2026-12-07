@@ -23,7 +23,9 @@
     "lint:fix": "bun run wasm:build && bun run panda:codegen && knip --fix --allow-remove-files",
     "panda:codegen": "panda codegen --silent",
     "build:lib": "bun run wasm:build && bun run panda:codegen && bun run copy-background-assets && vite build -c vite.lib.config.mjs",
-    "smoke:lib": "bun scripts/lib-smoke.mjs"
+    "smoke:lib": "bun scripts/lib-smoke.mjs",
+    "build:pkg": "bun run generate-service-worker && bun run build:lib && bun scripts/package-lib.mjs",
+    "smoke:pkg": "astro build --root fixtures/astro-host && bun scripts/pkg-smoke.mjs"
   },
   "dependencies": {
     "@ark-ui/vue": "5.39.2",
