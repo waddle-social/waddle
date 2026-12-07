@@ -360,11 +360,12 @@ class XmppSessionManagerReadStateTest {
         harness.manager.logout()
     }
 
-    private fun archivedRoomMessage(stanzaId: String) = testArchivedMessage(
+    private fun archivedRoomMessage(stanzaId: String, timestamp: String) = testArchivedMessage(
         mamId = "mam-$stanzaId",
         id = "id-$stanzaId",
         stanzaId = stanzaId,
         stanzaIdBy = "room@muc.waddle.test",
+        timestamp = timestamp,
         from = "room@muc.waddle.test/alice",
         to = null,
         messageType = "groupchat",
@@ -385,13 +386,20 @@ class XmppSessionManagerReadStateTest {
         val client = harness.client
         // The newest page holds s5..s6; the cursor s2 sits one page back.
         client.roomPages[NEWEST_PAGE] = WaddleMamPage(
-            messages = listOf(archivedRoomMessage("s5"), archivedRoomMessage("s6")),
+            messages = listOf(
+                archivedRoomMessage("s5", "2026-07-15T10:05:00Z"),
+                archivedRoomMessage("s6", "2026-07-15T10:06:00Z"),
+            ),
             firstId = "mam-s5",
             lastId = "mam-s6",
             isComplete = false,
         )
         client.roomPages["mam-s5"] = WaddleMamPage(
-            messages = listOf(archivedRoomMessage("s1"), archivedRoomMessage("s2"), archivedRoomMessage("s3")),
+            messages = listOf(
+                archivedRoomMessage("s1", "2026-07-15T10:01:00Z"),
+                archivedRoomMessage("s2", "2026-07-15T10:02:00Z"),
+                archivedRoomMessage("s3", "2026-07-15T10:03:00Z"),
+            ),
             firstId = "mam-s1",
             lastId = "mam-s3",
             isComplete = true,

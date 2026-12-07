@@ -447,6 +447,10 @@ internal class ReadStateCoordinator(
                 applied.join()
             }
         }
+        subscribeMdsBestEffort(lease)
+    }
+
+    private suspend fun subscribeMdsBestEffort(lease: ActiveSession.OwnerLease) {
         try {
             activeSession.invokeIfCurrent(lease) { it.subscribeMdsDisplayed() }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
