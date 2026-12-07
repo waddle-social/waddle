@@ -116,7 +116,20 @@ export async function startMucCallAction({
  * XEP-0272 §Leaving while still giving the SFU the XEP-0166
  * termination it expects.
  */
-export async function leaveRetainedMucCallAction({
+export function leaveRetainedMucCallAction(options: RetainedMucCallLeaveActionOptions): Promise<boolean> {
+  // A leave can wait on the rejoin for many seconds; a repeated click joins
+  // the leave in flight instead of ending the Jingle session twice.
+  const key = normalizeMucCallRoomJid(options.roomJid);
+  const inFlight = leavesInFlight.get(key);
+  if (inFlight) return inFlight;
+  const leave = leaveRetainedMucCall(options).finally(() => leavesInFlight.delete(key));
+  leavesInFlight.set(key, leave);
+  return leave;
+}
+
+const leavesInFlight = new Map<string, Promise<boolean>>();
+
+async function leaveRetainedMucCall({
   roomJid,
   getSender,
   getSelfNick,
@@ -129,6 +142,8 @@ export async function leaveRetainedMucCallAction({
   // and presence to the room would be a join, so only the Jingle
   // session is ended.
   const joined = await (ensureJoined?.() ?? Promise.resolve()).then(() => true, () => false);
+  // The stream may have been replaced while we waited.
+  if (getSender() !== sender) return false;
   const selfNick = getSelfNick();
   if (!selfNick) return false;
   const selfFullJid = getSelfFullJid?.() ?? null;

@@ -1377,6 +1377,50 @@ describe("leaveRetainedMucCallAction", () => {
     expect(sender.send_muji_session_terminate).toHaveBeenCalledTimes(1);
   });
 
+  test("a second leave while the first waits on the rejoin ends the session once", async () => {
+    rememberMucCallSession({
+      roomJid: "chan@muc.test",
+      sid: "muc-double-leave",
+      selfFullJid: "alice@waddle.test/web",
+      now: new Date(),
+    });
+    const sender: RawIqSender = {
+      update_muji_presence: mock(async () => undefined),
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_terminate: mock(async () => undefined),
+    };
+    let joined!: () => void;
+    const join = new Promise<void>((resolve) => { joined = resolve; });
+    const leave = () => leaveRetainedMucCallAction({
+      roomJid: "chan@muc.test",
+      getSender: () => sender,
+      getSelfNick: () => "alice",
+      getSelfFullJid: () => "alice@waddle.test/web",
+      ensureJoined: () => join,
+    });
+
+    const first = leave();
+    const second = leave();
+    joined();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(sender.send_muji_session_terminate).toHaveBeenCalledTimes(1);
+    expect(sender.update_muji_presence).toHaveBeenCalledTimes(1);
+  });
+
+  test("a leave whose stream was replaced during the rejoin sends nothing on the old one", async () => {
+    const old: RawIqSender = { update_muji_presence: mock(async () => undefined) };
+    let current: RawIqSender | null = old;
+
+    await expect(leaveRetainedMucCallAction({
+      roomJid: "chan@muc.test",
+      getSender: () => current,
+      getSelfNick: () => "alice",
+      getSelfFullJid: () => "alice@waddle.test/web",
+      ensureJoined: async () => { current = { update_muji_presence: mock(async () => undefined) }; },
+    })).resolves.toBe(false);
+    expect(old.update_muji_presence).not.toHaveBeenCalled();
+  });
+
   test("clears ownerless retained Muji presence after hard reload", async () => {
     applyMucCallPresence({
       from: "chan@muc.test/alice",
