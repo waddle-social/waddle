@@ -7,7 +7,8 @@ import {
   clearMucCallParticipants,
 } from "../src/lib/calls/muc-call-presence";
 import { connectionStore } from "../src/lib/connection-store";
-import { readActiveMucCall, readRoomHasActiveCall } from "../src/lib/calls/use-active-muc-call";
+import { readActiveMucCall, readRoomHasActiveCall, useRoomHasActiveCall } from "../src/lib/calls/use-active-muc-call";
+import { effectScope } from "vue";
 import {
   $mucCallLeavingRooms,
   clearAllLiveCallParticipants,
@@ -336,6 +337,29 @@ describe("readRoomHasActiveCall selector", () => {
     });
 
     expect(readRoomHasActiveCall(ROOM).localResourceInCall).toBe(false);
+  });
+
+  test("the composable takes an ownerless broadcast as ours only once self-presence confirms the nick", () => {
+    // A semi-anonymous room on another server whose local member holds "alice".
+    setSession("alice");
+    connectionStore.client = { fullJid: "alice@waddle.test/web" } as unknown as typeof connectionStore.client;
+    applyMucCallPresence({
+      from: `${ROOM}/alice`,
+      presence_type: "available",
+      muji: { preparing: false, active: true },
+    });
+    const scope = effectScope();
+    const call = scope.run(() => useRoomHasActiveCall(() => ROOM))!;
+    try {
+      expect(call.hasActiveCall.value).toBe(true);
+      expect(call.localResourceInCall.value).toBe(false);
+
+      // Our own self-presence seats us under that nick: the broadcast is ours.
+      occupantJidDirectory.recordOwnNick(ROOM, "alice");
+      expect(call.localResourceInCall.value).toBe(true);
+    } finally {
+      scope.stop();
+    }
   });
 
   test("preserves resourcepart case when matching Muji ownership to this browser", () => {
