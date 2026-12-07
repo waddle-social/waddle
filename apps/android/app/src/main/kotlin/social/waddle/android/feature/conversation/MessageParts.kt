@@ -78,10 +78,10 @@ sealed interface Delivery {
 
     data object Queued : Delivery
 
-    data class Failed(val localId: Long) : Delivery
+    data class Failed(val localId: Long, val reason: String? = null) : Delivery
 
     /** The server bounced a stored row; nothing to retry from here. */
-    data object Rejected : Delivery
+    data class Rejected(val reason: String? = null) : Delivery
 }
 
 /** The quiet marks after the time on an author line (web meta line). */
@@ -112,10 +112,10 @@ internal fun MetaMarkItems(marks: MetaMarks, onRetry: (Long) -> Unit) {
         Delivery.Sending -> MetaText(stringResource(R.string.message_sending), colors.fgMuted)
         Delivery.Queued ->
             MetaText(stringResource(R.string.message_queued), colors.warningText, Icons.Outlined.Schedule)
-        Delivery.Rejected ->
-            MetaText(stringResource(R.string.message_delivery_failed), colors.dangerText, Icons.Outlined.ErrorOutline)
+        is Delivery.Rejected ->
+            MetaText(deliveryFailedLabel(delivery.reason), colors.dangerText, Icons.Outlined.ErrorOutline)
         is Delivery.Failed -> {
-            MetaText(stringResource(R.string.message_delivery_failed), colors.dangerText, Icons.Outlined.ErrorOutline)
+            MetaText(deliveryFailedLabel(delivery.reason), colors.dangerText, Icons.Outlined.ErrorOutline)
             Text(
                 text = stringResource(R.string.message_retry),
                 style = MetaStyle.copy(fontWeight = FontWeight.SemiBold),
@@ -487,3 +487,12 @@ private const val WARM_HIGH = 5
 private const val WARMTH_LOW = 0.04f
 private const val WARMTH_MID = 0.07f
 private const val WARMTH_HIGH = 0.1f
+
+/** "Not delivered", with the server's own reason when it gave one. */
+@Composable
+private fun deliveryFailedLabel(reason: String?): String =
+    if (reason.isNullOrBlank()) {
+        stringResource(R.string.message_delivery_failed)
+    } else {
+        stringResource(R.string.message_delivery_failed_reason, reason)
+    }

@@ -14,6 +14,8 @@ data class PendingMessage(
     val body: String,
     val timestampMillis: Long,
     val failed: Boolean,
+    /** The server's reason when it refused this send (stanza error text, else its condition). */
+    val failureReason: String? = null,
     /** XEP-0198-acked: delivered, but (DMs) never reflected back. */
     val acked: Boolean = false,
     /** Persisted to the outbound queue; sends itself on reconnect. */

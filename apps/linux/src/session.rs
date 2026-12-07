@@ -236,6 +236,7 @@ impl WaddleEventListener for Forwarder {
                 stanza_id,
                 from,
                 to,
+                reason: _,
             } => SessionEvent::Rejected {
                 id: stanza_id.to_string(),
                 from: from.to_string(),

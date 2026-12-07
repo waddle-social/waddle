@@ -48,6 +48,25 @@ pub(super) fn ends_session(event: &ClientEvent) -> bool {
     )
 }
 
+/// The server's own reason for a refused stanza: its `<text/>`, else the
+/// defined condition's name.
+fn rejection_reason(error: &xmpp_parsers::stanza_error::StanzaError) -> Option<String> {
+    let text = error
+        .texts
+        .get("")
+        .or_else(|| error.texts.values().next())
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty());
+    match text {
+        Some(text) => Some(text.to_owned()),
+        None => Some(
+            minidom::Element::from(error.defined_condition.clone())
+                .name()
+                .to_owned(),
+        ),
+    }
+}
+
 pub(super) fn dispatch_event(
     event: ClientEvent,
     account_bare_jid: &str,
@@ -92,6 +111,7 @@ pub(super) fn dispatch_event(
                 stanza_id: rejection.stanza_id,
                 from: rejection.from,
                 to: rejection.to,
+                reason: rejection_reason(&rejection.error),
             });
         }
         ClientEvent::AvatarChanged(change) => {
@@ -2953,6 +2973,7 @@ mod tests {
             stanza_id,
             from: actual_from,
             to: actual_to,
+            reason,
         } = lifted
         else {
             panic!("rejection must not surface as message content or a transport failure");
@@ -2960,6 +2981,14 @@ mod tests {
         assert_eq!(stanza_id, id);
         assert_eq!(actual_from, from);
         assert_eq!(actual_to, Some(to));
+        assert_eq!(reason.as_deref(), Some("Unavailable"));
+    }
+
+    #[test]
+    fn rejection_reason_falls_back_to_the_condition() {
+        use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+        let error = StanzaError::new(ErrorType::Auth, DefinedCondition::Forbidden, "en", "");
+        assert_eq!(rejection_reason(&error).as_deref(), Some("forbidden"));
     }
 
     #[test]

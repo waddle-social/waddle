@@ -97,14 +97,14 @@ class TimelineStore(
         synchronized(lock) { flowFor(bareJid(conversationJid)) }.asStateFlow()
 
     /** Called only after the manager correlates the error with its outbound send. */
-    fun rejectOutbound(conversationJid: String, stanzaId: String) {
+    fun rejectOutbound(conversationJid: String, stanzaId: String, reason: String? = null) {
         synchronized(lock) {
             val conversation = bareJid(conversationJid)
             val list = entries[conversation] ?: return
             for (index in list.indices) {
                 val entry = list[index]
                 if (entry.item.isMine && stanzaId in entry.item.identityIds) {
-                    list[index] = entry.copy(item = entry.item.copy(rejected = true))
+                    list[index] = entry.copy(item = entry.item.copy(rejected = true, rejectedReason = reason))
                 }
             }
             publish(conversation, list)
@@ -402,6 +402,7 @@ class TimelineStore(
                 presentationId = existing.item.presentationId,
                 timestamp = item.timestamp ?: existing.item.timestamp,
                 rejected = existing.item.rejected,
+                rejectedReason = existing.item.rejectedReason,
                 // A stamp is never replaced by a later copy's, and a
                 // missing one is filled only from a room-vouched archive
                 // twin — never from this live copy.

@@ -109,13 +109,13 @@ class PendingSendTracker {
     }
 
     /** The manager has validated the id and sender against its outbound send. */
-    fun onMessageRejected(stanzaId: String) {
+    fun onMessageRejected(stanzaId: String, reason: String? = null) {
         remember(rejectedIds, stanzaId)
         val retained = acknowledgedRows.remove(stanzaId)
         _pending.update { list ->
             val rows = if (retained != null && list.none { it.stanzaId == stanzaId }) list + retained else list
             rows.map {
-                if (it.stanzaId == stanzaId) it.copy(failed = true, acked = false, queued = false) else it
+                if (it.stanzaId == stanzaId) it.copy(failed = true, acked = false, queued = false, failureReason = reason) else it
             }
         }
     }

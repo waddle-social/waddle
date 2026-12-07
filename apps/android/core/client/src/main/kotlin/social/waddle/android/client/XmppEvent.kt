@@ -39,7 +39,13 @@ sealed interface XmppEvent {
     data class DeliveryFailed(val stanzaId: String) : XmppEvent
 
     /** Explicit stanza error. The connection loop validates it before UI fan-out. */
-    data class MessageRejected(val stanzaId: StanzaId, val from: Jid, val to: Jid?) : XmppEvent
+    data class MessageRejected(
+        val stanzaId: StanzaId,
+        val from: Jid,
+        val to: Jid?,
+        /** The server's own reason (stanza error text, else its condition). */
+        val reason: String? = null,
+    ) : XmppEvent
 
     data class Call(val event: WaddleCallEvent) : XmppEvent
 

@@ -17744,7 +17744,12 @@ sealed class WaddleClientEvent {
     data class MessageRejected(
         val `stanzaId`: social.waddle.client.ffi.StanzaId,
         val `from`: social.waddle.client.ffi.Jid,
-        val `to`: social.waddle.client.ffi.Jid?) : WaddleClientEvent()
+        val `to`: social.waddle.client.ffi.Jid?,
+        /**
+         * The server's own reason (stanza error `<text/>`, else the
+         * defined condition), for display next to the failed send.
+         */
+        val `reason`: kotlin.String?) : WaddleClientEvent()
 
     {
 
@@ -17913,6 +17918,7 @@ public object FfiConverterTypeWaddleClientEvent : FfiConverterRustBuffer<WaddleC
                 FfiConverterTypeStanzaId.read(buf),
                 FfiConverterTypeJid.read(buf),
                 FfiConverterOptionalTypeJid.read(buf),
+                FfiConverterOptionalString.read(buf),
                 )
             9 -> WaddleClientEvent.AvatarChanged(
                 FfiConverterTypeJid.read(buf),
@@ -18002,6 +18008,7 @@ public object FfiConverterTypeWaddleClientEvent : FfiConverterRustBuffer<WaddleC
                 + FfiConverterTypeStanzaId.allocationSize(value.`stanzaId`)
                 + FfiConverterTypeJid.allocationSize(value.`from`)
                 + FfiConverterOptionalTypeJid.allocationSize(value.`to`)
+                + FfiConverterOptionalString.allocationSize(value.`reason`)
             )
         }
         is WaddleClientEvent.AvatarChanged -> {
@@ -18111,6 +18118,7 @@ public object FfiConverterTypeWaddleClientEvent : FfiConverterRustBuffer<WaddleC
                 FfiConverterTypeStanzaId.write(value.`stanzaId`, buf)
                 FfiConverterTypeJid.write(value.`from`, buf)
                 FfiConverterOptionalTypeJid.write(value.`to`, buf)
+                FfiConverterOptionalString.write(value.`reason`, buf)
                 Unit
             }
             is WaddleClientEvent.AvatarChanged -> {

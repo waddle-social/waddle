@@ -1471,6 +1471,9 @@ pub enum WaddleClientEvent {
         stanza_id: StanzaId,
         from: Jid,
         to: Option<Jid>,
+        /// The server's own reason (stanza error `<text/>`, else the
+        /// defined condition), for display next to the failed send.
+        reason: Option<String>,
     },
     /// XEP-0084 metadata transition announced by a peer's PEP service.
     AvatarChanged { jid: Jid, avatar_id: Option<String> },

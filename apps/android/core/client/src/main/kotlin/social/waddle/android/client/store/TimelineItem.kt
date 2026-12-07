@@ -53,6 +53,8 @@ data class TimelineItem(
     val tombstone: MessageTombstone? = null,
     /** A validated stanza error rejected this outbound send. */
     val rejected: Boolean = false,
+    /** The server's reason for [rejected] (stanza error text, else its condition). */
+    val rejectedReason: String? = null,
     /**
      * XEP-0422 `urn:waddle:safety-scores:1`: the room's latest automated
      * scores for this message, visible to every participant; `null` when

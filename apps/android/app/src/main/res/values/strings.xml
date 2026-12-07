@@ -169,6 +169,7 @@
     <string name="message_sending">Sending…</string>
     <string name="message_queued">Queued — sends when connected</string>
     <string name="message_delivery_failed">Not delivered</string>
+    <string name="message_delivery_failed_reason">Not delivered: %1$s</string>
     <string name="message_retry">Retry</string>
     <string name="message_sticker">Sticker</string>
     <string name="message_attachment">Attachment</string>
