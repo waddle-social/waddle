@@ -289,7 +289,12 @@ impl WaddleWindow {
             SessionEvent::StatusPreference(preference) => {
                 self.on_status_heard(crate::presence::PresenceMode::from_wire(preference))
             }
-            SessionEvent::Rejected { id, from, to } => self.on_message_rejected(id, from, to),
+            SessionEvent::Rejected {
+                id,
+                from,
+                to,
+                reason,
+            } => self.on_message_rejected(id, from, to, reason),
             SessionEvent::DeliveryAcked(id) => self.on_delivery_ack(&id),
             SessionEvent::DeliveryFailed(id) => self.on_delivery_failed(&id),
             SessionEvent::Call(event) => self.on_call_event(&event),

@@ -23,6 +23,9 @@ public enum DeliveryState: Hashable, Sendable {
 @Observable
 public final class DeliveryStore {
     public private(set) var states: [String: DeliveryState] = [:]
+    /// Why the server refused a bounced send (its error text, else the
+    /// condition), shown next to the failed message.
+    public private(set) var failureReasons: [String: String] = [:]
 
     @ObservationIgnored private var earlyAcks: [String] = []
     @ObservationIgnored private var earlyFailures: [String] = []
@@ -40,6 +43,7 @@ public final class DeliveryStore {
         // starts. The marker can now be cleared: subsequent acks belong to
         // the retry's fresh stream.
         bouncedIDs.remove(clientID)
+        failureReasons[clientID] = nil
         states[clientID] = .sending
     }
 
@@ -121,14 +125,16 @@ public final class DeliveryStore {
     }
 
     /// The recipient returned an error for the stanza.
-    public func bounced(_ clientID: String) {
+    public func bounced(_ clientID: String, reason: String? = nil) {
         bouncedIDs.insert(clientID)
+        if let reason, !reason.isEmpty { failureReasons[clientID] = reason }
         guard states[clientID] != nil else { return }
         states[clientID] = .failed
     }
 
     public func forget(_ clientID: String) {
         states[clientID] = nil
+        failureReasons[clientID] = nil
         bouncedIDs.remove(clientID)
     }
 

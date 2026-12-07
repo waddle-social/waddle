@@ -130,6 +130,8 @@ pub enum SessionEvent {
         id: String,
         from: String,
         to: Option<String>,
+        /// The server's own reason (stanza error text, else the condition).
+        reason: Option<String>,
     },
     /// A XEP-0353 invitation or XEP-0166 session event for the call slot.
     Call(Box<CallEvent>),
@@ -236,11 +238,12 @@ impl WaddleEventListener for Forwarder {
                 stanza_id,
                 from,
                 to,
-                reason: _,
+                reason,
             } => SessionEvent::Rejected {
                 id: stanza_id.to_string(),
                 from: from.to_string(),
                 to: to.map(|jid| jid.to_string()),
+                reason,
             },
             WaddleClientEvent::Call { event } => match session_calls::call_event_from(event) {
                 Some(event) => SessionEvent::Call(Box::new(event)),

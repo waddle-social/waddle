@@ -53,7 +53,7 @@ public enum XmppEvent: Sendable {
     /// Transport failure, which cannot override an acknowledgement.
     case deliveryFailed(stanzaID: String)
     /// Explicit error, subject to outbound id and address validation.
-    case messageRejected(stanzaID: String, from: JID, to: JID?)
+    case messageRejected(stanzaID: String, from: JID, to: JID?, reason: String? = nil)
     /// XEP-0084 metadata notification from a peer's PEP service; `id` is
     /// nil when the avatar was disabled.
     case avatarChanged(jid: BareJID, id: String?)

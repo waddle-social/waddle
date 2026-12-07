@@ -222,7 +222,7 @@ extension SessionCoordinator {
     }
 
     /// Correlate explicit errors without trusting their echoed body or metadata.
-    func messageRejected(_ clientID: String, from: JID, to: JID?) {
+    func messageRejected(_ clientID: String, from: JID, to: JID?, reason: String? = nil) {
         guard to == nil || to?.bare == account.jid,
               let message = sentOutbound[clientID]
                 ?? outboundQueue.first(where: { $0.clientID == clientID })
@@ -240,17 +240,17 @@ extension SessionCoordinator {
         let recipientError = from.bare == recipient
             && (!message.conversation.isRoom || from.resource == nil)
         guard serviceError || recipientError else { return }
-        sentMessageFailed(clientID, bounced: true)
+        sentMessageFailed(clientID, bounced: true, reason: reason)
     }
 
     /// The written message failed after all (XEP-0198 or an error bounce):
     /// make it retryable.
-    func sentMessageFailed(_ clientID: String, bounced: Bool) {
+    func sentMessageFailed(_ clientID: String, bounced: Bool, reason: String? = nil) {
         let awaitingRetry = retryingOutboundIDs.contains(clientID)
             && outboundQueue.contains { $0.clientID == clientID }
         if awaitingRetry {
             if bounced {
-                deliveries.bounced(clientID)
+                deliveries.bounced(clientID, reason: reason)
                 if status.connection == .online, !isConnectResetting {
                     resetBeforeRetryIDs.insert(clientID)
                 }
@@ -269,7 +269,7 @@ extension SessionCoordinator {
             outboundQueue.removeAll { $0.clientID == clientID }
         }
         if bounced {
-            deliveries.bounced(clientID)
+            deliveries.bounced(clientID, reason: reason)
         } else {
             deliveries.failed(clientID)
         }
