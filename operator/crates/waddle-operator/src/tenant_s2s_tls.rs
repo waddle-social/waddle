@@ -51,18 +51,26 @@ pub fn s2s_certificate_name(cr_name: &str) -> String {
     format!("waddle-tenant-{cr_name}-s2s-tls")
 }
 
-/// The domains a tenant's S2S certificate names: `tenantId` and each S2S component domain.
-/// Explicit names only: a wildcard would need the same one delegation but is not accepted as a
-/// reference identity by every XMPP server.
+/// The domains a tenant's S2S certificate names: `tenantId` and, unless the tenant is identity
+/// only (`rooms: []`, no rooms or Spaces and so no `muc.` or `spaces.` component), each S2S
+/// component domain. Explicit names only: a wildcard would need the same one delegation but is
+/// not accepted as a reference identity by every XMPP server.
 #[must_use]
-pub fn s2s_dns_names(tenant_id: &str) -> Vec<String> {
+pub fn s2s_dns_names(tenant_id: &str, identity_only: bool) -> Vec<String> {
     let mut names = vec![tenant_id.to_owned()];
-    names.extend(
-        TENANT_S2S_COMPONENT_PREFIXES
-            .iter()
-            .map(|prefix| format!("{prefix}.{tenant_id}")),
-    );
+    if !identity_only {
+        names.extend(
+            TENANT_S2S_COMPONENT_PREFIXES
+                .iter()
+                .map(|prefix| format!("{prefix}.{tenant_id}")),
+        );
+    }
     names
+}
+
+/// Whether the tenant has no rooms or Spaces of its own (`rooms: []`).
+fn is_identity_only(wt: &WaddleTenant) -> bool {
+    wt.spec.rooms.as_ref().is_some_and(Vec::is_empty)
 }
 
 /// The CNAME a tenant publishes so that `name` can be validated through delegation:
@@ -237,6 +245,7 @@ pub fn build_s2s_certificate_manifest(
     namespace: &str,
     cluster_issuer: &str,
     tenant_id: &str,
+    identity_only: bool,
     server_name: &str,
     owner: &OwnerReference,
 ) -> Value {
@@ -262,7 +271,7 @@ pub fn build_s2s_certificate_manifest(
                 "kind": "ClusterIssuer",
                 "group": "cert-manager.io",
             },
-            "dnsNames": s2s_dns_names(tenant_id),
+            "dnsNames": s2s_dns_names(tenant_id, identity_only),
             "privateKey": {
                 "algorithm": "ECDSA",
                 "size": 256,
@@ -387,6 +396,7 @@ pub async fn reconcile_tenant_s2s_certificate(
         ns,
         issuer,
         &wt.spec.tenant_id,
+        is_identity_only(wt),
         &ws.name_any(),
         &owner,
     );
@@ -404,7 +414,7 @@ pub async fn reconcile_tenant_s2s_certificate(
     )
     .await?;
 
-    let dns_names = s2s_dns_names(&wt.spec.tenant_id);
+    let dns_names = s2s_dns_names(&wt.spec.tenant_id, is_identity_only(wt));
     let cert =
         Api::<DynamicObject>::namespaced_with(client.clone(), ns, &api_resource_certificate())
             .get_opt(&cert_name)
@@ -502,9 +512,18 @@ mod tests {
     #[test]
     fn names_are_the_tenant_domain_and_its_s2s_components_without_wildcards() {
         assert_eq!(
-            s2s_dns_names("rawkode.chat"),
+            s2s_dns_names("rawkode.chat", false),
             ["rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat"]
         );
+    }
+
+    #[test]
+    fn identity_only_tenants_name_only_their_own_domain() {
+        assert_eq!(s2s_dns_names("rawkode.academy", true), ["rawkode.academy"]);
+        let mut wt = tenant("rawkode-academy", "rawkode.academy", 0);
+        assert!(!is_identity_only(&wt));
+        wt.spec.rooms = Some(vec![]);
+        assert!(is_identity_only(&wt));
     }
 
     #[test]
@@ -522,6 +541,7 @@ mod tests {
             "waddle-next",
             "letsencrypt-production",
             "rawkode.chat",
+            false,
             "waddle",
             &owner(),
         );
@@ -549,7 +569,7 @@ mod tests {
     fn pending_message_lists_every_record_the_tenant_publishes() {
         let message = pending_message(
             "c",
-            &s2s_dns_names("rawkode.chat"),
+            &s2s_dns_names("rawkode.chat", false),
             Some("acme.waddle.social"),
             Some("Issuing certificate as Secret does not exist"),
         );
@@ -559,7 +579,9 @@ mod tests {
             "_acme-challenge.spaces.rawkode.chat. CNAME spaces.rawkode.chat.acme.waddle.social."
         ));
         assert!(message.contains("cert-manager: Issuing certificate"));
-        assert!(!pending_message("c", &s2s_dns_names("a.example"), None, None).contains("CNAME"));
+        assert!(
+            !pending_message("c", &s2s_dns_names("a.example", false), None, None).contains("CNAME")
+        );
     }
 
     #[test]

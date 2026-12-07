@@ -123,10 +123,12 @@ cname: {
 // rawkode.academy.cue
 cname: {
 	"_acme-challenge":        target: "rawkode.academy.acme.waddle.social"
-	"_acme-challenge.muc":    target: "muc.rawkode.academy.acme.waddle.social"
-	"_acme-challenge.spaces": target: "spaces.rawkode.academy.acme.waddle.social"
 }
 ```
+
+`rawkode.academy` is identity only (`rooms: []`), so the operator requests a
+certificate for the apex alone and it publishes no `muc.` or `spaces.`
+delegation records.
 
 The SRV records for both zones are already there (rawkode-academy#1837). The
 `waddle.social` and `example.waddle.social` tenants sit in a zone Waddle
