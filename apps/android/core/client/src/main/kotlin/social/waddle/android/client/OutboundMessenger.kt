@@ -214,7 +214,7 @@ internal class OutboundMessenger(
                 ?: acknowledged[rejection.stanzaId]?.takeIf { it.first == lease }?.second
             if (message != null && rejection.matches(message)) {
                 outboundQueue.remove(lease.ownerBareJid, rejection.stanzaId)
-                stores.timelineStore.rejectOutbound(message.conversationJid, rejection.stanzaId)
+                stores.timelineStore.rejectOutbound(message.conversationJid, rejection.stanzaId, rejection.reason)
                 acknowledged.remove(rejection.stanzaId)
                 accepted = true
             }

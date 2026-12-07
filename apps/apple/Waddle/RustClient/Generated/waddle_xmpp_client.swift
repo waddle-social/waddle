@@ -17831,7 +17831,11 @@ public enum WaddleClientEvent: Equatable, Hashable {
      * Explicit message rejection. Consumers must match both the id and
      * addresses against a retained outbound send before changing its state.
      */
-    case messageRejected(stanzaId: StanzaId, from: Jid, to: Jid?
+    case messageRejected(stanzaId: StanzaId, from: Jid, to: Jid?,
+        /**
+         * The server's own reason (stanza error `<text/>`, else the
+         * defined condition), for display next to the failed send.
+         */reason: String?
     )
     /**
      * XEP-0084 metadata transition announced by a peer's PEP service.
@@ -17932,7 +17936,7 @@ public struct FfiConverterTypeWaddleClientEvent: FfiConverterRustBuffer {
         case 7: return .deliveryFailed(stanzaId: try FfiConverterString.read(from: &buf)
         )
 
-        case 8: return .messageRejected(stanzaId: try FfiConverterTypeStanzaId.read(from: &buf), from: try FfiConverterTypeJid.read(from: &buf), to: try FfiConverterOptionTypeJid.read(from: &buf)
+        case 8: return .messageRejected(stanzaId: try FfiConverterTypeStanzaId.read(from: &buf), from: try FfiConverterTypeJid.read(from: &buf), to: try FfiConverterOptionTypeJid.read(from: &buf), reason: try FfiConverterOptionString.read(from: &buf)
         )
 
         case 9: return .avatarChanged(jid: try FfiConverterTypeJid.read(from: &buf), avatarId: try FfiConverterOptionString.read(from: &buf)
@@ -18003,11 +18007,12 @@ public struct FfiConverterTypeWaddleClientEvent: FfiConverterRustBuffer {
             FfiConverterString.write(stanzaId, into: &buf)
 
 
-        case let .messageRejected(stanzaId,from,to):
+        case let .messageRejected(stanzaId,from,to,reason):
             writeInt(&buf, Int32(8))
             FfiConverterTypeStanzaId.write(stanzaId, into: &buf)
             FfiConverterTypeJid.write(from, into: &buf)
             FfiConverterOptionTypeJid.write(to, into: &buf)
+            FfiConverterOptionString.write(reason, into: &buf)
 
 
         case let .avatarChanged(jid,avatarId):

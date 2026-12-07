@@ -253,7 +253,7 @@ private fun StoredMessageRow(
     val marks = MetaMarks(
         edited = item.edited && item.tombstone == null,
         pinned = entry.isPinned,
-        delivery = if (item.rejected) Delivery.Rejected else null,
+        delivery = if (item.rejected) Delivery.Rejected(item.rejectedReason) else null,
     )
     RowFrame(
         entry = entry,
@@ -348,7 +348,7 @@ private fun PendingMessageRow(
     val openProfile = actions.onOpenProfile?.let { open -> { open(profileAuthor) } }
     val marks = MetaMarks(
         delivery = when {
-            message.failed -> Delivery.Failed(message.localId)
+            message.failed -> Delivery.Failed(message.localId, message.failureReason)
             message.queued -> Delivery.Queued
             !message.acked -> Delivery.Sending
             else -> null

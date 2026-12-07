@@ -48,7 +48,7 @@ class MessageRejectionTest {
                 runCurrent()
             }
             h.manager.events.test {
-                h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test/p", "icepuma@waddle.test/p"))
+                h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test/p", "icepuma@waddle.test/p", null))
                 runCurrent()
                 assertEquals(XmppEvent.MessageRejected(id, "alice@waddle.test/p", "icepuma@waddle.test/p"), awaitItem())
                 assertTrue(h.prefs.outboundQueue.first().isEmpty())
@@ -85,11 +85,11 @@ class MessageRejectionTest {
             runCurrent()
         }
         h.manager.events.test {
-            h.factory.emit(WaddleClientEvent.MessageRejected(id, "eve@waddle.test", null))
+            h.factory.emit(WaddleClientEvent.MessageRejected(id, "eve@waddle.test", null, null))
             runCurrent()
             expectNoEvents()
             assertFalse(h.manager.timelineStore.timeline("alice@waddle.test").value.single().rejected)
-            h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", null))
+            h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", null, null))
             runCurrent()
             assertEquals(XmppEvent.MessageRejected(id, "alice@waddle.test", null), awaitItem())
             h.factory.emit(WaddleClientEvent.DeliveryAcked(id))
@@ -110,10 +110,10 @@ class MessageRejectionTest {
         runCurrent()
         val id = checkNotNull(h.manager.sendChatMessage("alice@waddle.test", "hello").queuedId)
         h.manager.events.test {
-            h.factory.emit(WaddleClientEvent.MessageRejected(id, "eve@waddle.test", null))
-            h.factory.emit(WaddleClientEvent.MessageRejected(id, "icepuma@waddle.test", null))
-            h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", "other@waddle.test"))
-            h.factory.emit(WaddleClientEvent.MessageRejected("unknown", "alice@waddle.test", null))
+            h.factory.emit(WaddleClientEvent.MessageRejected(id, "eve@waddle.test", null, null))
+            h.factory.emit(WaddleClientEvent.MessageRejected(id, "icepuma@waddle.test", null, null))
+            h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", "other@waddle.test", null))
+            h.factory.emit(WaddleClientEvent.MessageRejected("unknown", "alice@waddle.test", null, null))
             runCurrent()
             expectNoEvents()
             assertEquals(id, h.prefs.outboundQueue.first().single().clientStanzaId)
@@ -135,7 +135,7 @@ class MessageRejectionTest {
         val sending = async { h.manager.sendChatMessage("alice@waddle.test", "hello") }
         runCurrent()
         val id = h.prefs.outboundQueue.first().single().clientStanzaId
-        h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", null))
+        h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", null, null))
         runCurrent()
         assertFalse(h.prefs.outboundQueue.first().isEmpty())
         release.complete(Unit)
@@ -162,7 +162,7 @@ class MessageRejectionTest {
         h.factory.emit(WaddleClientEvent.Connected)
         runCurrent()
         h.manager.events.test {
-            h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", null))
+            h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test", null, null))
             runCurrent()
             expectNoEvents()
         }

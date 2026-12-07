@@ -47,7 +47,7 @@ class XmppEventBridge : WaddleEventListener {
         is WaddleClientEvent.Presence -> XmppEvent.Presence(event.presence)
         is WaddleClientEvent.DeliveryAcked -> XmppEvent.DeliveryAcked(event.stanzaId)
         is WaddleClientEvent.DeliveryFailed -> XmppEvent.DeliveryFailed(event.stanzaId)
-        is WaddleClientEvent.MessageRejected -> XmppEvent.MessageRejected(event.stanzaId, event.from, event.to)
+        is WaddleClientEvent.MessageRejected -> XmppEvent.MessageRejected(event.stanzaId, event.from, event.to, event.reason)
         is WaddleClientEvent.AvatarChanged -> XmppEvent.AvatarChanged(event.jid, event.avatarId)
         is WaddleClientEvent.StatusPreferenceChanged -> XmppEvent.StatusPreferenceChanged(event.preference)
         is WaddleClientEvent.Call -> XmppEvent.Call(event.event)
