@@ -101,7 +101,7 @@ async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
     }
     tx.commit().await.expect("commit");
     assert_eq!(
-        store.read_call(10).await.expect("read"),
+        store.read_call_lifecycle(10).await.expect("read"),
         vec![retained_call.clone(), old_call]
     );
     assert_eq!(
@@ -113,7 +113,7 @@ async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
     );
     assert_eq!(store.prune_before(100).await.expect("prune"), 2);
     assert_eq!(
-        store.read_call(10).await.expect("read"),
+        store.read_call_lifecycle(10).await.expect("read"),
         vec![retained_call]
     );
     assert_eq!(

@@ -31,8 +31,10 @@ the storage API does not itself infer those identities from the room name.
 
 Schema version 7 introduces `audit_records`; ordinary producers have only an
 append operation taking their existing write transaction. The database rejects
-updates and replacement of existing IDs. Call queries select only the call
-kind; moderation queries select only the moderation kind and an exact space
+updates and replacement of existing IDs. The lifecycle reader selects its four
+event types within the call kind; tenant-scope call records (such as policy
+changes) can have no call ID and will have their own typed readers. Moderation
+queries select only the moderation kind and an exact space
 JID (the room JID is optional, e.g. for a DM report). These are storage
 operations, not permission checks. The owning runtime must already be resolved
 before a producer opens its transaction. The hourly retention pass visits only

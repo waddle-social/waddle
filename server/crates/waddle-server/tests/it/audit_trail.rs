@@ -87,7 +87,10 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
             .await
             .expect("append");
         tx.rollback().await.expect("rollback");
-        assert_eq!(store.read_call(10).await.expect("read"), committed);
+        assert_eq!(
+            store.read_call_lifecycle(10).await.expect("read"),
+            committed
+        );
 
         let mut tx = db.begin().await.expect("begin");
         tx.execute(
@@ -107,7 +110,10 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
             .expect("append");
         tx.commit().await.expect("commit");
         committed.insert(0, record);
-        assert_eq!(store.read_call(10).await.expect("read"), committed);
+        assert_eq!(
+            store.read_call_lifecycle(10).await.expect("read"),
+            committed
+        );
     }
     let rows = db.guard().await.expect("guard");
     let mut rows = rows
@@ -151,10 +157,14 @@ async fn visitor_audit_is_written_only_to_the_room_owners_database() {
         .expect("append");
     owner_tx.commit().await.expect("commit");
     assert_eq!(
-        owner.read_call(10).await.expect("owner trail"),
+        owner.read_call_lifecycle(10).await.expect("owner trail"),
         vec![record]
     );
-    assert!(home.read_call(10).await.expect("visitor trail").is_empty());
+    assert!(home
+        .read_call_lifecycle(10)
+        .await
+        .expect("visitor trail")
+        .is_empty());
 }
 
 #[tokio::test]
@@ -205,7 +215,10 @@ async fn duplicate_record_id_cannot_overwrite_audit() {
             .expect("count"),
         0
     );
-    assert_eq!(store.read_call(10).await.expect("read"), vec![record]);
+    assert_eq!(
+        store.read_call_lifecycle(10).await.expect("read"),
+        vec![record]
+    );
 }
 
 fn account() -> AccountSubject {
@@ -214,6 +227,39 @@ fn account() -> AccountSubject {
         tenant: TenantId::parse("owner.example").expect("tenant"),
         room_occupant: None,
     }
+}
+
+#[tokio::test]
+async fn lifecycle_reads_skip_other_call_kind_events() {
+    let db = Database::in_memory("audit-lifecycle-read")
+        .await
+        .expect("db");
+    let store = AuditTrailStore::new(db.clone());
+    let record = make_record(
+        100,
+        CallAuditEvent::Ended {
+            actor: AuditActor::Service(AuditService::SfuWebhook),
+            reason: CallEndReason::LastParticipantLeft,
+            result: AuditResult::Succeeded,
+        },
+    );
+    let mut tx = db.begin().await.expect("tx");
+    AuditTrailStore::append(&mut tx, &record)
+        .await
+        .expect("append");
+    // Stand-in for a tenant-wide call-policy event to be modeled by #3334.
+    tx.execute(
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+         VALUES (?, 101, 'call', 'call_policy_changed', '{}', 'policy-correlation')",
+        waddle_server::db_params![Uuid::new_v4().to_string()],
+    )
+    .await
+    .expect("append other call event");
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        store.read_call_lifecycle(1).await.expect("lifecycle read"),
+        vec![record]
+    );
 }
 
 #[test]
@@ -296,5 +342,8 @@ async fn guest_subject_persists_temporary_identity_and_invitation() {
         .await
         .expect("append");
     tx.commit().await.expect("commit");
-    assert_eq!(store.read_call(10).await.expect("read"), vec![record]);
+    assert_eq!(
+        store.read_call_lifecycle(10).await.expect("read"),
+        vec![record]
+    );
 }

@@ -450,11 +450,17 @@ impl AuditTrailStore {
     }
 
     /// Caller must already be authorized to read the tenant's call trail.
-    pub async fn read_call(&self, limit: u32) -> Result<Vec<AuditRecord>, AuditTrailError> {
+    /// This projection contains lifecycle records only; future call-kind
+    /// producers (e.g. tenant policy changes) provide their own typed readers.
+    pub async fn read_call_lifecycle(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<AuditRecord>, AuditTrailError> {
         let conn = self.db.guard().await?;
         let mut rows = conn.query(
             "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id \
-             FROM audit_records WHERE kind = 'call' ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?",
+             FROM audit_records WHERE kind = 'call' AND event_type IN ('call_started', 'call_ended', 'participant_joined', 'participant_left') \
+             ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?",
             crate::db_params![i64::from(limit.min(MAX_READ_PAGE))],
         ).await?;
         let mut records = Vec::new();
