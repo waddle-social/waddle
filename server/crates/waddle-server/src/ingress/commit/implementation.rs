@@ -134,14 +134,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         .unwrap_or(bounds);
     let mut tx = uow.begin_with_timeouts(bounds.0, bounds.1).await?;
     #[cfg(test)]
-    if let Ok((lock, statement)) = commit_hooks::ALIAS_TEST_BOUNDS.try_with(|bounds| *bounds) {
-        tx.set_local_timeouts(
-            u64::try_from(lock.as_millis()).expect("test lock timeout fits u64"),
-            u64::try_from(statement.as_millis()).expect("test statement timeout fits u64"),
-        )
-        .await?;
-    }
-    #[cfg(test)]
     commit_hooks::observe_alias_bounds(&mut tx).await?;
     #[cfg(test)]
     commit_hooks::apply_search_path(&mut tx).await?;
@@ -157,10 +149,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     }
     if let Some(error) = commit_hooks::take_failure() {
         return Err(error);
-    }
-    // A relayed retry must prove the room claim before touching canonical identity.
-    if matches!(submission.identity, IngressStreamIdentity::Relayed { .. }) {
-        super::super::commit_room::assert_room(&mut tx, submission, false).await?;
     }
     let stream = super::super::commit_stream::lock_stream(&mut tx, &submission.identity).await?;
     let digest = waddle_xmpp::ingress::digest::v1::digest(&submission.digest_input);
@@ -282,8 +270,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             cause: None,
         });
     }
-    let room_proof =
-        super::super::commit_room::assert_room(&mut tx, submission, rejection.is_none()).await?;
     let recorded = EffectIntentRepository::load(&mut tx, key).await?;
     let sealed_manifest = CanonicalMessageRepository::load_envelope(&mut tx, key)
         .await?
@@ -577,7 +563,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         key,
         &plan,
         &recorded,
-        &room_proof,
         &submission.sender.to_bare(),
         match &submission.principal {
             super::super::IngressPrincipal::RoomResult(result) => Some(result.as_ref()),

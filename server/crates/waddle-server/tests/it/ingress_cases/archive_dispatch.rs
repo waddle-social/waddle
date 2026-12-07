@@ -325,9 +325,7 @@ async fn recovery_order(fixture: IngressFixture) {
     let second = commit_submission(&fixture.uow, &b, 5)
         .await
         .expect("commit B without execution");
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
     // Scan B first: recovery scheduling timestamps cannot override archive order.
     for (decision, seconds) in [(first, 120), (second, 180)] {
         fixture

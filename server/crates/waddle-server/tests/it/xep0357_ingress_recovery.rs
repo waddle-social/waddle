@@ -37,10 +37,7 @@ fn offline_plan(fixture: &IngressFixture, origin: &str) -> IngressSubmission {
 async fn backdate_pending(fixture: &IngressFixture) -> chrono::DateTime<chrono::Utc> {
     let received_at = chrono::DateTime::from_timestamp_millis(1_700_000_000_123)
         .expect("canonical receipt timestamp");
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite =>
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     fixture
         .execute(sql, waddle_server::db_params![received_at.to_rfc3339()])
         .await;
@@ -271,12 +268,9 @@ mod retraction_recovery {
 
     async fn settle_retraction_without_candidate(fixture: IngressFixture) {
         let pool = Arc::new(
-            DatabasePool::try_new(DatabaseConfig::new(
-                fixture.db.driver(),
-                fixture.db.database_url(),
-            ))
-            .await
-            .expect("shared database pool"),
+            DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+                .await
+                .expect("shared database pool"),
         );
         let (state, authority) =
             websocket_state_with_ingress_factory(pool, || fixture.authority()).await;

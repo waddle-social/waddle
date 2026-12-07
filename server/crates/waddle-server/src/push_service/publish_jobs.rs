@@ -2,11 +2,9 @@
 //! recovery, retry bookkeeping, retention pruning, and row decoding for
 //! jobs and delivery attempts.
 
-use crate::db::DatabaseDriver;
 use crate::db::DatabaseError;
 use crate::db::Row;
 use crate::db::Transaction;
-use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::ALIAS_RETENTION;
 use crate::ingress_uow::DbRetryClass;
@@ -274,7 +272,7 @@ pub(super) async fn read_publish_job_claim_token_tx(
 ) -> Result<Option<String>, XmppError> {
     // The finalizer already holds canonical/owner/node locks. Retain this
     // row lock so by-ID repair cannot raise uncertainty after its reread.
-    let sql = { "SELECT claim_token FROM push_publish_jobs WHERE job_id = ?" };
+    let sql = "SELECT claim_token FROM push_publish_jobs WHERE job_id = ?";
     let mut rows = tx
         .query(sql, crate::db_params![job_id])
         .await
@@ -415,11 +413,7 @@ pub(super) async fn has_notification_lineage_tx(
 pub(super) async fn has_notification_outbox_frozen_schema_tx(
     tx: &mut Transaction<'_>,
 ) -> Result<bool, XmppError> {
-    let sql = match tx.driver() {
-        DatabaseDriver::Sqlite => {
-            "SELECT COUNT(*) FROM pragma_table_info('notification_outbox') WHERE name IN ('approved_payload_xml', 'approved_publish_options_xml')"
-        }
-    };
+    let sql = "SELECT COUNT(*) FROM pragma_table_info('notification_outbox') WHERE name IN ('approved_payload_xml', 'approved_publish_options_xml')";
     let mut rows = tx
         .query(sql, ())
         .await
@@ -482,9 +476,7 @@ pub(super) async fn lock_notification_ancestry_typed_tx(
             .await
             .map_err(NotificationAncestryLockError::Failed)?
         {
-            let sql = {
-                "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id"
-            };
+            let sql = "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id";
             let mut rows = tx.query(sql, crate::db_params![id.to_string()]).await?;
             while rows.next().await?.is_some() {}
             EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
@@ -601,15 +593,6 @@ pub(super) async fn prune_publish_jobs_tx(
     node: &str,
     limit: i64,
 ) -> Result<(), XmppError> {
-    prune_publish_jobs_with_api(tx, None, node, limit).await
-}
-
-pub(super) async fn prune_publish_jobs_with_api(
-    tx: &mut Transaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
-    node: &str,
-    limit: i64,
-) -> Result<(), XmppError> {
     let mut count = tx
         .query(
             "SELECT COUNT(*) FROM push_publish_jobs WHERE node = ?",
@@ -640,12 +623,7 @@ pub(super) async fn prune_publish_jobs_with_api(
             .is_some()
     };
     let ancestry_guard = if has_foundation {
-        if let Some(api) = api {
-            format!(
-                "AND NOT {}(push_publish_jobs.ancestry_job_id, FALSE)",
-                api.qualified_function("waddle_ingress_descendant_exists")
-            )
-        } else {
+        {
             "AND NOT EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = push_publish_jobs.ancestry_job_id)".to_owned()
         }
     } else {
@@ -712,7 +690,7 @@ pub(crate) async fn acknowledge_completed_outbox_tx(
     if !has_provider {
         return Ok(());
     }
-    let lock = { "" };
+    let lock = "";
     let mut rows = tx.query(&format!("SELECT job_id FROM push_publish_jobs WHERE ancestry_job_id = ? AND acceptance_scope = 'canonical' AND EXISTS (SELECT 1 FROM notification_outbox AS owner WHERE owner.job_id = push_publish_jobs.ancestry_job_id AND owner.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND owner.push_service_jid = push_publish_jobs.push_service_jid AND owner.node = push_publish_jobs.node AND owner.job_id = push_publish_jobs.item_id AND owner.approved_payload_xml = push_publish_jobs.payload_xml AND (owner.approved_publish_options_xml = push_publish_jobs.publish_options_xml OR (owner.approved_publish_options_xml IS NULL AND push_publish_jobs.publish_options_xml IS NULL)) AND (owner.status = 'published' OR (owner.status = 'failed' AND owner.queue_acceptance_may_exist = 0))){lock}"), crate::db_params![job_id]).await.map_err(crate::ingress_uow::canonical_nowait_error)?;
     let mut accepted = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -729,22 +707,10 @@ pub(crate) async fn acknowledge_completed_outbox_tx(
     Ok(())
 }
 
-/// SQL guards refer to the provider row at this fixed database boundary.
-/// Only genuinely outstanding ancestry makes a known failed job retireable;
-/// already-settled failure history is immutable during endpoint retirement.
 pub(super) async fn pending_notification_custody_sql(
     tx: &mut Transaction<'_>,
 ) -> Result<String, XmppError> {
-    pending_notification_custody_sql_with_api(tx, None).await
-}
-
-pub(super) async fn pending_notification_custody_sql_with_api(
-    tx: &mut Transaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
-) -> Result<String, XmppError> {
-    let sql = {
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')"
-    };
+    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')";
     let mut rows = tx
         .query(sql, ())
         .await
@@ -765,9 +731,7 @@ pub(super) async fn pending_notification_custody_sql_with_api(
         guards.push("EXISTS (SELECT 1 FROM notification_outbox_lineage WHERE job_id = push_publish_jobs.ancestry_job_id AND settled_at_ms IS NULL)".to_owned());
     }
     if foundation {
-        guards.push(if let Some(api) = api {
-            format!("{}(push_publish_jobs.ancestry_job_id, TRUE)", api.qualified_function("waddle_ingress_descendant_exists"))
-        } else {
+        guards.push({
             "EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = push_publish_jobs.ancestry_job_id AND settled_at IS NULL)".to_owned()
         });
     }

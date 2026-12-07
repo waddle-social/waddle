@@ -9,7 +9,6 @@ use waddle_xmpp::ingress::MessageKey;
 use waddle_xmpp::ownership::NodeIdentity;
 
 use super::{CanonicalMessageRepository, IngressUowError, IngressUowTransaction};
-use crate::db::DatabaseDriver;
 use crate::ingress::decision::EffectReceiptKey;
 
 /// One resource within a recorded effect. The caller must authorize the resource
@@ -135,11 +134,8 @@ impl SendAttemptRepository {
     ) -> Result<Option<SendAttemptStatus>, IngressUowError> {
         lock(tx, obligation).await?;
         let (key, clock) = dialect(tx);
-        let (transaction, prepared) = tx.prepared_parts();
-        let attempts = crate::ingress_substrate::prepared_ingress_relation(
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::SendAttempts,
-        );
+        let transaction = tx.transaction_mut();
+        let attempts = "ingress_send_attempts";
         let sql = format!(
             "SELECT state, CASE WHEN expires_at_ms <= {clock} THEN 1 ELSE 0 END, recovered FROM {attempts} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ?"
         );
@@ -240,11 +236,8 @@ impl SendAttemptRepository {
         obligation: &SendObligation,
     ) -> Result<bool, IngressUowError> {
         lock(tx, obligation).await?;
-        let (transaction, prepared) = tx.prepared_parts();
-        let appends = crate::ingress_substrate::prepared_ingress_relation(
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::SmAppends,
-        );
+        let transaction = tx.transaction_mut();
+        let appends = "sm_ingress_appends";
         let sql = format!(
             "SELECT 1 FROM {appends} WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ?"
         );
@@ -267,11 +260,8 @@ impl SendAttemptRepository {
         obligation: &SendObligation,
     ) -> Result<bool, IngressUowError> {
         let (key, _) = dialect(tx);
-        let (transaction, prepared) = tx.prepared_parts();
-        let receipts = crate::ingress_substrate::prepared_ingress_relation(
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::CarbonReceipts,
-        );
+        let transaction = tx.transaction_mut();
+        let receipts = "ingress_carbon_receipts";
         let sql = format!(
             "SELECT 1 FROM {receipts} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ?"
         );
@@ -296,9 +286,8 @@ impl SendAttemptRepository {
         lease: &SendLease,
     ) -> Result<bool, IngressUowError> {
         lock(tx, &lease.obligation).await?;
-        let driver = tx.transaction_mut().driver();
         let attempts = attempt_relation(tx);
-        let sql = start_sql(driver, &attempts, false);
+        let sql = start_sql(attempts, false);
         Ok(tx
             .transaction_mut()
             .execute(&sql, lease_params(lease))
@@ -344,12 +333,8 @@ impl SendAttemptRepository {
     }
 }
 
-fn attempt_relation(tx: &mut IngressUowTransaction<'_>) -> String {
-    let (_, prepared) = tx.prepared_parts();
-    crate::ingress_substrate::prepared_ingress_relation(
-        prepared,
-        crate::ingress_substrate::PreparedIngressRelation::SendAttempts,
-    )
+fn attempt_relation(_tx: &mut IngressUowTransaction<'_>) -> &'static str {
+    "ingress_send_attempts"
 }
 
 fn dialect(_tx: &mut IngressUowTransaction<'_>) -> (&'static str, &'static str) {
@@ -378,7 +363,7 @@ async fn transition(
     condition: &str,
 ) -> Result<bool, IngressUowError> {
     lock(tx, &lease.obligation).await?;
-    let sql = transition_sql(tx.transaction_mut().driver(), action, condition);
+    let sql = transition_sql(action, condition);
     Ok(tx
         .transaction_mut()
         .execute(&sql, lease_params(lease))
@@ -386,20 +371,19 @@ async fn transition(
         == 1)
 }
 
-fn transition_sql(_driver: DatabaseDriver, action: &str, condition: &str) -> String {
-    let key = { "?" };
+fn transition_sql(action: &str, condition: &str) -> String {
+    let key = "?";
     format!(
         "{action} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ? AND node_id = ? AND node_incarnation = ? AND lease_token = ? AND {condition}"
     )
 }
 
-fn start_sql(driver: DatabaseDriver, attempts: &str, fresh: bool) -> String {
-    let clock = database_clock(driver);
+fn start_sql(attempts: &str, fresh: bool) -> String {
+    let clock = database_clock();
     let action =
         format!("UPDATE {attempts} SET state = 1, expires_at_ms = {clock} + {STARTED_GRACE_MS}");
     let fresh_condition = if fresh { " AND recovered = 0" } else { "" };
     transition_sql(
-        driver,
         &action,
         &format!("state = 0 AND expires_at_ms > {clock}{fresh_condition}"),
     )

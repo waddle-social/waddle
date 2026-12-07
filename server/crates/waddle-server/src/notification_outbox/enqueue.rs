@@ -10,7 +10,6 @@ use super::{
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
 use crate::db::Transaction;
-use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
@@ -197,9 +196,7 @@ impl NotificationOutboxStore {
         let session_id = candidate
             .call_session_id()
             .ok_or(IngressUowError::EffectIntentConflict)?;
-        let query = {
-            "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND class = ? AND call_sid = ?"
-        };
+        let query = "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND class = ? AND call_sid = ?";
         let mut rows = tx
             .query(
                 query,
@@ -254,17 +251,14 @@ impl NotificationOutboxStore {
 
     /// Reused, already marked pending custody must retain the exact existing
     /// approval and its live jobs, without inserting a new candidate or receipt.
-    pub(crate) async fn attach_existing_candidate_lineage_with_api(
+    pub(crate) async fn attach_existing_candidate_lineage(
         tx: &mut EnteredTransaction<'_>,
-        api: Option<&DefinerApiCandidateContext<'_>>,
         message_key: waddle_xmpp::ingress::MessageKey,
         effect: &waddle_xmpp::ingress::IngressEffectKey,
         expected: &NotificationCandidate,
         legacy_body: Option<&str>,
     ) -> Result<bool, IngressUowError> {
-        let query = {
-            "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,suppressed_reason,outboxed_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL"
-        };
+        let query = "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,suppressed_reason,outboxed_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL";
         let mut rows = tx
             .query(
                 query,
@@ -314,7 +308,7 @@ impl NotificationOutboxStore {
             let Some(id) = delivery else { return Ok(false) };
             // Outboxed alone never discharges legacy unknown fanout. A live
             // candidate bridge, or absent lineage, retains the original route.
-            let pending = pending_descendant_sql(api);
+            let pending = pending_descendant_sql();
             let mut rows = tx.query(
                 &format!("SELECT {pending}, EXISTS(SELECT 1 FROM notification_outbox_lineage WHERE candidate_delivery_id = ?)"),
                 crate::db_params![id.to_string(), id.to_string()],
@@ -327,7 +321,7 @@ impl NotificationOutboxStore {
                 return Ok(false);
             }
         }
-        Self::attach_candidate_lineage_with_api(tx, api, message_key, effect, expected).await?;
+        Self::attach_candidate_lineage(tx, message_key, effect, expected).await?;
         Ok(true)
     }
 
@@ -341,20 +335,16 @@ impl NotificationOutboxStore {
         effect: &waddle_xmpp::ingress::IngressEffectKey,
         candidate: &NotificationCandidate,
     ) -> Result<(), IngressUowError> {
-        Self::attach_candidate_lineage_with_api(tx, None, message_key, effect, candidate).await
+        Self::attach_candidate_lineage(tx, message_key, effect, candidate).await
     }
 
-    pub(crate) async fn attach_candidate_lineage_with_api(
+    pub(crate) async fn attach_candidate_lineage(
         tx: &mut EnteredTransaction<'_>,
-        api: Option<&DefinerApiCandidateContext<'_>>,
         message_key: waddle_xmpp::ingress::MessageKey,
         effect: &waddle_xmpp::ingress::IngressEffectKey,
         candidate: &NotificationCandidate,
     ) -> Result<(), IngressUowError> {
-        if let Some(api) = api {
-            EffectDescendantRepository::lock_message_with_candidate_api(tx, api, message_key)
-                .await?;
-        } else {
+        {
             EffectDescendantRepository::lock_raw(tx, message_key).await?;
         }
         if !Self::lock_unquarantined_candidate(tx, candidate).await? {
@@ -363,7 +353,7 @@ impl NotificationOutboxStore {
         let Some(id) = Self::candidate_delivery_id_in_transaction(tx, candidate).await? else {
             return Err(IngressUowError::EffectIntentConflict);
         };
-        let pending = pending_descendant_sql(api);
+        let pending = pending_descendant_sql();
         let mut rows = tx
             .query(
                 &format!("SELECT outboxed_at_ms, {pending}, suppressed_reason, EXISTS(SELECT 1 FROM notification_outbox_lineage WHERE candidate_delivery_id = ?) FROM notification_candidates WHERE delivery_id = ?"),
@@ -382,24 +372,13 @@ impl NotificationOutboxStore {
         }
         let established_history = suppression.is_some() || row.get::<bool>(3)?;
         drop(rows);
-        if let Some(api) = api {
-            EffectDescendantRepository::attach_effect_with_candidate_api(
-                tx,
-                api,
-                message_key,
-                effect,
-                id,
-            )
-            .await?;
-        } else {
+        {
             EffectDescendantRepository::attach_raw(tx, message_key, effect, id).await?;
         }
         if !outboxed {
             return Ok(());
         }
-        let lineage_sql = {
-            "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL ORDER BY job_id"
-        };
+        let lineage_sql = "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL ORDER BY job_id";
         let mut rows = tx
             .query(lineage_sql, crate::db_params![id.to_string()])
             .await?;
@@ -411,24 +390,14 @@ impl NotificationOutboxStore {
             );
         }
         for job in jobs {
-            if let Some(api) = api {
-                EffectDescendantRepository::copy_with_candidate_api(tx, api, id, job).await?;
-            } else {
+            {
                 EffectDescendantRepository::copy_raw(tx, id, job).await?;
             }
         }
         // Existing unresolved bridges are durable unknown fanout, including
         // legacy history. Copying known children cannot discharge that proof.
         if !pending_bridge && established_history {
-            if let Some(api) = api {
-                EffectDescendantRepository::settle_with_candidate_api(
-                    tx,
-                    api,
-                    id,
-                    chrono::Utc::now(),
-                )
-                .await?;
-            } else {
+            {
                 EffectDescendantRepository::settle_all_raw(tx, id, chrono::Utc::now()).await?;
             }
         }
@@ -441,9 +410,7 @@ impl NotificationOutboxStore {
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
     ) -> Result<bool, IngressUowError> {
-        let query = {
-            "SELECT quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ?"
-        };
+        let query = "SELECT quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ?";
         let mut rows = tx
             .query(
                 query,
@@ -504,13 +471,8 @@ fn call_push_history_rate_limited(timestamps: &[i64], receipt_ms: i64) -> bool {
             >= CALL_PUSH_BURST_LIMIT
 }
 
-fn pending_descendant_sql(api: Option<&DefinerApiCandidateContext<'_>>) -> String {
-    if let Some(api) = api {
-        format!(
-            "{}(?::text, TRUE)",
-            api.qualified_function("waddle_ingress_descendant_exists")
-        )
-    } else {
+fn pending_descendant_sql() -> String {
+    {
         "EXISTS(SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL)".to_owned()
     }
 }

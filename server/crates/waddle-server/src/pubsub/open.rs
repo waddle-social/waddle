@@ -6,7 +6,7 @@ use waddle_xmpp::pubsub::PubSubStorage;
 use waddle_xmpp::XmppError;
 
 use super::DatabasePubSubStorage;
-use crate::db::{Database, DatabaseConfig, DatabaseDriver};
+use crate::db::{Database, DatabaseConfig};
 
 impl DatabasePubSubStorage {
     pub async fn open(database_url: Option<&str>) -> Result<Self, XmppError> {
@@ -18,7 +18,7 @@ impl DatabasePubSubStorage {
         };
         let storage = Self { db };
         storage.initialize().await?;
-        info!(driver = ?storage.db.driver(), "PubSub storage initialized");
+        info!("PubSub storage initialized");
         Ok(storage)
     }
 
@@ -62,13 +62,10 @@ pub async fn build_database_pubsub_storage(
 
 async fn open_database(database_url: &str) -> Result<Database, XmppError> {
     ensure_sqlite_parent_dir(database_url)?;
-    let driver = infer_database_driver(database_url)?;
-    Database::from_config(
-        "pubsub",
-        &DatabaseConfig::new(driver, database_url.to_string()),
-    )
-    .await
-    .map_err(|error| XmppError::internal(error.to_string()))
+    require_sqlite_url(database_url)?;
+    Database::from_config("pubsub", &DatabaseConfig::new(database_url.to_string()))
+        .await
+        .map_err(|error| XmppError::internal(error.to_string()))
 }
 
 fn ensure_sqlite_parent_dir(database_url: &str) -> Result<(), XmppError> {
@@ -96,10 +93,10 @@ fn sqlite_database_path(database_url: &str) -> Option<&Path> {
     Some(Path::new(path))
 }
 
-fn infer_database_driver(database_url: &str) -> Result<DatabaseDriver, XmppError> {
+fn require_sqlite_url(database_url: &str) -> Result<(), XmppError> {
     let lower = database_url.to_ascii_lowercase();
     if lower.starts_with("sqlite:") {
-        return Ok(DatabaseDriver::Sqlite);
+        return Ok(());
     }
 
     Err(XmppError::config(format!(

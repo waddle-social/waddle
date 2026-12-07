@@ -1,7 +1,6 @@
 //! Real extension groupchat sends preserve notification work across Phase C failures.
 use super::groupchat_ingress::GroupchatFixture;
 use super::groupchat_receipts::{intents, key};
-use crate::db::DatabaseDriver;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress::RecoverySweepOutcome;
 use crate::ingress_uow::{CanonicalMessageRepository, EffectReceiptRepository};
@@ -176,9 +175,7 @@ async fn deferred_policy_recovers(f: IngressFixture) {
 async fn frozen_candidate_recovers(f: IngressFixture) {
     let fixture = GroupchatFixture::new(&f).await;
     policy(&fixture, NotificationLevel::Always).await;
-    match f.db.driver() {
-        DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_groupchat_candidate BEFORE INSERT ON notification_candidates BEGIN SELECT RAISE(FAIL, 'injected groupchat candidate failure'); END", ()).await,
-    }
+    f.execute("CREATE TRIGGER fail_groupchat_candidate BEFORE INSERT ON notification_candidates BEGIN SELECT RAISE(FAIL, 'injected groupchat candidate failure'); END", ()).await;
     fixture
         .send("extension-groupchat-frozen-candidate")
         .await
@@ -194,13 +191,7 @@ async fn frozen_candidate_recovers(f: IngressFixture) {
     // A fresh T0 evaluation would suppress this notification. Recovery must
     // honor the durable Inserted decision instead.
     policy(&fixture, NotificationLevel::Never).await;
-    f.execute(
-        match f.db.driver() {
-            DatabaseDriver::Sqlite => "DROP TRIGGER fail_groupchat_candidate",
-        },
-        (),
-    )
-    .await;
+    f.execute("DROP TRIGGER fail_groupchat_candidate", ()).await;
     settle(&f, &fixture, &recoveries).await;
     fixture.close(f).await;
 }

@@ -1385,21 +1385,21 @@ where
         _ = shutdown.cancelled() => return RegistrationAfterFrame::AuthorityRevoked,
         result = tokio::time::timeout(
             BIND_RETIREMENT_TIMEOUT,
-            crate::occupancy_authority::acquire_current(
+            crate::occupancy_authority::is_current(
                 tenant_db.global(), &jid, conn.occupancy_session,
             ),
         ) => result,
     };
-    if resumed && matches!(publication, Ok(Ok(None))) {
+    if resumed && matches!(publication, Ok(Ok(false))) {
         return RegistrationAfterFrame::Registered(
             reject_unregistered_resume(state, conn, &jid).await,
         );
     }
-    let publication_guard = match publication {
-        Ok(Ok(Some(guard))) => guard,
+    match publication {
+        Ok(Ok(true)) => {}
         failure => {
             let detail = match failure {
-                Ok(Ok(None)) => {
+                Ok(Ok(false)) => {
                     "occupancy authority changed before registration publication".to_owned()
                 }
                 Ok(Err(error)) => format!(
@@ -1408,7 +1408,7 @@ where
                 Err(error) => format!(
                     "occupancy authority check timed out before registration publication: {error}"
                 ),
-                Ok(Ok(Some(_))) => unreachable!("current publication guard handled above"),
+                Ok(Ok(true)) => unreachable!("current publication handled above"),
             };
             record_session_init_failure(
                 state,
@@ -1419,7 +1419,7 @@ where
             );
             return RegistrationAfterFrame::SessionInitializationFailed;
         }
-    };
+    }
 
     conn.ensure_state_machine(
         domain,
@@ -1518,12 +1518,9 @@ where
     // "run before the authoritative mirror ask" rationale).
     publish_stream_id_and_presence(state, &jid, &owner, conn);
 
-    // Only synchronous routing publication needs the SQL authority fence.
-    // Keep the per-JID bind gate while mirrors drain, but return the main-pool
-    // connection before actor, relay, or rollback awaits. A remote successor
+    // Only synchronous routing publication needs the SQL authority check.
+    // The per-JID bind gate stays held while mirrors drain. A remote successor
     // is detected again after SM finalization below.
-    drop(publication_guard);
-
     #[cfg(test)]
     if let Ok((entered, release)) = LOCAL_PUBLICATION_GATE.try_with(Clone::clone) {
         entered.notify_one();

@@ -21,7 +21,7 @@ use super::error::AccountBindingStoreError;
 use super::row::{self, StoredResource};
 use super::schema::bootstrap_schema_owner;
 use super::store::{AccountBindingStore, PresentationMark, StoredExecution};
-use crate::db::{Database, DatabaseDriver, Transaction};
+use crate::db::{Database, Transaction};
 use crate::ingress_substrate::EnteredTransaction;
 
 /// Longest a store transaction waits for a row or relation lock.
@@ -85,10 +85,8 @@ impl DatabaseAccountBindingStore {
 
 /// Row lock suffix: PostgreSQL locks the selected row; SQLite's immediate
 /// transaction already excludes every other writer.
-fn for_update(driver: DatabaseDriver) -> &'static str {
-    match driver {
-        DatabaseDriver::Sqlite => "",
-    }
+fn for_update() -> &'static str {
+    ""
 }
 
 fn session_reference(stored: &StoredResource) -> Option<SmBinding> {
@@ -128,7 +126,7 @@ async fn load_resource(
     full_jid: &FullJid,
     lock: bool,
 ) -> Result<Option<(StoredResource, u64)>, AccountBindingStoreError> {
-    let suffix = if lock { for_update(tx.driver()) } else { "" };
+    let suffix = if lock { for_update() } else { "" };
     let mut rows = tx
         .query(
             &format!(

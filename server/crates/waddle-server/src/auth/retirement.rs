@@ -62,7 +62,7 @@ use chrono::Utc;
 use jid::BareJid;
 
 use super::directory::canonical_account_jid;
-use crate::db::{Database, DatabaseDriver, DatabaseError, Transaction};
+use crate::db::{Database, DatabaseError, Transaction};
 
 /// The condition a provisioning statement carries: the ledger does not hold
 /// the JID. Its one parameter is the JID's canonical form
@@ -146,9 +146,7 @@ pub async fn retire_account(
         .to_owned();
     let key = canonical.to_string();
 
-    let mut tx = match db.driver() {
-        DatabaseDriver::Sqlite => db.begin_immediate().await?,
-    };
+    let mut tx = db.begin_immediate().await?;
     let outcome = retire_in(&mut tx, &canonical, &key, &localpart_key).await;
     match outcome {
         Ok(retirement) => {
@@ -309,9 +307,7 @@ pub async fn sweep_offline_spellings(
         .ok_or(OfflineSweepError::NotAnAccountJid)?;
     let key = canonical.to_string();
 
-    let mut tx = match db.driver() {
-        DatabaseDriver::Sqlite => db.begin_immediate().await?,
-    };
+    let mut tx = db.begin_immediate().await?;
     let outcome = sweep_in(&mut tx, &canonical, &key).await;
     match outcome {
         Ok(removed) => {

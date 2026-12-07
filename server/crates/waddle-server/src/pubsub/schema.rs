@@ -1,4 +1,4 @@
-use crate::db::{DatabaseDriver, IntoParams, Rows, Transaction};
+use crate::db::{IntoParams, Rows, Transaction};
 use tracing::{error, info, warn};
 use waddle_xmpp::XmppError;
 
@@ -33,18 +33,12 @@ pub(super) const PUBSUB_SCHEMA_VERSION: i64 = 10;
 
 impl DatabasePubSubStorage {
     pub(super) async fn initialize(&self) -> Result<(), XmppError> {
-        let driver = self.db.driver();
         let mut tx = self
             .db
             .begin_immediate()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
-        SchemaTransaction {
-            tx: &mut tx,
-            driver,
-        }
-        .initialize()
-        .await?;
+        SchemaTransaction { tx: &mut tx }.initialize().await?;
         tx.commit()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))
@@ -53,7 +47,6 @@ impl DatabasePubSubStorage {
 
 struct SchemaTransaction<'tx, 'db> {
     tx: &'tx mut Transaction<'db>,
-    driver: DatabaseDriver,
 }
 
 impl SchemaTransaction<'_, '_> {
@@ -72,11 +65,8 @@ impl SchemaTransaction<'_, '_> {
     }
 
     async fn relation_exists(&mut self, table: &'static str) -> Result<bool, XmppError> {
-        let exists_sql = match self.driver {
-            DatabaseDriver::Sqlite => {
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)"
-            }
-        };
+        let exists_sql =
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)";
         let mut rows = self.query(exists_sql, crate::db_params![table]).await?;
         rows.next()
             .await
@@ -227,9 +217,7 @@ impl SchemaTransaction<'_, '_> {
     async fn create_schema(&mut self) -> Result<(), XmppError> {
         // Bug 1 fix: use BIGINT for *_at_ms columns on Postgres (32-bit INTEGER
         // would overflow Unix-millis i64 timestamps ~1.7 trillion). Sqlite uses INTEGER.
-        let nodes_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let nodes_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_nodes (
                     owner_jid TEXT NOT NULL,
                     node_name TEXT NOT NULL,
@@ -247,13 +235,9 @@ impl SchemaTransaction<'_, '_> {
                     item_expire INTEGER,
                     PRIMARY KEY (owner_jid, node_name)
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(nodes_ddl, ()).await?;
-        let notification_settings_projection_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let notification_settings_projection_ddl = r#"
                 CREATE TABLE IF NOT EXISTS notification_settings_projection (
                     owner_bare_jid TEXT NOT NULL,
                     conversation_jid TEXT NOT NULL,
@@ -266,21 +250,15 @@ impl SchemaTransaction<'_, '_> {
                     source_item_id TEXT NOT NULL,
                     PRIMARY KEY (owner_bare_jid, conversation_jid)
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(notification_settings_projection_ddl, ())
             .await?;
-        let notification_settings_projection_source_version_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let notification_settings_projection_source_version_ddl = r#"
                 CREATE TABLE IF NOT EXISTS notification_settings_projection_source_version (
                     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
                     current_version INTEGER NOT NULL
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(notification_settings_projection_source_version_ddl, ())
             .await?;
         self.execute(
@@ -306,18 +284,14 @@ impl SchemaTransaction<'_, '_> {
         // `updated_at_ms < cutoff`), it MUST add a covering index in
         // the same migration — the table grows by one row per user
         // and would otherwise force a full scan on every janitor tick.
-        let dnd_projection_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let dnd_projection_ddl = r#"
                 CREATE TABLE IF NOT EXISTS dnd_projection (
                     owner_bare_jid TEXT NOT NULL PRIMARY KEY,
                     payload_xml TEXT NOT NULL,
                     source_version INTEGER NOT NULL,
                     updated_at_ms INTEGER NOT NULL
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(dnd_projection_ddl, ()).await?;
 
         // Singleton-row monotonic counter for the DND projection's
@@ -331,21 +305,15 @@ impl SchemaTransaction<'_, '_> {
         // older and silently drop it from the projection while
         // `pubsub_items` still gets updated, leaving the two stores
         // disagreed. Round-7 Copilot review on PR #759.
-        let dnd_projection_source_version_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let dnd_projection_source_version_ddl = r#"
                 CREATE TABLE IF NOT EXISTS dnd_projection_source_version (
                     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
                     current_version INTEGER NOT NULL
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(dnd_projection_source_version_ddl, ()).await?;
 
-        let items_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let items_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_items (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     owner_jid TEXT NOT NULL,
@@ -359,9 +327,7 @@ impl SchemaTransaction<'_, '_> {
                         REFERENCES pubsub_nodes(owner_jid, node_name)
                         ON DELETE CASCADE
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(items_ddl, ()).await?;
 
         self.execute(
@@ -375,9 +341,7 @@ impl SchemaTransaction<'_, '_> {
         )
         .await?;
 
-        let subs_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let subs_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_subscriptions (
                     owner_jid TEXT NOT NULL,
                     node_name TEXT NOT NULL,
@@ -390,9 +354,7 @@ impl SchemaTransaction<'_, '_> {
                         REFERENCES pubsub_nodes(owner_jid, node_name)
                         ON DELETE CASCADE
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(subs_ddl, ()).await?;
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_pubsub_subs_subscriber ON pubsub_subscriptions (owner_jid, subscriber_jid)",
@@ -400,9 +362,7 @@ impl SchemaTransaction<'_, '_> {
         )
         .await?;
 
-        let affs_ddl = match self.driver {
-            DatabaseDriver::Sqlite => {
-                r#"
+        let affs_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_affiliations (
                     owner_jid TEXT NOT NULL,
                     node_name TEXT NOT NULL,
@@ -414,9 +374,7 @@ impl SchemaTransaction<'_, '_> {
                         REFERENCES pubsub_nodes(owner_jid, node_name)
                         ON DELETE CASCADE
                 )
-                "#
-            }
-        };
+                "#;
         self.execute(affs_ddl, ()).await?;
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_pubsub_affs_entity ON pubsub_affiliations (owner_jid, entity_jid)",

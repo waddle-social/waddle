@@ -9,7 +9,6 @@ use crate::auth::Session;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
 use crate::config::ServerConfig;
-use crate::db::DatabaseDriver;
 use crate::db::{DatabaseConfig, DatabasePool};
 use crate::destination::FederationDisabled;
 use crate::dnd_projection::DndProjectionStore;
@@ -661,13 +660,9 @@ where
 /// give that recipient an account first.
 pub async fn seed_local_account(state: &WebSocketState, localpart: &str) {
     use crate::db::actor::DbExecute;
-    let sql = match state.deps.app_state.db_pool.global().driver() {
-        DatabaseDriver::Sqlite => {
-            "INSERT OR IGNORE INTO users \
+    let sql = "INSERT OR IGNORE INTO users \
              (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'example.com', ?, ?)"
-        }
-    };
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'example.com', ?, ?)";
     state
         .deps
         .app_state

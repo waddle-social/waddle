@@ -23,12 +23,9 @@ use waddle_xmpp_core::xep0359::StanzaId;
 
 async fn preview_reference_policy_drift(fixture: IngressFixture) {
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared preview database"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared preview database"),
     );
     let standalone = create_test_websocket_state().await;
     let state = create_test_websocket_state_with_db_pool_and_ingress(

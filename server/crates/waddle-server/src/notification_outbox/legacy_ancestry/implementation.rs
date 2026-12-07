@@ -1,6 +1,7 @@
 //! Implementation behind the parent module facade.
 
 use super::quarantine;
+use super::Transaction;
 use super::Uuid;
 use super::{
     build_waddle_context, decode_candidate, BareJid, Database, Element, Jid, NotificationCandidate,
@@ -8,7 +9,6 @@ use super::{
     StanzaId, SuppressedReason, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED, STATUS_QUEUED,
 };
 use super::{run_with_retry, EffectDescendantRepository, IngressUowError};
-use super::{DatabaseDriver, Transaction};
 use super::{Digest, Sha256};
 use super::{IngressEffectIntent, MessageKey, NotificationActivityMutation};
 use crate::ingress_substrate::EnteredTransaction;
@@ -632,9 +632,9 @@ pub(in crate::notification_outbox::legacy_ancestry) async fn load_page(
     cursor: Option<&(MessageKey, i32, Vec<u8>)>,
 ) -> Result<Vec<Recorded>, IngressUowError> {
     let mut tx = begin_bounded(db).await?;
-    let mut rows = match (tx.driver(),cursor) {
-        (DatabaseDriver::Sqlite,Some((key,kind,hash))) => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) AND (message_key,kind,semantic_identity_hash) > (?,?,?) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![key.to_storage().to_string(),*kind,hash.clone(),PAGE]).await?,
-        (DatabaseDriver::Sqlite,None) => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![PAGE]).await?,
+    let mut rows = match cursor {
+        Some((key,kind,hash)) => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) AND (message_key,kind,semantic_identity_hash) > (?,?,?) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![key.to_storage().to_string(),*kind,hash.clone(),PAGE]).await?,
+        None => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![PAGE]).await?,
     };
     let mut recorded = Vec::new();
     while let Some(row) = rows.next().await? {

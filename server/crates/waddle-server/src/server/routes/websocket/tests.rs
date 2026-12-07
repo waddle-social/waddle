@@ -306,12 +306,9 @@ pub(crate) async fn create_test_websocket_state_with_durable_ingress(
     fixture: &crate::ingress::test_support::IngressFixture,
 ) -> Arc<WebSocketState> {
     let db_pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared ingress pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared ingress pool"),
     );
     let pending = crate::pending_delivery::DatabasePendingDeliveryStorage::from_database(
         fixture.db.clone(),

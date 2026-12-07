@@ -201,7 +201,7 @@ fn validate_codecs() -> Result<(), NotificationActivityError> {
 impl NotificationActivityStore {
     pub(super) async fn initialize(&self) -> Result<(), NotificationActivityError> {
         validate_codecs()?;
-        let i64_type = crate::db::i64_sql_type(self.db.driver());
+        let i64_type = crate::db::i64_sql_type();
         self.execute(
             &notification_activity_table_sql(i64_type, true, "notification_activity"),
             (),

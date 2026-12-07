@@ -3,7 +3,7 @@
 use super::publish_jobs::MAX_PUBLISH_JOBS_PER_NODE;
 use super::DatabasePushServiceStore;
 use crate::db::Value;
-use crate::db::{Database, DatabaseDriver, DatabaseError};
+use crate::db::{Database, DatabaseError};
 use waddle_xmpp::telemetry::attributes::PushQueue;
 use waddle_xmpp::XmppError;
 
@@ -55,11 +55,7 @@ impl PushProviderQueueObservation {
 /// optional tables; all inventory values still come from one aggregate SELECT.
 pub(crate) async fn ancestry_tables(db: &Database) -> Result<(bool, bool), DatabaseError> {
     let conn = db.guard().await?;
-    let sql = match db.driver() {
-        DatabaseDriver::Sqlite => {
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')"
-        }
-    };
+    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')";
     let mut rows = conn.query(sql, ()).await?;
     let row = rows.next().await?.ok_or_else(|| {
         DatabaseError::QueryFailed("push ancestry schema probe returned no row".into())
@@ -83,9 +79,8 @@ impl DatabasePushServiceStore {
             "FALSE"
         };
         let registration_schema = if self.pubsub_boundary.is_some() {
-            let probe = match self.db.driver() {
-                DatabaseDriver::Sqlite => "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_registrations'",
-            };
+            let probe =
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_registrations'";
             self.query(probe, ())
                 .await?
                 .next()

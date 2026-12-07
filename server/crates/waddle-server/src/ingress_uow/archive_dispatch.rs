@@ -13,7 +13,6 @@ use waddle_xmpp::mam::ArchiveOrdinal;
 use waddle_xmpp::pending_delivery::PendingRowId;
 
 use super::{EffectReceiptRepository, IngressUowError, IngressUowTransaction};
-use crate::db::DatabaseDriver;
 use crate::ingress::decision::EffectReceiptKey;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,10 +112,8 @@ impl ArchiveDispatchRepository {
                 return Err(IngressUowError::EffectIntentConflict);
             }
         }
-        let insert = {
-            "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, '', ?) ON CONFLICT DO NOTHING"
-        };
-        let (transaction, _prepared) = tx.prepared_parts();
+        let insert = "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, '', ?) ON CONFLICT DO NOTHING";
+        let transaction = tx.transaction_mut();
         {
             transaction
                 .execute(
@@ -140,20 +137,11 @@ impl ArchiveDispatchRepository {
         key: MessageKey,
         receipt: &EffectReceiptKey,
     ) -> Result<Vec<waddle_xmpp::stream_management::ArchiveDispatchPosition>, IngressUowError> {
-        let (transaction, prepared) = tx.prepared_parts();
-        let query = crate::ingress_substrate::prepared_ingress_sql(
-            transaction.driver(),
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::ArchiveDispatch,
-            (
-                "SELECT DISTINCT archive_jid, archive_seq FROM ",
-                " WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ? ORDER BY archive_jid, archive_seq",
-            ),
-            positions_query(DatabaseDriver::Sqlite),
-        );
+        let transaction = tx.transaction_mut();
+        let query = positions_query();
         let rows = transaction
             .query(
-                &query,
+                query,
                 crate::db_params![
                     key.to_storage().to_string(),
                     receipt.kind.to_storage(),
@@ -172,7 +160,7 @@ impl ArchiveDispatchRepository {
         let conn = db.guard().await?;
         let rows = conn
             .query(
-                positions_query(db.driver()),
+                positions_query(),
                 crate::db_params![
                     key.to_storage().to_string(),
                     receipt.kind.to_storage(),
@@ -192,27 +180,9 @@ impl ArchiveDispatchRepository {
         obligations: &[ArchiveDispatchObligation],
     ) -> Result<(), IngressUowError> {
         validate_registration(tx, key, archive, ordinal, obligations).await?;
-        let (transaction, prepared) = tx.prepared_parts();
-        let insert = crate::ingress_substrate::prepared_ingress_sql(
-            transaction.driver(),
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::ArchiveDispatch,
-            (
-                "INSERT INTO ",
-                " (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?::uuid, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-            ),
-            "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-        );
-        let select = crate::ingress_substrate::prepared_ingress_sql(
-            transaction.driver(),
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::ArchiveDispatch,
-            (
-                "SELECT archive_seq FROM ",
-                " WHERE archive_jid = ? AND message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ? AND resource = ? AND pending_row_id = ?",
-            ),
-            "SELECT archive_seq FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? AND pending_row_id = ?",
-        );
+        let transaction = tx.transaction_mut();
+        let insert = "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+        let select = "SELECT archive_seq FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? AND pending_row_id = ?";
         for obligation in obligations {
             // Empty is a storage-only wildcard; protocol boundaries remain typed.
             let resource = match &obligation.target {
@@ -226,7 +196,7 @@ impl ArchiveDispatchRepository {
             let receipt = &obligation.receipt;
             transaction
                 .execute(
-                    &insert,
+                    insert,
                     crate::db_params![
                         archive.to_string(),
                         ordinal.to_storage(),
@@ -240,7 +210,7 @@ impl ArchiveDispatchRepository {
                 .await?;
             let mut rows = transaction
                 .query(
-                    &select,
+                    select,
                     crate::db_params![
                         archive.to_string(),
                         key.to_storage().to_string(),
@@ -296,7 +266,7 @@ impl ArchiveDispatchRepository {
         stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
     ) -> Result<DispatchReadiness, IngressUowError> {
         let recipient = resource.to_bare();
-        let (transaction, _prepared) = tx.prepared_parts();
+        let transaction = tx.transaction_mut();
         let mut positions = {
             let mut rows = transaction.query(
                 "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE archive_jid = ? AND pending_row_id = ?",
@@ -336,11 +306,9 @@ impl ArchiveDispatchRepository {
     }
 }
 
-fn positions_query(driver: DatabaseDriver) -> &'static str {
-    match driver {
-        DatabaseDriver::Sqlite => {
-            "SELECT DISTINCT archive_jid, archive_seq FROM ingress_archive_dispatch WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY archive_jid, archive_seq"
-        }
+fn positions_query() -> &'static str {
+    {
+        "SELECT DISTINCT archive_jid, archive_seq FROM ingress_archive_dispatch WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY archive_jid, archive_seq"
     }
 }
 
@@ -372,17 +340,8 @@ async fn validate_registration(
     ordinal: ArchiveOrdinal,
     obligations: &[ArchiveDispatchObligation],
 ) -> Result<(), IngressUowError> {
-    let (transaction, prepared) = tx.prepared_parts();
-    let query = crate::ingress_substrate::prepared_ingress_sql(
-        transaction.driver(),
-        prepared,
-        crate::ingress_substrate::PreparedIngressRelation::ArchiveDispatch,
-        (
-            "SELECT archive_seq, resource, pending_row_id FROM ",
-            " WHERE archive_jid = ? AND message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ?",
-        ),
-        "SELECT archive_seq, resource, pending_row_id FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ?",
-    );
+    let transaction = tx.transaction_mut();
+    let query = "SELECT archive_seq, resource, pending_row_id FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ?";
     for (index, obligation) in obligations.iter().enumerate() {
         if obligations[..index]
             .iter()
@@ -403,7 +362,7 @@ async fn validate_registration(
                 .all(|target| matches!(target, DispatchTarget::Resource(_)));
         let mut rows = transaction
             .query(
-                &query,
+                query,
                 crate::db_params![
                     archive.to_string(),
                     key.to_storage().to_string(),
@@ -519,10 +478,8 @@ async fn predecessors(
     resource: Option<&FullJid>,
     stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
 ) -> Result<DispatchReadiness, IngressUowError> {
-    let (_transaction, _prepared) = tx.prepared_parts();
-    let query = {
-        "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND (? = '' OR resource = '' OR resource = ?)"
-    };
+    let _transaction = tx.transaction_mut();
+    let query = "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND (? = '' OR resource = '' OR resource = ?)";
     let target = resource.map(ToString::to_string).unwrap_or_default();
     let mut rows = tx
         .transaction_mut()
@@ -583,7 +540,7 @@ async fn recorded_predecessors(
         .unwrap_or_default();
     let predecessors = PREDECESSORS;
     let mut candidates = Vec::new();
-    let (transaction, _prepared) = tx.prepared_parts();
+    let transaction = tx.transaction_mut();
     {
         let mut rows = transaction
             .query(
@@ -638,8 +595,7 @@ async fn recorded_predecessors(
 const PENDING_ORDINAL: &str = "(SELECT MAX(archive_seq) FROM mam_messages m WHERE m.room_jid = p.archive_stanza_by AND (m.id = p.archive_stanza_id OR m.stanza_id = p.archive_stanza_id))";
 
 async fn pending_store_exists(tx: &mut IngressUowTransaction<'_>) -> Result<bool, IngressUowError> {
-    let query =
-        { "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_delivery'" };
+    let query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_delivery'";
     let mut rows = tx.transaction_mut().query(query, ()).await?;
     Ok(rows.next().await?.is_some())
 }
@@ -679,10 +635,8 @@ async fn resource_completed(
     receipt: &EffectReceiptKey,
     resource: &FullJid,
 ) -> Result<bool, IngressUowError> {
-    let (_transaction, _prepared) = tx.prepared_parts();
-    let query = {
-        "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? UNION ALL SELECT recipient FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ? LIMIT 1"
-    };
+    let _transaction = tx.transaction_mut();
+    let query = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? UNION ALL SELECT recipient FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ? LIMIT 1";
     let mut rows = tx
         .transaction_mut()
         .query(

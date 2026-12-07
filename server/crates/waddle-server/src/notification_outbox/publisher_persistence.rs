@@ -13,7 +13,6 @@ use super::{
     NotificationOutboxStore, PubSubItem, Row, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED,
     STATUS_QUEUED,
 };
-use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::push_service::CanonicalNotificationTerminalProof;
@@ -368,7 +367,7 @@ impl NotificationOutboxStore {
         let selected_token: Option<String> = selected.get(14)?;
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, &job_id).await?;
-        let lock = { "" };
+        let lock = "";
         let mut rows = tx.query(
             &format!("SELECT job_id, recipient_bare_jid, push_service_jid, node, conversation_jid, sender_jid, sender_jids, thread_id, class, message_count, context_xml, status, attempt_count, policy_error_count, claim_token, summary_sender_jid, summary_body, approved_payload_xml, approved_publish_options_xml, queue_acceptance_may_exist, claimed_at_ms, next_attempt_at_ms FROM notification_outbox WHERE job_id = ?{lock}"),
             crate::db_params![job_id.as_str()],
@@ -434,7 +433,7 @@ impl NotificationOutboxStore {
         batch_size: usize,
     ) -> Result<Vec<NotificationOutboxJob>, NotificationOutboxError> {
         let mut tx = self.db.begin_immediate().await?;
-        let lock = { "" };
+        let lock = "";
         let mut rows = tx.query(
             &format!("SELECT job_id, recipient_bare_jid, push_service_jid, node, conversation_jid, sender_jid, sender_jids, thread_id, class, message_count, context_xml, status, attempt_count, policy_error_count, claim_token, summary_sender_jid, summary_body, approved_payload_xml, approved_publish_options_xml, queue_acceptance_may_exist, next_attempt_at_ms FROM notification_outbox WHERE status = ? AND queue_acceptance_may_exist = 1 AND approved_payload_xml IS NOT NULL ORDER BY COALESCE(next_attempt_at_ms, 0), job_id LIMIT ?{lock}"),
             crate::db_params![STATUS_FAILED, batch_size.clamp(1, 1_000)],
@@ -499,7 +498,7 @@ impl NotificationOutboxStore {
     ) -> Result<Option<bool>, NotificationOutboxError> {
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, job.job_id.as_str()).await?;
-        let lock = { "" };
+        let lock = "";
         let mut rows = tx
             .query(
                 &format!("SELECT queue_acceptance_may_exist FROM notification_outbox WHERE job_id = ? AND status = ? AND claim_token = ?{lock}"),
@@ -553,7 +552,7 @@ impl NotificationOutboxStore {
         };
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, job.job_id.as_str()).await?;
-        let row_lock = { "" };
+        let row_lock = "";
         let mut rows = tx
             .query(
                 &format!("SELECT queue_acceptance_may_exist FROM notification_outbox WHERE job_id = ?{row_lock}"),
@@ -626,7 +625,7 @@ impl NotificationOutboxStore {
     ) -> Result<Option<PublisherRetryTransition>, NotificationOutboxError> {
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, job.job_id.as_str()).await?;
-        let row_lock = { "" };
+        let row_lock = "";
         let mut rows = tx
             .query(
                 &format!("SELECT queue_acceptance_may_exist FROM notification_outbox WHERE job_id = ?{row_lock}"),
@@ -732,28 +731,14 @@ pub(super) async fn lock_outbox_ancestry_tx(
     tx: &mut EnteredTransaction<'_>,
     job_id: &str,
 ) -> Result<(), NotificationOutboxError> {
-    lock_outbox_ancestry_with_api(tx, None, job_id).await
-}
-
-pub(super) async fn lock_outbox_ancestry_with_api(
-    tx: &mut EnteredTransaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
-    job_id: &str,
-) -> Result<(), NotificationOutboxError> {
     if let Ok(id) = uuid::Uuid::parse_str(job_id) {
-        if let Some(api) = api {
-            EffectDescendantRepository::lock_all_with_candidate_api(tx, api, id).await?;
-        } else {
+        {
             EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
         }
-        let sql = {
-            "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id"
-        };
+        let sql = "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id";
         let mut rows = tx.query(sql, crate::db_params![job_id]).await?;
         while rows.next().await?.is_some() {}
-        if let Some(api) = api {
-            EffectDescendantRepository::lock_all_with_candidate_api(tx, api, id).await?;
-        } else {
+        {
             EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
         }
     }
@@ -764,19 +749,8 @@ pub(super) async fn settle_outbox_ancestry_tx(
     tx: &mut EnteredTransaction<'_>,
     job_id: &str,
 ) -> Result<(), NotificationOutboxError> {
-    settle_outbox_ancestry_with_api(tx, None, job_id).await
-}
-
-pub(super) async fn settle_outbox_ancestry_with_api(
-    tx: &mut EnteredTransaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
-    job_id: &str,
-) -> Result<(), NotificationOutboxError> {
     if let Ok(id) = uuid::Uuid::parse_str(job_id) {
-        if let Some(api) = api {
-            EffectDescendantRepository::settle_with_candidate_api(tx, api, id, chrono::Utc::now())
-                .await?;
-        } else {
+        {
             EffectDescendantRepository::settle_all_raw(tx, id, chrono::Utc::now()).await?;
         }
         tx.execute("UPDATE notification_outbox_lineage SET settled_at_ms = ? WHERE job_id = ? AND settled_at_ms IS NULL",
@@ -785,46 +759,27 @@ pub(super) async fn settle_outbox_ancestry_with_api(
     Ok(())
 }
 
-/// Explicit owner-scoped registration retirement is authoritative even when a
-/// crash left an uncertain outbox boundary without any provider queue row.
-/// Call after cancelling provider-owned work in the same transaction.
 pub(crate) async fn retire_registration_outbox_tx(
     tx: &mut EnteredTransaction<'_>,
     owner: &BareJid,
     service: Option<&BareJid>,
     node: Option<&str>,
 ) -> Result<u64, NotificationOutboxError> {
-    retire_registration_outbox_with_api(tx, None, owner, service, node).await
-}
-
-pub(crate) async fn retire_registration_outbox_with_api(
-    tx: &mut EnteredTransaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
-    owner: &BareJid,
-    service: Option<&BareJid>,
-    node: Option<&str>,
-) -> Result<u64, NotificationOutboxError> {
     let exists =
-        { "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'" };
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'";
     let mut rows = tx.query(exists, ()).await?;
     let initialized = rows.next().await?.is_some();
     drop(rows);
     if !initialized {
         return Ok(0);
     }
-    let foundation_exists = {
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'"
-    };
+    let foundation_exists =
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
     let mut rows = tx.query(foundation_exists, ()).await?;
     let has_foundation = rows.next().await?.is_some();
     drop(rows);
     let canonical_custody = if has_foundation {
-        if let Some(api) = api {
-            format!(
-                "{}(notification_outbox.job_id, TRUE)",
-                api.qualified_function("waddle_ingress_descendant_exists")
-            )
-        } else {
+        {
             "EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = notification_outbox.job_id AND settled_at IS NULL)".to_owned()
         }
     } else {
@@ -847,32 +802,22 @@ pub(crate) async fn retire_registration_outbox_with_api(
     for job_id in jobs {
         // Registration/node locks are held by the caller, so never wait while
         // reversing the canonical-parent-before-scheduler lock order.
-        lock_outbox_ancestry_with_api(tx, api, &job_id).await?;
+        lock_outbox_ancestry_tx(tx, &job_id).await?;
         let changed = tx.execute(
             &format!("UPDATE notification_outbox SET status = ?, queue_acceptance_may_exist = 0, last_error = 'registration-revoked', next_attempt_at_ms = NULL, claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ? WHERE job_id = ? AND recipient_bare_jid = ? AND (push_service_jid = ? OR ? = 0) AND (node = ? OR ? = 0) AND {eligible}"),
             crate::db_params![STATUS_FAILED, crate::time::now_ms(), job_id.as_str(), owner.to_string(), service_raw.as_deref(), i64::from(service.is_some()), node, i64::from(node.is_some())],
         ).await?;
         if changed > 0 {
             retired += changed;
-            settle_outbox_if_unowned_with_api(tx, api, &job_id).await?;
+            settle_outbox_if_unowned_tx(tx, &job_id).await?;
             crate::push_service::acknowledge_completed_outbox_tx(tx, &job_id).await?;
         }
     }
     Ok(retired)
 }
 
-/// An upstream refusal cannot release a descendant already owned by the
-/// durable provider queue. The provider worker settles that remaining custody.
 pub(super) async fn settle_outbox_if_unowned_tx(
     tx: &mut EnteredTransaction<'_>,
-    job_id: &str,
-) -> Result<(), NotificationOutboxError> {
-    settle_outbox_if_unowned_with_api(tx, None, job_id).await
-}
-
-pub(super) async fn settle_outbox_if_unowned_with_api(
-    tx: &mut EnteredTransaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
     job_id: &str,
 ) -> Result<(), NotificationOutboxError> {
     let has_queue = {
@@ -890,5 +835,5 @@ pub(super) async fn settle_outbox_if_unowned_with_api(
             return Ok(());
         }
     }
-    settle_outbox_ancestry_with_api(tx, api, job_id).await
+    settle_outbox_ancestry_tx(tx, job_id).await
 }

@@ -1,5 +1,5 @@
 //! Atomic suffix allocation for non-resumable promotion custody.
-use waddle_db::{DatabaseDriver, Transaction};
+use waddle_db::Transaction;
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::stream_management::persistence::{
     PersistedUnackedStanza, PromotionAppendOutcome, SmAckWindow, SmAcknowledgementMode,
@@ -16,14 +16,9 @@ pub(crate) async fn acknowledge(
     tx: &mut Transaction<'_>,
     stream_id: &SmSessionId,
     acknowledged_h: u32,
-    driver: DatabaseDriver,
     mode: SmAcknowledgementMode,
 ) -> Result<(), SmPersistenceError> {
-    let sql = match driver {
-        DatabaseDriver::Sqlite => {
-            "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?"
-        }
-    };
+    let sql = "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, waddle_db::db_params![stream_id.as_str()])
         .await
@@ -89,11 +84,8 @@ pub(crate) async fn acknowledge(
 pub(crate) async fn require_settled(
     tx: &mut Transaction<'_>,
     stream_id: &SmSessionId,
-    driver: DatabaseDriver,
 ) -> Result<(), SmPersistenceError> {
-    let sql = match driver {
-        DatabaseDriver::Sqlite => "SELECT stream_id FROM sm_sessions WHERE stream_id = ?",
-    };
+    let sql = "SELECT stream_id FROM sm_sessions WHERE stream_id = ?";
     let mut source = tx
         .query(sql, waddle_db::db_params![stream_id.as_str()])
         .await
@@ -163,14 +155,9 @@ pub(crate) async fn confirm(
 pub(crate) async fn append(
     tx: &mut Transaction<'_>,
     stanza: PersistedUnackedStanza,
-    driver: DatabaseDriver,
 ) -> Result<PromotionAppendOutcome, SmPersistenceError> {
-    let sql = match driver {
-        DatabaseDriver::Sqlite => {
-            "SELECT outbound_count, max_resume_secs, max_resume_duration_ms \
-            FROM sm_sessions WHERE stream_id = ?"
-        }
-    };
+    let sql = "SELECT outbound_count, max_resume_secs, max_resume_duration_ms \
+            FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, waddle_db::db_params![stanza.stream_id.as_str()])
         .await
@@ -193,7 +180,7 @@ pub(crate) async fn append(
         let mut rows = tx
             .query(
                 &format!("SELECT stream_id, sequence, stanza_xml, original_receipt_at_ms, ingress_receipts, {provenance} \
-             FROM sm_unacked WHERE stream_id = ? AND sequence = ?", provenance = crate::sm_persistence::codec::bounded_provenance_projection(driver, "provenance")),
+             FROM sm_unacked WHERE stream_id = ? AND sequence = ?", provenance = crate::sm_persistence::codec::bounded_provenance_projection("provenance")),
                 waddle_db::db_params![stanza.stream_id.as_str(), i64::from(stanza.sequence)],
             )
             .await

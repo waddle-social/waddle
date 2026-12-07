@@ -24,7 +24,7 @@ use jid::BareJid;
 use thiserror::Error;
 use tracing::{info, instrument};
 
-use crate::db::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use crate::db::{Database, DatabaseConfig, IntoParams};
 use crate::space_identity::SpaceNode;
 
 mod schema;
@@ -38,8 +38,8 @@ mod metadata;
 pub use metadata::build_spaces_metadata_store;
 use metadata::decode_row;
 use metadata::ensure_sqlite_parent_dir;
-use metadata::infer_database_driver;
 use metadata::open_database;
+use metadata::require_sqlite_url;
 pub use metadata::space_service_jid;
 use metadata::sqlite_database_path;
 pub use metadata::DatabaseSpacesMetadataStore;

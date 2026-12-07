@@ -8,18 +8,15 @@
 //! check instead of being rewritten.
 
 use super::{DatabaseSpacesMetadataStore, SpacesMetadataError};
-use crate::db::DatabaseDriver;
 
 pub(super) async fn initialize(
     store: &DatabaseSpacesMetadataStore,
 ) -> Result<(), SpacesMetadataError> {
-    match store.db.driver() {
-        DatabaseDriver::Sqlite => initialize_sqlite(store).await,
-    }
+    initialize_sqlite(store).await
 }
 
 async fn initialize_sqlite(store: &DatabaseSpacesMetadataStore) -> Result<(), SpacesMetadataError> {
-    let i64_type = crate::db::i64_sql_type(store.db.driver());
+    let i64_type = crate::db::i64_sql_type();
     let sql = create_table_sql("spaces_metadata", i64_type);
     store.execute(&sql, ()).await?;
     store

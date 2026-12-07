@@ -71,7 +71,7 @@ impl EffectIntentRepository {
         *recorded = Some(ordinal);
         let hash = Sha256::digest(key.storage_identity().as_bytes());
         let (kind, payload) = intent.with_encoded_v1(|kind, payload| (kind, payload.to_vec()))?;
-        let (tx, _prepared) = tx.prepared_parts();
+        let tx = tx.transaction_mut();
         let sql = "UPDATE ingress_effect_intents SET payload = ? WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND payload_version = 1";
         let changed = tx
             .execute(

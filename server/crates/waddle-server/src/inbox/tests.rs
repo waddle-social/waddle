@@ -1146,7 +1146,7 @@ async fn orphan_recovery_sql_looks_intents_up_by_key() {
     let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
         .await
         .expect("sqlite inbox");
-    let sql = completed_unreceipted_recoveries_sql(crate::db::DatabaseDriver::Sqlite);
+    let sql = completed_unreceipted_recoveries_sql();
     let mut rows = storage
         .query(
             &format!("EXPLAIN QUERY PLAN {sql}"),

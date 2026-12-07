@@ -18,7 +18,7 @@ use waddle_xmpp::stream_management::persistence::SmClaimFence;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::error::DurableSmError;
-use waddle_db::{DatabaseDriver, Row, Transaction, Value};
+use waddle_db::{Row, Transaction, Value};
 
 pub(super) const COLUMNS: &str = "session_id, full_jid, state, terminal_reason, generation, \
     binding, bare_jid, auth_context_id, auth_context_version, principal_auth_epoch, \
@@ -319,10 +319,8 @@ pub(super) async fn token_exists(
 
 /// Row lock suffix: PostgreSQL locks the selected row; SQLite's immediate
 /// transaction already excludes every other writer.
-fn for_update(driver: DatabaseDriver) -> &'static str {
-    match driver {
-        DatabaseDriver::Sqlite => "",
-    }
+fn for_update() -> &'static str {
+    ""
 }
 
 /// Load a session and lock its row for the rest of the transaction.
@@ -330,7 +328,7 @@ pub(super) async fn load_for_update(
     tx: &mut Transaction<'_>,
     session: SmSessionKey,
 ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-    let lock = for_update(tx.driver());
+    let lock = for_update();
     let mut rows = tx
         .query(
             &format!("SELECT {COLUMNS} FROM sm_durable_sessions WHERE session_id = ?{lock}"),
@@ -372,7 +370,7 @@ pub(super) async fn load_by_token(
     digest: &SmResumeTokenDigest,
     lock: bool,
 ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-    let lock = if lock { for_update(tx.driver()) } else { "" };
+    let lock = if lock { for_update() } else { "" };
     let mut rows = tx
         .query(
             &format!(
@@ -390,7 +388,7 @@ pub(super) async fn load_resource_for_update(
     tx: &mut Transaction<'_>,
     resource: &FullJid,
 ) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
-    let lock = for_update(tx.driver());
+    let lock = for_update();
     load_resource_with(tx, resource, lock).await
 }
 

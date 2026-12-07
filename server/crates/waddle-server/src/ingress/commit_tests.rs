@@ -4,7 +4,7 @@ use super::{
     IngressUnitOfWork, IngressUowError,
 };
 use crate::config::LineageConfig;
-use crate::db::{lineage, Database, DatabaseConfig, DatabaseDriver};
+use crate::db::{lineage, Database, DatabaseConfig};
 use crate::server::routes::interpret::effects::{IngressPlan, RoomExecutionPath};
 use waddle_xmpp::auth::{
     AuthContextId, AuthContextVersion, AuthenticatedPrincipalRef, PrincipalAuthEpoch,
@@ -12,7 +12,7 @@ use waddle_xmpp::auth::{
 use waddle_xmpp::ingress::{ConnectionGeneration, DigestContext, DigestInput, NormalizedTarget};
 
 async fn fixture() -> (Database, IngressUnitOfWork, IngressSubmission) {
-    let config = DatabaseConfig::new(DatabaseDriver::Sqlite, ":memory:");
+    let config = DatabaseConfig::new(":memory:");
     let db = Database::from_config("ingress-commit", &config)
         .await
         .expect("database");

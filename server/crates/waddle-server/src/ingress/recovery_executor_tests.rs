@@ -40,12 +40,10 @@ async fn state_for(
     fixture: &IngressFixture,
     sm: Arc<InMemorySmSessionRegistry>,
 ) -> Arc<WebSocketState> {
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        fixture.db.driver(),
-        fixture.db.database_url(),
-    ))
-    .await
-    .expect("shared database");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database");
     let state = socket_tests::create_test_websocket_state_with_db_pool_and_ingress(
         Arc::new(pool),
         Arc::new(fixture.authority().await),
@@ -427,11 +425,7 @@ async fn live_route(f: IngressFixture, full: bool, detached_no_store: bool, head
             .await
             .expect("historical pending route");
         tx.commit().await.expect("historical fixture commit");
-        let sql = match f.db.driver() {
-            crate::db::DatabaseDriver::Sqlite => {
-                "DELETE FROM ingress_effect_receipts WHERE message_key = ?"
-            }
-        };
+        let sql = "DELETE FROM ingress_effect_receipts WHERE message_key = ?";
         f.execute(sql, crate::db_params![key.to_storage().to_string()])
             .await;
     }
@@ -514,7 +508,6 @@ mod family_tests {
     }
     pub(super) async fn family_state(fixture: &IngressFixture) -> Arc<WebSocketState> {
         let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-            fixture.db.driver(),
             fixture.db.database_url(),
         ))
         .await
@@ -1022,9 +1015,7 @@ mod family_tests {
         .await
         .expect("commit delegate");
         let key = first.message_key.expect("delegate key");
-        let backdate = match fixture.db.driver() {
-            crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
-        };
+        let backdate = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
         fixture
             .execute(
                 backdate,
@@ -1188,12 +1179,10 @@ mod pin_tests {
         }
     }
     async fn state_for(f: &IngressFixture) -> Arc<WebSocketState> {
-        let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-            f.db.driver(),
-            f.db.database_url(),
-        ))
-        .await
-        .expect("pool");
+        let pool =
+            crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(f.db.database_url()))
+                .await
+                .expect("pool");
         let mut state = create_test_websocket_state_with_db_pool_and_ingress(
             Arc::new(pool),
             Arc::new(f.authority().await),
@@ -1617,9 +1606,7 @@ async fn unrecoverable_only_rows_do_not_enter_the_recovery_scan(f: IngressFixtur
     f.close().await;
 }
 async fn backdate_created(f: &IngressFixture, key: MessageKey, seconds: i64) {
-    let sql = match f.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
     f.execute(
         sql,
         crate::db_params![

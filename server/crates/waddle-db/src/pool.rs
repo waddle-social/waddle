@@ -19,7 +19,7 @@ pub struct DatabasePool {
 impl DatabasePool {
     #[instrument(skip_all, err)]
     pub async fn try_new(config: DatabaseConfig) -> Result<Self, DatabaseError> {
-        info!(driver = ?config.driver, "Initializing database pool");
+        info!("Initializing database pool");
         let global_db = Database::from_config("global", &config).await?;
         Ok(Self::from_database(global_db))
     }

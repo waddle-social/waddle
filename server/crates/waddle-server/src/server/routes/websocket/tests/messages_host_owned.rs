@@ -16,12 +16,10 @@ use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 use xmpp_parsers::message::MessageType as XmppMessageType;
 
 async fn user_groupchat_with_bot(f: IngressFixture, another_user: bool) {
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        f.db.driver(),
-        f.db.database_url(),
-    ))
-    .await
-    .expect("shared database pool");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(f.db.database_url()))
+            .await
+            .expect("shared database pool");
     let state = create_test_websocket_state_with_db_pool_and_ingress(
         Arc::new(pool),
         Arc::new(f.authority().await),

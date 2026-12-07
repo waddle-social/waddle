@@ -8,7 +8,7 @@ use super::Error;
 use super::Path;
 use super::SpaceNode;
 use super::{info, instrument};
-use super::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use super::{Database, DatabaseConfig, IntoParams};
 
 /// Typed payload for a row in `spaces_metadata`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +140,7 @@ impl DatabaseSpacesMetadataStore {
     pub async fn initialize_owner(db: Database) -> Result<Self, SpacesMetadataError> {
         let store = Self { db };
         schema::initialize(&store).await?;
-        info!(driver = ?store.db.driver(), "Spaces metadata storage initialized");
+        info!("Spaces metadata storage initialized");
         Ok(store)
     }
 
@@ -189,10 +189,10 @@ pub(in crate::spaces_metadata) async fn open_database(
     database_url: &str,
 ) -> Result<Database, SpacesMetadataError> {
     super::ensure_sqlite_parent_dir(database_url)?;
-    let driver = super::infer_database_driver(database_url)?;
+    super::require_sqlite_url(database_url)?;
     Database::from_config(
         "spaces_metadata",
-        &DatabaseConfig::new(driver, database_url.to_string()),
+        &DatabaseConfig::new(database_url.to_string()),
     )
     .await
     .map_err(|error| SpacesMetadataError::Storage(error.to_string()))
@@ -394,12 +394,12 @@ impl SpacesMetadataStore for DatabaseSpacesMetadataStore {
     }
 }
 
-pub(in crate::spaces_metadata) fn infer_database_driver(
+pub(in crate::spaces_metadata) fn require_sqlite_url(
     database_url: &str,
-) -> Result<DatabaseDriver, SpacesMetadataError> {
+) -> Result<(), SpacesMetadataError> {
     let lower = database_url.to_ascii_lowercase();
     if lower.starts_with("sqlite:") {
-        return Ok(DatabaseDriver::Sqlite);
+        return Ok(());
     }
     Err(SpacesMetadataError::Storage(format!(
         "unsupported spaces metadata database URL '{database_url}': expected sqlite:"

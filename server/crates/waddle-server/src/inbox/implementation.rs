@@ -8,6 +8,7 @@ use super::CallThreadDuration;
 use super::Database;
 use super::DatabaseError;
 use super::InboxEntry;
+use super::IntoParams;
 use super::MessageKey;
 use super::Row;
 use super::Rows;
@@ -16,7 +17,6 @@ use super::Transaction;
 use super::Value;
 use super::{decode_row, encode_call_thread_columns, encode_kind, SELECT_COLS};
 use super::{info, instrument};
-use super::{DatabaseDriver, IntoParams};
 use super::{DateTime, Utc};
 use super::{
     GroupchatNotificationRecovery, GroupchatNotificationRecoveryKey, InboxCounts, InboxStorage,
@@ -113,7 +113,7 @@ impl DatabaseInboxStorage {
                 .map_err(|error| InboxStorageError::Other(error.to_string()))?,
         };
         let storage = Self::from_database(db).await?;
-        info!(driver = ?storage.db.driver(), "Inbox storage initialized");
+        info!("Inbox storage initialized");
         Ok(storage)
     }
 
@@ -286,12 +286,11 @@ pub(crate) async fn upsert_in_transaction(
     entry: InboxEntry,
     increment_unread: bool,
 ) -> Result<InboxEntry, InboxTxError> {
-    upsert_in_prepared_transaction(tx, None, user, entry, increment_unread).await
+    upsert_in_prepared_transaction(tx, user, entry, increment_unread).await
 }
 
 pub(crate) async fn upsert_in_prepared_transaction(
     tx: &mut Transaction<'_>,
-    prepared: Option<&crate::ingress_substrate::PreparedAttestedReceiptWriter>,
     user: &BareJid,
     entry: InboxEntry,
     increment_unread: bool,
@@ -299,11 +298,8 @@ pub(crate) async fn upsert_in_prepared_transaction(
     let increment = i64::from(u8::from(increment_unread));
     let thread_id = entry.thread_id.as_deref().unwrap_or("");
     let is_thread = i64::from(u8::from(!thread_id.is_empty()));
-    let relation = crate::ingress_substrate::prepared_ingress_relation(
-        prepared,
-        crate::ingress_substrate::PreparedIngressRelation::InboxEntries,
-    );
-    let sql = upsert_sql_for_relation(&relation);
+    let relation = "inbox_entries";
+    let sql = upsert_sql_for_relation(relation);
     let mut rows = tx
         .query(&sql, upsert_params(user, &entry, increment, is_thread))
         .await?;
@@ -395,14 +391,10 @@ pub(crate) async fn find_in_transaction(
 /// Read the current projection without replaying unread or reply increments.
 pub(crate) async fn get_in_prepared_transaction(
     tx: &mut Transaction<'_>,
-    prepared: Option<&crate::ingress_substrate::PreparedAttestedReceiptWriter>,
     user: &BareJid,
     entry: &InboxEntry,
 ) -> Result<InboxEntry, InboxTxError> {
-    let relation = crate::ingress_substrate::prepared_ingress_relation(
-        prepared,
-        crate::ingress_substrate::PreparedIngressRelation::InboxEntries,
-    );
+    let relation = "inbox_entries";
     let mut rows = tx.query(
         &format!("SELECT {SELECT_COLS} FROM {relation} WHERE user_jid = ? AND partner_jid = ? AND thread_id = ?"),
         crate::db_params![user.to_string(), entry.partner.to_string(), entry.thread_id.clone().unwrap_or_default()],
@@ -656,7 +648,7 @@ impl InboxStorage for DatabaseInboxStorage {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let sql = completed_unreceipted_recoveries_sql(self.db.driver());
+        let sql = completed_unreceipted_recoveries_sql();
         let mut rows = self.query(&sql, crate::db_params![limit]).await?;
         let mut recoveries = Vec::new();
         while let Some(row) = rows
@@ -921,20 +913,12 @@ impl InboxStorage for DatabaseInboxStorage {
 /// `i.message_key = g.message_key` must stay a bare column comparison so the
 /// intents primary key serves the lookup; wrapping it in `CAST` makes every
 /// recovery row scan the whole intents table (4s sweeps in prod, #3312).
-pub(in crate::inbox) fn completed_unreceipted_recoveries_sql(driver: DatabaseDriver) -> String {
+pub(in crate::inbox) fn completed_unreceipted_recoveries_sql() -> String {
     // Match the version-one typed recovery payload before limiting the page.
     // Codec tag 21 is GroupchatNotificationRecovery (effect_intent.rs).
-    let mutation = match driver {
-        DatabaseDriver::Sqlite => "json_extract(CAST(i.payload AS TEXT), '$.intent.mutation')",
-    };
-    let field = |name: &str| match driver {
-        DatabaseDriver::Sqlite => format!("json_extract({mutation}, '$.{name}')"),
-    };
-    let archive = |name: &str| match driver {
-        DatabaseDriver::Sqlite => {
-            format!("json_extract({mutation}, '$.archive_stanza_id.{name}')")
-        }
-    };
+    let mutation = "json_extract(CAST(i.payload AS TEXT), '$.intent.mutation')";
+    let field = |name: &str| format!("json_extract({mutation}, '$.{name}')");
+    let archive = |name: &str| format!("json_extract({mutation}, '$.archive_stanza_id.{name}')");
     format!(
             "SELECT {GROUPCHAT_NOTIFICATION_RECOVERY_SELECT_COLS} FROM groupchat_notification_recovery g \
              WHERE completed_at_ms IS NOT NULL AND EXISTS ( \

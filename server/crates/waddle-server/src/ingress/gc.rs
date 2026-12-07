@@ -487,7 +487,6 @@ mod tests {
     async fn sqlite_ingress_unattested_boot_gc_reclaims_nothing() {
         let directory = tempfile::tempdir().expect("SQLite directory");
         let config = crate::db::DatabaseConfig::new(
-            crate::db::DatabaseDriver::Sqlite,
             directory
                 .path()
                 .join("gc.db")

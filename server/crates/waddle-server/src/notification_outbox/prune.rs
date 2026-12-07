@@ -4,10 +4,8 @@ use super::{
     NotificationOutboxError, NotificationOutboxPruneOutcome, NotificationOutboxStore, Row,
     STATUS_FAILED, STATUS_PUBLISHED,
 };
-use crate::db::DatabaseDriver;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::ALIAS_RETENTION;
-use crate::ingress_substrate::{DefinerApiCandidateContext, PreparedAttestedReceiptWriter};
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
 
@@ -56,7 +54,7 @@ impl NotificationOutboxStore {
         let jobs_deleted = self
             .prune_jobs_before(cutoff_ms, tail_cutoff, batch_size, has_foundation, mode)
             .await?;
-        let (mut tx, _prepared) = self.begin_prune_transaction(mode).await?;
+        let mut tx = self.begin_prune_transaction(mode).await?;
         tx.execute("DELETE FROM notification_outbox_lineage WHERE settled_at_ms IS NOT NULL AND settled_at_ms < ? AND NOT EXISTS (SELECT 1 FROM notification_candidates WHERE delivery_id = notification_outbox_lineage.candidate_delivery_id) AND NOT EXISTS (SELECT 1 FROM notification_outbox WHERE job_id = notification_outbox_lineage.job_id)",
             crate::db_params![tail_cutoff]).await?;
         tx.commit().await?;
@@ -74,17 +72,9 @@ impl NotificationOutboxStore {
         has_foundation: bool,
         mode: PruneMode<'_>,
     ) -> Result<u64, NotificationOutboxError> {
-        let (mut tx, prepared) = self.begin_prune_transaction(mode).await?;
-        let api = prepared
-            .as_ref()
-            .and_then(DefinerApiCandidateContext::from_prepared);
+        let mut tx = self.begin_prune_transaction(mode).await?;
         let foundation_guard = if has_foundation {
-            if let Some(api) = api.as_ref() {
-                format!(
-                    "AND NOT {}(notification_candidates.delivery_id, FALSE)",
-                    api.qualified_function("waddle_ingress_descendant_exists")
-                )
-            } else {
+            {
                 "AND NOT EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = notification_candidates.delivery_id)".to_owned()
             }
         } else {
@@ -137,15 +127,11 @@ impl NotificationOutboxStore {
         let class: String = row.get(6)?;
         let delivery: Option<String> = row.get(7)?;
         let identity = "recipient_bare_jid = ? AND conversation_jid = ? AND sender_jid = ? AND thread_id = ? AND stanza_id_by = ? AND stanza_id = ? AND class = ?";
-        let (mut tx, prepared) = self.begin_prune_transaction(mode).await?;
-        let api = prepared
-            .as_ref()
-            .and_then(DefinerApiCandidateContext::from_prepared);
-        prelock_prune_ancestry(&mut tx, api.as_ref(), delivery.as_deref(), has_foundation).await?;
-        let lock = prune_row_lock(tx.driver());
+        let mut tx = self.begin_prune_transaction(mode).await?;
+        prelock_prune_ancestry(&mut tx, delivery.as_deref(), has_foundation).await?;
         let mut rows = tx
             .query(
-                &format!("SELECT delivery_id FROM notification_candidates WHERE {identity}{lock}"),
+                &format!("SELECT delivery_id FROM notification_candidates WHERE {identity}"),
                 crate::db_params![
                     &recipient,
                     &conversation,
@@ -164,13 +150,7 @@ impl NotificationOutboxStore {
         drop(rows);
         // Recheck after the child lock. Any newly discovered canonical parent
         // is acquired NOWAIT, so this lock cannot introduce an inverted wait.
-        prelock_prune_ancestry(
-            &mut tx,
-            api.as_ref(),
-            current_delivery.as_deref(),
-            has_foundation,
-        )
-        .await?;
+        prelock_prune_ancestry(&mut tx, current_delivery.as_deref(), has_foundation).await?;
         let deleted = tx
             .execute(
                 &format!("DELETE FROM notification_candidates WHERE {identity} AND {guards}"),
@@ -199,17 +179,9 @@ impl NotificationOutboxStore {
         has_foundation: bool,
         mode: PruneMode<'_>,
     ) -> Result<u64, NotificationOutboxError> {
-        let (mut tx, prepared) = self.begin_prune_transaction(mode).await?;
-        let api = prepared
-            .as_ref()
-            .and_then(DefinerApiCandidateContext::from_prepared);
+        let mut tx = self.begin_prune_transaction(mode).await?;
         let foundation_guard = if has_foundation {
-            if let Some(api) = api.as_ref() {
-                format!(
-                    "AND NOT {}(notification_outbox.job_id, FALSE)",
-                    api.qualified_function("waddle_ingress_descendant_exists")
-                )
-            } else {
+            {
                 "AND NOT EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = notification_outbox.job_id)".to_owned()
             }
         } else {
@@ -251,15 +223,11 @@ impl NotificationOutboxStore {
         has_foundation: bool,
         mode: PruneMode<'_>,
     ) -> Result<u64, NotificationOutboxError> {
-        let (mut tx, prepared) = self.begin_prune_transaction(mode).await?;
-        let api = prepared
-            .as_ref()
-            .and_then(DefinerApiCandidateContext::from_prepared);
-        prelock_prune_ancestry(&mut tx, api.as_ref(), Some(job), has_foundation).await?;
-        let lock = prune_row_lock(tx.driver());
+        let mut tx = self.begin_prune_transaction(mode).await?;
+        prelock_prune_ancestry(&mut tx, Some(job), has_foundation).await?;
         let mut rows = tx
             .query(
-                &format!("SELECT job_id FROM notification_outbox WHERE job_id = ?{lock}"),
+                "SELECT job_id FROM notification_outbox WHERE job_id = ?",
                 crate::db_params![job],
             )
             .await?;
@@ -267,7 +235,7 @@ impl NotificationOutboxStore {
             return Ok(0);
         }
         drop(rows);
-        prelock_prune_ancestry(&mut tx, api.as_ref(), Some(job), has_foundation).await?;
+        prelock_prune_ancestry(&mut tx, Some(job), has_foundation).await?;
         // Transfer exact completed-owner authority before deleting its last row.
         // This and DELETE roll back together; foreign stores remain conservative.
         crate::push_service::acknowledge_completed_outbox_tx(&mut tx, job).await?;
@@ -284,19 +252,13 @@ impl NotificationOutboxStore {
     async fn begin_prune_transaction(
         &self,
         mode: PruneMode<'_>,
-    ) -> Result<
-        (
-            EnteredTransaction<'_>,
-            Option<PreparedAttestedReceiptWriter>,
-        ),
-        NotificationOutboxError,
-    > {
+    ) -> Result<EnteredTransaction<'_>, NotificationOutboxError> {
         let timeout = std::time::Duration::from_millis(100);
         tokio::time::timeout(timeout, async {
             let _ = mode;
             let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
             crate::ingress_uow::bound_raw_transaction(&mut tx).await?;
-            Ok::<_, NotificationOutboxError>((tx, None))
+            Ok::<_, NotificationOutboxError>(tx)
         })
         .await
         .map_err(|_| IngressUowError::Timeout)?
@@ -306,8 +268,7 @@ impl NotificationOutboxStore {
         &self,
         mode: PruneMode<'_>,
     ) -> Result<bool, NotificationOutboxError> {
-        let (mut tx, prepared) = self.begin_prune_transaction(mode).await?;
-        let _ = prepared;
+        let mut tx = self.begin_prune_transaction(mode).await?;
         let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
         let mut rows = tx.query(sql, ()).await?;
         let exists = rows.next().await?.is_some();
@@ -317,23 +278,14 @@ impl NotificationOutboxStore {
     }
 }
 
-fn prune_row_lock(_driver: DatabaseDriver) -> &'static str {
-    {
-        ""
-    }
-}
-
 async fn prelock_prune_ancestry(
     tx: &mut EnteredTransaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
     identity: Option<&str>,
     has_foundation: bool,
 ) -> Result<(), NotificationOutboxError> {
     if has_foundation {
         if let Some(id) = identity.and_then(|value| uuid::Uuid::parse_str(value).ok()) {
-            if let Some(api) = api {
-                EffectDescendantRepository::lock_all_with_candidate_api(tx, api, id).await?;
-            } else {
+            {
                 EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
             }
         }

@@ -184,7 +184,6 @@ pub(super) async fn collect_expired(
     limit: u32,
 ) -> Result<ObserverRetentionBatch, ObservationError> {
     let cutoff_ms = now_ms.saturating_sub(OBSERVER_HISTORY_RETENTION.num_milliseconds());
-    let _driver = tx.driver();
     let mut batch = ObserverRetentionBatch::default();
     let remaining = |batch: &ObserverRetentionBatch| {
         u32::try_from(u64::from(limit).saturating_sub(batch.total())).unwrap_or(0)

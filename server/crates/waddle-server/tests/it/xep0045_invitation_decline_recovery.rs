@@ -61,11 +61,7 @@ async fn wait_for_pass(
 }
 
 async fn age_nonterminal_rows(fixture: &IngressFixture) {
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => {
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL"
-        }
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     fixture
         .execute(
             sql,
@@ -105,12 +101,9 @@ async fn muc_decline_recovery(
     reinvited: bool,
 ) {
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared database pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database pool"),
     );
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let (state, authority) =

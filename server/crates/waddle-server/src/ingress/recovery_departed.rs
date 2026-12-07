@@ -248,7 +248,7 @@ async fn settle_proven_departures(
             continue;
         };
         if !probed.iter().any(|(candidate, _)| candidate == room) {
-            let authority = resolve_authority(&registry, deps, room).await;
+            let authority = resolve_authority(&registry, room).await;
             probed.push((room.clone(), authority));
         }
         let Some((_, authority)) = probed.iter().find(|(candidate, _)| candidate == room) else {
@@ -286,7 +286,7 @@ async fn settle_proven_departures(
             // on the local path, so a resource that rejoined inside that
             // window keeps its copy; the hosting state on the unhosted path,
             // so a room that came back decides its own roster instead.
-            let rechecked = recheck_departed(&registry, deps, room, roster, probed.departed).await;
+            let rechecked = recheck_departed(&registry, room, roster, probed.departed).await;
             if matches!(
                 rechecked.classification,
                 AttemptClassification::Inconclusive
@@ -428,13 +428,6 @@ async fn commit_departed(
     .await
     {
         Ok(settled) => settled,
-        Err(error) if lost_room_claim(&error) => {
-            tracing::debug!(
-                %room,
-                "departed-occupant settlement lost the room claim fence before it committed"
-            );
-            return Ok(None);
-        }
         Err(error) => return Err(error),
     };
     let copies = u64::try_from(departed.len()).unwrap_or(u64::MAX);
@@ -485,7 +478,6 @@ pub(super) enum RoomAuthority {
 
 pub(super) async fn resolve_authority(
     registry: &ActorRef<RoomRegistryActor>,
-    deps: &Deps<'_>,
     room: &BareJid,
 ) -> RoomAuthority {
     let actor = match registry
@@ -498,46 +490,12 @@ pub(super) async fn resolve_authority(
         Ok(Some(actor)) => actor,
         // A room this node does not host says nothing about its roster by
         // itself — only the ownership record can say whether ANY node does.
-        Ok(None) => return hosted_elsewhere(deps, room).await,
+        Ok(None) => return RoomAuthority::Unhosted,
         Err(error) => {
             tracing::debug!(%room, ?error, "departed-occupant probe could not resolve the room");
             return RoomAuthority::Unreadable;
         }
     };
-    let Some(store) = durable_room_store(deps) else {
-        return RoomAuthority::Local { actor, fence: None };
-    };
-    proven_fence(actor, store, room).await
-}
-
-/// Whether a room this node does not host is hosted by anybody else.
-///
-/// Without clustering there is no other node, so a room the local registry
-/// does not know is hosted nowhere.
-async fn hosted_elsewhere(_deps: &Deps<'_>, _room: &BareJid) -> RoomAuthority {
-    RoomAuthority::Unhosted
-}
-
-/// Without clustering nothing asserts a room claim, so no error can mean this.
-pub(super) fn lost_room_claim(_error: &IngressUowError) -> bool {
-    false
-}
-
-/// The durable MUC room-ownership store this node was built with.
-type DurableRoomStore = std::sync::Arc<dyn waddle_xmpp::muc::MucDurableStore>;
-
-/// Room claim fences are minted only by the durable MUC store, which exists
-/// only behind the `clustering` feature; without it a local actor is the only
-/// incarnation there can be.
-fn durable_room_store(_deps: &Deps<'_>) -> Option<DurableRoomStore> {
-    None
-}
-
-async fn proven_fence(
-    actor: ActorRef<RoomActor>,
-    _store: DurableRoomStore,
-    _room: &BareJid,
-) -> RoomAuthority {
     RoomAuthority::Local { actor, fence: None }
 }
 
@@ -561,13 +519,12 @@ struct RecheckedDeparted {
 /// pass asks its roster instead.
 async fn recheck_departed(
     registry: &ActorRef<RoomRegistryActor>,
-    deps: &Deps<'_>,
     room: &BareJid,
     roster: Option<&ActorRef<RoomActor>>,
     departed: Vec<FullJid>,
 ) -> RecheckedDeparted {
     let Some(actor) = roster else {
-        return match resolve_authority(registry, deps, room).await {
+        return match resolve_authority(registry, room).await {
             RoomAuthority::Unhosted => RecheckedDeparted {
                 occupants: departed,
                 classification: AttemptClassification::Evaluable,

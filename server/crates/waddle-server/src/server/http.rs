@@ -8,7 +8,6 @@ use crate::db::blocking::DatabaseBlockingStorage;
 use crate::db::lineage::DurableStore;
 use crate::db::lineage::LineageReport;
 use crate::db::Database;
-use crate::db::DatabaseDriver;
 use crate::destination::FederationDisabled;
 use crate::dnd_projection::DndProjectionStore;
 use crate::dnd_reader::PepDndReader;
@@ -2063,11 +2062,9 @@ async fn ensure_ingress_storage_colocation(
     database_url: Option<&str>,
     global: &Database,
 ) -> Result<()> {
-    match global.driver() {
-        DatabaseDriver::Sqlite => {
-            if database_url.is_some_and(|url| url != global.database_url()) {
-                return Err(IngressColocationError::SqliteDatabase.into());
-            }
+    {
+        if database_url.is_some_and(|url| url != global.database_url()) {
+            return Err(IngressColocationError::SqliteDatabase.into());
         }
     }
     Ok(())

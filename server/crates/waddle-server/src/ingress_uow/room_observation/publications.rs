@@ -64,10 +64,7 @@ async fn load_locked(
     id: &Uuid,
     subscription: &RoomObservationSubscription,
 ) -> Result<Option<StoredPublication>, ObservationError> {
-    let sql = locked(
-        "SELECT id, source_key, plugin_id, generation, identity, room_jid, revision, source_json, payload_json, status FROM extension_room_publications WHERE id = ?",
-        tx.transaction_mut().driver(),
-    );
+    let sql = locked("SELECT id, source_key, plugin_id, generation, identity, room_jid, revision, source_json, payload_json, status FROM extension_room_publications WHERE id = ?");
     let mut rows = tx
         .transaction_mut()
         .query(&sql, crate::db_params![id.to_string()])

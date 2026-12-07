@@ -1,4 +1,4 @@
-use super::{debug, info, DatabaseDriver, PendingStorageError};
+use super::{debug, info, PendingStorageError};
 use waddle_db::{Database, IntoParams, Rows, Value};
 
 pub(super) const LEGACY_MAM_CLEANUP_MARKER: &str = "legacy_mam_query_frames_v1";
@@ -46,10 +46,8 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), PendingStorageE
     }
 }
 
-fn timestamp_millis_sql_type(driver: DatabaseDriver) -> &'static str {
-    match driver {
-        DatabaseDriver::Sqlite => "INTEGER",
-    }
+fn timestamp_millis_sql_type() -> &'static str {
+    "INTEGER"
 }
 
 async fn startup_migration_marker_completed(
@@ -75,12 +73,8 @@ async fn mark_startup_migration_completed(
     storage: &OwnerSchemaDb<'_>,
     marker: &str,
 ) -> Result<(), PendingStorageError> {
-    let sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "INSERT OR IGNORE INTO pending_delivery_startup_migrations (name, completed_at) \
-             VALUES (?, ?)"
-        }
-    };
+    let sql = "INSERT OR IGNORE INTO pending_delivery_startup_migrations (name, completed_at) \
+             VALUES (?, ?)";
     storage
         .execute(
             sql,
@@ -213,7 +207,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
     // `sm_persistence/schema.rs` already uses this driver-aware
     // selector for the same reason. SQLite `INTEGER` is dynamic-width,
     // so the same DDL stays correct there.
-    let bigint = timestamp_millis_sql_type(storage.db.driver());
+    let bigint = timestamp_millis_sql_type();
     storage
         .execute(
             &format!(
@@ -262,11 +256,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
     // recent versions (SQLite ≥ 3.35.0, Postgres ≥ 9.6); for older
     // SQLite we fall through to a tolerant ALTER + best-effort
     // ignore of the "duplicate column" error.
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "ALTER TABLE pending_delivery ADD COLUMN outbound_sequence INTEGER"
-        }
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN outbound_sequence INTEGER";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         // SQLite's `ALTER TABLE … ADD COLUMN` is not idempotent
         // and reports "duplicate column name" when the column
@@ -281,11 +271,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
             return Err(error);
         }
     }
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "ALTER TABLE pending_delivery ADD COLUMN notification_outboxed_at_ms INTEGER"
-        }
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN notification_outboxed_at_ms INTEGER";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let msg = error.to_string().to_lowercase();
         if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -301,9 +287,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
     // in-flight non-SM (`transient:`) flush — whose synthetic session
     // id is never in the live-set — cannot have its claims stolen
     // mid-flush by an overlapping janitor pass.
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => "ALTER TABLE pending_delivery ADD COLUMN claimed_at_ms INTEGER",
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN claimed_at_ms INTEGER";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let msg = error.to_string().to_lowercase();
         if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -312,9 +296,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
             return Err(error);
         }
     }
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => "ALTER TABLE pending_delivery ADD COLUMN claim_token TEXT",
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN claim_token TEXT";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let message = error.to_string().to_lowercase();
         if !message.contains("duplicate column") && !message.contains("already exists") {
@@ -324,11 +306,8 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
     // Pre-reservation claims have unknown offer status. Preserve them rather
     // than infer that an already queued, unsequenced row was never offered.
     // Every new claim explicitly initializes this reservation marker to zero.
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "ALTER TABLE pending_delivery ADD COLUMN claim_offered INTEGER NOT NULL DEFAULT 1"
-        }
-    };
+    let alter_sql =
+        "ALTER TABLE pending_delivery ADD COLUMN claim_offered INTEGER NOT NULL DEFAULT 1";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let message = error.to_string().to_lowercase();
         if !message.contains("duplicate column") && !message.contains("already exists") {
@@ -360,9 +339,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
     // (nullable, unpopulated) avoids a second migration once that
     // machinery lands, without pretending same-node-only Slice 5 needs
     // them populated yet.
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => "ALTER TABLE pending_delivery ADD COLUMN origin_stream_id TEXT",
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN origin_stream_id TEXT";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let msg = error.to_string().to_lowercase();
         if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -371,9 +348,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
             return Err(error);
         }
     }
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => "ALTER TABLE pending_delivery ADD COLUMN inbound_seq INTEGER",
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN inbound_seq INTEGER";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let msg = error.to_string().to_lowercase();
         if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -382,9 +357,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
             return Err(error);
         }
     }
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => "ALTER TABLE pending_delivery ADD COLUMN pair_sequence INTEGER",
-    };
+    let alter_sql = "ALTER TABLE pending_delivery ADD COLUMN pair_sequence INTEGER";
     if let Err(error) = storage.execute(alter_sql, ()).await {
         let msg = error.to_string().to_lowercase();
         if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -466,7 +439,7 @@ async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageErr
 async fn ensure_startup_migration_marker_table(
     storage: &OwnerSchemaDb<'_>,
 ) -> Result<(), PendingStorageError> {
-    let completed_at_type = timestamp_millis_sql_type(storage.db.driver());
+    let completed_at_type = timestamp_millis_sql_type();
     storage
         .execute(
             &format!(

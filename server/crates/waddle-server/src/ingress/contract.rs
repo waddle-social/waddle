@@ -29,8 +29,6 @@ use super::{SmIngressId, WireHandledCount};
 pub enum IngressStartupError {
     #[error(transparent)]
     Config(#[from] IngressConfigError),
-    #[error("clustered ingress requires the canonical node identity")]
-    NodeIdentityMissing,
     #[error("failed to open the dedicated ingress pool")]
     Pool(#[source] DatabaseError),
     #[error("receipt continuation fatal fence was already bound")]
@@ -66,7 +64,6 @@ pub struct IngressAuthority {
     pub(in crate::ingress) gc_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(in crate::ingress) admission: Arc<RwLock<bool>>,
     pub(in crate::ingress) executing: RwLock<bool>,
-    pub(in crate::ingress) clustered: bool,
     pub(in crate::ingress) streams: StdMutex<HashMap<SmSessionId, Weak<RwLock<()>>>>,
     pub(in crate::ingress) retirement_cursor: Mutex<Option<SmSessionId>>,
     pub(in crate::ingress) frame_receipt_retries:
@@ -215,7 +212,6 @@ impl IngressAuthority {
         database: Database,
         lineage: LineageConfig,
     ) -> Result<Self, IngressStartupError> {
-        let clustered = false;
         let uow = IngressUnitOfWork::open(database.clone(), lineage)?;
         // Probe the epoch and lineage before publishing a usable authority. A
         // lineage attestation failure is not fatal at boot: the readiness gate
@@ -261,7 +257,6 @@ impl IngressAuthority {
             gc_task: Mutex::new(Some(gc_task)),
             admission,
             executing: RwLock::new(true),
-            clustered,
             receipt_custody,
             streams: StdMutex::new(HashMap::new()),
             #[cfg(test)]
@@ -317,7 +312,6 @@ impl IngressAuthority {
             gc_task: Mutex::new(None),
             admission,
             executing: RwLock::new(true),
-            clustered: false,
             receipt_custody,
             streams: StdMutex::new(HashMap::new()),
             #[cfg(test)]
@@ -470,11 +464,8 @@ impl IngressAuthority {
                 .uow
                 .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
                 .await?;
-            let Some(id) = SmIngressStreamRepository::lookup_unclaimed_for_retirement(
-                &mut transaction,
-                stream_id,
-            )
-            .await?
+            let Some(id) =
+                SmIngressStreamRepository::lookup_unclaimed(&mut transaction, stream_id).await?
             else {
                 transaction.commit().await?;
                 return Ok(IngressRetirementOutcome::StreamMissing);
@@ -588,8 +579,8 @@ impl IngressAuthority {
         }
         let mut execution_deps = deps.clone();
         execution_deps.ingress_delivery_stop = Some(self.force_stop.clone());
-        // A missing lifecycle fence or clustered node keeps the existing path.
-        if self.clustered || !self.receipt_custody.has_fatal_fence() {
+        // A missing lifecycle fence keeps the existing path.
+        if !self.receipt_custody.has_fatal_fence() {
             return execute::execute_effects_with_writer(
                 &self.uow,
                 &self.database,

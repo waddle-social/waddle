@@ -1,4 +1,4 @@
-use super::{info, DatabaseDriver, InboxStorageError};
+use super::{info, InboxStorageError};
 use crate::db::{Database, IntoParams, Rows};
 
 /// SQLite schema access retains the inbox store's existing per-call pool
@@ -44,13 +44,11 @@ impl OwnerSchemaDb<'_> {
 }
 
 pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), InboxStorageError> {
-    match db.driver() {
-        DatabaseDriver::Sqlite => initialize_sqlite(&OwnerSchemaDb { db }).await,
-    }
+    initialize_sqlite(&OwnerSchemaDb { db }).await
 }
 
 async fn initialize_sqlite(storage: &OwnerSchemaDb<'_>) -> Result<(), InboxStorageError> {
-    let i64_type = crate::db::i64_sql_type(storage.db.driver());
+    let i64_type = crate::db::i64_sql_type();
 
     // Check if the table already exists with the old schema (missing thread_id column).
     let needs_migration = needs_thread_migration(storage).await?;
@@ -292,7 +290,7 @@ async fn recovery_column_present_sqlite(
 async fn migrate_inbox_call_thread_columns(
     storage: &OwnerSchemaDb<'_>,
 ) -> Result<(), InboxStorageError> {
-    let i64_type = crate::db::i64_sql_type(storage.db.driver());
+    let i64_type = crate::db::i64_sql_type();
     // (column, SQL type) for the four call-thread columns.
     let columns: [(&str, &str); 5] = [
         ("call_thread_kind", "TEXT"),
@@ -372,10 +370,6 @@ async fn column_present_sqlite(
 
 /// Returns true if inbox_entries exists but lacks the thread_id column.
 async fn needs_thread_migration(storage: &OwnerSchemaDb<'_>) -> Result<bool, InboxStorageError> {
-    if storage.db.driver() != DatabaseDriver::Sqlite {
-        return Ok(false);
-    }
-
     let mut rows = storage
         .query(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='inbox_entries'",

@@ -2,39 +2,13 @@
 //!
 //! Only a fresh bind publishes a generation. Resume and remote-resource refresh
 //! may verify an existing generation, but must never make an old one current.
-//! Room commits hold the matching row lock until their projection transaction
-//! commits, so a bind replacement cannot overtake an authorized old join.
+//! Room commits verify the generation inside their projection transaction, so
+//! a bind replacement cannot overtake an authorized old join.
 
 use jid::FullJid;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
-use crate::db::{Database, DatabaseDriver, DatabaseError, Transaction};
-
-/// Held only through synchronous registry publication, never actor or relay
-/// awaits. The caller retains its per-JID bind gate and rechecks durable
-/// authority after asynchronous admission. SQLite uses that gate without a
-/// database writer lock across nested actor calls.
-pub struct CurrentGenerationGuard<'a> {
-    _transaction: Option<Transaction<'a>>,
-}
-
-pub async fn acquire_current<'a>(
-    db: &'a Database,
-    jid: &FullJid,
-    generation: OccupancySessionGeneration,
-) -> Result<Option<CurrentGenerationGuard<'a>>, DatabaseError> {
-    if db.driver() == DatabaseDriver::Sqlite {
-        return Ok(is_current(db, jid, generation)
-            .await?
-            .then_some(CurrentGenerationGuard { _transaction: None }));
-    }
-    let mut transaction = db.begin().await?;
-    Ok(lock_current(&mut transaction, jid, generation)
-        .await?
-        .then_some(CurrentGenerationGuard {
-            _transaction: Some(transaction),
-        }))
-}
+use crate::db::{Database, DatabaseError};
 
 pub async fn publish(
     db: &Database,
@@ -48,11 +22,7 @@ pub async fn publish(
         crate::db_params![jid.to_string(), generation.to_string()],
     )
     .await?;
-    let sql = match tx.driver() {
-        DatabaseDriver::Sqlite => {
-            "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ?"
-        }
-    };
+    let sql = "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ?";
     let mut rows = tx.query(sql, crate::db_params![jid.to_string()]).await?;
     let row = rows.next().await?.ok_or_else(|| {
         DatabaseError::QueryFailed("occupancy authority disappeared during bind".to_owned())
@@ -121,27 +91,6 @@ pub async fn is_current(
     Ok(rows.next().await?.is_some())
 }
 
-/// Verify under the caller's transaction. SQLite callers must begin with
-/// `begin_immediate`; PostgreSQL holds a row SHARE lock through commit.
-pub(crate) async fn lock_current(
-    tx: &mut Transaction<'_>,
-    jid: &FullJid,
-    generation: OccupancySessionGeneration,
-) -> Result<bool, DatabaseError> {
-    let sql = match tx.driver() {
-        DatabaseDriver::Sqlite => {
-            "SELECT 1 FROM xmpp_occupancy_authority WHERE full_jid = ? AND generation = ?"
-        }
-    };
-    let mut rows = tx
-        .query(
-            sql,
-            crate::db_params![jid.to_string(), generation.to_string()],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,9 +124,5 @@ mod tests {
         );
         assert!(!is_current(&db, &jid, departed).await.unwrap());
         assert!(is_current(&db, &jid, replacement).await.unwrap());
-        let mut tx = db.begin_immediate().await.unwrap();
-        assert!(!lock_current(&mut tx, &jid, departed).await.unwrap());
-        assert!(lock_current(&mut tx, &jid, replacement).await.unwrap());
-        tx.commit().await.unwrap();
     }
 }

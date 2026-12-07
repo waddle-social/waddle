@@ -67,9 +67,7 @@ fn offline_submission(fixture: &IngressFixture, origin: &str) -> IngressSubmissi
     submission
 }
 async fn backdate_pending(fixture: &IngressFixture) {
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     // The existing XEP-0203 serializer emits whole-second UTC stamps.
     fixture
         .execute(

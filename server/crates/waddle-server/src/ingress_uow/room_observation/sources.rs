@@ -15,7 +15,7 @@ use waddle_xmpp::xep::xep0308;
 use waddle_xmpp_core::xep0359;
 use xmpp_parsers::message::Message;
 
-use crate::db::{DatabaseDriver, Row};
+use crate::db::Row;
 use crate::ingress_substrate::EffectReceiptKind;
 use crate::ingress_uow::{
     EffectDescendantRepository, EffectReceiptRepository, IngressUowTransaction,
@@ -30,7 +30,7 @@ pub(super) struct StoredSource {
     pub retracted: bool,
 }
 
-pub(super) fn locked(sql: &'static str, _driver: DatabaseDriver) -> String {
+pub(super) fn locked(sql: &'static str) -> String {
     {
         sql.to_string()
     }
@@ -213,10 +213,7 @@ pub(super) async fn sync_configured(
                 crate::db_params![muc_domain.as_str(), observer.plugin.as_str(), generation, observer.identity.as_str(), &scope_json, max_concurrent],
             )
             .await?;
-        let sql = locked(
-            "SELECT generation, identity, scope_json, max_concurrent FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?",
-            tx.transaction_mut().driver(),
-        );
+        let sql = locked("SELECT generation, identity, scope_json, max_concurrent FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?");
         let mut rows = tx
             .transaction_mut()
             .query(
@@ -267,9 +264,7 @@ pub(super) async fn active_subscription(
 ) -> Result<bool, ObservationError> {
     // The observer is the one of the tenant that runs the room: its MUC
     // service is the room's domain.
-    let sql = {
-        "SELECT generation, identity, scope_json FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?"
-    };
+    let sql = "SELECT generation, identity, scope_json FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?";
     let mut rows = tx
         .transaction_mut()
         .query(
@@ -309,10 +304,7 @@ pub(super) async fn load_source(
     tx: &mut IngressUowTransaction<'_>,
     key: MessageKey,
 ) -> Result<Option<StoredSource>, ObservationError> {
-    let sql = locked(
-        "SELECT source_key, source_json, retracted FROM extension_room_sources WHERE source_key = ?",
-        tx.transaction_mut().driver(),
-    );
+    let sql = locked("SELECT source_key, source_json, retracted FROM extension_room_sources WHERE source_key = ?");
     let mut rows = tx
         .transaction_mut()
         .query(&sql, crate::db_params![key.to_storage().to_string()])
@@ -740,10 +732,7 @@ pub(super) async fn retract(
     }
     let roots = roots_for_target(tx, room, &target.id).await?;
     let locked_keys = prelock_sources(tx, &roots, &[]).await?;
-    let sql = locked(
-        "SELECT source_key, source_json, retracted FROM extension_room_sources WHERE room_jid = ? AND (root_stanza_id = ? OR revision_stanza_id = ?)",
-        tx.transaction_mut().driver(),
-    );
+    let sql = locked("SELECT source_key, source_json, retracted FROM extension_room_sources WHERE room_jid = ? AND (root_stanza_id = ? OR revision_stanza_id = ?)");
     let mut rows = tx
         .transaction_mut()
         .query(
