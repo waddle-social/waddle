@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943773,
+    "build": 29943911,
     "version": "0.1.0",
-    "length": 55236998,
-    "edSignature": "/XzuyowZIkdPp7Buo+o8nLpMt60nUGu/ZNTvGrkVnZNOnnAnFu/k3553qDcyFN7FwxmF5DU7fbix53SFI17RBA==",
+    "length": 55234042,
+    "edSignature": "C8CbmP7LJSii8XBFdklEP6Ad6Ms+/3cfcyo0vzZ15ee7egwkcp++JmvMdGm4Bb2Q4O7m4PasMo2gh4lFYp5zCA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943773-52f2376/waddle-macos.dmg",
-    "notes": "refactor(server): extract waddle-permissions crate into domain nix layer (#3400)",
-    "publishedAt": "2026-12-07T07:03:19.804Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943911-6ad8ccb/waddle-macos.dmg",
+    "notes": "fix(xmpp-client): stop stamping origin-id on messages (#3406)",
+    "publishedAt": "2026-12-07T09:19:23.874Z"
   }
 }
