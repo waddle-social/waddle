@@ -43,7 +43,7 @@ pub(super) async fn handle_group_dm_mediated_invite(
     let room_jid = incoming.to.as_ref()?.to_bare();
     if !state
         .tenant_of(&bound_jid.to_bare())
-        .is_muc(room_jid.domain())
+        .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
     {
         return None;
     }
@@ -108,7 +108,11 @@ pub(super) async fn handle_group_dm_mediated_invite(
             "Only group-DM members may invite people.",
         )]);
     }
-    let invitee_blocklist =
+    // An invitee at no tenant this process serves keeps no blocklist here;
+    // the invite's validation below decides for it.
+    let invitee_blocklist = if state.tenant_of(&invitee).is_none() {
+        waddle_xmpp::protocol::Blocklist::empty()
+    } else {
         match crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(
             state, &invitee,
         )
@@ -125,7 +129,8 @@ pub(super) async fn handle_group_dm_mediated_invite(
                 deps.effects.fail_plan(PlanFailure::InvitePrerequisiteRead);
                 return Some(vec![]);
             }
-        };
+        }
+    };
     if invitee_blocklist.contains_jid(&jid::Jid::from(bound_jid.clone())) {
         retain_group_dm_replay_actor(incoming, bound_jid, &room_jid, &invitee, &room_actor, deps);
         return Some(vec![]);

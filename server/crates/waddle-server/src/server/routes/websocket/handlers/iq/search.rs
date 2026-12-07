@@ -271,8 +271,20 @@ pub(super) async fn handle_user_search_iq(
                     bad_request_iq_error("Malformed IQ payload."),
                 )];
             }
+            // The accounts of `domain` are on its tenant's database (ADR-0022).
+            let tenant = state
+                .tenant_for_domain(domain)
+                .unwrap_or_else(|| state.default_tenant());
+            let Some(accounts_db) = state.account_db_for(&tenant) else {
+                return vec![build_iq_error_xml_typed(
+                    iq.id(),
+                    response_from,
+                    response_to,
+                    internal_server_error_iq_error("Internal server error."),
+                )];
+            };
             let users = match crate::auth::directory::search_local_accounts(
-                state.deps.app_state.db_pool.global_actor(),
+                accounts_db.global_actor(),
                 domain,
                 term,
                 50,

@@ -124,7 +124,12 @@ impl RecoveryWork {
         )
         .await;
         // The recipient's own tenant stamps what it is handed.
-        let recipient_tenant = self.state.tenant_of(&self.recipient);
+        // A recipient at no served tenant (one a reload removed) is handed
+        // nothing: its stores refuse, and no other tenant stamps for it.
+        let Some(recipient_tenant) = self.state.tenant_of(&self.recipient) else {
+            warn!(recipient = %self.recipient, "pending recovery skipped: the recipient's tenant is not served");
+            return self;
+        };
         let ingress = self.state.ingress_for(&recipient_tenant);
         let resolver = MamArchiveResolver {
             mam_storage: mam_storage.clone(),

@@ -38,7 +38,7 @@ pub(super) async fn handle_muc_direct_message(
         && target.resource().is_none()
         && state
             .tenant_of(&bound_jid.to_bare())
-            .is_muc(target.domain())
+            .is_some_and(|tenant| tenant.is_muc(target.domain()))
         && matches!(incoming.type_, MessageType::Chat | MessageType::Normal)
     {
         // XEP-0045 message business rules permit bad-request for an improperly
@@ -67,7 +67,7 @@ async fn handle_muc_private_message(
     let room_jid = target_occupant_jid.to_bare();
     if !state
         .tenant_of(&bound_jid.to_bare())
-        .is_muc(room_jid.domain())
+        .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
     {
         return None;
     }
@@ -478,7 +478,7 @@ async fn handle_muc_mediated_decline(
     let room_jid = incoming.to.as_ref()?.to_bare();
     if !state
         .tenant_of(&bound_jid.to_bare())
-        .is_muc(room_jid.domain())
+        .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
     {
         return None;
     }

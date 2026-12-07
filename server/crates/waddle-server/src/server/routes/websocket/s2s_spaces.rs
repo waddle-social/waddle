@@ -610,7 +610,7 @@ pub(super) fn bookmarked_room(
     // A room of a MUC service of this process: the Space's own tenant's,
     // since a Space bookmarks only rooms its tenant's sessions could name.
     let at_muc = state
-        .tenant_for_address(&room)
+        .tenant_of(&room)
         .is_some_and(|tenant| tenant.is_muc(room.domain()));
     (room.node().is_some() && at_muc).then_some(room)
 }
@@ -1598,6 +1598,10 @@ impl LocalSpaces for WebSocketLocalSpaces {
             || BareJid::from(state.default_tenant().account_domain().clone()),
             Jid::to_bare,
         );
+        // A service no tenant of this process runs is not one here.
+        if state.tenant_of(&host).is_none() {
+            return SpaceReply::Ordinary(refuse(iq, unavailable()));
+        }
         let Some(witness) = principal_witness(&state, &host, &account, &evidence)
             .filter(PrincipalWitness::grants_honoured)
         else {
@@ -1615,7 +1619,7 @@ impl LocalSpaces for WebSocketLocalSpaces {
             .map(Jid::to_bare)
             .filter(|to| {
                 state
-                    .tenant_for_address(to)
+                    .tenant_of(to)
                     .is_some_and(|tenant| tenant.services().spaces == to.domain().as_str())
             })
         else {

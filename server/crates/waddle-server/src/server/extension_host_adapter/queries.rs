@@ -33,7 +33,7 @@ impl ExtensionHostAdapter {
         };
         let (Some(scope), Some(tenant)) = (
             self.state.deps.app_state.tenant_scope_for_account(&account),
-            self.state.tenant_for_address(&account),
+            self.state.tenant_of(&account),
         ) else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };

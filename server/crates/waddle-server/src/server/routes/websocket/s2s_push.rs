@@ -85,7 +85,7 @@ impl RemotePushPublisher for S2sPushPublisher {
         // The recipient's own tenant publishes, from its domain, and
         // classifies the service: another tenant's Push Service is never a
         // remote one. A recipient no tenant serves publishes nowhere.
-        let Some(tenant) = state.tenant_for_address(&publication.recipient) else {
+        let Some(tenant) = state.tenant_of(&publication.recipient) else {
             return RemotePushPublishOutcome::Refused;
         };
         let home = tenant.domain();

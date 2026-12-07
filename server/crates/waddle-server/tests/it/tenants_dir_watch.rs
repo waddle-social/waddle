@@ -83,12 +83,12 @@ impl Recorder {
 
 #[async_trait::async_trait]
 impl TenantStorageProvisioner for Recorder {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
         *self
             .ensured
             .lock()
             .expect("lock")
-            .entry(tenant_id.to_string())
+            .entry(tenant.tenant_id.to_string())
             .or_default() += 1;
         Ok(())
     }

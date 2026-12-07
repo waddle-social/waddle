@@ -1155,7 +1155,9 @@ impl Asked<'_> {
             .map_or_else(|| self.account.to_string(), |node| node.to_string());
         let address = Session::new(self.account.as_str(), &localpart, &localpart);
         // The room's own tenant decides what the joiner is to it.
-        let room_tenant = self.state.tenant_of(room);
+        let Some(room_tenant) = self.state.tenant_of(room) else {
+            return self.refuse(no_such_room());
+        };
         let frames = handle_muc_join_with_ordered_relay(
             self.state,
             MucJoinRequest {
@@ -1346,6 +1348,9 @@ impl Asked<'_> {
             jid: &sender,
             evidence: &self.evidence,
         };
+        let Some(room_tenant) = self.state.tenant_of(&room) else {
+            return self.refuse(no_such_room());
+        };
         let decision = decide_voice_form(
             &stamped,
             self.state,
@@ -1353,7 +1358,7 @@ impl Asked<'_> {
             &voice_sender,
             &room,
             form,
-            self.state.tenant_of(&room).services().muc.as_str(),
+            room_tenant.services().muc.as_str(),
         )
         .await;
         match decision {
@@ -1557,6 +1562,14 @@ impl LocalRooms for WebSocketLocalRooms {
         // The D1 decision where the effect happens: a domain the snapshot
         // this replica runs does not admit, or a stream below host policy's
         // strength, is refused whatever the room holds for the account.
+        // A service no tenant of this process runs holds no room: it answers
+        // as for a room that does not exist (XEP-0045 §7.4), whoever asks.
+        if state.tenant_of(&to.to_bare()).is_none() {
+            return RoomReplies {
+                stanzas: refuse(&request.stanza, no_such_room()),
+                seat: SeatChange::Refused,
+            };
+        }
         let admitted = principal_witness(&state, &to.to_bare(), &asked.account, &asked.evidence)
             .is_some_and(|witness| witness.grants_honoured());
         if !admitted {

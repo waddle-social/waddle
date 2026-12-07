@@ -1,11 +1,9 @@
 use crate::auth::{NativeUserStore, RegisterRequest};
 use crate::db::actor::DbActor;
-use crate::db::DatabasePool;
-use crate::server::XmppConfig;
+use crate::server::{AppState, XmppConfig};
 use anyhow::Result;
 use kameo::actor::ActorRef;
-use std::sync::Arc;
-use tracing::info;
+use tracing::{info, warn};
 
 /// A native account the server resets and provisions at startup.
 #[derive(Debug, Clone)]
@@ -22,8 +20,11 @@ pub(crate) fn fixed_test_account_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Seed the configured fixed accounts into the database of the tenant whose
+/// account domain they are at (ADR-0022): an account lives on its own
+/// tenant's database, so it signs in there and nowhere else.
 pub(crate) async fn ensure_fixed_test_account(
-    db_pool: &Arc<DatabasePool>,
+    state: &AppState,
     xmpp_config: &XmppConfig,
 ) -> Result<()> {
     let enabled = fixed_test_account_enabled();
@@ -68,6 +69,13 @@ pub(crate) async fn ensure_fixed_test_account(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
 
+    let Some(db_pool) = state.account_db_for_domain(&domain) else {
+        warn!(
+            %domain,
+            "no served tenant has a runtime for the fixed test account's domain; the fixed accounts are not seeded"
+        );
+        return Ok(());
+    };
     seed_fixed_test_account(
         db_pool.global_actor(),
         &FixedTestAccountConfig {

@@ -373,21 +373,27 @@ async fn end_detached_sessions(state: &WebSocketState, account: &BareJid) -> (u6
                 // retry, and the check below leaves the request to the
                 // next poll. Then each session leaves its rooms and its
                 // presence ends.
-                let tenant = state.tenant_of(account);
-                let pending_storage = state.pending_delivery_storage_of(account);
-                let blocking_storage = state.blocking_storage_of(account);
-                crate::sm_promotion::promote_displaced_sessions(
-                    removed.clone(),
-                    crate::sm_promotion::DisplacedPromotionDeps {
-                        sm_registry: registry,
-                        connection_registry: &state.deps.protocol.connection_registry,
-                        user_registry: &state.deps.protocol.user_registry,
-                        pending_storage: &pending_storage,
-                        blocking_storage: blocking_storage.as_ref(),
-                        server_domain: tenant.domain(),
-                    },
-                )
-                .await;
+                // An account at no served tenant has no store to settle
+                // into: what its sessions retained is discarded, as a
+                // retired recipient's is.
+                if let Some(tenant) = state.tenant_of(account) {
+                    let pending_storage = state.pending_delivery_storage_of(account);
+                    let blocking_storage = state.blocking_storage_of(account);
+                    crate::sm_promotion::promote_displaced_sessions(
+                        removed.clone(),
+                        crate::sm_promotion::DisplacedPromotionDeps {
+                            sm_registry: registry,
+                            connection_registry: &state.deps.protocol.connection_registry,
+                            user_registry: &state.deps.protocol.user_registry,
+                            pending_storage: &pending_storage,
+                            blocking_storage: blocking_storage.as_ref(),
+                            server_domain: tenant.domain(),
+                        },
+                    )
+                    .await;
+                } else {
+                    warn!("a retired account's tenant is not served; its sessions settle nothing");
+                }
                 for detached in removed {
                     super::cleanup::cleanup_invalidated_detached_session(state, detached, None)
                         .await;

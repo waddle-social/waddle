@@ -59,7 +59,6 @@ pub struct ProfilePublishDeps {
     /// fan-out, OIDC publishes silently update storage and
     /// subscribers never see `pubsub#event` notifications.
     pub state: Arc<WebSocketState>,
-    pub vcard_store: VCardStore,
     pub fetch_policy: FetchPolicy,
 }
 
@@ -185,7 +184,9 @@ async fn mirror_vcard_temp(
     name_intent: &NameIntent,
     outcome: &mut ProfilePublishOutcome,
 ) -> Result<(), ProfileSyncError> {
-    let existing = deps.vcard_store.get(jid).await?;
+    // The account's vcard-temp is on its own tenant's database (ADR-0022).
+    let vcard_store = VCardStore::new(Arc::new(deps.state.db_of(jid).global().clone()));
+    let existing = vcard_store.get(jid).await?;
 
     let photo_set: Option<PhotoUpdate<'_>> = match photo_op {
         PhotoOp::Set(bytes, _) => Some(PhotoUpdate {
@@ -234,7 +235,7 @@ async fn mirror_vcard_temp(
                 return Ok(());
             }
         }
-        deps.vcard_store.set(jid, &vcard).await?;
+        vcard_store.set(jid, &vcard).await?;
         outcome.mirrored_vcard_temp = true;
         outcome.removed_vcard_temp_photo = removal.remove_photo;
         outcome.removed_vcard_temp_fn = removal.remove_fn;

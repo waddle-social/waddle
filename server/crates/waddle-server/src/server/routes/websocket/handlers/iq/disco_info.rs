@@ -114,7 +114,7 @@ pub(crate) async fn muc_disco_info_for_remote(
         return Some(Err(bad_request_iq_error("Malformed IQ payload.")));
     };
     // The room's own tenant answers for it.
-    let tenant = state.tenant_of(&iq.to()?.to_bare());
+    let tenant = state.tenant_of(&iq.to()?.to_bare())?;
     let service = tenant.services();
     let request = DiscoInfoRequest {
         request_iq: iq,

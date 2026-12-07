@@ -78,7 +78,8 @@ impl TestProvisioner {
 
 #[async_trait::async_trait]
 impl TenantStorageProvisioner for TestProvisioner {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        let tenant_id = &tenant.tenant_id;
         if self.open.lock().expect("open").contains_key(tenant_id) {
             return Ok(());
         }

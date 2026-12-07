@@ -23,11 +23,12 @@ use std::time::Duration;
 use minidom::Element;
 
 use crate::co_hosted_tenant_federation::{Client, Server, ARRIVES};
+use crate::tenant_owned_support::{
+    archived_with, body, forwarded, online, send_and_deliver, TENANT, TENANT_HOST,
+};
 
-const NS_MAM: &str = "urn:xmpp:mam:2";
 const NS_FORWARD: &str = "urn:xmpp:forward:0";
 const NS_INBOX: &str = "urn:xmpp:inbox:1";
-const NS_DATA: &str = "jabber:x:data";
 const NS_CARBONS: &str = "urn:xmpp:carbons:2";
 const NS_SID: &str = "urn:xmpp:sid:0";
 
@@ -37,35 +38,19 @@ const TEXT: &str = "hello from another server";
 /// How many times a case reads again for a write that lands after delivery.
 const ATTEMPTS: usize = 30;
 
-async fn online(
+/// `localpart@domain` on `resource`, reached at `host`, available.
+async fn available(
     server: &Server,
     host: &str,
     domain: &str,
     localpart: &str,
     resource: &str,
 ) -> Client {
-    let mut client = server.client(host, domain, localpart, resource).await;
-    client
-        .send(Element::builder("presence", "jabber:client").build())
-        .await;
-    client
+    online(server.client(host, domain, localpart, resource).await).await
 }
 
 async fn sender(server: &Server, resource: &str) -> Client {
-    online(
-        server,
-        "waddle.rawkode.chat",
-        "rawkode.chat",
-        "rawkode",
-        resource,
-    )
-    .await
-}
-
-fn body(message: &Element) -> Option<String> {
-    message
-        .get_child("body", "jabber:client")
-        .map(Element::text)
+    available(server, TENANT_HOST, TENANT, "rawkode", resource).await
 }
 
 /// The `by` of each `<stanza-id/>` `message` carries.
@@ -79,93 +64,8 @@ fn stamped_by(message: &Element) -> Vec<String> {
 
 /// Send the message from the sender's `web` resource and wait until the
 /// recipient has it; return what the recipient received.
-async fn send_and_deliver(rawkode: &mut Client, alice: &mut Client) -> Element {
-    rawkode
-        .send(
-            Element::builder("message", "jabber:client")
-                .attr(attr!("to"), RECIPIENT)
-                .attr(attr!("type"), "chat")
-                .attr(attr!("id"), "remote-dm")
-                .append(
-                    Element::builder("body", "jabber:client")
-                        .append(TEXT)
-                        .build(),
-                )
-                .build(),
-        )
-        .await;
-    alice
-        .receives(ARRIVES, |stanza| {
-            stanza.name() == "message" && body(stanza).as_deref() == Some(TEXT)
-        })
-        .await
-        .expect("the message reaches the other server's account")
-}
-
-/// The messages a XEP-0313 query of the account's own archive, filtered to
-/// the conversation `with`, returns.
-async fn archived_with(client: &mut Client, with: &str, id: &str) -> Vec<Element> {
-    let form = Element::builder("x", NS_DATA)
-        .attr(attr!("type"), "submit")
-        .append(
-            Element::builder("field", NS_DATA)
-                .attr(attr!("var"), "FORM_TYPE")
-                .attr(attr!("type"), "hidden")
-                .append(Element::builder("value", NS_DATA).append(NS_MAM).build())
-                .build(),
-        )
-        .append(
-            Element::builder("field", NS_DATA)
-                .attr(attr!("var"), "with")
-                .append(Element::builder("value", NS_DATA).append(with).build())
-                .build(),
-        )
-        .build();
-    client
-        .send(
-            Element::builder("iq", "jabber:client")
-                .attr(attr!("type"), "set")
-                .attr(attr!("id"), id)
-                .append(
-                    Element::builder("query", NS_MAM)
-                        .attr(attr!("queryid"), id)
-                        .append(form)
-                        .build(),
-                )
-                .build(),
-        )
-        .await;
-    let mut results = Vec::new();
-    loop {
-        let stanza = client
-            .receives(ARRIVES, |stanza| {
-                (stanza.name() == "iq" && stanza.attr("id") == Some(id))
-                    || (stanza.name() == "message"
-                        && stanza
-                            .children()
-                            .any(|c| c.is("result", NS_MAM) && c.attr("queryid") == Some(id)))
-            })
-            .await
-            .expect("the archive's answer");
-        if stanza.name() == "iq" {
-            assert_eq!(stanza.attr("type"), Some("result"), "{stanza:?}");
-            return results;
-        }
-        results.extend(
-            stanza
-                .children()
-                .filter(|c| c.is("result", NS_MAM))
-                .cloned(),
-        );
-    }
-}
-
-/// The archived message a MAM `<result/>` forwards.
-fn forwarded(result: &Element) -> Option<&Element> {
-    result
-        .get_child("forwarded", NS_FORWARD)?
-        .children()
-        .find(|child| child.name() == "message")
+async fn deliver(rawkode: &mut Client, alice: &mut Client) -> Element {
+    send_and_deliver(rawkode, alice, RECIPIENT, "remote-dm", TEXT).await
 }
 
 /// The entry the account's XEP-0430 inbox has for `jid`.
@@ -208,10 +108,10 @@ async fn inbox_entry(client: &mut Client, jid: &str, id: &str) -> Option<Element
 #[tokio::test]
 async fn a_message_to_another_server_is_an_outgoing_message_of_the_senders_archive() {
     let server = Server::hosting().await;
-    let mut alice = online(&server, "example.com", "example.com", "alice", "desk").await;
+    let mut alice = available(&server, "example.com", "example.com", "alice", "desk").await;
     let mut rawkode = sender(&server, "web").await;
 
-    let delivered = send_and_deliver(&mut rawkode, &mut alice).await;
+    let delivered = deliver(&mut rawkode, &mut alice).await;
     assert!(
         !stamped_by(&delivered).contains(&SENDER.to_owned()),
         "the recipient never receives the sender archive's stamp: {delivered:?}"
@@ -244,10 +144,10 @@ async fn a_message_to_another_server_is_an_outgoing_message_of_the_senders_archi
 #[tokio::test]
 async fn a_message_to_another_server_lists_the_conversation_without_an_unread_message() {
     let server = Server::hosting().await;
-    let mut alice = online(&server, "example.com", "example.com", "alice", "desk").await;
+    let mut alice = available(&server, "example.com", "example.com", "alice", "desk").await;
     let mut rawkode = sender(&server, "web").await;
 
-    send_and_deliver(&mut rawkode, &mut alice).await;
+    deliver(&mut rawkode, &mut alice).await;
 
     let mut entry = None;
     for attempt in 0..ATTEMPTS {
@@ -264,7 +164,7 @@ async fn a_message_to_another_server_lists_the_conversation_without_an_unread_me
 #[tokio::test]
 async fn the_sent_carbon_carries_the_senders_archive_stamp() {
     let server = Server::hosting().await;
-    let mut alice = online(&server, "example.com", "example.com", "alice", "desk").await;
+    let mut alice = available(&server, "example.com", "example.com", "alice", "desk").await;
     let mut phone = sender(&server, "phone").await;
     let enabled = phone
         .iq(
@@ -277,7 +177,7 @@ async fn the_sent_carbon_carries_the_senders_archive_stamp() {
     assert_eq!(enabled.attr("type"), Some("result"), "{enabled:?}");
     let mut rawkode = sender(&server, "web").await;
 
-    send_and_deliver(&mut rawkode, &mut alice).await;
+    deliver(&mut rawkode, &mut alice).await;
 
     let carbon = phone
         .receives(ARRIVES, |stanza| {

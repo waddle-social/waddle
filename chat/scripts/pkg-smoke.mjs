@@ -44,7 +44,14 @@ try {
   const tab = await (await browser.newContext()).newPage();
   const bad = [];
   tab.on("response", (response) => {
-    if (response.url().startsWith(origin) && response.status() >= 400) bad.push(`${response.status()} ${response.url()}`);
+    if (!response.url().startsWith(origin)) return;
+    if (response.status() >= 400) bad.push(`${response.status()} ${response.url()}`);
+    // The host serves the page for unknown paths, so a missing asset answers
+    // 200 with HTML instead of failing.
+    const type = response.headers()["content-type"] ?? "";
+    if (/\.(svg|png|wasm|tflite|js|css|woff2)$/.test(new URL(response.url()).pathname) && type.includes("text/html")) {
+      bad.push(`${response.url()} answered with the page, not the file`);
+    }
   });
   tab.on("pageerror", (error) => failures.push(`page error: ${error.message}`));
   tab.on("console", (message) => {

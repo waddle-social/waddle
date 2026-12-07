@@ -63,6 +63,9 @@ pub(in crate::server::routes::websocket) enum RetirementCause {
     /// A newer binding of the same full JID replaced this one in the
     /// registry.
     Replaced,
+    /// A routing-table reload removed the tenant the connection was pinned
+    /// to: its domain is no longer served here.
+    TenantRemoved,
     /// A socket write failed or was refused outside any revocation.
     WriteFailure,
     /// A transport pump ended for a reason other than a peer close or a
@@ -121,7 +124,7 @@ impl RetirementCause {
             Self::ForceDetach | Self::Replaced | Self::SessionSuperseded => {
                 ActorRetirementCause::Replaced
             }
-            Self::AccountRetired => ActorRetirementCause::Policy,
+            Self::AccountRetired | Self::TenantRemoved => ActorRetirementCause::Policy,
             Self::WriteFailure | Self::PumpExit => ActorRetirementCause::TransportError,
             Self::OwnerCancelled => ActorRetirementCause::Abandoned,
             Self::PeerUnresponsive | Self::DispatchTimeout => ActorRetirementCause::Deadline,
@@ -145,6 +148,9 @@ pub(super) enum OwedClose {
     /// The same bounded close with `<not-authorized/>`, for a binding of an
     /// account this replica holds as retired.
     NotAuthorized,
+    /// The same bounded close with `<host-gone/>` (RFC 6120 §4.9.3.6), for
+    /// a connection whose tenant a reload removed.
+    HostGone,
     /// The WebSocket close alone.
     Transport,
 }

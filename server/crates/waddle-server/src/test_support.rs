@@ -410,6 +410,20 @@ pub async fn make_server_owner(state: &WebSocketState, account: &str) {
         .expect("deployment owner relationship");
 }
 
+/// The session store of the tenant `account` is at: HTTP/OIDC, SCRAM and
+/// OAuth sessions are on the database of the account's tenant (ADR-0022).
+pub fn account_sessions(
+    state: &WebSocketState,
+    account: &jid::BareJid,
+) -> crate::auth::SessionManager {
+    state.sessions_of(account)
+}
+
+/// The database holding the accounts of the tenant `account` is at.
+pub fn account_db(state: &WebSocketState, account: &jid::BareJid) -> Arc<crate::db::DatabasePool> {
+    state.db_of(account)
+}
+
 /// Run the startup reconciliation of local accounts against `state`'s
 /// database, with the domains `state` serves, as a node does before it
 /// serves: account keys are backfilled and roster items naming nobody are
@@ -427,12 +441,13 @@ pub async fn reconcile_local_accounts(state: &WebSocketState) -> Result<(), Stri
         .iter()
         .filter_map(|tenant| tenant.served_domains().cloned())
         .collect();
-    crate::auth::directory::reconcile_local_accounts(
-        state.deps.app_state.db_pool.global_actor(),
-        &hosted,
-    )
-    .await
-    .map_err(|error| error.to_string())
+    // Each served tenant's accounts are on its own database (ADR-0022).
+    for (_, db) in state.deps.app_state.served_account_dbs() {
+        crate::auth::directory::reconcile_local_accounts(db.global_actor(), &hosted)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Every resource the account coordinator of `state` still binds for

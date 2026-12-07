@@ -49,6 +49,10 @@ use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::push::PushSubscriptionStore;
 use waddle_xmpp::xep::xep0191::BlockingStorage;
 
+/// The tenant id of [`TenantRuntimes::closed`]: in `.invalid` (RFC 2606),
+/// so no manifest can name it.
+const CLOSED_TENANT_ID: &str = "closed.invalid";
+
 /// One tenant's storage handles, room registry and service addresses.
 pub struct TenantRuntime {
     tenant_id: TenantId,
@@ -345,6 +349,33 @@ impl TenantRuntimes {
         })
     }
 
+    /// A runtime whose every store refuses: its services are built on a
+    /// throwaway database that is closed before the runtime is handed out,
+    /// so every read and write through it fails with a closed-database error
+    /// (as a purged tenant's do). It is what the tenant accessors of
+    /// [`WebSocketState`](crate::server::routes::websocket::WebSocketState)
+    /// answer for an address at no served tenant, and for a tenant the
+    /// routing table no longer serves, so such a path fails closed rather
+    /// than reach another tenant's (the default tenant's) database. Its
+    /// tenant id and service addresses are in `.invalid` (RFC 2606) and name
+    /// no tenant.
+    pub(crate) async fn closed(&self) -> anyhow::Result<Arc<TenantRuntime>> {
+        let database = crate::db::Database::in_memory("closed-tenant").await?;
+        let services = TenantServices::from_database(
+            database.clone(),
+            waddle_xmpp::ownership::SharedNodeIdentity::new(
+                waddle_xmpp::ownership::NodeIdentity::local(),
+            ),
+        )?;
+        database.close().await?;
+        Ok(self.build(&TenantRuntimeInput {
+            tenant_id: TenantId::parse(CLOSED_TENANT_ID)?,
+            spaces_jid: BareJid::new(&["spaces.", CLOSED_TENANT_ID].concat())?,
+            muc_domain: ["muc.", CLOSED_TENANT_ID].concat().parse()?,
+            services: Some(Arc::new(services)),
+        }))
+    }
+
     /// Publish the deployment's ingress-side stores for the tenants that share
     /// them. Returns false if they were already bound; the first stay.
     pub(crate) fn bind_shared_ingress(&self, stores: SharedIngressStores) -> bool {
@@ -473,21 +504,64 @@ impl AppState {
             .map_or_else(|_| HashMap::new(), |guard| guard.clone())
     }
 
-    /// Open `tenant_id`'s own database-backed services through `factory` and
-    /// give them to its runtime. The tenant must be served (the default tenant
-    /// or one of the routing table); the runtime is rebuilt on the new
-    /// services, so a consumer holding the old `Arc` keeps the shared ones.
+    /// Open `tenant_id`'s own database-backed services through `factory`,
+    /// enrolled (if it never served) and verified under this state's lineage
+    /// as at startup, and give them to its runtime
+    /// ([`Self::serve_tenant_services`]). The tenant must be served (the
+    /// default tenant or one of the routing table); the runtime is rebuilt on
+    /// the new services, so a consumer holding the old `Arc` keeps the
+    /// shared ones.
     pub async fn open_tenant_services(
         &self,
         factory: &crate::server::tenant_services::TenantServicesFactory,
         tenant_id: &TenantId,
-    ) -> Result<TenantRuntimeChanges, crate::server::tenant_services::TenantServicesError> {
-        let services = Arc::new(factory.open(tenant_id).await?);
-        Ok(self.install_tenant_services(tenant_id, services))
+    ) -> anyhow::Result<TenantRuntimeChanges> {
+        let (services, _) =
+            crate::server::tenant_storage::open_verified(factory, &self.lineage_config, tenant_id)
+                .await?;
+        self.serve_tenant_services(tenant_id, services, &|address| {
+            self.served_tenant_of(address)
+        })
+        .await
+    }
+
+    /// The served tenant `address` is at.
+    pub(crate) fn served_tenant_of(&self, address: &BareJid) -> Option<TenantId> {
+        self.tenant_resolver
+            .tenant_for_jid(address)
+            .map(|tenant| tenant.tenant_id)
+    }
+
+    /// Move the rows the deployment's database holds for `tenant_id` to the
+    /// database of its opened `services`, then give them to its runtime
+    /// (ADR-0022). `tenant_of` names the tenant an address is at. When its
+    /// rows did not all move, the tenant is not given them and stays
+    /// unserved: its live writes would otherwise take archive ordinals and
+    /// inbox rows its older stranded rows then arrive behind.
+    pub(crate) async fn serve_tenant_services(
+        &self,
+        tenant_id: &TenantId,
+        services: TenantServices,
+        tenant_of: &(dyn Fn(&BareJid) -> Option<TenantId> + Sync),
+    ) -> anyhow::Result<TenantRuntimeChanges> {
+        let report = crate::server::tenant_storage::move_stranded_rows_into(
+            self.db_pool.global(),
+            &self.lineage_config,
+            &self.tenant_resolver.fallback_tenant().tenant_id,
+            &[(tenant_id.clone(), &services)],
+            tenant_of,
+        )
+        .await;
+        if report.unmoved.contains(tenant_id) {
+            anyhow::bail!(
+                "the rows the deployment's database holds for tenant '{tenant_id}' did not all move to its own database; the tenant is not served"
+            );
+        }
+        Ok(self.install_tenant_services(tenant_id, Arc::new(services)))
     }
 
     /// Give `tenant_id`'s runtime the already opened `services`.
-    pub(crate) fn install_tenant_services(
+    fn install_tenant_services(
         &self,
         tenant_id: &TenantId,
         services: Arc<TenantServices>,
@@ -495,7 +569,13 @@ impl AppState {
         if let Ok(mut guard) = self.tenant_services.write() {
             guard.insert(tenant_id.clone(), services);
         }
-        self.reconcile_tenant_runtimes()
+        let changes = self.reconcile_tenant_runtimes();
+        // A running server starts the tenant's ingress authority, and its
+        // maintenance, now rather than at the tenant's first stanza.
+        if let Some(websocket_state) = self.bound_websocket_state() {
+            websocket_state.start_tenant_ingress(tenant_id);
+        }
+        changes
     }
 
     /// The default tenant's own services: `None` on a state that runs on one
@@ -512,13 +592,9 @@ impl AppState {
             .is_ok_and(|guard| guard.contains_key(tenant_id))
     }
 
-    /// Drop `tenant_id`'s services (the database file stays); its runtime
-    /// follows the next reconcile.
-    pub(crate) fn release_tenant_services(&self, tenant_id: &TenantId) {
-        self.take_tenant_services(tenant_id);
-    }
-
-    /// [`Self::release_tenant_services`], handing back what it dropped.
+    /// Drop `tenant_id`'s services (the database file stays), handing back
+    /// what it dropped so the caller can drain its ingress authority; its
+    /// runtime follows the next reconcile.
     pub(crate) fn take_tenant_services(&self, tenant_id: &TenantId) -> Option<Arc<TenantServices>> {
         self.tenant_services
             .write()
@@ -596,6 +672,47 @@ impl AppState {
     pub(crate) fn tenant_runtime_for_room(&self, room_jid: &BareJid) -> Option<Arc<TenantRuntime>> {
         let key = self.tenant_key_for_room(room_jid)?;
         self.tenant_runtime(key.tenant_id())
+    }
+
+    /// The database holding the accounts of the tenant whose account domain
+    /// is `domain`: its runtime's, or, before its runtime is bound, the
+    /// deployment database for the default tenant. `None` for any other
+    /// domain without a runtime: no other tenant's accounts are on the
+    /// deployment database.
+    pub(crate) fn account_db_for_domain(&self, domain: &str) -> Option<Arc<DatabasePool>> {
+        if let Some(runtime) = self.tenant_runtime_for_account_domain(domain) {
+            return Some(Arc::clone(&runtime.db));
+        }
+        (self.tenant_resolver.fallback_tenant().xmpp_domain.as_str() == domain)
+            .then(|| Arc::clone(&self.db_pool))
+    }
+
+    /// Each served tenant's database, one entry per distinct database:
+    /// tenants still on the deployment's share one entry, keyed by the least
+    /// of their ids. Sorted by tenant. Never empty: a state with no runtime
+    /// bound yet answers with the deployment database under the default
+    /// tenant. Accounts and their sign-in state are on these databases
+    /// (ADR-0022), so a pass with no tenant of its own (a janitor, an
+    /// inventory, a startup reconciliation) walks every entry.
+    pub fn served_account_dbs(&self) -> Vec<(TenantId, Arc<DatabasePool>)> {
+        let mut ids = self.tenant_runtimes.tenant_ids();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut out: Vec<(TenantId, Arc<DatabasePool>)> = Vec::new();
+        for id in ids {
+            let Some(runtime) = self.tenant_runtime(&id) else {
+                continue;
+            };
+            if !out.iter().any(|(_, db)| Arc::ptr_eq(db, &runtime.db)) {
+                out.push((id, Arc::clone(&runtime.db)));
+            }
+        }
+        if out.is_empty() {
+            out.push((
+                self.tenant_resolver.fallback_tenant().tenant_id,
+                Arc::clone(&self.db_pool),
+            ));
+        }
+        out
     }
 }
 

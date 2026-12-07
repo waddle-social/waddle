@@ -143,6 +143,24 @@ impl ResolvedTenant {
 
     /// Derive XMPP service component domains (`muc`, `spaces`, `upload`, etc.)
     /// for this tenant.
+    /// Whether `jid` is at this tenant: its domain is the tenant's account
+    /// domain or one of its service domains (`muc.`, `spaces.`, `upload.`,
+    /// `community.`, `extensions.`, `push.`).
+    pub fn serves_address(&self, jid: &BareJid) -> bool {
+        let domain = jid.domain().as_str();
+        if self.xmpp_domain.as_str() == domain
+            || self.muc_domain.as_str() == domain
+            || self.spaces_jid.domain().as_str() == domain
+        {
+            return true;
+        }
+        let services = self.service_domains();
+        services.upload == domain
+            || services.community == domain
+            || services.extensions == domain
+            || services.push == domain
+    }
+
     pub fn service_domains(&self) -> XmppServiceDomains {
         XmppServiceDomains::new(
             self.xmpp_domain.as_str(),
@@ -387,6 +405,13 @@ impl TenantRoutingTable {
 
     fn spec_of(&self, tenant_id: &TenantId) -> Option<&TenantManifestSpec> {
         self.specs.get(tenant_id)
+    }
+
+    /// The tenant `tenant_id` as this table routes it.
+    pub fn tenant(&self, tenant_id: &TenantId) -> Option<&ResolvedTenant> {
+        self.by_host
+            .values()
+            .find(|tenant| tenant.tenant_id == *tenant_id)
     }
 
     pub fn get_by_host(&self, normalized_host: &str) -> Option<&ResolvedTenant> {
@@ -737,20 +762,7 @@ impl TenantHostResolver {
     /// `extensions.`, `push.`), is the address's domain. A single-tenant
     /// deployment serves one tenant, the default.
     pub fn tenant_for_jid(&self, jid: &BareJid) -> Option<ResolvedTenant> {
-        let domain = jid.domain().as_str();
-        self.find_active_tenant(|tenant| {
-            if tenant.xmpp_domain.as_str() == domain
-                || tenant.muc_domain.as_str() == domain
-                || tenant.spaces_jid.domain().as_str() == domain
-            {
-                return true;
-            }
-            let services = tenant.service_domains();
-            services.upload == domain
-                || services.community == domain
-                || services.extensions == domain
-                || services.push == domain
-        })
+        self.find_active_tenant(|tenant| tenant.serves_address(jid))
     }
 
     /// The first active tenant `matches` accepts, the default tenant (as
@@ -1589,8 +1601,9 @@ impl TenantHostResolver {
 /// loses tenants.
 #[async_trait::async_trait]
 pub trait TenantStorageProvisioner: Send + Sync {
-    /// Make `tenant_id`'s storage ready; idempotent.
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()>;
+    /// Make `tenant`'s storage ready before the routing table that serves it
+    /// is published; idempotent.
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()>;
     /// Release the storage of a tenant no longer served. Never deletes data.
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()>;
     /// Stop `request`'s tenant and delete its data. Called only for a tenant
@@ -1608,8 +1621,8 @@ pub trait TenantStorageProvisioner: Send + Sync {
 
 #[async_trait::async_trait]
 impl<T: TenantStorageProvisioner + ?Sized> TenantStorageProvisioner for Arc<T> {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
-        (**self).ensure_tenant(tenant_id).await
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        (**self).ensure_tenant(tenant).await
     }
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
@@ -1624,11 +1637,9 @@ impl<T: TenantStorageProvisioner + ?Sized> TenantStorageProvisioner for Arc<T> {
     }
 }
 
-/// Register `spec`'s OpenFGA store reference and provision its tenant store.
-async fn provision_manifest_tenant(
+/// Register `spec`'s OpenFGA store reference.
+fn register_store_refs(
     spec: &TenantManifestSpec,
-    tenant_id: &TenantId,
-    tenant_storage: Option<&dyn TenantStorageProvisioner>,
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
 ) -> anyhow::Result<()> {
     if let Some(backend) = permission_backend {
@@ -1638,9 +1649,21 @@ async fn provision_manifest_tenant(
                 .map_err(|err| anyhow::anyhow!("failed to register OpenFGA store ref: {err}"))?;
         }
     }
+    Ok(())
+}
+
+/// Register `spec`'s OpenFGA store reference and provision the store of
+/// `tenant`, as `spec` routes it.
+async fn provision_manifest_tenant(
+    spec: &TenantManifestSpec,
+    tenant: &ResolvedTenant,
+    tenant_storage: Option<&dyn TenantStorageProvisioner>,
+    permission_backend: Option<&Arc<dyn PermissionBackend>>,
+) -> anyhow::Result<()> {
+    register_store_refs(spec, permission_backend)?;
     if let Some(storage) = tenant_storage {
         storage
-            .ensure_tenant(tenant_id)
+            .ensure_tenant(tenant)
             .await
             .map_err(|err| anyhow::anyhow!("failed to ensure tenant store: {err}"))?;
     }
@@ -1887,7 +1910,7 @@ async fn reload_manifest_set(
     }
 
     if let Some(storage) = tenant_storage {
-        storage.ensure_tenant(&default_id).await.map_err(|err| {
+        storage.ensure_tenant(&resolver.fallback).await.map_err(|err| {
             anyhow::anyhow!(
                 "failed to ensure Turso/OpenFGA store for the default tenant '{default_id}' during reload: {err}"
             )
@@ -1919,9 +1942,16 @@ async fn reload_manifest_set(
                 done.insert(tenant_id);
                 continue;
             }
-            match provision_manifest_tenant(&spec, &tenant_id, tenant_storage, permission_backend)
-                .await
-            {
+            let provisioning = match table.tenant(&tenant_id) {
+                Some(tenant) => {
+                    provision_manifest_tenant(&spec, tenant, tenant_storage, permission_backend)
+                        .await
+                }
+                None => Err(anyhow::anyhow!(
+                    "the routing table does not route the tenant"
+                )),
+            };
+            match provisioning {
                 Ok(()) => {
                     if let Some(digest) = spec_digest {
                         provisioned.insert(tenant_id.clone(), digest);
@@ -1953,9 +1983,7 @@ async fn reload_manifest_set(
             if carried.insert(tenant_id.clone()) {
                 // Keep serving the tenant from what it last served with,
                 // and put its previous store reference back.
-                if let Err(err) =
-                    provision_manifest_tenant(spec, &tenant_id, None, permission_backend).await
-                {
+                if let Err(err) = register_store_refs(spec, permission_backend) {
                     warn!(%tenant_id, %err, "failed to restore the previous OpenFGA store ref");
                 }
                 candidates.push(spec.clone());

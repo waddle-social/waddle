@@ -117,6 +117,32 @@ pub(crate) fn room_observation_subscriptions(
         .unwrap_or_default()
 }
 
+/// Record `runtime`'s configured observers on `authority`, the ingress
+/// authority of its tenant, whose database their work rows are on.
+pub(crate) async fn sync_configured_observers(
+    authority: &crate::ingress::IngressAuthority,
+    runtime: &TenantExtensionRuntime,
+) -> Result<(), ObservationRuntimeError> {
+    let configured = runtime.manager().configured_room_observers();
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let muc_domain = runtime.muc_domain();
+    crate::ingress_uow::run_with_retry(5, || async {
+        let mut tx = authority.observation_transaction().await?;
+        RoomObservationRepository::sync_configured(
+            &mut tx,
+            muc_domain,
+            &configured,
+            crate::time::now_ms(),
+        )
+        .await?;
+        tx.commit().await
+    })
+    .await
+    .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))
+}
+
 impl RoomObservationActors {
     /// Initialize the observer store, start the observers of every tenant
     /// that runs one, bind them to the ingress authority, and follow the
@@ -242,21 +268,7 @@ impl RoomObservationActors {
                 .tenant_by_id(runtime.tenant_id())
                 .unwrap_or_else(|| state.default_tenant()),
         );
-        if !configured.is_empty() {
-            crate::ingress_uow::run_with_retry(5, || async {
-                let mut tx = authority.observation_transaction().await?;
-                RoomObservationRepository::sync_configured(
-                    &mut tx,
-                    muc_domain,
-                    &configured,
-                    crate::time::now_ms(),
-                )
-                .await?;
-                tx.commit().await
-            })
-            .await
-            .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))?;
-        }
+        sync_configured_observers(&authority, runtime).await?;
         let stop = self.cancellation.child_token();
         let tasks = TaskTracker::new();
         let mut mailboxes = HashMap::new();

@@ -1,6 +1,6 @@
 //! XMPP OAuth routes (XEP-0493) backed by the auth broker.
 
-use super::auth::{AuthState, ErrorResponse, PendingFlow};
+use super::auth::{AuthHandshakeStore, AuthState, ErrorResponse, PendingFlow};
 use super::auth_telemetry::{record_auth_failure, record_auth_success, AuthFailure};
 use crate::auth::oauth_grants::OAuthGrantStore;
 use crate::auth::redirect::{PkceS256Challenge, RedirectError, XmppClientRedirectUri};
@@ -259,7 +259,22 @@ pub async fn xmpp_token_handler(
             .into_response();
     }
 
-    let code = match state.auth_handshake.take_xmpp_code(&request.code).await {
+    // The code, the session it names and the grant recorded for it are the
+    // tenant's own (ADR-0022): the tenant is resolved first, and the code is
+    // redeemed on the tenant's database only.
+    let tenant = match state.tenant_or_fallback(resolved) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
+    let account_db = match state.account_db(&tenant) {
+        Ok(db) => db,
+        Err(error) => return error.into_response(),
+    };
+    let sessions = state.sessions_on(&account_db);
+    let code = match AuthHandshakeStore::new(account_db.global_actor().clone())
+        .take_xmpp_code(&request.code)
+        .await
+    {
         Ok(Some(code)) => code,
         Ok(None) => {
             record_auth_failure("waddle", None, AuthFailure::TokenInvalidCode);
@@ -343,7 +358,7 @@ pub async fn xmpp_token_handler(
         )
             .into_response();
     }
-    let session = match state.session_manager.get_session(&code.session_id).await {
+    let session = match sessions.get_session(&code.session_id).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             record_auth_failure("waddle", None, AuthFailure::TokenInvalidGrant);
@@ -367,10 +382,6 @@ pub async fn xmpp_token_handler(
         }
     };
 
-    let tenant = match state.tenant_or_fallback(resolved) {
-        Ok(tenant) => tenant,
-        Err(error) => return error.into_response(),
-    };
     if !state.session_matches_tenant(&tenant, &session.user_jid) {
         record_auth_failure("waddle", None, AuthFailure::TokenInvalidGrant);
         return (
@@ -385,7 +396,7 @@ pub async fn xmpp_token_handler(
 
     // The owner can list and revoke this authorization (XEP-0494) through
     // the grant recorded here.
-    if let Err(err) = OAuthGrantStore::new(&state.session_manager)
+    if let Err(err) = OAuthGrantStore::new(&sessions)
         .create(&session.id, &session.user_jid, &code.scopes)
         .await
     {

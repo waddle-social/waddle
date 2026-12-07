@@ -39,9 +39,10 @@ impl PublishedPushDisplayNameResolver {
         sender: &BareJid,
         recipient: &BareJid,
     ) -> Option<DisplayName> {
+        // A sender at no served tenant has no account here to name.
+        let tenant = state.tenant_of(sender)?;
         let db_pool = state.db_of(sender);
         let pubsub = crate::server::tenant_sweeps::pubsub_storage_of(state, sender);
-        let tenant = state.tenant_of(sender);
         let local_domain = tenant.account_domain().clone();
         if !local_account_jid_exists(db_pool.global_actor(), sender, local_domain.as_str())
             .await

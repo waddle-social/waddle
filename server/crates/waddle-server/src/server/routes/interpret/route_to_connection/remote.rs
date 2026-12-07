@@ -38,9 +38,11 @@ pub(in crate::server::routes::interpret::route_to_connection) fn unserved_iq_tar
     }
     let state = deps.web_socket_state?;
     // An address at any tenant of this process is delivered here; the
-    // sender's tenant decides how the rest is classified.
+    // sender's tenant decides how the rest is classified. A sender at no
+    // served tenant has none to classify by, and its stanza is not sent on
+    // to another server for it.
     let sender = stanza_sender(stanza);
-    let tenant = state.session_tenant(sender.as_ref());
+    let tenant = state.session_tenant(sender.as_ref())?;
     state
         .classify_destination(&tenant, Some(target))?
         .unserved()

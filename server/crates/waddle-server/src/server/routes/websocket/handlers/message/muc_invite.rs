@@ -240,7 +240,7 @@ pub(super) async fn handle_muc_mediated_invite(
     let room_jid = incoming.to.as_ref()?.to_bare();
     if !state
         .tenant_of(&bound_jid.to_bare())
-        .is_muc(room_jid.domain())
+        .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
     {
         return None;
     }
@@ -372,8 +372,9 @@ pub(super) async fn handle_muc_mediated_invite(
             "Invitee must be a user JID with a localpart.",
         )]);
     };
+    // The invitee's account is on its own tenant's database (ADR-0022).
     match crate::auth::directory::local_account_exists(
-        state.deps.app_state.db_pool.global_actor(),
+        state.db_of(&invitee).global_actor(),
         &invitee_localpart,
         invitee.domain().as_str(),
     )

@@ -240,7 +240,7 @@ pub(super) async fn handle_command_iq(
         // never one a payload names; a tenant without extensions, or an
         // address no tenant serves now, has none.
         let Some(runtime) = state
-            .tenant_for_address(&sender_full_jid.to_bare())
+            .tenant_of(&sender_full_jid.to_bare())
             .and_then(|tenant| state.extension_runtime(&tenant))
         else {
             return vec![build_xmpp_error_response(

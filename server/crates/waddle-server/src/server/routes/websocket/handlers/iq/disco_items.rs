@@ -146,7 +146,9 @@ async fn room_bot_items(
         RoomArchiveAccess::Error => return Err(()),
     }
     // The room's own tenant: its bots and its extension runtime.
-    let tenant = state.tenant_of(room);
+    let Some(tenant) = state.tenant_of(room) else {
+        return Ok(Vec::new());
+    };
     let plugins = crate::server::extension_bot_rooms::list(
         state.deps.app_state.db_pool.global(),
         tenant.domain(),
@@ -1912,7 +1914,9 @@ async fn space_children_for_session(
             SpaceListingRefusal::Unavailable
         })?;
     // The Space's own tenant's rooms are its rooms.
-    let tenant = state.tenant_of(&spaces_jid);
+    let tenant = state
+        .tenant_of(&spaces_jid)
+        .ok_or(SpaceListingRefusal::NotFound)?;
     let muc_domain = tenant.services().muc.as_str();
     let mut elsewhere = Vec::new();
     let mut here = Vec::new();

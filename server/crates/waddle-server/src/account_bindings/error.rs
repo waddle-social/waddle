@@ -61,4 +61,12 @@ pub enum AccountBindingStoreError {
     /// The in-memory store was told to refuse, to exercise callers.
     #[error("the account binding store is unavailable")]
     Unavailable,
+    /// The account's tenant is served but has no runtime, so there is no
+    /// database to hold its rows; nothing falls back to another tenant's.
+    #[error("the account's tenant has no account binding store")]
+    TenantUnavailable,
+    /// A tenant's store needs a database provisioned from the baseline
+    /// schema.
+    #[error("the account binding store needs a baseline-schema tenant database")]
+    BaselineSchemaRequired,
 }

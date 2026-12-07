@@ -148,6 +148,12 @@ pub async fn device_start_handler(
         Ok(tenant) => tenant,
         Err(error) => return error.into_response(),
     };
+    // Device grants are the tenant's own (ADR-0022): issued, polled and
+    // approved on the tenant's database only.
+    let handshake = match state.handshake(&tenant) {
+        Ok(handshake) => handshake,
+        Err(error) => return error.into_response(),
+    };
     if state
         .providers_for(&tenant)
         .get(&request.provider)
@@ -180,7 +186,7 @@ pub async fn device_start_handler(
             session_id: None,
         };
 
-        match state.auth_handshake.insert_device(&candidate).await {
+        match handshake.insert_device(&candidate).await {
             Ok(true) => {
                 auth = Some(candidate);
                 break;
@@ -243,7 +249,13 @@ pub async fn device_poll_handler(
         Ok(tenant) => tenant,
         Err(error) => return error.into_response(),
     };
-    let auth = match state.auth_handshake.get_device(&request.device_code).await {
+    // Device grants are the tenant's own (ADR-0022): issued, polled and
+    // approved on the tenant's database only.
+    let handshake = match state.handshake(&tenant) {
+        Ok(handshake) => handshake,
+        Err(error) => return error.into_response(),
+    };
+    let auth = match handshake.get_device(&request.device_code).await {
         Ok(Some(v)) => v,
         Ok(None) => {
             record_auth_failure("unknown", None, AuthFailure::DeviceInvalidCode);
@@ -271,11 +283,7 @@ pub async fn device_poll_handler(
     };
 
     if auth.is_expired() {
-        if let Err(err) = state
-            .auth_handshake
-            .remove_device(&request.device_code)
-            .await
-        {
+        if let Err(err) = handshake.remove_device(&request.device_code).await {
             warn!(error = %err, "Failed to remove expired device authorization");
         }
         record_auth_failure(&auth.provider_id, None, AuthFailure::DeviceExpired);
@@ -314,7 +322,11 @@ pub async fn device_poll_handler(
                     .into_response();
             };
 
-            match state.session_manager.get_session(&session_id).await {
+            let sessions = match state.sessions(&tenant) {
+                Ok(sessions) => sessions,
+                Err(error) => return error.into_response(),
+            };
+            match sessions.get_session(&session_id).await {
                 Ok(Some(session)) => {
                     if !state.session_matches_tenant(&tenant, &session.user_jid) {
                         record_auth_failure(
@@ -401,13 +413,15 @@ pub async fn device_verify_submit_handler(
         Ok(tenant) => tenant,
         Err(error) => return error.into_response(),
     };
+    // Device grants are the tenant's own (ADR-0022): issued, polled and
+    // approved on the tenant's database only.
+    let handshake = match state.handshake(&tenant) {
+        Ok(handshake) => handshake,
+        Err(error) => return error.into_response(),
+    };
     let normalized = request.user_code.trim().to_uppercase();
 
-    let mut auth = match state
-        .auth_handshake
-        .find_device_by_user_code(&normalized)
-        .await
-    {
+    let mut auth = match handshake.find_device_by_user_code(&normalized).await {
         // A code issued on another tenant is reported exactly like an
         // unknown one, so this host cannot probe other tenants' codes.
         Ok(Some(v)) if v.tenant_id == tenant.tenant_id => v,
@@ -446,7 +460,7 @@ pub async fn device_verify_submit_handler(
     }
 
     auth.status = DeviceAuthStatus::InProgress;
-    match state.auth_handshake.update_device(&auth).await {
+    match handshake.update_device(&auth).await {
         Ok(true) => {}
         Ok(false) => {
             record_auth_failure(&auth.provider_id, None, AuthFailure::DeviceInvalidGrant);

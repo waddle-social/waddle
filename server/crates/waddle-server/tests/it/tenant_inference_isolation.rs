@@ -115,7 +115,7 @@ async fn resolver_fixture() -> ResolverFixture {
             .with_tenant(&b, "b.test", Some(approving(false, None))),
     );
     let handles = build_broker_runtime_from_config(
-        db_actor,
+        Arc::new(db_actor),
         "a.test",
         &BrokerRuntimeConfig::default(),
         None,

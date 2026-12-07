@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
-use waddle_server::admin::delete_user::{register, FORM_TYPE, NODE};
+use waddle_server::admin::delete_user::register;
 use waddle_server::auth::retirement::jid_is_retired;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::db::actor::{DbActor, DbQueryOne};
@@ -22,9 +22,10 @@ use waddle_server::server::account_session_endings::{ReplicaLease, RequestedEndi
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::server::tenant_services::TenantServicesFactory;
 use waddle_server::test_support::{websocket_state_with_tenants, WebSocketState};
-use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult};
-use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
-use waddle_xmpp::xep::xep0050::{Command, NoteType};
+use waddle_xmpp::commands::{CommandRegistry, CommandResult};
+use waddle_xmpp::xep::xep0050::NoteType;
+
+use crate::tenant_owned_support::delete_user;
 
 const TENANT: &str = "rawkode.chat";
 const PASSWORD: &str = "correct horse battery staple";
@@ -122,30 +123,7 @@ impl Fixture {
 
     /// The Delete User command sent by `caller` to the server JID `to`.
     async fn delete_to(&self, caller: &str, to: Option<&str>, accounts: &[&str]) -> CommandResult {
-        let mut field = Field::new("accountjids", FieldType::JidMulti);
-        for account in accounts {
-            field = field.add_value(*account);
-        }
-        let form = DataForm::new(FormType::Submit)
-            .add_field(Field::form_type(FORM_TYPE))
-            .add_field(field);
-        self.registry
-            .dispatch(CommandContext {
-                from: format!("{caller}/desk").parse().expect("caller"),
-                authenticated_user_id: Some(caller.to_owned()),
-                iq: xmpp_parsers::iq::Iq::Get {
-                    from: None,
-                    to: to.map(|to| to.parse().expect("to")),
-                    id: "delete".to_owned(),
-                    payload: xmpp_parsers::ping::Ping.into(),
-                },
-                command: Command::new(NODE).with_form(form),
-                tenant_id: None,
-                placement_generation: None,
-                cancel_rx: None,
-                chunk_tx: None,
-            })
-            .await
+        delete_user(&self.registry, caller, to, accounts).await
     }
 }
 

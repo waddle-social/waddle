@@ -13,16 +13,17 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use async_trait::async_trait;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 
 use crate::config::{LineageConfig, StorageConfig};
 use crate::db::lineage::{self, LineageError, LineageUuid};
-use crate::db::DatabaseError;
+use crate::db::{Database, DatabaseError};
 use crate::server::state::AppState;
 use crate::server::tenant_purge::{TenantDataPurger, TenantPurgeRequest, TenantPurgeResult};
-use crate::server::tenant_routing::TenantStorageProvisioner;
+use crate::server::tenant_routing::{ResolvedTenant, TenantStorageProvisioner};
+use crate::server::tenant_row_move::{move_stranded_rows, RowMoveReport, RowMoveTarget};
 use crate::server::tenant_services::{TenantServices, TenantServicesFactory};
 
 /// Open `tenant_id`'s services and bring its lineage under the operator's
@@ -51,7 +52,7 @@ async fn open_and_bootstrap(
 }
 
 /// A tenant database that is open, enrolled and attested.
-async fn open_verified(
+pub(crate) async fn open_verified(
     factory: &TenantServicesFactory,
     lineage_config: &LineageConfig,
     tenant_id: &TenantId,
@@ -74,7 +75,53 @@ async fn open_verified(
                 .context(format!("verify the lineage of tenant '{tenant_id}'")));
         }
     }
+    // The tenant's accounts are on its own database (ADR-0022): every
+    // provisioning, session creation and offline-store write of the tenant
+    // reads its ledger of retired JIDs, so an unreadable one disables the
+    // tenant here rather than failing each of them later.
+    crate::auth::retirement::verify_ledger_readable(services.db.global())
+        .await
+        .with_context(|| format!("read the retired-JID ledger of tenant '{tenant_id}'"))?;
+    // Only a database attested as this deployment's is taken over: a
+    // mis-pointed one keeps the sessions of whichever process owns them.
+    factory
+        .detach_previous_owners_once(tenant_id, &services)
+        .await
+        .with_context(|| {
+            format!("detach the sessions a previous process left owned on tenant '{tenant_id}'")
+        })?;
     Ok((services, matched))
+}
+
+/// Move the rows `deployment` (the default tenant's database) holds for each
+/// tenant of `targets` to that tenant's database
+/// ([`crate::server::tenant_row_move`]), before any of them is served.
+/// `tenant_of` names the tenant an address is at. Nothing moves out of a
+/// deployment database whose lineage does not verify as this deployment's.
+/// No tenant of [`RowMoveReport::unmoved`] may be served.
+pub(crate) async fn move_stranded_rows_into(
+    deployment: &Database,
+    lineage_config: &LineageConfig,
+    default_tenant: &TenantId,
+    targets: &[(TenantId, &TenantServices)],
+    tenant_of: &(dyn Fn(&jid::BareJid) -> Option<TenantId> + Sync),
+) -> RowMoveReport {
+    let targets: Vec<RowMoveTarget> = targets
+        .iter()
+        .filter(|(tenant_id, _)| tenant_id != default_tenant)
+        .map(|(tenant_id, services)| RowMoveTarget {
+            tenant_id: tenant_id.clone(),
+            db: services.db.global().clone(),
+        })
+        .collect();
+    if targets.is_empty() {
+        return RowMoveReport::default();
+    }
+    if let Err(error) = lineage::verify_tenant(deployment, lineage_config).await {
+        warn!(%error, "the deployment's database lineage is not verified; stranded tenant rows are not moved");
+        return RowMoveReport::default();
+    }
+    move_stranded_rows(deployment, default_tenant, &targets, tenant_of).await
 }
 
 /// The opened storage of a starting server: the default tenant's services and
@@ -124,6 +171,9 @@ impl TenantStorage {
                 ));
             }
         }
+        // The server's startup detaches the default tenant's previous
+        // owners on this database, once, after this lineage gate.
+        factory.note_taken_over(default_tenant);
         info!(
             tenant_id = %default_tenant,
             data_dir = %config.data_dir.display(),
@@ -178,6 +228,38 @@ impl TenantStorage {
         opened
     }
 
+    /// Move the rows the deployment's database holds for the tenants of
+    /// `opened` (each verified by [`Self::open_tenants`]) to their own
+    /// databases ([`move_stranded_rows_into`]), and leave out of `opened`
+    /// every tenant whose rows did not all move: like one whose database did
+    /// not open, it is disabled alone. `tenant_of` names the tenant an
+    /// address is at.
+    pub async fn move_stranded_rows(
+        &self,
+        opened: &mut Vec<(TenantId, Arc<TenantServices>, Option<LineageUuid>)>,
+        tenant_of: &(dyn Fn(&jid::BareJid) -> Option<TenantId> + Sync),
+    ) {
+        let targets: Vec<(TenantId, &TenantServices)> = opened
+            .iter()
+            .map(|(tenant_id, services, _)| (tenant_id.clone(), services.as_ref()))
+            .collect();
+        let report = move_stranded_rows_into(
+            self.default_services.db.global(),
+            &self.lineage_config,
+            &self.default_tenant,
+            &targets,
+            tenant_of,
+        )
+        .await;
+        for tenant_id in &report.unmoved {
+            error!(tenant_id = %tenant_id, "the tenant's rows on the deployment's database did not all move to its own database; its tenant is disabled");
+            waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected(
+                waddle_xmpp::telemetry::attributes::TenantManifestRejection::ProvisioningFailed,
+            );
+        }
+        opened.retain(|(tenant_id, _, _)| !report.unmoved.contains(tenant_id));
+    }
+
     /// The provisioner the tenants-directory reloader uses to open a tenant
     /// that appears after startup, and to release one that goes away.
     pub(crate) fn provisioner(&self, state: Arc<AppState>) -> Arc<dyn TenantStorageProvisioner> {
@@ -195,6 +277,21 @@ impl TenantStorage {
     }
 }
 
+/// How long a released tenant's ingress authority may take to finish the
+/// work it admitted before it is stopped.
+const TENANT_INGRESS_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stop the ingress authority of a tenant whose services were released, and
+/// wait for the work it admitted, within [`TENANT_INGRESS_DRAIN`].
+pub(crate) async fn drain_tenant_ingress(tenant_id: &TenantId, services: &TenantServices) {
+    let Some(authority) = services.ingress() else {
+        return;
+    };
+    if !authority.drain_and_join(TENANT_INGRESS_DRAIN).await {
+        warn!(tenant_id = %tenant_id, "the released tenant's ingress authority did not drain in time; its unfinished work was stopped");
+    }
+}
+
 /// Opens a tenant's database into the running server state.
 struct TenantServicesProvisioner {
     state: Arc<AppState>,
@@ -206,7 +303,8 @@ struct TenantServicesProvisioner {
 
 #[async_trait]
 impl TenantStorageProvisioner for TenantServicesProvisioner {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        let tenant_id = &tenant.tenant_id;
         if self.state.has_tenant_services(tenant_id) {
             return Ok(());
         }
@@ -215,15 +313,27 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
         if let Some(matched) = matched {
             self.state.note_lineage_adopt_match(matched);
         }
+        // The tenant is not in the routing table until it is provisioned, so
+        // its own addresses are named by the manifest it is provisioned for.
         self.state
-            .install_tenant_services(tenant_id, Arc::new(services));
+            .serve_tenant_services(tenant_id, services, &|address| {
+                if tenant.serves_address(address) {
+                    Some(tenant_id.clone())
+                } else {
+                    self.state.served_tenant_of(address)
+                }
+            })
+            .await?;
         Ok(())
     }
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         if *tenant_id != self.default_tenant {
-            self.state.release_tenant_services(tenant_id);
+            let held = self.state.take_tenant_services(tenant_id);
             self.state.reconcile_tenant_runtimes();
+            if let Some(services) = held {
+                drain_tenant_ingress(tenant_id, &services).await;
+            }
         }
         Ok(())
     }
@@ -239,6 +349,11 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
         } else {
             let held = self.state.take_tenant_services(&request.tenant_id);
             self.state.reconcile_tenant_runtimes();
+            // Its ingress authority stops and its admitted work finishes
+            // before the file is closed under it.
+            if let Some(services) = &held {
+                drain_tenant_ingress(&request.tenant_id, services).await;
+            }
             held
         };
         Ok(self

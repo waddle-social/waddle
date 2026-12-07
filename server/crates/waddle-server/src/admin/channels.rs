@@ -4708,8 +4708,9 @@ pub(crate) async fn validate_group_dm_invitee(
         ))
         .into());
     };
+    // The invitee's account is on its own tenant's database (ADR-0022).
     let runtime = state
-        .tenant_runtime_for_account(inviter_jid)
+        .tenant_runtime_for_account(invitee_jid)
         .ok_or(GroupDmInviteeValidationError::DirectoryUnavailable)?;
     let exists = local_account_exists(
         runtime.db.global_actor(),

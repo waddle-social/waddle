@@ -179,6 +179,13 @@ impl AppState {
         let _ = self.notifications.set(Arc::downgrade(websocket_state));
     }
 
+    /// The WebSocket state bound to this state, while it runs.
+    pub(crate) fn bound_websocket_state(
+        &self,
+    ) -> Option<Arc<crate::server::routes::websocket::WebSocketState>> {
+        self.notifications.get().and_then(std::sync::Weak::upgrade)
+    }
+
     /// Tell the subscribers of the Space `node` that its item `item_id`
     /// was retracted, as a session's retract of it does (XEP-0060
     /// §7.2.2.1; a Space node's `pubsub#notify_retract` is on): those at
@@ -245,7 +252,9 @@ impl AppState {
             permission_actor,
             node_lifecycle: NodeLifecycle::new(),
             max_websocket_connections: MaxWebSocketConnections::default(),
-            lineage_config: LineageConfig::default(),
+            // The lineage the fixture ingress authority attests against, so a
+            // tenant database opened here enrolls under it, as at startup.
+            lineage_config: crate::ingress::test_lineage_config(),
         });
         let _ = state.lineage_registry.set(LineageRegistry::new(Vec::new()));
         state

@@ -484,11 +484,11 @@ impl AccountCoordinatorActor {
     }
 
     /// Whether the stream-management session a binding names can still
-    /// resume. A read that fails counts as resumable: a detached binding
-    /// loses nothing, and the session's authority releases it once the
-    /// session ends.
+    /// resume, read on this account's tenant alone. A read that fails counts
+    /// as resumable: a detached binding loses nothing, and the session's
+    /// authority releases it once the session ends.
     async fn session_resumable(&self, session: SmSessionKey) -> bool {
-        match self.store.session_resumable(session).await {
+        match self.store.session_resumable(&self.account, session).await {
             Ok(resumable) => resumable,
             Err(error) => {
                 tracing::debug!(%error, "a binding's session was not read; it is kept resumable");

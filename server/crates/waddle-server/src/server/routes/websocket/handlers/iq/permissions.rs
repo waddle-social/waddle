@@ -436,7 +436,9 @@ pub(super) async fn seed_spaces_node_owners(
     // owner of another tenant of this process is refused like any other
     // remote account. An account domain that yields no issuance policy
     // seeds nothing.
-    let tenant = state.tenant_of(spaces_jid);
+    let Some(tenant) = state.tenant_of(spaces_jid) else {
+        return;
+    };
     let Some(issuance) =
         crate::spaces_pubsub_seed::replica_seed_issuance(&state.deps.app_state, tenant.domain())
     else {

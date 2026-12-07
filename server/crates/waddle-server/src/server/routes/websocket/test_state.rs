@@ -32,7 +32,6 @@ use crate::server::routes::extension_webhooks::ProviderDispatchTracker;
 use crate::server::routes::extension_webhooks::ProviderIngressRegistry;
 use crate::server::routes::websocket::DmPinStore;
 use crate::server::AppState;
-use crate::sm_authority::DurableSmStore;
 use crate::threads::storage::InboxBackedThreadsStorage;
 use kameo::actor::Spawn;
 use std::sync::Arc;
@@ -321,14 +320,23 @@ where
     };
     // Startup always selects the account coordinator; the fixture selects
     // a single-node one on its own database so connections record their
-    // bindings and routing reads them as in production. A state that
-    // already carries a selection keeps it.
-    let account_authority = crate::account_coordinator::AccountAuthoritySelection::open(
-        app_state.db_pool.global(),
-        true,
+    // bindings and routing reads them as in production, each account's on
+    // its tenant's database. A state that already carries a selection keeps
+    // it.
+    let deployment_bindings = crate::account_bindings::DatabaseAccountBindingStore::open(
+        app_state.db_pool.global().clone(),
     )
     .await
-    .expect("open the account coordinator on the fixture database");
+    .expect("open the account binding store on the fixture database");
+    let account_authority =
+        crate::account_coordinator::AccountAuthoritySelection::over_tenant_stores(
+            Arc::new(crate::server::tenant_sm::TenantAccountBindings::new(
+                &app_state,
+                deployment_bindings,
+            )),
+            true,
+        )
+        .expect("select the account coordinator on the fixture database");
     app_state.publish_account_authority(account_authority);
     // Startup always selects the durable stream-management store; the
     // fixture selects a single-node one on its own database. A state that
@@ -584,9 +592,9 @@ where
                         // As at startup, the registry's detached readers and
                         // appenders reach the durable sessions through this
                         // attachment.
-                        if let Some(store) = app_state.durable_sm() {
+                        if app_state.durable_sm().is_some() {
                             registry.attach_durable_detached(Arc::new(
-                                crate::sm_authority::DurableDetachedRecipients::new(DurableSmStore::clone(store)),
+                                crate::server::tenant_sm::TenantDurableDetachedRecipients::new(&app_state),
                             ));
                         }
                         registry
@@ -605,6 +613,16 @@ where
                         ingress.bind_occupant_id_secret(crate::config::test_occupant_id_secret());
                         ingress
                     },
+                    closed_ingress: Arc::new(
+                        IngressAuthority::closed()
+                            .await
+                            .expect("closed ingress authority"),
+                    ),
+                    closed_tenant: app_state
+                        .tenant_runtimes
+                        .closed()
+                        .await
+                        .expect("closed tenant runtime"),
                     link_preview_resolves:
                         crate::server::routes::websocket::default_link_preview_resolve_permits(),
                     caps_resolver: Arc::new(
@@ -660,18 +678,19 @@ where
 /// give that recipient an account first.
 pub async fn seed_local_account(state: &WebSocketState, localpart: &str) {
     use crate::db::actor::DbExecute;
+    // The account is on its own tenant's database (ADR-0022).
+    let account: jid::BareJid = format!("{localpart}@example.com")
+        .parse()
+        .expect("account JID");
+    let db = state.db_of(&account);
     let sql = "INSERT OR IGNORE INTO users \
              (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, 'example.com', ?, ?)";
-    state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
+    db.global_actor()
         .ask(DbExecute {
             sql: sql.to_string(),
             params: vec![
-                format!("{localpart}@example.com").into(),
+                account.to_string().into(),
                 localpart.into(),
                 localpart.into(),
                 localpart.into(),
@@ -688,15 +707,12 @@ pub async fn seed_local_account(state: &WebSocketState, localpart: &str) {
 
 pub async fn create_test_session(state: &WebSocketState, username: &str) -> Session {
     seed_local_account(state, username).await;
-    let session = Session::new(
-        &format!("{username}@{}", state.deps.auth_state.xmpp_domain),
-        username,
-        username,
-    );
+    let account: jid::BareJid = format!("{username}@{}", state.deps.auth_state.xmpp_domain)
+        .parse()
+        .expect("account JID");
+    let session = Session::new(&account.to_string(), username, username);
     state
-        .deps
-        .auth_state
-        .session_manager
+        .sessions_of(&account)
         .create_session(&session)
         .await
         .expect("session");

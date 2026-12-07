@@ -333,6 +333,13 @@ pub(in crate::server::routes::websocket) struct SmCtx<'a> {
     /// fences its XEP-0198 stream (ADR-0022).
     pub(in crate::server::routes::websocket) ingress:
         std::sync::Arc<crate::ingress::IngressAuthority>,
+    /// For an `<enable/>` or a `<resume/>`, the durable session authority of
+    /// the tenant of the connection's account, which holds its resumable
+    /// sessions (ADR-0022). `None` for any other nonza, for an account of a
+    /// served tenant with no runtime, and on a state that selected no
+    /// authority.
+    pub(in crate::server::routes::websocket) durable_store:
+        Option<crate::sm_authority::DurableSmStore>,
 }
 
 /// Dispatch an XEP-0198 control nonza. Isolated helper so the main frame
@@ -353,6 +360,7 @@ pub(in crate::server::routes::websocket) async fn handle_sm_stanza(
                 ctx.pending_sm_enable_commit,
                 SmEnableOwner {
                     ingress: &ctx.ingress,
+                    durable_store: ctx.durable_store.as_ref(),
                     durable_sm: ctx.durable_sm,
                     binding: ctx.binding_ref.as_ref(),
                     session: ctx.authenticated_session.as_ref(),
@@ -762,6 +770,9 @@ pub(in crate::server::routes::websocket::stream_management) struct SmEnableOwner
     /// The ingress authority of the connection's tenant (ADR-0022).
     pub(in crate::server::routes::websocket::stream_management) ingress:
         &'a std::sync::Arc<crate::ingress::IngressAuthority>,
+    /// The durable authority of the tenant of the connection's account.
+    pub(in crate::server::routes::websocket::stream_management) durable_store:
+        Option<&'a crate::sm_authority::DurableSmStore>,
     pub(in crate::server::routes::websocket::stream_management) durable_sm:
         &'a mut super::durable::DurableSmLink,
     pub(in crate::server::routes::websocket::stream_management) binding:
@@ -823,7 +834,7 @@ pub(in crate::server::routes::websocket::stream_management) async fn handle_sm_e
     if enable.resume {
         // Every resumable session belongs to the durable authority. A state
         // that never selected it offers no resumption.
-        let Some(store) = super::durable::selected_store(state) else {
+        let Some(store) = owner.durable_store else {
             record_sm_enable(SmEnableOutcome::Refused);
             return vec![ResponseFrame::from(
                 SmFailed::with_condition("feature-not-implemented").to_element(),
@@ -868,8 +879,10 @@ pub(in crate::server::routes::websocket::stream_management) async fn handle_sm_r
 ) -> Vec<ResponseFrame> {
     // Every resumable session belongs to the durable authority, so every
     // `<resume/>` is its decision.
-    if let Some(store) = super::durable::selected_store(state) {
-        return match super::durable::resume(store, resume, state, ctx).await {
+    // A stream of another tenant is not on this authority, so its resume
+    // is not found here (ADR-0022).
+    if let Some(store) = ctx.durable_store.clone() {
+        return match super::durable::resume(&store, resume, state, ctx).await {
             // The reply is decided when the endpoint is published, or when
             // an unknown commit outcome is settled.
             super::durable::DurableResumeStep::Staged => Vec::new(),

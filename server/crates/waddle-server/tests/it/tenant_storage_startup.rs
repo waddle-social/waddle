@@ -11,7 +11,7 @@ use waddle_ws_test_support::{TestServer, WsXmppClient};
 
 /// Write the manifests of the default tenant (`localhost`) and a second
 /// tenant into a fresh tenants directory.
-fn write_manifests(dir: &std::path::Path) {
+pub(crate) fn write_manifests(dir: &std::path::Path) {
     for (tenant, host) in [("localhost", "localhost"), ("second.test", "second.test")] {
         std::fs::write(
             dir.join(format!("{tenant}.json")),

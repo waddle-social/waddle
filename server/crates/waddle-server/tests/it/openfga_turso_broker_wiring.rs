@@ -571,7 +571,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     let shutdown = CancellationToken::new();
 
     let handles = build_broker_runtime_from_config(
-        db_actor.clone(),
+        Arc::new(db_actor.clone()),
         "waddle.social",
         &server_config.broker,
         Some(Arc::clone(&broker_perm_backend)),
@@ -728,7 +728,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     let disabled_cfg = BrokerRuntimeConfig::from_vars([("WADDLE_BROKER_ENABLED", "false")])
         .expect("disabled broker config");
     let disabled = build_broker_runtime_from_config(
-        db_actor,
+        Arc::new(db_actor),
         "waddle.social",
         &disabled_cfg,
         Some(broker_perm_backend),

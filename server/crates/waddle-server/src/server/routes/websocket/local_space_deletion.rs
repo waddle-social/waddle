@@ -123,7 +123,7 @@ pub(crate) async fn offer_on_socket(
     use SpaceDeletionSocketOutcome::RetryBeforeStage;
     let retry = Some(RetryBeforeStage);
     if !state
-        .tenant_for_address(&target.service)
+        .tenant_of(&target.service)
         .is_some_and(|tenant| target.service.as_str() == tenant.services().spaces)
     {
         return retry;

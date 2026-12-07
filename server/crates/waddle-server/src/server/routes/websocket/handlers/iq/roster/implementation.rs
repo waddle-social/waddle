@@ -160,8 +160,9 @@ pub(in crate::server::routes::websocket::handlers::iq::roster) async fn handle_r
             &requested.jid,
         );
     if !requested.subscription.is_remove() && !remote_contact {
+        // The contact's account is on its own tenant's database (ADR-0022).
         match local_account_jid_exists(
-            state.deps.app_state.db_pool.global_actor(),
+            state.db_of(&requested.jid).global_actor(),
             &requested.jid,
             user_jid.domain().as_str(),
         )

@@ -50,7 +50,10 @@ impl ExtensionHostAdapter {
         };
         let message = direct_message(target, request);
         // The requester's own tenant's MUC service and domain.
-        let tenant = self.state.tenant_of(&requester);
+        let tenant = self
+            .state
+            .tenant_of(&requester)
+            .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
         let muc: jid::BareJid =
             tenant.services().muc.parse().map_err(|error: jid::Error| {
                 ExtensionHostAdapterError::Protocol(error.to_string())

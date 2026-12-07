@@ -537,8 +537,8 @@ struct FactoryProvisioner {
 
 #[async_trait::async_trait]
 impl TenantStorageProvisioner for FactoryProvisioner {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
-        self.factory.open(tenant_id).await?;
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        self.factory.open(&tenant.tenant_id).await?;
         Ok(())
     }
 
@@ -633,12 +633,16 @@ async fn reload_keeps_a_serving_tenant_on_its_previous_state_when_provisioning_f
     let registry = FactoryProvisioner {
         factory: TenantServicesFactory::new(&turso_dir),
     };
-    registry
-        .ensure_tenant(&TenantId::parse("serving.example").expect("tid"))
-        .await
-        .expect("provision the serving tenant");
     let resolver =
         TenantHostResolver::multi_tenant(default_tenant(), &set.manifests).expect("resolver");
+    registry
+        .ensure_tenant(
+            &resolver
+                .active_tenant(&TenantId::parse("serving.example").expect("tid"))
+                .expect("the serving tenant is routed"),
+        )
+        .await
+        .expect("provision the serving tenant");
     let mut last_digest = Some(set.digest);
 
     // The serving tenant's manifest changes, and a brand-new tenant and a
@@ -834,4 +838,111 @@ async fn reload_applies_every_good_manifest_despite_a_bad_one() {
         "the tenant whose id it is keeps the host"
     );
     assert_eq!(host_tenant(&resolver, "squatter.example"), None);
+}
+
+/// Insert a durable SM session in the owned state, as a connection of some
+/// process holds it.
+async fn insert_owned_session(services: &waddle_server::server::tenant_services::TenantServices) {
+    let conn = services.db.global().guard().await.expect("guard");
+    conn.execute(
+        "INSERT INTO sm_durable_sessions (session_id, resume_token_sha256, full_jid, state, \
+         generation, binding, bare_jid, auth_context_id, auth_context_version, \
+         principal_auth_epoch, inbound_handled, outbound_acked, outbound_exposure_ceiling, \
+         outbound_appended, outbound_unacked_bytes, max_resume_secs, enable_operation, \
+         last_operation, updated_at_ms) VALUES ('owned-session', 'token', \
+         'alice@foreign.example/phone', 1, 1, 'binding', 'alice@foreign.example', 'context', \
+         1, 1, 0, 0, 0, 0, 0, 300, 'enable', 'enable', 0)",
+        (),
+    )
+    .await
+    .expect("insert owned session");
+}
+
+async fn owned_session_state(
+    services: &waddle_server::server::tenant_services::TenantServices,
+) -> i64 {
+    let conn = services.db.global().guard().await.expect("guard");
+    let mut rows = conn
+        .query(
+            "SELECT state FROM sm_durable_sessions WHERE session_id = 'owned-session'",
+            (),
+        )
+        .await
+        .expect("query");
+    let row = rows.next().await.expect("next").expect("session row");
+    row.get::<i64>(0).expect("state")
+}
+
+fn lineage_of(deployment_uuid: &str, enroll: bool) -> LineageConfig {
+    let mut vars = vec![("WADDLE_DEPLOYMENT_UUID", deployment_uuid)];
+    if enroll {
+        vars.push(("WADDLE_DB_LINEAGE_ACTION", "enroll"));
+    }
+    LineageConfig::from_vars(vars).expect("lineage config")
+}
+
+/// A tenant database whose lineage describes another deployment (a
+/// mis-pointed data directory) is refused before anything in it changes: the
+/// sessions its own deployment's connections own stay owned. One that
+/// verifies has the sessions a previous process left owned detached.
+#[tokio::test]
+async fn a_tenant_database_failing_lineage_keeps_its_owned_sessions() {
+    const OTHER: &str = "1c7a0f9e-2b4d-4e6f-8a1b-3c5d7e9f0a2b";
+    const THIS: &str = "9b2f4f6e-6a3c-4c5e-9d0a-2f6c1d7e8a90";
+    let temp = TempDir::new().expect("tempdir");
+    let turso_dir = temp.path().join("turso");
+    std::fs::create_dir_all(&turso_dir).expect("turso dir");
+    let storage_config = StorageConfig {
+        data_dir: turso_dir.clone(),
+    };
+    let foreign = TenantId::parse("foreign.example").expect("tenant id");
+
+    // The other deployment enrolls foreign.example's database, and one of
+    // its connections owns a session there.
+    TenantStorage::open(&storage_config, &foreign, &lineage_of(OTHER, true))
+        .await
+        .expect("the other deployment opens its tenant");
+    let services = TenantServicesFactory::new(&turso_dir)
+        .open(&foreign)
+        .await
+        .expect("open");
+    insert_owned_session(&services).await;
+    drop(services);
+
+    // This deployment, pointed at the same directory, refuses the tenant.
+    let storage = TenantStorage::open(
+        &storage_config,
+        &TenantId::parse("waddle.social").expect("default"),
+        &lineage_of(THIS, false),
+    )
+    .await
+    .expect("the default tenant opens");
+    let opened = storage.open_tenants([foreign.clone()]).await;
+    assert!(opened.is_empty(), "the foreign lineage disables the tenant");
+    let services = TenantServicesFactory::new(&turso_dir)
+        .open(&foreign)
+        .await
+        .expect("reopen");
+    assert_eq!(
+        owned_session_state(&services).await,
+        1,
+        "a refused database's owned sessions are left untouched"
+    );
+    drop(services);
+
+    // Its own deployment's next process takes the sessions over.
+    let storage = TenantStorage::open(
+        &storage_config,
+        &TenantId::parse("own-default.example").expect("default"),
+        &lineage_of(OTHER, false),
+    )
+    .await
+    .expect("the other deployment's default tenant opens");
+    let opened = storage.open_tenants([foreign]).await;
+    assert_eq!(opened.len(), 1, "the tenant verifies under its own lineage");
+    assert_eq!(
+        owned_session_state(&opened[0].1).await,
+        2,
+        "a verified database's previous owners are detached"
+    );
 }

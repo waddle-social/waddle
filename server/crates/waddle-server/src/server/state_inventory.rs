@@ -130,17 +130,26 @@ pub async fn collect_snapshot(ws: &WebSocketState) -> StateInventorySnapshot {
         }
     }
 
-    // Handshake entries live in the shared database (#1336), so the
-    // counts are DB-wide rather than per-process; a query failure is
-    // reported as zeros rather than dropping the whole snapshot.
-    let handshake_counts = auth_state
-        .auth_handshake
-        .counts()
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(error = %error, "state inventory: auth handshake counts unavailable");
-            Default::default()
-        });
+    // Handshake entries are durable (#1336) and per tenant (ADR-0022), so
+    // the counts are summed over every served tenant's account database
+    // rather than per-process; a query failure is reported as zeros for that
+    // database rather than dropping the whole snapshot.
+    let mut handshake_counts = crate::server::routes::auth::AuthHandshakeCounts::default();
+    for (tenant_id, db) in auth_state.served_account_dbs() {
+        match crate::server::routes::auth::AuthHandshakeStore::new(db.global_actor().clone())
+            .counts()
+            .await
+        {
+            Ok(counts) => {
+                handshake_counts.pending_auth += counts.pending_auth;
+                handshake_counts.device_auth += counts.device_auth;
+                handshake_counts.xmpp_auth_codes += counts.xmpp_auth_codes;
+            }
+            Err(error) => {
+                tracing::warn!(%tenant_id, error = %error, "state inventory: auth handshake counts unavailable");
+            }
+        }
+    }
 
     StateInventorySnapshot {
         auth: AuthInventory {

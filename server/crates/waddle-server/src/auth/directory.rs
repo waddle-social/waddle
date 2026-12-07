@@ -101,26 +101,33 @@ pub(crate) const ACCOUNT_KEY_BACKFILL_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(300);
 
 /// Keys account rows written without one, and moves rows written in the
-/// legacy tenant to their own, every `every`, after the startup pass. When
-/// every row has its key and tenant that is four indexed reads and a read of
-/// `native_users`, which has no index leading with `tenant_id`. Stops once
-/// the database actor does.
-pub(crate) fn spawn_account_key_backfill(actor: &ActorRef<DbActor>, every: std::time::Duration) {
-    let actor = actor.downgrade();
+/// legacy tenant to their own, every `every`, after the startup pass, on
+/// every served tenant's account database (ADR-0022), including a tenant
+/// opened after startup. When every row has its key and tenant that is four
+/// indexed reads and a read of `native_users` per database, which has no
+/// index leading with `tenant_id`. Stops once the state is dropped.
+pub(crate) fn spawn_account_key_backfill(
+    state: &std::sync::Arc<crate::server::AppState>,
+    every: std::time::Duration,
+) {
+    let state = std::sync::Arc::downgrade(state);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(every);
         // The startup pass has just run.
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            let Some(actor) = actor.upgrade() else {
+            let Some(state) = state.upgrade() else {
                 break;
             };
-            if let Err(error) = backfill_account_tenants(&actor).await {
-                warn!(%error, "account tenant backfill failed; will retry next tick");
-            }
-            if let Err(error) = backfill_account_keys(&actor).await {
-                warn!(%error, "account key backfill failed; will retry next tick");
+            for (tenant_id, db) in state.served_account_dbs() {
+                let actor = db.global_actor();
+                if let Err(error) = backfill_account_tenants(actor).await {
+                    warn!(%tenant_id, %error, "account tenant backfill failed; will retry next tick");
+                }
+                if let Err(error) = backfill_account_keys(actor).await {
+                    warn!(%tenant_id, %error, "account key backfill failed; will retry next tick");
+                }
             }
         }
     });

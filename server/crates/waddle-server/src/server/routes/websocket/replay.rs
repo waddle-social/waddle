@@ -755,6 +755,16 @@ async fn record_drained_terminal_xml(
             release_failed_pending_row: false,
         };
     };
+    // A session whose tenant is no longer served promotes nothing: its
+    // stores refuse, and the overflow is retained.
+    let Some(tenant) = state.tenant_of(&terminal.session.jid.to_bare()) else {
+        return TerminalDrainedRecordResult {
+            retained: Some(entry),
+            released_pending_row: false,
+            queued_pending_row: false,
+            release_failed_pending_row: false,
+        };
+    };
     let refreshed_blocklist = match load_terminal_recovery_blocklist(
         state,
         &terminal.session.jid.to_bare(),
@@ -787,7 +797,6 @@ async fn record_drained_terminal_xml(
         "terminal recovery overflow promotion",
     )
     .unwrap_or_else(|_| terminal.recent_tombstones.to_vec());
-    let tenant = state.tenant_of(&terminal.session.jid.to_bare());
     let pending_storage = state.pending_delivery_storage_of(&terminal.session.jid.to_bare());
     let summary = crate::sm_promotion::promote_terminal_overflow_entry(
         terminal.session,
