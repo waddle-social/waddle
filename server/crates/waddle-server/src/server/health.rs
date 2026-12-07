@@ -15,6 +15,50 @@ use tower_http::cors::CorsLayer;
 use tracing::warn;
 
 const LINEAGE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+/// How long a passing readiness probe keeps vouching for the node when a
+/// later probe only runs out of time. The DB health probe rides the same actor
+/// mailbox as data work, so a busy queue delays it without the database being
+/// unhealthy; failing readiness on that alone flaps the node out of the
+/// endpoint set (#3416). A probe that completes and reports a fault still
+/// fails immediately, and once the last pass is older than this the timeout
+/// fails readiness again.
+const READINESS_TIMEOUT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Monotonic time of the last fully passing readiness probe.
+#[derive(Debug)]
+pub(crate) struct ReadinessGrace {
+    origin: std::time::Instant,
+    /// Milliseconds since `origin` plus one; zero means never passed.
+    last_pass_ms: std::sync::atomic::AtomicU64,
+}
+
+impl Default for ReadinessGrace {
+    fn default() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+            last_pass_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+impl ReadinessGrace {
+    fn record_pass(&self) {
+        let ms = u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+        self.last_pass_ms
+            .store(ms.saturating_add(1), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn covers_timeout(&self) -> bool {
+        let stored = self.last_pass_ms.load(std::sync::atomic::Ordering::Relaxed);
+        stored != 0
+            && self
+                .origin
+                .elapsed()
+                .saturating_sub(std::time::Duration::from_millis(stored - 1))
+                <= READINESS_TIMEOUT_GRACE
+    }
+}
+
 /// Per-boundary probe budget, deliberately inside the joint deadline so a
 /// single slow pool reports as that store's typed `probe_timeout` (and the
 /// sticky path can keep proven boundaries) rather than the whole request
@@ -226,6 +270,13 @@ pub(crate) async fn readiness_handler(State(state): State<Arc<AppState>>) -> imp
                 .ok_or(LineageStatus::Initializing);
             lifecycle_not_ready_response(&state.node_lifecycle, &error, lineage)
         }
+        Ok(Err(_)) if state.readiness_grace.covers_timeout() => {
+            warn!(
+                "Readiness check: probe timed out after a recent pass; staying ready \
+                 (database busy, not failed)"
+            );
+            attested_readiness_response()
+        }
         Ok(Err(_)) => {
             warn!("Readiness check: deadline exceeded before health/lineage completed");
             (
@@ -240,6 +291,15 @@ pub(crate) async fn readiness_handler(State(state): State<Arc<AppState>>) -> imp
             )
         }
         Ok(Ok((Ok(health), Ok(report)))) if health.is_healthy() && report.is_attested() => {
+            state.readiness_grace.record_pass();
+            attested_readiness_response()
+        }
+        Ok(Ok((Ok(health), Ok(report))))
+            if health.is_healthy()
+                && report.is_transient_only()
+                && state.readiness_grace.covers_timeout() =>
+        {
+            warn!("Readiness check: lineage probe timed out after a recent pass; staying ready");
             attested_readiness_response()
         }
         Ok(Ok((Ok(health), Ok(report)))) if health.is_healthy() => {
@@ -927,6 +987,29 @@ mod readiness_generation_tests {
 
         assert_eq!(json["status"], "not_ready");
         assert_eq!(json["lineage"]["global"], "probe_timeout");
+    }
+
+    #[tokio::test]
+    async fn readiness_stays_ready_when_probe_times_out_after_a_recent_pass() {
+        let pool = sqlite_pool("readiness-timeout-grace").await;
+        let state = test_state(pool);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let mut registry = LineageRegistryBuilder::default();
+        registry.register_probe(
+            DurableStore::Global,
+            Arc::new(GateAttestor::success(started_tx, release_rx)),
+        );
+        let _ = state.lineage_registry.set(registry.seal());
+        state.readiness_grace.record_pass();
+
+        let response = readiness_handler(State(Arc::new(state)))
+            .await
+            .into_response();
+        let _ = started_rx.await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_json(response).await["status"], "ready");
     }
 
     #[tokio::test]
