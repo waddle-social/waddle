@@ -127,6 +127,7 @@ pub mod tenant_federated_cache_isolation;
 pub mod tenant_inference_isolation;
 pub mod tenant_isolation_m2;
 pub mod tenant_manifest_isolation;
+pub mod tenant_owned_accounts;
 pub mod tenant_projection_sql;
 pub mod tenant_push_credentials;
 pub mod tenant_push_identity;

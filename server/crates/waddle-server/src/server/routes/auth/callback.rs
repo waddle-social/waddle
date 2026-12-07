@@ -1,10 +1,11 @@
 use super::{
     auth_error_response, auth_error_to_response, header, instrument, oauth2, oidc,
     reconcile_user_membership_for_tenant, record_auth_failure, record_auth_success, warn, Arc,
-    AuthError, AuthFailure, AuthProviderKind, AuthStage, AuthState, BrowserSessionTransport,
-    CallbackQuery, DeviceAuthStatus, Extension, IntoResponse, PendingFlow, Query, Redirect,
-    ResolvedTenant, Session, State, StatusCode, Utc, Uuid, XmppAuthCode,
+    AuthError, AuthFailure, AuthHandshakeStore, AuthProviderKind, AuthStage, AuthState,
+    BrowserSessionTransport, CallbackQuery, DeviceAuthStatus, Extension, IntoResponse, PendingFlow,
+    Query, Redirect, ResolvedTenant, Session, State, StatusCode, Utc, Uuid, XmppAuthCode,
 };
+use crate::auth::identity::IdentityService;
 use crate::auth::redirect::{
     PkceS256Challenge, RedirectError, TrustedWebOrigins, XmppClientRedirectUri,
 };
@@ -42,7 +43,18 @@ pub(super) async fn callback_handler(
             .into_response();
     };
 
-    let pending = match state.auth_handshake.take_pending(&state_key).await {
+    // The handshake, the account and its session are all the tenant's own
+    // (ADR-0022): a sign-in begun on one tenant is redeemed only on its
+    // database, and the session it mints names no row on another tenant's.
+    let account_db = match state.account_db(&tenant) {
+        Ok(db) => db,
+        Err(error) => return error.into_response(),
+    };
+    let handshake = AuthHandshakeStore::new(account_db.global_actor().clone());
+    let sessions = state.sessions_on(&account_db);
+    let identities = IdentityService::new(account_db.global_actor().clone());
+
+    let pending = match handshake.take_pending(&state_key).await {
         Ok(Some(pending)) => pending,
         Ok(None) => {
             record_auth_failure("unknown", None, AuthFailure::StateMismatch);
@@ -251,8 +263,7 @@ pub(super) async fn callback_handler(
         }
     };
 
-    let linked = match state
-        .identity_service
+    let linked = match identities
         .resolve_or_create_user(provider, &identity_claims, tenant.xmpp_domain.as_str())
         .await
     {
@@ -356,7 +367,7 @@ pub(super) async fn callback_handler(
         &linked.user.xmpp_localpart,
     );
 
-    if let Err(err) = state.session_manager.create_session(&session).await {
+    if let Err(err) = sessions.create_session(&session).await {
         return auth_error_response(&provider.id, AuthStage::OidcCallback, err);
     }
 
@@ -407,13 +418,13 @@ pub(super) async fn callback_handler(
             // block that can't hand it to the device poller must roll
             // it back or it lives as a 30-day orphan.
             let rollback_session = |err: AuthError| async {
-                if let Err(rollback_err) = state.session_manager.delete_session(&session.id).await {
+                if let Err(rollback_err) = sessions.delete_session(&session.id).await {
                     warn!(error = %rollback_err, "Failed to roll back session for failed device approval");
                 }
                 auth_error_to_response(err).into_response()
             };
 
-            let approved = match state.auth_handshake.get_device(&device_code).await {
+            let approved = match handshake.get_device(&device_code).await {
                 // A device code is only approved by a sign-in on the tenant
                 // that issued it.
                 Ok(Some(entry)) if entry.tenant_id != tenant.tenant_id => false,
@@ -423,14 +434,14 @@ pub(super) async fn callback_handler(
                         // window. `update_device` is also time-gated in
                         // SQL, so this is belt-and-braces plus eager
                         // cleanup of the dead row.
-                        if let Err(err) = state.auth_handshake.remove_device(&device_code).await {
+                        if let Err(err) = handshake.remove_device(&device_code).await {
                             warn!(error = %err, "Failed to remove expired device authorization");
                         }
                         false
                     } else {
                         entry.status = DeviceAuthStatus::Approved;
                         entry.session_id = Some(session.id.clone());
-                        match state.auth_handshake.update_device(&entry).await {
+                        match handshake.update_device(&entry).await {
                             Ok(approved) => approved,
                             Err(err) => {
                                 record_auth_failure(
@@ -455,7 +466,7 @@ pub(super) async fn callback_handler(
             };
 
             if !approved {
-                if let Err(err) = state.session_manager.delete_session(&session.id).await {
+                if let Err(err) = sessions.delete_session(&session.id).await {
                     warn!(error = %err, "Failed to roll back session for expired device grant");
                 }
                 record_auth_failure(&provider.id, None, AuthFailure::DeviceExpired);
@@ -480,8 +491,7 @@ pub(super) async fn callback_handler(
             scopes,
         } => {
             let auth_code = Uuid::new_v4().to_string();
-            if let Err(err) = state
-                .auth_handshake
+            if let Err(err) = handshake
                 .insert_xmpp_code(
                     &auth_code,
                     &XmppAuthCode {
@@ -496,7 +506,7 @@ pub(super) async fn callback_handler(
             {
                 // No code ever reaches the client, so the session just
                 // created would be a live 30-day orphan — roll it back.
-                if let Err(rollback_err) = state.session_manager.delete_session(&session.id).await {
+                if let Err(rollback_err) = sessions.delete_session(&session.id).await {
                     warn!(error = %rollback_err, "Failed to roll back session for failed xmpp code insert");
                 }
                 return auth_error_response(&provider.id, AuthStage::OidcCallback, err);

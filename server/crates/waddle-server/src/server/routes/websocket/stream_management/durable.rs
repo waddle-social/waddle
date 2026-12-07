@@ -1828,10 +1828,9 @@ pub(super) async fn resume(
             return failed(stream_id, SmResumeOutcome::Storage);
         }
     };
+    // The principal's sessions are on its own tenant's database.
     let resolution = state
-        .deps
-        .auth_state
-        .session_manager
+        .sessions_of(candidate.principal.bare_jid())
         .resolve_principal(&candidate.principal)
         .await;
     let Some(standing) = crate::sm_authority::principal_standing(&resolution) else {
@@ -2109,10 +2108,9 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
             return undecided();
         }
     };
+    // The principal's sessions are on its own tenant's database.
     let resolution = state
-        .deps
-        .auth_state
-        .session_manager
+        .sessions_of(attempt.stored_principal().bare_jid())
         .resolve_principal(attempt.stored_principal())
         .await;
     let Some(standing) = crate::sm_authority::principal_standing(&resolution) else {

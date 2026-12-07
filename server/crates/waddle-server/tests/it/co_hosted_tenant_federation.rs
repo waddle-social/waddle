@@ -160,7 +160,8 @@ impl Server {
         if domain == self.state.deps.auth_state.xmpp_domain {
             seed_local_account(&self.state, localpart).await;
         }
-        let _ = NativeUserStore::new(self.state.deps.app_state.db_pool.global_actor().clone())
+        // The account is registered on its own tenant's database (ADR-0022).
+        let _ = NativeUserStore::new(account_db(&self.state, domain).global_actor().clone())
             .register(RegisterRequest {
                 username: localpart.to_owned(),
                 domain: domain.to_owned(),
@@ -194,6 +195,23 @@ impl Server {
         self.client("waddle.rawkode.chat", "rawkode.chat", "rawkode", "web")
             .await
     }
+}
+
+/// The database holding the accounts of the tenant whose account domain is
+/// `domain`: its runtime's, or the deployment's for a domain no tenant of the
+/// server has a runtime for.
+pub(crate) fn account_db(
+    state: &WebSocketState,
+    domain: &str,
+) -> Arc<waddle_server::db::DatabasePool> {
+    let app = &state.deps.app_state;
+    app.tenant_resolver
+        .tenant_for_account_domain(domain)
+        .and_then(|tenant| app.tenant_runtime(&tenant.tenant_id))
+        .map_or_else(
+            || Arc::clone(&app.db_pool),
+            |runtime| Arc::clone(&runtime.db),
+        )
 }
 
 pub(crate) struct Client(pub(crate) WsXmppClient);

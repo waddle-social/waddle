@@ -372,8 +372,9 @@ pub(super) async fn handle_muc_mediated_invite(
             "Invitee must be a user JID with a localpart.",
         )]);
     };
+    // The invitee's account is on its own tenant's database (ADR-0022).
     match crate::auth::directory::local_account_exists(
-        state.deps.app_state.db_pool.global_actor(),
+        state.db_of(&invitee).global_actor(),
         &invitee_localpart,
         invitee.domain().as_str(),
     )

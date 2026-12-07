@@ -376,6 +376,29 @@ impl WebSocketState {
         )
     }
 
+    /// The database holding the accounts and sign-in state of `tenant`
+    /// (ADR-0022): its runtime's. The default tenant with no runtime has the
+    /// deployment's; any other tenant with none has none, so a sign-in on it
+    /// fails closed rather than read another tenant's accounts.
+    pub(crate) fn account_db_for(
+        &self,
+        tenant: &TenantContext,
+    ) -> Option<Arc<crate::db::DatabasePool>> {
+        match self.runtime_for(tenant) {
+            Some(runtime) => Some(Arc::clone(&runtime.db)),
+            None if tenant.tenant_id() == self.default_tenant().tenant_id() => {
+                Some(Arc::clone(&self.deps.app_state.db_pool))
+            }
+            None => None,
+        }
+    }
+
+    /// The HTTP/OIDC and SCRAM session store of the tenant `account` is at:
+    /// sessions are per tenant, on the database of the account's tenant.
+    pub(crate) fn sessions_of(&self, account: &BareJid) -> crate::auth::SessionManager {
+        self.deps.auth_state.sessions_on(&self.db_of(account))
+    }
+
     /// The inbox storage of the tenant `account` is at.
     pub(crate) fn inbox_storage_of(
         &self,

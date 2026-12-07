@@ -3,7 +3,6 @@ use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
 use crate::config::ServerConfig;
-use crate::db::actor::GetDatabase;
 use crate::db::blocking::DatabaseBlockingStorage;
 use crate::db::lineage::DurableStore;
 use crate::db::lineage::LineageReport;
@@ -70,7 +69,6 @@ use crate::server::AppState;
 use crate::server::ResolvedXmppDatabaseUrl;
 use crate::server::XmppConfig;
 use crate::threads::storage::InboxBackedThreadsStorage;
-use crate::vcard::VCardStore;
 use anyhow::{Context, Result};
 use axum::routing::get;
 use axum::{middleware, Router};
@@ -409,31 +407,16 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
         .map(LineageReport::is_attested)
         .unwrap_or(false);
     if lineage_attested {
-        let db_actor = websocket_state
-            .deps
-            .app_state
-            .db_pool
-            .global_actor()
-            .clone();
         let backfill_state = websocket_state.clone();
         let backfill_cancel = shutdown_stop_token.clone();
         let span = tracing::info_span!("oidc_profile_backfill");
         let backfill_tracker = backfill_state.deps.protocol.profile_publish_tracker.clone();
         let _backfill_handle = backfill_tracker.spawn(async move {
             use tracing::Instrument;
-            let db = match db_actor.ask(GetDatabase).await {
-                Ok(db) => db,
-                Err(error) => {
-                    warn!(
-                        error = %error,
-                        "OIDC profile backfill: failed to acquire database; skipping run"
-                    );
-                    return;
-                }
-            };
+            // Each account's rows are read and written on its own tenant's
+            // database (`run_startup_backfill`, `ensure_pep_profile_published`).
             let deps = ProfilePublishDeps {
                 state: backfill_state,
-                vcard_store: VCardStore::new(db.into()),
                 fetch_policy: FetchPolicy::default(),
             };
             let _report = async move {
@@ -695,7 +678,7 @@ fn promote_to_serving_and_spawn_janitors(websocket_state: &Arc<WebSocketState>) 
     // Ends the sessions of accounts the owner's command retired.
     crate::server::account_session_endings::spawn_account_session_endings(websocket_state);
     crate::auth::directory::spawn_account_key_backfill(
-        websocket_state.deps.app_state.db_pool.global_actor(),
+        &websocket_state.deps.app_state,
         ACCOUNT_KEY_BACKFILL_INTERVAL,
     );
     spawn_destroy_completion_janitor(websocket_state);
@@ -844,13 +827,6 @@ fn install_profile_publish_hook(
         ensure_pep_profile_published, FetchPolicy, NameIntent, ProfilePublishDeps, ProfileSource,
     };
 
-    let db_actor = websocket_state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
-        .clone();
-
     let tracker = websocket_state
         .deps
         .protocol
@@ -868,25 +844,15 @@ fn install_profile_publish_hook(
                 NameIntent::Skip => display_names.forget(&jid),
             }
             let websocket_state = Arc::clone(&websocket_state);
-            let db_actor = db_actor.clone();
             // Carry the JID into the spawned task's tracing span so a
             // failure logged inside the future is correlated to the
             // user even after the closure capture is gone.
             let span = tracing::info_span!("oidc_profile_publish", jid = %jid);
+            // The chain reads and writes the account's vcard-temp on its own
+            // tenant's database (`ensure_pep_profile_published`).
             let fut = async move {
-                let db = match db_actor.ask(GetDatabase).await {
-                    Ok(db) => db,
-                    Err(error) => {
-                        warn!(
-                            error = %error,
-                            "OIDC profile publish: failed to acquire database; skipping"
-                        );
-                        return;
-                    }
-                };
                 let deps = ProfilePublishDeps {
                     state: websocket_state,
-                    vcard_store: VCardStore::new(db.into()),
                     fetch_policy: FetchPolicy::default(),
                 };
                 if let Err(error) = ensure_pep_profile_published(&deps, &jid, source).await {
@@ -1506,9 +1472,18 @@ async fn create_websocket_state(
             .iter()
             .filter_map(|tenant| tenant.served_domains().cloned())
             .collect();
-        crate::auth::directory::reconcile_local_accounts(state.db_pool.global_actor(), &hosted)
-            .await
-            .map_err(|error| anyhow::anyhow!("failed to reconcile local accounts: {error}"))?;
+        // Each served tenant's accounts are on its own database (ADR-0022).
+        // A tenant opened after startup gets the periodic key pass
+        // (`spawn_account_key_backfill`), not this one.
+        for (tenant_id, db) in state.served_account_dbs() {
+            crate::auth::directory::reconcile_local_accounts(db.global_actor(), &hosted)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "failed to reconcile local accounts of tenant '{tenant_id}': {error}"
+                    )
+                })?;
+        }
         // Report, without identifiers, the accounts the identity profile
         // treats differently from before; nothing is changed. Each account
         // is read at its own tenant's domain.
@@ -1518,14 +1493,18 @@ async fn create_websocket_state(
                     waddle_xmpp::identity::CanonicalDomain::parse_canonical(tenant.domain()).ok()
                 }))
                 .collect();
-        match crate::auth::identity_profile::reconcile_identity_profile(
-            state.db_pool.global_actor(),
-            &account_domains,
-        )
-        .await
-        {
-            Ok(report) => crate::auth::identity_profile::log_identity_profile_report(&report),
-            Err(error) => warn!(%error, "identity profile reconciliation failed"),
+        for (tenant_id, db) in state.served_account_dbs() {
+            match crate::auth::identity_profile::reconcile_identity_profile(
+                db.global_actor(),
+                &account_domains,
+            )
+            .await
+            {
+                Ok(report) => crate::auth::identity_profile::log_identity_profile_report(&report),
+                Err(error) => {
+                    warn!(%tenant_id, %error, "identity profile reconciliation failed")
+                }
+            }
         }
         // Each tenant's Spaces service holds its own bookmarks.
         for tenant in &tenants {
@@ -1578,12 +1557,20 @@ async fn create_websocket_state(
         }
         let default_membership =
             BootstrapMembershipConfig::for_admins(default_topology.scope.admins.clone());
+        // The default tenant's accounts are on its runtime's database, the
+        // deployment database in production (ADR-0022).
+        let default_account_db = state
+            .tenant_runtime(state.default_tenant_key().tenant_id())
+            .map_or_else(
+                || Arc::clone(&state.db_pool),
+                |runtime| Arc::clone(&runtime.db),
+            );
         if state.tenant_resolver.is_multi_tenant() {
             // Each tenant reconciles its own accounts in its own store; the
             // default tenant's are those of its account domain. The other
             // tenants are reconciled by their provisioning below.
             if let Err(error) = crate::server::bootstrap_membership::reconcile_tenant_accounts(
-                state.db_pool.global_actor(),
+                default_account_db.global_actor(),
                 &state.permission_actor,
                 state.default_tenant_key().tenant_id(),
                 &default_membership,
@@ -1594,7 +1581,7 @@ async fn create_websocket_state(
             }
         } else {
             crate::server::bootstrap_membership::reconcile_existing_accounts_or_warn(
-                state.db_pool.global_actor(),
+                default_account_db.global_actor(),
                 &state.permission_actor,
                 &default_membership,
             )

@@ -16,7 +16,6 @@ use waddle_server::profile::{
     ProfileSource,
 };
 use waddle_server::test_support::WebSocketState;
-use waddle_server::vcard::VCardStore;
 use waddle_xmpp::pubsub::PubSubItem;
 use waddle_xmpp::xep::xep0084::{
     build_avatar_data, build_avatar_metadata, AvatarInfo, NODE_AVATAR_DATA, NODE_AVATAR_METADATA,
@@ -42,7 +41,6 @@ fn tiny_png() -> Vec<u8> {
 fn deps(state: &Arc<WebSocketState>) -> ProfilePublishDeps {
     ProfilePublishDeps {
         state: Arc::clone(state),
-        vcard_store: VCardStore::new(Arc::new(state.deps.app_state.db_pool.global().clone())),
         // The avatar is served by wiremock over loopback HTTP.
         fetch_policy: FetchPolicy {
             block_non_global_ips: false,

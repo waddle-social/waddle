@@ -4,6 +4,7 @@ use super::{
     not_allowed_iq_error, not_authorized_iq_error, row_value, service_unavailable_iq_error, warn,
     Arc, DbQueryOne, FullJid, VCardStore, Value, ValueExt, WebSocketState,
 };
+use jid::BareJid;
 use waddle_xmpp::xep::xep0049::{self, PrivateStorageError};
 
 pub(super) async fn handle_vcard_iq(
@@ -59,15 +60,16 @@ pub(super) async fn handle_vcard_iq(
         }
     }
 
-    let db = Arc::new(state.deps.app_state.db_pool.global().clone());
-    let store = VCardStore::new(Arc::clone(&db));
+    // A vCard is on the database of its account's tenant (ADR-0022).
+    let store_of =
+        |account: &BareJid| VCardStore::new(Arc::new(state.db_of(account).global().clone()));
 
     if waddle_xmpp::xep::xep0054::is_vcard_get(iq) {
         let target_jid = iq
             .to()
             .map(|jid| jid.to_bare())
             .unwrap_or_else(|| sender_jid.to_bare());
-        let response = match store.get(&target_jid).await {
+        let response = match store_of(&target_jid).get(&target_jid).await {
             Ok(Some(vcard)) => xmpp_parsers::iq::Iq::Result {
                 from: iq.to().cloned(),
                 to: iq.from().cloned(),
@@ -131,6 +133,7 @@ pub(super) async fn handle_vcard_iq(
     // profile lock keeps the OIDC chain's read-modify-write of the
     // same card from interleaving with this one.
     let owner = sender_jid.to_bare();
+    let store = store_of(&owner);
     let _profile_guard = crate::profile::acquire_profile_lock(state, &owner).await;
     let stored = match store.get(&owner).await {
         Ok(stored) => stored,
@@ -213,10 +216,9 @@ pub(super) async fn handle_private_storage_iq(
             }
         };
 
+        // Private XML is on the database of the account's tenant.
         let row = match state
-            .deps
-            .app_state
-            .db_pool
+            .db_of(&bare_jid)
             .global_actor()
             .clone()
             .ask(DbQueryOne {
@@ -293,9 +295,7 @@ pub(super) async fn handle_private_storage_iq(
 
         let xml_content = value.to_xml_string();
         if let Err(error) = state
-            .deps
-            .app_state
-            .db_pool
+            .db_of(&bare_jid)
             .global_actor()
             .clone()
             .ask(crate::db::private_xml::upsert(

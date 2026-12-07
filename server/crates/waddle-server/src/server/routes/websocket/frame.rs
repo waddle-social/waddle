@@ -965,13 +965,13 @@ async fn handle_xmpp_frame_impl(
             let responses = match await_control_stage(admission, async {
                 match mechanism.as_str() {
                     "SCRAM-SHA-256" => {
-                        handle_sasl_scram_client_first(&data, domain, state, phase, false).await
+                        handle_sasl_scram_client_first(&data, &tenant, state, phase, false).await
                     }
                     "OAUTHBEARER" => {
                         handle_sasl_oauthbearer(
                             &data,
                             super::sasl::OAuthBearerContext {
-                                domain,
+                                tenant: &tenant,
                                 base_url: &effective_base_url,
                                 stream_from: stream_open_from.as_ref(),
                                 sasl2: false,
@@ -1030,7 +1030,7 @@ async fn handle_xmpp_frame_impl(
             };
             let response = handle_sasl_scram_response(
                 &data,
-                domain,
+                &tenant,
                 state,
                 scram,
                 stream_open_from.as_ref(),
@@ -1103,7 +1103,7 @@ async fn handle_xmpp_frame_impl(
                         handle_sasl_oauthbearer(
                             &initial_response,
                             super::sasl::OAuthBearerContext {
-                                domain,
+                                tenant: &tenant,
                                 base_url: &effective_base_url,
                                 stream_from: stream_open_from.as_ref(),
                                 sasl2: true,
@@ -1117,7 +1117,7 @@ async fn handle_xmpp_frame_impl(
                     Sasl2Mechanism::ScramSha256 => {
                         handle_sasl_scram_client_first(
                             &initial_response,
-                            domain,
+                            &tenant,
                             state,
                             phase,
                             true,
@@ -1210,7 +1210,7 @@ async fn handle_xmpp_frame_impl(
             };
             let response_result = handle_sasl_scram_response(
                 &response.data.encoded(),
-                domain,
+                &tenant,
                 state,
                 scram,
                 stream_open_from.as_ref(),

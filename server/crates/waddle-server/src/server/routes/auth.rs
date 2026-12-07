@@ -50,7 +50,7 @@ mod handshake;
 mod state;
 
 use callback::callback_handler;
-pub use handshake::AuthHandshakeStore;
+pub use handshake::{AuthHandshakeCounts, AuthHandshakeStore, AuthSweepCounts};
 pub use state::{AuthState, ProfilePublishHook};
 
 #[cfg(test)]

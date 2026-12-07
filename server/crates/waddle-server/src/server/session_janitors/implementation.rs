@@ -3051,33 +3051,35 @@ pub(crate) fn spawn_auth_state_janitor(websocket_state: &Arc<WebSocketState>) {
 /// Delete `sessions` rows whose `expires_at` has passed. Expiry alone only
 /// makes a row fail validation/resolution; nothing else ever deletes it, and
 /// native-SCRAM logins add a resume-fence row per authentication, so without
-/// this sweep the table grows monotonically (#1643 review).
+/// this sweep the table grows monotonically (#1643 review). Sessions are per
+/// tenant (ADR-0022), so every served tenant's account database is swept.
 pub(in crate::server::session_janitors) async fn sweep_expired_session_rows(
     state: &WebSocketState,
 ) {
+    for (tenant_id, db) in state.deps.auth_state.served_account_dbs() {
+        sweep_expired_session_rows_on(&tenant_id, db.global_actor()).await;
+    }
+}
+
+async fn sweep_expired_session_rows_on(
+    tenant_id: &waddle_broker_core::identity::TenantId,
+    actor: &kameo::actor::ActorRef<crate::db::actor::DbActor>,
+) {
     let now = chrono::Utc::now().to_rfc3339();
-    if let Err(error) = state
-        .deps
-        .auth_state
-        .session_manager
-        .actor_ref()
+    if let Err(error) = actor
         .ask(DbExecute {
             sql: "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?".to_string(),
             params: vec![crate::db::Value::from(now)],
         })
         .await
     {
-        warn!(error = %error, "auth janitor: expired session-row sweep failed; will retry next tick");
+        warn!(%tenant_id, error = %error, "auth janitor: expired session-row sweep failed; will retry next tick");
         return;
     }
     // An OAuth grant is not a foreign key of its session (the pinned
     // restricted ingress profile fixes the trigger set of `sessions`), so
     // the grants of sessions deleted or expired above are removed here.
-    if let Err(error) = state
-        .deps
-        .auth_state
-        .session_manager
-        .actor_ref()
+    if let Err(error) = actor
         .ask(DbExecute {
             sql: "DELETE FROM xmpp_oauth_grants WHERE NOT EXISTS ( \
                   SELECT 1 FROM sessions s WHERE s.id = xmpp_oauth_grants.session_id)"
@@ -3086,29 +3088,42 @@ pub(in crate::server::session_janitors) async fn sweep_expired_session_rows(
         })
         .await
     {
-        warn!(error = %error, "auth janitor: orphan OAuth grant sweep failed; will retry next tick");
+        warn!(%tenant_id, error = %error, "auth janitor: orphan OAuth grant sweep failed; will retry next tick");
     }
 }
 
+/// Prune the expired OIDC/OAuth handshake rows of every served tenant's
+/// account database: handshakes are per tenant (ADR-0022).
 pub(in crate::server::session_janitors) async fn run_auth_state_sweep(state: &WebSocketState) {
     async {
-        let counts = match state
-            .deps
-            .auth_state
-            .auth_handshake
-            .sweep_expired(chrono::Utc::now())
-            .await
-        {
-            Ok(counts) => counts,
-            Err(error) => {
-                warn!(error = %error, "auth janitor: sweep failed; will retry next tick");
-                waddle_xmpp::telemetry::reliability::record_janitor_sweep(
-                    Janitor::AuthState,
-                    SweepOutcome::Failed,
-                );
-                return;
+        let mut counts = crate::server::routes::auth::AuthSweepCounts::default();
+        let mut failed = false;
+        for (tenant_id, db) in state.deps.auth_state.served_account_dbs() {
+            match crate::server::routes::auth::AuthHandshakeStore::new(db.global_actor().clone())
+                .sweep_expired(chrono::Utc::now())
+                .await
+            {
+                Ok(swept) => {
+                    counts.pending_pruned += swept.pending_pruned;
+                    counts.device_pruned += swept.device_pruned;
+                    counts.xmpp_pruned += swept.xmpp_pruned;
+                    counts.pending_remaining += swept.pending_remaining;
+                    counts.device_remaining += swept.device_remaining;
+                    counts.xmpp_remaining += swept.xmpp_remaining;
+                }
+                Err(error) => {
+                    warn!(%tenant_id, error = %error, "auth janitor: sweep failed; will retry next tick");
+                    failed = true;
+                }
             }
-        };
+        }
+        if failed {
+            waddle_xmpp::telemetry::reliability::record_janitor_sweep(
+                Janitor::AuthState,
+                SweepOutcome::Failed,
+            );
+            return;
+        }
         let total = counts.pending_pruned + counts.device_pruned + counts.xmpp_pruned;
         if total > 0 {
             info!(

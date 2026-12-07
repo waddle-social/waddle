@@ -113,12 +113,12 @@ async fn community_feed_url_handler(
             "missing session cookie",
         );
     };
-    let session = match state
-        .auth_state
-        .session_manager
-        .validate_session(&session_id)
-        .await
-    {
+    // The session is the tenant's own (ADR-0022): validated on its database.
+    let sessions = match state.auth_state.sessions(&tenant) {
+        Ok(sessions) => sessions,
+        Err(error) => return error.into_response(),
+    };
+    let session = match sessions.validate_session(&session_id).await {
         Ok(session) => session,
         Err(error) => {
             return json_error(
@@ -1303,8 +1303,7 @@ mod tests {
     async fn feed_url_endpoint_requires_session_and_returns_signed_url() {
         let (auth_state, app_state) = test_auth_state().await;
         let session = Session::new("alice@localhost", "alice", "alice");
-        auth_state
-            .session_manager
+        crate::server::routes::auth::tests::fallback_sessions(&auth_state)
             .create_session(&session)
             .await
             .unwrap();
@@ -1345,8 +1344,7 @@ mod tests {
     async fn feed_url_endpoint_accepts_fragment_session_id_header() {
         let (auth_state, app_state) = test_auth_state().await;
         let session = Session::new("alice@localhost", "alice", "alice");
-        auth_state
-            .session_manager
+        crate::server::routes::auth::tests::fallback_sessions(&auth_state)
             .create_session(&session)
             .await
             .unwrap();

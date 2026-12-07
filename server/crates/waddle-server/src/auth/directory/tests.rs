@@ -211,7 +211,11 @@ async fn existence_lookup_searches_the_key_indexes() {
 /// their keys from the periodic pass, without a restart.
 #[tokio::test]
 async fn periodic_backfill_keys_rows_written_without_keys() {
-    let actor = test_actor().await;
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::default())
+        .await
+        .expect("database pool");
+    let state = Arc::new(crate::server::AppState::new(Arc::new(pool)));
+    let actor = state.db_pool.global_actor().clone();
     for sql in [
         "INSERT INTO native_users (username, domain, password_hash, salt, stored_key, server_key) \
          VALUES ('Bob', 'localhost', 'hash', 'salt', '', '')",
@@ -236,7 +240,7 @@ async fn periodic_backfill_keys_rows_written_without_keys() {
     };
     assert!(!found("bob").await && !found("strasse").await);
 
-    super::spawn_account_key_backfill(&actor, std::time::Duration::from_millis(10));
+    super::spawn_account_key_backfill(&state, std::time::Duration::from_millis(10));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !(found("bob").await && found("strasse").await) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

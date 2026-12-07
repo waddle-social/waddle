@@ -597,6 +597,44 @@ impl AppState {
         let key = self.tenant_key_for_room(room_jid)?;
         self.tenant_runtime(key.tenant_id())
     }
+
+    /// The database holding the accounts of the tenant whose account domain
+    /// is `domain`: its runtime's, or the deployment database for a domain
+    /// no served tenant has a runtime for (the deployment's own default).
+    pub(crate) fn account_db_for_domain(&self, domain: &str) -> Arc<DatabasePool> {
+        self.tenant_runtime_for_account_domain(domain).map_or_else(
+            || Arc::clone(&self.db_pool),
+            |runtime| Arc::clone(&runtime.db),
+        )
+    }
+
+    /// Each served tenant's database, one entry per distinct database:
+    /// tenants still on the deployment's share one entry, keyed by the least
+    /// of their ids. Sorted by tenant. Never empty: a state with no runtime
+    /// bound yet answers with the deployment database under the default
+    /// tenant. Accounts and their sign-in state are on these databases
+    /// (ADR-0022), so a pass with no tenant of its own (a janitor, an
+    /// inventory, a startup reconciliation) walks every entry.
+    pub fn served_account_dbs(&self) -> Vec<(TenantId, Arc<DatabasePool>)> {
+        let mut ids = self.tenant_runtimes.tenant_ids();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut out: Vec<(TenantId, Arc<DatabasePool>)> = Vec::new();
+        for id in ids {
+            let Some(runtime) = self.tenant_runtime(&id) else {
+                continue;
+            };
+            if !out.iter().any(|(_, db)| Arc::ptr_eq(db, &runtime.db)) {
+                out.push((id, Arc::clone(&runtime.db)));
+            }
+        }
+        if out.is_empty() {
+            out.push((
+                self.tenant_resolver.fallback_tenant().tenant_id,
+                Arc::clone(&self.db_pool),
+            ));
+        }
+        out
+    }
 }
 
 /// Follow each tenants-directory reload: reconcile the runtimes with the

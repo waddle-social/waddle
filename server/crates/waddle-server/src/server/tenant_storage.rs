@@ -74,6 +74,13 @@ async fn open_verified(
                 .context(format!("verify the lineage of tenant '{tenant_id}'")));
         }
     }
+    // The tenant's accounts are on its own database (ADR-0022): every
+    // provisioning, session creation and offline-store write of the tenant
+    // reads its ledger of retired JIDs, so an unreadable one disables the
+    // tenant here rather than failing each of them later.
+    crate::auth::retirement::verify_ledger_readable(services.db.global())
+        .await
+        .with_context(|| format!("read the retired-JID ledger of tenant '{tenant_id}'"))?;
     Ok((services, matched))
 }
 

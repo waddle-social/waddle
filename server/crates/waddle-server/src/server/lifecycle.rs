@@ -138,9 +138,9 @@ pub async fn start_with_config(
     })?;
     // Every account provisioning, session creation and offline-store write
     // reads the ledger of retired JIDs; a role that cannot is refused here,
-    // by name, before any of them runs.
+    // by name, before any of them runs. Each other tenant's database is
+    // checked when it is opened (`tenant_storage::open_verified`).
     crate::auth::retirement::verify_ledger_readable(db_pool.global()).await?;
-    ensure_fixed_test_account(&db_pool, &xmpp_config).await?;
     let global_db = Arc::new(db_pool.global().clone());
     let default_tenant = server_config
         .tenancy
@@ -473,6 +473,9 @@ pub async fn start_with_config(
         }
     }
     state.reconcile_tenant_runtimes();
+    // A fixed account is seeded on its own tenant's database, so it waits for
+    // the runtimes.
+    ensure_fixed_test_account(&state, &xmpp_config).await?;
     tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
     // Host-grant decisions about remote principals read the snapshot this
     // replica runs; while S2S is off they admit no remote domain.

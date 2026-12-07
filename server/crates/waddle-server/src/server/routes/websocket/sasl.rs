@@ -1,6 +1,7 @@
 use super::frame::{ResponseBatch, ResponseFrame};
 use super::state::WsConnState;
 use super::stream_management::InlineResumeStep;
+use super::tenancy::TenantContext;
 use super::transport_xml::{sasl_failure_element, sasl_success_element};
 use crate::auth::directory::exact_account_jid;
 use crate::server::routes::auth_telemetry::{
@@ -84,7 +85,9 @@ use super::{
 };
 
 pub(super) struct OAuthBearerContext<'a> {
-    pub(super) domain: &'a str,
+    /// The connection's pinned tenant: its account domain, and the database
+    /// its sessions are on (ADR-0022).
+    pub(super) tenant: &'a TenantContext,
     pub(super) base_url: &'a str,
     pub(super) stream_from: Option<&'a BareJid>,
     pub(super) sasl2: bool,
@@ -99,11 +102,12 @@ pub(super) async fn handle_sasl_oauthbearer(
     phase: &mut ConnectionPhase,
 ) -> Vec<Element> {
     let OAuthBearerContext {
-        domain,
+        tenant,
         base_url,
         stream_from,
         sasl2,
     } = ctx;
+    let domain = tenant.domain();
     // Every failure of the exchange ends as RFC 7628 §3.2.2 requires.
     macro_rules! fail {
         ($status:expr, $failure:expr) => {
@@ -155,10 +159,16 @@ pub(super) async fn handle_sasl_oauthbearer(
         }
     };
 
-    match state
-        .deps
-        .auth_state
-        .session_manager
+    // A bearer token names a session of the connection's own tenant, on
+    // that tenant's database; a tenant with no database refuses it.
+    let Some(account_db) = state.account_db_for(tenant) else {
+        return fail!(
+            OAuthBearerStatus::ServerError,
+            OAuthSaslFailure::NotAuthorized
+        );
+    };
+    let sessions = state.deps.auth_state.sessions_on(&account_db);
+    match sessions
         .validate_session_without_touch(&credentials.token)
         .await
     {
@@ -253,14 +263,7 @@ pub(super) async fn handle_sasl_oauthbearer(
                 }
             };
 
-            if state
-                .deps
-                .auth_state
-                .session_manager
-                .touch_session(&credentials.token)
-                .await
-                .is_err()
-            {
+            if sessions.touch_session(&credentials.token).await.is_err() {
                 return fail!(
                     OAuthBearerStatus::ServerError,
                     OAuthSaslFailure::NotAuthorized
@@ -295,11 +298,12 @@ pub(super) async fn handle_sasl_oauthbearer(
 /// returns a `<challenge>` frame.
 pub(super) async fn handle_sasl_scram_client_first(
     b64_data: &str,
-    domain: &str,
+    tenant: &TenantContext,
     state: &WebSocketState,
     phase: &mut ConnectionPhase,
     sasl2: bool,
 ) -> Vec<Element> {
+    let domain = tenant.domain();
     debug!("SASL SCRAM-SHA-256 auth attempt");
 
     let decoded = match BASE64_STANDARD.decode(b64_data.trim()) {
@@ -328,9 +332,17 @@ pub(super) async fn handle_sasl_scram_client_first(
         }
     };
 
-    // Look up SCRAM credentials for the user
-    let native_user_store =
-        NativeUserStore::new(state.deps.app_state.db_pool.global_actor().clone());
+    // The credentials are those of the account at the connection's tenant,
+    // on that tenant's database (ADR-0022); a tenant with no database knows
+    // no account.
+    let Some(account_db) = state.account_db_for(tenant) else {
+        let bare_identifier = scram_bare_identifier(&username, domain);
+        return vec![scram_failure_counted(
+            AuthFailure::ScramOther,
+            bare_identifier.as_ref(),
+        )];
+    };
+    let native_user_store = NativeUserStore::new(account_db.global_actor().clone());
 
     let creds = match native_user_store
         .get_scram_credentials(&username, domain)
@@ -401,13 +413,14 @@ pub(super) struct ScramResponse {
 
 pub(super) async fn handle_sasl_scram_response(
     b64_data: &str,
-    domain: &str,
+    tenant: &TenantContext,
     state: &WebSocketState,
     mut scram: ScramPendingState,
     stream_from: Option<&BareJid>,
     authenticated_session: &mut Option<Session>,
     phase: &mut ConnectionPhase,
 ) -> ScramResponse {
+    let domain = tenant.domain();
     let decoded = match BASE64_STANDARD.decode(b64_data.trim()) {
         Ok(data) => data,
         Err(_) => {
@@ -496,13 +509,22 @@ pub(super) async fn handle_sasl_scram_response(
     // session would detach with a principal ref that resolves Missing and
     // every resume would fail not-authorized. Authentication itself still
     // succeeds if the write fails — the session is just not resumable.
-    if let Err(error) = state
-        .deps
-        .auth_state
-        .session_manager
-        .create_session(&session)
-        .await
-    {
+    // The row is on the database of the tenant whose credentials verified
+    // the proof, where the resume fence reads it back.
+    let persisted = match state.account_db_for(tenant) {
+        Some(account_db) => {
+            state
+                .deps
+                .auth_state
+                .sessions_on(&account_db)
+                .create_session(&session)
+                .await
+        }
+        None => Err(crate::auth::AuthError::DatabaseError(
+            "no database for the connection's tenant".to_string(),
+        )),
+    };
+    if let Err(error) = persisted {
         warn!(
             jid = %bare_jid_str,
             %error,
