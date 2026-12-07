@@ -253,8 +253,8 @@ impl PrincipalPolicy {
         }
         let mut witness = RemoteWitness {
             home: subject.domain().as_str().to_owned(),
-            strength: stream.map(|stream| stream.strength),
-            trust_profile: stream.and_then(|stream| stream.trust_profile),
+            strength: stream.map(|stream| stream.strength()),
+            trust_profile: stream.and_then(|stream| stream.trust_profile()),
             snapshot: self.federation.as_ref().map(FederationSnapshot::generation),
             admission: Ok(()),
             trusted_home_listed: false,
@@ -338,115 +338,7 @@ impl From<&PrincipalPolicy> for PrincipalPolicy {
     }
 }
 
-/// What an inbound S2S stream proved about the principal whose request it
-/// carried: how its domain authenticated and, when it presented a
-/// certificate, the trust profile that certificate was verified under.
-///
-/// Outside test support it is built only from a [`RemotePrincipal`], which
-/// only a verified inbound stream produces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StreamEvidence {
-    strength: AuthenticationStrength,
-    trust_profile: Option<TrustProfileKind>,
-}
-
-impl StreamEvidence {
-    /// The evidence of the stream `principal` arrived on.
-    pub fn of(principal: &RemotePrincipal) -> Self {
-        Self {
-            strength: principal.strength(),
-            trust_profile: principal.trust_profile(),
-        }
-    }
-
-    /// The evidence of a request of an account of another tenant this
-    /// server process hosts ([`RemotePrincipal::co_hosted`]): no stream
-    /// carried it, and this process authenticated the account itself.
-    ///
-    /// It reads as `pkix` strength without a trust profile, which no stream
-    /// has: SASL EXTERNAL always verifies a certificate under a profile. So
-    /// it never stands for a stream, and [`RemoteWitness::privilege_honoured`]
-    /// never holds for it.
-    pub fn co_hosted() -> Self {
-        Self {
-            strength: AuthenticationStrength::Pkix,
-            trust_profile: None,
-        }
-    }
-
-    /// Whether this is [`Self::co_hosted`] evidence.
-    pub fn is_co_hosted(&self) -> bool {
-        *self == Self::co_hosted()
-    }
-
-    /// The evidence a seat recorded when its join was admitted, or a
-    /// subscription to a Space when its request was: what the row holds,
-    /// written from the [`RemotePrincipal`] whose request established it.
-    /// Only the seat store and the store of Space subscriptions read rows
-    /// into evidence.
-    pub(crate) fn recorded(
-        strength: AuthenticationStrength,
-        trust_profile: Option<TrustProfileKind>,
-    ) -> Self {
-        Self {
-            strength,
-            trust_profile,
-        }
-    }
-
-    /// Evidence as given, for suites that decide without a live stream.
-    #[cfg(feature = "test-support")]
-    pub fn for_test(
-        strength: AuthenticationStrength,
-        trust_profile: Option<TrustProfileKind>,
-    ) -> Self {
-        Self {
-            strength,
-            trust_profile,
-        }
-    }
-
-    pub fn strength(&self) -> AuthenticationStrength {
-        self.strength
-    }
-
-    pub fn trust_profile(&self) -> Option<TrustProfileKind> {
-        self.trust_profile
-    }
-}
-
-/// The stream evidence the seats of remote occupants of local rooms were
-/// admitted under, as the replica that seats them holds it.
-///
-/// A remote occupant's seat is established by a join an inbound S2S stream
-/// carried, and records what that stream proved. A decision that names a
-/// seated remote occupant without a request of its own (the audience of a
-/// room acceptance, the revocation sweep, the seats restored after a room's
-/// claim moved) decides it on that evidence instead of on none. Admission
-/// and trusted-home status are still evaluated at each decision, from the
-/// snapshot the replica runs: a seat records only what its stream proved.
-pub trait SeatEvidence: Send + Sync {
-    /// The evidence of every seat `account` holds in `room` on this
-    /// replica; empty when it holds none here.
-    fn of_account(&self, room: &BareJid, account: &BareJid) -> Vec<StreamEvidence>;
-}
-
-impl std::fmt::Debug for dyn SeatEvidence + '_ {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("SeatEvidence")
-    }
-}
-
-/// A replica that seats no remote occupant: S2S is off, or the decision is
-/// made where no seat is held.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoSeats;
-
-impl SeatEvidence for NoSeats {
-    fn of_account(&self, _room: &BareJid, _account: &BareJid) -> Vec<StreamEvidence> {
-        Vec::new()
-    }
-}
+pub use crate::s2s::route::{NoSeats, SeatEvidence, StreamEvidence};
 
 /// The evidence a decision that names `account` in `room` without its
 /// request decides it on: that of each seat it holds there, or no stream

@@ -6,6 +6,7 @@ members = [
     "crates/waddle-broker-core",
     "crates/waddle-db",
     "crates/waddle-ecdysis",
+    "crates/waddle-s2s",
     "crates/waddle-server",
     "crates/waddle-sfu",
     "crates/waddle-sm",

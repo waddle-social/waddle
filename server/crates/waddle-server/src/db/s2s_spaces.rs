@@ -42,7 +42,7 @@ use jid::BareJid;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{Database, DatabaseDriver, Row, Transaction};
+use super::{Database, DatabaseDriver, Transaction};
 use crate::permissions::host_grant::{
     AuthorityIncarnation, GrantGeneration, ScopeLifecycleId, StreamEvidence,
     HOST_GRANT_POLICY_VERSION,
@@ -603,48 +603,6 @@ async fn count_in(
     Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
-/// A row read back as the subscription it records. A row whose evidence
-/// cannot be read is an error, never evidence the row does not hold.
-pub(crate) fn decode(row: &Row) -> Result<SpaceSubscription, SpaceStoreError> {
-    let account: String = row.get(0).map_err(storage)?;
-    let strength: String = row.get(1).map_err(storage)?;
-    let trust_profile: Option<String> = row.get(2).map_err(storage)?;
-    let snapshot: String = row.get(3).map_err(storage)?;
-    let strength = match strength.as_str() {
-        "pkix" => AuthenticationStrength::Pkix,
-        "dialback" => AuthenticationStrength::Dialback,
-        _ => return Err(storage("an unknown authentication strength")),
-    };
-    let trust_profile = match trust_profile.as_deref() {
-        None => None,
-        Some("public_webpki") => Some(TrustProfileKind::PublicWebPki),
-        Some("private_ca") => Some(TrustProfileKind::PrivateCa),
-        Some(_) => return Err(storage("an unknown trust profile")),
-    };
-    let grant = match (
-        row.get::<Option<String>>(4).map_err(storage)?,
-        row.get::<Option<String>>(5).map_err(storage)?,
-        row.get::<Option<i64>>(6).map_err(storage)?,
-    ) {
-        (None, None, None) => None,
-        (Some(lifecycle), Some(incarnation), Some(generation)) => Some(SpaceSubscriptionGrant {
-            lifecycle: ScopeLifecycleId::from_storage(&lifecycle)
-                .ok_or_else(|| storage("invalid subscription scope"))?,
-            incarnation: AuthorityIncarnation::from_storage(&incarnation)
-                .ok_or_else(|| storage("invalid subscription authority incarnation"))?,
-            generation: GrantGeneration::new(generation)
-                .ok_or_else(|| storage("invalid subscription affiliation generation"))?,
-        }),
-        _ => return Err(storage("incomplete subscription grant identity")),
-    };
-    Ok(SpaceSubscription {
-        account: account.parse().map_err(storage)?,
-        evidence: StreamEvidence::recorded(strength, trust_profile),
-        snapshot: snapshot.parse().map_err(storage)?,
-        grant,
-    })
-}
-
 impl SpaceSubscriptions {
     pub fn new(db: Database) -> Self {
         Self { db }
@@ -1044,31 +1002,40 @@ impl SpaceSubscriptions {
         node_created_at_ms: i64,
         now_ms: i64,
     ) -> Result<Vec<SpaceSubscription>, SpaceStoreError> {
-        let guard = self.db.guard().await.map_err(storage)?;
-        let mut rows = guard
-            .query(
-                "SELECT subscriber_jid, strength, trust_profile, snapshot_generation, \
-                 grant_lifecycle_id, grant_authority_incarnation, grant_generation \
-                 FROM s2s_space_subscriptions \
-                 WHERE service_jid = ? AND node_name = ? AND node_created_at_ms = ? \
-                 AND subscribed_at_ms >= ? \
-                 ORDER BY subscriber_jid ASC LIMIT ?",
-                crate::db_params![
-                    service.as_str(),
-                    node,
-                    node_created_at_ms,
-                    now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS),
-                    limit(MAX_REMOTE_SUBSCRIBERS_PER_SPACE)
-                ],
-            )
-            .await
-            .map_err(storage)?;
-        let mut subscriptions = Vec::new();
-        while let Some(row) = rows.next().await.map_err(storage)? {
-            subscriptions.push(decode(&row)?);
-        }
-        Ok(subscriptions)
+        let rows = crate::s2s::route::load_space_subscriptions_of_node(
+            &self.db,
+            service,
+            node,
+            node_created_at_ms,
+            now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS),
+            limit(MAX_REMOTE_SUBSCRIBERS_PER_SPACE),
+        )
+        .await
+        .map_err(storage)?;
+        rows.into_iter().map(from_persisted).collect()
     }
+}
+
+pub(crate) fn from_persisted(
+    row: crate::s2s::route::PersistedSpaceSubscription,
+) -> Result<SpaceSubscription, SpaceStoreError> {
+    let grant = match row.grant {
+        None => None,
+        Some(grant) => Some(SpaceSubscriptionGrant {
+            lifecycle: ScopeLifecycleId::from_storage(&grant.lifecycle)
+                .ok_or_else(|| storage("invalid subscription scope"))?,
+            incarnation: AuthorityIncarnation::from_storage(&grant.incarnation)
+                .ok_or_else(|| storage("invalid subscription authority incarnation"))?,
+            generation: GrantGeneration::new(grant.generation)
+                .ok_or_else(|| storage("invalid subscription affiliation generation"))?,
+        }),
+    };
+    Ok(SpaceSubscription {
+        account: row.account,
+        evidence: row.evidence,
+        snapshot: row.snapshot,
+        grant,
+    })
 }
 
 /// Held while one Space is deleted ([`lock_space_deletion`]); released by

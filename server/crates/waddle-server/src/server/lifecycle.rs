@@ -313,7 +313,7 @@ pub async fn start_with_config(
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
     let served_tenants =
-        crate::s2s::route::ServedTenants::of_resolver(Arc::clone(&tenant_resolver));
+        super::tenant_routing::served_tenants_of_resolver(Arc::clone(&tenant_resolver));
     if let Some(config) = &s2s_config {
         // An identity-only tenant withholds its MUC and Spaces domains on
         // purpose; they are not a tenant that failed to load.

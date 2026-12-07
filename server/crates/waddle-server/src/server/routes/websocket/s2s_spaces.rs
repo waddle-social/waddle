@@ -428,7 +428,7 @@ fn refuse(iq: &Iq, error: StanzaError) -> Vec<Stanza> {
 /// The result answering the request `iq`, from the address it was sent to.
 fn protect_reply(stanza: Stanza, grant: ManagedSpaceGrant) -> SpaceReply {
     if matches!(&stanza, Stanza::Iq(iq) if matches!(iq.as_ref(), Iq::Result { .. })) {
-        SpaceReply::protected(stanza, grant)
+        SpaceReply::protected(stanza, Arc::new(grant))
     } else {
         SpaceReply::Ordinary(vec![stanza])
     }
@@ -857,7 +857,7 @@ impl Asked<'_> {
         let node = DiscoInfoQuery::try_from(payload.clone()).ok()?.node?;
         let grant = self.protected_read(&node, principal).await?;
         let stanza = result(self.iq, Some(self.node_info(node).await)).pop()?;
-        Some(SpaceReply::protected(stanza, grant))
+        Some(SpaceReply::protected(stanza, Arc::new(grant)))
     }
 
     async fn protected_read(
@@ -1271,7 +1271,7 @@ impl Asked<'_> {
             .append(subscription)
             .build();
         let stanza = result(self.iq, Some(payload)).pop()?;
-        Some(SpaceReply::protected(stanza, grant))
+        Some(SpaceReply::protected(stanza, Arc::new(grant)))
     }
 
     /// XEP-0503, "Joining a space": a subscription to the Space's node, for
@@ -1486,7 +1486,7 @@ impl Asked<'_> {
         {
             Ok(true) => Some(SpaceReply::protected(
                 Stanza::Iq(Box::new(build_pubsub_success(self.iq))),
-                grant,
+                Arc::new(grant),
             )),
             Ok(false) => Some(SpaceReply::Ordinary(self.refuse(not_subscribed()))),
             Err(_) => Some(SpaceReply::Ordinary(self.refuse(internal()))),
@@ -1784,7 +1784,7 @@ pub(crate) fn queue_space_notification(
         node: node.node_name.clone(),
         node_created_at_ms: node.created_at.timestamp_millis(),
         event: event.clone(),
-        bookmark_version,
+        bookmark_version: bookmark_version.map(Into::into),
     });
 }
 
@@ -1889,7 +1889,10 @@ pub(crate) async fn notify_remote_subscribers(
     };
     let mut queued = 0;
     if enrolled {
-        let Some(version) = bookmark_version.as_ref() else {
+        let Some(version) = bookmark_version
+            .as_ref()
+            .map(crate::permissions::host_grant::SpaceBookmarkVersion::from)
+        else {
             return 0;
         };
         if version.room.as_str() != item_id {
@@ -1903,7 +1906,7 @@ pub(crate) async fn notify_remote_subscribers(
                 telemetry::event_withheld();
                 continue;
             };
-            if !grant.bind_bookmark_version(version) {
+            if !grant.bind_bookmark_version(&version) {
                 telemetry::event_withheld();
                 continue;
             }
@@ -1931,7 +1934,7 @@ pub(crate) async fn notify_remote_subscribers(
                 service,
                 &subscriber,
                 Stanza::Message(for_remote_subscriber(event, &subscriber)),
-                grant,
+                Arc::new(grant),
             ) {
                 queued += 1;
             } else {

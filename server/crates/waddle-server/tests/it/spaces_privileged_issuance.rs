@@ -20,9 +20,7 @@
 #![cfg(feature = "test-support")]
 
 // The S2S configuration fixture: a snapshot loaded by the production loader.
-#[allow(dead_code, unused_imports)]
-#[path = "s2s_connection_manager/support.rs"]
-mod s2s_transport;
+use waddle_s2s::test_support::transport as s2s_transport;
 
 use std::sync::Arc;
 

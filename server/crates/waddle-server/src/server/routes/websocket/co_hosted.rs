@@ -307,9 +307,11 @@ async fn spaces(
             if !grant.permits_remote_effect(&element, AuthenticationStrength::Pkix) {
                 return refuse(&stanza, unavailable());
             }
-            grant
-                .admit(|_| answer)
-                .map_or_else(|| refuse(&stanza, unavailable()), |answer| vec![answer])
+            if grant.admit_sync() {
+                vec![answer]
+            } else {
+                refuse(&stanza, unavailable())
+            }
         }
     }
 }

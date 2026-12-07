@@ -7550,6 +7550,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "waddle-s2s"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "futures",
+ "hex",
+ "hickory-resolver",
+ "hmac",
+ "jid",
+ "minidom",
+ "p256",
+ "rand 0.10.4",
+ "rcgen",
+ "rustls",
+ "rustls-webpki",
+ "serde",
+ "sha2 0.11.3",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "url",
+ "uuid",
+ "waddle-db",
+ "waddle-extensions",
+ "waddle-s2s",
+ "waddle-xmpp",
+ "waddle-xmpp-core",
+ "webpki-roots 1.0.12",
+ "x509-parser",
+ "xmpp-parsers",
+ "zeroize",
+]
+
+[[package]]
 name = "waddle-server"
 version = "0.1.0"
 dependencies = [
@@ -7569,7 +7610,6 @@ dependencies = [
  "elliptic-curve",
  "futures",
  "hex",
- "hickory-resolver",
  "hkdf",
  "hmac",
  "html-escape",
@@ -7598,11 +7638,9 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-acme",
- "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7627,6 +7665,7 @@ dependencies = [
  "waddle-db",
  "waddle-ecdysis",
  "waddle-extensions",
+ "waddle-s2s",
  "waddle-sfu",
  "waddle-sm",
  "waddle-tenancy",
@@ -7634,9 +7673,7 @@ dependencies = [
  "waddle-xmpp",
  "waddle-xmpp-client",
  "waddle-xmpp-core",
- "webpki-roots 1.0.12",
  "wiremock",
- "x509-parser",
  "xmpp-parsers",
  "zeroize",
 ]

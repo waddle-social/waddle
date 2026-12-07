@@ -11,8 +11,7 @@
 //! everything it receives. No PostgreSQL, SpiceDB or second process is
 //! involved; rooms here are rooms no host-grant scope manages.
 
-#[path = "../s2s_routing_support/mod.rs"]
-pub mod routing;
+pub use waddle_s2s::test_support::routing;
 
 use std::sync::Arc;
 use std::time::Duration;

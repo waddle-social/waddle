@@ -332,10 +332,7 @@ impl RemoteSpaceDeletionGrant {
         {
             return false;
         }
-        let evidence = PrincipalEvidence::Stream(StreamEvidence::recorded(
-            stream.strength(),
-            stream.trust_profile(),
-        ));
+        let evidence = PrincipalEvidence::Stream(StreamEvidence::of_stream(stream));
         let witness = self.principals.witness(recipient, &evidence);
         matches!(witness, PrincipalWitness::Remote(_))
             && witness.grants_honoured()
@@ -368,6 +365,20 @@ impl RemoteSpaceDeletionGrant {
         let result = self.fence.admit(effect);
         drop(hold);
         result
+    }
+}
+
+impl crate::s2s::route::SpaceDeletionGrant for RemoteSpaceDeletionGrant {
+    fn permits_stream(&self, stanza: &minidom::Element, stream: &VerifiedPeerStream) -> bool {
+        RemoteSpaceDeletionGrant::permits_stream(self, stanza, stream)
+    }
+
+    fn admit_remote_stage<'a>(
+        &'a self,
+        stage: Box<dyn FnOnce() -> std::io::Result<()> + Send + 'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<std::io::Result<()>>> + Send + 'a>>
+    {
+        Box::pin(self.admit_remote(stage))
     }
 }
 
@@ -573,6 +584,33 @@ impl ManagedSpaceGrant {
     /// The reply includes data from a managed room as well as the Space.
     pub(crate) fn require_room(&mut self, room: ManagedRoomGrants) {
         self.room_dependencies.push(room.fence);
+    }
+}
+
+impl crate::s2s::route::RemoteSpaceGrant for ManagedSpaceGrant {
+    fn permits_remote_effect(
+        &self,
+        stanza: &minidom::Element,
+        strength: AuthenticationStrength,
+    ) -> bool {
+        ManagedSpaceGrant::permits_remote_effect(self, stanza, strength)
+    }
+
+    fn remote_bookmark_has_payload(&self, stanza: &minidom::Element) -> bool {
+        ManagedSpaceGrant::remote_bookmark_has_payload(self, stanza)
+    }
+
+    fn admit_sync(&self) -> bool {
+        self.admit(|_| ()).is_some()
+    }
+
+    fn admit_remote_stage<'a>(
+        &'a self,
+        has_bookmark_payload: bool,
+        stage: Box<dyn FnOnce() -> std::io::Result<()> + Send + 'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<std::io::Result<()>>> + Send + 'a>>
+    {
+        Box::pin(self.admit_remote(has_bookmark_payload, stage))
     }
 }
 
