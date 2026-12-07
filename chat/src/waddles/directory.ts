@@ -194,6 +194,12 @@ export function useWaddleDirectory(
     ),
   );
 
+  /** Whether the account may create rooms in one space, judged by that space's own role rather than the current one. */
+  function canManageChannelsIn(spaceId: string): boolean {
+    const role = waddles.value.find((space) => space.id === spaceId)?.role;
+    return homeHostsRooms.value && (serverRole.value === "owner" || role === "owner");
+  }
+
   /**
    * Whether the selected room is hosted by another server, as discovery
    * placed it. Its settings belong to that server: a role on this
@@ -833,6 +839,7 @@ export function useWaddleDirectory(
     sortedMembers,
     canManageCommunity,
     canManageChannels,
+    canManageChannelsIn,
     homeHostsRooms,
     canManageCurrentChannel,
     currentChannelIsRemote,

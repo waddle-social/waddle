@@ -188,6 +188,13 @@ function presenceOf(show?: string): OccupantPresence | undefined {
   }
 }
 
+/** Plain clicks stay in the app; modified or middle clicks open the link the browser's way. */
+function follow(event: MouseEvent, action: () => void) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  go(action);
+}
+
 function go(action: () => void) {
   ui.showMobileNav.value = false;
   action();
@@ -388,7 +395,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <span v-else-if="entry.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${entry.unread} unread`">{{ entry.unread }}</span>
           </button>
           <button
-            v-if="!entry.origin && entry.spaceId && waddles.canManageChannels.value"
+            v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
             type="button"
             :class="cx(iconbtn(), addRoomClass)"
             :aria-label="`Create a room in ${entry.name}`"
@@ -405,7 +412,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             :class="rowClass"
             :aria-current="row.current ? 'page' : undefined"
             :data-unread="row.unread > 0 || row.mentions > 0 ? '' : undefined"
-            @click.prevent="go(() => selectChannel(row.channel.id))"
+            @click="follow($event, () => selectChannel(row.channel.id))"
           >
             <component :is="row.forum ? MessagesSquare : Hash" aria-hidden="true" />
             <span class="wd-room__name">{{ row.channel.name }}</span>
@@ -420,7 +427,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           :title="entry.title"
           :aria-current="entry.room.current ? 'page' : undefined"
           :data-unread="entry.room.unread > 0 || entry.room.mentions > 0 ? '' : undefined"
-          @click.prevent="go(() => selectChannel(entry.room.channel.id))"
+          @click="follow($event, () => selectChannel(entry.room.channel.id))"
         >
           <span :class="markWrapClass" aria-hidden="true">
             <component :is="entry.room.forum ? MessagesSquare : Hash" />
