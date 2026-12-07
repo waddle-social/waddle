@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { computed, onBeforeUnmount, onMounted, ref, type Component } from "vue";
-import { ChevronLeft, ChevronRight, Globe, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
+import { ChevronLeft, Globe, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { avatar, header, iconbtn, tag } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
@@ -247,18 +247,19 @@ const avatarSlotClass = css({ display: "none", flex: "none", md: { display: "inl
 const groupAvatarClass = cx(avatar(), css({ "& svg": { width: "20px", height: "20px" } }));
 const titleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3, md: { flexDirection: "row", alignItems: "baseline", gap: "3" } });
 const dmTitleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3 });
-const headStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0 });
-// Breadcrumb (server › space) from md up; narrow screens keep the space caption.
+// Where the room lives (server / space), inline after its name from md up;
+// narrow screens keep the space caption.
 const crumbClass = css({
   display: "none",
   alignItems: "center",
-  gap: "1",
+  gap: "1.5",
   minWidth: 0,
   textStyle: "caption",
   color: "fg.muted",
-  "& svg": { width: "14px", height: "14px", flex: "none" },
+  "& svg": { width: "13px", height: "13px", flex: "none" },
   md: { display: "flex" },
 });
+const crumbSepClass = css({ color: "fg.soft" });
 const crumbPartClass = css({ truncate: true, minWidth: 0 });
 const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
 const titleClass = css({ margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true, md: { fontSize: "18px" } });
@@ -366,33 +367,31 @@ const memberButtonCopy = computed(() => {
       <span v-else :class="sigilClass" aria-hidden="true">
         <component :is="dmPeer ? MessageCircle : isForumChannel ? MessagesSquare : Hash" :stroke-width="1.75" />
       </span>
-      <div :class="headStackClass">
+      <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
+        <div :class="titleRowClass">
+          <h1 :class="titleClass">
+            {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
+          </h1>
+          <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
+          <span v-if="isForumChannel" :class="tag()">Forum</span>
+          <span v-if="showDmCallActivityStatus" :class="callStatusClass">
+            <PhoneCall aria-hidden="true" />
+            <span :class="css({ truncate: true })">{{ dmCallActivityLabel }}</span>
+          </span>
+        </div>
         <nav v-if="!dmPeer && location" aria-label="Room location" :class="crumbClass" :title="location.remote ? `Hosted on ${location.server}` : undefined">
           <Globe v-if="location.remote" aria-hidden="true" />
           <span :class="crumbPartClass">{{ location.server }}</span>
           <template v-if="location.space">
-            <ChevronRight aria-hidden="true" />
+            <span :class="crumbSepClass" aria-hidden="true">/</span>
             <span :class="crumbPartClass">{{ location.space }}</span>
           </template>
         </nav>
-        <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
-          <div :class="titleRowClass">
-            <h1 :class="titleClass">
-              {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
-            </h1>
-            <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
-            <span v-if="isForumChannel" :class="tag()">Forum</span>
-            <span v-if="showDmCallActivityStatus" :class="callStatusClass">
-              <PhoneCall aria-hidden="true" />
-              <span :class="css({ truncate: true })">{{ dmCallActivityLabel }}</span>
-            </span>
-          </div>
-          <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
-          <!-- The room's own description (its topic) when it has one,
-               otherwise the space name on narrow screens. -->
-          <span v-else-if="channel?.description" :class="captionClass">{{ channel.description }}</span>
-          <span v-else-if="channel && waddle" :class="cx(captionClass, css({ md: { display: 'none' } }))">{{ waddle.name }}</span>
-        </div>
+        <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
+        <!-- The room's own description (its topic) when it has one,
+             otherwise the space name on narrow screens. -->
+        <span v-else-if="channel?.description" :class="captionClass">{{ channel.description }}</span>
+        <span v-else-if="channel && waddle" :class="cx(captionClass, css({ md: { display: 'none' } }))">{{ waddle.name }}</span>
       </div>
     </div>
     <div :class="actionsClass">
