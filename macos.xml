@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Mon, 07 Dec 2026 20:11:49 GMT</pubDate>
-      <sparkle:version>29944563</sparkle:version>
+      <pubDate>Mon, 07 Dec 2026 22:12:35 GMT</pubDate>
+      <sparkle:version>29944684</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[fix(chat): make each space read as a named group in the sidebars (#3469)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29944563-8baf9ba/waddle-macos.dmg" length="55255118" type="application/octet-stream" sparkle:edSignature="8c1q8UBiighGHzPKdd6TFhWnQNNNa7Oj7tGtn8kfBa/3IPnX4jTh9raWJGccG9ygOLC0r+j0iL3CKuU6K/STDQ=="/>
+      <description><![CDATA[fix(chat): show servers, spaces and channels as three styled levels (#3476)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29944684-4505b44/waddle-macos.dmg" length="55292002" type="application/octet-stream" sparkle:edSignature="CacrQRgT165L2l4WpM75PbquIvs7GuFjvw1HtVlPBEy0AeRquODm4rKAwgqSEJWXo2FPkUSMpAL4oOwldr5tAQ=="/>
     </item>
   </channel>
 </rss>
