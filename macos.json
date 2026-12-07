@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943614,
+    "build": 29943739,
     "version": "0.1.0",
-    "length": 55309690,
-    "edSignature": "WYyiiU3eA3njmM9fKh2mefGX3j4jxL+zJ6NWxIlXecSElRUSd6/Cr+GKnHlNgHayBa789Rvymmcq4xCdfQFoCw==",
+    "length": 55237066,
+    "edSignature": "U0kVsF90jTbCfkIkCsNnrOlMIPamv8uR/1wYQyD0kvw8wh8OMoqyDjXzKBfXHg6to9TmaS9sb/WVHvq/t2g8Cg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943614-3cf5cec/waddle-macos.dmg",
-    "notes": "refactor(server): extract waddle-s2s crate into domain nix layer (#3310)",
-    "publishedAt": "2026-12-07T04:23:45.853Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943739-cf9f708/waddle-macos.dmg",
+    "notes": "feat(apple): sign out any account and identify account notifications (#3385)",
+    "publishedAt": "2026-12-07T06:29:03.673Z"
   }
 }
