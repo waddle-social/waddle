@@ -142,6 +142,14 @@ impl ServedTenants {
         self.tenants().iter().any(|tenant| tenant.serves(domain))
     }
 
+    /// Whether `domain` is a domain some active tenant withholds: one of
+    /// its own service domains that names no service, such as the MUC and
+    /// Spaces domains of an identity-only tenant. It is neither served nor
+    /// any peer's.
+    pub fn withholds(&self, domain: &DomainRef) -> bool {
+        self.tenants().iter().any(|tenant| tenant.withholds(domain))
+    }
+
     /// Whether `a` and `b` are domains of two different active tenants of
     /// this process: neighbours that reach each other as remote servers do,
     /// through the router's in-process loopback.
@@ -177,9 +185,10 @@ impl ServedTenants {
 
     /// Classify the `to` address of a stanza against the tenant that serves
     /// its domain. An address at no tenant is unserved ([`Destination::Remote`]
-    /// or [`Destination::Invalid`]), never an address of another tenant; with
-    /// no tenant at all, nothing is served and [`Destination::Missing`] is
-    /// the answer.
+    /// or [`Destination::Invalid`]), never an address of another tenant; an
+    /// address at a domain a tenant withholds is that tenant's
+    /// [`Destination::Invalid`] answer; with no tenant at all, nothing is
+    /// served and [`Destination::Missing`] is the answer.
     pub fn classify(&self, to: Option<&Jid>) -> Destination {
         let tenants = self.tenants();
         let mut unserved = None;
@@ -187,6 +196,10 @@ impl ServedTenants {
             let destination = tenant.classify(to);
             if destination.unserved().is_none() {
                 return destination;
+            }
+            if to.is_some_and(|to| tenant.withholds(to.domain())) {
+                unserved = Some(destination);
+                continue;
             }
             unserved.get_or_insert(destination);
         }

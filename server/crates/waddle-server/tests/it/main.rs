@@ -59,6 +59,7 @@ pub mod host_grant_remote_principals;
 pub mod host_grant_restore;
 pub mod host_query_mam_source_room_boundary;
 pub mod identity_audit_cli;
+pub mod identity_only_tenant_services;
 pub mod identity_profile_accounts;
 pub mod identity_profile_ws;
 pub mod ingress_commit;

@@ -2603,6 +2603,13 @@ impl Inner {
         if let Some(reason) = InvalidDestination::for_kind(remote.kind()) {
             return Err(UnroutableReason::InvalidDestination(reason));
         }
+        // A service domain a tenant of this process withholds names no
+        // service here and no peer's: it is routed nowhere.
+        if self.served.withholds(remote.as_domain_ref()) {
+            return Err(UnroutableReason::InvalidDestination(
+                InvalidDestination::WithheldService,
+            ));
+        }
         let local = CanonicalDomain::from_domain(outbound.sender().domain())
             .map_err(|_| UnroutableReason::RefusedByPolicy)?;
         // Another tenant of this process is reached as a remote server is,

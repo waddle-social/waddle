@@ -1349,6 +1349,11 @@ pub struct XmppServiceDomains {
     /// from `spaces` so the spaces disco#items enumeration only
     /// surfaces actual community spaces.
     pub community: String,
+    /// The tenant is identity only (its configuration declares no rooms):
+    /// `muc` and `spaces` name no service. They are withheld domains,
+    /// neither served nor any peer's ([`ServedDomains`]), and nothing lists
+    /// them.
+    pub identity_only: bool,
 }
 
 impl XmppServiceDomains {
@@ -1367,7 +1372,21 @@ impl XmppServiceDomains {
             extensions: format!("extensions.{xmpp_domain}"),
             push: format!("push.{xmpp_domain}"),
             community: format!("community.{xmpp_domain}"),
+            identity_only: false,
         }
+    }
+
+    /// These services, of a tenant that is identity only when
+    /// `identity_only` holds.
+    #[must_use]
+    pub fn with_identity_only(mut self, identity_only: bool) -> Self {
+        self.identity_only = identity_only;
+        self
+    }
+
+    /// Whether the tenant runs its MUC and Spaces services.
+    pub fn serves_rooms(&self) -> bool {
+        !self.identity_only
     }
 
     /// The host-grant issuance policy of a replica deciding under
@@ -1409,30 +1428,39 @@ impl XmppServiceDomains {
     /// canonical addresses. Returns `None` only when `local` cannot be
     /// prepared; a service domain that cannot be prepared cannot match any
     /// canonical address and is skipped. Startup refuses such configuration
-    /// before any connection is accepted.
+    /// before any connection is accepted. An identity-only tenant's MUC and
+    /// Spaces domains are withheld rather than served.
     pub(crate) fn served_domains(&self, local: &str) -> Option<ServedDomains> {
         let local_part = canonical_domain_part(local)?;
         let mixer = format!("{MIXER_LOCALPART}.{local}");
-        let services = [
+        let rooms = [
             (ServedService::Muc, self.muc.as_str()),
             (ServedService::Spaces, self.spaces.as_str()),
+        ];
+        let services = [
             (ServedService::Upload, self.upload.as_str()),
             (ServedService::Community, self.community.as_str()),
             (ServedService::Extensions, self.extensions.as_str()),
             (ServedService::Push, self.push.as_str()),
             (ServedService::CallsMixer, mixer.as_str()),
         ];
-        Some(
-            services
-                .into_iter()
-                .filter_map(|(service, domain)| {
-                    canonical_domain_part(domain).map(|domain| (service, domain))
-                })
-                .fold(
-                    ServedDomains::new(local_part),
-                    |served, (service, domain)| served.with_service(service, domain),
-                ),
-        )
+        let mut served = ServedDomains::new(local_part);
+        for (service, domain) in rooms {
+            let Some(domain) = canonical_domain_part(domain) else {
+                continue;
+            };
+            served = if self.identity_only {
+                served.with_withheld(domain)
+            } else {
+                served.with_service(service, domain)
+            };
+        }
+        for (service, domain) in services {
+            if let Some(domain) = canonical_domain_part(domain) {
+                served = served.with_service(service, domain);
+            }
+        }
+        Some(served)
     }
 }
 

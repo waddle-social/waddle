@@ -332,6 +332,7 @@ pub async fn build_websocket_state_for_test(
         extensions: format!("extensions.{domain}"),
         push: format!("push.{domain}"),
         community: format!("community.{domain}"),
+        identity_only: false,
     };
     let inference_stream_tasks = tokio_util::task::TaskTracker::new();
 
