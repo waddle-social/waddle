@@ -1384,6 +1384,18 @@
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
           };
+          defaultTestMemberArtifacts = mkMemberLayers {
+            inherit craneLib lib;
+            pname = "waddle-server-default-test";
+            cargoArtifacts = workspaceAllFeaturesArtifacts;
+            args = defaultTestArgs // {
+              nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
+            };
+            buildPhaseCargoCommand = ''
+              ${testLinkerSetup}
+              ${layerNextest} --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs}
+            '';
+          };
           # The production test archive's environment (packages
           # mkServerTestArchive): no self RPATH, mold.
           archiveMemberArtifacts = mkMemberLayers {
@@ -1462,18 +1474,23 @@
           );
           # Full `--all-features` workspace test suite (including test-support)
           # with workspace debug assertions and overflow checks enabled, reusing
-          # workspaceAllFeaturesArtifacts. It does not use member layers: with
-          # the layers substituted from the cache, every workspace member
-          # failed to resolve (E0463) in the main test build.
+          # workspaceAllFeaturesArtifacts and cached member layers.
           waddle-server-default-test = craneLib.cargoNextest (
             defaultTestArgs
             // {
               pname = "waddle-server-default-test";
               doInstallCargoArtifacts = false;
-              cargoArtifacts = workspaceAllFeaturesArtifacts;
+              cargoArtifacts = defaultTestMemberArtifacts;
               checkPhase = ''
                 runHook preCheck
                 ${testLinkerSetup}
+                echo "=== DIAG target layout ==="
+                ls -la target target/ci-test 2>&1 | head -30
+                for c in waddle_xmpp waddle_db waddle_sm waddle_sfu waddle_xmpp_core waddle_extensions; do
+                  echo "--- $c"; find target -name "lib$c-*" 2>/dev/null | head -5
+                  find target -path "*.fingerprint/$c-*" -maxdepth 4 2>/dev/null | head -4
+                done
+                echo "=== DIAG end ==="
                 cargo nextest run --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs} \
                   --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
                 mkdir -p "$out"
