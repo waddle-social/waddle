@@ -154,7 +154,7 @@ open class ConversationViewModel(
 
     private val typingNotifier = ComposerTypingNotifier(
         scope = viewModelScope,
-        sendState = { state -> io.sendChatState(state) },
+        sendState = { state -> io.sendChatState(state, threadId) },
     )
 
     /** Peers currently composing in this conversation (XEP-0085). */

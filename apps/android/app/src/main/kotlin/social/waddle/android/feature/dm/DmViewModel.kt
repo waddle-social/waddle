@@ -110,8 +110,8 @@ internal class DmIo(
         sessionManager.recordDmSeen(peerJid)
     }
 
-    override suspend fun sendChatState(state: WaddleChatState) {
-        sessionManager.sendChatState(peerJid, isGroupchat = false, state = state)
+    override suspend fun sendChatState(state: WaddleChatState, threadId: String?) {
+        sessionManager.sendChatState(peerJid, isGroupchat = false, state = state, threadId = threadId)
     }
 
     override suspend fun markDisplayed() {

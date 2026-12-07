@@ -449,6 +449,8 @@ mod xep0085 {
                 "bob@waddle.test".to_string(),
                 WaddleChatState::Composing,
                 WaddleMessageAudience::Direct,
+                Some("t1".to_string()),
+                None,
             )
             .await;
         assert!(!sent);

@@ -52,7 +52,7 @@ interface ConversationIo {
      * XEP-0085: best-effort, live-session-only typing notification
      * (a stale state must never queue for replay).
      */
-    suspend fun sendChatState(state: WaddleChatState) {}
+    suspend fun sendChatState(state: WaddleChatState, threadId: String? = null) {}
 
     /**
      * The newest message is on screen and read: dispatch the XEP-0333

@@ -326,7 +326,7 @@ internal class XmppEventRouter(
         }
         val state = message.chatState
         if (state != null) {
-            stores.chatStateStore.onChatState(key.jid, sender, state, key.isMine)
+            stores.chatStateStore.onChatState(key.jid, sender, state, key.isMine, message.thread)
         }
         if (message.body != null && !key.isMine) {
             stores.chatStateStore.onLiveMessage(key.jid, sender)

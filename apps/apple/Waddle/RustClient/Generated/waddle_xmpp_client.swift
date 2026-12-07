@@ -1117,9 +1117,11 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
 
     /**
      * XEP-0085: send a standalone chat state notification
-     * (typing indicator) to a DM peer or room.
+     * (typing indicator) to a DM peer or room. XEP-0201 §3: when typing
+     * happens inside a thread, `thread_id` (and the nested thread's
+     * `parent_thread_id`) scope the indicator to that thread.
      */
-    func sendChatState(peerJid: String, state: WaddleChatState, audience: WaddleMessageAudience) async  -> Bool
+    func sendChatState(peerJid: String, state: WaddleChatState, audience: WaddleMessageAudience, threadId: String?, parentThreadId: String?) async  -> Bool
 
     /**
      * XEP-0308: replace the body of the message identified by
@@ -3540,15 +3542,17 @@ open func publishMdsDisplayed(chatJid: String, stanzaId: String, stanzaIdBy: Str
 
     /**
      * XEP-0085: send a standalone chat state notification
-     * (typing indicator) to a DM peer or room.
+     * (typing indicator) to a DM peer or room. XEP-0201 §3: when typing
+     * happens inside a thread, `thread_id` (and the nested thread's
+     * `parent_thread_id`) scope the indicator to that thread.
      */
-open func sendChatState(peerJid: String, state: WaddleChatState, audience: WaddleMessageAudience)async  -> Bool  {
+open func sendChatState(peerJid: String, state: WaddleChatState, audience: WaddleMessageAudience, threadId: String?, parentThreadId: String?)async  -> Bool  {
     return
         try!  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_chat_state(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(peerJid),FfiConverterTypeWaddleChatState_lower(state),FfiConverterTypeWaddleMessageAudience_lower(audience)
+                    FfiConverterString.lower(peerJid),FfiConverterTypeWaddleChatState_lower(state),FfiConverterTypeWaddleMessageAudience_lower(audience),FfiConverterOptionString.lower(threadId),FfiConverterOptionString.lower(parentThreadId)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_i8,
@@ -26142,7 +26146,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_mds_displayed() != 38895) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_chat_state() != 38740) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_chat_state() != 6805) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_correction() != 47928) {

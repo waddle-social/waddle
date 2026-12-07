@@ -679,8 +679,13 @@ class XmppSessionManager(
         readState.markInboxRead(conversationJid, threadId)
 
     /** XEP-0085 typing notification: best-effort and live-session-only. */
-    suspend fun sendChatState(conversationJid: String, isGroupchat: Boolean, state: WaddleChatState): VerbResult =
-        verbs.sendChatState(conversationJid, isGroupchat, state)
+    suspend fun sendChatState(
+        conversationJid: String,
+        isGroupchat: Boolean,
+        state: WaddleChatState,
+        threadId: String? = null,
+        parentThreadId: String? = null,
+    ): VerbResult = verbs.sendChatState(conversationJid, isGroupchat, state, threadId, parentThreadId)
 
     /** XEP-0492: set a room's notification mode ([ConversationVerbs.setRoomNotificationMode]). */
     suspend fun setRoomNotificationMode(

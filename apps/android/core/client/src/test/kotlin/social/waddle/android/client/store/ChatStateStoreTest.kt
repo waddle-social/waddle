@@ -1,5 +1,7 @@
 package social.waddle.android.client.store
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -71,5 +73,20 @@ class ChatStateStoreTest {
         store.onChatState("room@muc.waddle.test", "alice", WaddleChatState.COMPOSING, isMine = false)
         store.clear()
         assertTrue(store.composing.value.values.all { it.isEmpty() })
+    }
+
+    @Test
+    fun `typing inside a thread never shows in the main feed and vice versa`() = runTest {
+        val room = "room@muc.waddle.test"
+        store.onChatState(room, "alice", WaddleChatState.COMPOSING, isMine = false, threadId = "t1")
+        store.onChatState(room, "bob", WaddleChatState.COMPOSING, isMine = false)
+
+        assertEquals(listOf("bob"), store.composingNames(room).first())
+        assertEquals(listOf("alice"), store.composingNames(room, "t1").first())
+        assertTrue(store.composingNames(room, "t2").first().isEmpty())
+
+        store.onLiveMessage(room, "alice")
+        assertTrue(store.composingNames(room, "t1").first().isEmpty())
+        assertEquals(listOf("bob"), store.composingNames(room).first())
     }
 }

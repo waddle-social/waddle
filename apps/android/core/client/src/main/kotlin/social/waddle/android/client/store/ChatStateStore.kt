@@ -19,36 +19,56 @@ import social.waddle.client.ffi.WaddleChatState
 class ChatStateStore(private val clock: () -> Long = System::currentTimeMillis) {
     private val lock = Any()
 
-    /** conversation → sender display name → expiry epoch millis. */
+    /** scope ([scopeKey]) → sender display name → expiry epoch millis. */
     private val composers = HashMap<String, MutableMap<String, Long>>()
     private val _composing = MutableStateFlow<Map<String, List<String>>>(emptyMap())
 
-    /** conversation bare JID → currently-composing sender names. */
+    /**
+     * Scope → currently-composing sender names. The scope of main-feed
+     * typing is the conversation bare JID; typing inside a XEP-0201
+     * thread lives under [scopeKey] so it never shows channel-wide.
+     */
     val composing: StateFlow<Map<String, List<String>>> = _composing.asStateFlow()
 
-    fun composingNames(conversationJid: String): Flow<List<String>> {
-        val conversation = bareJid(conversationJid)
-        return _composing.map { it[conversation].orEmpty() }
+    /** Names typing in [conversationJid]'s main feed, or in [threadId] when given. */
+    fun composingNames(conversationJid: String, threadId: String? = null): Flow<List<String>> {
+        val scope = scopeKey(conversationJid, threadId)
+        return _composing.map { it[scope].orEmpty() }
     }
 
-    fun onChatState(conversationJid: String, sender: String, state: WaddleChatState, isMine: Boolean) {
+    fun onChatState(
+        conversationJid: String,
+        sender: String,
+        state: WaddleChatState,
+        isMine: Boolean,
+        threadId: String? = null,
+    ) {
         if (isMine) return
         synchronized(lock) {
-            val conversation = bareJid(conversationJid)
+            val scope = scopeKey(conversationJid, threadId)
             if (state == WaddleChatState.COMPOSING) {
-                composers.getOrPut(conversation) { mutableMapOf() }[sender] = clock() + TYPING_EXPIRY_MILLIS
+                composers.getOrPut(scope) { mutableMapOf() }[sender] = clock() + TYPING_EXPIRY_MILLIS
             } else {
-                removeComposer(conversation, sender)
+                removeComposer(scope, sender)
             }
             publish()
         }
     }
 
-    /** A delivered message ends its sender's typing state. */
+    /** A delivered message ends its sender's typing state, in every scope of the conversation. */
     fun onLiveMessage(conversationJid: String, sender: String) {
         synchronized(lock) {
-            if (removeComposer(bareJid(conversationJid), sender)) publish()
+            val conversation = bareJid(conversationJid)
+            val scopes = composers.keys.filter { it == conversation || it.startsWith(conversation + THREAD_SEPARATOR) }
+            var removed = false
+            for (scope in scopes) removed = removeComposer(scope, sender) || removed
+            if (removed) publish()
         }
+    }
+
+    private fun scopeKey(conversationJid: String, threadId: String?): String {
+        val conversation = bareJid(conversationJid)
+        return if (threadId.isNullOrEmpty()) conversation else conversation + THREAD_SEPARATOR + threadId
     }
 
     /** Never leaves an empty conversation entry: [composing]'s emptiness
@@ -90,5 +110,6 @@ class ChatStateStore(private val clock: () -> Long = System::currentTimeMillis) 
     private companion object {
         /** Web TYPING_EXPIRY_MS parity. */
         const val TYPING_EXPIRY_MILLIS = 5_000L
+        const val THREAD_SEPARATOR = "\u0000"
     }
 }

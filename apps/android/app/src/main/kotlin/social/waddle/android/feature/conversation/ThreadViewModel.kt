@@ -43,7 +43,7 @@ class ThreadViewModel(
     } else {
         DmIo(sessionManager, conversationJid)
     },
-    typingNames = sessionManager.chatStateStore.composingNames(conversationJid),
+    typingNames = sessionManager.chatStateStore.composingNames(conversationJid, threadId),
     pinnedIds = sessionManager.pinStore.pinnedIds(conversationJid),
     mentionCandidates = if (isGroupchat) {
         combine(sessionManager.presenceStore.occupants, sessionManager.displayNames) { rooms, names ->

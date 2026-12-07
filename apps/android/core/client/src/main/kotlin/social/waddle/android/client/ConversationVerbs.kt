@@ -588,10 +588,12 @@ internal class ConversationVerbs(
         conversationJid: String,
         isGroupchat: Boolean,
         state: WaddleChatState,
+        threadId: String? = null,
+        parentThreadId: String? = null,
     ): VerbResult {
         val lease = activeSession.captureOwnerLease() ?: return VerbResult.NotReady
         return activeSession.verbCallIfCurrent(lease) {
-            it.sendChatState(bareJid(conversationJid), state, messageAudience(isGroupchat))
+            it.sendChatState(bareJid(conversationJid), state, messageAudience(isGroupchat), threadId, parentThreadId)
         }
     }
 
