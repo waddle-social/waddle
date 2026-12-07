@@ -832,6 +832,8 @@ export class BrowserXmppClient {
       requireConnectedXmpp: () => this.requireConnectedXmpp(),
       roomJidForChannel: (channelId, roomJid?: string) => this.roomJidForChannel(channelId, roomJid),
       emitError: (event) => this.emitError(event),
+      // A room on the home MUC service belongs to this account's tenant.
+      roomAccountDomain: (roomJid) => this.roomHostOf(roomJid) === "home" ? jidDomain(this.session.jid) : null,
     });
     this.pubsub = new PubsubManager({
       sessionJid: () => this.session.jid,

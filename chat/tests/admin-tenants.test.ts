@@ -84,6 +84,7 @@ describe("MucAdmin tenant plumbing", () => {
       requireConnectedXmpp: async () => wasm,
       roomJidForChannel: (id) => id,
       emitError: () => {},
+      roomAccountDomain: () => null,
     });
   }
 
