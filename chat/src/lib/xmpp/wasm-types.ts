@@ -432,6 +432,8 @@ export interface WasmServerVersion {
 export interface WasmRoomMember {
   jid: string;
   affiliation: string;
+  /** The room nick the service reports (XEP-0045 §9.5). */
+  nick?: string | null;
 }
 
 export interface WasmRoomBot {
