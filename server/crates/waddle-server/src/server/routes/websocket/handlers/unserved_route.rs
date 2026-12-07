@@ -23,11 +23,21 @@
 //! resources receive the message as a `<sent/>` carbon and the error as a
 //! `<received/>` carbon (`copy_refusal`). With S2S off nothing here reads a
 //! roster or a blocking list: the route refuses first.
+//!
+//! The sender's own server keeps the sender's half of a message the route
+//! accepted, as it does for a message to a local account: an archivable
+//! message is an outgoing message of the sender's XEP-0313 archive and
+//! updates the sender's inbox without counting as unread, and the `<sent/>`
+//! carbon carries the archive's XEP-0359 `<stanza-id/>`; see
+//! `keep_senders_copy`. The routed message never carries that stamp
+//! (XEP-0313 §4.1.1).
 
-use jid::{FullJid, Jid};
+use jid::{BareJid, FullJid, Jid};
 use tracing::debug;
-use waddle_xmpp::protocol::{CarbonKind, OutboundEvent};
+use waddle_xmpp::protocol::handlers::archive::is_archivable;
+use waddle_xmpp::protocol::{CarbonKind, IdGenerator, OutboundEvent, UuidV4Generator};
 use waddle_xmpp::Stanza;
+use waddle_xmpp_core::xep0359::{add_stanza_id, is_stanza_id_element, StanzaId};
 use xmpp_parsers::message::Message;
 
 use super::super::interpret_loop::build_interpret_deps;
@@ -75,9 +85,12 @@ pub(crate) async fn route_unserved_message(
     state: &WebSocketState,
 ) -> Vec<String> {
     message.from = Some(Jid::from(sender.clone()));
-    let carbon = match &destination {
-        UnservedDestination::Remote(remote) => sent_carbon_copy(&message, remote),
-        UnservedDestination::Invalid(_) => None,
+    let (carbon, senders_copy) = match &destination {
+        UnservedDestination::Remote(remote) => (
+            sent_carbon_copy(&message, remote),
+            Some(routed_copy(&message, remote)),
+        ),
+        UnservedDestination::Invalid(_) => (None, None),
     };
     if let Some((reply, bounce)) = blocked_reply(
         &Stanza::Message(message.clone()),
@@ -92,8 +105,13 @@ pub(crate) async fn route_unserved_message(
     }
     let offered = offer(Stanza::Message(message), destination, sender, state).await;
     if offered.accepted {
-        if let Some(carbon) = carbon {
-            send_carbons(carbon, CarbonKind::Sent, sender, state).await;
+        match senders_copy {
+            Some(copy) => keep_senders_copy(copy, carbon, sender, state).await,
+            None => {
+                if let Some(carbon) = carbon {
+                    send_carbons(carbon, CarbonKind::Sent, sender, state).await;
+                }
+            }
         }
     } else {
         copy_refusal(carbon, offered.reply, sender, state).await;
@@ -146,6 +164,97 @@ fn sent_carbon_copy(message: &Message, remote: &RemoteDestination) -> Option<Mes
     let mut copy = message.clone();
     copy.to = Some(remote.address().clone());
     Some(copy)
+}
+
+/// `message` addressed as the route delivers it to `remote`.
+fn routed_copy(message: &Message, remote: &RemoteDestination) -> Message {
+    let mut copy = message.clone();
+    copy.to = Some(remote.address().clone());
+    copy
+}
+
+/// The sender's half of `copy`, a message the route accepted from `sender`:
+/// archived as an outgoing message of the sender's own XEP-0313 archive
+/// (XEP-0313: "'incoming' and 'outgoing' messages are viewed within the
+/// context of the archived JID") under a fresh XEP-0359 `<stanza-id/>` the
+/// sender's archive assigns, projected into the sender's inbox without
+/// counting as unread, and copied to the sender's other Carbons-enabled
+/// resources as `carbon`, which then carries the same `<stanza-id/>`
+/// (XEP-0313 §4.1.1: "servers SHOULD include the element as a child of the
+/// forwarded message when using XEP-0280"). The interpreter rewrites the
+/// stamp to the id the archive stored. A message that is not archivable
+/// keeps only its carbon.
+async fn keep_senders_copy(
+    mut copy: Message,
+    carbon: Option<Message>,
+    sender: &FullJid,
+    state: &WebSocketState,
+) {
+    let owner = sender.to_bare();
+    let mut events = Vec::new();
+    let mut carbon = carbon;
+    if let Some(peer) = copy.to.as_ref().map(Jid::to_bare) {
+        if is_archivable(&copy) {
+            let stanza_id =
+                StanzaId::new(UuidV4Generator.fresh_stanza_id(), Jid::from(owner.clone()));
+            for message in std::iter::once(&mut copy).chain(carbon.as_mut()) {
+                strip_own_stanza_ids(message, &owner);
+                add_stanza_id(message, &stanza_id);
+            }
+            events.push(OutboundEvent::ArchiveDirect {
+                archive_jid: owner.clone(),
+                from: Jid::from(owner.clone()),
+                to: Jid::from(peer.clone()),
+                message: Box::new(copy.clone()),
+            });
+            if waddle_xmpp::inbox::runtime::should_project_message(&copy) {
+                events.push(OutboundEvent::ProjectInbox {
+                    owner: owner.clone(),
+                    peer,
+                    message: Box::new(copy),
+                    archive_ref: stanza_id,
+                    increment_unread: false,
+                });
+            }
+        }
+    }
+    if let Some(carbon) = carbon {
+        events.push(OutboundEvent::SendCarbons {
+            owner,
+            message: Box::new(carbon),
+            kind: CarbonKind::Sent,
+            exclude: vec![sender.clone()],
+        });
+    }
+    if events.is_empty() {
+        return;
+    }
+    let deps = build_interpret_deps(state, None);
+    let outcome = crate::server::routes::interpret::interpret(events, &deps).await;
+    debug_assert!(
+        outcome.frames.is_empty(),
+        "the sender's half returns no frames"
+    );
+}
+
+/// Remove every `<stanza-id/>` a client claimed under the sender's own
+/// archive or its server's domain (XEP-0359 §5): only the archive's stamp
+/// may name them.
+fn strip_own_stanza_ids(message: &mut Message, owner: &BareJid) {
+    let domain = owner.domain();
+    message.payloads.retain(|payload| {
+        if !is_stanza_id_element(payload) {
+            return true;
+        }
+        match payload
+            .attr("by")
+            .map(str::trim)
+            .and_then(|raw| raw.parse::<BareJid>().ok())
+        {
+            Some(by) => &by != owner && by.as_str() != domain.as_str(),
+            None => true,
+        }
+    });
 }
 
 /// Copy `carbon`, a message `sender` sent or the error it earned, to the

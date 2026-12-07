@@ -86,6 +86,7 @@ pub mod push_service_first_party_registration;
 pub mod push_service_node_device_limits;
 pub mod push_service_publish_queue;
 pub mod quarantine_replay_status;
+pub mod remote_direct_sender_archive;
 pub mod reserved_heartbeat_capacity;
 pub mod rfc3921_session_destination_ws;
 pub mod rfc6120_destination_routing_ws;

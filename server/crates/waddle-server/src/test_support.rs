@@ -763,6 +763,14 @@ async fn multi_tenant_websocket_state_with(
     );
     let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
     app_state.s2s_federation = s2s_federation;
+    // The tenant runtimes read the inbox the ingress writes, on the
+    // fixture's database, as at startup; the in-memory default would leave
+    // a path that resolves a tenant's inbox reading an empty one.
+    app_state.inbox_storage = Arc::new(
+        crate::inbox::DatabaseInboxStorage::from_database(db_pool.global().clone())
+            .await
+            .expect("shared inbox schema"),
+    );
     let fallback = crate::server::tenant_routing::ResolvedTenant::from_static_defaults(
         waddle_broker_core::identity::TenantId::parse("example.com").expect("tenant id"),
         "http://example.com",
