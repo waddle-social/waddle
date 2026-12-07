@@ -147,6 +147,7 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
   function openChannelEdit() {
     if (waddles.currentChannel.value) {
       ui.showEditChannel.value = true;
+      void waddles.loadChannelAccessSettings();
     }
   }
 

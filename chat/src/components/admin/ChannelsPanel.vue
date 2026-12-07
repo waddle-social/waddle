@@ -142,7 +142,7 @@ async function loadMore(): Promise<void> {
   }
 }
 
-async function onCreate(payload: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null }) {
+async function onCreate(payload: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null; password?: string | null }) {
   if (!props.xmppClient) return;
   isSubmitting.value = true;
   try {
@@ -272,6 +272,7 @@ const dialogSpaces = computed(() =>
               <span :class="a.tag">{{ channelTypeLabel(entry.channel_type) }}</span>
               <span v-if="!entry.is_public" :class="a.tag">Hidden</span>
               <span v-if="entry.members_only" :class="a.tag">Members-only</span>
+              <span v-if="entry.password_protected" :class="a.tag">Password protected</span>
             </span>
             <span :class="a.jid">{{ entry.channel_jid }}</span>
             <span v-if="entry.topic" :class="a.sub">{{ entry.topic }}</span>

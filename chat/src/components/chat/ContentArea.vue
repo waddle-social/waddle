@@ -53,6 +53,7 @@ import MessageCard from "@/components/chat/MessageCard.vue";
 import MessageComposer from "@/components/chat/MessageComposer.vue";
 import MessageListSkeleton from "@/components/chat/MessageListSkeleton.vue";
 import MessageSearchPanel from "@/components/chat/MessageSearchPanel.vue";
+import RoomPasswordPrompt from "@/components/chat/RoomPasswordPrompt.vue";
 import TimelineEmptyState from "@/components/chat/TimelineEmptyState.vue";
 import TypingIndicator from "@/components/chat/TypingIndicator.vue";
 import UserProfileDrawer from "@/components/chat/UserProfileDrawer.vue";
@@ -90,6 +91,10 @@ const props = defineProps<{
   xmppStatus: XmppStatusSnapshot;
   actionError: string;
   channelAccessRequired?: boolean;
+  /** Why access is required; `not-authorized` means the room wants a password. */
+  channelAccessCondition?: string | null;
+  /** Joins the open room with an entered password; rejects when refused. */
+  joinWithPassword?: ((password: string) => Promise<void>) | null;
   errorActionLabel?: string | null;
   updateAvailable: boolean;
   isApplyingUpdate: boolean;
@@ -1048,6 +1053,12 @@ const cls = {
         variant="access-required"
         :is-forum-channel="isForumChannel"
         :channel-name="channel?.name ?? null"
+        :password-required="channelAccessCondition === 'not-authorized' && !!joinWithPassword"
+      />
+      <RoomPasswordPrompt
+        v-if="channelAccessRequired && channelAccessCondition === 'not-authorized' && joinWithPassword"
+        :key="roomJid ?? ''"
+        :join="joinWithPassword"
       />
 
       <MessageListSkeleton v-else-if="isLoadingMessages" />

@@ -431,7 +431,7 @@ export class WaddleClient {
      * The canonical presence shape lives in
      * [`waddle_xmpp_client::messaging::build_muc_join_presence`].
      */
-    join_room(room_jid: string, nick: string): Promise<any>;
+    join_room(room_jid: string, nick: string, password?: string | null): Promise<any>;
     /**
      * Send unavailable presence to `room_jid/nick` and leave the room.
      */

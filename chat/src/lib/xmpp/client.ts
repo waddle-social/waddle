@@ -426,7 +426,7 @@ type CompatEmitter = {
 };
 
 type XmppClientInstance = Partial<WasmClient> & CompatEmitter & {
-  joinRoom?: (roomJid: string, nick: string) => Promise<void>;
+  joinRoom?: (roomJid: string, nick: string, password?: string) => Promise<void>;
   leaveRoom?: (roomJid: string, nick: string) => Promise<void>;
   set_on_connected?: (cb: () => void) => void;
   set_on_disconnected?: (cb: () => void) => void;
@@ -570,6 +570,8 @@ export class BrowserXmppClient {
   private readonly joinedMucs = new Map<string, Promise<void>>();
   private readonly joinedMucJoinTokens = new Map<string, symbol>();
   private readonly joinedMucReady = new Set<string>();
+  /** Entry passwords the user typed this session, by room key; never persisted. */
+  private readonly roomPasswords = new Map<string, string>();
   private retainedJoinedRoomJids = new Set<string>();
   /**
    * Rooms an earlier page retained whose host is not known yet: only the
@@ -1730,6 +1732,7 @@ export class BrowserXmppClient {
     this.joinedMucs.clear();
     this.joinedMucJoinTokens.clear();
     this.joinedMucReady.clear();
+    this.roomPasswords.clear();
     this.autoJoinAttemptedRoomKeys.clear();
     this.cancelPlacementRetry();
     this.resumedSessionRoomKeys.clear();
@@ -1926,6 +1929,24 @@ export class BrowserXmppClient {
 
   private dispatchFocusedRoomHandlers(): void {
     this.presence.dispatchFocusedRoom();
+  }
+
+  /**
+   * Join a password-protected room with the password the user entered
+   * (XEP-0045 §7.2.1). The password is kept in memory for this session so a
+   * reconnect can rejoin; a rejected password is forgotten and the join's
+   * error surfaces to the caller.
+   */
+  async joinRoomWithPassword(roomJid: string, password: string): Promise<void> {
+    const key = this.roomJoinKey(roomJid);
+    if (!key) return;
+    this.roomPasswords.set(key, password);
+    try {
+      await this.ensureJoined(roomJid, { userInitiated: true });
+    } catch (error) {
+      this.roomPasswords.delete(key);
+      throw error;
+    }
   }
 
   /**
@@ -2178,10 +2199,13 @@ export class BrowserXmppClient {
     const joinKey = this.roomJoinKey(roomJid);
     const joinWaiter = this.roomJoinWaiters.get(joinKey);
     try {
+      // Only a password the user entered goes on the wire.
+      const password = this.roomPasswords.get(joinKey);
+      const extra = password === undefined ? [] : [password] as const;
       if (xmpp.join_room) {
-        await xmpp.join_room(roomJid, this.session.username);
+        await xmpp.join_room(roomJid, this.session.username, ...extra);
       } else if (xmpp.joinRoom) {
-        await xmpp.joinRoom(roomJid, this.session.username);
+        await xmpp.joinRoom(roomJid, this.session.username, ...extra);
       }
     } catch (error) {
       const joinError = error instanceof Error
