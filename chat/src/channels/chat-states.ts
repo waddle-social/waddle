@@ -1,4 +1,4 @@
-import { getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
+import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import { useChatStatePreference } from "@/preferences/chat-states";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 
@@ -31,40 +31,60 @@ export function useChannelChatStates(deps: UseChannelChatStatesDeps) {
   // When disabled, nothing is sent (composing, paused, or active).
   const { sendChatStates } = useChatStatePreference();
 
-  const typingUsers = ref<string[]>([]);
+  // XEP-0201 §3: a chat state inside a thread is scoped to that thread, so
+  // entries carry the thread id ("" = channel-wide / main feed).
+  const typingEntries = ref<Array<{ nick: string; thread: string }>>([]);
+  const typingUsers = computed(() =>
+    typingEntries.value.filter((e) => e.thread === "").map((e) => e.nick),
+  );
+  const typingByThread = computed(() => {
+    const out: Record<string, string[]> = {};
+    for (const e of typingEntries.value) {
+      if (e.thread !== "") (out[e.thread] ??= []).push(e.nick);
+    }
+    return out;
+  });
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let lastChatState: "active" | "composing" | "paused" = "active";
   let composingTimeout: ReturnType<typeof setTimeout> | null = null;
 
-  function addTypingUser(nick: string) {
-    if (!typingUsers.value.includes(nick)) {
-      typingUsers.value = [...typingUsers.value, nick];
+  const typingKey = (nick: string, thread: string) => `${thread}\u0000${nick}`;
+
+  function addTypingUser(nick: string, threadId?: string) {
+    const thread = threadId ?? "";
+    if (!typingEntries.value.some((e) => e.nick === nick && e.thread === thread)) {
+      typingEntries.value = [...typingEntries.value, { nick, thread }];
     }
     // Auto-expire after TYPING_EXPIRY_MS in case a "paused" notification
     // is dropped — otherwise the indicator stays on indefinitely.
-    const existing = typingTimers.get(nick);
+    const key = typingKey(nick, thread);
+    const existing = typingTimers.get(key);
     if (existing) clearTimeout(existing);
     typingTimers.set(
-      nick,
-      setTimeout(() => removeTypingUser(nick), TYPING_EXPIRY_MS),
+      key,
+      setTimeout(() => removeTypingUser(nick, thread), TYPING_EXPIRY_MS),
     );
   }
 
-  function removeTypingUser(nick: string) {
-    const timer = typingTimers.get(nick);
-    if (timer) {
-      clearTimeout(timer);
-      typingTimers.delete(nick);
+  /** Remove a typist from one thread scope, or from every scope when omitted. */
+  function removeTypingUser(nick: string, threadId?: string) {
+    const match = (e: { nick: string; thread: string }) =>
+      e.nick === nick && (threadId === undefined || e.thread === threadId);
+    for (const e of typingEntries.value.filter(match)) {
+      const key = typingKey(e.nick, e.thread);
+      const timer = typingTimers.get(key);
+      if (timer) clearTimeout(timer);
+      typingTimers.delete(key);
     }
-    if (typingUsers.value.includes(nick)) {
-      typingUsers.value = typingUsers.value.filter((n) => n !== nick);
+    if (typingEntries.value.some(match)) {
+      typingEntries.value = typingEntries.value.filter((e) => !match(e));
     }
   }
 
   function clearTypingState() {
     for (const timer of typingTimers.values()) clearTimeout(timer);
     typingTimers.clear();
-    typingUsers.value = [];
+    typingEntries.value = [];
     lastChatState = "active";
     if (composingTimeout) {
       clearTimeout(composingTimeout);
@@ -141,6 +161,7 @@ export function useChannelChatStates(deps: UseChannelChatStatesDeps) {
 
   return {
     typingUsers,
+    typingByThread,
     addTypingUser,
     removeTypingUser,
     clearTypingState,

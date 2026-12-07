@@ -1233,6 +1233,7 @@ async function recoverSupersededFromShell() {
               :room-authority="authorAuthorityByNick"
               :room-presence="threadPanelIsDm ? {} : messaging.roomPresence.value"
               :room-last-seen="threadPanelIsDm ? {} : messaging.roomLastSeen.value"
+              :typing-users="threadPanelIsDm ? [] : (messaging.typingByThread.value[activeThreadStack[activeThreadStack.length - 1] ?? ''] ?? [])"
               :mention-candidates="mentionCandidates"
               :slow-mode-cooldown="threadPanelIsDm ? 0 : messaging.slowModeCooldown.value"
               :is-sending="activeIsSending"

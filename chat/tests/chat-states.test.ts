@@ -47,6 +47,20 @@ describe("useChannelChatStates — typing indicator", () => {
     expect(states.typingUsers.value).toEqual(["alice", "bob"]);
   });
 
+  test("typing inside a thread is scoped to that thread, not the main feed", () => {
+    const states = withScope(() => useChannelChatStates({
+      xmppClient: ref<BrowserXmppClient | null>(makeChannelClient()),
+      activeSpaceId: ref("space"),
+      activeChannelId: ref("general"),
+    }));
+    states.addTypingUser("alice", "t1");
+    states.addTypingUser("bob");
+    expect(states.typingUsers.value).toEqual(["bob"]);
+    expect(states.typingByThread.value).toEqual({ t1: ["alice"] });
+    states.removeTypingUser("alice", "t1");
+    expect(states.typingByThread.value).toEqual({});
+  });
+
   test("removeTypingUser drops the nick", () => {
     const states = withScope(() => useChannelChatStates({
       xmppClient: ref<BrowserXmppClient | null>(makeChannelClient()),

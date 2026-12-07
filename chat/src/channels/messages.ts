@@ -117,6 +117,7 @@ export function useChannelMessages(
   });
   const {
     typingUsers,
+    typingByThread,
     addTypingUser,
     removeTypingUser,
     clearTypingState,
@@ -280,9 +281,9 @@ export function useChannelMessages(
       client.setChatStateHandler((event) => {
         if (!activeTimelineRoomJid.value || event.roomJid !== activeTimelineRoomJid.value) return;
         if (event.state === "composing") {
-          addTypingUser(event.nick);
+          addTypingUser(event.nick, event.threadId);
         } else {
-          removeTypingUser(event.nick);
+          removeTypingUser(event.nick, event.threadId);
         }
       });
       client.setReactionHandler((event) => {
@@ -876,6 +877,7 @@ export function useChannelMessages(
     currentRoomJid,
     currentRoomAccessRequirement,
     typingUsers,
+    typingByThread,
     roomHats,
     roomAuthority,
     roomPresence,

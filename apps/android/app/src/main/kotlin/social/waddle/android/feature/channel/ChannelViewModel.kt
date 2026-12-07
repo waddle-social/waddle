@@ -178,8 +178,8 @@ internal class ChannelIo(
     override suspend fun lookupLinkPreview(url: String) =
         sessionManager.lookupLinkPreview(url, scopeJid = roomJid)
 
-    override suspend fun sendChatState(state: WaddleChatState) {
-        sessionManager.sendChatState(roomJid, isGroupchat = true, state = state)
+    override suspend fun sendChatState(state: WaddleChatState, threadId: String?) {
+        sessionManager.sendChatState(roomJid, isGroupchat = true, state = state, threadId = threadId)
     }
 
     override suspend fun markDisplayed() {

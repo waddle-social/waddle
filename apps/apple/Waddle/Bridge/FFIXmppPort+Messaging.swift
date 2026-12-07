@@ -47,7 +47,9 @@ extension FFIXmppPort {
         await client.sendChatState(
             peerJid: conversation.jid.description,
             state: FFIOutbound.chatState(state),
-            audience: conversation.isRoom ? .muc : .direct
+            audience: conversation.isRoom ? .muc : .direct,
+            threadId: nil,
+            parentThreadId: nil
         )
     }
 

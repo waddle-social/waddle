@@ -29,6 +29,7 @@ use waddle_xmpp_client::messaging::{
 };
 use waddle_xmpp_client::pin::{build_pin_list_iq, parse_pin_list_response};
 use waddle_xmpp_client::request::StanzaId;
+use waddle_xmpp_client::xep::thread::ThreadRef;
 use waddle_xmpp_client::{ClientError, ClientHandle, ClientResult};
 
 /// Bound every fetch-style IQ round-trip:  itself has no
@@ -322,12 +323,16 @@ impl WaddleClient {
     }
 
     /// XEP-0085: send a standalone chat state notification
-    /// (typing indicator) to a DM peer or room.
+    /// (typing indicator) to a DM peer or room. XEP-0201 §3: when typing
+    /// happens inside a thread, `thread_id` (and the nested thread's
+    /// `parent_thread_id`) scope the indicator to that thread.
     pub async fn send_chat_state(
         &self,
         peer_jid: String,
         state: WaddleChatState,
         audience: WaddleMessageAudience,
+        thread_id: Option<String>,
+        parent_thread_id: Option<String>,
     ) -> bool {
         let Some(to) = self.parse_verb_recipient(&peer_jid, audience, "send_chat_state") else {
             return false;
@@ -335,12 +340,18 @@ impl WaddleClient {
         let Some(handle) = self.clone_handle().await else {
             return false;
         };
+        let thread = thread_id
+            .filter(|id| !id.is_empty())
+            .map(|id| ThreadRef {
+                id,
+                parent: parent_thread_id.filter(|parent| !parent.is_empty()),
+            });
         match handle
             .send_chat_state(
                 to.as_str(),
                 chat_state_wire_name(state),
                 verb_message_type(audience),
-                None,
+                thread.as_ref(),
             )
             .await
         {

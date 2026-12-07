@@ -1254,7 +1254,7 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_pin_message(`p
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_publish_mds_displayed(`ptr`: Long,`chatJid`: RustBuffer.ByValue,`stanzaId`: RustBuffer.ByValue,`stanzaIdBy`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_chat_state(`ptr`: Long,`peerJid`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`audience`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_chat_state(`ptr`: Long,`peerJid`: RustBuffer.ByValue,`state`: RustBuffer.ByValue,`audience`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`parentThreadId`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_correction(`ptr`: Long,`peerJid`: RustBuffer.ByValue,`targetId`: RustBuffer.ByValue,`newBody`: RustBuffer.ByValue,`audience`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,
 ): Long
@@ -1811,7 +1811,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_mds_displayed() != 38895) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_chat_state() != 38740) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_chat_state() != 6805) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_correction() != 47928) {
@@ -3165,9 +3165,11 @@ public interface WaddleClientInterface {
 
     /**
      * XEP-0085: send a standalone chat state notification
-     * (typing indicator) to a DM peer or room.
+     * (typing indicator) to a DM peer or room. XEP-0201 §3: when typing
+     * happens inside a thread, `thread_id` (and the nested thread's
+     * `parent_thread_id`) scope the indicator to that thread.
      */
-    suspend fun `sendChatState`(`peerJid`: kotlin.String, `state`: WaddleChatState, `audience`: WaddleMessageAudience): kotlin.Boolean
+    suspend fun `sendChatState`(`peerJid`: kotlin.String, `state`: WaddleChatState, `audience`: WaddleMessageAudience, `threadId`: kotlin.String?, `parentThreadId`: kotlin.String?): kotlin.Boolean
 
     /**
      * XEP-0308: replace the body of the message identified by
@@ -5904,15 +5906,17 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
     /**
      * XEP-0085: send a standalone chat state notification
-     * (typing indicator) to a DM peer or room.
+     * (typing indicator) to a DM peer or room. XEP-0201 §3: when typing
+     * happens inside a thread, `thread_id` (and the nested thread's
+     * `parent_thread_id`) scope the indicator to that thread.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sendChatState`(`peerJid`: kotlin.String, `state`: WaddleChatState, `audience`: WaddleMessageAudience) : kotlin.Boolean {
+    override suspend fun `sendChatState`(`peerJid`: kotlin.String, `state`: WaddleChatState, `audience`: WaddleMessageAudience, `threadId`: kotlin.String?, `parentThreadId`: kotlin.String?) : kotlin.Boolean {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_chat_state(
                 uniffiHandle,
-                FfiConverterString.lower(`peerJid`),FfiConverterTypeWaddleChatState.lower(`state`),FfiConverterTypeWaddleMessageAudience.lower(`audience`),
+                FfiConverterString.lower(`peerJid`),FfiConverterTypeWaddleChatState.lower(`state`),FfiConverterTypeWaddleMessageAudience.lower(`audience`),FfiConverterOptionalString.lower(`threadId`),FfiConverterOptionalString.lower(`parentThreadId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_i8(future, callback, continuation) },
