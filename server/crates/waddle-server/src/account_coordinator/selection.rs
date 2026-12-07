@@ -85,13 +85,34 @@ impl AccountAuthoritySelection {
             return Err(AccountAuthoritySelectionError::RequiresDurableStreamManagement);
         }
         let store = DatabaseAccountBindingStore::open(db.clone()).await?;
+        Ok(Self::over_store(Arc::new(store)))
+    }
+
+    /// Select the account coordinator over every tenant's binding store:
+    /// each account's rows are on the database of its tenant, beside the
+    /// durable sessions they reference (ADR-0022).
+    pub(crate) fn over_tenant_stores(
+        stores: Arc<dyn crate::account_bindings::AccountBindingStores>,
+        durable_stream_management: bool,
+    ) -> Result<Self, AccountAuthoritySelectionError> {
+        if !durable_stream_management {
+            return Err(AccountAuthoritySelectionError::RequiresDurableStreamManagement);
+        }
+        Ok(Self::over_store(Arc::new(
+            crate::account_bindings::TenantAccountBindingStore::new(stores),
+        )))
+    }
+
+    /// The coordinators over `store`, and the task that sweeps expired
+    /// bindings and reclaims idle coordinators.
+    fn over_store(store: Arc<dyn crate::account_bindings::AccountBindingStore>) -> Self {
         let mirror_holds = Arc::new(MirrorClaimHolds::default());
         let claims: Arc<dyn AccountClaimSource> = Arc::new(ProcessClaimSource);
         let liveness: Arc<dyn ConnectionLiveness> =
             Arc::new(LocalNodeLiveness::new(NodeLeaseIdentity::local_process()));
         let config = AccountCoordinatorConfig::default();
         let coordinators = Arc::new(
-            AccountCoordinators::new(Arc::new(store), claims, liveness, config)
+            AccountCoordinators::new(store, claims, liveness, config)
                 .with_mirror_holds(mirror_holds),
         );
         let expired_binding_sweep_wake = Arc::new(tokio::sync::Notify::new());
@@ -101,11 +122,11 @@ impl AccountAuthoritySelection {
             Arc::clone(&expired_binding_sweep_wake),
         ));
         let authority = RoutedAccountAuthority::local_only(Arc::clone(&coordinators));
-        Ok(Self::Coordinator {
+        Self::Coordinator {
             coordinators,
             authority: Arc::new(authority),
             expired_binding_sweep_wake,
-        })
+        }
     }
 
     /// This node's own coordinators, once startup selected them. They serve only the accounts this node owns; a request

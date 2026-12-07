@@ -33,7 +33,6 @@ use crate::server::routes::extension_webhooks::ProviderDispatchTracker;
 use crate::server::routes::extension_webhooks::ProviderIngressRegistry;
 use crate::server::routes::websocket::DmPinStore;
 use crate::server::AppState;
-use crate::sm_authority::DurableSmStore;
 use crate::threads::storage::InboxBackedThreadsStorage;
 use kameo::actor::Spawn;
 use std::sync::Arc;
@@ -322,14 +321,23 @@ where
     };
     // Startup always selects the account coordinator; the fixture selects
     // a single-node one on its own database so connections record their
-    // bindings and routing reads them as in production. A state that
-    // already carries a selection keeps it.
-    let account_authority = crate::account_coordinator::AccountAuthoritySelection::open(
-        app_state.db_pool.global(),
-        true,
+    // bindings and routing reads them as in production, each account's on
+    // its tenant's database. A state that already carries a selection keeps
+    // it.
+    let deployment_bindings = crate::account_bindings::DatabaseAccountBindingStore::open(
+        app_state.db_pool.global().clone(),
     )
     .await
-    .expect("open the account coordinator on the fixture database");
+    .expect("open the account binding store on the fixture database");
+    let account_authority =
+        crate::account_coordinator::AccountAuthoritySelection::over_tenant_stores(
+            Arc::new(crate::server::tenant_sm::TenantAccountBindings::new(
+                &app_state,
+                deployment_bindings,
+            )),
+            true,
+        )
+        .expect("select the account coordinator on the fixture database");
     app_state.publish_account_authority(account_authority);
     // Startup always selects the durable stream-management store; the
     // fixture selects a single-node one on its own database. A state that
@@ -585,9 +593,9 @@ where
                         // As at startup, the registry's detached readers and
                         // appenders reach the durable sessions through this
                         // attachment.
-                        if let Some(store) = app_state.durable_sm() {
+                        if app_state.durable_sm().is_some() {
                             registry.attach_durable_detached(Arc::new(
-                                crate::sm_authority::DurableDetachedRecipients::new(DurableSmStore::clone(store)),
+                                crate::server::tenant_sm::TenantDurableDetachedRecipients::new(&app_state),
                             ));
                         }
                         registry

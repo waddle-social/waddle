@@ -12,6 +12,10 @@
 //! persistence, pending delivery, threads, push registrations) are here too,
 //! so one ingress transaction stays inside one tenant file.
 //!
+//! The XEP-0198 durable session authority and the account binding rows that
+//! reference its sessions are here as well: a stream of the tenant's
+//! accounts keeps its stream-management state in the tenant's file.
+//!
 //! The deployment-database outbox stores (notification candidates and
 //! outbox, call teardown, room effects) are here as well, drained per tenant.
 //!
@@ -21,13 +25,15 @@
 //! tenant's runtime. The default tenant keeps the shared pool
 //! until the storage switch.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use waddle_broker_core::identity::TenantId;
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
+use crate::account_bindings::{AccountBindingStoreError, DatabaseAccountBindingStore};
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
 use crate::db::{Database, DatabaseMamStorage, DatabasePool};
@@ -37,6 +43,7 @@ use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pubsub::DatabasePubSubStorage;
 use crate::push_registrations::DatabasePushRegistrationStore;
 use crate::room_effect_outbox::{RoomEffectOutboxError, RoomEffectOutboxStore};
+use crate::sm_authority::{DurableSmError, DurableSmSelection, DurableSmStore, LifecycleError};
 use crate::sm_persistence::DatabaseSmPersistence;
 use crate::spaces_metadata::{DatabaseSpacesMetadataStore, SpacesMetadataError};
 use crate::threads::storage::InboxBackedThreadsStorage;
@@ -61,6 +68,12 @@ pub enum TenantServicesError {
     ChannelSpaceLinks(#[from] ChannelSpaceLinkError),
     #[error("stream-management persistence: {0}")]
     StreamManagement(#[from] SmPersistenceError),
+    #[error("durable stream-management authority: {0}")]
+    DurableStreamManagement(#[from] DurableSmError),
+    #[error("detaching the sessions of a previous process: {0}")]
+    DetachPreviousOwners(#[from] LifecycleError),
+    #[error("account binding store: {0}")]
+    AccountBindings(#[from] AccountBindingStoreError),
     #[error("pending delivery storage: {0}")]
     PendingDelivery(#[from] PendingStorageError),
     #[error("push registration storage: {0}")]
@@ -84,6 +97,11 @@ pub struct TenantServices {
     pub channel_space_link_store: Arc<DatabaseChannelSpaceLinkStore>,
     /// XEP-0198 durable session persistence on the tenant database.
     pub sm_persistence: Arc<DatabaseSmPersistence>,
+    /// The XEP-0198 durable session authority of the tenant's accounts.
+    pub durable_sm: Arc<DurableSmStore>,
+    /// The resource bindings of the tenant's accounts, which reference
+    /// their durable sessions.
+    pub account_bindings: Arc<DatabaseAccountBindingStore>,
     /// XEP-0160 pending delivery on the tenant database.
     pub pending_delivery_storage: Arc<DatabasePendingDeliveryStorage>,
     /// Threads storage over the tenant's own inbox.
@@ -125,6 +143,10 @@ impl TenantServices {
             Arc::clone(&inbox_storage) as Arc<dyn waddle_xmpp::inbox::storage::InboxStorage>
         ));
         let sm_persistence = Arc::new(DatabaseSmPersistence::from_baseline_database(db.clone())?);
+        let durable_sm = Arc::clone(DurableSmSelection::from_baseline_database(&db)?.store());
+        let account_bindings = Arc::new(DatabaseAccountBindingStore::from_baseline_database(
+            db.clone(),
+        )?);
         let pending_delivery_storage =
             Arc::new(DatabasePendingDeliveryStorage::from_baseline_database(
                 db.clone(),
@@ -149,6 +171,8 @@ impl TenantServices {
             mam_storage,
             db: Arc::new(DatabasePool::from_database(db)),
             sm_persistence,
+            durable_sm,
+            account_bindings,
             pending_delivery_storage,
             threads_storage,
             push_registration_store,
@@ -168,11 +192,16 @@ impl std::fmt::Debug for TenantServices {
 
 /// Opens each tenant's database under one data directory, provisioning a new
 /// file from the baseline template, and builds its [`TenantServices`].
+///
+/// A factory stands for one process: its clones share the set of tenants
+/// whose database this process has already taken over
+/// ([`Self::detach_previous_owners_once`]).
 #[derive(Debug, Clone)]
 pub struct TenantServicesFactory {
     data_dir: PathBuf,
     options: TenantDbOptions,
     node_identity: SharedNodeIdentity,
+    taken_over: Arc<Mutex<HashSet<TenantId>>>,
 }
 
 impl TenantServicesFactory {
@@ -183,6 +212,7 @@ impl TenantServicesFactory {
             data_dir: data_dir.into(),
             options: TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
             node_identity: SharedNodeIdentity::new(NodeIdentity::local()),
+            taken_over: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -212,7 +242,8 @@ impl TenantServicesFactory {
     }
 
     /// Open `tenant_id`'s services, creating its database from the template
-    /// when the file does not exist.
+    /// when the file does not exist. Nothing in the database is changed: its
+    /// lineage is not verified yet.
     pub async fn open(&self, tenant_id: &TenantId) -> Result<TenantServices, TenantServicesError> {
         let path = self.tenant_path(tenant_id);
         if !path.exists() {
@@ -224,6 +255,52 @@ impl TenantServicesFactory {
             Database::from_tenant_db(tenant_id.as_str(), tenant_db),
             self.node_identity.clone(),
         )
+    }
+
+    /// Record that this process already owns `tenant_id`'s database, whose
+    /// previous owners were detached elsewhere (the default tenant's, at
+    /// server startup).
+    pub(crate) fn note_taken_over(&self, tenant_id: &TenantId) {
+        if let Ok(mut taken_over) = self.taken_over.lock() {
+            taken_over.insert(tenant_id.clone());
+        }
+    }
+
+    /// Detach the durable SM sessions an earlier process left owned on
+    /// `services`, the verified database of `tenant_id`, the first time this
+    /// process opens it.
+    ///
+    /// Only the first open: no connection of this process can own a session
+    /// of a database it has never opened, so every owned session belongs to
+    /// a dead process. Once opened, connections of this process pin the
+    /// tenant's sessions and outlive an eviction of its services, so a later
+    /// re-open after an eviction leaves their sessions owned; those
+    /// connections detach their own sessions when they close.
+    pub(crate) async fn detach_previous_owners_once(
+        &self,
+        tenant_id: &TenantId,
+        services: &TenantServices,
+    ) -> Result<(), TenantServicesError> {
+        let first = self
+            .taken_over
+            .lock()
+            .map_or(true, |taken_over| !taken_over.contains(tenant_id));
+        if !first {
+            return Ok(());
+        }
+        let detached = services
+            .durable_sm
+            .detach_owners_of_previous_process(chrono::Utc::now())
+            .await?;
+        if detached > 0 {
+            tracing::info!(
+                tenant_id = %tenant_id,
+                detached,
+                "detached durable SM sessions owned by a previous process"
+            );
+        }
+        self.note_taken_over(tenant_id);
+        Ok(())
     }
 }
 
@@ -312,5 +389,66 @@ mod tests {
             .await
             .expect("lookup");
         assert!(!created);
+    }
+
+    async fn insert_owned_session(services: &TenantServices, session_id: &str) {
+        let conn = services.db.global().guard().await.expect("guard");
+        conn.execute(
+            "INSERT INTO sm_durable_sessions (session_id, resume_token_sha256, full_jid, state, \
+             generation, binding, bare_jid, auth_context_id, auth_context_version, \
+             principal_auth_epoch, inbound_handled, outbound_acked, \
+             outbound_exposure_ceiling, outbound_appended, outbound_unacked_bytes, \
+             max_resume_secs, enable_operation, last_operation, updated_at_ms) \
+             VALUES (?, ?, 'u@a.example/r', 1, 1, 'binding', 'u@a.example', 'context', 1, 1, \
+             0, 0, 0, 0, 0, 300, 'enable', 'enable', 0)",
+            waddle_db::db_params![session_id.to_owned(), format!("token-{session_id}")],
+        )
+        .await
+        .expect("insert owned session");
+    }
+
+    async fn session_state(services: &TenantServices, session_id: &str) -> i64 {
+        let conn = services.db.global().guard().await.expect("guard");
+        let mut rows = conn
+            .query(
+                "SELECT state FROM sm_durable_sessions WHERE session_id = ?",
+                waddle_db::db_params![session_id.to_owned()],
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("next").expect("row");
+        row.get::<i64>(0).expect("state")
+    }
+
+    #[tokio::test]
+    async fn only_the_first_open_in_a_process_detaches_previous_owners() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tenant = id("a.example");
+        let factory = TenantServicesFactory::new(dir.path());
+        let services = factory.open(&tenant).await.expect("open");
+        insert_owned_session(&services, "previous").await;
+        // Opening alone changes nothing.
+        assert_eq!(session_state(&services, "previous").await, 1);
+        factory
+            .detach_previous_owners_once(&tenant, &services)
+            .await
+            .expect("take over");
+        assert_eq!(session_state(&services, "previous").await, 2);
+
+        // A connection of this process owns a session; the tenant is
+        // evicted and opened again by a clone of the factory.
+        insert_owned_session(&services, "live").await;
+        drop(services);
+        let reopened = factory.clone().open(&tenant).await.expect("reopen");
+        factory
+            .clone()
+            .detach_previous_owners_once(&tenant, &reopened)
+            .await
+            .expect("re-open");
+        assert_eq!(
+            session_state(&reopened, "live").await,
+            1,
+            "a live connection's session survives a re-open"
+        );
     }
 }

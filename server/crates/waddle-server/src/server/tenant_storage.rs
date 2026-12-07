@@ -81,6 +81,14 @@ async fn open_verified(
     crate::auth::retirement::verify_ledger_readable(services.db.global())
         .await
         .with_context(|| format!("read the retired-JID ledger of tenant '{tenant_id}'"))?;
+    // Only a database attested as this deployment's is taken over: a
+    // mis-pointed one keeps the sessions of whichever process owns them.
+    factory
+        .detach_previous_owners_once(tenant_id, &services)
+        .await
+        .with_context(|| {
+            format!("detach the sessions a previous process left owned on tenant '{tenant_id}'")
+        })?;
     Ok((services, matched))
 }
 
@@ -131,6 +139,9 @@ impl TenantStorage {
                 ));
             }
         }
+        // The server's startup detaches the default tenant's previous
+        // owners on this database, once, after this lineage gate.
+        factory.note_taken_over(default_tenant);
         info!(
             tenant_id = %default_tenant,
             data_dir = %config.data_dir.display(),

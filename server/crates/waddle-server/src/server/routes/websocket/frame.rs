@@ -752,6 +752,23 @@ async fn handle_xmpp_frame_impl(
 
     // Both transport and dormant owner inputs share the same typed SM dispatch.
     if let ClassifiedInboundInput::StreamManagement(sm) = input.input {
+        // Only an enable or a resume asks the durable authority. The account
+        // of a connection is of the tenant it is pinned to, and its streams
+        // keep their durable sessions on that tenant's authority. A
+        // connection with no account yet is refused by the deployment's
+        // before anything is read.
+        let durable_store = if matches!(sm, SmStanza::Enable(_) | SmStanza::Resume(_)) {
+            match super::stream_management::connection_account(phase) {
+                Some(account) => super::stream_management::durable_store_of(state, &account),
+                None => state
+                    .deps
+                    .app_state
+                    .durable_sm()
+                    .map(|store| crate::sm_authority::DurableSmStore::clone(store)),
+            }
+        } else {
+            None
+        };
         let ctx = SmCtx {
             binding_ref,
             bindings,
@@ -779,6 +796,7 @@ async fn handle_xmpp_frame_impl(
             pending_sm_enable_commit,
             durable_sm,
             ingress,
+            durable_store,
         };
         return match await_control_stage(
             admission,

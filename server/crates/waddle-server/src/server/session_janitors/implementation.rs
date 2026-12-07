@@ -23,6 +23,7 @@ use super::TerminalOverflowPromotionDeps;
 use super::WebSocketState;
 use super::{debug, info, warn, Instrument};
 use super::{Janitor, MetricAttribute, SweepOutcome};
+use waddle_xmpp::stream_management::persistence::SmPersistenceStorage as _;
 
 /// Named root span for one janitor sweep tick (#1483).
 ///
@@ -1099,6 +1100,18 @@ pub(crate) async fn run_ingress_retirement_sweep(state: &WebSocketState) -> bool
                         continue;
                     }
                 }
+                // The registry reads the deployment's sessions; a stream of
+                // a tenant with its own database keeps its session there
+                // (ADR-0022).
+                match tenant_session_protects(state, &stream).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(%stream, %error, "SM janitor: a tenant's session probe failed");
+                        completed = false;
+                        continue;
+                    }
+                }
                 // PostgreSQL checks claim absence under a transaction-held table lock,
                 // protecting foreign owners and claims acquired after the local check.
                 if let Err(error) = ingress.forget_stream(&stream).await {
@@ -1111,6 +1124,20 @@ pub(crate) async fn run_ingress_retirement_sweep(state: &WebSocketState) -> bool
     })
     .await
     .unwrap_or(false)
+}
+
+/// Whether a tenant with its own database holds the persisted session of
+/// `stream`, as the registry's own probe asks the deployment's.
+async fn tenant_session_protects(
+    state: &WebSocketState,
+    stream: &waddle_xmpp::pending_delivery::SmSessionId,
+) -> Result<bool, waddle_xmpp::stream_management::persistence::SmPersistenceError> {
+    for (_, persistence) in state.deps.app_state.tenant_sm_persistence() {
+        if persistence.get_session(stream).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(in crate::server::session_janitors) async fn retry_pending_sm_ownership(
@@ -1359,8 +1386,9 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
         live_sessions.extend(active_live);
         // A session of the durable authority is never in the in-memory
         // registry. While it can be resumed its claimed rows are not
-        // orphaned, attached or detached.
-        if let Some(store) = state.deps.app_state.durable_sm() {
+        // orphaned, attached or detached. Every tenant's authority is
+        // asked (ADR-0022).
+        for (_, store) in state.deps.app_state.served_durable_sm() {
             match store.live_stream_ids().await {
                 Ok(streams) => live_sessions.extend(streams),
                 Err(error) => {
@@ -1380,6 +1408,20 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
                     Janitor::PendingDeliveryClaim, SweepOutcome::Failed,
                 );
                 return;
+            }
+        }
+        // The registry reads the deployment's journal; a tenant with its
+        // own database keeps its sessions' journal there.
+        for (_, persistence) in state.deps.app_state.tenant_sm_persistence() {
+            match persistence.pending_claim_protected_streams().await {
+                Ok(streams) => live_sessions.extend(streams),
+                Err(error) => {
+                    warn!(%error, "claim-expiry janitor: a tenant's ACK journal is unavailable; skipping orphan release");
+                    waddle_xmpp::telemetry::reliability::record_janitor_sweep(
+                        Janitor::PendingDeliveryClaim, SweepOutcome::Failed,
+                    );
+                    return;
+                }
             }
         }
         // #1124 claim recency floor: only release claims older

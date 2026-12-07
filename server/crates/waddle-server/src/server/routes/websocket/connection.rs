@@ -1767,7 +1767,6 @@ impl LiveSocketState {
                         _ = admission_permit.revoked() => return ControlFlow::Continue(()),
                         _ = shutdown_token.cancelled() => return ControlFlow::Continue(()),
                         settlement = super::stream_management::settle_unresolved_resume(
-                            state.as_ref(),
                             &mut *conn,
                         ) => settlement,
                     };
@@ -1831,7 +1830,6 @@ impl LiveSocketState {
                     _ = admission_permit.revoked() => return ControlFlow::Continue(()),
                     _ = shutdown_token.cancelled() => return ControlFlow::Continue(()),
                     settlement = super::stream_management::settle_unresolved_enable(
-                        state.as_ref(),
                         &mut conn.durable_sm,
                         &mut conn.pending_sm_enable_commit,
                     ) => settlement,

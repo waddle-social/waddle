@@ -817,7 +817,7 @@ async fn cleanup_connection_shutdown_inner(
     // returned to the authority first: the session stays detached and
     // resumable, and this connection is cleaned up as one that never bound.
     // A resume whose outcome is still unknown is settled before that.
-    super::stream_management::release_unresolved_resume(state, &mut conn.durable_sm).await;
+    super::stream_management::release_unresolved_resume(&mut conn.durable_sm).await;
     super::stream_management::abandon_unpublished_resume(state, conn).await;
     // A session the durable authority owns is detached, closed or left to its
     // new owner there. What remains for this function is the cleanup of a

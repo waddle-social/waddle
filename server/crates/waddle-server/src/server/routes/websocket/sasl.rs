@@ -597,17 +597,15 @@ pub(super) fn sasl2_offer(state: &WebSocketState) -> Option<super::transport_xml
     if !state.sasl2_negotiation_enabled() {
         return None;
     }
-    let inline = super::stream_management::selected_store(state)
-        .is_some()
-        .then(|| Sasl2InlineOffer {
-            stream_resumption: true,
-            bind2: Some(Bind2Feature {
-                inline_features: vec![
-                    Feature::new(waddle_xmpp_core::carbons::CARBONS_NS),
-                    Feature::new(NS_SM),
-                ],
-            }),
-        });
+    let inline = super::stream_management::durable_sm_selected(state).then(|| Sasl2InlineOffer {
+        stream_resumption: true,
+        bind2: Some(Bind2Feature {
+            inline_features: vec![
+                Feature::new(waddle_xmpp_core::carbons::CARBONS_NS),
+                Feature::new(NS_SM),
+            ],
+        }),
+    });
     Some(super::transport_xml::Sasl2Offer { inline })
 }
 
@@ -626,7 +624,7 @@ pub(super) fn sasl2_inline_requests(
     use waddle_xmpp_core::xep0388::NS_SASL2;
     use waddle_xmpp_core::xep0388_inline::{NS_BIND2, NS_SM};
 
-    let durable = super::stream_management::selected_store(state).is_some();
+    let durable = super::stream_management::durable_sm_selected(state);
     let processed = |child: &Element| {
         child.is("user-agent", NS_SASL2)
             || (durable && (child.is("resume", NS_SM) || child.is("bind", NS_BIND2)))

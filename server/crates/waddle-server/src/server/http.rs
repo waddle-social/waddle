@@ -939,8 +939,19 @@ async fn create_sm_session_registry(
     // binding rows reference durable sessions, so it opens only together
     // with the durable session authority.
     crate::account_coordinator::warn_if_removed_selector_set();
+    // Each account's bindings are on its tenant's database, beside the
+    // durable sessions they reference; the default tenant's are here
+    // (ADR-0022).
+    let deployment_bindings =
+        crate::account_bindings::DatabaseAccountBindingStore::open(global_db.clone()).await?;
     let account_authority =
-        crate::account_coordinator::AccountAuthoritySelection::open(global_db, true).await?;
+        crate::account_coordinator::AccountAuthoritySelection::over_tenant_stores(
+            Arc::new(crate::server::tenant_sm::TenantAccountBindings::new(
+                state,
+                deployment_bindings,
+            )),
+            true,
+        )?;
     if !state.publish_durable_sm(durable_sm) {
         warn!("a stream-management authority was already selected; keeping the first selection");
     }
@@ -956,12 +967,11 @@ async fn create_sm_session_registry(
     let sm_session_registry = Arc::new(sm_session_registry);
     // Under the durable selector a detached session lives in the authority,
     // not in this registry's maps; its detached readers and appenders reach
-    // those sessions through this attachment.
-    if let Some(store) = state.durable_sm() {
+    // those sessions through this attachment, on the authority of each
+    // account's tenant.
+    if state.durable_sm().is_some() {
         sm_session_registry.attach_durable_detached(Arc::new(
-            crate::sm_authority::DurableDetachedRecipients::new(
-                crate::sm_authority::DurableSmStore::clone(store),
-            ),
+            crate::server::tenant_sm::TenantDurableDetachedRecipients::new(state),
         ));
     }
     Ok(sm_session_registry)
