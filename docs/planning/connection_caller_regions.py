@@ -170,8 +170,12 @@ def gated_module_files():
                 continue
             p = os.path.join(base, f)
             text = open(p, encoding="utf-8", errors="replace").read()
+            # An attribute body stops at its first `]`, so every attribute
+            # has one parse and the match stays linear (no backtracking
+            # across `#[...]` runs). TEST_ATTR and SUPPORT_ATTR never accept
+            # a `]` inside the cfg, so no classification is lost.
             for m in re.finditer(
-                r"(#\[cfg\([^\n]*\)\])\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([a-z]+\))? )?mod (\w+);",
+                r"(#\[cfg\([^\]\n]*\)\])\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([a-z]+\))? )?mod (\w+);",
                 text,
             ):
                 attr = m.group(1)
