@@ -1,22 +1,29 @@
 //! A replica's part in ending retired accounts' sessions (ADR-0020 D8;
 //! `crate::auth::session_endings`).
 //!
-//! Two tasks run on every serving replica:
+//! Two tasks run on every serving replica. Accounts and the ledger of
+//! retired JIDs live on the database of the tenant that owns them
+//! (ADR-0022), and the operator command records its request there, so both
+//! tasks work on every database [`AppState::served_account_dbs`] names, under
+//! one replica identity:
 //!
-//! - [`ReplicaLease`] registers the replica's lease when it starts serving
-//!   and renews it every [`SESSION_ENDING_RENEWAL`]. It runs apart from the
-//!   work, so a pass that waits for a stream to close does not let the
-//!   lease run out; it releases the lease when the process stops.
+//! - [`ReplicaLease`] registers the replica's lease on each of those
+//!   databases when it starts serving and renews it every
+//!   [`SESSION_ENDING_RENEWAL`]. It runs apart from the work, so a pass that
+//!   waits for a stream to close does not let the lease run out; it releases
+//!   the leases when the process stops.
 //! - [`RequestedEndings`] reads, every [`SESSION_ENDING_POLL`], the requests
-//!   of the window this replica has not completed; the read writes
-//!   nothing. It holds every requested account in the replica's
+//!   of the window this replica has not completed on each database; the
+//!   read writes nothing. It holds every requested account in the replica's
 //!   [`RetiredAccounts`] first, so that a binding of any of them is refused
-//!   from then on; then, for each request, it records that it observed the
-//!   request, ends the account's live streams and detached sessions on this
-//!   replica, checks that the account's offline store is empty, and records
-//!   the request as completed once none is left. A pass that leaves
-//!   something behind, or a statement that fails, leaves the request to the
-//!   next poll, which adds what it ends to what the earlier passes ended.
+//!   from then on; then, for each request, it records on the request's
+//!   database that it observed the request, ends the account's live streams
+//!   and detached sessions on this replica, checks that the account's
+//!   offline store is empty, and records the request as completed once none
+//!   is left. A pass that leaves something behind, or a statement that
+//!   fails, leaves the request to the next poll, which adds what it ends to
+//!   what the earlier passes ended. A database that cannot be read leaves
+//!   the others' requests to this pass.
 //!
 //! For a short while after it took a request up the replica also closes
 //! any stream of the account it finds again: a binding that checked the set
@@ -26,25 +33,28 @@
 //! the retirement's commit on.
 //!
 //! [`RetiredAccounts`]: crate::server::routes::websocket::RetiredAccounts
+//! [`AppState::served_account_dbs`]: crate::server::AppState::served_account_dbs
 //!
 //! Log lines carry no JID.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, warn};
 use uuid::Uuid;
+use waddle_broker_core::identity::TenantId;
 
 use crate::auth::session_endings::{
     record_completed, record_observed, register_replica, release_replica, renew_replica,
     requests_to_complete, EndedSessions, SessionEndingError, SESSION_ENDING_POLL,
     SESSION_ENDING_RENEWAL, SESSION_ENDING_WINDOW,
 };
-use crate::db::Database;
+use crate::db::DatabasePool;
 use crate::permissions::host_grant::RateLimitedWarning;
 use crate::server::routes::websocket::{close_live_streams, end_account_sessions, WebSocketState};
+use crate::server::AppState;
 
 /// How long after taking a request up the replica keeps closing the
 /// account's streams it finds again.
@@ -82,11 +92,13 @@ fn bounded_label(label: String) -> String {
     label[..end].to_owned()
 }
 
-/// This replica's lease in the session-ending tables.
+/// This replica's lease in the session-ending tables of every served
+/// account database.
 pub struct ReplicaLease {
     replica: Uuid,
     node: String,
-    registered: bool,
+    /// The tenants under whose database the lease is registered.
+    registered: HashSet<TenantId>,
 }
 
 impl Default for ReplicaLease {
@@ -101,7 +113,7 @@ impl ReplicaLease {
         Self {
             replica: Uuid::new_v4(),
             node: node_label(),
-            registered: false,
+            registered: HashSet::new(),
         }
     }
 
@@ -110,29 +122,52 @@ impl ReplicaLease {
         self.replica
     }
 
-    /// Register the lease, or renew it.
-    pub async fn keep(&mut self, db: &Database) -> Result<(), SessionEndingError> {
-        if self.registered {
-            if renew_replica(db, self.replica).await? {
-                return Ok(());
+    /// Register the lease, or renew it, on every account database `app`
+    /// serves. A database that fails does not hold up the others; the last
+    /// failure is returned.
+    pub async fn keep(&mut self, app: &AppState) -> Result<(), SessionEndingError> {
+        let served = app.served_account_dbs();
+        self.registered
+            .retain(|tenant| served.iter().any(|(id, _)| id == tenant));
+        let mut outcome = Ok(());
+        for (tenant, db) in served {
+            if let Err(error) = self.keep_on(&tenant, &db).await {
+                outcome = Err(error);
             }
-            // The owner removed the row of a lease that had long ended:
-            // this process did not renew it for a day.
-            self.registered = false;
         }
-        register_replica(db, self.replica, &self.node).await?;
-        self.registered = true;
+        outcome
+    }
+
+    async fn keep_on(
+        &mut self,
+        tenant: &TenantId,
+        db: &DatabasePool,
+    ) -> Result<(), SessionEndingError> {
+        // A renewal that changes no row finds the lease gone: the owner
+        // removed a lease that had long ended, or the tenant's accounts
+        // moved to another database. It is registered again.
+        if self.registered.contains(tenant) && renew_replica(db.global(), self.replica).await? {
+            return Ok(());
+        }
+        self.registered.remove(tenant);
+        register_replica(db.global(), self.replica, &self.node).await?;
+        self.registered.insert(tenant.clone());
         Ok(())
     }
 
-    /// End the lease now, so that no command waits for this replica.
-    pub async fn release(&mut self, db: &Database) -> Result<(), SessionEndingError> {
-        if !self.registered {
-            return Ok(());
+    /// End the lease now on every account database `app` serves, so that
+    /// no command waits for this replica.
+    pub async fn release(&mut self, app: &AppState) -> Result<(), SessionEndingError> {
+        let mut outcome = Ok(());
+        for (tenant, db) in app.served_account_dbs() {
+            if !self.registered.remove(&tenant) {
+                continue;
+            }
+            if let Err(error) = release_replica(db.global(), self.replica).await {
+                outcome = Err(error);
+            }
         }
-        release_replica(db, self.replica).await?;
-        self.registered = false;
-        Ok(())
+        outcome
     }
 }
 
@@ -153,29 +188,43 @@ impl RequestedEndings {
     }
 
     /// One pass: take up every request of the window this replica has not
-    /// completed, end the account's sessions on this replica, and record
-    /// each request that left nothing behind as completed. Returns how many
-    /// it completed.
+    /// completed on any served account database, end the account's sessions
+    /// on this replica, and record each request that left nothing behind as
+    /// completed on its database. Returns how many it completed, or the
+    /// last failure to read a database once the others' requests are done.
     pub async fn run(&mut self, state: &WebSocketState) -> Result<usize, SessionEndingError> {
-        let db = state.deps.app_state.db_pool.global();
         let retired = &state.deps.protocol.retired_accounts;
         let window_start = chrono::Utc::now()
             .timestamp_millis()
             .saturating_sub(i64::try_from(SESSION_ENDING_WINDOW.as_millis()).unwrap_or(i64::MAX));
         retired.forget_requested_before(window_start);
-        let requests = requests_to_complete(db, self.replica).await?;
-        self.progress
-            .retain(|id, _| requests.iter().any(|request| request.id == *id));
+        let mut unread = None;
+        let mut requests = Vec::new();
+        for (_, db) in state.deps.app_state.served_account_dbs() {
+            match requests_to_complete(db.global(), self.replica).await {
+                Ok(found) => {
+                    requests.extend(found.into_iter().map(|request| (Arc::clone(&db), request)))
+                }
+                Err(error) => unread = Some(error),
+            }
+        }
+        // What an unread database's requests ended so far is kept for the
+        // next pass.
+        if unread.is_none() {
+            self.progress
+                .retain(|id, _| requests.iter().any(|(_, request)| request.id == *id));
+        }
         // Every requested account is held before any session is ended: a
         // binding of any of them that registers after this point is
         // refused, and one that registered before is in the registry the
         // pass reads, also while the pass waits for another account's
         // stream to close.
-        for request in &requests {
+        for (_, request) in &requests {
             retired.insert(request.account.clone(), request.requested_at_ms);
         }
         let mut completed = 0;
-        for request in requests {
+        for (db, request) in requests {
+            let db = db.global();
             if !self.progress.contains_key(&request.id) {
                 if let Err(error) = record_observed(db, request.id, self.replica).await {
                     debug!(%error, "a session-ending request's observation was not recorded");
@@ -210,7 +259,7 @@ impl RequestedEndings {
                 );
             }
         }
-        Ok(completed)
+        unread.map_or(Ok(completed), Err)
     }
 }
 
@@ -234,7 +283,7 @@ pub(crate) fn spawn_account_session_endings(websocket_state: &Arc<WebSocketState
             let Some(state) = weak.upgrade() else {
                 return;
             };
-            if let Err(error) = lease.keep(state.deps.app_state.db_pool.global()).await {
+            if let Err(error) = lease.keep(&state.deps.app_state).await {
                 if LEASE_FAILED.due() {
                     warn!(%error, "the session-ending lease could not be kept; retrying");
                 }
@@ -242,7 +291,7 @@ pub(crate) fn spawn_account_session_endings(websocket_state: &Arc<WebSocketState
         }
         // The process stops serving: no command waits for this replica.
         if let Some(state) = weak.upgrade() {
-            if let Err(error) = lease.release(state.deps.app_state.db_pool.global()).await {
+            if let Err(error) = lease.release(&state.deps.app_state).await {
                 debug!(%error, "the session-ending lease was not released; it runs out");
             }
         }

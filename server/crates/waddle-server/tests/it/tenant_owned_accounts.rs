@@ -8,8 +8,9 @@
 //! `rawkode.chat` is registered on its tenant's database only, signs in with
 //! SCRAM there, and leaves its credentials and session rows there and not on
 //! the deployment database. It cannot sign in through another tenant, and
-//! once XEP-0133 Delete User retires it on its tenant it cannot sign in at
-//! all.
+//! once XEP-0133 Delete User retires it on its tenant its open stream ends,
+//! it cannot sign in at all, and the retirement is recorded on its tenant's
+//! database only.
 #![cfg(feature = "test-support")]
 
 use std::ops::Deref;
@@ -18,9 +19,12 @@ use std::sync::Arc;
 use waddle_server::admin::delete_user::register as register_delete_user;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_xmpp::commands::{CommandRegistry, CommandResult};
+use waddle_xmpp::xep::xep0050::NoteType;
 
-use crate::co_hosted_tenant_federation::{tenant, Server};
-use crate::tenant_owned_support::{delete_user, register, rows, TenantOwned, TENANT, TENANT_HOST};
+use crate::co_hosted_tenant_federation::{tenant, Server, ARRIVES};
+use crate::tenant_owned_support::{
+    delete_user, register, rows, serve_session_endings, TenantOwned, TENANT, TENANT_HOST,
+};
 
 const ACCOUNT: &str = "rawkode@rawkode.chat";
 
@@ -146,28 +150,59 @@ async fn an_account_cannot_sign_in_through_another_tenant() {
 
 #[tokio::test]
 async fn a_deleted_account_no_longer_signs_in() {
+    const ALICE: &str = "alice@rawkode.chat";
     let fixture = Fixture::start().await;
-    fixture
-        .sign_in(TENANT_HOST, TENANT, "alice")
-        .await
-        .expect("the account signs in before it is deleted");
+    let mut alice = fixture
+        .server
+        .client(TENANT_HOST, TENANT, "alice", "desk")
+        .await;
 
-    let deleted = fixture.delete_account("alice@rawkode.chat").await;
+    let serving = serve_session_endings(&fixture.server.state);
+    let deleted = fixture.delete_account(ALICE).await;
+    serving.abort();
+    let CommandResult::Completed { notes, .. } = deleted else {
+        panic!("the tenant's administrator deletes the account");
+    };
     assert!(
-        matches!(deleted, CommandResult::Completed { .. }),
-        "the tenant's administrator deletes the account"
+        notes.iter().all(|note| note.note_type != NoteType::Warn),
+        "a serving replica confirmed ending the account's sessions: {notes:?}"
     );
+    // The open stream is told why it ends (RFC 6120 §4.9.3.12).
+    assert!(
+        alice
+            .receives(ARRIVES, |frame| {
+                frame.is("error", waddle_xmpp::ns::STREAM)
+                    && frame.has_child("not-authorized", waddle_xmpp::ns::STREAMS)
+            })
+            .await
+            .is_some(),
+        "the deleted account's stream ends with not-authorized"
+    );
+
+    let tenant = fixture.tenant();
+    let deployment = fixture.deployment_db();
     assert_eq!(
-        rows(
-            fixture.tenant().global_actor(),
-            "native_users",
-            "username",
-            "alice"
-        )
-        .await,
+        rows(tenant.global_actor(), "native_users", "username", "alice").await,
         0,
         "the credentials are gone from the tenant's database"
     );
+    // The ledger row and the request the replicas act on are the tenant's
+    // only: the deployment database holds nothing of the retirement.
+    for (table, column) in [
+        ("retired_account_jids", "jid_key"),
+        ("account_session_ending_requests", "account_jid"),
+    ] {
+        assert_eq!(
+            rows(tenant.global_actor(), table, column, ALICE).await,
+            1,
+            "{table} on the tenant's database"
+        );
+        assert_eq!(
+            rows(deployment.global_actor(), table, column, ALICE).await,
+            0,
+            "{table} on the deployment database"
+        );
+    }
     assert!(
         fixture.sign_in(TENANT_HOST, TENANT, "alice").await.is_err(),
         "a deleted account cannot sign in"
