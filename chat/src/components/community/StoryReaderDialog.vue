@@ -203,7 +203,7 @@ function onKeydown(event: KeyboardEvent) {
       :class="ui.positioner"
       role="presentation"
     >
-      <div :class="ui.scrim" @click="emit('close')" />
+      <!-- NOSONAR: decorative click-away backdrop; Escape is handled on the dialog via onKeydown --><div :class="ui.scrim" @click="emit('close')" />
       <div
         ref="dialogEl"
         :class="ui.dialog"

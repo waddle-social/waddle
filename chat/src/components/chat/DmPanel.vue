@@ -686,7 +686,7 @@ const cls = {
         </section>
 
         <section :class="cls.section">
-          <div
+          <!-- NOSONAR: mouse-only convenience for the row padding; the inner row button is the keyboard-accessible control --><div
             v-for="conversation in visibleConversations"
             :key="conversation.peerJid"
             :class="[cls.row, cls.rowSelected]"

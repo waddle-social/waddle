@@ -566,8 +566,9 @@ const c = {
         :class="compact ? c.stickerCompact : c.sticker"
         loading="lazy"
         @click.stop
+        @keydown.enter.stop
       />
-      <div
+      <!-- NOSONAR: click.stop only stops the click bubbling to the message; the placeholder is non-interactive --><div
         v-else
         :class="cx(c.placeholder, c.dashed, compact ? c.size80 : c.size112)"
         @click.stop
@@ -584,7 +585,12 @@ const c = {
         alt="Image"
         :class="cx(c.inlineImage, c.contain, compact ? c.inlineImageCompact : c.attachmentImage)"
         loading="lazy"
+        role="button"
+        tabindex="0"
+        aria-label="Open image"
         @click.stop="openInlineImageLightbox"
+        @keydown.enter.stop.prevent="openInlineImageLightbox"
+        @keydown.space.stop.prevent="openInlineImageLightbox"
       />
     </div>
 
@@ -860,7 +866,7 @@ const c = {
             loading="lazy"
           />
         </button>
-        <div
+        <!-- NOSONAR: click.stop only stops the click bubbling to the message; the placeholder is non-interactive --><div
           v-else
           :class="cx(c.placeholder, compact ? c.size80 : c.imageBox)"
           @click.stop
@@ -876,7 +882,7 @@ const c = {
             Download
           </button>
         </div>
-        <div
+        <!-- NOSONAR: click.stop only stops the click bubbling to the message; the tag is non-interactive --><div
           v-if="img.encrypted"
           :class="c.encryptedTag"
           @click.stop
@@ -909,6 +915,8 @@ const c = {
           playsinline
           :preload="compact ? 'none' : 'metadata'"
           @click.stop
+          @keydown.enter.stop
+          @keydown.space.stop
         />
         <div
           v-else
@@ -947,6 +955,8 @@ const c = {
           controls
           :preload="compact ? 'none' : 'metadata'"
           @click.stop
+          @keydown.enter.stop
+          @keydown.space.stop
         />
         <div
           v-else

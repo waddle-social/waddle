@@ -47,5 +47,7 @@ onUnmounted(() => {
     autoplay
     playsinline
     @click.stop
+    @keydown.enter.stop
+    @keydown.space.stop
   />
 </template>
