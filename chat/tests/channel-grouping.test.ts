@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildSidebarEntries,
+  roomLocation,
   firstChannelIdForSpace,
   firstStandaloneChannelId,
   groupChannelsBySpace,
@@ -180,5 +181,24 @@ describe("buildSidebarEntries", () => {
 
   test("a remote Space with no joined room is left out", () => {
     expect(buildSidebarEntries([], [], [{ key: "s", name: "Eng", node: "eng", roomJids: ["a@muc.example.org"] }])).toEqual([]);
+  });
+});
+
+describe("roomLocation", () => {
+  const spaces = [{ id: "eng", name: "Engineering" }];
+  const remoteSpaces = [{ key: "k", name: "Club", node: "club", roomJids: ["meet@muc.example.net"] }];
+
+  test("a local room sits on the home server, in its space", () => {
+    expect(roomLocation({ id: "a", name: "a", jid: "a@muc.home.test", spaceId: "eng" }, spaces, [], "home.test")).toEqual({ server: "home.test", space: "Engineering", remote: false });
+  });
+
+  test("a remote room names its server and the remote Space that lists it", () => {
+    expect(roomLocation({ id: "m", name: "meet", jid: "meet@muc.example.net", remoteHost: "muc.example.net" }, spaces, remoteSpaces, "home.test")).toEqual({ server: "example.net", space: "Club", remote: true });
+    expect(roomLocation({ id: "j", name: "jdev", jid: "jdev@conference.example.org", remoteHost: "conference.example.org" }, spaces, remoteSpaces, "home.test")).toEqual({ server: "example.org", space: null, remote: true });
+  });
+
+  test("group DMs and an unknown home server have no location", () => {
+    expect(roomLocation({ id: "g", name: "g", jid: "g@muc.home.test", isGroupDm: true }, spaces, [], "home.test")).toBeNull();
+    expect(roomLocation({ id: "a", name: "a", jid: "a@muc.home.test" }, spaces, [], "")).toBeNull();
   });
 });

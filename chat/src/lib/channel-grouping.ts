@@ -199,6 +199,29 @@ export function buildSidebarEntries(
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.origin ?? "").localeCompare(b.origin ?? ""));
 }
 
+/** Where a room lives, for the conversation header: its server and the space that lists it. */
+export interface RoomLocation {
+  server: string;
+  space: string | null;
+  remote: boolean;
+}
+
+export function roomLocation(
+  channel: ChannelSummary | null,
+  spaces: readonly SpaceSummary[],
+  remoteSpaces: readonly RemoteSpaceGrouping[],
+  homeDomain: string,
+): RoomLocation | null {
+  if (!channel || channel.isGroupDm) return null;
+  if (channel.remoteHost) {
+    const key = roomKey(channel.jid);
+    const space = remoteSpaces.find((candidate) => candidate.roomJids.some((jid) => roomKey(jid) === key));
+    return { server: serverDomainForHost(channel.remoteHost), space: space ? (space.name ?? space.node) : null, remote: true };
+  }
+  if (!homeDomain) return null;
+  return { server: homeDomain, space: spaces.find((space) => space.id === channel.spaceId)?.name ?? null, remote: false };
+}
+
 export function firstChannelIdForSpace(
   channels: ChannelSummary[],
   spaceId: string,

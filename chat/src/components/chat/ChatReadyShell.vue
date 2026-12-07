@@ -81,6 +81,7 @@ import { setManualActivity } from "@/presence/self-activity";
 import { $ownNotificationsSuppressed } from "@/presence/presence-store";
 import type { VCard4Edit, VCard4Profile } from "@/lib/xmpp/vcard4-types";
 import { installMessageToolbarLifecycleSuppression } from "@/stores/message-toolbar";
+import { roomLocation } from "@/lib/channel-grouping";
 import {
   createBrowserIncomingCallNotifier,
   createBrowserLoopingTonePlayer,
@@ -220,6 +221,11 @@ const {
   unpinActiveMessage,
   jumpToPinnedMessage,
 } = props.controller;
+
+/** Server and space of the open room, for the conversation header's breadcrumb and remote-room notice. */
+const activeRoomLocation = computed(() =>
+  roomLocation(activeRoomChannel.value, waddles.sortedSpaces.value, remoteCommunities.sidebarSpaces.value, selfDomain.value),
+);
 
 /**
  * XEP-0272 Muji participant counts keyed by room JID. Derived from
@@ -1031,6 +1037,7 @@ async function recoverSupersededFromShell() {
               :pinned-panel-open="activeRightPanel === 'pinned' && ui.showPinnedPanel.value"
               :waddle="waddles.currentSpace.value"
               :channel="activeRoomChannel"
+              :location="activeRoomLocation"
               :room-jid="activeRoomChannel ? activeChannelRoomJid : null"
               :dm-peer="activeDmPeer"
               :sidebar-mode="ui.sidebarMode.value"
