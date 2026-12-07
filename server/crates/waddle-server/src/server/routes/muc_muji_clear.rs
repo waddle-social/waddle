@@ -42,6 +42,7 @@ pub(crate) enum WebhookEffectOutcome {
 
 /// Obtain the authoritative incarnation before touching the SFU, without
 /// creating a call as a side effect of a departure.
+#[cfg(test)]
 pub(crate) async fn resolve_effect_binding(
     state: &WebSocketState,
     call_id: &CallId,
@@ -352,6 +353,7 @@ pub(crate) async fn enqueue_muji_presence_clear_only(
 /// the leave marker to remaining occupants. Idempotent: a participant
 /// already cleared via presence-update returns `Ok(None)` and skips
 /// the broadcast.
+#[cfg(test)]
 pub(crate) async fn clear_muji_presence_for_departure(
     state: &WebSocketState,
     room_jid: &BareJid,

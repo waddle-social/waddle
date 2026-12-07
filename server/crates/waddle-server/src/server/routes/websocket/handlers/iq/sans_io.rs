@@ -130,15 +130,6 @@ async fn publish_prepared_binding(
             forbidden_iq_error("Jingle invite belongs to a different call incarnation"),
         ));
     }
-    if let Some(denial) = prepared.policy_denial(&ctx, existing.is_some()) {
-        return Ok(BoundPublication {
-            events: prepared.reject_policy(denial),
-            registration: None,
-            capabilities: ctx.media_capabilities,
-            muji_completion: None,
-            muji_binding: None,
-        });
-    }
     // Recheck the room after the durable lookup, before opening a fresh
     // binding or invoking the provider's expensive preparation path.
     if let Some(room) = room.as_ref() {
@@ -169,6 +160,36 @@ async fn publish_prepared_binding(
             forbidden_iq_error("resource binding changed before call authorization"),
         ));
     };
+    // A connected resource retains its bind-time tenant context, but call
+    // policy follows the current declaration of the call's owning tenant.
+    // Read it after the asynchronous occupancy check, immediately before
+    // admitting a fresh call. A disabled tenant may still use an incumbent.
+    let (owner_domain, owner_policy) = match manager.current_owner_policy(&call_id) {
+        Ok(policy) => policy,
+        Err(error) => {
+            warn!(%error, "could not resolve the current owning tenant's call policy");
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::MediaPreparationFailed,
+                reply,
+                service_unavailable_iq_error("call policy unavailable; please retry"),
+            ));
+        }
+    };
+    let mut ctx = ProtocolStanzaContext {
+        domain: owner_domain.as_str(),
+        calls: &owner_policy,
+        ..ctx
+    };
+    if let Some(denial) = prepared.policy_denial(&ctx, existing.is_some()) {
+        return Ok(BoundPublication {
+            events: prepared.reject_policy(denial),
+            registration: None,
+            capabilities: ctx.media_capabilities,
+            muji_completion: None,
+            muji_binding: None,
+        });
+    }
     // Once an incumbent was observed, never use fresh admission: if that
     // incarnation ended meanwhile, this request must not create a successor.
     let admission = match existing_id {
@@ -215,6 +236,35 @@ async fn publish_prepared_binding(
                 forbidden_iq_error("call or resource binding changed before media preparation"),
             ));
         }
+        // No policy-refused Muji initiate should perform provider I/O. A
+        // declaration may have changed during admission or actor checks;
+        // read it again before asking the SFU to prepare media.
+        let (current_domain, current_policy) = match manager.current_owner_policy(&call_id) {
+            Ok(policy) => policy,
+            Err(error) => {
+                warn!(%error, "could not recheck call policy before media preparation");
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::MediaPreparationFailed,
+                    reply,
+                    service_unavailable_iq_error("call policy unavailable; please retry"),
+                ));
+            }
+        };
+        let policy_ctx = ProtocolStanzaContext {
+            domain: current_domain.as_str(),
+            calls: &current_policy,
+            ..ctx
+        };
+        if let Some(denial) = prepared.policy_denial(&policy_ctx, true) {
+            return Ok(BoundPublication {
+                events: prepared.reject_policy(denial),
+                registration: None,
+                capabilities: ctx.media_capabilities,
+                muji_completion: None,
+                muji_binding: None,
+            });
+        }
         // The router captures the exact durable incarnation in this
         // expectation before any asynchronous provider observations.
         ctx.participant_registration =
@@ -246,15 +296,6 @@ async fn publish_prepared_binding(
                 ))
             }
         }
-        if let Some(denial) = prepared.policy_denial(&ctx, true) {
-            return Ok(BoundPublication {
-                events: prepared.reject_policy(denial),
-                registration: None,
-                capabilities: ctx.media_capabilities,
-                muji_completion: None,
-                muji_binding: None,
-            });
-        }
     } else {
         if let Some(blocked) =
             peer_jingle_blocklist_reply_inner(state, ctx.full_jid, iq, ctx.domain, false).await
@@ -276,6 +317,36 @@ async fn publish_prepared_binding(
             prepared.fail(reason);
             return Err(vec![frame]);
         }
+    }
+    // Both paths may have waited since initial admission. Use the latest
+    // owning-tenant limits and token lifetime for the final publication.
+    // The existing binding exception covers only disabled-new-call policy;
+    // the durable publication transaction still checks its drain deadline.
+    let (owner_domain, owner_policy) = match manager.current_owner_policy(&call_id) {
+        Ok(policy) => policy,
+        Err(error) => {
+            warn!(%error, "could not recheck call policy before publication");
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::MediaPreparationFailed,
+                reply,
+                service_unavailable_iq_error("call policy unavailable; please retry"),
+            ));
+        }
+    };
+    let ctx = ProtocolStanzaContext {
+        domain: owner_domain.as_str(),
+        calls: &owner_policy,
+        ..ctx
+    };
+    if let Some(denial) = prepared.policy_denial(&ctx, true) {
+        return Ok(BoundPublication {
+            events: prepared.reject_policy(denial),
+            registration: None,
+            capabilities: ctx.media_capabilities,
+            muji_completion: None,
+            muji_binding: None,
+        });
     }
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.

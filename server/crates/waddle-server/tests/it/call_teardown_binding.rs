@@ -106,10 +106,11 @@ mod webhook {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
-    use waddle_server::call_binding::ProviderDescriptor;
-    use waddle_server::server::routes::livekit_webhook::router;
+    use waddle_server::call_binding::{CallBindingStore, ProviderDescriptor};
     use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
-    use waddle_server::test_support::{websocket_state_with_durable_calls, WebSocketState};
+    use waddle_server::test_support::{
+        livekit_webhook_router, websocket_state_with_durable_calls, WebSocketState,
+    };
     use waddle_sfu::{
         ApiKey, ApiSecret, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
         MediaCapabilities, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost,
@@ -169,7 +170,7 @@ mod webhook {
             &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
         )
         .expect("sign fixture event");
-        router(state.clone())
+        livekit_webhook_router(state.clone())
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -207,8 +208,9 @@ mod webhook {
         let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
             "tenantId": "example.com", "admins": [], "hostnames": ["example.com"], "calls": {"enabled": true}
         })).expect("manifest");
-        let (state, store, manager) =
+        let (state, database, manager) =
             websocket_state_with_durable_calls(descriptor, provider, &manifest, None).await;
+        let store = CallBindingStore::new(database);
         let call = CallId::try_new("alice@example.com::webhook-fence").expect("call");
         let first = manager.admit(&call, true).await.expect("admit");
         let join = |event_id: &str, binding: waddle_sfu::CallBindingId, sid: &str| {

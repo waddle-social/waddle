@@ -304,6 +304,21 @@ impl CallBindingManager {
         &self.router
     }
 
+    /// A connection's tenant snapshot may predate a live manifest change.
+    /// Admission policy is always the current owning tenant's policy, not
+    /// the snapshot the caller authenticated with.
+    pub fn current_owner_policy(
+        &self,
+        call_id: &CallId,
+    ) -> Result<(DomainPart, waddle_sfu::TenantCallsPolicy), CallBindingManagerError> {
+        let state = self.state()?;
+        let table = state.tenant_resolver.snapshot()?;
+        let tenant = self
+            .active_owner(&state, &table, call_id)
+            .ok_or(CallBindingManagerError::UnknownOwner)?;
+        Ok((tenant.xmpp_domain, tenant.calls))
+    }
+
     fn state(&self) -> Result<Arc<AppState>, CallBindingManagerError> {
         self.app_state
             .upgrade()

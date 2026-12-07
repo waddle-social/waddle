@@ -220,6 +220,12 @@ pub async fn websocket_state_with_durable_calls(
     (state, binding_database, manager)
 }
 
+/// Mount the real LiveKit webhook route in a manager-enabled fixture.
+#[cfg(feature = "test-support")]
+pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {
+    crate::server::routes::livekit_webhook::router(state)
+}
+
 /// Build the production push display-name resolver over a test server's state.
 pub fn published_push_display_name_resolver(
     state: &Arc<WebSocketState>,
