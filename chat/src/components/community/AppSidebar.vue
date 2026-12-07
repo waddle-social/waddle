@@ -281,7 +281,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           <Compass aria-hidden="true" />
         </a>
       </div>
-      <p v-if="rooms.length === 0" :class="emptyClass">No rooms yet. Browse to create the first one.</p>
+      <p v-if="rooms.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
       <button
         v-for="entry in rooms"
         :key="entry.channel.id"
