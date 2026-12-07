@@ -60,6 +60,7 @@ pub mod identity_profile_ws;
 pub mod ingress_commit;
 pub mod ingress_receipt_custody;
 pub mod ingress_relation_uow_lab;
+pub mod ingress_statement_cache;
 pub mod ingress_support;
 pub mod isr_conformance_ws;
 pub mod migrate_control_db;

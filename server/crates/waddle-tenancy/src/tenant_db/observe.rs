@@ -127,11 +127,45 @@ pub struct JobReport {
     pub run: Duration,
 }
 
+/// Which kind of connection an owner thread is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnRole {
+    /// The tenant file's single writer.
+    Writer,
+    /// A read-only connection.
+    Reader,
+}
+
+/// Prepared-statement cache activity of one connection since its last report.
+/// Every field is a count of events; nothing identifies a tenant or a
+/// statement, so the label space is the two roles.
+#[derive(Debug, Clone, Copy)]
+pub struct StmtCacheReport {
+    pub role: ConnRole,
+    /// Prepares served from the cache.
+    pub hits: u64,
+    /// Prepares of an admitted statement that was not cached yet (first
+    /// admission, or after an eviction, a schema flush or a failed run).
+    pub fills: u64,
+    /// Uncached prepares of a statement seen for the first time.
+    pub first_use: u64,
+    /// Uncached prepares of DDL, `PRAGMA`, unrecognised or over-long SQL.
+    pub ineligible: u64,
+    /// Statements dropped to stay within the per-connection bound.
+    pub evictions: u64,
+    /// Cache flushes caused by a schema epoch move.
+    pub clears: u64,
+    /// Schema epoch moves, i.e. real schema changes the writer observed.
+    pub schema_epoch_changes: u64,
+}
+
 /// Receives reports from owner threads. Called on the owner thread after the
 /// transaction ended, so it must be cheap and must not block.
 pub trait TxObserver: Send + Sync {
     fn tx_finished(&self, report: &TxReport);
     fn job_finished(&self, report: &JobReport);
+    /// Statement cache activity, batched per finished operation.
+    fn stmt_cache_flushed(&self, _report: &StmtCacheReport) {}
 }
 
 static OBSERVER: OnceLock<&'static dyn TxObserver> = OnceLock::new();
@@ -144,6 +178,12 @@ pub fn set_tx_observer(observer: &'static dyn TxObserver) -> bool {
 pub(crate) fn report_tx(report: &TxReport) {
     if let Some(observer) = OBSERVER.get() {
         observer.tx_finished(report);
+    }
+}
+
+pub(crate) fn report_stmt_cache(report: &StmtCacheReport) {
+    if let Some(observer) = OBSERVER.get() {
+        observer.stmt_cache_flushed(report);
     }
 }
 

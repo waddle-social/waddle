@@ -432,3 +432,325 @@ async fn migration_on_the_writer_connection_is_seen_by_hot_statements() {
         assert_eq!(rows[0].text(2).expect("extra"), "m");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Cache effectiveness and the schema-change signal.
+
+/// A hot write-and-read round, the shape of a message on the ingress path.
+async fn hot_round(db: &TenantDb, i: i64) {
+    db.execute(
+        "INSERT OR REPLACE INTO t (id, v) VALUES (?1, 'h')",
+        tenant_params![i],
+    )
+    .await
+    .expect("hot insert");
+    let rows = db
+        .query("SELECT v, n FROM t WHERE id = ?1", tenant_params![i])
+        .await
+        .expect("hot select");
+    assert_eq!(rows.len(), 1);
+}
+
+/// Cached share of the prepares made between two snapshots, writer role.
+fn writer_hit_ratio(
+    before: &waddle_tenancy::tenant_db::StmtCacheStats,
+    after: &waddle_tenancy::tenant_db::StmtCacheStats,
+) -> f64 {
+    let hits = after.writer.hits - before.writer.hits;
+    let all = after.writer.prepares() - before.writer.prepares();
+    assert!(all > 0, "no prepares measured");
+    hits as f64 / all as f64
+}
+
+#[tokio::test]
+async fn savepoints_do_not_move_the_epoch_and_stay_cached() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, 0).await;
+    let run = |db: TenantDb, rounds: i64| async move {
+        for i in 0..rounds {
+            db.transaction(move |tx| {
+                tx.execute("SAVEPOINT waddle_source_alias_candidate", tenant_params![])?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO t (id, v) VALUES (?1, 'sp')",
+                    tenant_params![i],
+                )?;
+                if i % 2 == 0 {
+                    tx.execute(
+                        "ROLLBACK TO SAVEPOINT waddle_source_alias_candidate",
+                        tenant_params![],
+                    )?;
+                }
+                tx.execute(
+                    "RELEASE SAVEPOINT waddle_source_alias_candidate",
+                    tenant_params![],
+                )?;
+                Ok::<_, TenantDbError>(())
+            })
+            .await
+            .expect("tx");
+        }
+    };
+    run(db.clone(), 10).await;
+    let before = db.stmt_cache_stats();
+    run(db.clone(), 200).await;
+    let after = db.stmt_cache_stats();
+    assert_eq!(
+        after.schema_epoch_changes, before.schema_epoch_changes,
+        "savepoint control moved the schema epoch"
+    );
+    assert_eq!(after.writer.clears, before.writer.clears);
+    let ratio = writer_hit_ratio(&before, &after);
+    assert!(ratio > 0.95, "savepoints are cached, ratio {ratio}");
+    // Only the rolled-back-to half was undone.
+    let rows = db
+        .query("SELECT count(*) FROM t", tenant_params![])
+        .await
+        .expect("count");
+    assert_eq!(rows[0].i64(0).expect("n"), 100);
+}
+
+both_topologies!(
+    idempotent_ddl_does_not_disable_or_flush_the_cache,
+    |db: TenantDb, readers: usize| async move {
+        for i in 0..20 {
+            hot_round(&db, i).await;
+        }
+        let before = db.stmt_cache_stats();
+        for i in 0..1000_i64 {
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v TEXT, n INTEGER NOT NULL DEFAULT 0)",
+                tenant_params![],
+            )
+            .await
+            .expect("no-op create table");
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS t_n_idx ON t (n)",
+                tenant_params![],
+            )
+            .await
+            .expect("create index");
+            hot_round(&db, i % 50).await;
+            if i % 100 == 0 {
+                // Batches and in-transaction no-ops too.
+                db.transaction(|tx| {
+                    tx.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v TEXT, n INTEGER NOT NULL DEFAULT 0); \
+                         CREATE INDEX IF NOT EXISTS t_n_idx ON t (n);",
+                    )?;
+                    tx.execute("CREATE INDEX IF NOT EXISTS t_n_idx ON t (n)", tenant_params![])?;
+                    Ok::<_, TenantDbError>(())
+                })
+                .await
+                .expect("no-op tx");
+            }
+        }
+        let after = db.stmt_cache_stats();
+        // The first index creation is one real change; no-ops add nothing.
+        assert!(
+            after.schema_epoch_changes - before.schema_epoch_changes <= 1,
+            "readers={readers}: {} epoch moves for 1000 no-op rounds",
+            after.schema_epoch_changes - before.schema_epoch_changes
+        );
+        assert_eq!(after.writer.evictions, 0);
+        // Measure the steady state after the single real change settled.
+        let steady = db.stmt_cache_stats();
+        for i in 0..200_i64 {
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS t_n_idx ON t (n)",
+                tenant_params![],
+            )
+            .await
+            .expect("create index");
+            hot_round(&db, i).await;
+        }
+        let end = db.stmt_cache_stats();
+        assert_eq!(end.schema_epoch_changes, steady.schema_epoch_changes);
+        assert_eq!(end.writer.clears, steady.writer.clears);
+        let hits = end.writer.hits - steady.writer.hits + end.reader.hits - steady.reader.hits;
+        let eligible = hits
+            + (end.writer.fills - steady.writer.fills)
+            + (end.reader.fills - steady.reader.fills);
+        assert_eq!(eligible, hits, "every eligible prepare hit");
+    }
+);
+
+#[tokio::test]
+async fn fifty_real_schema_changes_keep_caching_and_stay_correct() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, 2).await;
+    let start = db.stmt_cache_stats();
+    for i in 0..50_i64 {
+        db.execute(
+            &format!("ALTER TABLE t ADD COLUMN c{i} INTEGER DEFAULT {i}"),
+            tenant_params![],
+        )
+        .await
+        .expect("alter");
+        for round in 0..6_i64 {
+            let id = i * 10 + round;
+            db.execute("INSERT INTO t (id, v) VALUES (?1, 'x')", tenant_params![id])
+                .await
+                .expect("insert");
+            let rows = db
+                .query("SELECT * FROM t WHERE id = ?1", tenant_params![id])
+                .await
+                .expect("select *");
+            assert_eq!(
+                rows[0].len(),
+                3 + (i as usize) + 1,
+                "change {i} round {round}"
+            );
+            assert_eq!(rows[0].i64(3 + i as usize).expect("new col"), i);
+        }
+    }
+    let mid = db.stmt_cache_stats();
+    assert_eq!(mid.schema_epoch_changes - start.schema_epoch_changes, 50);
+    // After 50 changes the cache still hits.
+    for i in 0..100_i64 {
+        hot_round(&db, 10_000 + i).await;
+    }
+    let end = db.stmt_cache_stats();
+    let hits = (end.writer.hits - mid.writer.hits) + (end.reader.hits - mid.reader.hits);
+    assert!(
+        hits >= 190,
+        "caching survived 50 schema changes, hits {hits}"
+    );
+    assert_eq!(end.schema_epoch_changes, mid.schema_epoch_changes);
+    assert_eq!(end.writer.evictions, 0);
+}
+
+both_topologies!(
+    ddl_inside_transactions_invalidates_on_commit_and_rollback,
+    |db: TenantDb, readers: usize| async move {
+        db.execute("INSERT INTO t (id, v) VALUES (1, 'a')", tenant_params![])
+            .await
+            .expect("seed");
+        let select_all = "SELECT * FROM t WHERE id = ?1";
+        let width = |rows: &[waddle_tenancy::tenant_db::Row]| rows[0].len();
+        for _ in 0..4 {
+            assert_eq!(
+                width(
+                    &db.query(select_all, tenant_params![1_i64])
+                        .await
+                        .expect("sel")
+                ),
+                3
+            );
+        }
+        // Rolled back: the change is visible inside, gone after.
+        let before = db.stmt_cache_stats();
+        let mut tx = db.begin(TxMode::Write).await.expect("begin");
+        tx.execute(
+            "ALTER TABLE t ADD COLUMN x TEXT DEFAULT 'x'",
+            tenant_params![],
+        )
+        .await
+        .expect("alter");
+        for _ in 0..3 {
+            let rows = tx
+                .query(select_all, tenant_params![1_i64])
+                .await
+                .expect("in tx");
+            assert_eq!(width(&rows), 4, "writer sees its own uncommitted DDL");
+        }
+        tx.rollback().await.expect("rollback");
+        for _ in 0..4 {
+            assert_eq!(
+                width(
+                    &db.query(select_all, tenant_params![1_i64])
+                        .await
+                        .expect("sel")
+                ),
+                3,
+                "readers={readers}: rolled-back DDL still visible"
+            );
+        }
+        assert!(db.stmt_cache_stats().schema_epoch_changes >= before.schema_epoch_changes + 2);
+        // Committed in a transaction: other connections see it after commit.
+        let mut tx = db.begin(TxMode::Write).await.expect("begin");
+        tx.execute(
+            "ALTER TABLE t ADD COLUMN y TEXT DEFAULT 'y'",
+            tenant_params![],
+        )
+        .await
+        .expect("alter");
+        tx.execute("CREATE INDEX t_y ON t (y)", tenant_params![])
+            .await
+            .expect("index");
+        tx.commit().await.expect("commit");
+        for _ in 0..4 {
+            let rows = db
+                .query(select_all, tenant_params![1_i64])
+                .await
+                .expect("sel");
+            assert_eq!(width(&rows), 4, "readers={readers}: stale after commit");
+            assert_eq!(rows[0].text(3).expect("y"), "y");
+        }
+        // DDL undone by ROLLBACK TO SAVEPOINT inside a transaction.
+        let mut tx = db.begin(TxMode::Write).await.expect("begin");
+        tx.execute("SAVEPOINT s", tenant_params![])
+            .await
+            .expect("sp");
+        tx.execute(
+            "ALTER TABLE t ADD COLUMN z TEXT DEFAULT 'z'",
+            tenant_params![],
+        )
+        .await
+        .expect("alter");
+        assert_eq!(
+            width(
+                &tx.query(select_all, tenant_params![1_i64])
+                    .await
+                    .expect("in")
+            ),
+            5
+        );
+        tx.execute("ROLLBACK TO SAVEPOINT s", tenant_params![])
+            .await
+            .expect("rollback to");
+        tx.execute("RELEASE SAVEPOINT s", tenant_params![])
+            .await
+            .expect("release");
+        tx.commit().await.expect("commit");
+        for _ in 0..4 {
+            assert_eq!(
+                width(
+                    &db.query(select_all, tenant_params![1_i64])
+                        .await
+                        .expect("sel")
+                ),
+                4,
+                "readers={readers}: savepoint-rolled-back column visible"
+            );
+        }
+    }
+);
+
+#[tokio::test]
+async fn dropping_a_cached_entry_for_churn_is_counted() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, 0).await;
+    for len in 1..=700_usize {
+        let list = (0..len)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("SELECT count(*) FROM t WHERE id IN ({list})");
+        for _ in 0..2 {
+            db.query(sql.clone(), tenant_params![]).await.expect("in");
+        }
+    }
+    let stats = db.stmt_cache_stats();
+    assert!(
+        stats.writer.evictions > 0,
+        "bounded cache evicted: {stats:?}"
+    );
+    assert!(stats.writer.first_use >= 700);
+    // The hot statement still hits after the churn.
+    let before = db.stmt_cache_stats();
+    for i in 0..50 {
+        hot_round(&db, i).await;
+    }
+    let after = db.stmt_cache_stats();
+    assert!(writer_hit_ratio(&before, &after) > 0.9);
+}

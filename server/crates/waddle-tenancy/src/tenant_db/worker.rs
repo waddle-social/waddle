@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
@@ -14,9 +14,11 @@ use tokio::sync::oneshot;
 
 use crate::tenant_db::blocking::block_on;
 use crate::tenant_db::error::TenantDbError;
-use crate::tenant_db::observe::{report_tx, TxEnd, TxReport, TxSite};
+use crate::tenant_db::observe::{
+    report_stmt_cache, report_tx, ConnRole, StmtCacheReport, TxEnd, TxReport, TxSite,
+};
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
-use crate::tenant_db::stmt_cache::{self, StmtAdmission};
+use crate::tenant_db::stmt_cache::{self, Checkout, StmtCache, StmtClass, MAX_CACHED};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
 use crate::tenant_db::value::{Row, Value};
 use crate::tenant_schema::{migration_chain, TenantMigration};
@@ -48,11 +50,23 @@ pub(crate) struct Worker {
     gap_warn: Duration,
     stats: Arc<Stats>,
     faults: Arc<Faults>,
-    /// Which SQL reaches turso's prepared-statement cache for this connection.
-    admission: RefCell<StmtAdmission>,
+    /// This connection's prepared statements (see `stmt_cache`).
+    cache: RefCell<StmtCache<turso::Statement>>,
     schema_epoch: Arc<AtomicU64>,
-    /// Schema-changing SQL ran since the last transaction end.
+    /// The schema cookie (`PRAGMA schema_version`) as of the last look.
+    schema_cookie: Cell<Option<i64>>,
+    /// Reused statement that reads the schema cookie.
+    cookie_stmt: RefCell<Option<turso::Statement>>,
+    /// The schema changed inside a transaction that has not ended yet.
     schema_dirty: Cell<bool>,
+}
+
+/// A statement checked out of the cache, or prepared for one execution.
+struct Lease {
+    stmt: turso::Statement,
+    /// Check it back in after a clean run.
+    keep: bool,
+    epoch: u64,
 }
 
 /// Shared inputs for building any worker of one tenant.
@@ -103,17 +117,37 @@ fn to_turso_params(params: &[Value]) -> Vec<turso::Value> {
     params.iter().map(Value::to_turso).collect()
 }
 
-/// Whether `sql` may change the schema: anything that is not row DML,
-/// transaction control or a plain query, except `PRAGMA`.
-fn changes_schema(sql: &str) -> bool {
-    !stmt_cache::cacheable_head(sql) && !stmt_cache::head_is(sql, "PRAGMA")
+/// `ROLLBACK TO [SAVEPOINT] name`, which keeps the transaction open.
+fn rolls_back_to_savepoint(sql: &str) -> bool {
+    stmt_cache::head_is(sql, "ROLLBACK")
+        && sql
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|w| w.eq_ignore_ascii_case("TO"))
 }
 
 fn ends_transaction(sql: &str) -> bool {
     ["COMMIT", "END", "ROLLBACK"]
         .iter()
         .any(|kw| stmt_cache::head_is(sql, kw))
+        && !rolls_back_to_savepoint(sql)
 }
+
+/// `ATTACH`/`DETACH` change what names resolve to without touching the main
+/// database's schema cookie.
+fn changes_attachments(sql: &str) -> bool {
+    stmt_cache::head_is(sql, "ATTACH") || stmt_cache::head_is(sql, "DETACH")
+}
+
+/// Degradation is logged once per process, not once per tenant connection.
+static WARNED_THRASH: AtomicBool = AtomicBool::new(false);
+static WARNED_SCHEMA_CHURN: AtomicBool = AtomicBool::new(false);
+static WARNED_COOKIE: AtomicBool = AtomicBool::new(false);
+/// Evictions on one connection after which the working set is deemed larger
+/// than the cache.
+const THRASH_EVICTIONS: u64 = 4 * MAX_CACHED as u64;
+/// Real schema changes on one connection after which schema churn is logged.
+const SCHEMA_CHURN_CHANGES: u64 = 64;
 
 fn path_str(path: &Path) -> Result<&str, TenantDbError> {
     path.to_str().ok_or_else(|| {
@@ -209,8 +243,10 @@ impl Worker {
             gap_warn: opts.tx_gap_warn,
             stats: Arc::clone(&shared.stats),
             faults: Arc::clone(&shared.faults),
-            admission: RefCell::new(StmtAdmission::default()),
+            cache: RefCell::new(StmtCache::default()),
             schema_epoch: Arc::clone(&shared.schema_epoch),
+            schema_cookie: Cell::new(None),
+            cookie_stmt: RefCell::new(None),
             schema_dirty: Cell::new(false),
         })
     }
@@ -286,6 +322,8 @@ impl Worker {
             return;
         }
         self.drive_tx(&shared, &cmds, &mut report);
+        self.flush_schema_epoch();
+        self.flush_cache_stats();
         if write {
             report.hold = acquired.elapsed();
             report_tx(&report);
@@ -377,6 +415,8 @@ impl Worker {
                 if result.is_err() {
                     self.rollback();
                 }
+                self.flush_schema_epoch();
+                self.flush_cache_stats();
                 shared.ended();
                 if self
                     .faults
@@ -391,6 +431,7 @@ impl Worker {
             }
             TxCmd::Rollback { reply } => {
                 self.rollback();
+                self.flush_cache_stats();
                 shared.ended();
                 let _ = reply.send(Ok(()));
                 Some(TxEnd::Rollback)
@@ -440,51 +481,202 @@ impl Worker {
         }
     }
 
-    /// Prepare `sql`, reusing the connection's compiled program when the
-    /// admission policy allows. The returned statement is always fresh.
-    async fn prepare(&self, sql: &str) -> Result<turso::Statement, turso::Error> {
-        let epoch = self.schema_epoch.load(Ordering::Acquire);
-        let key = self.admission.borrow_mut().admit(sql, epoch);
-        match key {
-            Some(key) => self.conn.prepare_cached(key.as_ref()).await,
-            None => self.conn.prepare(sql).await,
+    fn role(&self) -> ConnRole {
+        if self.read_only {
+            ConnRole::Reader
+        } else {
+            ConnRole::Writer
         }
     }
 
-    /// Note SQL that may change the schema. turso reuses a cached program
-    /// across DDL on the same connection (`SELECT *` keeps its old column
-    /// list) and can fail the first run on another connection, so the cache
-    /// key epoch moves for every connection of the tenant: before the
-    /// statement, after it, and again when the enclosing transaction ends
-    /// (readers only see the change at commit).
-    fn schema_may_change(&self) {
-        self.schema_dirty.set(true);
-        self.schema_epoch.fetch_add(1, Ordering::AcqRel);
+    /// A statement for one execution: a cached one when this connection has
+    /// it, otherwise freshly prepared.
+    async fn lease(&self, sql: &str) -> Result<Lease, turso::Error> {
+        let epoch = self.schema_epoch.load(Ordering::Acquire);
+        let checkout = self.cache.borrow_mut().checkout(sql, epoch);
+        match checkout {
+            Checkout::Hit(stmt) => Ok(Lease {
+                stmt,
+                keep: true,
+                epoch,
+            }),
+            Checkout::Admit => Ok(Lease {
+                stmt: self.conn.prepare(sql).await?,
+                keep: true,
+                epoch,
+            }),
+            Checkout::Skip => Ok(Lease {
+                stmt: self.conn.prepare(sql).await?,
+                keep: false,
+                epoch,
+            }),
+        }
     }
 
-    /// Publish a schema change made earlier in the transaction that just ended.
+    /// Finish with a leased statement. Only one that ran cleanly to completion
+    /// and resets cleanly goes back to the cache; anything else is dropped.
+    fn release(&self, lease: Lease, clean: bool, sql: &str) {
+        if lease.keep && clean && lease.stmt.reset().is_ok() {
+            self.cache
+                .borrow_mut()
+                .checkin(sql, lease.stmt, lease.epoch);
+        }
+    }
+
+    /// The schema cookie, or `None` if it cannot be read.
+    fn read_schema_cookie(&self) -> Option<i64> {
+        let read = block_on(async {
+            let mut slot = self.cookie_stmt.borrow_mut();
+            let mut stmt = match slot.take() {
+                Some(stmt) => stmt,
+                None => self.conn.prepare("PRAGMA schema_version").await?,
+            };
+            let value = {
+                let mut rows = stmt.query(()).await?;
+                let mut value = None;
+                while let Some(row) = rows.next().await? {
+                    if let turso::Value::Integer(v) = row.get_value(0)? {
+                        value = Some(v);
+                    }
+                }
+                value
+            };
+            if stmt.reset().is_ok() {
+                *slot = Some(stmt);
+            }
+            Ok::<_, turso::Error>(value)
+        });
+        read.ok().flatten()
+    }
+
+    /// Know the cookie before a statement that might change it.
+    fn schema_baseline(&self) {
+        if self.schema_cookie.get().is_none() {
+            self.schema_cookie.set(self.read_schema_cookie());
+        }
+    }
+
+    fn bump_schema_epoch(&self) {
+        self.schema_epoch.fetch_add(1, Ordering::AcqRel);
+        self.cache.borrow_mut().note_epoch_change();
+    }
+
+    /// After a statement that might have changed the schema (DDL, a batch,
+    /// anything unrecognised): ask the database. The schema cookie is bumped
+    /// by every real schema change (CREATE, DROP, ALTER, index create and
+    /// drop, ANALYZE) and by nothing else, so an idempotent `CREATE ... IF
+    /// NOT EXISTS` that finds its object leaves it alone and the epoch, which
+    /// keys every statement cache of the tenant, stays put.
+    ///
+    /// Inside a transaction the change is visible to this connection at once
+    /// but to the others only at commit, so the epoch moves again when the
+    /// transaction ends ([`Worker::flush_schema_epoch`]).
+    fn schema_check(&self, force: bool) {
+        let now = self.read_schema_cookie();
+        let changed = force || now.is_none() || now != self.schema_cookie.get();
+        if now.is_none() && !WARNED_COOKIE.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                path = %self.path.display(),
+                "tenant db schema cookie unreadable; statement caches are flushed after every schema-class statement"
+            );
+        }
+        self.schema_cookie.set(now);
+        if changed {
+            self.bump_schema_epoch();
+            if !matches!(self.conn.is_autocommit(), Ok(true)) {
+                self.schema_dirty.set(true);
+            }
+        }
+    }
+
+    /// The transaction that changed the schema ended (commit publishes the
+    /// change to the other connections, rollback reverts it): move the epoch
+    /// once more and re-read the cookie. Does nothing while a transaction is
+    /// still open, e.g. after a failed `COMMIT` that will be retried.
     fn flush_schema_epoch(&self) {
-        if self.schema_dirty.replace(false) {
-            self.schema_epoch.fetch_add(1, Ordering::AcqRel);
+        if !self.schema_dirty.get() || !matches!(self.conn.is_autocommit(), Ok(true)) {
+            return;
+        }
+        self.schema_dirty.set(false);
+        self.schema_cookie.set(self.read_schema_cookie());
+        self.bump_schema_epoch();
+    }
+
+    /// `ROLLBACK TO` inside a transaction that changed the schema may undo
+    /// that change without the cookie showing it.
+    fn schema_rolled_back_to(&self) {
+        if self.schema_dirty.get() {
+            self.schema_cookie.set(self.read_schema_cookie());
+            self.bump_schema_epoch();
+        }
+    }
+
+    /// Publish the statement cache counters accumulated since the last call
+    /// and log the first time this process sees the cache degrade.
+    fn flush_cache_stats(&self) {
+        let (counts, evictions, changes) = {
+            let mut cache = self.cache.borrow_mut();
+            (
+                cache.take_counts(),
+                cache.evictions_total(),
+                cache.epoch_changes_total(),
+            )
+        };
+        if counts.is_empty() {
+            return;
+        }
+        let role = self.role();
+        self.stats.add_cache(role, &counts);
+        report_stmt_cache(&StmtCacheReport {
+            role,
+            hits: counts.hits,
+            fills: counts.fills,
+            first_use: counts.first_use,
+            ineligible: counts.ineligible,
+            evictions: counts.evictions,
+            clears: counts.clears,
+            schema_epoch_changes: counts.epoch_changes,
+        });
+        if evictions >= THRASH_EVICTIONS && !WARNED_THRASH.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                path = %self.path.display(),
+                role = ?role,
+                evictions,
+                capacity = MAX_CACHED,
+                "tenant db statement cache is thrashing: the working set of statements exceeds its capacity"
+            );
+        }
+        if changes >= SCHEMA_CHURN_CHANGES && !WARNED_SCHEMA_CHURN.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                path = %self.path.display(),
+                schema_changes = changes,
+                "tenant db schema changed repeatedly on one connection; statement caches are flushed each time"
+            );
         }
     }
 
     fn raw_execute(&self, sql: &str, params: &[Value]) -> Result<u64, TenantDbError> {
-        let ddl = changes_schema(sql);
-        if ddl {
-            self.schema_may_change();
+        let class = stmt_cache::classify(sql);
+        let watch = class == StmtClass::Other;
+        if watch {
+            self.schema_baseline();
         }
         let started = Instant::now();
         let result = block_on(async {
-            let mut stmt = self.prepare(sql).await?;
-            stmt.execute(to_turso_params(params)).await
+            let mut lease = self.lease(sql).await?;
+            let r = lease.stmt.execute(to_turso_params(params)).await;
+            self.release(lease, r.is_ok(), sql);
+            r
         })
         .map_err(|e| TenantDbError::from_turso(&e));
-        if ddl {
-            self.schema_may_change();
-        }
-        if ends_transaction(sql) {
-            self.flush_schema_epoch();
+        if watch {
+            self.schema_check(changes_attachments(sql));
+        } else if class == StmtClass::TxControl {
+            if ends_transaction(sql) {
+                self.flush_schema_epoch();
+            } else if rolls_back_to_savepoint(sql) {
+                self.schema_rolled_back_to();
+            }
         }
         self.warn_if_slow(started, sql);
         result
@@ -492,24 +684,24 @@ impl Worker {
 
     fn raw_batch(&self, sql: &str) -> Result<(), TenantDbError> {
         // Batches are never cached and are used for DDL (migrations).
-        self.schema_may_change();
+        self.schema_baseline();
         let started = Instant::now();
         let result =
             block_on(self.conn.execute_batch(sql)).map_err(|e| TenantDbError::from_turso(&e));
-        self.schema_may_change();
+        self.schema_check(false);
         self.warn_if_slow(started, sql);
         result
     }
 
     fn raw_query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, TenantDbError> {
-        let ddl = changes_schema(sql);
-        if ddl {
-            self.schema_may_change();
+        let watch = stmt_cache::classify(sql) == StmtClass::Other;
+        if watch {
+            self.schema_baseline();
         }
         let started = Instant::now();
         let result = self.raw_query_inner(sql, params);
-        if ddl {
-            self.schema_may_change();
+        if watch {
+            self.schema_check(changes_attachments(sql));
         }
         self.warn_if_slow(started, sql);
         result
@@ -517,32 +709,41 @@ impl Worker {
 
     fn raw_query_inner(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, TenantDbError> {
         block_on(async {
-            let mut stmt = self
-                .prepare(sql)
+            let mut lease = self
+                .lease(sql)
                 .await
                 .map_err(|e| TenantDbError::from_turso(&e))?;
-            let mut rows = stmt
-                .query(to_turso_params(params))
-                .await
-                .map_err(|e| TenantDbError::from_turso(&e))?;
-            let columns: Arc<[String]> = rows.column_names().into();
-            let mut out = Vec::new();
-            while let Some(row) = rows
-                .next()
-                .await
-                .map_err(|e| TenantDbError::from_turso(&e))?
-            {
-                let mut values = Vec::with_capacity(columns.len());
-                for idx in 0..columns.len() {
-                    let v = row
-                        .get_value(idx)
-                        .map_err(|e| TenantDbError::from_turso(&e))?;
-                    values.push(Value::from_turso(v));
-                }
-                out.push(Row::new(Arc::clone(&columns), values));
-            }
-            Ok(out)
+            let out = Self::collect_rows(&mut lease.stmt, params).await;
+            self.release(lease, out.is_ok(), sql);
+            out
         })
+    }
+
+    async fn collect_rows(
+        stmt: &mut turso::Statement,
+        params: &[Value],
+    ) -> Result<Vec<Row>, TenantDbError> {
+        let mut rows = stmt
+            .query(to_turso_params(params))
+            .await
+            .map_err(|e| TenantDbError::from_turso(&e))?;
+        let columns: Arc<[String]> = rows.column_names().into();
+        let mut out = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|e| TenantDbError::from_turso(&e))?
+        {
+            let mut values = Vec::with_capacity(columns.len());
+            for idx in 0..columns.len() {
+                let v = row
+                    .get_value(idx)
+                    .map_err(|e| TenantDbError::from_turso(&e))?;
+                values.push(Value::from_turso(v));
+            }
+            out.push(Row::new(Arc::clone(&columns), values));
+        }
+        Ok(out)
     }
 
     fn poison(&mut self, why: impl Into<String>) -> TenantDbError {
@@ -617,6 +818,7 @@ impl Worker {
         let result = self.raw_execute(sql, params);
         self.ensure_autocommit()?;
         self.flush_schema_epoch();
+        self.flush_cache_stats();
         result
     }
 
@@ -626,6 +828,7 @@ impl Worker {
         let result = self.raw_query(sql, params);
         self.ensure_autocommit()?;
         self.flush_schema_epoch();
+        self.flush_cache_stats();
         result
     }
 
@@ -708,6 +911,7 @@ impl Worker {
             }
         };
         self.flush_schema_epoch();
+        self.flush_cache_stats();
         if let Some(mut report) = report {
             report.hold = acquired.elapsed();
             report.statements = statements.get();
@@ -812,7 +1016,10 @@ impl Worker {
 pub(crate) fn serve(mut worker: Worker, mut rx: UnboundedReceiver<Msg>, _slot: Option<LimitSlot>) {
     while let Some(msg) = rx.blocking_recv() {
         match msg {
-            Msg::Job(job) => job(&mut worker),
+            Msg::Job(job) => {
+                job(&mut worker);
+                worker.flush_cache_stats();
+            }
             Msg::Begin(req) => worker.serve_begin(req),
             Msg::Shutdown(reply) => {
                 let result = if worker.read_only {

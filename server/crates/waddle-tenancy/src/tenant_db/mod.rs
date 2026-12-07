@@ -27,10 +27,13 @@ mod worker;
 pub use error::TenantDbError;
 pub use handle::TenantDb;
 pub use observe::{
-    set_tx_observer, JobReport, TxEnd, TxObserver, TxReport, TxSite, OVERFLOW_LABEL,
+    set_tx_observer, ConnRole, JobReport, StmtCacheReport, TxEnd, TxObserver, TxReport, TxSite,
+    OVERFLOW_LABEL,
 };
 pub use options::{OpenLimit, TenantDbOptions, DEFAULT_MAX_OPEN};
 pub use template::{build_template, provision_from_template};
-pub use tx::{reentrancy_scope, TenantTxHandle, TxMode, TxStats};
+pub use tx::{
+    reentrancy_scope, StmtCacheRoleStats, StmtCacheStats, TenantTxHandle, TxMode, TxStats,
+};
 pub use value::{Row, Value};
 pub use worker::Tx;
