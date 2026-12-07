@@ -327,19 +327,19 @@ pub struct TenantQuotasSpec {
 /// Federation of one tenant with the other tenants hosted by the same server
 /// process (`docs/operations/co-hosted-tenant-federation.md`).
 ///
-/// Two tenants federate only when each lists the other in `peers`. Their
-/// accounts then reach each other's rooms and Spaces as remote principals,
-/// under standard XEP-0045 and XEP-0060 rules: public rooms and Spaces are
-/// listed, and the room's or Space's tenant decides every request on its
-/// own membership, ban and moderation rules. Neither tenant reads the
+/// Co-hosted tenants federate like remote servers, so a tenant lists no
+/// peers. Their accounts reach each other's rooms and Spaces as remote
+/// principals, under standard XEP-0045 and XEP-0060 rules: public rooms and
+/// Spaces are listed, and the room's or Space's tenant decides every request
+/// on its own membership, ban and moderation rules. Neither tenant reads the
 /// other's accounts, sessions or stores.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantFederationSpec {
-    /// Tenant ids (XMPP account domains) of the same server this tenant
-    /// federates with.
-    #[serde(default)]
-    pub peers: Vec<String>,
+    /// Removed. A manifest that still carries `peers` loads, and the value
+    /// is ignored; this tolerance goes once no manifest carries the key.
+    #[serde(default, rename = "peers")]
+    _peers: Vec<serde_json::Value>,
     /// Remote domains this tenant trusts to home its owners, admins and
     /// moderators (ADR-0020 D8): fully qualified, canonical DNS names this
     /// server does not serve. They are this tenant's own list: another

@@ -386,22 +386,13 @@ spec:
                 type: object
               federation:
                 description: |-
-                  Federation with other tenants of the same `WaddleServer`. Two tenants
-                  federate only when each lists the other: their accounts then join
-                  each other's rooms and Spaces under standard XEP-0045 and XEP-0060
-                  rules: public rooms and Spaces are listed, and joins are decided by
-                  the room's own membership, password and ban rules.
+                  Federation settings. Tenants of the same `WaddleServer` federate with
+                  each other like remote servers, with no list: their accounts join each
+                  other's rooms and Spaces under standard XEP-0045 and XEP-0060 rules:
+                  public rooms and Spaces are listed, and joins are decided by the
+                  room's own membership, password and ban rules.
                 nullable: true
                 properties:
-                  peers:
-                    description: |-
-                      `tenantId`s of tenants on the same `WaddleServer` this tenant
-                      federates with.
-                    items:
-                      maxLength: 253
-                      type: string
-                    maxItems: 64
-                    type: array
                   trustedHomes:
                     description: |-
                       Remote domains this tenant trusts to home its owners, admins and moderators:
@@ -409,8 +400,8 @@ spec:
                       IP address) that are not this tenant's own `tenantId`, `muc.<tenantId>` or
                       `spaces.<tenantId>`. The list is this tenant's own; other tenants of the same
                       `WaddleServer` honour none of it. Domains of tenants hosted by the server are
-                      not trusted homes: they federate through `peers`. When omitted, the tenant
-                      trusts no remote home.
+                      not trusted homes: they federate like any remote server. When omitted, the
+                      tenant trusts no remote home.
                     items:
                       maxLength: 253
                       type: string

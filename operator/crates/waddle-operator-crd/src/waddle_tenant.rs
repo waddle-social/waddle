@@ -623,11 +623,11 @@ pub struct WaddleTenantSpec {
     #[x_kube(validation = r#"self.matches('^https?://[^/?#@]+$')"#)]
     pub gif_proxy_origin: Option<String>,
 
-    /// Federation with other tenants of the same `WaddleServer`. Two tenants
-    /// federate only when each lists the other: their accounts then join
-    /// each other's rooms and Spaces under standard XEP-0045 and XEP-0060
-    /// rules: public rooms and Spaces are listed, and joins are decided by
-    /// the room's own membership, password and ban rules.
+    /// Federation settings. Tenants of the same `WaddleServer` federate with
+    /// each other like remote servers, with no list: their accounts join each
+    /// other's rooms and Spaces under standard XEP-0045 and XEP-0060 rules:
+    /// public rooms and Spaces are listed, and joins are decided by the
+    /// room's own membership, password and ban rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
 
@@ -684,23 +684,17 @@ pub struct WaddleTenantSpec {
     pub ingress: Option<TenantIngressSpec>,
 }
 
-/// Federation of a tenant with the other tenants of its `WaddleServer`.
+/// Federation settings of a tenant.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantFederationSpec {
-    /// `tenantId`s of tenants on the same `WaddleServer` this tenant
-    /// federates with.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 64), inner(length(max = 253)))]
-    pub peers: Vec<String>,
-
     /// Remote domains this tenant trusts to home its owners, admins and moderators:
     /// fully qualified, canonical lower-case DNS names (A-labels, no trailing dot, not an
     /// IP address) that are not this tenant's own `tenantId`, `muc.<tenantId>` or
     /// `spaces.<tenantId>`. The list is this tenant's own; other tenants of the same
     /// `WaddleServer` honour none of it. Domains of tenants hosted by the server are
-    /// not trusted homes: they federate through `peers`. When omitted, the tenant
-    /// trusts no remote home.
+    /// not trusted homes: they federate like any remote server. When omitted, the
+    /// tenant trusts no remote home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 64), inner(length(max = 253)))]
     #[x_kube(
@@ -1072,9 +1066,6 @@ pub enum TenantValidationViolation {
     InvalidCorsOrigin,
     /// `gifProxyOrigin` is not a bare http(s) origin.
     InvalidGifProxyOrigin,
-    /// A `federation.peers` entry is not a canonical tenant id, names the
-    /// tenant itself, or is repeated.
-    InvalidFederationPeer,
     /// A `federation.trustedHomes` entry is not a fully qualified canonical DNS name,
     /// names one of the tenant's own domains, or is repeated.
     InvalidFederationTrustedHome,
@@ -1136,11 +1127,6 @@ impl fmt::Display for TenantValidationViolation {
             Self::InvalidGifProxyOrigin => write!(
                 f,
                 "spec.gifProxyOrigin must be a bare http(s) origin (scheme://host[:port])"
-            ),
-            Self::InvalidFederationPeer => write!(
-                f,
-                "spec.federation.peers entries must be distinct canonical tenantIds other than \
-                 the tenant's own"
             ),
             Self::InvalidFederationTrustedHome => write!(
                 f,
@@ -1281,15 +1267,6 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
     }
 
     if let Some(federation) = &spec.federation {
-        let mut seen = BTreeSet::new();
-        if federation.peers.iter().any(|peer| {
-            peer != peer.trim()
-                || XmppDomain::try_new(peer).is_err()
-                || peer == spec.tenant_id.trim()
-                || !seen.insert(peer.as_str())
-        }) {
-            violations.push(TenantValidationViolation::InvalidFederationPeer);
-        }
         let own = [
             spec.tenant_id.clone(),
             format!("muc.{}", spec.tenant_id),
@@ -1725,40 +1702,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tenant_federation_peers_must_be_other_canonical_tenants() {
-        let mut spec = sample_tenant_spec();
-        spec.federation = Some(TenantFederationSpec {
-            peers: vec!["rawkode.chat".to_owned()],
-            trusted_homes: Vec::new(),
-        });
-        assert!(validate_tenant_spec(&spec).is_ok());
-
-        for bad in [
-            vec!["waddle.social".to_owned()],
-            vec!["Rawkode.Chat".to_owned()],
-            vec![" rawkode.chat".to_owned()],
-            vec!["rawkode.chat".to_owned(), "rawkode.chat".to_owned()],
-        ] {
-            let mut spec = sample_tenant_spec();
-            spec.federation = Some(TenantFederationSpec {
-                peers: bad.clone(),
-                trusted_homes: Vec::new(),
-            });
-            let report = validate_tenant_spec(&spec).expect_err("bad federation peers must fail");
-            assert!(
-                report
-                    .violations()
-                    .contains(&TenantValidationViolation::InvalidFederationPeer),
-                "{bad:?} must report InvalidFederationPeer"
-            );
-        }
-    }
-
     fn trusted_homes_spec(homes: &[&str]) -> WaddleTenantSpec {
         let mut spec = sample_tenant_spec();
         spec.federation = Some(TenantFederationSpec {
-            peers: Vec::new(),
             trusted_homes: homes.iter().map(|home| (*home).to_owned()).collect(),
         });
         spec

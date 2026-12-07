@@ -266,12 +266,6 @@ pub enum TenantRoutingError {
     },
     #[error("invalid gif proxy origin for tenant '{tenant_id}': {reason}")]
     InvalidGifProxyOrigin { tenant_id: String, reason: String },
-    #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
-    InvalidFederationPeer {
-        tenant_id: String,
-        peer: String,
-        reason: String,
-    },
     #[error("invalid trusted home '{home}' for tenant '{tenant_id}': {reason}")]
     InvalidTrustedHome {
         tenant_id: String,
@@ -308,7 +302,6 @@ impl TenantRoutingError {
             Self::InvalidCalls { .. } => TenantManifestRejection::InvalidCalls,
             Self::InvalidAdmins { .. } => TenantManifestRejection::InvalidAdmins,
             Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
-            Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
             Self::InvalidTrustedHome { .. } => TenantManifestRejection::InvalidTrustedHome,
             Self::DuplicateHostname { .. } => TenantManifestRejection::DuplicateHostname,
             Self::DuplicateTenant { .. } => TenantManifestRejection::DuplicateTenant,
@@ -1123,7 +1116,6 @@ impl TenantHostResolver {
             Some(Arc::new(registry))
         };
 
-        validate_federation_peers(spec, &tenant_id)?;
         trusted_homes_of(spec, &xmpp_domain, &muc_domain, &spaces_jid)?;
 
         let declared_rooms = match &spec.rooms {
@@ -1316,34 +1308,6 @@ fn trusted_homes_of(
         ];
         if own.contains(&home.as_str()) {
             return Err(invalid(raw, "a tenant does not trust its own domain"));
-        }
-    }
-    Ok(())
-}
-
-/// Check the federation peers `spec` lists, each a canonical tenant id
-/// other than the tenant's own. Co-hosted tenants no longer need them to
-/// reach one another, so nothing reads them; a malformed entry is still
-/// refused, as it always was.
-fn validate_federation_peers(
-    spec: &TenantManifestSpec,
-    tenant_id: &TenantId,
-) -> Result<(), TenantRoutingError> {
-    let invalid = |peer: &str, reason: String| TenantRoutingError::InvalidFederationPeer {
-        tenant_id: spec.tenant_id.clone(),
-        peer: peer.to_owned(),
-        reason,
-    };
-    for raw in &spec.federation.peers {
-        let peer = TenantId::parse(raw).map_err(|err| invalid(raw, err.to_string()))?;
-        if peer.as_str() != raw {
-            return Err(invalid(raw, "not in canonical form".to_owned()));
-        }
-        if peer == *tenant_id {
-            return Err(invalid(
-                raw,
-                "a tenant does not federate with itself".to_owned(),
-            ));
         }
     }
     Ok(())

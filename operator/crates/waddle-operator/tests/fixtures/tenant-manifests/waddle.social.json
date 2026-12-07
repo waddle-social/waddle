@@ -31,11 +31,6 @@
     "https://waddle.chat"
   ],
   "gifProxyOrigin": "https://waddle.chat",
-  "federation": {
-    "peers": [
-      "rawkode.chat"
-    ]
-  },
   "rooms": [
     {
       "id": "chat",

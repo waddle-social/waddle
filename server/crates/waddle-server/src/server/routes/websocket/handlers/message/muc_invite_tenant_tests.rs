@@ -21,7 +21,7 @@ use std::sync::Arc;
 use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::PermissionBackend;
 
-fn manifest(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
+fn manifest(tenant_id: &str, host: &str) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
@@ -32,10 +32,7 @@ fn manifest(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
         gif_proxy_origin: None,
-        federation: TenantFederationSpec {
-            peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
-            ..Default::default()
-        },
+        federation: TenantFederationSpec::default(),
         rooms: None,
         ..Default::default()
     }
@@ -71,9 +68,9 @@ async fn tenant_stores_state() -> Arc<WebSocketState> {
         crate::server::tenant_routing::TenantHostResolver::multi_tenant(
             fallback,
             &[
-                manifest("example.com", "example.com", &["rawkode.chat"]),
-                manifest("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
-                manifest("stranger.test", "stranger.test", &[]),
+                manifest("example.com", "example.com"),
+                manifest("rawkode.chat", "waddle.rawkode.chat"),
+                manifest("stranger.test", "stranger.test"),
             ],
         )
         .expect("tenant manifests"),
