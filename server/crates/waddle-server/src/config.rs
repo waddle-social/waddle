@@ -624,9 +624,23 @@ pub struct MultiTenantConfig {
     /// secrets) only under `<root>/<tenant id>/`; without a root it may
     /// name none.
     pub tenant_secrets_dir: Option<PathBuf>,
+    /// `WADDLE_TENANTS_DIR_RESYNC_SECS`: how often the tenants directory is
+    /// re-read in full as a safety net for filesystem events that were
+    /// missed. `None` is [`DEFAULT_TENANTS_DIR_RESYNC_INTERVAL`].
+    pub tenants_dir_resync: Option<Duration>,
 }
 
+/// How often the tenants directory is re-read in full when
+/// `WADDLE_TENANTS_DIR_RESYNC_SECS` is unset.
+pub const DEFAULT_TENANTS_DIR_RESYNC_INTERVAL: Duration = Duration::from_secs(300);
+
 impl MultiTenantConfig {
+    /// The interval of the full safety resync of the tenants directory.
+    pub fn tenants_dir_resync_interval(&self) -> Duration {
+        self.tenants_dir_resync
+            .unwrap_or(DEFAULT_TENANTS_DIR_RESYNC_INTERVAL)
+    }
+
     pub fn from_env() -> Result<Self, String> {
         Self::from_vars(std::env::vars())
     }
@@ -662,10 +676,26 @@ impl MultiTenantConfig {
             .map(|v| v.trim())
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
+        let tenants_dir_resync = match vars
+            .get("WADDLE_TENANTS_DIR_RESYNC_SECS")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(raw) => match raw.parse::<u64>() {
+                Ok(secs) if secs > 0 => Some(Duration::from_secs(secs)),
+                _ => {
+                    return Err(format!(
+                        "invalid WADDLE_TENANTS_DIR_RESYNC_SECS='{raw}': expected a positive number of seconds"
+                    ))
+                }
+            },
+        };
         Ok(Self {
             default_tenant_id,
             tenants_dir,
             tenant_secrets_dir,
+            tenants_dir_resync,
         })
     }
 

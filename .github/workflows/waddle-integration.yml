@@ -63,6 +63,40 @@ jobs:
       - id: plan
         name: Select every applicable lane
         run: bun scripts/integration-ci.ts plan
+  cargo_gate:
+    name: Cargo gate / clippy all targets and features
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-cache-size-50gb
+      - nscloud-cache-tag-waddle-gate-cargo
+    timeout-minutes: 30
+    needs:
+      - plan
+    if: "${{ needs.plan.result == 'success' }}"
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: "${{ github.sha }}"
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Restore cargo registry and target
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9
+        with:
+          path: "/home/runner/.cargo/registry\n/home/runner/.cargo/git\nserver/target"
+      - name: System build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler cmake clang pkg-config libssl-dev mold
+      - name: Toolchain
+        working-directory: server
+        run: "set -euo pipefail\nv=\"$(python3 -c 'import tomllib;print(tomllib.load(open(\"rust-toolchain.toml\",\"rb\"))[\"toolchain\"][\"channel\"])')\"\nrustup toolchain install \"$v\" --profile minimal --component clippy --no-self-update\necho \"RUST_VERSION=$v\" >> \"$GITHUB_ENV\""
+      - name: "Clippy, all targets and features"
+        working-directory: server
+        env:
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: "cargo \"+$RUST_VERSION\" clippy --locked --workspace --all-targets --all-features -- -D warnings"
   operational_qualification__contract:
     name: Operational qualification contract / Offline qualification contract
     runs-on: ubuntu-24.04
@@ -730,42 +764,6 @@ jobs:
     needs:
       - plan
     if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_server_queuechecks == 'true' }}"
-  waddle_server_queuechecks__nixclippy:
-    permissions:
-      contents: read
-    name: waddle-server-queueChecks / nixClippy
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          ref: "${{ github.sha }}"
-          persist-credentials: false
-      - name: Install Determinate Nix
-        uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
-        with:
-          extra-conf: accept-flake-config = true
-      - name: Setup Cachix
-        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
-        with:
-          name: waddle-social
-          pushFilter: (-source$|-dummy-src$|-vendor-staging$|waddle-member-|waddle-ci-sandbox-probe)
-          skipPush: true
-      - name: Setup Namespace Bazel Remote Cache
-        run: "set -euo pipefail\n: \"${GITHUB_ENV:?GITHUB_ENV is required}\"\n: \"${RUNNER_TEMP:?RUNNER_TEMP is required}\"\nif [ \"$(uname -s)\" != \"Linux\" ]; then\n  printf 'CUENV_REMOTE_CACHE=\\nCUENV_REMOTE_CACHE_UPLOAD=false\\n' >> \"$GITHUB_ENV\"\n  exit 0\nfi\npython3 - \"$GITHUB_ENV\" <<'PY'\nimport json, os, re, shutil, subprocess, sys\nfrom pathlib import Path\n\ngithub_env = Path(sys.argv[1])\ntrusted = (\n    os.environ.get(\"GITHUB_EVENT_NAME\") == \"push\"\n    and os.environ.get(\"GITHUB_REF\") == \"refs/heads/main\"\n)\nrunner_temp = os.environ[\"RUNNER_TEMP\"]\nvalues = {\n    \"CUENV_REMOTE_CACHE_UPLOAD\": \"true\" if trusted else \"false\",\n    \"CUENV_CACHE_DIR\": os.path.join(\n        runner_temp, \"cuenv-cache\", \"trusted\" if trusted else \"untrusted\"\n    ),\n}\n\ndef normalize_endpoint(endpoint: str) -> str:\n    if endpoint.startswith(\"grpcs://\"):\n        return \"https://\" + endpoint[len(\"grpcs://\"):]\n    if endpoint.startswith(\"grpc://\"):\n        return \"http://\" + endpoint[len(\"grpc://\"):]\n    return endpoint\n\ndef parse_bazelrc(path: Path) -> bool:\n    text = path.read_text(encoding=\"utf-8\", errors=\"replace\")\n    endpoint = \"\"\n    parsed = {}\n    for raw_line in text.splitlines():\n        line = raw_line.split(\"#\", 1)[0].strip()\n        if not line:\n            continue\n        if m := re.search(r\"--remote_cache=(\\S+)\", line):\n            endpoint = m.group(1)\n        if m := re.search(r\"--tls_certificate=(\\S+)\", line):\n            parsed[\"CUENV_REMOTE_CACHE_CA_CERT\"] = m.group(1)\n        if m := re.search(r\"--tls_client_certificate=(\\S+)\", line):\n            parsed[\"CUENV_REMOTE_CACHE_CLIENT_CERT\"] = m.group(1)\n        if m := re.search(r\"--tls_client_key=(\\S+)\", line):\n            parsed[\"CUENV_REMOTE_CACHE_CLIENT_KEY\"] = m.group(1)\n        if m := re.search(r\"--credential_helper=[^=\\s]+=(\\S+)\", line):\n            parsed[\"CUENV_REMOTE_CACHE_CREDENTIAL_HELPER\"] = m.group(1)\n    if not endpoint:\n        return False\n    values[\"CUENV_REMOTE_CACHE\"] = normalize_endpoint(endpoint)\n    values[\"CUENV_REMOTE_CACHE_PROTOCOL\"] = \"grpc\"\n    values.update(parsed)\n    return True\n\nconfigured = False\nfor candidate in (os.environ.get(\"BAZELRC\", \"\"), \"/etc/bazel.bazelrc\"):\n    if candidate:\n        p = Path(candidate)\n        if p.is_file():\n            configured = parse_bazelrc(p)\n            if configured:\n                break\n\nif not configured and shutil.which(\"nsc\"):\n    try:\n        proc = subprocess.run(\n            [\"nsc\", \"cache\", \"bazel\", \"setup\", \"--disable_build_events\", \"-o\", \"json\"],\n            capture_output=True,\n            text=True,\n            timeout=20,\n            check=True,\n        )\n        data = json.loads(proc.stdout)\n        endpoint = (data.get(\"endpoint\") or \"\").strip()\n        if endpoint:\n            values[\"CUENV_REMOTE_CACHE\"] = normalize_endpoint(endpoint)\n            values[\"CUENV_REMOTE_CACHE_PROTOCOL\"] = \"grpc\"\n            if data.get(\"server_ca_cert\"):\n                values[\"CUENV_REMOTE_CACHE_CA_CERT\"] = data[\"server_ca_cert\"]\n            if data.get(\"client_cert\") and data.get(\"client_key\"):\n                values[\"CUENV_REMOTE_CACHE_CLIENT_CERT\"] = data[\"client_cert\"]\n                values[\"CUENV_REMOTE_CACHE_CLIENT_KEY\"] = data[\"client_key\"]\n            if data.get(\"credential_helper_domains\"):\n                helper = shutil.which(\"bazel-credential-nsc\")\n                if helper:\n                    values[\"CUENV_REMOTE_CACHE_CREDENTIAL_HELPER\"] = helper\n            configured = True\n    except Exception:\n        pass\n\nif not configured:\n    values[\"CUENV_REMOTE_CACHE\"] = \"\"\n\nwith github_env.open(\"a\", encoding=\"utf-8\") as handle:\n    for k, v in values.items():\n        if \"\\n\" in v or \"\\r\" in v:\n            raise SystemExit(f\"Invalid newline in {k}\")\n        handle.write(f\"{k}={v}\\n\")\nPY"
-      - name: Check Namespace Bazel Remote Cache
-        run: "set -euo pipefail\nif [ -z \"${CUENV_REMOTE_CACHE:-}\" ]; then\n  echo \"Namespace Bazel remote cache not configured on this runner; using local cache only.\"\n  exit 0\nfi\ncuenv cache status || true"
-      - name: nixClippy
-        run: "nix build --print-build-logs ../#checks.x86_64-linux.waddle-server-clippy"
-        working-directory: server
-        env:
-          GITHUB_ACTOR: "${{ github.actor }}"
-          GITHUB_REF_TYPE: "${{ github.ref_type }}"
-          GITHUB_REF_NAME: "${{ github.ref_name }}"
-    needs:
-      - plan
-    if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_server_queuechecks == 'true' }}"
   waddle_server_rootsync__rootsyncchecks:
     permissions:
       contents: read
@@ -926,6 +924,7 @@ jobs:
     if: "${{ always() }}"
     needs:
       - plan
+      - cargo_gate
       - operational_qualification__contract
       - operational_qualification__probe-artifact
       - operational_qualification__host-inspection-probe
@@ -945,7 +944,6 @@ jobs:
       - waddle_server_namespacerustchecks__nixdefaulttest
       - waddle_server_pullrequest__pullrequestchecks
       - waddle_server_queuechecks__nixbuildextensionmodules
-      - waddle_server_queuechecks__nixclippy
       - waddle_server_rootsync__rootsyncchecks
       - waddle_server_xmppcompliance__nixxmppunittests
       - waddle_server_xmppcompliance__nixxmppxepintegration

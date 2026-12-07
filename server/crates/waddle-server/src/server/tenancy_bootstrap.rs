@@ -1,7 +1,10 @@
 //! Multi-tenant manifest and OpenFGA startup bootstrap (`WADDLE_TENANTS_DIR`,
 //! `WADDLE_DEFAULT_TENANT_ID`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -383,15 +386,16 @@ async fn read_manifest(path: &Path) -> Result<Vec<u8>, std::io::Error> {
     tokio::fs::read(path).await
 }
 
-fn hash_manifest(hasher: &mut Sha256, path: &Path, raw: &[u8]) {
+/// Fold one file into the digest of the directory: its name and the digest
+/// of its content (that of the empty content when it is unreadable).
+fn fold_file_digest(hasher: &mut Sha256, path: &Path, content_digest: &[u8; 32]) {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
     hasher.update((file_name.len() as u64).to_be_bytes());
     hasher.update(file_name.as_bytes());
-    hasher.update((raw.len() as u64).to_be_bytes());
-    hasher.update(raw);
+    hasher.update(content_digest);
 }
 
 /// Why one manifest file is not a usable [`TenantManifestSpec`].
@@ -456,6 +460,9 @@ pub struct ManifestSet {
     /// Valid `<tenantId>.purge` requests of the same snapshot. They are
     /// instructions only for a tenant with no manifest in this set.
     pub purge_requests: Vec<TenantPurgeRequest>,
+    /// Digest of the file each valid manifest was read from, by tenant id:
+    /// equal digests mean the tenant's manifest did not change.
+    pub spec_digests: HashMap<String, [u8; 32]>,
 }
 
 impl ManifestSet {
@@ -489,74 +496,225 @@ fn tenant_hint(path: &Path, raw: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// Loads every `*.json` manifest of `dir`. Each manifest stands alone: an
-/// unreadable or invalid file is logged, counted
-/// (`xmpp.tenancy.manifest.rejected`) and reported in
-/// [`ManifestSet::rejected_files`], so one bad manifest never takes the
-/// other tenants down.
-///
-/// Returns `Ok(None)` when `dir` does not exist yet.
-pub async fn load_tenant_manifest_set(dir: &Path) -> anyhow::Result<Option<ManifestSet>> {
-    let Some(paths) = manifest_paths(dir).await? else {
-        return Ok(None);
-    };
-    let mut hasher = Sha256::new();
-    let mut manifests = Vec::with_capacity(paths.len());
-    let mut rejected_files = Vec::new();
-    let mut purge_requests = Vec::new();
-    for path in paths {
-        let raw = read_manifest(&path).await;
-        hash_manifest(&mut hasher, &path, raw.as_deref().unwrap_or_default());
-        if path.extension().and_then(|ext| ext.to_str()) == Some(PURGE_REQUEST_EXTENSION) {
+/// What the name and content of one file of the tenants directory make of it.
+#[derive(Debug)]
+enum ScannedKind {
+    /// A manifest, or why it is invalid and the tenant its file is for.
+    Manifest(Box<Result<TenantManifestSpec, (ManifestError, String)>>),
+    Purge(Result<TenantPurgeRequest, String>),
+    Unreadable(String),
+}
+
+/// One file of the tenants directory as the last scan left it.
+#[derive(Debug)]
+struct ScannedFile {
+    path: PathBuf,
+    /// Digest of the file content; that of the empty content when unreadable.
+    digest: [u8; 32],
+    kind: ScannedKind,
+    /// What the file looked like when it was read, when it may stand in for
+    /// reading it again. Absent for a file that cannot be told from a later
+    /// rewrite (see [`STAMP_SETTLE`]) and for one that was unreadable.
+    stamp: Option<FileStamp>,
+}
+
+/// Cheap identity of a file: a change of content changes at least one of its
+/// size, modification time or inode (a Kubernetes projected volume swaps in
+/// new files, so its inodes change with every update).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    ident: (u64, u64),
+}
+
+impl FileStamp {
+    fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            ident: (metadata.dev(), metadata.ino()),
+        })
+    }
+}
+
+/// A file modified less than this before it was read could be rewritten with
+/// the same size and modification time (timestamps have a coarse
+/// granularity), so its stamp is not trusted and it is read again next scan.
+const STAMP_SETTLE: Duration = Duration::from_secs(2);
+
+/// Remembers the files of a tenants directory between scans so a scan reads
+/// only what changed: a file whose [`FileStamp`] is unchanged is not read
+/// again. A full scan ignores the memory, as the periodic safety resync does.
+#[derive(Debug, Default)]
+pub struct ManifestScanner {
+    files: HashMap<PathBuf, Arc<ScannedFile>>,
+}
+
+/// The files of a tenants directory at one scan.
+#[derive(Debug)]
+pub struct ManifestScan {
+    /// Digest over all files, including the rejected ones, so fixing a file
+    /// triggers a reload.
+    pub digest: [u8; 32],
+    /// How many files this scan had to read (the rest came from memory).
+    pub files_read: usize,
+    files: Vec<Arc<ScannedFile>>,
+}
+
+impl ManifestScanner {
+    /// Scan `dir`, reading only the files that changed since the last scan
+    /// unless `full` is set. Returns `Ok(None)` when `dir` does not exist yet.
+    pub async fn scan(&mut self, dir: &Path, full: bool) -> anyhow::Result<Option<ManifestScan>> {
+        let Some(paths) = manifest_paths(dir).await? else {
+            self.files.clear();
+            return Ok(None);
+        };
+        let started = SystemTime::now();
+        let mut hasher = Sha256::new();
+        let mut files_read = 0;
+        let mut files = Vec::with_capacity(paths.len());
+        let mut remembered = HashMap::with_capacity(paths.len());
+        for path in paths {
+            let stamp = tokio::fs::metadata(&path)
+                .await
+                .ok()
+                .and_then(|metadata| FileStamp::of(&metadata));
+            let known = self
+                .files
+                .get(&path)
+                .filter(|file| !full && file.stamp.is_some() && file.stamp == stamp);
+            let file = match known {
+                Some(file) => Arc::clone(file),
+                None => {
+                    files_read += 1;
+                    let settled = stamp.filter(|stamp| {
+                        stamp
+                            .modified
+                            .checked_add(STAMP_SETTLE)
+                            .is_some_and(|settled| settled <= started)
+                    });
+                    Arc::new(scan_file(path.clone(), settled).await)
+                }
+            };
+            fold_file_digest(&mut hasher, &path, &file.digest);
+            remembered.insert(path, Arc::clone(&file));
+            files.push(file);
+        }
+        self.files = remembered;
+        Ok(Some(ManifestScan {
+            digest: hasher.finalize().into(),
+            files_read,
+            files,
+        }))
+    }
+}
+
+async fn scan_file(path: PathBuf, stamp: Option<FileStamp>) -> ScannedFile {
+    let raw = read_manifest(&path).await;
+    let digest = Sha256::digest(raw.as_deref().unwrap_or_default()).into();
+    let read_failed = raw.is_err();
+    let is_purge = path.extension().and_then(|ext| ext.to_str()) == Some(PURGE_REQUEST_EXTENSION);
+    let kind = match raw {
+        Err(err) if is_purge => ScannedKind::Purge(Err(err.to_string())),
+        Err(err) => ScannedKind::Unreadable(err.to_string()),
+        Ok(raw) if is_purge => {
             let stem = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .unwrap_or_default();
-            let parsed = match &raw {
-                Ok(raw) => TenantPurgeRequest::parse(stem, raw).map_err(|e| e.to_string()),
-                Err(err) => Err(err.to_string()),
-            };
-            match parsed {
-                Ok(request) => purge_requests.push(request),
-                Err(err) => {
+            ScannedKind::Purge(TenantPurgeRequest::parse(stem, &raw).map_err(|e| e.to_string()))
+        }
+        Ok(raw) => ScannedKind::Manifest(Box::new(
+            parse_manifest(&path, &raw).map_err(|err| (err, tenant_hint(&path, &raw))),
+        )),
+    };
+    ScannedFile {
+        path,
+        digest,
+        stamp: stamp.filter(|_| !read_failed),
+        kind,
+    }
+}
+
+impl ManifestScan {
+    /// Interpret the files as a [`ManifestSet`]. Each manifest stands alone:
+    /// an unreadable or invalid file is logged, counted
+    /// (`xmpp.tenancy.manifest.rejected`) and reported in
+    /// [`ManifestSet::rejected_files`], so one bad manifest never takes the
+    /// other tenants down. This logs and counts for every file on every
+    /// call, whether or not the scan read it again.
+    pub fn into_set(self) -> ManifestSet {
+        let mut manifests = Vec::with_capacity(self.files.len());
+        let mut rejected_files = Vec::new();
+        let mut purge_requests = Vec::new();
+        let mut spec_digests: HashMap<String, [u8; 32]> = HashMap::new();
+        for file in &self.files {
+            let path = &file.path;
+            match &file.kind {
+                ScannedKind::Purge(Ok(request)) => purge_requests.push(request.clone()),
+                ScannedKind::Purge(Err(err)) => {
                     warn!(path = %path.display(), %err, "tenant purge request is refused; no data is deleted");
                     add_tenant_purge_request(TenantPurgeOutcome::Rejected);
                 }
-            }
-            continue;
-        }
-        match raw {
-            Err(err) => {
-                warn!(path = %path.display(), %err, "tenant manifest is unreadable; its tenant is disabled unless it is already serving");
-                add_tenant_manifest_rejected(TenantManifestRejection::Unreadable);
-                let tenant_hint = tenant_hint(&path, &[]);
-                rejected_files.push(RejectedManifestFile {
-                    path,
-                    tenant_hint,
-                    unreadable: true,
-                });
-            }
-            Ok(raw) => match parse_manifest(&path, &raw) {
-                Ok(spec) => manifests.push(spec),
-                Err(err) => {
-                    warn!(path = %path.display(), %err, "tenant manifest is invalid; its tenant is disabled");
-                    add_tenant_manifest_rejected(err.rejection());
-                    let tenant_hint = tenant_hint(&path, &raw);
+                ScannedKind::Unreadable(err) => {
+                    warn!(path = %path.display(), %err, "tenant manifest is unreadable; its tenant is disabled unless it is already serving");
+                    add_tenant_manifest_rejected(TenantManifestRejection::Unreadable);
                     rejected_files.push(RejectedManifestFile {
-                        path,
-                        tenant_hint,
-                        unreadable: false,
+                        path: path.clone(),
+                        tenant_hint: tenant_hint(path, &[]),
+                        unreadable: true,
                     });
                 }
-            },
+                ScannedKind::Manifest(parsed) => match parsed.as_ref() {
+                    Ok(spec) => {
+                        spec_digests
+                            .entry(spec.tenant_id.clone())
+                            .and_modify(|existing| {
+                                // A tenant named by several files changes when any does.
+                                let mut hasher = Sha256::new();
+                                hasher.update(*existing);
+                                hasher.update(file.digest);
+                                *existing = hasher.finalize().into();
+                            })
+                            .or_insert(file.digest);
+                        manifests.push(spec.clone());
+                    }
+                    Err((err, tenant_hint)) => {
+                        warn!(path = %path.display(), %err, "tenant manifest is invalid; its tenant is disabled");
+                        add_tenant_manifest_rejected(err.rejection());
+                        rejected_files.push(RejectedManifestFile {
+                            path: path.clone(),
+                            tenant_hint: tenant_hint.clone(),
+                            unreadable: false,
+                        });
+                    }
+                },
+            }
+        }
+        ManifestSet {
+            digest: self.digest,
+            manifests,
+            rejected_files,
+            purge_requests,
+            spec_digests,
         }
     }
-    Ok(Some(ManifestSet {
-        digest: hasher.finalize().into(),
-        manifests,
-        rejected_files,
-        purge_requests,
-    }))
+}
+
+/// Loads every `*.json` manifest of `dir`, reading each file (see
+/// [`ManifestScanner`] for the incremental form).
+///
+/// Returns `Ok(None)` when `dir` does not exist yet.
+pub async fn load_tenant_manifest_set(dir: &Path) -> anyhow::Result<Option<ManifestSet>> {
+    Ok(ManifestScanner::default()
+        .scan(dir, true)
+        .await?
+        .map(ManifestScan::into_set))
 }
 
 /// [`load_tenant_manifest_set`] as a digest and the parsed manifests.
@@ -566,20 +724,6 @@ pub async fn load_tenant_manifests_with_digest(
     Ok(load_tenant_manifest_set(dir)
         .await?
         .map(|set| (set.digest, set.manifests)))
-}
-
-/// Computes the same digest as [`load_tenant_manifests_with_digest`] without
-/// parsing JSON, for cheap polling change detection.
-pub async fn hash_tenants_dir(dir: &Path) -> anyhow::Result<Option<[u8; 32]>> {
-    let Some(paths) = manifest_paths(dir).await? else {
-        return Ok(None);
-    };
-    let mut hasher = Sha256::new();
-    for path in paths {
-        let raw = read_manifest(&path).await;
-        hash_manifest(&mut hasher, &path, raw.as_deref().unwrap_or_default());
-    }
-    Ok(Some(hasher.finalize().into()))
 }
 
 /// Loads all `*.json` tenant manifest specs from `dir`, leaving out (and

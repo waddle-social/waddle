@@ -3,6 +3,7 @@ import AppSelect from "@/components/ui/AppSelect.vue";
 import { computed, type Component } from "vue";
 import { FolderPlus, Hash, LayoutGrid, MessagesSquare, Sparkles, X } from "lucide-vue-next";
 import { iconbtn, btn, option } from "styled-system/recipes";
+import RoomAccessFields from "@/components/modals/RoomAccessFields.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import { dialogParts } from "@/ui/part-classes";
 import { formClasses as f } from "@/components/modals/form-classes";
@@ -13,6 +14,7 @@ import type {
   CreateSpaceFormData,
   CreateSpaceMucFormData,
   CreateSpaceWithMucFormData,
+  MucAccessFormData,
   MucSubtype,
 } from "@/lib/chat-ui";
 
@@ -75,6 +77,11 @@ function selectIntent(intent: CreateIntent) {
       emit("update:form", { intent: "space-with-muc", space_name: "", space_description: "", muc_name: "", muc_description: "", muc_type: "text" } satisfies CreateSpaceWithMucFormData);
       break;
   }
+}
+
+function patchAccess(patch: Partial<MucAccessFormData>) {
+  if (props.form.intent === "space") return;
+  emit("update:form", { ...props.form, ...patch });
 }
 
 function setMucType(subtype: MucSubtype) {
@@ -304,6 +311,13 @@ const dialogTitle = computed(() => {
           </button>
         </div>
       </div>
+
+      <RoomAccessFields
+        v-if="hasMucType"
+        id-prefix="create-room"
+        :value="form"
+        @update="patchAccess"
+      />
     </div>
 
     <div :class="dialogParts.foot">

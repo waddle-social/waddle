@@ -45,16 +45,20 @@ describe("candidate identity", () => {
 describe("aggregate", () => {
   const jobs = ["a", "b"];
   test("requires success for every applicable job and skipped for others", () => {
-    expect(() => verifyGate({ plan: { result: "success" }, a: { result: "success" }, b: { result: "skipped" } }, ["a"], jobs)).not.toThrow();
+    expect(() => verifyGate({ plan: { result: "success" }, cargo_gate: { result: "success" }, a: { result: "success" }, b: { result: "skipped" } }, ["a"], jobs)).not.toThrow();
     for (const result of ["skipped", "failure", "cancelled", "neutral", ""]) {
-      expect(() => verifyGate({ plan: { result: "success" }, a: { result }, b: { result: "skipped" } }, ["a"], jobs)).toThrow();
+      expect(() => verifyGate({ plan: { result: "success" }, cargo_gate: { result: "success" }, a: { result }, b: { result: "skipped" } }, ["a"], jobs)).toThrow();
     }
   });
   test("fails closed on planner failure, omissions and corrupt inventory", () => {
     expect(() => verifyGate({ plan: { result: "failure" } }, [], jobs)).toThrow();
-    expect(() => verifyGate({ plan: { result: "success" } }, ["a"], jobs)).toThrow();
-    expect(() => verifyGate({ plan: { result: "success" } }, ["unknown"], jobs)).toThrow();
-    expect(() => verifyGate({ plan: { result: "success" } }, ["a", "a"], jobs)).toThrow();
+    for (const result of ["failure", "skipped", "cancelled"]) {
+      expect(() => verifyGate({ plan: { result: "success" }, cargo_gate: { result } }, [], jobs)).toThrow(/cargo_gate/);
+    }
+    expect(() => verifyGate({ plan: { result: "success" } }, [], jobs)).toThrow(/cargo_gate/);
+    expect(() => verifyGate({ plan: { result: "success" }, cargo_gate: { result: "success" } }, ["a"], jobs)).toThrow();
+    expect(() => verifyGate({ plan: { result: "success" }, cargo_gate: { result: "success" } }, ["unknown"], jobs)).toThrow();
+    expect(() => verifyGate({ plan: { result: "success" }, cargo_gate: { result: "success" } }, ["a", "a"], jobs)).toThrow();
   });
 });
 
@@ -68,7 +72,8 @@ describe("graph parity", () => {
     expect(workflow.jobs.example__verify.steps[0].env.RESULT).toBe("${{ needs.example__build.result }}");
     expect(workflow.jobs.example__verify.if).toContain("always()");
     expect(workflow.jobs.integration.if).toBe("${{ always() }}");
-    expect(workflow.jobs.integration.needs).toEqual(["plan", "example__build", "example__verify"]);
+    expect(workflow.jobs.integration.needs).toEqual(["plan", "cargo_gate", "example__build", "example__verify"]);
+    expect(workflow.jobs.cargo_gate.needs).toEqual(["plan"]);
     expect(workflow.on.merge_group.types).toEqual(["checks_requested"]);
     expect(Object.keys(workflow.on).sort()).toEqual(["merge_group", "workflow_dispatch"]);
   });
@@ -178,7 +183,7 @@ describe("graph parity", () => {
     for (const name of ["apple", "android", "chat", "namespacerustchecks", "xmppcompliance"]) {
       expect(lanes.some(lane => lane.file.includes(name))).toBe(true);
     }
-    expect(Object.keys(workflow.jobs).sort()).toEqual(["plan", "integration", ...lanes.flatMap(jobIds)].sort());
+    expect(Object.keys(workflow.jobs).sort()).toEqual(["plan", "cargo_gate", "integration", ...lanes.flatMap(jobIds)].sort());
     for (const lane of lanes) {
       for (const [id, source] of Object.entries(lane.workflow.jobs) as [string, any][]) {
         const generated = workflow.jobs[`${lane.id}__${id.toLowerCase()}`];

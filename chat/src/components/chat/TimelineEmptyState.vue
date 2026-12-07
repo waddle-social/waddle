@@ -18,12 +18,17 @@ const props = defineProps<{
   isForumChannel: boolean;
   dmPeerUsername?: string | null;
   channelName?: string | null;
+  /** The room is password-protected: the user can enter the password below. */
+  passwordRequired?: boolean;
 }>();
 
 /** Empty-Timeline / App-DMs boards: one illustration or icon, a title and one line. */
 const state = computed(() => {
   switch (props.variant) {
     case "access-required":
+      if (props.passwordRequired) {
+        return { icon: LockKeyhole, title: "This room needs a password", body: "Enter the room's password to join it." };
+      }
       return { icon: LockKeyhole, title: "You need access to this room", body: "Ask a room admin for access, then open it again." };
     case "unavailable":
       return { icon: AlertTriangle, title: "Messages are not available right now", body: "Check your connection and try again." };

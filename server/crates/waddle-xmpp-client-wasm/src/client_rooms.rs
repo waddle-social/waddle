@@ -91,8 +91,9 @@ impl WaddleClient {
     /// the authoritative history source, so accepting the service's
     /// default join history would double-deliver recent messages (#1255).
     /// The canonical presence shape lives in
-    /// [`waddle_xmpp_client::messaging::build_muc_join_presence`].
-    pub fn join_room(&self, room_jid: String, nick: String) -> Promise {
+    /// [`waddle_xmpp_client::messaging::build_muc_join_presence_with_password`].
+    /// `password` answers a password-protected room (XEP-0045 §7.2.1).
+    pub fn join_room(&self, room_jid: String, nick: String, password: Option<String>) -> Promise {
         let inner = self.inner.clone();
         future_to_promise(async move {
             // Parse untyped FFI input into a typed JID once, here at the
@@ -100,8 +101,12 @@ impl WaddleClient {
             let room: BareJid = room_jid
                 .parse()
                 .map_err(|err| js_error(format!("invalid room JID: {err}")))?;
-            let stanza = waddle_xmpp_client::messaging::build_muc_join_presence(&room, &nick)
-                .map_err(|err| js_error(err.to_string()))?;
+            let stanza = waddle_xmpp_client::messaging::build_muc_join_presence_with_password(
+                &room,
+                &nick,
+                password.as_deref(),
+            )
+            .map_err(|err| js_error(err.to_string()))?;
             send_stanza_command(inner, stanza).await?;
             Ok(JsValue::UNDEFINED)
         })

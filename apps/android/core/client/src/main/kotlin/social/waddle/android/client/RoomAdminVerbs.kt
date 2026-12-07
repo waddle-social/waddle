@@ -221,10 +221,10 @@ internal class RoomAdminVerbs(
     suspend fun adminCreateChannel(
         tenantDomain: String?,
         name: String,
-        description: String?,
-        forum: Boolean,
-        isPublic: Boolean,
-        membersOnly: Boolean,
+        description: String? = null,
+        forum: Boolean = false,
+        isPublic: Boolean = true,
+        membersOnly: Boolean = false,
         password: String? = null,
     ): CreateRoomResult {
         val lease = activeSession.captureOwnerLease() ?: return CreateRoomResult.NotConnected
@@ -279,10 +279,10 @@ internal class RoomAdminVerbs(
     suspend fun adminUpdateChannel(
         tenantDomain: String?,
         roomJid: String,
-        name: String?,
-        description: String?,
-        isPublic: Boolean?,
-        membersOnly: Boolean?,
+        name: String? = null,
+        description: String? = null,
+        isPublic: Boolean? = null,
+        membersOnly: Boolean? = null,
         password: String? = null,
     ): RoomAdminResult = adminCallForCurrent { client ->
         client.adminChannelsUpdate(
@@ -556,7 +556,7 @@ internal class RoomAdminVerbs(
         val PERMISSION_CONDITIONS = setOf("forbidden", "not-allowed")
 
         const val MAX_CHANNEL_LIST_PAGES = 10
-        val CHANNEL_LIST_PAGE_SIZE: UInt = 100u
+        const val CHANNEL_LIST_PAGE_SIZE: UInt = 100u
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use waddle_server::s2s::config::{
-    AdmissionRefusal, ConfigError, ConfigSection, PeerScope, MAX_BLOCKED_PREFIXES,
+    AdmissionRefusal, ConfigError, ConfigSection, PeerScope, ResourceLimits, MAX_BLOCKED_PREFIXES,
 };
 use waddle_server::s2s::conn::{EndpointOrigin, EndpointResolver, ResolveError};
 use waddle_server::s2s::discovery::{DnsDiscovery, DnsLookup, PeerEndpoints};
@@ -150,11 +150,17 @@ async fn the_dial_rate_and_dialback_deadline_stay_within_their_ranges() {
         .load(&pki)
         .await
         .expect("defaults");
-    assert_eq!(config.limits().dial_rate.per_second, 4);
-    assert_eq!(config.limits().dial_rate.burst, 8);
-    assert_eq!(config.limits().max_verifications, 4);
-    assert_eq!(config.limits().verification_rate.per_second, 2);
-    assert_eq!(config.limits().verification_rate.burst, 4);
+    let defaults = ResourceLimits::default();
+    let ceiling = ResourceLimits::CEILING;
+    assert_eq!(config.limits().dial_rate, defaults.dial_rate);
+    assert_eq!(
+        config.limits().max_verifications,
+        defaults.max_verifications
+    );
+    assert_eq!(
+        config.limits().verification_rate,
+        defaults.verification_rate
+    );
     assert_eq!(config.deadlines().dialback, Duration::from_secs(15));
 
     let mut spec = Spec::new(HOME_A, HOME_B);
@@ -174,19 +180,47 @@ async fn the_dial_rate_and_dialback_deadline_stay_within_their_ranges() {
     assert_eq!(config.limits().verification_rate.per_second, 1);
     assert_eq!(config.limits().verification_rate.burst, 1);
 
+    let beyond = |name: &str, ceiling: u64| format!("{name} = {}", ceiling + 1);
     for (line, name) in [
-        ("dial_per_second = 0", "dial_per_second"),
-        ("dial_per_second = 5", "dial_per_second"),
-        ("dial_burst = 9", "dial_burst"),
-        ("dialback_timeout_ms = 0", "dialback_timeout_ms"),
-        ("dialback_timeout_ms = 15001", "dialback_timeout_ms"),
-        ("max_verifications = 0", "max_verifications"),
-        ("max_verifications = 5", "max_verifications"),
-        ("verification_per_second = 3", "verification_per_second"),
-        ("verification_burst = 5", "verification_burst"),
+        ("dial_per_second = 0".to_owned(), "dial_per_second"),
+        (
+            beyond("dial_per_second", u64::from(ceiling.dial_rate.per_second)),
+            "dial_per_second",
+        ),
+        (
+            beyond("dial_burst", u64::from(ceiling.dial_rate.burst)),
+            "dial_burst",
+        ),
+        ("dialback_timeout_ms = 0".to_owned(), "dialback_timeout_ms"),
+        (
+            "dialback_timeout_ms = 15001".to_owned(),
+            "dialback_timeout_ms",
+        ),
+        ("max_verifications = 0".to_owned(), "max_verifications"),
+        (
+            beyond(
+                "max_verifications",
+                u64::try_from(ceiling.max_verifications).expect("a count"),
+            ),
+            "max_verifications",
+        ),
+        (
+            beyond(
+                "verification_per_second",
+                u64::from(ceiling.verification_rate.per_second),
+            ),
+            "verification_per_second",
+        ),
+        (
+            beyond(
+                "verification_burst",
+                u64::from(ceiling.verification_rate.burst),
+            ),
+            "verification_burst",
+        ),
     ] {
         let mut spec = Spec::new(HOME_A, HOME_B);
-        spec.limits = vec![line.to_owned()];
+        spec.limits = vec![line.clone()];
         match spec.load(&pki).await {
             Err(ConfigError::LimitOutOfRange(refused)) => assert_eq!(refused, name, "{line}"),
             other => panic!("{line}: expected an out-of-range limit, got {other:?}"),
