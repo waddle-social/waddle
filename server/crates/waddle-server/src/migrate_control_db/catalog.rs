@@ -236,6 +236,10 @@ pub const CATALOG: &[TableSpec] = &[
     copy("roster_versions", &[jid(&["user_jid"])]),
     copy("blocking_list", &[jid(&["user_jid"])]),
     copy("inbox_entries", &[jid(&["user_jid"])]),
+    dropped(
+        "inbox_entry_moves",
+        "bookkeeping of a tenant database taking stranded inbox rows from the deployment's; a migrated tenant has none to take",
+    ),
     copy("group_dm_archive_boundaries", &[jid(&["room_jid"])]),
     // Channels, rooms and spaces
     copy("channels", &[Rule::TenantScope("tenant_id")]).indexed(&[&["tenant_id", "id"]]),

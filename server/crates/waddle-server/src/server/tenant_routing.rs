@@ -1556,7 +1556,9 @@ impl TenantHostResolver {
         }
     }
 
-    fn note_reload_failure(&self, digest: Option<[u8; 32]>) {
+    /// Treat the directory whose digest is `digest` as not yet applied:
+    /// the reloader retries it with a growing delay.
+    pub(crate) fn note_reload_failure(&self, digest: Option<[u8; 32]>) {
         if let Ok(mut retry) = self.reload_retry.lock() {
             let attempts = retry
                 .as_ref()

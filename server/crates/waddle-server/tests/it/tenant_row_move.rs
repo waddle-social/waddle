@@ -137,6 +137,12 @@ async fn refuse_archive_writes(db: &Database) {
 
 const REFUSE_ARCHIVE_WRITES: &str = "CREATE TRIGGER refuse_archive_writes BEFORE INSERT ON mam_messages BEGIN SELECT RAISE(ABORT, 'archive writes refused'); END";
 
+/// [`REFUSE_ARCHIVE_WRITES`] until the unix time `until`, so a database
+/// takes the rows later without being written to meanwhile.
+fn refuse_archive_writes_until(until: u64) -> String {
+    format!("CREATE TRIGGER refuse_archive_writes BEFORE INSERT ON mam_messages WHEN CAST(strftime('%s', 'now') AS INTEGER) < {until} BEGIN SELECT RAISE(ABORT, 'archive writes refused'); END")
+}
+
 async fn pending(db: &Database, row_id: &str, recipient: &str, stanza: &str) {
     exec(
         db,
@@ -578,21 +584,102 @@ async fn a_stranded_inbox_row_merges_into_the_tenants_row_for_the_conversation()
     .await
     .is_empty());
 
-    // A row identical to the tenant's is one an interrupted run copied
-    // already: it is deleted, and nothing is counted twice.
+    // The records of the merged rows are dropped with them, and a second
+    // start merges nothing.
+    assert!(strings(&fixture.owned, MOVES, vec![]).await.is_empty());
+    assert_eq!(fixture.run().await, RowMoveReport::default());
+    assert_eq!(strings(&fixture.owned, merged, vec![]).await, expected);
+}
+
+/// The inbox rows a tenant records as taken from the deployment's database.
+const MOVES: &str = "SELECT partner_jid FROM inbox_entry_moves ORDER BY partner_jid";
+
+const UNREAD: &str = "SELECT partner_jid || ':' || last_stanza_id || ':' || unread || ':' || reply_count FROM inbox_entries WHERE user_jid = 'dm@b.example' ORDER BY partner_jid";
+
+#[tokio::test]
+async fn an_inbox_merge_interrupted_before_its_delete_counts_once() {
+    let fixture = Fixture::new().await;
+    // `peer` merges into the tenant's row; `friend` is new to the tenant.
     inbox_at(
-        &fixture.deployment,
+        &fixture.owned,
         "dm@b.example",
         "peer@b.example",
         "post-1",
         20,
-        5,
+        2,
         Some(7),
     )
     .await;
-    let again = fixture.run().await;
-    assert_eq!((again.moved, again.already_present), (0, 1));
-    assert_eq!(strings(&fixture.owned, merged, vec![]).await, expected);
+    inbox_at(
+        &fixture.deployment,
+        "dm@b.example",
+        "peer@b.example",
+        "old-1",
+        10,
+        3,
+        Some(4),
+    )
+    .await;
+    inbox_at(
+        &fixture.deployment,
+        "dm@b.example",
+        "friend@b.example",
+        "old-2",
+        30,
+        4,
+        None,
+    )
+    .await;
+    // The run stops after the tenant's copy commits and before the
+    // deployment's delete, as a crash between the two would.
+    exec(
+        &fixture.deployment,
+        "CREATE TRIGGER refuse_inbox_deletes BEFORE DELETE ON inbox_entries BEGIN SELECT RAISE(ABORT, 'inbox deletes refused'); END",
+        vec![],
+    )
+    .await;
+    let interrupted = fixture.run().await;
+    assert_eq!(
+        interrupted.unmoved.into_iter().collect::<Vec<_>>(),
+        [tenant(OWNED)]
+    );
+    let merged_once = ["friend@b.example:old-2:4:0", "peer@b.example:post-1:5:0"];
+    assert_eq!(strings(&fixture.owned, UNREAD, vec![]).await, merged_once);
+    assert_eq!(
+        strings(&fixture.owned, MOVES, vec![]).await,
+        ["friend@b.example", "peer@b.example"]
+    );
+
+    // The next start finds both rows taken: it only deletes them, and the
+    // stranded unread messages are counted once.
+    exec(
+        &fixture.deployment,
+        "DROP TRIGGER refuse_inbox_deletes",
+        vec![],
+    )
+    .await;
+    let recovered = fixture.run().await;
+    assert_eq!(
+        (
+            recovered.moved,
+            recovered.already_present,
+            recovered.unmoved.len()
+        ),
+        (0, 2, 0)
+    );
+    assert_eq!(strings(&fixture.owned, UNREAD, vec![]).await, merged_once);
+    assert!(strings(
+        &fixture.deployment,
+        "SELECT partner_jid FROM inbox_entries",
+        vec![]
+    )
+    .await
+    .is_empty());
+    assert!(strings(&fixture.owned, MOVES, vec![]).await.is_empty());
+
+    // A clean start after that is a no-op.
+    assert_eq!(fixture.run().await, RowMoveReport::default());
+    assert_eq!(strings(&fixture.owned, UNREAD, vec![]).await, merged_once);
 }
 
 async fn query_file(path: &std::path::Path, sql: &str) -> Vec<String> {
@@ -781,6 +868,31 @@ async fn a_tenant_a_running_server_opens_has_its_rows_moved_before_it_serves() {
     assert!(
         serves_within(&server, "second.test", Duration::from_secs(15)).await,
         "the tenant is served once its rows moved"
+    );
+    drop(server);
+    assert_eq!(stranded.stranded_on().await, moved());
+}
+
+#[tokio::test]
+async fn a_tenant_disabled_at_startup_is_served_once_its_database_takes_the_rows() {
+    let stranded = Stranded::new().await;
+    // The database refuses the rows for the start, then takes them; the
+    // tenants directory does not change.
+    let until = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        + 10;
+    execute_file(&stranded.second(), &refuse_archive_writes_until(until)).await;
+
+    let server = stranded.start();
+    assert!(
+        !serves(&server, "second.test").await,
+        "a tenant whose stranded rows did not move is disabled"
+    );
+    assert!(
+        serves_within(&server, "second.test", Duration::from_secs(60)).await,
+        "the server retries the disabled tenant and serves it once its rows moved"
     );
     drop(server);
     assert_eq!(stranded.stranded_on().await, moved());
