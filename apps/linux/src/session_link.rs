@@ -28,7 +28,7 @@ impl Session {
         let peer = jid.to_string();
         runtime::spawn(async move {
             client
-                .send_chat_state(peer, state.wire(), audience(kind))
+                .send_chat_state(peer, state.wire(), audience(kind), None, None)
                 .await
         });
     }
