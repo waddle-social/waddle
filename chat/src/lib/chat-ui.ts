@@ -270,6 +270,8 @@ export interface TimelineMessage {
   isSelf: boolean;
   /** Delivery status — only meaningful for self-sent messages. */
   deliveryStatus?: DeliveryStatus;
+  /** The server's reason when it refused the message (stanza error text or condition). */
+  deliveryError?: string;
   /** Whether this message has been edited (XEP-0308). */
   isEdited?: boolean;
   /** Whether this message has been retracted (XEP-0424). */

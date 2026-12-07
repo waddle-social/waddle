@@ -664,7 +664,7 @@ const statusBits = computed(() => {
   if (props.isPinned) bits.push({ key: "pin", icon: Pin, label: "Pinned in this channel", title: "Pinned in this channel" });
   if (props.message.isEdited) bits.push({ key: "edited", text: "(edited)" });
   if (props.message.isSelf && deliveryStatusLabel.value) {
-    bits.push({ key: "delivery", icon: deliveryStatusIcon.value ?? undefined, text: deliveryStatusLabel.value, tone: deliveryStatusTone.value });
+    bits.push({ key: "delivery", icon: deliveryStatusIcon.value ?? undefined, text: props.message.deliveryError ? `${deliveryStatusLabel.value}: ${props.message.deliveryError}` : deliveryStatusLabel.value, title: props.message.deliveryError, tone: deliveryStatusTone.value });
   }
   if (props.message.isSelf && props.message.readBy && props.message.readBy.length > 0) {
     bits.push({ key: "read", text: `Read by ${props.message.readBy.length}`, title: props.message.readBy.join(", ") });

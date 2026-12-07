@@ -330,9 +330,9 @@ export function useMucSend(deps: UseMucSendDeps) {
 
   // XEP-0198: the XMPP client gave up on the stanza (resume failed or no
   // resumable transport).
-  function onMessageDeliveryFailure(messageId: string, reason?: "rejected") {
+  function onMessageDeliveryFailure(messageId: string, reason?: "rejected", detail?: string) {
     if (reason === "rejected") pendingEchoClientIds.delete(messageId);
-    messages.value = applyDeliveryEventById(messages.value, messageId, reason ?? "failed");
+    messages.value = applyDeliveryEventById(messages.value, messageId, reason ?? "failed", detail);
   }
 
   return {

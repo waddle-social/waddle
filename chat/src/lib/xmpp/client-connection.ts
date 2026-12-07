@@ -651,7 +651,7 @@ export class OfflineSendQueue {
     return this.sentRecipients.get(id)?.rejected ?? false;
   }
 
-  handleRejected(rejection: Pick<WasmMessageRejection, "stanza_id" | "from" | "to">): void {
+  handleRejected(rejection: Pick<WasmMessageRejection, "stanza_id" | "from" | "to"> & Partial<Pick<WasmMessageRejection, "error">>): void {
     const { stanza_id: id, from, to } = rejection;
     if (!this.sentRecipients.has(id) && this.inflightQueuedIds.has(id)) {
       const entry = listQueuedMessages(this.deps.storageScope()).find((entry) => entry.id === id);
@@ -671,7 +671,7 @@ export class OfflineSendQueue {
     this.inflightQueuedIds.delete(id);
     this.resumeReplayQueuedIds.delete(id);
     removeQueuedMessage(this.deps.storageScope(), id);
-    this.deps.events.emit("messageDeliveryFailure", id, "rejected");
+    this.deps.events.emit("messageDeliveryFailure", id, "rejected", rejectionDetail(rejection.error));
     const pending = this.pendingSendAt.get(id);
     if (pending) {
       this.pendingSendAt.delete(id);
@@ -1085,4 +1085,12 @@ export class OfflineSendQueue {
       detail: queueCount === 1 ? "Message queued until the connection returns" : `${queueCount} messages queued until the connection returns`,
     });
   }
+}
+
+/** The server's own reason for refusing a stanza (its `<text>`), else the defined condition. */
+export function rejectionDetail(error: WasmMessageRejection["error"] | undefined): string | undefined {
+  if (!error) return undefined;
+  const text = error.text?.trim();
+  if (text) return text;
+  return error.condition ? error.condition.replace(/-/g, " ") : undefined;
 }

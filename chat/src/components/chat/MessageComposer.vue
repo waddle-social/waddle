@@ -51,6 +51,8 @@ const props = withDefaults(defineProps<{
   isForumChannel: boolean;
   isSending: boolean;
   disabled: boolean;
+  /** XEP-0045 §7.5: no voice in this room; `disabled` is also set. */
+  noVoice?: boolean;
   mentionCandidates: MentionCandidate[];
   slowModeCooldown: number;
   uploadProgress: { uploading: boolean; progress: number; filename: string };
@@ -219,6 +221,7 @@ const editorPlaceholder = computed(() =>
     isForumChannel: props.isForumChannel,
     placeholder: props.placeholder,
     channelName: props.channelName,
+    noVoice: props.noVoice,
   }),
 );
 

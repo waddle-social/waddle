@@ -71,6 +71,7 @@ export function applyDeliveryEventById<M extends TimelineMessage>(
   timeline: M[],
   messageId: string,
   event: DeliveryEvent,
+  detail?: string,
 ): M[] {
   // Scope the lookup to self messages: delivery events fan out per
   // outbound stanza id and a non-self message could (e.g. via XEP-0359
@@ -82,7 +83,8 @@ export function applyDeliveryEventById<M extends TimelineMessage>(
   if (index < 0) return timeline;
   const current = timeline[index]!;
   const nextStatus = applyDeliveryEvent(current.deliveryStatus, event);
-  if (nextStatus === current.deliveryStatus) return timeline;
+  const deliveryError = nextStatus === "rejected" || nextStatus === "failed" ? detail : undefined;
+  if (nextStatus === current.deliveryStatus && deliveryError === undefined) return timeline;
   const next = timeline.slice();
   next[index] = current.deliveryStatus === "queued" && nextStatus === "sending"
     // Leaving the outbox: the archive stamps the message when the server
@@ -90,6 +92,6 @@ export function applyDeliveryEventById<M extends TimelineMessage>(
     // time would slot it above everything caught up since, until the
     // archive copy moves it down again.
     ? { ...current, deliveryStatus: nextStatus, createdAt: new Date().toISOString() }
-    : { ...current, deliveryStatus: nextStatus };
+    : { ...current, deliveryStatus: nextStatus, ...(deliveryError ? { deliveryError } : {}) };
   return next;
 }
