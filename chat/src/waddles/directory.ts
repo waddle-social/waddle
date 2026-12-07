@@ -55,6 +55,13 @@ export function useWaddleDirectory(
   const serverRole = ref<SpaceSummary["role"]>(null);
   const mucServiceJid = ref<string | null>(null);
   const spacesServiceJid = ref<string | null>(null);
+  /**
+   * Whether this deployment hosts rooms for the account's domain. An
+   * identity-only tenant answers disco with no MUC service; creating a room
+   * there can only fail, so the client offers none. Stays true until a
+   * discovery that read the server's items says otherwise.
+   */
+  const homeHostsRooms = ref(true);
   /** The home MUC service as discovered; `null` until a discovery found it. */
   const homeMucService = ref<string | null>(null);
   /**
@@ -181,8 +188,10 @@ export function useWaddleDirectory(
   );
 
   const canManageChannels = computed(() =>
-    ["owner"].includes(serverRole.value ?? "") ||
-    ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? ""),
+    homeHostsRooms.value && (
+      ["owner"].includes(serverRole.value ?? "") ||
+      ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? "")
+    ),
   );
 
   /**
@@ -323,6 +332,7 @@ export function useWaddleDirectory(
       serverRole.value = topology.serverRole ?? null;
       mucServiceJid.value = topology.services?.muc ?? null;
       spacesServiceJid.value = topology.services?.spaces ?? null;
+      homeHostsRooms.value = !(topology.services?.components && !topology.services.mucDiscovered);
       if (topology.services?.muc && topology.services.mucDiscovered) {
         homeMucService.value = topology.services.muc;
       }
@@ -823,6 +833,7 @@ export function useWaddleDirectory(
     sortedMembers,
     canManageCommunity,
     canManageChannels,
+    homeHostsRooms,
     canManageCurrentChannel,
     currentChannelIsRemote,
     canManageMembers,
