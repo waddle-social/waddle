@@ -568,10 +568,11 @@ const c = {
         @click.stop
         @keydown.enter.stop
       />
-      <!-- NOSONAR: click.stop only stops the click bubbling to the message; the placeholder is non-interactive --><div
+      <div
         v-else
         :class="cx(c.placeholder, c.dashed, compact ? c.size80 : c.size112)"
         @click.stop
+        @keydown.enter.stop
       >
         <Lock />
         <span>{{ attachmentError(imageAttachments[0]) ?? (isDecryptingAttachment(imageAttachments[0]) ? "Decrypting sticker…" : "Preparing sticker…") }}</span>
@@ -866,10 +867,11 @@ const c = {
             loading="lazy"
           />
         </button>
-        <!-- NOSONAR: click.stop only stops the click bubbling to the message; the placeholder is non-interactive --><div
+        <div
           v-else
           :class="cx(c.placeholder, compact ? c.size80 : c.imageBox)"
           @click.stop
+          @keydown.enter.stop
         >
           <Lock />
           <span>{{ attachmentError(img) ?? (isDecryptingAttachment(img) ? "Decrypting image…" : "Preparing image…") }}</span>
@@ -882,10 +884,11 @@ const c = {
             Download
           </button>
         </div>
-        <!-- NOSONAR: click.stop only stops the click bubbling to the message; the tag is non-interactive --><div
+        <div
           v-if="img.encrypted"
           :class="c.encryptedTag"
           @click.stop
+          @keydown.enter.stop
         >
           <Lock />
           <span>Encrypted</span>
