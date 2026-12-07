@@ -7,7 +7,7 @@
 //!
 //! The chain is the locked Q7 option C order:
 //!
-//! 1. `OccupancyValidationHandler` (XEP-0045 §7.4 + managed-room policy)
+//! 1. `OccupancyValidationHandler` (XEP-0045 §7.4 and §7.5)
 //! 2. `MucCanonicalizeHandler` (XEP-0359 strip+stamp `by=room`,
 //!    XEP-0421 occupant-id, `from='room/nick'`)
 //! 3. `MucArchiveHandler` (XEP-0313 §5.1.3 → `ArchiveGroupchat`)
@@ -90,7 +90,6 @@ fn xep_0045_groupchat_dispatches_through_handler_chain_with_canonical_stamps() {
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -180,7 +179,6 @@ fn xep_0045_non_occupant_halts_chain_with_typed_not_acceptable() {
         occupants: &[], // empty — alice is NOT a member
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -250,7 +248,6 @@ fn xep_0359_room_chain_strips_client_spoofed_room_stanza_id() {
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -315,7 +312,6 @@ fn xep_0424_groupchat_retraction_emits_archive_and_tombstone_events() {
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -397,7 +393,6 @@ fn xep_0430_groupchat_message_emits_durable_recipient_inbox_projection() {
         occupants: &occupants,
         durable_recipient_bare_jids: &durable_recipients,
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -484,7 +479,6 @@ fn xep_0045_section_8_1_live_subject_change_chain_stamps_occupant_id() {
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -582,7 +576,6 @@ fn xep_0045_section_8_1_visitor_subject_change_halts_with_forbidden_no_broadcast
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,
@@ -668,7 +661,6 @@ fn xep_0045_section_8_1_participant_allowed_via_changesubject_knob() {
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: true,
         room_members_only: false,
@@ -715,7 +707,6 @@ fn xep_0045_section_8_1_subject_with_body_is_not_a_subject_change() {
         occupants: &occupants,
         durable_recipient_bare_jids: &[],
         mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: false,

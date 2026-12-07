@@ -10,7 +10,7 @@
 //! Locked Q7 chain order:
 //!
 //! 1. [`occupancy_validation::OccupancyValidationHandler`] — XEP-0045
-//!    §7.4 (only occupants may send) + Waddle managed-room policy.
+//!    §7.4 (only occupants may send) and §7.5 (visitors have no voice in a moderated room).
 //! 2. [`canonicalize::MucCanonicalizeHandler`] — XEP-0359 stanza-id
 //!    `by=room`, XEP-0421 occupant-id stamp, `from='room/nick'` rewrite.
 //! 3. [`pin::MucPinHandler`] — `urn:waddle:pin:0`

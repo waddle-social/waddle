@@ -1220,7 +1220,37 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 }
                 Err(()) => admission_members_only,
             };
-            match resolved.map(|resolved| resolved.affiliation) {
+            let resolved_affiliation = resolved.map(|resolved| resolved.affiliation);
+            // An announcement room is moderated: its voice follows the
+            // standard XEP-0045 roles, so the tenant's owners must enter as
+            // owners (moderators) and everyone else as a visitor. A
+            // configured administrator the permission store has not yet seen
+            // is still an owner of its tenant's rooms.
+            let resolved_affiliation = match resolved_affiliation {
+                Ok(affiliation)
+                    if !host_grant_managed
+                        && state
+                            .deps
+                            .app_state
+                            .declared_room(room_jid)
+                            .is_some_and(|room| room.owners_post())
+                        && !matches!(
+                            affiliation,
+                            Some(Affiliation::Owner | Affiliation::Admin | Affiliation::Outcast)
+                        )
+                        && crate::server::routes::interpret::account_owns_room_tenant(
+                            &state.deps.app_state,
+                            &session_bare,
+                            &session.user_jid,
+                            room_jid,
+                        )
+                        .await =>
+                {
+                    Ok(Some(Affiliation::Owner))
+                }
+                other => other,
+            };
+            match resolved_affiliation {
                 Ok(Some(Affiliation::Outcast)) => {
                     // The resolver's Outcast comes from the permission
                     // graph (resolver-derived), so mirror it into a live

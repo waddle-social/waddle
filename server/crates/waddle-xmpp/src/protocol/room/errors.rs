@@ -2,7 +2,7 @@
 //!
 //! Mirrors [`super::super::handlers::errors`], the 1:1 chain's typed-error
 //! chokepoint, but for room-locality concerns. Co-locating XEP-0045
-//! §7.4 / §7.5 / managed-room error construction here keeps each named
+//! §7.4 / §7.5 error construction here keeps each named
 //! constructor traceable to its XEP citation and forbids inline
 //! `format!`/concat XML construction (per the XML hard rule) by giving
 //! handlers a single typed entry-point.
@@ -75,35 +75,6 @@ pub fn xep_0045_visitor_forbidden_reply(
             DefinedCondition::Forbidden,
             "en",
             "Visitors may not send messages to this moderated room.",
-        ),
-    )
-}
-
-/// Build the Waddle managed-room `<forbidden type='auth'/>` reply for a
-/// non-owner attempting to post to a managed room (e.g. the
-/// `announcements` room).
-///
-/// This is a Waddle-specific authorization gate layered on top of the
-/// standard XEP-0045 occupancy semantics; the typed wire shape is the
-/// same `<error type='auth'><forbidden/></error>` clients already
-/// understand from §7.5.
-///
-/// The reply is addressed *from* the room's bare JID *to* the sender's
-/// full JID.
-pub fn managed_room_forbidden_reply(
-    incoming: &Message,
-    room: &BareJid,
-    sender: &FullJid,
-) -> Message {
-    build_room_error_reply(
-        incoming,
-        room,
-        sender,
-        StanzaError::new(
-            ErrorType::Auth,
-            DefinedCondition::Forbidden,
-            "en",
-            "Sender is not permitted to address this resource.",
         ),
     )
 }
@@ -197,29 +168,6 @@ mod tests {
         let incoming = groupchat_to(&room, &sender, "hi (as visitor)");
 
         let reply = xep_0045_visitor_forbidden_reply(&incoming, &room, &sender);
-
-        assert_eq!(reply.type_, MessageType::Error);
-        assert_eq!(
-            reply.from.as_ref().map(|j| j.to_string()),
-            Some(room.to_string()),
-        );
-        assert_eq!(
-            reply.to.as_ref().map(|j| j.to_string()),
-            Some(sender.to_string()),
-        );
-        let parsed = extract_typed_error(&reply);
-        assert_eq!(parsed.type_, ErrorType::Auth);
-        assert_eq!(parsed.defined_condition, DefinedCondition::Forbidden);
-    }
-
-    #[test]
-    fn managed_room_forbidden_reply_matches_forbidden_auth_wire_shape() {
-        // Waddle managed-room policy: non-owner → <forbidden type='auth'/>.
-        let room = bare("announcements@conf.example.com");
-        let sender = full("alice@example.com/web");
-        let incoming = groupchat_to(&room, &sender, "important announcement");
-
-        let reply = managed_room_forbidden_reply(&incoming, &room, &sender);
 
         assert_eq!(reply.type_, MessageType::Error);
         assert_eq!(

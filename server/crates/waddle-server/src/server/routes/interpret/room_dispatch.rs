@@ -14,7 +14,6 @@ use super::{
 
 use crate::ingress::RoomManifestSnapshot;
 use crate::permissions::ForTenant;
-use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_xmpp::ingress::{EntityGeneration, IngressEffectIntent};
 
 /// Bind the subject mutation emitted from one frozen room snapshot to
@@ -112,7 +111,7 @@ pub(super) async fn dispatch_to_room(
     deps.effects.observe_sender(&sender_full);
 
     // 1. Prepare the prototype the room gate sees. Enrichment is delayed
-    //    until after occupancy / managed-room validation so unauthorized
+    //    until after occupancy / voice validation so unauthorized
     //    senders receive the XEP-0045 room error before any Waddle-specific
     //    extension payload checks or extension runtime calls.
     let mut prototype = incoming.clone();
@@ -217,28 +216,12 @@ pub(super) async fn dispatch_to_room(
             });
     }
 
-    // 3. Managed-room owner override (a room its tenant declares for
-    //    owners' posts, such as an announcement room, admits server owners
-    //    only). Pre-derived synchronously here so the chain's
-    //    `OccupancyValidationHandler` can read `managed_room_forbidden`
-    //    without an async permission call.
-    let managed_room_forbidden = if state
-        .deps
-        .app_state
-        .declared_room(&room_jid)
-        .is_some_and(|room| room.owners_post())
-    {
-        !session_is_server_owner(state, deps.authenticated_principal, &room_jid).await
-    } else {
-        false
-    };
-
-    // 4. Run the chain's occupancy / managed-room gate FIRST, BEFORE
+    // 3. Run the chain's occupancy / voice gate FIRST, BEFORE
     //    rich-target validation (Copilot review on PR #279). Otherwise
-    //    a non-occupant or managed-room-forbidden sender would receive
+    //    a non-occupant or voiceless sender would receive
     //    rich-target errors (potentially leaking archive-derived info
     //    like `<item-not-found/>`) instead of the required XEP-0045
-    //    §7.4 `<not-acceptable/>` / managed-room `<forbidden/>` reply.
+    //    §7.4 `<not-acceptable/>` / §7.5 `<forbidden/>` reply.
     //    The gate handler (`OccupancyValidationHandler`) is sync and
     //    pure — calling it directly here is equivalent to running a
     //    one-handler dispatcher, with no extra allocation.
@@ -273,7 +256,6 @@ pub(super) async fn dispatch_to_room(
         occupants: &occupants,
         durable_recipient_bare_jids: &durable_recipient_bare_jids,
         mention_recipients: waddle_xmpp::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden,
         room_moderated: snapshot.config.moderated,
         room_occupants_may_change_subject: snapshot.config.occupants_may_change_subject,
         room_members_only: snapshot.config.members_only,
@@ -325,7 +307,7 @@ pub(super) async fn dispatch_to_room(
     // Notification activity ingest (slice 2b): a XEP-0085 chat-state on
     // an inbound MUC stanza represents the sender being currently
     // active in the room. Record `(sender_bare, room)` only AFTER the
-    // occupancy / managed-room gate AND the client-authored framework
+    // occupancy / voice gate AND the client-authored framework
     // envelope rejection have both admitted the sender, otherwise a
     // rejected stanza could still commit activity that shadow later
     // discards as rowless.
@@ -372,7 +354,7 @@ pub(super) async fn dispatch_to_room(
     }
     // 6. Rich-target validation against the room archive. Runs only
     //    after the gate has admitted the sender, so non-occupants /
-    //    managed-room-forbidden senders never see archive-derived
+    //    voiceless senders never see archive-derived
     //    error conditions. Archive rows store `from` in the XEP-0045
     //    §7.2.13 `room/nick` form (the chain stamps it AFTER
     //    validation), so derive that view here for the same-sender
@@ -479,14 +461,13 @@ pub(super) async fn dispatch_to_room(
 
     // 8. Build context + run the rest of the chain (canonicalize,
     //    archive, inbox, reflect). Reuse the `gate_ctx` config — same
-    //    snapshot, same managed-room flag, same id-gen.
+    //    snapshot, same id-gen.
     let ctx = RoomContext {
         room: &room_jid,
         sender_full: &sender_full,
         occupants: &occupants,
         durable_recipient_bare_jids: &durable_recipient_bare_jids,
         mention_recipients,
-        managed_room_forbidden,
         // XEP-0045 §7.5 (Copilot review on PR #279): the chain's
         // `OccupancyValidationHandler` enforces visitor-may-not-speak
         // against this flag + the sender's snapshot role, replacing
@@ -716,33 +697,6 @@ pub(super) fn normalize_thread_create_source(message: &mut Message) -> Option<St
         set_thread_id(message, &thread_id);
     }
     Some(thread_id)
-}
-
-/// Resolve the managed-room owner override for `room`: whether the session
-/// owns the tenant that runs the room's MUC service. A configured
-/// administrator of that tenant does, including an account of another tenant
-/// of this server that the tenant's `admins` names; so does the holder of the
-/// deployment `owner` relation in that tenant's authorization store. The
-/// session's authenticated JID decides who asks; a tenant that does not run
-/// the room's service has no owner here.
-async fn session_is_server_owner(
-    state: &WebSocketState,
-    principal: Option<ResolvedPrincipal<'_>>,
-    room: &BareJid,
-) -> bool {
-    let Some(principal) = principal else {
-        return false;
-    };
-    let Ok(authenticated) = principal.authenticated_principal_ref() else {
-        return false;
-    };
-    account_owns_room_tenant(
-        &state.deps.app_state,
-        authenticated.bare_jid(),
-        &principal.user_jid,
-        room,
-    )
-    .await
 }
 
 /// Whether `account`, the authenticated JID of a session (`subject` is its

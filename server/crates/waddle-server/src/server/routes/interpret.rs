@@ -234,7 +234,6 @@ pub(crate) use offline_delivery::reconcile_xep0357_notification_candidates;
 pub(crate) use offline_delivery::{
     reconcile_xep0357_notification_candidates_for_sweep, PendingNotificationRecoveryCursor,
 };
-#[cfg(test)]
 pub(crate) use room_dispatch::account_owns_room_tenant;
 use room_dispatch::dispatch_to_room;
 use room_pin::apply_pin_change_event;

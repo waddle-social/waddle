@@ -79,14 +79,6 @@ pub struct RoomContext<'a> {
     /// resolved once while planning the dispatch (after account,
     /// blocking and room-entry checks). See [`MentionRecipients`].
     pub mention_recipients: MentionRecipients<'a>,
-    /// True when the room is the managed `announcements` room and the
-    /// sender is NOT a server owner.
-    ///
-    /// Pre-derived by the interpreter so the
-    /// [`super::occupancy_validation::OccupancyValidationHandler`]
-    /// can short-circuit with a typed `<forbidden/>` reply without
-    /// awaiting an async permission check.
-    pub managed_room_forbidden: bool,
     /// True when the room is configured as moderated (XEP-0045 §5.1.4
     /// `muc#roomconfig_moderatedroom`). Combined with the sender's
     /// snapshot role, this lets
