@@ -100,7 +100,7 @@ process.
 ## Managing a co-hosted tenant from a client
 
 A tenant's `admins` may name an account of another tenant of the process,
-such as `david@rawkode.academy` for `rawkode.chat`. A guest never creates a
+such as `rawkode@rawkode.academy` for `rawkode.chat`. A guest never creates a
 room, so that administrator is how a room of the other tenant comes to
 exist. The admin client (Android, Apple, Linux, and web through wasm) does
 it with the ordinary admin commands, addressed to the other tenant:
@@ -130,7 +130,7 @@ it with the ordinary admin commands, addressed to the other tenant:
   Space. Rooms of an enrolled host-grant scope and rooms the tenant's
   configuration declares are refused, as for every admin command.
 
-For example, from an Android session of `david@rawkode.academy`: read
+For example, from an Android session of `rawkode@rawkode.academy`: read
 `administeredTenants()`, then `adminChannelsCreate(args)` with
 `tenantDomain = "rawkode.chat"` to create a channel in `rawkode.chat`, and
 `adminChannelsUpdate` with the same `tenantDomain` to change it.

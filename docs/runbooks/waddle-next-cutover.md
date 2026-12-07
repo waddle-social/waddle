@@ -201,7 +201,7 @@ the same change as the consumer.
 ### Co-hosted tenant admins
 
 A tenant's `spec.admins` may list a bare JID of **another tenant the same server
-hosts**: `david@rawkode.academy` is an admin of `waddle.social`, `rawkode.chat`
+hosts**: `rawkode@rawkode.academy` is an admin of `waddle.social`, `rawkode.chat`
 and `example.waddle.social`, in addition to administering `rawkode.academy`. The
 account is authenticated by its own tenant, so it is trusted; federated
 (remote-domain) admins are not supported.

@@ -15,7 +15,7 @@ spec:
   placementMode: SharedPool
   deletionPolicy: Retain
   admins:
-    - david@rawkode.academy
+    - rawkode@rawkode.academy
   corsOrigins:
     - https://waddle.chat
   gifProxyOrigin: https://waddle.chat
