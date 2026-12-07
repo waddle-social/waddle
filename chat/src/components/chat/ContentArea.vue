@@ -2,7 +2,7 @@
 import { timelineRowKey } from "@/lib/timeline-row-key";
 import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import { useStore } from "@nanostores/vue";
-import { RefreshCw, Upload } from "lucide-vue-next";
+import { Globe, RefreshCw, Upload } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { btn, separator } from "styled-system/recipes";
 import { $pinnedStanzaIds } from "@/stores/pinned-messages";
@@ -27,6 +27,7 @@ import {
 } from "@/lib/scroll-direction";
 import { extractDroppedFiles } from "@/lib/xmpp/file-upload";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
+import type { RoomLocation } from "@/lib/channel-grouping";
 import { authorAvatarJid, isBotJid, occupantJidDirectory, roomOccupantAvatarJid, typingAuthorAvatarJid } from "@/lib/avatars/author-jid";
 import { dmPeerLabel, personLabel, replyAuthorAddress } from "@/lib/display-names";
 import { bareJidKey, barePeerJid } from "@/lib/xmpp/jid";
@@ -77,6 +78,8 @@ const pinnedPanelOpen = defineModel<boolean>("pinnedPanelOpen", { default: false
 const props = defineProps<{
   waddle: SpaceSummary | null;
   channel: ChannelSummary | null;
+  /** Server and space of the open room; null for direct messages. */
+  location?: RoomLocation | null;
   roomJid?: string | null;
   dmPeer?: {
     peerJid: string;
@@ -770,6 +773,24 @@ function dayDividerLabel(createdAt: string): string {
 }
 
 
+// Says whose rules apply in a room hosted elsewhere; origin, not a warning.
+const remoteNoticeClass = css({
+  flex: "none",
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  margin: 0,
+  px: "3",
+  py: "2",
+  bg: "surface.2",
+  borderBottom: "1px solid {colors.border.soft}",
+  color: "fg.muted",
+  textStyle: "caption",
+  "& svg": { width: "16px", height: "16px", flex: "none" },
+  "& strong": { color: "fg", fontWeight: 700 },
+  md: { px: "6" },
+});
+
 const cls = {
   // Column-wrap flex: the call stage (`.call-split`) wraps into a full-height
   // 400px right-hand column at xl; below xl it stacks above the room, sized by
@@ -877,6 +898,7 @@ const cls = {
       v-model:show-pinned-panel="pinnedPanelOpen"
       :waddle="waddle"
       :channel="channel"
+      :location="location ?? null"
       :dm-peer="dmPeer"
       :call-room-jid="callRoomJid"
       :is-forum-channel="isForumChannel"
@@ -898,6 +920,10 @@ const cls = {
       @select-member="(jid: string) => emit('openDm', jid)"
       @add-people="dmPeer?.peerJid && emit('addPeopleToDm', dmPeer.peerJid)"
     />
+    <p v-if="location?.remote" :class="remoteNoticeClass" data-remote-room-notice>
+      <Globe aria-hidden="true" />
+      <span>This room is on <strong>{{ location.server }}</strong>. Its moderators set the rules.</span>
+    </p>
     <ConversationCallBanner
       :room-jid="callRoomJid"
       :channel-id="channel?.id ?? null"

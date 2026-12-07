@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
-import { computed } from "vue";
+import { computed, useId } from "vue";
 import {
   CalendarDays,
   ChevronDown,
+  ChevronRight,
   Compass,
+  Globe,
   Hash,
   House,
   Inbox,
   MessagesSquare,
+  Plus,
   Search,
   Shield,
   SquarePen,
@@ -20,6 +23,8 @@ import ProfilePanel from "@/components/chat/ProfilePanel.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { buildHomeChannelUnreadMap } from "@/home/dashboard-props";
 import { conversationPeerAvatarJid } from "@/lib/avatars/author-jid";
+import { buildSidebarEntries } from "@/lib/channel-grouping";
+import type { ChannelSummary } from "@/lib/chat-types";
 import { isForumChannel } from "@/lib/channel-types";
 import type { OccupantPresence } from "@/lib/xmpp-client";
 import { buildHref, type RouteMatch } from "@/router";
@@ -55,6 +60,9 @@ const {
   openAdmin,
   canAdmin,
   openRooms,
+  openCreateChannelDialog,
+  remoteCommunities,
+  selfDomain,
   openCommunitySurface,
   openUserSettings,
   selectChannel,
@@ -97,26 +105,67 @@ const activeView = computed<ViewId | null>(() => {
   }
 });
 
-const communityName = computed(() =>
-  waddles.currentSpace.value?.name ?? waddles.sortedSpaces.value[0]?.name ?? "Waddle",
-);
+/** The header names the account's home server (the tenant), not a space. */
+const communityName = computed(() => selfDomain.value || "Waddle");
 
 const inConversation = computed(() => ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null);
 
-const rooms = computed(() => {
+const roomActivity = computed(() => {
   const channels = waddles.sortedChannels.value.filter((channel) => !channel.isGroupDm);
-  const unread = buildHomeChannelUnreadMap(channels, computedChannelUnreadMap.value, messaging.mentionedChannelCounts.value);
-  return channels.map((channel) => {
-    const activity = unread[channel.id] ?? { unread: 0, mentions: 0 };
-    return {
-      channel,
-      forum: isForumChannel(channel),
-      unread: activity.unread,
-      mentions: activity.mentions,
-      current: inConversation.value && ui.sidebarMode.value === "channels" && waddles.activeChannelId.value === channel.id,
-    };
-  });
+  return buildHomeChannelUnreadMap(channels, computedChannelUnreadMap.value, messaging.mentionedChannelCounts.value);
 });
+
+function roomRow(channel: ChannelSummary) {
+  const activity = roomActivity.value[channel.id] ?? { unread: 0, mentions: 0 };
+  return {
+    channel,
+    href: buildHref({ id: "channel", params: { channelId: channel.id }, search: { thread: [], pinned: false } } as RouteMatch),
+    forum: isForumChannel(channel),
+    unread: activity.unread,
+    mentions: activity.mentions,
+    current: inConversation.value && ui.sidebarMode.value === "channels" && waddles.activeChannelId.value === channel.id,
+  };
+}
+
+/**
+ * One list of spaces and rooms outside a space, from this server and others.
+ * A remote entry carries a globe on its icon; its domain is spoken, shown on
+ * hover, and printed only when its name collides with another entry's.
+ */
+const entries = computed(() =>
+  buildSidebarEntries(waddles.sortedSpaces.value, waddles.sortedChannels.value, remoteCommunities.sidebarSpaces.value).map((entry) => {
+    const hint = { title: entry.origin ? `Hosted on ${entry.origin}` : undefined, spokenOrigin: entry.origin ? `, on ${entry.origin}` : "" };
+    if (entry.kind === "room") return { ...entry, ...hint, room: roomRow(entry.channel) };
+    const rooms = entry.channels.map(roomRow);
+    const open = !ui.collapsedSpaceGroupIds.value.has(entry.id);
+    return {
+      ...entry,
+      ...hint,
+      rooms,
+      open,
+      // A collapsed space reports what its rooms hold.
+      unread: open ? 0 : rooms.reduce((sum, row) => sum + row.unread, 0),
+      mentions: open ? 0 : rooms.reduce((sum, row) => sum + row.mentions, 0),
+    };
+  }),
+);
+
+function toggleSpace(id: string) {
+  const next = new Set(ui.collapsedSpaceGroupIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  ui.collapsedSpaceGroupIds.value = next;
+}
+
+// The sidebar mounts twice (desktop and mobile drawer), so panel ids need an instance prefix.
+const instanceId = useId();
+function panelId(id: string) {
+  return `${instanceId}-${id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
+}
+
+function mentionLabel(count: number) {
+  return `${count} mention${count === 1 ? "" : "s"}`;
+}
 
 const groupDms = computed(() => groupDmConversations.value.map((group) => ({
   group,
@@ -137,6 +186,13 @@ function presenceOf(show?: string): OccupantPresence | undefined {
     case "offline": return "offline";
     default: return undefined;
   }
+}
+
+/** Plain clicks stay in the app; modified or middle clicks open the link the browser's way. */
+function follow(event: MouseEvent, action: () => void) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  go(action);
 }
 
 function go(action: () => void) {
@@ -208,6 +264,41 @@ const jumpClass = css({
 const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 {spacing.2} {spacing.2}", display: "flex", flexDirection: "column", gap: "0.5" });
 const rowClass = cx(room(), css({ cursor: "pointer", border: 0, bg: "transparent", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" } }));
 const viewRowClass = cx(rowClass, css({ color: "fg" }));
+// Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
+const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5" }));
+const spaceToggleClass = cx(room(), css({ flex: 1, minWidth: 0, gap: "1.5", paddingInlineStart: "1.5", border: 0, bg: "transparent", color: "fg", fontWeight: 700, textAlign: "left", cursor: "pointer" }));
+const chevronClass = css({
+  width: "16px",
+  height: "16px",
+  transition: "transform {durations.fast} {easings.out}",
+  "&[data-open]": { transform: "rotate(90deg)" },
+  _motionReduce: { transition: "none" },
+});
+const addRoomClass = css({
+  width: "32px",
+  height: "32px",
+  "& svg": { width: "18px", height: "18px" },
+  // Shown on hover or focus where there is a pointer; always shown on touch.
+  "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
+});
+const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "8" } });
+const markWrapClass = css({ position: "relative", display: "inline-flex", flex: "none" });
+// Federation marker on a remote space's or room's icon, like RemoteMark on people.
+const originMarkClass = css({
+  position: "absolute",
+  right: "-4px",
+  bottom: "-4px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: "14px",
+  height: "14px",
+  borderRadius: "pill",
+  bg: "bg.rail",
+  "& svg": { width: "12px", height: "12px", color: "fg.muted" },
+});
+const originTextClass = css({ flex: "none", maxWidth: "45%", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const srOnlyClass = css({ srOnly: true });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
 const groupAvatarClass = cx(avatar({ size: "sm" }), css({ "& svg": { width: "16px", height: "16px", color: "inherit" } }));
 const sectionClass = css({
@@ -270,7 +361,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
       <slot name="live" />
 
       <div :class="sectionClass">
-        <h2>Rooms</h2>
+        <h2>Spaces and rooms</h2>
         <a
           :href="buildHref({ id: 'rooms' } as RouteMatch)"
           :class="iconbtn()"
@@ -281,21 +372,73 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           <Compass aria-hidden="true" />
         </a>
       </div>
-      <p v-if="rooms.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
-      <button
-        v-for="entry in rooms"
-        :key="entry.channel.id"
-        type="button"
-        :class="rowClass"
-        :aria-current="entry.current ? 'page' : undefined"
-        :data-unread="entry.unread > 0 || entry.mentions > 0 ? '' : undefined"
-        @click="go(() => selectChannel(entry.channel.id))"
-      >
-        <component :is="entry.forum ? MessagesSquare : Hash" aria-hidden="true" />
-        <span class="wd-room__name">{{ entry.channel.name }}</span>
-        <span v-if="entry.mentions > 0" :class="badge()" :aria-label="`${entry.mentions} mention${entry.mentions === 1 ? '' : 's'}`">{{ entry.mentions }}</span>
-        <span v-else-if="entry.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${entry.unread} unread`">{{ entry.unread }}</span>
-      </button>
+      <p v-if="entries.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
+      <template v-for="entry in entries" :key="entry.id">
+        <div v-if="entry.kind === 'space'" :class="spaceRowClass">
+          <button
+            type="button"
+            :class="spaceToggleClass"
+            :aria-expanded="entry.open"
+            :aria-controls="panelId(entry.id)"
+            :title="entry.title"
+            :data-unread="entry.unread > 0 || entry.mentions > 0 ? '' : undefined"
+            @click="toggleSpace(entry.id)"
+          >
+            <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
+            <span :class="markWrapClass" aria-hidden="true">
+              <span :class="avatar({ size: 'sm', space: true })">{{ entry.name.slice(0, 1).toUpperCase() }}</span>
+              <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
+            </span>
+            <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}</span></span>
+            <span v-if="entry.origin && entry.ambiguous" :class="originTextClass" aria-hidden="true">{{ entry.origin }}</span>
+            <span v-if="entry.mentions > 0" :class="badge()" :aria-label="mentionLabel(entry.mentions)">@{{ entry.mentions }}</span>
+            <span v-else-if="entry.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${entry.unread} unread`">{{ entry.unread }}</span>
+          </button>
+          <button
+            v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), addRoomClass)"
+            :aria-label="`Create a room in ${entry.name}`"
+            @click="go(() => openCreateChannelDialog(entry.spaceId))"
+          >
+            <Plus aria-hidden="true" />
+          </button>
+        </div>
+        <div v-if="entry.kind === 'space'" v-show="entry.open" :id="panelId(entry.id)" :class="spaceRoomsClass">
+          <a
+            v-for="row in entry.rooms"
+            :key="row.channel.id"
+            :href="row.href"
+            :class="rowClass"
+            :aria-current="row.current ? 'page' : undefined"
+            :data-unread="row.unread > 0 || row.mentions > 0 ? '' : undefined"
+            @click="follow($event, () => selectChannel(row.channel.id))"
+          >
+            <component :is="row.forum ? MessagesSquare : Hash" aria-hidden="true" />
+            <span class="wd-room__name">{{ row.channel.name }}</span>
+            <span v-if="row.mentions > 0" :class="badge()" :aria-label="mentionLabel(row.mentions)">@{{ row.mentions }}</span>
+            <span v-else-if="row.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${row.unread} unread`">{{ row.unread }}</span>
+          </a>
+        </div>
+        <a
+          v-if="entry.kind === 'room'"
+          :href="entry.room.href"
+          :class="rowClass"
+          :title="entry.title"
+          :aria-current="entry.room.current ? 'page' : undefined"
+          :data-unread="entry.room.unread > 0 || entry.room.mentions > 0 ? '' : undefined"
+          @click="follow($event, () => selectChannel(entry.room.channel.id))"
+        >
+          <span :class="markWrapClass" aria-hidden="true">
+            <component :is="entry.room.forum ? MessagesSquare : Hash" />
+            <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
+          </span>
+          <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}</span></span>
+          <span v-if="entry.origin && entry.ambiguous" :class="originTextClass" aria-hidden="true">{{ entry.origin }}</span>
+          <span v-if="entry.room.mentions > 0" :class="badge()" :aria-label="mentionLabel(entry.room.mentions)">@{{ entry.room.mentions }}</span>
+          <span v-else-if="entry.room.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${entry.room.unread} unread`">{{ entry.room.unread }}</span>
+        </a>
+      </template>
 
       <div :class="sectionClass"><h2>Direct messages</h2></div>
       <p v-if="dms.length === 0 && groupDms.length === 0" :class="emptyClass">No conversations yet.</p>

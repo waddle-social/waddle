@@ -4104,6 +4104,17 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Reconnect voice call");
   });
 
+  test("shows where the room lives above its name", async () => {
+    const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
+      ...chatHeaderBaseProps(),
+      channel: { id: "jdev", name: "jdev" },
+      location: { server: "example.org", space: "Club", remote: true },
+    });
+    expect(html).toContain('aria-label="Room location"');
+    expect(html).toContain('title="Hosted on example.org"');
+    expect(html).toMatch(/example\.org<\/span>[\s\S]*Club<\/span>/);
+  });
+
   test("renders the group call header button when only ContentArea's room JID is known", async () => {
     const withoutRoom = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
       ...chatHeaderBaseProps(),

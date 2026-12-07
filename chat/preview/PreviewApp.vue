@@ -70,6 +70,17 @@ function seed(c: ChatAppController) {
   c.waddles.channels.value = [
     ["general", "chat"], ["design", "chat"], ["huddle-lounge", "chat"], ["ideas", "forum"], ["releases", "chat"],
   ].map(([name, type], position) => ({ id: name!, name: name!, jid: room(name!), spaceId: "s1", channel_type: type, position }));
+  if (screen === "sidebar-spaces") {
+    // A second space, a room outside any space, and rooms on other servers (one sharing a local name).
+    c.waddles.waddles.value = [...c.waddles.waddles.value, { id: "s2", name: "Field Trips", role: "owner" }];
+    c.waddles.channels.value = [
+      ...c.waddles.channels.value,
+      { id: "planning", name: "planning", jid: room("planning"), spaceId: "s2", position: 0 },
+      { id: "announcements", name: "announcements", jid: room("announcements") },
+      { id: "jdev", name: "jdev", jid: "jdev@conference.example.org", remoteHost: "conference.example.org" },
+      { id: "remote-announcements", name: "announcements", jid: "announcements@muc.example.net", remoteHost: "muc.example.net" },
+    ];
+  }
   c.waddles.groupDms.value = [{ id: "g1", roomJid: room("g1"), name: "Ada, Linus, Grace" }];
   c.dmConversations.conversations.value = [
     { peerJid: "linus@waddle.test", peerUsername: "linus", unreadCount: 2, presenceShow: "available" },
