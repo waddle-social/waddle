@@ -742,10 +742,10 @@ class XmppSessionManager(
     suspend fun adminUpdateChannel(
         tenantDomain: String?,
         roomJid: String,
-        name: String?,
-        description: String?,
-        isPublic: Boolean?,
-        membersOnly: Boolean?,
+        name: String? = null,
+        description: String? = null,
+        isPublic: Boolean? = null,
+        membersOnly: Boolean? = null,
     ): RoomAdminResult =
         roomAdmin.adminUpdateChannel(tenantDomain, roomJid, name, description, isPublic, membersOnly)
 

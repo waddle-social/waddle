@@ -53,7 +53,7 @@ class HomeViewModel(
     private val nick: String,
     liveParticipants: MucCallLiveParticipantsStore = MucCallLiveParticipantsStore(),
     /** The account's domain: rooms on other servers say which. */
-    accountDomain: String? = null,
+    private val accountDomain: String? = null,
 ) : ViewModel() {
     /** Failed-banner action: restart the parked loop with a fresh budget. */
     fun retryConnection() {
