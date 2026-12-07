@@ -312,7 +312,7 @@ schema.#Project & {
 				"scripts/resolve-commit-sha.mjs",
 				"scripts/package-lib.mjs",
 				"src/service-worker/**",
-				"astro/**",
+				"integration/**",
 				"package/**",
 				"dist-lib/**",
 			]

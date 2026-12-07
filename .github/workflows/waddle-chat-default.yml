@@ -25,11 +25,11 @@ on:
     - chat/*.cue
     - chat/astro.config.mjs
     - chat/astro.config.mjs/**
-    - chat/astro/**
     - chat/dist-lib/**
     - chat/dist/**
     - chat/env.cue
     - chat/env.cue/**
+    - chat/integration/**
     - chat/package.json
     - chat/package.json/**
     - chat/package/**

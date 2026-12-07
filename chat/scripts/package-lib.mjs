@@ -1,5 +1,5 @@
 // Assembles the publishable package (`dist-pkg/`) from the library build
-// (`dist-lib/`, see vite.lib.config.mjs), the Astro integration (`astro/`),
+// (`dist-lib/`, see vite.lib.config.mjs), the Astro integration (`integration/`, shipped as `astro/`),
 // the hand-written typings (`package/`) and the generated service worker.
 import { cp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -13,7 +13,7 @@ const revision = process.env.GITHUB_SHA ?? execFileSync("git", ["rev-parse", "HE
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 await cp(join(root, "dist-lib"), out, { recursive: true });
-await cp(join(root, "astro"), join(out, "astro"), { recursive: true });
+await cp(join(root, "integration"), join(out, "astro"), { recursive: true });
 await cp(join(root, "package/index.d.ts"), join(out, "index.d.ts"));
 // The service worker is generated into public/ by generate-service-worker.
 await cp(join(root, "public/sw.js"), join(out, "sw.js"));

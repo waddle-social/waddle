@@ -8,9 +8,9 @@
     "scripts/*.mjs",
     "tests/**/*.test.ts",
     "src/embed/index.ts",
-    "astro/index.mjs",
-    "astro/Page.astro",
-    "astro/WaddleChat.astro",
+    "integration/index.mjs",
+    "integration/Page.astro",
+    "integration/WaddleChat.astro",
     "fixtures/astro-host/astro.config.mjs"
   ],
   "project": [
