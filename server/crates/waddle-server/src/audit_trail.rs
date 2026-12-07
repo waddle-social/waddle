@@ -327,6 +327,24 @@ pub trait ModerationAuditEvent: Serialize + DeserializeOwned {
     fn event_type(&self) -> &'static str;
 }
 
+/// Moderation can be initiated by an ordinary account or by the tenant's
+/// automatic moderation service; neither is necessarily a call participant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModerationActor {
+    Account(AccountSubject),
+    Automod,
+}
+
+impl ModerationActor {
+    fn room_occupant(&self) -> Option<&RoomOccupant> {
+        match self {
+            Self::Account(account) => account.room_occupant.as_ref(),
+            Self::Automod => None,
+        }
+    }
+}
+
 /// A moderation trail uses the same storage and retention as the call trail.
 /// It is scoped to the canonical projected Space JID so a reader authorized
 /// for that space cannot select another space's moderation events. Room is
@@ -339,24 +357,25 @@ pub struct ModerationAuditRecord<E> {
     pub room: Option<BareJid>,
     pub correlation_id: Uuid,
     pub trace_id: Option<TraceId>,
-    pub actor: AuditActor,
-    pub subject: AccountSubject,
+    pub actor: ModerationActor,
+    /// Some actions (such as settings changes) concern the space itself.
+    pub subject: Option<AccountSubject>,
     pub result: AuditResult,
     pub event: E,
 }
 
 #[derive(Serialize)]
 struct ModerationPayloadRef<'a, E> {
-    actor: &'a AuditActor,
-    subject: &'a AccountSubject,
+    actor: &'a ModerationActor,
+    subject: Option<&'a AccountSubject>,
     result: AuditResult,
     event: &'a E,
 }
 
 #[derive(Deserialize)]
 struct ModerationPayload<E> {
-    actor: AuditActor,
-    subject: AccountSubject,
+    actor: ModerationActor,
+    subject: Option<AccountSubject>,
     result: AuditResult,
     event: E,
 }
@@ -404,11 +423,11 @@ impl AuditTrailStore {
             &record.space,
             record.room.as_ref(),
             &record.actor,
-            &record.subject,
+            record.subject.as_ref(),
         )?;
         let payload = ModerationPayloadRef {
             actor: &record.actor,
-            subject: &record.subject,
+            subject: record.subject.as_ref(),
             result: record.result,
             event: &record.event,
         };
@@ -576,8 +595,8 @@ fn decode_call(row: &Row) -> Result<AuditRecord, AuditTrailError> {
 fn validate_moderation_scope(
     space: &BareJid,
     room: Option<&BareJid>,
-    actor: &AuditActor,
-    subject: &AccountSubject,
+    actor: &ModerationActor,
+    subject: Option<&AccountSubject>,
 ) -> Result<(), AuditTrailError> {
     if space.node().is_none() || room.is_some_and(|jid| jid.node().is_none()) {
         return Err(AuditTrailError::InvalidRecord);
@@ -585,7 +604,7 @@ fn validate_moderation_scope(
     for occupant in actor
         .room_occupant()
         .into_iter()
-        .chain(subject.room_occupant.as_ref())
+        .chain(subject.and_then(|account| account.room_occupant.as_ref()))
     {
         if Some(&occupant.room) != room || occupant.occupant_id.as_str().trim().is_empty() {
             return Err(AuditTrailError::InvalidRecord);
@@ -613,7 +632,12 @@ fn decode_moderation<E: ModerationAuditEvent>(
                 .map_err(|_| AuditTrailError::InvalidRecord)
         })
         .transpose()?;
-    validate_moderation_scope(space, room.as_ref(), &payload.actor, &payload.subject)?;
+    validate_moderation_scope(
+        space,
+        room.as_ref(),
+        &payload.actor,
+        payload.subject.as_ref(),
+    )?;
     Ok(ModerationAuditRecord {
         record_id: decode_uuid(&row.get::<String>(0)?)?,
         occurred_at_ms: row.get(1)?,

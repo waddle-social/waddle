@@ -480,9 +480,15 @@ async fn audit_records_are_scoped_to_calls_or_moderated_spaces() {
     )
     .await
     .expect("call without a room");
+    // Tenant-wide call policy changes and audit reads have no individual call.
+    db.execute(
+        insert,
+        tenant_params!["r3", "call", None::<&str>, None::<&str>],
+    )
+    .await
+    .expect("tenant-scoped call audit without a call");
 
     for (kind, space_jid, call_id) in [
-        ("call", None, None),
         ("call", Some(space), Some(call)),
         ("call", Some(space), None),
         ("moderation", None, None),
@@ -490,14 +496,14 @@ async fn audit_records_are_scoped_to_calls_or_moderated_spaces() {
         ("moderation", None, Some(call)),
     ] {
         let result = db
-            .execute(insert, tenant_params!["r3", kind, space_jid, call_id])
+            .execute(insert, tenant_params!["r4", kind, space_jid, call_id])
             .await;
         assert!(
             result.is_err(),
             "invalid scope accepted: {kind}, {space_jid:?}, {call_id:?}"
         );
     }
-    assert_eq!(count(&db, "audit_records").await, 2);
+    assert_eq!(count(&db, "audit_records").await, 3);
 }
 
 /// The baseline as stamped version 1, before the federated room setting was

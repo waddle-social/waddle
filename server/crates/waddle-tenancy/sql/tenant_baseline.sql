@@ -413,7 +413,7 @@ CREATE TABLE audit_records (
     payload_json TEXT NOT NULL CHECK (payload_json <> ''),
     correlation_id TEXT NOT NULL CHECK (correlation_id <> ''),
     trace_id TEXT NULL,
-    CHECK ((kind = 'call' AND call_id IS NOT NULL AND space_jid IS NULL)
+    CHECK ((kind = 'call' AND space_jid IS NULL)
         OR (kind = 'moderation' AND call_id IS NULL AND space_jid IS NOT NULL))
 );
 

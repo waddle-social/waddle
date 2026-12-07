@@ -6,7 +6,8 @@ use waddle_xmpp::xep::xep0421::OccupantId;
 
 use super::{
     AccountSubject, AuditActor, AuditRecord, AuditResult, AuditTrailStore, CallAuditEvent,
-    CallParticipant, ModerationAuditEvent, ModerationAuditRecord, RoomOccupant, SfuId,
+    CallParticipant, ModerationActor, ModerationAuditEvent, ModerationAuditRecord, RoomOccupant,
+    SfuId,
 };
 use crate::db::Database;
 
@@ -63,8 +64,8 @@ fn moderation_record(
         room: room.map(|value| value.parse().expect("room")),
         correlation_id: Uuid::from_u128(100),
         trace_id: None,
-        actor: AuditActor::TenantOwner(account()),
-        subject: account(),
+        actor: ModerationActor::Account(account()),
+        subject: Some(account()),
         result: AuditResult::Succeeded,
         event: TestModerationPayload { affected_items: 1 },
     }
@@ -80,11 +81,13 @@ async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
     let retained_call = record(100);
     let old_moderation = moderation_record(99, space, Some(room));
     let retained_moderation = moderation_record(100, space, None);
-    let other_space = moderation_record(
+    let mut other_space = moderation_record(
         101,
         "other@spaces.owner.example",
         Some("other@muc.owner.example"),
     );
+    other_space.actor = ModerationActor::Automod;
+    other_space.subject = None;
     let mut tx = db.begin().await.expect("tx");
     for record in [&old_call, &retained_call] {
         AuditTrailStore::append(&mut tx, record)
