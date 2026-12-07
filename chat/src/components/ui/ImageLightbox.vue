@@ -130,7 +130,7 @@ onBeforeUnmount(() => {
         </button>
       </AppTooltip>
 
-      <!-- NOSONAR: click.stop only stops the click reaching the backdrop; the frame is non-interactive and closing is keyboard-reachable (Escape, close button) --><div :class="frameClass" @click.stop>
+      <div :class="frameClass" @click.stop @keydown.enter.stop>
         <img v-if="currentUrl" :src="currentUrl" :alt="current.name ?? 'Image'" :class="imageClass" />
         <div v-if="current.name || images.length > 1" :class="captionRowClass">
           <span v-if="current.name" :class="captionClass">{{ current.name }}</span>

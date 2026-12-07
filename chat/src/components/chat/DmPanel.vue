@@ -686,12 +686,13 @@ const cls = {
         </section>
 
         <section :class="cls.section">
-          <!-- NOSONAR: mouse-only convenience for the row padding; the inner row button is the keyboard-accessible control --><div
+          <div
             v-for="conversation in visibleConversations"
             :key="conversation.peerJid"
             :class="[cls.row, cls.rowSelected]"
             :data-unread="conversation.unreadCount > 0 ? '' : undefined"
             @click="emit('selectDm', conversation.peerJid)"
+            @keydown.self.enter="emit('selectDm', conversation.peerJid)"
           >
             <button
               :class="cls.rowButton"

@@ -117,13 +117,14 @@ watch(
       :class="c.layer"
       role="presentation"
     >
-      <!-- NOSONAR: decorative click-away backdrop; the sheet has an explicit close control and is not a keyboard target --><div :class="c.scrim" @click="emit('close')" />
+      <div :class="c.scrim" @click="emit('close')" @keydown.esc="emit('close')" />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Message actions"
         :class="c.sheet"
         @pointerdown.stop
+        @keydown.esc="emit('close')"
       >
         <div :class="c.handle">
           <div />

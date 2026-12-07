@@ -449,7 +449,7 @@ const memberButtonCopy = computed(() => {
             :aria-label="`${memberButtonCopy.aria}. ${onlineCount} online.`"
             @click="emit('openDetails')"
           >
-            <!-- NOSONAR: click.stop only keeps face clicks from opening room details; each face is focusable with its own Enter handler --><span v-if="visibleMembers.length > 0" :class="stackFacesClass" @click.stop>
+            <span v-if="visibleMembers.length > 0" :class="stackFacesClass" @click.stop @keydown.enter.stop>
               <span
                 v-for="member in visibleMembers"
                 :key="`hdr-avatar:${member.nick}`"

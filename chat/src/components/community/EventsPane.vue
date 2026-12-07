@@ -1386,12 +1386,13 @@ function isMine(event: CommunityEvent): boolean {
 
     <!-- Cancel sheet (recurring events only): a bottom sheet on phones, a dialog from md. -->
     <div v-if="cancelTarget" :class="ui.sheetPositioner">
-      <!-- NOSONAR: decorative click-away backdrop; the sheet has explicit cancel/close buttons --><div :class="scrimClass" aria-hidden="true" @click="dismissCancelSheet" />
+      <div :class="scrimClass" aria-hidden="true" @click="dismissCancelSheet" @keydown.esc="dismissCancelSheet" />
       <div
         :class="ui.sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="events-cancel-title"
+        @keydown.esc="dismissCancelSheet"
       >
         <span :class="ui.grabber" aria-hidden="true" />
         <h2 id="events-cancel-title" :class="ui.sheetTitle">
