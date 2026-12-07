@@ -1,3 +1,4 @@
+import { assetUrl } from "@/lib/asset-url";
 import { computed, ref, watch } from "vue";
 import { barePeerJid, type BrowserXmppClient, type NotifyMode } from "@/lib/xmpp-client";
 import { retryRegisterPushDeviceAfterSessionExpired } from "@/lib/xmpp/push-register-result";
@@ -25,7 +26,7 @@ const MESSAGE_SOUNDS_STORAGE_KEY = "waddle.chat.message-sounds-enabled";
 /// causing spurious rotation triggers when A reconnects and reads
 /// B's kid back as "different from advertised".
 const PUSH_KID_STORAGE_PREFIX = "waddle.chat.push-kid:";
-const NOTIFICATION_ICON_URL = "/android-chrome-192x192.png";
+const notificationIconUrl = () => assetUrl("android-chrome-192x192.png");
 
 /** Banner text: XEP-0245 `/me` bodies read "* Sender action"; capped at 100 chars. */
 function notificationBody(body: string, sender: string): string {
@@ -201,7 +202,7 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
       // visible banner for the same channel while every stanza id still
       // posts to the service worker for Web Push dedup below.
       tag: notificationTag(opts.roomJid),
-      icon: NOTIFICATION_ICON_URL,
+      icon: notificationIconUrl(),
     });
 
     notification.onclick = () => {
@@ -228,7 +229,7 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
       // Match mention notifications: one visible banner per room, with
       // per-message Web Push dedup still handled by stanza id below.
       tag: notificationTag(opts.roomJid),
-      icon: NOTIFICATION_ICON_URL,
+      icon: notificationIconUrl(),
     });
 
     notification.onclick = () => {
@@ -248,7 +249,7 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
     const notification = new Notification(`Message from @${opts.senderUsername}`, {
       body,
       tag: notificationTag(opts.peerJid),
-      icon: NOTIFICATION_ICON_URL,
+      icon: notificationIconUrl(),
     });
     notification.onclick = () => {
       window.focus();
