@@ -15,7 +15,7 @@ use super::mentions::{resolve_typed_mentions, BroadcastMention};
 use super::namespaces::{
     NS_CHAT_MARKERS, NS_CHAT_STATES, NS_CLIENT, NS_FILE_METADATA, NS_HINTS, NS_MARKUP,
     NS_MESSAGE_CORRECT, NS_MESSAGE_MODERATE, NS_MESSAGE_RETRACT, NS_MUC, NS_MUC_USER, NS_OOB,
-    NS_ORIGIN_ID, NS_REACTIONS, NS_REFERENCES, NS_SFS, NS_URL_DATA, NS_WADDLE_IN_CALL,
+NS_REACTIONS, NS_REFERENCES, NS_SFS, NS_URL_DATA, NS_WADDLE_IN_CALL,
     NS_WADDLE_LINK_PREVIEW, NS_WADDLE_MARKUP, NS_WADDLE_PIN_V0,
 };
 use super::parsing::payloads::validate_chat_state;
@@ -73,18 +73,14 @@ pub fn build_displayed_message(
     if let Some(thread) = thread {
         builder = builder.append(xep_thread::build_thread_element(thread));
     }
-    if should_stamp_origin_id(message_type) {
-        builder = builder
-            .attr(
-                minidom::rxml::xml_ncname!("id").to_owned(),
-                stanza_id.as_str(),
-            )
-            .append(build_origin_id(&stanza_id));
-    }
+    builder = builder.attr(
+        minidom::rxml::xml_ncname!("id").to_owned(),
+        stanza_id.as_str(),
+    );
     builder.build()
 }
 
-/// Build an XEP-0444 complete reaction update with a generated stanza/origin identifier and storage hint.
+/// Build an XEP-0444 complete reaction update with a generated stanza identifier and storage hint.
 #[must_use]
 pub fn build_reaction_message(
     to: &str,
@@ -112,7 +108,6 @@ pub fn build_reaction_message(
             minidom::rxml::xml_ncname!("id").to_owned(),
             stanza_id.as_str(),
         )
-        .append(build_origin_id(&stanza_id))
         .append(reactions);
     if let Some(thread) = thread {
         builder = builder.append(xep_thread::build_thread_element(thread));
@@ -220,7 +215,6 @@ fn build_pin_message(
             minidom::rxml::xml_ncname!("id").to_owned(),
             stanza_id.as_str(),
         )
-        .append(build_origin_id(&stanza_id))
         .append(
             Element::builder(element_name, NS_WADDLE_PIN_V0)
                 .attr(
@@ -232,7 +226,7 @@ fn build_pin_message(
         .build()
 }
 
-/// Build an XEP-0424 retraction with a generated stanza/origin identifier and optional thread.
+/// Build an XEP-0424 retraction with a generated stanza identifier and optional thread.
 #[must_use]
 pub fn build_retraction_message(
     to: &str,
@@ -248,7 +242,6 @@ pub fn build_retraction_message(
             minidom::rxml::xml_ncname!("id").to_owned(),
             stanza_id.as_str(),
         )
-        .append(build_origin_id(&stanza_id))
         .append(
             Element::builder("retract", NS_MESSAGE_RETRACT)
                 .attr(minidom::rxml::xml_ncname!("id").to_owned(), retracts_id)
@@ -421,10 +414,6 @@ pub fn build_outbound_message(
         )
         .append(Element::builder("body", NS_CLIENT).append(body).build());
 
-    if matches!(message_type, "chat" | "groupchat") {
-        builder = builder.append(build_origin_id(stanza_id.as_str()));
-    }
-
     if options.request_displayed_marker && matches!(message_type, "chat" | "groupchat") {
         builder = builder.append(Element::builder("markable", NS_CHAT_MARKERS).build());
     }
@@ -566,16 +555,6 @@ pub fn build_outbound_message(
         );
     }
     Ok((stanza_id, builder.build()))
-}
-
-fn should_stamp_origin_id(message_type: &str) -> bool {
-    matches!(message_type, "chat" | "groupchat")
-}
-
-fn build_origin_id(stanza_id: &str) -> Element {
-    Element::builder("origin-id", NS_ORIGIN_ID)
-        .attr(minidom::rxml::xml_ncname!("id").to_owned(), stanza_id)
-        .build()
 }
 
 /// Build XEP-0447 file metadata and sources, nesting XEP-0448 encryption metadata when supplied.

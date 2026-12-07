@@ -23,12 +23,12 @@ fn el(xml: &str) -> Element {
     xml.parse().expect("invalid XML")
 }
 
-fn assert_origin_id_matches_message_id(stanza: &Element) {
-    let stanza_id = stanza.attr("id").expect("message id");
-    let origin_id = stanza
-        .get_child("origin-id", NS_ORIGIN_ID)
-        .expect("origin-id");
-    assert_eq!(origin_id.attr("id"), Some(stanza_id));
+/// XEP-0359 draft: `<origin-id/>` is only for MUCs that neither reflect the
+/// message id nor advertise `muc#stable_id`. Waddle's MUC does both, so the
+/// client sends the stanza `id` alone.
+fn assert_no_origin_id(stanza: &Element) {
+    assert!(stanza.attr("id").is_some(), "message id");
+    assert!(stanza.get_child("origin-id", NS_ORIGIN_ID).is_none());
 }
 
 #[test]
@@ -1532,7 +1532,7 @@ fn build_outbound_chat_message_can_request_displayed_markers() {
         build_outbound_message("peer@example.com", "chat", "hello", &options).unwrap();
 
     assert!(stanza.attr("id").is_some());
-    assert_origin_id_matches_message_id(&stanza);
+    assert_no_origin_id(&stanza);
     assert_eq!(
         stanza
             .children()
@@ -1553,7 +1553,7 @@ fn build_outbound_groupchat_message_can_request_displayed_markers() {
         build_outbound_message("room@muc.example", "groupchat", "hello", &options).unwrap();
 
     assert!(stanza.attr("id").is_some());
-    assert_origin_id_matches_message_id(&stanza);
+    assert_no_origin_id(&stanza);
     assert_eq!(
         stanza
             .children()
@@ -2480,7 +2480,7 @@ fn build_outbound_message_uses_caller_stanza_id() {
 }
 
 #[test]
-fn build_outbound_chat_messages_stamp_origin_id_matching_stanza_id() {
+fn build_outbound_messages_omit_origin_id() {
     for message_type in ["chat", "groupchat"] {
         let stanza_id = StanzaId::try_new(format!("{message_type}-client-id")).unwrap();
         let options = SendMessageOptions {
@@ -2490,13 +2490,8 @@ fn build_outbound_chat_messages_stamp_origin_id_matching_stanza_id() {
 
         let (_, stanza) =
             build_outbound_message("room@muc.example", message_type, "hello", &options).unwrap();
-        let origin_id = stanza
-            .get_child("origin-id", NS_ORIGIN_ID)
-            .expect("origin-id");
-
-        assert_eq!(origin_id.attr("id"), Some(stanza_id.as_str()));
-        assert_eq!(origin_id.children().count(), 0);
-        assert!(origin_id.text().is_empty());
+        assert_eq!(stanza.attr("id"), Some(stanza_id.as_str()));
+        assert_no_origin_id(&stanza);
     }
 }
 
@@ -2737,7 +2732,7 @@ fn build_chat_state_message_carries_parent_for_nested_threads() {
 fn build_displayed_message_has_expected_shape() {
     let stanza = build_displayed_message("room@muc.example", "msg-1", "groupchat", None);
     assert_eq!(stanza.attr("to"), Some("room@muc.example"));
-    assert_origin_id_matches_message_id(&stanza);
+    assert_no_origin_id(&stanza);
     assert!(stanza.get_child("displayed", NS_CHAT_MARKERS).is_some());
     assert_eq!(
         stanza
@@ -2803,7 +2798,7 @@ fn build_correction_message_with_markup_spans() {
 fn build_reaction_message_has_expected_shape() {
     let emojis = vec!["👍".to_string(), "❤️".to_string()];
     let stanza = build_reaction_message("room@muc.example", "groupchat", "msg-1", &emojis, None);
-    assert_origin_id_matches_message_id(&stanza);
+    assert_no_origin_id(&stanza);
     let reactions = stanza
         .get_child("reactions", NS_REACTIONS)
         .expect("reactions child");
@@ -2901,7 +2896,7 @@ fn in_call_reaction_values_trim_before_serialization() {
 #[test]
 fn build_retraction_message_has_expected_shape() {
     let stanza = build_retraction_message("room@muc.example", "groupchat", "msg-1", None);
-    assert_origin_id_matches_message_id(&stanza);
+    assert_no_origin_id(&stanza);
     assert_eq!(
         stanza
             .get_child("retract", NS_MESSAGE_RETRACT)
@@ -3027,13 +3022,13 @@ fn build_retraction_message_includes_thread_when_present() {
 }
 
 #[test]
-fn build_pin_messages_stamp_origin_id_matching_message_id() {
+fn build_pin_messages_omit_origin_id() {
     let pinned = build_pinned_message("room@muc.example", "room-stanza-1");
-    assert_origin_id_matches_message_id(&pinned);
+    assert_no_origin_id(&pinned);
     assert!(pinned.get_child("pinned", NS_WADDLE_PIN_V0).is_some());
 
     let unpinned = build_unpinned_message("room@muc.example", "room-stanza-1");
-    assert_origin_id_matches_message_id(&unpinned);
+    assert_no_origin_id(&unpinned);
     assert!(unpinned.get_child("unpinned", NS_WADDLE_PIN_V0).is_some());
 }
 
