@@ -41,7 +41,8 @@
 //!   that is an account of another tenant this server hosts
 //!   ([`PrincipalPolicy::with_admins`]) is an account of the served tenant's
 //!   own authority, not a remote principal, when its request carries no
-//!   stream: its privilege is honoured as stored. The list is exact bare
+//!   stream or only the co-hosted marker ([`StreamEvidence::co_hosted`]):
+//!   its privilege is honoured as stored. The list is exact bare
 //!   JIDs, so no other account of its home domain gains anything, and a
 //!   real S2S stream that claims it is refused as for any co-hosted account.
 //!
@@ -247,6 +248,14 @@ impl PrincipalPolicy {
         };
         let served = self.served.home_of(subject) == SubjectHome::Served;
         if (served || self.admits_admin(subject)) && stream.is_none() {
+            return PrincipalWitness::Served;
+        }
+        // A request of an account of another tenant of this process carries
+        // the co-hosted marker, not a stream: this process authenticated the
+        // account itself. A configured administrator of the served tenant is
+        // then still the tenant's own authority, whichever way its request
+        // reached the room. A real stream never carries the marker.
+        if self.admits_admin(subject) && stream.is_some_and(|stream| stream.is_co_hosted()) {
             return PrincipalWitness::Served;
         }
         let mut witness = RemoteWitness {

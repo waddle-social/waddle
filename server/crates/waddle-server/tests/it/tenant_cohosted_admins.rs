@@ -371,6 +371,34 @@ fn a_co_hosted_admin_is_admitted_for_privilege_and_other_accounts_of_its_home_ar
     assert!(served("david@academy.test"));
     assert!(!served("eve@academy.test"));
     assert!(!served("bob@other.test"));
+
+    // A join of another tenant's account reaches the room with the co-hosted
+    // marker: the administrator is still the tenant's own authority, so its
+    // owner standing lets it into a members-only room, and no other account
+    // of that tenant gains privilege.
+    let co_hosted = PrincipalEvidence::Stream(
+        waddle_server::permissions::host_grant::StreamEvidence::co_hosted(),
+    );
+    let honoured = |account: &str| {
+        principals
+            .witness(&bare(account), &co_hosted)
+            .privilege_honoured()
+    };
+    assert!(honoured("david@academy.test"));
+    assert!(!honoured("eve@academy.test"));
+    assert!(!honoured("bob@other.test"));
+    assert_eq!(
+        principals
+            .witness(&bare("david@academy.test"), &co_hosted)
+            .honour(waddle_server::permissions::host_grant::RoomAffiliation::Owner),
+        waddle_server::permissions::host_grant::RoomAffiliation::Owner
+    );
+    assert_eq!(
+        principals
+            .witness(&bare("eve@academy.test"), &co_hosted)
+            .honour(waddle_server::permissions::host_grant::RoomAffiliation::Owner),
+        waddle_server::permissions::host_grant::RoomAffiliation::None
+    );
 }
 
 /// The values of the `waddle#administered_tenants` field of a `disco#info`
