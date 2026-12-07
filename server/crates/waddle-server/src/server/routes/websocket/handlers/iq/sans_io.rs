@@ -52,7 +52,7 @@ async fn revalidate_prepared_muji(
     iq: &xmpp_parsers::iq::Iq,
     ctx: &ProtocolStanzaContext<'_>,
     room: &jid::BareJid,
-) -> Result<Option<MediaCapabilities>, StanzaError> {
+) -> Result<Option<MediaCapabilities>, Box<StanzaError>> {
     let capabilities = match super::jingle_muji_gate::verify_muji_jingle_request(
         state,
         ctx.full_jid,
@@ -62,16 +62,16 @@ async fn revalidate_prepared_muji(
     .await
     {
         super::jingle_muji_gate::GateOutcome::Allow { media_capabilities } => media_capabilities,
-        super::jingle_muji_gate::GateOutcome::Deny(error) => return Err(*error),
+        super::jingle_muji_gate::GateOutcome::Deny(error) => return Err(error),
         super::jingle_muji_gate::GateOutcome::RoomNotLocal { .. } => {
-            return Err(internal_server_error_iq_error(
+            return Err(Box::new(internal_server_error_iq_error(
                 "room ownership changed during call authorization; please retry",
-            ))
+            )))
         }
     };
     let generation = ctx
         .occupant_session
-        .ok_or_else(|| internal_server_error_iq_error("missing occupant session"))?;
+        .ok_or_else(|| Box::new(internal_server_error_iq_error("missing occupant session")))?;
     if let Some(error) = super::jingle_muji_gate::current_muji_generation_error(
         state,
         room,
@@ -80,7 +80,7 @@ async fn revalidate_prepared_muji(
     )
     .await
     {
-        return Err(error);
+        return Err(Box::new(error));
     }
     Ok(capabilities)
 }
@@ -140,7 +140,7 @@ async fn publish_prepared_binding(
                     prepared,
                     CallSetupFailureReason::MembershipCheckFailed,
                     reply,
-                    error,
+                    *error,
                 ))
             }
         }
@@ -224,7 +224,7 @@ async fn publish_prepared_binding(
                     prepared,
                     CallSetupFailureReason::MembershipCheckFailed,
                     reply,
-                    error,
+                    *error,
                 ))
             }
         }
@@ -292,7 +292,7 @@ async fn publish_prepared_binding(
                     prepared,
                     CallSetupFailureReason::MembershipCheckFailed,
                     reply,
-                    error,
+                    *error,
                 ))
             }
         }
@@ -410,7 +410,7 @@ async fn confirm_held_muji_binding(
     full_jid: &FullJid,
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
     registration: Option<ParticipantRegistrationExpectation>,
-) -> Result<(), StanzaError> {
+) -> Result<(), Box<StanzaError>> {
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
         match manager.admit_exact(call_id, binding_id).await {
             Ok(binding) => {
@@ -440,9 +440,9 @@ async fn confirm_held_muji_binding(
         let identity = Identity::from_jid(full_jid.clone());
         let _ = sfu.rollback_participant_registration(call_id, &identity, expected);
     }
-    Err(service_unavailable_iq_error(
+    Err(Box::new(service_unavailable_iq_error(
         "call or resource binding ended before token delivery; please retry",
-    ))
+    )))
 }
 
 enum FollowupResolution {
@@ -459,7 +459,7 @@ async fn resolve_bound_followups(
     iq: &xmpp_parsers::iq::Iq,
     full_jid: &FullJid,
     domain: &str,
-) -> Result<FollowupResolution, StanzaError> {
+) -> Result<FollowupResolution, Box<StanzaError>> {
     use waddle_xmpp::protocol::handlers::jingle::{
         calls_mixer_jid, room_is_on_local_muc_service, scoped_call_id,
     };
@@ -486,7 +486,9 @@ async fn resolve_bound_followups(
     }
     let mixer = calls_mixer_jid(domain);
     let error = |_error: crate::call_binding_runtime::CallBindingManagerError| {
-        service_unavailable_iq_error("call provider unavailable; please retry")
+        Box::new(service_unavailable_iq_error(
+            "call provider unavailable; please retry",
+        ))
     };
     if peer.to_bare() == mixer {
         let room = super::jingle_muji_gate::relayed_muji_room(iq)
@@ -989,7 +991,7 @@ async fn handle_sans_io_iq_with_relay_override(
                         id,
                         response_from,
                         response_to,
-                        error,
+                        *error,
                     )])
                 }
             };
@@ -1102,7 +1104,7 @@ async fn handle_sans_io_iq_with_relay_override(
                         // The events and live completion ticket drop without
                         // exposing any credential from the ended incarnation.
                         return Some(vec![build_iq_error_xml_typed(
-                            reply_id, reply_from, reply_to, error,
+                            reply_id, reply_from, reply_to, *error,
                         )]);
                     }
                 }
