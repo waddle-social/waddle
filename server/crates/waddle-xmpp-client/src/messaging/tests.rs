@@ -2496,6 +2496,24 @@ fn build_outbound_messages_omit_origin_id() {
 }
 
 #[test]
+fn origin_id_is_opt_in_for_groupchat_to_unstable_mucs() {
+    let options = SendMessageOptions {
+        stanza_id: Some(StanzaId::try_new("remote-room-1".to_string()).unwrap()),
+        origin_id_for_unstable_muc: true,
+        ..Default::default()
+    };
+    let (_, stanza) =
+        build_outbound_message("room@muc.remote.example", "groupchat", "hi", &options).unwrap();
+    let origin = stanza
+        .get_child("origin-id", NS_ORIGIN_ID)
+        .expect("origin-id");
+    assert_eq!(origin.attr("id"), stanza.attr("id"));
+
+    let (_, chat) = build_outbound_message("a@example", "chat", "hi", &options).unwrap();
+    assert_no_origin_id(&chat);
+}
+
+#[test]
 fn build_outbound_message_with_markup_spans_and_references() {
     let options = SendMessageOptions {
         markup_spans: vec![

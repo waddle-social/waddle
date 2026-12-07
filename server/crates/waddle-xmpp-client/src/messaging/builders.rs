@@ -15,7 +15,7 @@ use super::mentions::{resolve_typed_mentions, BroadcastMention};
 use super::namespaces::{
     NS_CHAT_MARKERS, NS_CHAT_STATES, NS_CLIENT, NS_FILE_METADATA, NS_HINTS, NS_MARKUP,
     NS_MESSAGE_CORRECT, NS_MESSAGE_MODERATE, NS_MESSAGE_RETRACT, NS_MUC, NS_MUC_USER, NS_OOB,
-NS_REACTIONS, NS_REFERENCES, NS_SFS, NS_URL_DATA, NS_WADDLE_IN_CALL,
+    NS_ORIGIN_ID, NS_REACTIONS, NS_REFERENCES, NS_SFS, NS_URL_DATA, NS_WADDLE_IN_CALL,
     NS_WADDLE_LINK_PREVIEW, NS_WADDLE_MARKUP, NS_WADDLE_PIN_V0,
 };
 use super::parsing::payloads::validate_chat_state;
@@ -414,6 +414,11 @@ pub fn build_outbound_message(
         )
         .append(Element::builder("body", NS_CLIENT).append(body).build());
 
+    // XEP-0359 draft: origin-id only for MUCs without id reflection or stable_id.
+    if options.origin_id_for_unstable_muc && message_type == "groupchat" {
+        builder = builder.append(build_origin_id(stanza_id.as_str()));
+    }
+
     if options.request_displayed_marker && matches!(message_type, "chat" | "groupchat") {
         builder = builder.append(Element::builder("markable", NS_CHAT_MARKERS).build());
     }
@@ -555,6 +560,12 @@ pub fn build_outbound_message(
         );
     }
     Ok((stanza_id, builder.build()))
+}
+
+fn build_origin_id(stanza_id: &str) -> Element {
+    Element::builder("origin-id", NS_ORIGIN_ID)
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), stanza_id)
+        .build()
 }
 
 /// Build XEP-0447 file metadata and sources, nesting XEP-0448 encryption metadata when supplied.
