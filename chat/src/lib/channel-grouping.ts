@@ -40,32 +40,6 @@ const REMOTE_OTHER_CHANNELS_NAME = "Channels";
 export const STANDALONE_CHANNEL_GROUP_ID = "synthetic:standalone";
 export const STANDALONE_CHANNEL_GROUP_NAME = "Standalone channels";
 
-/**
- * A server's domain as a name: its labels without the top-level domain,
- * title-cased (`rawkode.chat` becomes `Rawkode`, `my-club.example.org`
- * becomes `My Club Example`).
- */
-export function humanizeServerName(domain: string): string {
-  const labels = domain.toLowerCase().split(".").filter(Boolean);
-  const kept = labels.length > 1 ? labels.slice(0, -1) : labels;
-  return kept
-    .flatMap((label) => label.split(/[-_]+/))
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-/**
- * What a Space on another server is called in lists. A Space whose title is
- * missing or only repeats its node key ("general") has no real name, so it
- * takes its server's.
- */
-export function remoteSpaceName(title: string | null | undefined, node: string, serverDomain: string): string {
-  const named = title?.trim();
-  if (named && named !== node.trim()) return named;
-  return humanizeServerName(serverDomain) || node;
-}
-
 function sortChannels(items: ChannelSummary[]) {
   return [...items].sort(
     (a, b) =>
@@ -101,7 +75,7 @@ function groupRemoteChannels(
     const groups = servers.get(domain) ?? new Map();
     const groupKey = space ? `remote-space:${space.key}` : `${REMOTE_SERVER_GROUP_PREFIX}${domain}:channels`;
     const group = groups.get(groupKey) ?? {
-      name: space ? remoteSpaceName(space.name, space.node, domain) : REMOTE_OTHER_CHANNELS_NAME,
+      name: space ? (space.name ?? space.node) : REMOTE_OTHER_CHANNELS_NAME,
       channels: [],
     };
     group.channels.push(channel);
@@ -215,7 +189,7 @@ export function buildSidebarEntries(
     if (!rooms) continue;
     inSpace.delete(id);
     const host = space.serviceJid ?? rooms[0]!.remoteHost!;
-    entries.push({ kind: "space", id, spaceId: null, name: remoteSpaceName(space.name, space.node, serverDomainForHost(host)), origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms) });
+    entries.push({ kind: "space", id, spaceId: null, name: space.name ?? space.node, origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms) });
   }
 
   const names = new Map<string, number>();

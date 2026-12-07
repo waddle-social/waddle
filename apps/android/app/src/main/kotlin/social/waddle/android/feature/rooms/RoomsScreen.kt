@@ -207,10 +207,15 @@ fun RoomsContent(
             // a room (or the server's other rooms).
             else -> items(items = listItems, key = RoomListItem::key, contentType = { it::class }) { item ->
                 when (item) {
-                    is RoomListItem.GroupHeading -> SpaceGroupHeader(
+                    is RoomListItem.ServerHeading -> ServerHeader(
+                        domain = item.domain,
+                        own = false,
+                        modifier = Modifier.padding(top = Waddle.space.xl),
+                    )
+                    is RoomListItem.GroupHeading -> SpaceTitle(
                         name = item.name ?: stringResource(R.string.rooms_group_other),
-                        host = item.host,
-                        modifier = Modifier.padding(top = Waddle.space.lg, bottom = Waddle.space.xs),
+                        count = item.count,
+                        modifier = Modifier.padding(top = Waddle.space.md, bottom = Waddle.space.xs, start = Waddle.space.xs),
                     )
                     is RoomListItem.Row -> Column(
                         Modifier

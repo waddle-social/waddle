@@ -79,6 +79,14 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).not.toMatch(/<span[^>]*aria-label=/);
   });
 
+  test("groups spaces under the server they are on, then lists channels", async () => {
+    const html = await render();
+    expect(html).toMatch(/<strong>home\.test<\/strong><small>your server<\/small>/);
+    expect(html).toMatch(/<strong>example\.org<\/strong><small>remote<\/small>/);
+    expect(html.indexOf("<strong>home.test</strong>")).toBeLessThan(html.indexOf("<strong>example.org</strong>"));
+    expect(html.indexOf("<strong>home.test</strong>")).toBeLessThan(html.indexOf(">Mine"));
+  });
+
   test("a collapsed space holding the open room says so", async () => {
     const html = await render(["space:mine"]);
     expect(html).toMatch(/ data-contains-current(?:="")?[ >][\s\S]*?Mine(?:<!--[^>]*-->)?<span[^>]*>, contains the open room</);
