@@ -66,11 +66,9 @@ describe("BrowserXmppClient.listRoomMembers", () => {
 
     const members = await client.listRoomMembers("general", { roomJid: "room-123@conference.example.net" });
 
-    // The room is on no known home service, so its domain is unknown and
-    // the member is labelled by bare JID.
     expect(members).toEqual([{
       jid: "bob@example.com",
-      username: "bob@example.com",
+      username: "bob",
       affiliation: "member",
       joined_at: "",
     }]);

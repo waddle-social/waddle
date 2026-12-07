@@ -6,7 +6,7 @@
  * spaces, and channels.
  */
 import type { MemberSummary, RoomBotSummary } from "../chat-types";
-import { barePeerJid, jidDomainOrEmpty, jidLocalpart } from "./jid";
+import { jidLocalpart } from "./jid";
 import { stanzaErrorContext } from "./stanza-error-context";
 import type { ListRoomMembersOptions, XmppErrorEvent } from "./types";
 import type {
@@ -97,20 +97,7 @@ type MucAdminDeps = {
   requireConnectedXmpp: () => Promise<MucAdminWasmClient>;
   roomJidForChannel: (channelId: string, roomJid?: string) => string;
   emitError: (event: XmppErrorEvent) => void;
-  /** The account domain whose tenant runs `roomJid`, or `null` when unknown. */
-  roomAccountDomain: (roomJid: string) => string | null;
 };
-
-/**
- * The nick-like label a member is listed and mentioned by. The server seats
- * an account of another domain under its bare JID, so only an account of
- * the room's own domain gets the localpart: `bob@a` and `bob@b` must never
- * share `bob`. With the room's domain unknown, everyone gets the bare JID.
- */
-function memberLabel(jid: string, roomDomain: string | null): string {
-  const domain = jidDomainOrEmpty(jid).toLowerCase();
-  return domain && domain === roomDomain?.toLowerCase() ? jidLocalpart(jid) : barePeerJid(jid);
-}
 
 export class MucAdmin {
   constructor(private readonly deps: MucAdminDeps) {}
@@ -122,7 +109,6 @@ export class MucAdmin {
       ? async (affiliation: "owner" | "admin" | "member" | "outcast") => await xmpp.list_room_members?.(roomJid, affiliation)
       : null;
     if (!listMembers) { this.deps.emitError({ kind: "member-query", recoverable: false, detail: "missing list_room_members" }); throw new Error("missing list_room_members"); }
-    const roomDomain = this.deps.roomAccountDomain(roomJid);
     const affiliations = ["owner", "admin", "member", "outcast"] as const;
     const settled = await Promise.all(
       affiliations.map(async (affiliation) => {
@@ -131,7 +117,7 @@ export class MucAdmin {
           const entries: MemberSummary[] = [];
           for (const item of result ?? []) {
             if (!item.jid) continue;
-            entries.push({ jid: item.jid, username: memberLabel(item.jid, roomDomain), affiliation, joined_at: "" });
+            entries.push({ jid: item.jid, username: item.nick?.trim() || jidLocalpart(item.jid), affiliation, joined_at: "" });
           }
           return { ok: true as const, entries };
         } catch (error) {
