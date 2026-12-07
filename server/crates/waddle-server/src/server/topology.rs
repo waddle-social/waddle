@@ -748,7 +748,7 @@ pub(crate) struct ProvisionedTenant {
     pub(crate) rooms: Arc<DeclaredRooms>,
 }
 
-/// The tenants other than the default that have been provisioned, each with
+/// The tenants that have been provisioned, the default tenant included, each with
 /// what it was provisioned for.
 pub(crate) type ProvisionedTenants = HashMap<TenantId, ProvisionedTenant>;
 
@@ -770,7 +770,10 @@ pub(crate) async fn provision_new_tenants(
 ) {
     let default_tenant = state.tenant_resolver.fallback_tenant().tenant_id;
     let mut active: Vec<ResolvedTenant> = state.tenant_resolver.active_tenants();
-    if !active.iter().any(|tenant| tenant.tenant_id == default_tenant) {
+    if !active
+        .iter()
+        .any(|tenant| tenant.tenant_id == default_tenant)
+    {
         active.push(state.tenant_resolver.default_tenant());
     }
     provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
