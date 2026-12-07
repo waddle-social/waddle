@@ -67,7 +67,7 @@ class ArgumentTest(unittest.TestCase):
     def test_artifact_reference_cannot_be_an_oras_option(self):
         reference = "ghcr.io/waddle-social/waddle/gitops-waddle-operator:latest"
         self.assertEqual(reference, gate.artifact_reference(reference))
-        for value in ("", "--plain-http", "-o"):
+        for value in ("", "--plain-http", "-o", "a b", "a\nb"):
             with self.assertRaises(gate.argparse.ArgumentTypeError):
                 gate.artifact_reference(value)
 

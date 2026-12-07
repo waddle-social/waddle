@@ -26,6 +26,7 @@ import time
 REVISION = "org.opencontainers.image.revision"
 CREATED = "org.opencontainers.image.created"
 _REVISION = re.compile(r"@sha1:([0-9a-f]{40})\Z")
+_ARTIFACT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]*")
 
 
 def parse_revision(value):
@@ -80,14 +81,16 @@ def is_ancestor(required, published):
 
 def artifact_reference(value):
     """An artifact reference that oras cannot read as one of its options."""
-    if not value or value.startswith("-"):
+    if not _ARTIFACT.fullmatch(value or ""):
         raise argparse.ArgumentTypeError(f"{value!r} is not an artifact reference")
     return value
 
 
 def annotations(reference):
+    if not _ARTIFACT.fullmatch(reference):
+        raise ValueError(f"{reference!r} is not an artifact reference")
     result = subprocess.run(
-        ["oras", "manifest", "fetch", reference], capture_output=True, text=True, check=False
+        ["oras", "manifest", "fetch", "--", reference], capture_output=True, text=True, check=False
     )
     if result.returncode != 0:
         print(result.stderr.strip(), file=sys.stderr)
