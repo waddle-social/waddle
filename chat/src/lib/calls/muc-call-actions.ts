@@ -7,7 +7,8 @@ import {
 } from "./call-store";
 import { selfCallMuted } from "./call-mic-state";
 import { LIVEKIT_JOIN_EXPIRY_SKEW_MS, liveKitJoinTokenExpiresAt } from "./dm-call-activity";
-import { clearMucCallParticipant, normalizeMucCallRoomJid } from "./muc-call-presence";
+import { $mucCallParticipantOwners, clearMucCallParticipant, normalizeMucCallRoomJid } from "./muc-call-presence";
+import { fullJidIdentityKey } from "@/lib/xmpp/jid";
 import { selfRaisedHandFor, setSelfRaisedHand } from "./call-raised-hand";
 import {
   forgetMucCallSession,
@@ -45,12 +46,6 @@ type RetainedMucCallLeaveActionOptions = {
   getSender: () => RawIqSender | null;
   getSelfNick: () => string | undefined;
   getSelfFullJid?: () => string | null | undefined;
-  /**
-   * Settles once we are an occupant again. A fresh session knows our nick
-   * in a room only from the rejoin's self-presence, so leaving before it
-   * would address our Muji presence to a guessed nick.
-   */
-  ensureJoined?: () => Promise<void>;
 };
 
 /**
@@ -117,8 +112,8 @@ export async function startMucCallAction({
  * termination it expects.
  */
 export function leaveRetainedMucCallAction(options: RetainedMucCallLeaveActionOptions): Promise<boolean> {
-  // A leave can wait on the rejoin for many seconds; a repeated click joins
-  // the leave in flight instead of ending the Jingle session twice.
+  // A repeated click joins the leave in flight instead of ending the
+  // Jingle session twice.
   const key = normalizeMucCallRoomJid(options.roomJid);
   const inFlight = leavesInFlight.get(key);
   if (inFlight) return inFlight;
@@ -129,39 +124,54 @@ export function leaveRetainedMucCallAction(options: RetainedMucCallLeaveActionOp
 
 const leavesInFlight = new Map<string, Promise<boolean>>();
 
+/**
+ * The occupant nick our retained Muji presence is advertised under. The
+ * room's broadcast pairs it with our full JID, which holds where the room
+ * assigned us a nick (XEP-0045 §7.2.9) this page never learned, as after
+ * a reload. A broadcast that discloses no real JID matches only by nick.
+ * Undefined when we advertise nothing there.
+ */
+function retainedSelfNick(
+  roomJid: string,
+  selfFullJid: string | null,
+  ownNick: string | undefined,
+): string | undefined {
+  const owners = $mucCallParticipantOwners.get()[normalizeMucCallRoomJid(roomJid)] ?? [];
+  const self = fullJidIdentityKey(selfFullJid);
+  const owned = self ? owners.find((owner) => fullJidIdentityKey(owner.realJid) === self) : undefined;
+  if (owned) return owned.nick;
+  const unowned = owners.some((owner) => owner.nick === ownNick && !fullJidIdentityKey(owner.realJid));
+  return unowned ? ownNick : undefined;
+}
+
 async function leaveRetainedMucCall({
   roomJid,
   getSender,
   getSelfNick,
   getSelfFullJid,
-  ensureJoined,
 }: RetainedMucCallLeaveActionOptions): Promise<boolean> {
   const sender = getSender();
   if (!sender?.update_muji_presence) return false;
-  // Not an occupant (the rejoin failed): we hold no Muji presence there,
-  // and presence to the room would be a join, so only the Jingle
-  // session is ended.
-  const joined = await (ensureJoined?.() ?? Promise.resolve()).then(() => true, () => false);
-  // The stream may have been replaced while we waited.
-  if (getSender() !== sender) return false;
-  const selfNick = getSelfNick();
-  if (!selfNick) return false;
   const selfFullJid = getSelfFullJid?.() ?? null;
+  const selfNick = retainedSelfNick(roomJid, selfFullJid, getSelfNick());
   const cachedSession = readMucCallSession({ roomJid, selfFullJid });
+  if (!selfNick && !cachedSession) return false;
   let terminated = !cachedSession;
-  try {
-    if (joined) {
+  // No Muji presence of ours is advertised there: nothing to clear, and
+  // presence to the room would be a join, so only the Jingle session ends.
+  if (selfNick) {
+    try {
       await sender.update_muji_presence(roomJid, selfNick, false, false, false, {
         handRaised: false,
         muted: false, // leaving the call clears all in-call state
       });
+      clearMucCallParticipant(roomJid, selfNick, selfFullJid, {
+        includeAggregate: true,
+      });
+    } catch (err) {
+      reportCallError(err);
+      return false;
     }
-    clearMucCallParticipant(roomJid, selfNick, selfFullJid, {
-      includeAggregate: true,
-    });
-  } catch (err) {
-    reportCallError(err);
-    return false;
   }
   if (cachedSession) {
     try {

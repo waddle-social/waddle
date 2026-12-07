@@ -1326,7 +1326,9 @@ describe("leaveRetainedMucCallAction", () => {
     });
   });
 
-  test("addresses presence to the nick the rejoin records, not one read before it", async () => {
+  test("addresses presence to the occupant nick the room pairs with our full JID", async () => {
+    // As after a reload in a room that assigned us our bare JID as nick:
+    // this page never saw our self-presence, only the room's broadcast.
     applyMucCallPresence({
       from: "chan@muc.test/alice@waddle.test",
       muc_jid: "alice@waddle.test/web",
@@ -1335,14 +1337,12 @@ describe("leaveRetainedMucCallAction", () => {
     const sender: RawIqSender = {
       update_muji_presence: mock(async () => undefined),
     };
-    let nick = "alice";
 
     await leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => nick,
+      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
-      ensureJoined: async () => { nick = "alice@waddle.test"; },
     });
 
     expect(sender.update_muji_presence).toHaveBeenCalledWith(
@@ -1351,36 +1351,12 @@ describe("leaveRetainedMucCallAction", () => {
     expect($mucCallParticipants.get()).toEqual({});
   });
 
-  test("a failed rejoin sends no room presence but still ends the Jingle session", async () => {
-    const now = new Date();
+  test("without Muji presence of ours in the room it sends no room presence but still ends the Jingle session", async () => {
+    // As after leaving or being kicked from the room: presence to it would
+    // be a join.
     rememberMucCallSession({
       roomJid: "chan@muc.test",
       sid: "muc-unjoined",
-      selfFullJid: "alice@waddle.test/web",
-      now,
-    });
-    const sender: RawIqSender = {
-      update_muji_presence: mock(async () => undefined),
-      room_call_service: async () => "calls.waddle.test",
-      send_muji_session_terminate: mock(async () => undefined),
-    };
-
-    await expect(leaveRetainedMucCallAction({
-      roomJid: "chan@muc.test",
-      getSender: () => sender,
-      getSelfNick: () => "alice",
-      getSelfFullJid: () => "alice@waddle.test/web",
-      ensureJoined: async () => { throw new Error("forbidden"); },
-    })).resolves.toBe(true);
-
-    expect(sender.update_muji_presence).not.toHaveBeenCalled();
-    expect(sender.send_muji_session_terminate).toHaveBeenCalledTimes(1);
-  });
-
-  test("a second leave while the first waits on the rejoin ends the session once", async () => {
-    rememberMucCallSession({
-      roomJid: "chan@muc.test",
-      sid: "muc-double-leave",
       selfFullJid: "alice@waddle.test/web",
       now: new Date(),
     });
@@ -1389,36 +1365,49 @@ describe("leaveRetainedMucCallAction", () => {
       room_call_service: async () => "calls.waddle.test",
       send_muji_session_terminate: mock(async () => undefined),
     };
-    let joined!: () => void;
-    const join = new Promise<void>((resolve) => { joined = resolve; });
+
+    await expect(leaveRetainedMucCallAction({
+      roomJid: "chan@muc.test",
+      getSender: () => sender,
+      getSelfNick: () => "alice",
+      getSelfFullJid: () => "alice@waddle.test/web",
+    })).resolves.toBe(true);
+
+    expect(sender.update_muji_presence).not.toHaveBeenCalled();
+    expect(sender.send_muji_session_terminate).toHaveBeenCalledTimes(1);
+  });
+
+  test("a second leave while the first is in flight ends the session once", async () => {
+    applyMucCallPresence({
+      from: "chan@muc.test/alice",
+      muc_jid: "alice@waddle.test/web",
+      muji: { preparing: false, active: true },
+    });
+    rememberMucCallSession({
+      roomJid: "chan@muc.test",
+      sid: "muc-double-leave",
+      selfFullJid: "alice@waddle.test/web",
+      now: new Date(),
+    });
+    let presenceSent!: () => void;
+    const sender: RawIqSender = {
+      update_muji_presence: mock(() => new Promise<void>((resolve) => { presenceSent = resolve; })),
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_terminate: mock(async () => undefined),
+    };
     const leave = () => leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
       getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
-      ensureJoined: () => join,
     });
 
     const first = leave();
     const second = leave();
-    joined();
+    presenceSent();
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(sender.send_muji_session_terminate).toHaveBeenCalledTimes(1);
     expect(sender.update_muji_presence).toHaveBeenCalledTimes(1);
-  });
-
-  test("a leave whose stream was replaced during the rejoin sends nothing on the old one", async () => {
-    const old: RawIqSender = { update_muji_presence: mock(async () => undefined) };
-    let current: RawIqSender | null = old;
-
-    await expect(leaveRetainedMucCallAction({
-      roomJid: "chan@muc.test",
-      getSender: () => current,
-      getSelfNick: () => "alice",
-      getSelfFullJid: () => "alice@waddle.test/web",
-      ensureJoined: async () => { current = { update_muji_presence: mock(async () => undefined) }; },
-    })).resolves.toBe(false);
-    expect(old.update_muji_presence).not.toHaveBeenCalled();
   });
 
   test("clears ownerless retained Muji presence after hard reload", async () => {
