@@ -756,6 +756,8 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
         peerJid: String,
         state: WaddleChatState,
         audience: WaddleMessageAudience,
+        threadId: String?,
+        parentThreadId: String?,
     ): Boolean {
         chatStateCalls += Triple(peerJid, state, audience)
         return true
