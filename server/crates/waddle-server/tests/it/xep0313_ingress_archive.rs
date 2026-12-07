@@ -733,12 +733,9 @@ async fn assert_inbox_wire(
     use waddle_xmpp::xep::xep0430::{parse_inbox_entry_with_metadata, NS_INBOX, NS_WADDLE_INBOX};
     use waddle_xmpp::Stanza;
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared database pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database pool"),
     );
     let authority = Arc::new(fixture.authority().await);
     let state = websocket_state_with_ingress(pool, authority.clone()).await;

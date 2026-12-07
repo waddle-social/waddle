@@ -1,13 +1,13 @@
 use super::substrate::{expired_candidates, gc_candidate_batch, message_exists};
 use super::{
-    advance_frontier, authority, dialect_sql, flush_checkpoint, gc_expired_aliases, insert_sm_ref,
+    advance_frontier, authority, flush_checkpoint, gc_expired_aliases, insert_sm_ref,
     load_envelope, load_stream_checkpoint, lookup_wire_binding, receipts_complete, record_message,
     record_message_with_source, record_receipt, record_receipt_pooled, resolve_and_record_alias,
     terminalize_message, AliasGcBudget, AliasGcProgress, AliasResolution, CanonicalSourceBinding,
-    Database, DatabaseDriver, Duration, EffectReceiptKind, FrontierOutcome, IngressOrdinal,
-    IngressSubstrateError, Instant, MessageEnvelope, MessageKey, MessageWriteOutcome,
-    MucArchiveContext, NormalizedTarget, OriginId, SemanticDigest, SmIngressId, Transaction, Utc,
-    Uuid, WireHandledCount, ALIAS_RETENTION,
+    Database, Duration, EffectReceiptKind, FrontierOutcome, IngressOrdinal, IngressSubstrateError,
+    Instant, MessageEnvelope, MessageKey, MessageWriteOutcome, MucArchiveContext, NormalizedTarget,
+    OriginId, SemanticDigest, SmIngressId, Transaction, Utc, Uuid, WireHandledCount,
+    ALIAS_RETENTION,
 };
 use crate::ingress_substrate::EnteredTransaction;
 use std::time::Duration as StdDuration;
@@ -17,12 +17,10 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn open(driver: DatabaseDriver) -> Option<Self> {
-        let db = match driver {
-            DatabaseDriver::Sqlite => Database::in_memory("ingress-authority")
-                .await
-                .expect("open SQLite"),
-        };
+    async fn open() -> Option<Self> {
+        let db = Database::in_memory("ingress-authority")
+            .await
+            .expect("open SQLite");
         Some(Self { db })
     }
 
@@ -50,11 +48,9 @@ fn typed_envelope(body: &str) -> MessageEnvelope {
 }
 
 pub(super) async fn insert_stream(tx: &mut Transaction<'_>, id: SmIngressId) {
-    const POSTGRES: &str =
-        "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?::uuid, ?)";
     const SQLITE: &str = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?)";
     tx.execute(
-        dialect_sql(tx.driver(), POSTGRES, SQLITE),
+        SQLITE,
         crate::db_params![id.to_storage().to_string(), "authority-stream"],
     )
     .await
@@ -62,10 +58,9 @@ pub(super) async fn insert_stream(tx: &mut Transaction<'_>, id: SmIngressId) {
 }
 
 async fn insert_intent(tx: &mut Transaction<'_>, key: MessageKey, hash: [u8; 32]) {
-    const POSTGRES: &str = "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?::uuid, 0, 1, ?, 1, ?)";
     const SQLITE: &str = "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, '0', 1, ?, 1, ?)";
     tx.execute(
-        dialect_sql(tx.driver(), POSTGRES, SQLITE),
+        SQLITE,
         crate::db_params![key.to_storage().to_string(), hash.to_vec(), vec![1u8]],
     )
     .await
@@ -75,29 +70,21 @@ async fn insert_intent(tx: &mut Transaction<'_>, key: MessageKey, hash: [u8; 32]
 async fn insert_completed_remote_room_dispatch(tx: &mut Transaction<'_>, key: MessageKey) {
     let hash = vec![9u8; 32];
     tx.execute(
-        dialect_sql(
-            tx.driver(),
-            "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?::uuid, 0, 12, ?, 1, ?)",
-            "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, '0', 12, ?, 1, ?)",
-        ),
+        "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, '0', 12, ?, 1, ?)",
         crate::db_params![key.to_storage().to_string(), hash.clone(), vec![1u8]],
     )
     .await
     .expect("record remote room dispatch intent");
     tx.execute(
-        dialect_sql(
-            tx.driver(),
-            "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?::uuid, 12, ?)",
-            "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, 12, ?)",
-        ),
+        "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, 12, ?)",
         crate::db_params![key.to_storage().to_string(), hash],
     )
     .await
     .expect("fixture has completed the outbound relay dispatch");
 }
 
-async fn malformed_stored_envelope_fails_typed(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn malformed_stored_envelope_fails_typed() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -107,11 +94,10 @@ async fn malformed_stored_envelope_fails_typed(driver: DatabaseDriver) {
     record_message(&mut tx, key, &digest(), None)
         .await
         .expect("record row");
-    const POSTGRES: &str = "UPDATE ingress_messages SET envelope_version = 1, envelope = ? WHERE message_key = ?::uuid";
     const SQLITE: &str =
         "UPDATE ingress_messages SET envelope_version = 1, envelope = ? WHERE message_key = ?";
     tx.execute(
-        dialect_sql(tx.driver(), POSTGRES, SQLITE),
+        SQLITE,
         crate::db_params![vec![0u8, 128, 255], key.to_storage().to_string()],
     )
     .await
@@ -126,11 +112,11 @@ async fn malformed_stored_envelope_fails_typed(driver: DatabaseDriver) {
 
 #[tokio::test]
 async fn sqlite_malformed_stored_envelope_fails_typed() {
-    malformed_stored_envelope_fails_typed(DatabaseDriver::Sqlite).await;
+    malformed_stored_envelope_fails_typed().await;
 }
 
-async fn envelope_roundtrip(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn envelope_roundtrip() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -165,8 +151,8 @@ async fn envelope_roundtrip(driver: DatabaseDriver) {
     fixture.close().await;
 }
 
-async fn typed_envelope_retry_after_storage_roundtrip(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn typed_envelope_retry_after_storage_roundtrip() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -224,8 +210,8 @@ async fn typed_envelope_retry_after_storage_roundtrip(driver: DatabaseDriver) {
     fixture.close().await;
 }
 
-async fn wire_binding_unique(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn wire_binding_unique() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -275,8 +261,8 @@ async fn wire_binding_unique(driver: DatabaseDriver) {
     fixture.close().await;
 }
 
-async fn checkpoint_frontier(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn checkpoint_frontier() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let id = SmIngressId::new();
@@ -347,8 +333,8 @@ async fn checkpoint_frontier(driver: DatabaseDriver) {
     fixture.close().await;
 }
 
-async fn receipts_and_gc(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn receipts_and_gc() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -424,20 +410,20 @@ async fn receipts_and_gc(driver: DatabaseDriver) {
 }
 
 macro_rules! backend_test {
-    ($name:ident, $test:ident, $driver:ident) => {
+    ($name:ident, $test:ident $(,)?) => {
         #[tokio::test]
         async fn $name() {
-            $test(DatabaseDriver::$driver).await;
+            $test().await;
         }
     };
 }
-backend_test!(sqlite_envelope_roundtrip, envelope_roundtrip, Sqlite);
-backend_test!(sqlite_wire_binding_unique, wire_binding_unique, Sqlite);
-backend_test!(sqlite_checkpoint_frontier, checkpoint_frontier, Sqlite);
-backend_test!(sqlite_receipts_and_gc_cascade, receipts_and_gc, Sqlite);
+backend_test!(sqlite_envelope_roundtrip, envelope_roundtrip);
+backend_test!(sqlite_wire_binding_unique, wire_binding_unique);
+backend_test!(sqlite_checkpoint_frontier, checkpoint_frontier);
+backend_test!(sqlite_receipts_and_gc_cascade, receipts_and_gc);
 
-async fn alias_envelope_completion(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn alias_envelope_completion() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -502,8 +488,8 @@ enum AliasIdentityField {
     MalformedSender,
 }
 
-async fn alias_identity_mismatch_fails_closed(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn alias_identity_mismatch_fails_closed() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let mut tx = EnteredTransaction::from_fixture_transaction(
@@ -591,11 +577,10 @@ async fn alias_identity_mismatch_fails_closed(driver: DatabaseDriver) {
                 stored_sender = "not a jid".to_owned();
             }
         }
-        const POSTGRES: &str = "UPDATE ingress_origin_aliases SET sender_bare_jid = ?, target_kind = ?, target_jid = ?, origin_id = ? WHERE alias_key_hash = ?";
-        const SQLITE: &str = POSTGRES;
+        const SQLITE: &str = "UPDATE ingress_origin_aliases SET sender_bare_jid = ?, target_kind = ?, target_jid = ?, origin_id = ? WHERE alias_key_hash = ?";
         assert_eq!(
             tx.execute(
-                dialect_sql(tx.driver(), POSTGRES, SQLITE),
+                SQLITE,
                 crate::db_params![
                     stored_sender,
                     stored_target_kind,
@@ -630,19 +615,14 @@ async fn alias_identity_mismatch_fails_closed(driver: DatabaseDriver) {
     fixture.close().await;
 }
 
-backend_test!(
-    sqlite_alias_envelope_completion,
-    alias_envelope_completion,
-    Sqlite
-);
+backend_test!(sqlite_alias_envelope_completion, alias_envelope_completion,);
 backend_test!(
     sqlite_alias_identity_mismatch_fails_closed,
     alias_identity_mismatch_fails_closed,
-    Sqlite
 );
 
-async fn checkpoint_flush_never_regresses(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn checkpoint_flush_never_regresses() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let id = SmIngressId::new();
@@ -705,17 +685,15 @@ async fn checkpoint_flush_never_regresses(driver: DatabaseDriver) {
 backend_test!(
     sqlite_checkpoint_flush_never_regresses,
     checkpoint_flush_never_regresses,
-    Sqlite
 );
 
 backend_test!(
     sqlite_typed_envelope_retry_after_storage_roundtrip,
     typed_envelope_retry_after_storage_roundtrip,
-    Sqlite
 );
 
-async fn room_observer_owner_envelope_attachment(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn room_observer_owner_envelope_attachment() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -785,7 +763,7 @@ async fn room_observer_owner_envelope_attachment(driver: DatabaseDriver) {
 
 #[tokio::test]
 async fn sqlite_room_observer_owner_attaches_envelope_once() {
-    room_observer_owner_envelope_attachment(DatabaseDriver::Sqlite).await;
+    room_observer_owner_envelope_attachment().await;
 }
 
 #[test]
@@ -807,8 +785,8 @@ fn room_observer_envelope_codec_stores_maximum_body_and_subject_once() {
     assert_eq!(decoded.room_observer_request(), Some(message));
 }
 
-async fn gc_rechecks_pending_intents_under_canonical_lock(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn gc_rechecks_pending_intents_under_canonical_lock() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let key = MessageKey::new();
@@ -865,7 +843,7 @@ async fn gc_rechecks_pending_intents_under_canonical_lock(driver: DatabaseDriver
 
 #[tokio::test]
 async fn sqlite_gc_rechecks_pending_intents_under_canonical_lock() {
-    gc_rechecks_pending_intents_under_canonical_lock(DatabaseDriver::Sqlite).await;
+    gc_rechecks_pending_intents_under_canonical_lock().await;
 }
 
 fn pair_gc_budget() -> AliasGcBudget {
@@ -897,30 +875,18 @@ async fn seed_rejection_pair(
     record_message(tx, child, &digest(), None)
         .await
         .expect("child");
-    tx.execute(dialect_sql(tx.driver(),
-        "UPDATE ingress_messages SET terminal_at = ?::timestamptz, retention_eligible_at = ?::timestamptz WHERE message_key IN (?::uuid, ?::uuid)",
-        "UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE message_key IN (?, ?)"),
+    tx.execute("UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE message_key IN (?, ?)",
         crate::db_params![at.to_rfc3339(), at.to_rfc3339(), source.to_storage().to_string(), child.to_storage().to_string()]).await.expect("expire pair");
     tx.execute(
-        dialect_sql(
-            tx.driver(),
-            "UPDATE ingress_messages SET owner_decision = 0 WHERE message_key = ?::uuid",
-            "UPDATE ingress_messages SET owner_decision = 0 WHERE message_key = ?",
-        ),
+        "UPDATE ingress_messages SET owner_decision = 0 WHERE message_key = ?",
         crate::db_params![source.to_storage().to_string()],
     )
     .await
     .expect("undecided");
-    tx.execute(dialect_sql(tx.driver(),
-        "INSERT INTO ingress_owner_rejections (source_message_key, child_message_key) VALUES (?::uuid, ?::uuid)",
-        "INSERT INTO ingress_owner_rejections (source_message_key, child_message_key) VALUES (?, ?)"),
+    tx.execute("INSERT INTO ingress_owner_rejections (source_message_key, child_message_key) VALUES (?, ?)",
         crate::db_params![source.to_storage().to_string(), child.to_storage().to_string()]).await.expect("mapping");
     tx.execute(
-        dialect_sql(
-            tx.driver(),
-            "UPDATE ingress_messages SET owner_decision = 2 WHERE message_key = ?::uuid",
-            "UPDATE ingress_messages SET owner_decision = 2 WHERE message_key = ?",
-        ),
+        "UPDATE ingress_messages SET owner_decision = 2 WHERE message_key = ?",
         crate::db_params![source.to_storage().to_string()],
     )
     .await
@@ -929,10 +895,12 @@ async fn seed_rejection_pair(
 }
 
 async fn set_pair_tail(tx: &mut Transaction<'_>, key: MessageKey, at: chrono::DateTime<Utc>) {
-    tx.execute(dialect_sql(tx.driver(),
-        "UPDATE ingress_messages SET retention_eligible_at = ?::timestamptz WHERE message_key = ?::uuid",
-        "UPDATE ingress_messages SET retention_eligible_at = ? WHERE message_key = ?"),
-        crate::db_params![at.to_rfc3339(), key.to_storage().to_string()]).await.expect("set tail");
+    tx.execute(
+        "UPDATE ingress_messages SET retention_eligible_at = ? WHERE message_key = ?",
+        crate::db_params![at.to_rfc3339(), key.to_storage().to_string()],
+    )
+    .await
+    .expect("set tail");
 }
 
 async fn assert_pair_present(db: &Database, source: MessageKey, child: MessageKey) {
@@ -945,8 +913,8 @@ async fn assert_pair_present(db: &Database, source: MessageKey, child: MessageKe
     );
 }
 
-async fn pair_waits_for_both_tails(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn pair_waits_for_both_tails() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let now = Utc::now();
@@ -1008,13 +976,13 @@ async fn pair_waits_for_both_tails(driver: DatabaseDriver) {
 
 #[tokio::test]
 async fn sqlite_rejection_pair_waits_for_both_tails() {
-    pair_waits_for_both_tails(DatabaseDriver::Sqlite).await;
+    pair_waits_for_both_tails().await;
 }
 
 #[tokio::test]
 async fn sqlite_pending_archive_custody_protects_rejection_pair() {
     for protect_child in [false, true] {
-        let fixture = Fixture::open(DatabaseDriver::Sqlite).await.expect("SQLite");
+        let fixture = Fixture::open().await.expect("SQLite");
         let now = Utc::now();
         let expired = now - ALIAS_RETENTION - Duration::days(1);
         let mut tx = EnteredTransaction::from_fixture_transaction(
@@ -1129,7 +1097,7 @@ async fn sqlite_pending_archive_custody_protects_rejection_pair() {
 async fn sqlite_rejection_pair_blockers_do_not_enter_scan() {
     for blocker in ["receipt", "sm", "descendant"] {
         for block_child in [false, true] {
-            let fixture = Fixture::open(DatabaseDriver::Sqlite).await.expect("SQLite");
+            let fixture = Fixture::open().await.expect("SQLite");
             let now = Utc::now();
             let expired = now - ALIAS_RETENTION - Duration::days(1);
             let mut tx = EnteredTransaction::from_fixture_transaction(
@@ -1191,7 +1159,7 @@ async fn sqlite_rejection_pair_blockers_do_not_enter_scan() {
 
 #[tokio::test]
 async fn sqlite_blocked_pairs_do_not_starve_later_candidates() {
-    let fixture = Fixture::open(DatabaseDriver::Sqlite).await.expect("SQLite");
+    let fixture = Fixture::open().await.expect("SQLite");
     let now = Utc::now();
     let expired = now - ALIAS_RETENTION - Duration::days(1);
     let mut tx = EnteredTransaction::from_fixture_transaction(
@@ -1227,7 +1195,7 @@ async fn sqlite_blocked_pairs_do_not_starve_later_candidates() {
 
 #[tokio::test]
 async fn sqlite_pair_delete_rolls_back_after_child_and_readback_handles_lost_ack() {
-    let fixture = Fixture::open(DatabaseDriver::Sqlite).await.expect("SQLite");
+    let fixture = Fixture::open().await.expect("SQLite");
     let now = Utc::now();
     let expired = now - ALIAS_RETENTION - Duration::days(1);
     let mut tx = EnteredTransaction::from_fixture_transaction(
@@ -1273,8 +1241,8 @@ async fn sqlite_pair_delete_rolls_back_after_child_and_readback_handles_lost_ack
     fixture.close().await;
 }
 
-async fn gc_retains_bound_undecided_remote_source(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn gc_retains_bound_undecided_remote_source() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let source = MessageKey::new();
@@ -1305,11 +1273,7 @@ async fn gc_retains_bound_undecided_remote_source(driver: DatabaseDriver) {
         insert_completed_remote_room_dispatch(&mut tx, key).await;
     }
     tx.execute(
-        dialect_sql(
-            tx.driver(),
-            "UPDATE ingress_messages SET terminal_at = ?::timestamptz, retention_eligible_at = ?::timestamptz WHERE message_key IN (?::uuid, ?::uuid)",
-            "UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE message_key IN (?, ?)",
-        ),
+        "UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE message_key IN (?, ?)",
         crate::db_params![
             expired.clone(),
             expired,
@@ -1353,11 +1317,7 @@ async fn gc_retains_bound_undecided_remote_source(driver: DatabaseDriver) {
     );
     for decision in [0, 1] {
         tx.execute(
-            dialect_sql(
-                tx.driver(),
-                "UPDATE ingress_messages SET owner_decision = ? WHERE message_key = ?::uuid",
-                "UPDATE ingress_messages SET owner_decision = ? WHERE message_key = ?",
-            ),
+            "UPDATE ingress_messages SET owner_decision = ? WHERE message_key = ?",
             crate::db_params![decision, source.to_storage().to_string()],
         )
         .await
@@ -1384,14 +1344,12 @@ async fn gc_retains_bound_undecided_remote_source(driver: DatabaseDriver) {
 
 #[tokio::test]
 async fn sqlite_gc_retains_bound_undecided_remote_source() {
-    gc_retains_bound_undecided_remote_source(DatabaseDriver::Sqlite).await;
+    gc_retains_bound_undecided_remote_source().await;
 }
 
 #[tokio::test]
 async fn sqlite_pending_owner_sources_do_not_starve_a_full_gc_batch() {
-    let fixture = Fixture::open(DatabaseDriver::Sqlite)
-        .await
-        .expect("SQLite fixture");
+    let fixture = Fixture::open().await.expect("SQLite fixture");
     let principal = waddle_xmpp::auth::AuthenticatedPrincipalRef::new(
         "romeo@example.com".parse().expect("source JID"),
         waddle_xmpp::auth::AuthContextId::new(Uuid::new_v4()),

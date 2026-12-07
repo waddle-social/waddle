@@ -27,7 +27,7 @@ use jid::BareJid;
 use thiserror::Error;
 use tracing::{info, instrument};
 
-use crate::db::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use crate::db::{Database, DatabaseConfig, IntoParams};
 use crate::space_identity::SpaceNode;
 
 pub(crate) mod schema;
@@ -41,8 +41,8 @@ mod links;
 pub use links::build_channel_space_link_store;
 use links::decode_row;
 use links::ensure_sqlite_parent_dir;
-use links::infer_database_driver;
 use links::open_database;
+use links::require_sqlite_url;
 use links::sqlite_database_path;
 pub use links::ChannelSpaceLink;
 pub use links::ChannelSpaceLinkError;

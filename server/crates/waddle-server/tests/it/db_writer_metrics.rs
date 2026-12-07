@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use waddle_server::config::LineageConfig;
-use waddle_server::db::{lineage, Database, DatabaseConfig, DatabaseDriver};
+use waddle_server::db::{lineage, Database, DatabaseConfig};
 use waddle_server::ingress_uow::IngressUnitOfWork;
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
 use waddle_xmpp::telemetry::test_support;
@@ -19,7 +19,7 @@ fn here() -> &'static str {
 async fn ingress_transaction_is_labelled_with_its_outer_caller() {
     let guard = test_support::acquire().await;
     install_db_writer_observer();
-    let config = DatabaseConfig::new(DatabaseDriver::Sqlite, ":memory:");
+    let config = DatabaseConfig::new(":memory:");
     let db = Database::from_config("writer-metrics", &config)
         .await
         .expect("database");

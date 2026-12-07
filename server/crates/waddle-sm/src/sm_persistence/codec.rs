@@ -225,14 +225,9 @@ fn decode_occupancy_session(
 }
 
 /// Bound database values before the driver allocates a provenance buffer.
-pub(crate) fn bounded_provenance_projection(
-    driver: waddle_db::DatabaseDriver,
-    column: &str,
-) -> String {
+pub(crate) fn bounded_provenance_projection(column: &str) -> String {
     let max = waddle_xmpp::stream_management::MAX_SM_PROVENANCE_BYTES;
-    match driver {
-        waddle_db::DatabaseDriver::Sqlite => format!("CASE WHEN typeof({column}) = 'blob' AND length({column}) <= {max} THEN {column} ELSE NULL END"),
-    }
+    format!("CASE WHEN typeof({column}) = 'blob' AND length({column}) <= {max} THEN {column} ELSE NULL END")
 }
 
 fn decode_provenance(

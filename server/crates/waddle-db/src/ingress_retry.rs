@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{DatabaseDriver, DatabaseError, DatabaseErrorKind};
+use crate::{DatabaseError, DatabaseErrorKind};
 
 /// Sanitized driver error classification retained after database diagnostics are
 /// discarded at the ingress boundary.
@@ -95,12 +95,12 @@ pub fn is_database_timeout(error: &DatabaseError) -> bool {
 
 /// SQL shared by custody and fanout boundaries. Completion never expires;
 /// either in-flight phase excludes competing sinks only until its deadline.
-pub fn send_attempt_blocks_delivery(driver: DatabaseDriver) -> String {
-    let clock = database_clock(driver);
+pub fn send_attempt_blocks_delivery() -> String {
+    let clock = database_clock();
     format!("(state = 2 OR expires_at_ms > {clock})")
 }
 
-pub fn database_clock(_driver: DatabaseDriver) -> &'static str {
+pub fn database_clock() -> &'static str {
     "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 }
 

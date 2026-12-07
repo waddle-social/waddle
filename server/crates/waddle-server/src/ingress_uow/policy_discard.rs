@@ -27,9 +27,7 @@ impl EffectReceiptRepository {
         receipt: &EffectReceiptKey,
         reason: PolicyDiscardReason,
     ) -> Result<bool, IngressUowError> {
-        let sql = {
-            "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND policy_discard_reason = ?"
-        };
+        let sql = "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND policy_discard_reason = ?";
         let mut rows = tx
             .transaction_mut()
             .query(
@@ -53,16 +51,10 @@ impl EffectReceiptRepository {
         receipt: &EffectReceiptKey,
         reason: PolicyDiscardReason,
     ) -> Result<(), IngressUowError> {
-        let (transaction, prepared) = tx.prepared_parts();
-        let key_param = { "?" };
-        let receipts = crate::ingress_substrate::prepared_ingress_relation(
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::EffectReceipts,
-        );
-        let intents = crate::ingress_substrate::prepared_ingress_relation(
-            prepared,
-            crate::ingress_substrate::PreparedIngressRelation::Effects,
-        );
+        let transaction = tx.transaction_mut();
+        let key_param = "?";
+        let receipts = "ingress_effect_receipts";
+        let intents = "ingress_effect_intents";
         let sql = format!(
             "INSERT INTO {receipts} (message_key, kind, semantic_identity_hash, policy_discard_reason) SELECT message_key, kind, semantic_identity_hash, ? FROM {intents} WHERE message_key = {key_param} AND kind = ? AND semantic_identity_hash = ? ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING"
         );

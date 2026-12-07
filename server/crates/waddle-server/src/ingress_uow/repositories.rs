@@ -21,7 +21,7 @@ use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage, MamTxStoreOutcome};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp_core::xep0359::OriginId;
 
-use crate::db::{Database, DatabaseDriver};
+use crate::db::Database;
 use crate::ingress_substrate::{
     self, EffectReceiptKind, MessageEnvelope, MessageWriteOutcome, TerminalizeOutcome,
 };
@@ -121,18 +121,11 @@ impl InboxRepository {
             thread.as_ref(),
         )
         .await?;
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         let entry = if apply {
-            crate::inbox::upsert_in_prepared_transaction(
-                tx,
-                prepared,
-                user,
-                entry,
-                increment_unread,
-            )
-            .await?
+            crate::inbox::upsert_in_prepared_transaction(tx, user, entry, increment_unread).await?
         } else {
-            crate::inbox::get_in_prepared_transaction(tx, prepared, user, &entry).await?
+            crate::inbox::get_in_prepared_transaction(tx, user, &entry).await?
         };
         Ok((entry, apply))
     }
@@ -203,8 +196,8 @@ impl CanonicalMessageRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<bool, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::lock_message_for_child_in_prepared_transaction(tx, prepared, message_key)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::lock_message_for_child_in_prepared_transaction(tx, message_key)
             .await
             .map_err(|error| match error {
                 ingress_substrate::IngressSubstrateError::Timeout => IngressUowError::Timeout,
@@ -217,7 +210,7 @@ impl CanonicalMessageRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<bool, IngressUowError> {
-        let (tx, _prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         let sql = {
             "SELECT 1 FROM ingress_messages WHERE message_key = ? AND terminal_at IS NOT NULL"
                 .to_owned()
@@ -237,10 +230,9 @@ impl CanonicalMessageRepository {
         digest: &SemanticDigest,
         envelope: Option<&MessageEnvelope>,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         ingress_substrate::record_message_in_prepared_transaction(
             tx,
-            prepared,
             message_key,
             digest,
             envelope,
@@ -255,11 +247,7 @@ impl CanonicalMessageRepository {
         room: &BareJid,
         coordinates: waddle_xmpp::muc::durable::RoomCommittedCoordinates,
     ) -> Result<(), IngressUowError> {
-        let sql = dialect_sql(
-            transaction,
-            "SELECT lifecycle_id, revision FROM clustering_muc_rooms WHERE room_jid = ? FOR SHARE NOWAIT",
-            "SELECT lifecycle_id, revision FROM clustering_muc_rooms WHERE room_jid = ?",
-        );
+        let sql = "SELECT lifecycle_id, revision FROM clustering_muc_rooms WHERE room_jid = ?";
         let mut rows = transaction
             .transaction_mut()
             .query(sql, crate::db_params![room.to_string()])
@@ -283,23 +271,18 @@ impl CanonicalMessageRepository {
         message_key: MessageKey,
         envelope: &MessageEnvelope,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::record_room_envelope_in_prepared_transaction(
-            tx,
-            prepared,
-            message_key,
-            envelope,
-        )
-        .await
-        .map_err(Into::into)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::record_room_envelope_in_prepared_transaction(tx, message_key, envelope)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn load_envelope(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<Option<MessageEnvelope>, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::load_envelope_in_prepared_transaction(tx, prepared, message_key)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::load_envelope_in_prepared_transaction(tx, message_key)
             .await
             .map_err(Into::into)
     }
@@ -309,8 +292,8 @@ impl CanonicalMessageRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<DateTime<Utc>, IngressUowError> {
-        let (tx, _prepared) = transaction.prepared_parts();
-        let sql = { "SELECT created_at FROM ingress_messages WHERE message_key = ?".to_owned() };
+        let tx = transaction.transaction_mut();
+        let sql = "SELECT created_at FROM ingress_messages WHERE message_key = ?".to_owned();
         let mut rows = tx
             .query(
                 &sql,
@@ -335,9 +318,9 @@ impl CanonicalMessageRepository {
         digest: &SemanticDigest,
         mint: impl FnOnce() -> MessageKey,
     ) -> Result<AliasResolution, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         ingress_substrate::resolve_alias_in_prepared_transaction(
-            tx, prepared, sender, target, origin_id, digest, None, mint,
+            tx, sender, target, origin_id, digest, None, mint,
         )
         .await
         .map_err(Into::into)
@@ -354,10 +337,9 @@ impl CanonicalMessageRepository {
         origin_id: &OriginId,
         digest: &SemanticDigest,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         ingress_substrate::assert_relayed_alias_in_prepared_transaction(
             tx,
-            prepared,
             message_key,
             sender,
             target,
@@ -376,10 +358,8 @@ impl CanonicalMessageRepository {
         if !Self::lock(transaction, message_key).await? {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
-        let (tx, _prepared) = transaction.prepared_parts();
-        let sql = {
-            "UPDATE ingress_messages SET terminal_at = NULL, retention_eligible_at = NULL WHERE message_key = ? AND terminal_at IS NOT NULL".to_owned()
-        };
+        let tx = transaction.transaction_mut();
+        let sql = "UPDATE ingress_messages SET terminal_at = NULL, retention_eligible_at = NULL WHERE message_key = ? AND terminal_at IS NOT NULL".to_owned();
         tx.execute(
             &sql,
             crate::db_params![message_key.to_storage().to_string()],
@@ -393,10 +373,9 @@ impl CanonicalMessageRepository {
         message_key: MessageKey,
         proven_terminal_at: DateTime<Utc>,
     ) -> Result<TerminalizeOutcome, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         ingress_substrate::terminalize_message_in_prepared_transaction(
             tx,
-            prepared,
             message_key,
             proven_terminal_at,
         )
@@ -417,10 +396,9 @@ impl SmIngressRepository {
         wire_h: WireHandledCount,
         message_key: MessageKey,
     ) -> Result<MessageWriteOutcome, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         ingress_substrate::insert_sm_ref_in_prepared_transaction(
             tx,
-            prepared,
             sm_ingress_id,
             ordinal,
             wire_h,
@@ -435,15 +413,10 @@ impl SmIngressRepository {
         sm_ingress_id: SmIngressId,
         wire_h: WireHandledCount,
     ) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::lookup_wire_binding_in_prepared_transaction(
-            tx,
-            prepared,
-            sm_ingress_id,
-            wire_h,
-        )
-        .await
-        .map_err(Into::into)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::lookup_wire_binding_in_prepared_transaction(tx, sm_ingress_id, wire_h)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn lookup(
@@ -451,9 +424,8 @@ impl SmIngressRepository {
         sm_ingress_id: SmIngressId,
         ordinal: IngressOrdinal,
     ) -> Result<Option<MessageKey>, IngressUowError> {
-        const POSTGRES: &str = "SELECT message_key::text FROM ingress_sm_refs WHERE sm_ingress_id = ?::uuid AND ingress_ordinal = ?::numeric";
         const SQLITE: &str = "SELECT message_key FROM ingress_sm_refs WHERE sm_ingress_id = ? AND ingress_ordinal = ?";
-        let sql = dialect_sql(transaction, POSTGRES, SQLITE);
+        let sql = SQLITE;
         lookup_message_key(
             transaction,
             sql,
@@ -472,9 +444,8 @@ impl SmIngressRepository {
         sm_ingress_id: SmIngressId,
         limit: u32,
     ) -> Result<Vec<(IngressOrdinal, MessageKey)>, IngressUowError> {
-        const POSTGRES: &str = "SELECT ingress_ordinal::text, message_key::text FROM ingress_sm_refs WHERE sm_ingress_id = ?::uuid ORDER BY ingress_ordinal LIMIT ?";
         const SQLITE: &str = "SELECT ingress_ordinal, message_key FROM ingress_sm_refs WHERE sm_ingress_id = ? ORDER BY ingress_ordinal LIMIT ?";
-        let sql = dialect_sql(transaction, POSTGRES, SQLITE);
+        let sql = SQLITE;
         let mut rows = transaction
             .transaction_mut()
             .query(
@@ -509,7 +480,7 @@ impl SmIngressRepository {
         if let Some(key) = message_key {
             CanonicalMessageRepository::lock(transaction, key).await?;
         }
-        let (tx, _prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         let deleted = {
             const SQLITE: &str =
                 "DELETE FROM ingress_sm_refs WHERE sm_ingress_id = ? AND ingress_ordinal = ?";
@@ -543,19 +514,10 @@ impl SmIngressStreamRepository {
         stream_id: &SmSessionId,
         id: SmIngressId,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::SmStreams,
-            (
-                "INSERT INTO ",
-                " (sm_ingress_id, stream_id) VALUES (?::uuid, ?) ON CONFLICT (stream_id) DO NOTHING",
-            ),
-            "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING",
-        );
+        let tx = transaction.transaction_mut();
+        let sql = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING";
         tx.execute(
-            &sql,
+            sql,
             crate::db_params![id.to_storage().to_string(), stream_id.as_str().to_owned()],
         )
         .await?;
@@ -590,23 +552,13 @@ impl SmIngressStreamRepository {
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
     ) -> Result<SmIngressId, IngressUowError> {
-        const POSTGRES: (&str, &str) = (
-            "INSERT INTO ",
-            " (sm_ingress_id, stream_id) VALUES (?::uuid, ?) ON CONFLICT (stream_id) DO NOTHING",
-        );
         const SQLITE: &str = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING";
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         let minted = SmIngressId::new();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::SmStreams,
-            POSTGRES,
-            SQLITE,
-        );
+        let sql = SQLITE;
         let inserted = tx
             .execute(
-                &sql,
+                sql,
                 crate::db_params![
                     minted.to_storage().to_string(),
                     stream_id.as_str().to_string()
@@ -616,19 +568,11 @@ impl SmIngressStreamRepository {
         if inserted == 1 {
             return Ok(minted);
         }
-        const SELECT_POSTGRES: (&str, &str) =
-            ("SELECT sm_ingress_id::text FROM ", " WHERE stream_id = ?");
         const SELECT_SQLITE: &str =
             "SELECT sm_ingress_id FROM ingress_sm_streams WHERE stream_id = ?";
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::SmStreams,
-            SELECT_POSTGRES,
-            SELECT_SQLITE,
-        );
+        let sql = SELECT_SQLITE;
         let mut rows = tx
-            .query(&sql, crate::db_params![stream_id.as_str().to_string()])
+            .query(sql, crate::db_params![stream_id.as_str().to_string()])
             .await?;
         let stored: String = rows
             .next()
@@ -653,21 +597,11 @@ impl SmIngressStreamRepository {
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
     ) -> Result<Option<(SmIngressId, u64)>, IngressUowError> {
-        const POSTGRES: (&str, &str) = (
-            "SELECT sm_ingress_id::text, handled_ordinal::text FROM ",
-            " WHERE stream_id = ? FOR UPDATE",
-        );
         const SQLITE: &str = "SELECT sm_ingress_id, CAST(handled_ordinal AS TEXT) FROM ingress_sm_streams WHERE stream_id = ?";
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::SmStreams,
-            POSTGRES,
-            SQLITE,
-        );
+        let tx = transaction.transaction_mut();
+        let sql = SQLITE;
         let mut rows = tx
-            .query(&sql, crate::db_params![stream_id.as_str().to_string()])
+            .query(sql, crate::db_params![stream_id.as_str().to_string()])
             .await?;
         let Some(row) = rows.next().await? else {
             return Ok(None);
@@ -688,43 +622,18 @@ impl SmIngressStreamRepository {
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
     ) -> Result<Option<SmIngressId>, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        Self::lookup_unclaimed_in_transaction(tx, prepared, stream_id).await
-    }
-
-    /// Retirement still uses unqualified scans, deletion and retention refresh.
-    /// Keep its lookup on the same legacy path until that whole closure is qualified.
-    pub(crate) async fn lookup_unclaimed_for_retirement(
-        transaction: &mut IngressUowTransaction<'_>,
-        stream_id: &SmSessionId,
-    ) -> Result<Option<SmIngressId>, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        // Retirement's ref scan and stream delete are unqualified, so the
-        // lookup they act on stays unqualified too. Only the definer-API
-        // candidate routes it through its function.
-        let prepared = prepared.filter(|prepared| prepared.uses_definer_api_candidate());
-        Self::lookup_unclaimed_in_transaction(tx, prepared, stream_id).await
+        let tx = transaction.transaction_mut();
+        Self::lookup_unclaimed_in_transaction(tx, stream_id).await
     }
 
     async fn lookup_unclaimed_in_transaction(
         tx: &mut Transaction<'_>,
-        prepared: Option<&ingress_substrate::PreparedAttestedReceiptWriter>,
         stream_id: &SmSessionId,
     ) -> Result<Option<SmIngressId>, IngressUowError> {
-        const POSTGRES: (&str, &str) = (
-            "SELECT sm_ingress_id::text FROM ",
-            " WHERE stream_id = ? FOR UPDATE",
-        );
         const SQLITE: &str = "SELECT sm_ingress_id FROM ingress_sm_streams WHERE stream_id = ?";
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::SmStreams,
-            POSTGRES,
-            SQLITE,
-        );
+        let sql = SQLITE;
         let mut rows = tx
-            .query(&sql, crate::db_params![stream_id.as_str().to_string()])
+            .query(sql, crate::db_params![stream_id.as_str().to_string()])
             .await?;
         let Some(row) = rows.next().await? else {
             return Ok(None);
@@ -743,10 +652,9 @@ impl SmIngressStreamRepository {
         offered: IngressOrdinal,
         checkpoint_h: WireHandledCount,
     ) -> Result<FrontierOutcome, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         ingress_substrate::advance_frontier_in_prepared_transaction(
             tx,
-            prepared,
             sm_ingress_id,
             offered,
             checkpoint_h,
@@ -760,8 +668,8 @@ impl SmIngressStreamRepository {
         sm_ingress_id: SmIngressId,
         h: WireHandledCount,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::flush_checkpoint_in_prepared_transaction(tx, prepared, sm_ingress_id, h)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::flush_checkpoint_in_prepared_transaction(tx, sm_ingress_id, h)
             .await
             .map_err(Into::into)
     }
@@ -770,21 +678,17 @@ impl SmIngressStreamRepository {
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
     ) -> Result<Option<WireHandledCount>, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::load_stream_checkpoint_in_prepared_transaction(
-            tx,
-            prepared,
-            sm_ingress_id,
-        )
-        .await
-        .map_err(Into::into)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::load_stream_checkpoint_in_prepared_transaction(tx, sm_ingress_id)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn delete_unclaimed(
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
     ) -> Result<u64, IngressUowError> {
-        let (tx, _prepared) = transaction.prepared_parts();
+        let tx = transaction.transaction_mut();
         tx.execute(
             "DELETE FROM ingress_sm_streams WHERE stream_id = ?",
             crate::db_params![stream_id.as_str().to_string()],
@@ -805,11 +709,7 @@ impl EffectReceiptRepository {
         kind: EffectReceiptKind,
         hash: &[u8; 32],
     ) -> Result<bool, IngressUowError> {
-        let _driver = transaction.transaction_mut().driver();
-        let _schema = receipt_schema(transaction);
-        let sql = {
-            "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?".to_owned()
-        };
+        let sql = "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?".to_owned();
         let mut rows = transaction
             .transaction_mut()
             .query(
@@ -830,41 +730,18 @@ impl EffectReceiptRepository {
         kind: EffectReceiptKind,
         hash: &[u8; 32],
     ) -> Result<(), IngressUowError> {
-        let schema = receipt_schema(transaction).map(str::to_owned);
-        if let Some(schema) = schema {
-            ingress_substrate::record_receipt_in_prepared_transaction(
-                transaction.transaction_mut(),
-                message_key,
-                kind,
-                hash,
-                Some(&schema),
-            )
-            .await?;
-            Ok(())
-        } else {
-            ingress_substrate::record_receipt(
-                transaction.transaction_mut(),
-                message_key,
-                kind,
-                hash,
-            )
+        ingress_substrate::record_receipt(transaction.transaction_mut(), message_key, kind, hash)
             .await
             .map_err(Into::into)
-        }
     }
 
     pub async fn receipts_complete(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<bool, IngressUowError> {
-        let schema = receipt_schema(transaction).map(str::to_owned);
-        ingress_substrate::receipts_complete_in_schema(
-            transaction.transaction_mut(),
-            message_key,
-            schema.as_deref(),
-        )
-        .await
-        .map_err(Into::into)
+        ingress_substrate::receipts_complete(transaction.transaction_mut(), message_key)
+            .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn receipts_complete_on_transaction(
@@ -881,8 +758,6 @@ impl EffectReceiptRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<Vec<EffectReceiptKey>, IngressUowError> {
-        let _driver = transaction.transaction_mut().driver();
-        let _schema = receipt_schema(transaction);
         let sql = {
             "SELECT kind, semantic_identity_hash FROM ingress_effect_receipts WHERE message_key = ?"
                 .to_owned()
@@ -980,25 +855,16 @@ impl EffectIntentRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Messages,
-            ("SELECT 1 FROM ", " WHERE message_key = ?::uuid FOR UPDATE"),
-            "SELECT 1 FROM ingress_messages WHERE message_key = ?",
-        );
+        let tx = transaction.transaction_mut();
+        let sql = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
         let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![message_key.to_storage().to_string()],
-            )
+            .query(sql, crate::db_params![message_key.to_storage().to_string()])
             .await?;
         if rows.next().await?.is_none() {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
         drop(rows);
-        Ok(load_effects(tx, prepared, message_key)
+        Ok(load_effects(tx, message_key)
             .await?
             .into_iter()
             .map(|row| row.intent)
@@ -1011,8 +877,8 @@ impl EffectIntentRepository {
         planned: &[IngressEffectIntent],
         existing_authority: bool,
     ) -> Result<ReconcileVerdict, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        Self::reconcile_prepared(tx, prepared, message_key, planned, existing_authority).await
+        let tx = transaction.transaction_mut();
+        Self::reconcile_prepared(tx, message_key, planned, existing_authority).await
     }
 
     #[cfg(test)]
@@ -1022,28 +888,18 @@ impl EffectIntentRepository {
         planned: &[IngressEffectIntent],
         existing_authority: bool,
     ) -> Result<ReconcileVerdict, IngressUowError> {
-        Self::reconcile_prepared(transaction, None, message_key, planned, existing_authority).await
+        Self::reconcile_prepared(transaction, message_key, planned, existing_authority).await
     }
 
     async fn reconcile_prepared(
         transaction: &mut EnteredTransaction<'_>,
-        prepared: Option<&ingress_substrate::PreparedAttestedReceiptWriter>,
         message_key: MessageKey,
         planned: &[IngressEffectIntent],
         existing_authority: bool,
     ) -> Result<ReconcileVerdict, IngressUowError> {
-        let sql = ingress_substrate::prepared_ingress_sql(
-            transaction.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Messages,
-            ("SELECT 1 FROM ", " WHERE message_key = ?::uuid FOR UPDATE"),
-            "SELECT 1 FROM ingress_messages WHERE message_key = ?",
-        );
+        let sql = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
         let mut message = transaction
-            .query(
-                &sql,
-                crate::db_params![message_key.to_storage().to_string()],
-            )
+            .query(sql, crate::db_params![message_key.to_storage().to_string()])
             .await?;
         if message.next().await?.is_none() {
             return Err(IngressUowError::EffectIntentMessageMissing);
@@ -1051,14 +907,11 @@ impl EffectIntentRepository {
         drop(message);
 
         let planned = canonical_effects(planned)?;
-        let recorded = load_effects(transaction, prepared, message_key).await?;
-        if let Some(manifest) = ingress_substrate::load_envelope_in_prepared_transaction(
-            transaction,
-            prepared,
-            message_key,
-        )
-        .await?
-        .and_then(|envelope| envelope.room_manifest().cloned())
+        let recorded = load_effects(transaction, message_key).await?;
+        if let Some(manifest) =
+            ingress_substrate::load_envelope_in_prepared_transaction(transaction, message_key)
+                .await?
+                .and_then(|envelope| envelope.room_manifest().cloned())
         {
             // Deferred system archives seal before their position is assigned.
             // Only a None -> stored ordinal refinement may differ from that
@@ -1098,13 +951,12 @@ impl EffectIntentRepository {
         if !omissions.is_empty() {
             ingress_substrate::invalidate_retention_in_prepared_transaction(
                 transaction,
-                prepared,
                 message_key,
             )
             .await?;
         }
         for intent in omissions {
-            insert_effect(transaction, prepared, message_key, ordinal, intent).await?;
+            insert_effect(transaction, message_key, ordinal, intent).await?;
             ordinal = ordinal
                 .checked_add(1)
                 .ok_or(IngressUowError::EffectIntentOrdinalOverflow)?;
@@ -1137,24 +989,11 @@ fn canonical_effects(
 
 async fn load_effects(
     transaction: &mut Transaction<'_>,
-    prepared: Option<&ingress_substrate::PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
 ) -> Result<Vec<RecordedEffect>, IngressUowError> {
-    let sql = ingress_substrate::prepared_ingress_sql(
-        transaction.driver(),
-        prepared,
-        ingress_substrate::PreparedIngressRelation::Effects,
-        (
-            "SELECT kind::int, semantic_identity_hash, effect_ordinal::text, payload_version::int, payload FROM ",
-            " WHERE message_key = ?::uuid ORDER BY effect_ordinal",
-        ),
-        "SELECT kind, semantic_identity_hash, CAST(effect_ordinal AS TEXT), payload_version, payload FROM ingress_effect_intents WHERE message_key = ? ORDER BY effect_ordinal",
-    );
+    let sql = "SELECT kind, semantic_identity_hash, CAST(effect_ordinal AS TEXT), payload_version, payload FROM ingress_effect_intents WHERE message_key = ? ORDER BY effect_ordinal";
     let mut rows = transaction
-        .query(
-            &sql,
-            crate::db_params![message_key.to_storage().to_string()],
-        )
+        .query(sql, crate::db_params![message_key.to_storage().to_string()])
         .await?;
     let mut recorded = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -1406,25 +1245,15 @@ fn inbox_omission_is_recorded_audience(
 
 async fn insert_effect(
     transaction: &mut EnteredTransaction<'_>,
-    prepared: Option<&ingress_substrate::PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     ordinal: u64,
     intent: &IngressEffectIntent,
 ) -> Result<(), IngressUowError> {
     let (kind, payload) = intent.with_encoded_v1(|kind, payload| (kind, payload.to_vec()))?;
-    let sql = ingress_substrate::prepared_ingress_sql(
-        transaction.driver(),
-        prepared,
-        ingress_substrate::PreparedIngressRelation::Effects,
-        (
-            "INSERT INTO ",
-            " (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?::uuid, ?::numeric, ?, ?, 1, ?)",
-        ),
-        "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, ?, ?, ?, 1, ?)",
-    );
+    let sql = "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, ?, ?, ?, 1, ?)";
     transaction
         .execute(
-            &sql,
+            sql,
             crate::db_params![
                 message_key.to_storage().to_string(),
                 ordinal.to_string(),
@@ -1458,22 +1287,12 @@ impl PrincipalRepository {
         transaction: &mut IngressUowTransaction<'_>,
         principal: &AuthenticatedPrincipalRef,
     ) -> Result<PrincipalAssertion, IngressUowError> {
-        const POSTGRES: (&str, &str) = (
-            "SELECT expires_at FROM ",
-            " WHERE user_jid = ? AND auth_context_id = ? AND auth_context_version = ? AND principal_auth_epoch = ? FOR SHARE",
-        );
         const SQLITE: &str = "SELECT expires_at FROM sessions WHERE user_jid = ? AND auth_context_id = ? AND auth_context_version = ? AND principal_auth_epoch = ?";
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Sessions,
-            POSTGRES,
-            SQLITE,
-        );
+        let tx = transaction.transaction_mut();
+        let sql = SQLITE;
         let mut rows = tx
             .query(
-                &sql,
+                sql,
                 crate::db_params![
                     principal.bare_jid().to_string(),
                     principal.auth_context_id().as_uuid().to_string(),
@@ -1523,15 +1342,10 @@ impl DeliveryEffectRepository {
         delivery_key: DeliveryKey,
         message_key: MessageKey,
     ) -> Result<MessageWriteOutcome, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        ingress_substrate::record_delivery_in_prepared_transaction(
-            tx,
-            prepared,
-            delivery_key,
-            message_key,
-        )
-        .await
-        .map_err(Into::into)
+        let tx = transaction.transaction_mut();
+        ingress_substrate::record_delivery_in_prepared_transaction(tx, delivery_key, message_key)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn lookup(
@@ -1539,40 +1353,13 @@ impl DeliveryEffectRepository {
         delivery_key: DeliveryKey,
     ) -> Result<Option<MessageKey>, IngressUowError> {
         const SQLITE: &str = "SELECT message_key FROM ingress_deliveries WHERE delivery_key = ?";
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Deliveries,
-            (
-                "SELECT message_key::text FROM ",
-                " WHERE delivery_key = ?::uuid",
-            ),
-            SQLITE,
-        );
         lookup_message_key(
             transaction,
-            &sql,
+            SQLITE,
             crate::db_params![delivery_key.to_storage().to_string()],
         )
         .await
     }
-}
-
-fn dialect_sql(
-    transaction: &mut IngressUowTransaction<'_>,
-    _postgres: &'static str,
-    sqlite: &'static str,
-) -> &'static str {
-    match transaction.transaction_mut().driver() {
-        DatabaseDriver::Sqlite => sqlite,
-    }
-}
-
-fn receipt_schema<'transaction, 'database>(
-    transaction: &'transaction IngressUowTransaction<'database>,
-) -> Option<&'transaction str> {
-    transaction.receipt_schema()
 }
 
 #[cfg(test)]

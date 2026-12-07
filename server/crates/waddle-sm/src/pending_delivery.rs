@@ -44,7 +44,7 @@ use waddle_xmpp::registry::{ConnectionRegistry, SendResult};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::xep0359::StanzaId;
 
-use waddle_db::{Database, DatabaseDriver, IntoParams};
+use waddle_db::{Database, IntoParams};
 
 mod codec;
 pub mod database;

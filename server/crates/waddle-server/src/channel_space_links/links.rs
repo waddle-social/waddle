@@ -8,7 +8,7 @@ use super::Error;
 use super::Path;
 use super::SpaceNode;
 use super::{info, instrument};
-use super::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use super::{Database, DatabaseConfig, IntoParams};
 
 /// Typed payload for a row in `channel_space_links`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +118,7 @@ impl DatabaseChannelSpaceLinkStore {
     pub async fn initialize_owner(db: Database) -> Result<Self, ChannelSpaceLinkError> {
         let store = Self { db };
         schema::initialize(&store).await?;
-        info!(driver = ?store.db.driver(), "Channel-space link storage initialized");
+        info!("Channel-space link storage initialized");
         Ok(store)
     }
 
@@ -167,10 +167,10 @@ pub(in crate::channel_space_links) async fn open_database(
     database_url: &str,
 ) -> Result<Database, ChannelSpaceLinkError> {
     super::ensure_sqlite_parent_dir(database_url)?;
-    let driver = super::infer_database_driver(database_url)?;
+    super::require_sqlite_url(database_url)?;
     Database::from_config(
         "channel_space_links",
-        &DatabaseConfig::new(driver, database_url.to_string()),
+        &DatabaseConfig::new(database_url.to_string()),
     )
     .await
     .map_err(|error| ChannelSpaceLinkError::Storage(error.to_string()))
@@ -370,12 +370,12 @@ impl ChannelSpaceLinkStore for DatabaseChannelSpaceLinkStore {
     }
 }
 
-pub(in crate::channel_space_links) fn infer_database_driver(
+pub(in crate::channel_space_links) fn require_sqlite_url(
     database_url: &str,
-) -> Result<DatabaseDriver, ChannelSpaceLinkError> {
+) -> Result<(), ChannelSpaceLinkError> {
     let lower = database_url.to_ascii_lowercase();
     if lower.starts_with("sqlite:") {
-        return Ok(DatabaseDriver::Sqlite);
+        return Ok(());
     }
     Err(ChannelSpaceLinkError::Storage(format!(
         "unsupported channel_space_links database URL '{database_url}': expected sqlite:"

@@ -120,17 +120,13 @@ async fn sqlite_ingress_cancelled_dm_call_offer_replays_and_receipts_once() {
 async fn fail_call_receipt(fixture: &IngressFixture, receipt: &EffectReceiptKey) {
     // SQL literals encode storage bytes, never an XMPP payload.
     let hash = hex::encode(receipt.semantic_identity_hash);
-    match fixture.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => {
-            fixture.execute(&format!("CREATE TRIGGER fail_call_receipt BEFORE INSERT ON ingress_effect_receipts WHEN NEW.semantic_identity_hash = X'{hash}' BEGIN SELECT RAISE(FAIL, 'injected call receipt failure'); END"), ()).await;
-        }
+    {
+        fixture.execute(&format!("CREATE TRIGGER fail_call_receipt BEFORE INSERT ON ingress_effect_receipts WHEN NEW.semantic_identity_hash = X'{hash}' BEGIN SELECT RAISE(FAIL, 'injected call receipt failure'); END"), ()).await;
     }
 }
 
 async fn allow_call_receipt(fixture: &IngressFixture) {
-    let sql = match fixture.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => "DROP TRIGGER fail_call_receipt",
-    };
+    let sql = "DROP TRIGGER fail_call_receipt";
     fixture.execute(sql, ()).await;
 }
 

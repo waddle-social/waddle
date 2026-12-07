@@ -1,6 +1,5 @@
 use super::{archive_plan, commit_submission, IngressEffectIntent, IngressFixture};
 use chrono::{DateTime, Duration, Utc};
-use waddle_server::db::DatabaseDriver;
 use waddle_server::ingress::execute::execute_effects;
 use waddle_server::ingress::{Deps, ImmediateSink};
 use waddle_server::ingress_substrate::receipt_complete_nonterminal_keys;
@@ -28,11 +27,7 @@ async fn receipt_complete_message(fixture: &IngressFixture, origin: &str) -> Mes
 }
 
 async fn set_created_at(fixture: &IngressFixture, key: MessageKey, at: DateTime<Utc>) {
-    let sql = match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?"
-        }
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
     fixture
         .execute(
             sql,
@@ -82,9 +77,7 @@ async fn bounded_keyset_scan(fixture: IngressFixture) {
     set_created_at(&fixture, missing, old - Duration::seconds(1)).await;
 
     // Epoch-one readers use the same query and retain the keyset semantics.
-    let activation = match fixture.db.driver() {
-        DatabaseDriver::Sqlite => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1",
-    };
+    let activation = "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1";
     fixture
         .execute(
             activation,

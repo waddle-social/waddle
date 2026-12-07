@@ -144,7 +144,7 @@ impl CallTeardownOutboxStore {
         // row pure noise. A racing duplicate insert is harmless.
         // Null-safe equality is spelled per driver: the host SQLite may
         // predate `IS NOT DISTINCT FROM` (3.39), so SQLite uses `IS`.
-        let ns = crate::db::null_safe_eq(self.db.driver());
+        let ns = crate::db::null_safe_eq();
         let mut existing = connection
             .query(
                 &format!(

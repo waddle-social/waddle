@@ -311,10 +311,8 @@ async fn exercise_rollback(storage: &DatabasePubSubStorage) {
         .row_count("pubsub_push_publications")
         .await
         .expect("marker baseline");
-    match storage.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => {
-            storage.execute("CREATE TRIGGER fail_push_item BEFORE INSERT ON pubsub_items BEGIN SELECT RAISE(ABORT, 'injected item failure'); END", ()).await.expect("inject failure");
-        }
+    {
+        storage.execute("CREATE TRIGGER fail_push_item BEFORE INSERT ON pubsub_items BEGIN SELECT RAISE(ABORT, 'injected item failure'); END", ()).await.expect("inject failure");
     }
     let version = PublicationVersion::try_new(1, uuid::Uuid::new_v4()).expect("version");
     let payload = item("approved", "same");
@@ -334,12 +332,10 @@ async fn exercise_rollback(storage: &DatabasePubSubStorage) {
         .await
         .expect("items")
         .is_empty());
-    match storage.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => storage
-            .execute("DROP TRIGGER fail_push_item", ())
-            .await
-            .expect("remove injection"),
-    };
+    storage
+        .execute("DROP TRIGGER fail_push_item", ())
+        .await
+        .expect("remove injection");
     assert!(matches!(
         storage
             .publish_push_item_versioned(&service, &publisher, &node, &payload, version)
@@ -475,11 +471,8 @@ async fn assert_digest_only_metadata(
     service: &BareJid,
     node: &PublicationNode,
 ) {
-    let column_query = match storage.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => {
-            "SELECT name FROM pragma_table_info('pubsub_push_publications') ORDER BY name"
-        }
-    };
+    let column_query =
+        "SELECT name FROM pragma_table_info('pubsub_push_publications') ORDER BY name";
     let mut rows = storage
         .query(column_query, ())
         .await

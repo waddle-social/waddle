@@ -7,9 +7,7 @@ use crate::space_identity::projected_space_node_from_jid_text;
 pub(super) async fn initialize(
     store: &DatabaseChannelSpaceLinkStore,
 ) -> Result<(), ChannelSpaceLinkError> {
-    match store.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => initialize_sqlite(store).await,
-    }
+    initialize_sqlite(store).await
 }
 
 async fn backfill_space_node_from_jid(
@@ -73,7 +71,7 @@ async fn add_column_if_missing(
 async fn initialize_sqlite(
     store: &DatabaseChannelSpaceLinkStore,
 ) -> Result<(), ChannelSpaceLinkError> {
-    let i64_type = crate::db::i64_sql_type(store.db.driver());
+    let i64_type = crate::db::i64_sql_type();
     let sql = format!(
         r#"
         CREATE TABLE IF NOT EXISTS channel_space_links (

@@ -7,8 +7,7 @@ use thiserror::Error;
 use waddle_xmpp::ingress::ProtocolEpoch;
 
 use crate::ingress_retry::{is_database_timeout, DatabaseCause, DbRetryClass};
-use crate::typed_entry::PreparedAttestedReceiptWriter;
-use crate::{DatabaseDriver, DatabaseError, Transaction};
+use crate::{DatabaseError, Transaction};
 
 const READ_EPOCH_SQLITE: &str = r#"SELECT epoch FROM ingress_protocol_epoch WHERE id = 1 "#;
 
@@ -129,14 +128,7 @@ pub enum EpochLockError {
 pub async fn acquire_epoch_lock_first(
     tx: &mut Transaction<'_>,
 ) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    acquire_epoch_lock_first_in_prepared_transaction(tx, None).await
-}
-
-async fn acquire_epoch_lock_first_in_prepared_transaction(
-    tx: &mut Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    read_live_epoch_for_share_in_prepared_transaction(tx, prepared)
+    read_live_epoch_for_share(tx)
         .await
         .map_err(|error| match error {
             EpochLockError::Database(error) => discard_database_error(error),
@@ -151,14 +143,7 @@ async fn acquire_epoch_lock_first_in_prepared_transaction(
 pub async fn acquire_supported_epoch_lock_first(
     tx: &mut Transaction<'_>,
 ) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    acquire_supported_epoch_in_prepared_transaction(tx, None).await
-}
-
-pub async fn acquire_supported_epoch_in_prepared_transaction(
-    tx: &mut Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    let live = acquire_epoch_lock_first_in_prepared_transaction(tx, prepared).await?;
+    let live = acquire_epoch_lock_first(tx).await?;
     if live > supported_protocol_epoch() {
         return Err(IngressSubstrateError::UnsupportedLiveEpoch);
     }
@@ -167,13 +152,6 @@ pub async fn acquire_supported_epoch_in_prepared_transaction(
 
 pub async fn read_live_epoch_for_share(
     tx: &mut Transaction<'_>,
-) -> Result<ProtocolEpoch, EpochLockError> {
-    read_live_epoch_for_share_in_prepared_transaction(tx, None).await
-}
-
-async fn read_live_epoch_for_share_in_prepared_transaction(
-    tx: &mut Transaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
 ) -> Result<ProtocolEpoch, EpochLockError> {
     let mut rows = tx
         .query(READ_EPOCH_SQLITE, ())
@@ -191,56 +169,20 @@ async fn read_live_epoch_for_share_in_prepared_transaction(
         .map_err(|_| EpochLockError::UnsupportedLiveEpoch)
 }
 
-/// Install transaction-local PostgreSQL `lock_timeout` / `statement_timeout`
-/// bounds (`SET LOCAL` semantics: they revert at commit or rollback).
-/// Returns whether the driver confirmed the settings; `false` is a
-/// defensive signal for a missing `set_config` row.
+/// SQLite has no per-transaction lock or statement timeout, so there is
+/// nothing to install; the tenant worker bounds transaction waits. Kept so
+/// ingress callers share one shape. Always `Ok(true)`.
 pub async fn set_local_transaction_timeouts(
-    tx: &mut Transaction<'_>,
-    lock_timeout: StdDuration,
-    statement_timeout: StdDuration,
+    _tx: &mut Transaction<'_>,
+    _lock_timeout: StdDuration,
+    _statement_timeout: StdDuration,
 ) -> Result<bool, DatabaseError> {
-    if tx.driver() == DatabaseDriver::Sqlite {
-        return Ok(true);
-    }
-    let mut proof = tx
-        .query(
-            r#"
-            SELECT
-                set_config('lock_timeout', ?, true),
-                set_config('statement_timeout', ?, true)
-            "#,
-            crate::db_params![
-                format!("{}ms", lock_timeout.as_millis()),
-                format!("{}ms", statement_timeout.as_millis()),
-            ],
-        )
-        .await?;
-    Ok(proof.next().await?.is_some())
+    Ok(true)
 }
 
-/// Bound raw writer waits without relaxing a tighter transaction setting.
+/// See [`set_local_transaction_timeouts`]; always `Ok(true)` on SQLite.
 pub async fn tighten_local_transaction_timeouts(
-    tx: &mut Transaction<'_>,
+    _tx: &mut Transaction<'_>,
 ) -> Result<bool, DatabaseError> {
-    if tx.driver() == DatabaseDriver::Sqlite {
-        return Ok(true);
-    }
-    let mut rows = tx
-        .query(
-            r#"
-            SELECT
-              set_config('lock_timeout', CASE
-                WHEN current_setting('lock_timeout')::interval = interval '0 ms'
-                  OR current_setting('lock_timeout')::interval > interval '100 ms'
-                THEN '100ms' ELSE current_setting('lock_timeout') END, true),
-              set_config('statement_timeout', CASE
-                WHEN current_setting('statement_timeout')::interval = interval '0 ms'
-                  OR current_setting('statement_timeout')::interval > interval '250 ms'
-                THEN '250ms' ELSE current_setting('statement_timeout') END, true)
-            "#,
-            (),
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+    Ok(true)
 }

@@ -17,7 +17,7 @@ pub(super) async fn list_all_sessions_with_unacked(
                     u.sequence, u.stanza_xml, u.original_receipt_at_ms, u.ingress_receipts, {provenance} \
              FROM sm_sessions s \
              LEFT JOIN sm_unacked u ON s.stream_id = u.stream_id \
-             ORDER BY s.stream_id ASC, u.sequence ASC", provenance = super::codec::bounded_provenance_projection(storage.db.driver(), "u.provenance")),
+             ORDER BY s.stream_id ASC, u.sequence ASC", provenance = super::codec::bounded_provenance_projection("u.provenance")),
             (),
         )
         .await?;

@@ -15,7 +15,7 @@ use waddle_xmpp::stream_management::persistence::{
 use super::atomic_store::{upsert_session_row, PreparedSnapshot};
 use super::codec::{bounded_provenance_projection, decode_session, decode_unacked};
 use super::implementation::append_unacked_in_transaction;
-use waddle_db::{DatabaseDriver, Transaction};
+use waddle_db::Transaction;
 
 fn storage(error: waddle_db::DatabaseError) -> SmPersistenceError {
     SmPersistenceError::Other(error.to_string())
@@ -81,7 +81,7 @@ pub(crate) async fn load_unacked(
     tx: &mut Transaction<'_>,
     stream_id: &SmSessionId,
 ) -> Result<Vec<PersistedUnackedStanza>, SmPersistenceError> {
-    let provenance = bounded_provenance_projection(tx.driver(), "provenance");
+    let provenance = bounded_provenance_projection("provenance");
     let mut rows = tx
         .query(
             &format!(
@@ -143,10 +143,8 @@ pub(crate) async fn retained_payload_bytes(
     tx: &mut Transaction<'_>,
     stream_id: &SmSessionId,
 ) -> Result<u64, SmPersistenceError> {
-    let length = match tx.driver() {
-        DatabaseDriver::Sqlite => "length(CAST(stanza_xml AS BLOB))",
-    };
-    let bigint = waddle_db::i64_sql_type(tx.driver());
+    let length = "length(CAST(stanza_xml AS BLOB))";
+    let bigint = waddle_db::i64_sql_type();
     let mut rows = tx
         .query(
             &format!(

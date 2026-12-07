@@ -37,12 +37,11 @@ impl DeliveryProgressRepository {
     ) -> Result<Vec<FullJid>, IngressUowError> {
         let mut recipients;
         {
-            let (transaction, _prepared) = tx.prepared_parts();
-            let candidate_query = { None };
-            let sql = candidate_query.unwrap_or_else(|| "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY resource".to_owned());
+            let transaction = tx.transaction_mut();
+            let sql = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY resource";
             let mut rows = transaction
                 .query(
-                    &sql,
+                    sql,
                     crate::db_params![
                         message.to_storage().to_string(),
                         receipt.kind.to_storage(),
@@ -81,7 +80,7 @@ impl DeliveryProgressRepository {
         message: MessageKey,
     ) -> Result<Vec<(EffectReceiptKey, Vec<FullJid>)>, IngressUowError> {
         let stored_rows = {
-            let (transaction, _prepared) = tx.prepared_parts();
+            let transaction = tx.transaction_mut();
             let sql = "SELECT kind, semantic_identity_hash, resource FROM ingress_delivery_receipts WHERE message_key = ? ORDER BY kind, semantic_identity_hash, resource";
             let mut rows = transaction
                 .query(sql, crate::db_params![message.to_storage().to_string()])
@@ -164,24 +163,8 @@ impl DeliveryProgressRepository {
         if recipients.is_empty() {
             return Ok(());
         }
-        let (transaction, prepared) = tx.prepared_parts();
-        let candidate_api = match prepared.filter(|prepared| prepared.uses_definer_api_candidate())
-        {
-            Some(prepared) => Some(
-                crate::ingress_substrate::DefinerApiCandidateContext::from_prepared(prepared)
-                    .ok_or(
-                        crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult,
-                    )?,
-            ),
-            None => None,
-        };
-        let sql = candidate_api.as_ref().map(|api| {
-            format!(
-                "SELECT {}(?::uuid, ?::integer, ?::bytea, ?::text, NULL::text)",
-                api.qualified_function("waddle_ingress_insert_delivery_receipt"),
-            )
-        });
-        let sql = sql.unwrap_or_else(|| "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING".to_owned());
+        let transaction = tx.transaction_mut();
+        let sql = "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING";
         for recipient in recipients {
             let params = crate::db_params![
                 message.to_storage().to_string(),
@@ -189,10 +172,8 @@ impl DeliveryProgressRepository {
                 receipt.semantic_identity_hash.to_vec(),
                 recipient.to_string()
             ];
-            if candidate_api.is_some() {
-                let _ = super::candidate_boolean(transaction, &sql, params).await?;
-            } else {
-                transaction.execute(&sql, params).await?;
+            {
+                transaction.execute(sql, params).await?;
             }
         }
         Ok(())
@@ -207,24 +188,8 @@ impl DeliveryProgressRepository {
         recipients: &[FullJid],
         reason: DeliveryPolicyDiscardReason,
     ) -> Result<(), IngressUowError> {
-        let (transaction, prepared) = tx.prepared_parts();
-        let candidate_api = match prepared.filter(|prepared| prepared.uses_definer_api_candidate())
-        {
-            Some(prepared) => Some(
-                crate::ingress_substrate::DefinerApiCandidateContext::from_prepared(prepared)
-                    .ok_or(
-                        crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult,
-                    )?,
-            ),
-            None => None,
-        };
-        let sql = candidate_api.as_ref().map(|api| {
-            format!(
-                "SELECT {}(?::uuid, ?::integer, ?::bytea, ?::text, ?::text)",
-                api.qualified_function("waddle_ingress_insert_delivery_receipt"),
-            )
-        });
-        let sql = sql.unwrap_or_else(|| "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource, policy_discard_reason) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING".to_owned());
+        let transaction = tx.transaction_mut();
+        let sql = "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource, policy_discard_reason) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
         for recipient in recipients {
             let params = crate::db_params![
                 message.to_storage().to_string(),
@@ -233,10 +198,8 @@ impl DeliveryProgressRepository {
                 recipient.to_string(),
                 reason.as_storage(),
             ];
-            if candidate_api.is_some() {
-                let _ = super::candidate_boolean(transaction, &sql, params).await?;
-            } else {
-                transaction.execute(&sql, params).await?;
+            {
+                transaction.execute(sql, params).await?;
             }
         }
         Ok(())

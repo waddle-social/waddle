@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use uuid::Uuid;
-use waddle_db::{Database, DatabaseConfig, DatabaseDriver};
+use waddle_db::{Database, DatabaseConfig};
 use waddle_sm::sm_persistence::revisioned::{
     bootstrap_revisioned_sm_owner_schema, Effect, Mutation, Readback, Request, RevisionError,
     RevisionedSmStorage,
@@ -813,7 +813,7 @@ async fn sqlite_revision_participation_across_independent_pools() {
         "sqlite://{}?mode=rwc",
         directory.path().join("sm.db").display()
     );
-    let config = DatabaseConfig::new(DatabaseDriver::Sqlite, url);
+    let config = DatabaseConfig::new(url);
     let a = Database::from_config("revision sqlite a", &config)
         .await
         .expect("first pool");

@@ -1,6 +1,5 @@
 //! Additional plan-mode projections composed into the ingress transaction.
 use super::{InboxRepository, IngressUowError, IngressUowTransaction, MamArchiveRepository};
-use crate::db::DatabaseDriver;
 use jid::BareJid;
 use waddle_xmpp::inbox::{ConversationKind, InboxEntry, ReadThrough};
 use waddle_xmpp::ingress::{InboxProjectionMutation, MessageKey};
@@ -86,11 +85,7 @@ impl MamArchiveRepository {
         // A sender retraction must not replace an already terminal moderation
         // tombstone. Lock before decoding so a concurrent moderator cannot
         // change the payload between this check and the update.
-        let sql = match tx.transaction_mut().driver() {
-            DatabaseDriver::Sqlite => {
-                "SELECT rich_payload, from_jid, message_type, stanza_id, origin_id FROM mam_messages WHERE room_jid = ? AND id = ?"
-            }
-        };
+        let sql = "SELECT rich_payload, from_jid, message_type, stanza_id, origin_id FROM mam_messages WHERE room_jid = ? AND id = ?";
         let mut rows = tx
             .transaction_mut()
             .query(

@@ -86,7 +86,7 @@ impl DatabaseSmPersistence {
         let db = match database_url {
             Some(url) => Database::from_config(
                 "sm_persistence",
-                &waddle_db::DatabaseConfig::new(waddle_db::DatabaseDriver::Sqlite, url.to_string()),
+                &waddle_db::DatabaseConfig::new(url.to_string()),
             )
             .await
             .map_err(|e| SmPersistenceError::Other(e.to_string()))?,
@@ -117,7 +117,7 @@ impl DatabaseSmPersistence {
             stream_locks: Arc::new(StreamLockMap::new()),
         };
         super::bootstrap_portable_sm_owner_schema(&storage.db).await?;
-        info!(driver = ?storage.db.driver(), "SM persistence storage initialized (XEP-0198)");
+        info!("SM persistence storage initialized (XEP-0198)");
         Ok(storage)
     }
 
@@ -187,7 +187,6 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
             &mut tx,
             stream_id,
             acknowledged_h,
-            self.db.driver(),
             waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::RetireForPromotion,
         )
         .await?;
@@ -210,13 +209,7 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
             .begin_immediate()
             .await
             .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::acknowledge(
-            &mut tx,
-            stream_id,
-            acknowledged_h,
-            self.db.driver(),
-            waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::PreserveResumability,
-        )
+        promotion_inventory::acknowledge(&mut tx, stream_id, acknowledged_h, waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::PreserveResumability)
         .await?;
         tx.commit()
             .await
@@ -443,7 +436,7 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
             .begin_immediate()
             .await
             .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::require_settled(&mut tx, stream_id, self.db.driver()).await?;
+        promotion_inventory::require_settled(&mut tx, stream_id).await?;
         // Two statements rather than ON DELETE CASCADE so the trait's
         // observable lifecycle matches the in-memory fake.
         for sql in [
@@ -486,7 +479,7 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
             .begin_immediate()
             .await
             .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        let outcome = promotion_inventory::append(&mut tx, stanza, self.db.driver()).await?;
+        let outcome = promotion_inventory::append(&mut tx, stanza).await?;
         tx.commit()
             .await
             .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
@@ -561,7 +554,7 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
             .query(
                 &format!("SELECT stream_id, sequence, stanza_xml, original_receipt_at_ms, ingress_receipts, {provenance} \
                  FROM sm_unacked WHERE stream_id = ? \
-                 ORDER BY sequence ASC", provenance = crate::sm_persistence::codec::bounded_provenance_projection(self.db.driver(), "provenance")),
+                 ORDER BY sequence ASC", provenance = crate::sm_persistence::codec::bounded_provenance_projection("provenance")),
                 waddle_db::db_params![stream_id.as_str().to_string()],
             )
             .await?;

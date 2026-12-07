@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::{IngressUnitOfWork, IngressUowError};
 use crate::config::LineageConfig;
-use crate::db::{Database, DatabaseConfig, DatabaseDriver};
+use crate::db::{Database, DatabaseConfig};
 
 #[tokio::test(start_paused = true)]
 async fn ingress_transaction_acquisition_expiry_maps_to_timeout_without_database() {
@@ -20,7 +20,7 @@ async fn ingress_transaction_acquisition_expiry_maps_to_timeout_without_database
 async fn sqlite_ingress_begin_with_timeouts_bounds_held_writer() {
     let directory = tempfile::tempdir().expect("temporary SQLite directory");
     let path = directory.path().join("ingress-lock.db");
-    let config = DatabaseConfig::new(DatabaseDriver::Sqlite, path.to_string_lossy().into_owned());
+    let config = DatabaseConfig::new(path.to_string_lossy().into_owned());
     let db = Database::from_config("ingress-lock-timeout", &config)
         .await
         .expect("open file-backed SQLite database");
@@ -78,7 +78,6 @@ async fn assert_ingress_checkout_timeout(db: Database) {
 async fn sqlite_ingress_begin_with_timeouts_maps_pool_checkout_expiry_to_timeout() {
     let directory = tempfile::tempdir().expect("temporary SQLite directory");
     let config = DatabaseConfig::new(
-        DatabaseDriver::Sqlite,
         directory
             .path()
             .join("checkout.db")

@@ -45,7 +45,6 @@ pub(super) async fn apply_durable(
     key: MessageKey,
     plan: &IngressPlan,
     recorded: &[IngressEffectIntent],
-    room_proof: &super::commit_room::RoomProof<'_>,
     sender: &jid::BareJid,
     publication: Option<&RoomPublication>,
 ) -> Result<AppliedDurable, IngressUowError> {
@@ -120,10 +119,8 @@ pub(super) async fn apply_durable(
             }) => {
                 let expectation =
                     super::archive_authority::expectation(key, recorded, archive, message);
-                let outcome = {
-                    let _ = room_proof;
-                    MamArchiveRepository::store(tx, archive, message, expectation).await?
-                };
+                let outcome =
+                    MamArchiveRepository::store(tx, archive, message, expectation).await?;
                 super::archive_authority::finalize(
                     tx,
                     key,

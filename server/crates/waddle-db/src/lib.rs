@@ -24,7 +24,7 @@ pub mod telemetry;
 pub mod time;
 pub mod typed_entry;
 
-pub use backend::{ConnectionGuard, DatabaseDriver, Transaction};
+pub use backend::{ConnectionGuard, Transaction};
 pub use mam_storage::DatabaseMamStorage;
 pub use pool::{DatabasePool, PoolHealth};
 pub use schema::{i64_sql_type, null_safe_eq};

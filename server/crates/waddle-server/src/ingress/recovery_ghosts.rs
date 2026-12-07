@@ -242,7 +242,7 @@ pub(super) async fn repair_stalled_row(
             continue;
         };
         let RoomAuthority::Local { actor, fence } =
-            recovery_departed::resolve_authority(&rooms, deps, room).await
+            recovery_departed::resolve_authority(&rooms, room).await
         else {
             continue;
         };
@@ -331,13 +331,6 @@ pub(super) async fn repair_stalled_row(
             .await
             {
                 Ok(settled) => settled,
-                Err(error) if recovery_departed::lost_room_claim(&error) => {
-                    tracing::debug!(
-                        %room,
-                        "ghost repair lost the room claim fence before it committed"
-                    );
-                    continue;
-                }
                 Err(error) => return Err(error),
             };
             let copies = u64::try_from(occupants.len()).unwrap_or(u64::MAX);

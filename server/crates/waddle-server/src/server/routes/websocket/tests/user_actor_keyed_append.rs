@@ -14,11 +14,14 @@ use crate::server::routes::interpret::{
 use waddle_xmpp::stream_management::SmSessionRegistry;
 
 async fn receipt_fault(fixture: &IngressFixture, enabled: bool) {
-    match (fixture.db.driver(), enabled) {
-        (crate::db::DatabaseDriver::Sqlite, true) => fixture.execute(
+    if enabled {
+        fixture.execute(
             "CREATE TRIGGER actor_receipt_fault BEFORE INSERT ON ingress_effect_receipts BEGIN SELECT RAISE(FAIL, 'injected actor receipt failure'); END", (),
-        ).await,
-        (crate::db::DatabaseDriver::Sqlite, false) => fixture.execute("DROP TRIGGER actor_receipt_fault", ()).await,
+        ).await
+    } else {
+        fixture
+            .execute("DROP TRIGGER actor_receipt_fault", ())
+            .await
     }
 }
 

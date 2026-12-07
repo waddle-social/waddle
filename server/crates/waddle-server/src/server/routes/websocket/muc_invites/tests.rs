@@ -2,7 +2,7 @@ use super::{
     claim_invite, list_invites, record_invite_at, row_value, ActorRef, DbActor, DbQuery,
     OutstandingInvite, RecordOutcome, ValueExt, INVITE_TTL,
 };
-use crate::db::{Database, DatabaseDriver};
+use crate::db::Database;
 use kameo::actor::Spawn;
 
 struct Fixture {
@@ -10,12 +10,10 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn open(driver: DatabaseDriver) -> Option<Self> {
-        let database = match driver {
-            DatabaseDriver::Sqlite => Database::in_memory("muc-invite-ledger")
-                .await
-                .expect("open SQLite ledger"),
-        };
+    async fn open() -> Option<Self> {
+        let database = Database::in_memory("muc-invite-ledger")
+            .await
+            .expect("open SQLite ledger");
         Some(Self {
             actor: DbActor::spawn(DbActor::new(database)),
         })
@@ -47,8 +45,8 @@ async fn recorded_timestamp(
         .with_timezone(&chrono::Utc)
 }
 
-async fn assert_frozen_timestamp_dedup_and_claim(driver: DatabaseDriver) {
-    let Some(fixture) = Fixture::open(driver).await else {
+async fn assert_frozen_timestamp_dedup_and_claim() {
+    let Some(fixture) = Fixture::open().await else {
         return;
     };
     let actor = &fixture.actor;
@@ -116,5 +114,5 @@ async fn assert_frozen_timestamp_dedup_and_claim(driver: DatabaseDriver) {
 
 #[tokio::test]
 async fn sqlite_record_invite_at_preserves_frozen_timestamp_dedup_and_claim() {
-    assert_frozen_timestamp_dedup_and_claim(DatabaseDriver::Sqlite).await;
+    assert_frozen_timestamp_dedup_and_claim().await;
 }

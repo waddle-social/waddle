@@ -47,12 +47,9 @@ fn body(outbound: waddle_xmpp::registry::OutboundStanza) -> String {
 }
 
 async fn shared_state(fixture: &IngressFixture) -> std::sync::Arc<WebSocketState> {
-    let pool = DatabasePool::try_new(DatabaseConfig::new(
-        fixture.db.driver(),
-        fixture.db.database_url(),
-    ))
-    .await
-    .expect("shared database");
+    let pool = DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+        .await
+        .expect("shared database");
     socket_tests::create_test_websocket_state_with_db_pool_and_ingress(
         std::sync::Arc::new(pool),
         std::sync::Arc::new(fixture.authority().await),

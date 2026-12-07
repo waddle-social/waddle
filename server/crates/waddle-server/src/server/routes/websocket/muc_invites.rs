@@ -24,7 +24,6 @@
 //! (if unusual).
 
 use crate::db::actor::GetDatabase;
-use crate::db::DatabaseDriver;
 use crate::db::Value;
 use jid::BareJid;
 
@@ -206,9 +205,7 @@ pub(crate) async fn claim_invite_for_message(
         .await
         .map_err(|_| InviteStorageError::ActorUnavailable)?;
     let mut transaction = database.begin_immediate().await?;
-    let lock = match database.driver() {
-        DatabaseDriver::Sqlite => "SELECT message_key FROM ingress_messages WHERE message_key = ?",
-    };
+    let lock = "SELECT message_key FROM ingress_messages WHERE message_key = ?";
     if transaction
         .query(
             lock,
@@ -229,9 +226,7 @@ pub(crate) async fn claim_invite_for_message(
             invite.inviter.to_string().into(),
         ]
     };
-    let select = match database.driver() {
-        DatabaseDriver::Sqlite => "SELECT claimed FROM muc_invite_claims WHERE message_key = ? AND room_jid = ? AND invitee_jid = ? AND inviter_jid = ?",
-    };
+    let select = "SELECT claimed FROM muc_invite_claims WHERE message_key = ? AND room_jid = ? AND invitee_jid = ? AND inviter_jid = ?";
     if let Some(row) = transaction.query(select, identity()).await?.next().await? {
         let claimed = row.get::<i64>(0)? != 0;
         transaction.commit().await?;
@@ -251,9 +246,7 @@ pub(crate) async fn claim_invite_for_message(
     };
     let affected = transaction.execute(delete, params).await?;
     let claimed = affected > 0;
-    let insert = match database.driver() {
-        DatabaseDriver::Sqlite => "INSERT INTO muc_invite_claims (message_key, room_jid, invitee_jid, inviter_jid, claimed) VALUES (?, ?, ?, ?, ?)",
-    };
+    let insert = "INSERT INTO muc_invite_claims (message_key, room_jid, invitee_jid, inviter_jid, claimed) VALUES (?, ?, ?, ?, ?)";
     let mut params = identity();
     params.push(claimed.into());
     transaction.execute(insert, params).await?;

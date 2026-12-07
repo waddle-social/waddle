@@ -1,14 +1,11 @@
 use std::time::{Duration, Instant};
 
 use super::{IngressAuthority, IngressUnitOfWork, IngressUowError, SmSessionId, WireHandledCount};
-use crate::db::{Database, DatabaseConfig, DatabaseDriver};
+use crate::db::{Database, DatabaseConfig};
 
 async fn fixture() -> (tempfile::TempDir, Database, IngressAuthority, SmSessionId) {
     let directory = tempfile::tempdir().expect("database directory");
-    let config = DatabaseConfig::new(
-        DatabaseDriver::Sqlite,
-        directory.path().join("checkpoint.db").to_string_lossy(),
-    );
+    let config = DatabaseConfig::new(directory.path().join("checkpoint.db").to_string_lossy());
     let database = Database::from_config("resume-checkpoint", &config)
         .await
         .expect("file-backed SQLite database");

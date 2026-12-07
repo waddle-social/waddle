@@ -37,12 +37,10 @@ pub(super) async fn node(f: &IngressFixture) -> ExtensionHostAdapter {
     crate::pubsub::DatabasePubSubStorage::open(Some(f.db.database_url()))
         .await
         .expect("notification policy schema");
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        f.db.driver(),
-        f.db.database_url(),
-    ))
-    .await
-    .expect("shared pool");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(f.db.database_url()))
+            .await
+            .expect("shared pool");
     let mut state = crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(
         Arc::new(pool), Arc::new(f.authority().await),
     ).await;

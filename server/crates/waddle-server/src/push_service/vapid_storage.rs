@@ -271,7 +271,7 @@ impl VapidStorage {
     }
 
     async fn initialize(&self) -> Result<(), XmppError> {
-        let i64_type = crate::db::i64_sql_type(self.db.driver());
+        let i64_type = crate::db::i64_sql_type();
         // `kid` is a UUIDv4 and already `NOT NULL UNIQUE`; using it as the
         // primary key avoids an autoincrement-integer column.
         let sql = format!(

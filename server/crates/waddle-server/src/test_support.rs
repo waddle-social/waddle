@@ -81,11 +81,7 @@ pub async fn apply_link_preview_media_ref(
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), crate::db::DatabaseError> {
     let connection = database.guard().await?;
-    for query in crate::server::routes::interpret::preview_plan::mutation_write(
-        mutation,
-        at,
-        database.driver(),
-    ) {
+    for query in crate::server::routes::interpret::preview_plan::mutation_write(mutation, at) {
         connection.execute(&query.sql, query.params).await?;
     }
     Ok(())
@@ -1021,9 +1017,8 @@ pub async fn attach_notification_candidate_lineage_for_test(
     candidate: &crate::notification_outbox::NotificationCandidate,
 ) -> Result<(), IngressUowError> {
     let mut transaction = uow.begin().await?;
-    NotificationOutboxStore::attach_candidate_lineage_with_api(
+    NotificationOutboxStore::attach_candidate_lineage(
         transaction.transaction_mut(),
-        None,
         message,
         effect,
         candidate,

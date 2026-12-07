@@ -73,9 +73,7 @@ impl CarbonReceiptRepository {
         let envelope = crate::ingress_substrate::load_envelope(&mut tx, message)
             .await?
             .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-        let sql = {
-            "SELECT kind, semantic_identity_hash, payload_version, payload FROM ingress_effect_intents WHERE message_key = ?"
-        };
+        let sql = "SELECT kind, semantic_identity_hash, payload_version, payload FROM ingress_effect_intents WHERE message_key = ?";
         let mut rows = tx
             .query(sql, crate::db_params![message.to_storage().to_string()])
             .await?;
@@ -107,9 +105,7 @@ impl CarbonReceiptRepository {
     ) -> Result<Vec<FullJid>, IngressUowError> {
         let mut tx = uow.begin().await?;
         let recipients = {
-            let query = {
-                "SELECT recipient FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY recipient"
-            };
+            let query = "SELECT recipient FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY recipient";
             let mut rows = tx
                 .transaction_mut()
                 .query(
@@ -161,26 +157,8 @@ impl CarbonReceiptRepository {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
         {
-            let (transaction, prepared) = tx.prepared_parts();
-            let candidate_api = match prepared
-                .filter(|prepared| prepared.uses_definer_api_candidate())
-            {
-                Some(prepared) => Some(
-                    crate::ingress_substrate::DefinerApiCandidateContext::from_prepared(prepared)
-                        .ok_or(
-                        crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult,
-                    )?,
-                ),
-                None => None,
-            };
-            let sql = if let Some(api) = &candidate_api {
-                format!(
-                    "SELECT {}(?::uuid, ?::integer, ?::bytea, ?::text)",
-                    api.qualified_function("waddle_ingress_insert_carbon_receipt"),
-                )
-            } else {
-                "INSERT INTO ingress_carbon_receipts (message_key, kind, semantic_identity_hash, recipient) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING".to_owned()
-            };
+            let transaction = tx.transaction_mut();
+            let sql = "INSERT INTO ingress_carbon_receipts (message_key, kind, semantic_identity_hash, recipient) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING".to_owned();
             for recipient in recipients {
                 let params = crate::db_params![
                     message.to_storage().to_string(),
@@ -188,9 +166,7 @@ impl CarbonReceiptRepository {
                     receipt.semantic_identity_hash.to_vec(),
                     recipient.to_string()
                 ];
-                if candidate_api.is_some() {
-                    let _ = super::candidate_boolean(transaction, &sql, params).await?;
-                } else {
+                {
                     transaction.execute(&sql, params).await?;
                 }
             }
@@ -204,7 +180,7 @@ impl CarbonReceiptRepository {
                 )
             };
             let pending = {
-                let (transaction, _prepared) = tx.prepared_parts();
+                let transaction = tx.transaction_mut();
                 let mut pending = Vec::new();
                 let pending_attempts = format!(
                         "SELECT recipient FROM ingress_send_attempts WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND (state IN (0, 1) AND expires_at_ms > {clock})"

@@ -2949,7 +2949,7 @@ async fn db_storage_unstamped_claim_is_skipped_until_adopted() {
         .unwrap();
     let raw = waddle_db::Database::from_config(
         "pending_delivery_unstamped_raw",
-        &waddle_db::DatabaseConfig::new(waddle_db::DatabaseDriver::Sqlite, url.clone()),
+        &waddle_db::DatabaseConfig::new(url.clone()),
     )
     .await
     .expect("raw db handle");

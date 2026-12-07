@@ -32,8 +32,8 @@ use kameo::actor::ActorRef;
 use tracing::warn;
 use waddle_xmpp::identity::{parse_bare_jid, CanonicalBareJid, CanonicalDomain};
 
-use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne, GetDatabase};
-use crate::db::{row_value, DatabaseDriver, ValueExt};
+use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne};
+use crate::db::{row_value, ValueExt};
 
 use super::AuthError;
 
@@ -408,13 +408,6 @@ const TENANT_LOCALPART_KEY_INDEX: &str = "idx_users_tenant_localpart_key";
 /// tables; there the key backfill's twin guard keeps keys unique and the
 /// index waits for a catalog migration.
 async fn ensure_tenant_localpart_key_unique(actor: &ActorRef<DbActor>) -> Result<(), AuthError> {
-    let database = actor
-        .ask(GetDatabase)
-        .await
-        .map_err(|error| AuthError::DatabaseError(error.to_string()))?;
-    if database.driver() != DatabaseDriver::Sqlite {
-        return Ok(());
-    }
     let twins = query(
         actor,
         "SELECT tenant_id, localpart_key FROM users WHERE localpart_key IS NOT NULL \

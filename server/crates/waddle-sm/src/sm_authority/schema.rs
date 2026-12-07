@@ -1,12 +1,12 @@
 //! Owner-side DDL for the durable session authority relations.
 
-use waddle_db::{Database, DatabaseDriver, DatabaseError};
+use waddle_db::{Database, DatabaseError};
 
 /// Create the authority relations if they are absent. This runs in the owner
 /// phase, or when a store opens an unrestricted database; the restricted
 /// runtime role verifies the result and never executes it.
 pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), DatabaseError> {
-    let bigint = waddle_db::i64_sql_type(db.driver());
+    let bigint = waddle_db::i64_sql_type();
     let statements = [
         format!(
             "CREATE TABLE IF NOT EXISTS sm_durable_sessions (
@@ -70,23 +70,21 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), DatabaseError> 
     }
     // A table created before the column existed gains it here. Its rows
     // keep NULL: sessions whose occupancy generation was never recorded.
-    match db.driver() {
-        DatabaseDriver::Sqlite => {
-            let mut rows = connection
-                .query(
-                    "SELECT 1 FROM pragma_table_info('sm_durable_sessions') \
+    {
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM pragma_table_info('sm_durable_sessions') \
                      WHERE name = 'occupancy_session'",
+                (),
+            )
+            .await?;
+        if rows.next().await?.is_none() {
+            connection
+                .execute(
+                    "ALTER TABLE sm_durable_sessions ADD COLUMN occupancy_session TEXT",
                     (),
                 )
                 .await?;
-            if rows.next().await?.is_none() {
-                connection
-                    .execute(
-                        "ALTER TABLE sm_durable_sessions ADD COLUMN occupancy_session TEXT",
-                        (),
-                    )
-                    .await?;
-            }
         }
     }
     Ok(())

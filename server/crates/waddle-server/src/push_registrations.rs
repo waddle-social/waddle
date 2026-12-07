@@ -79,7 +79,7 @@ impl DatabasePushRegistrationStore {
     }
 
     async fn initialize(&self) -> Result<(), PushRegistrationOwnerError> {
-        let i64_type = crate::db::i64_sql_type(self.db.driver());
+        let i64_type = crate::db::i64_sql_type();
         self.execute(
             &format!(
                 r#"
@@ -325,8 +325,7 @@ pub(crate) async fn disable_node_registrations_tx(
 pub(crate) async fn registration_table_exists_tx(
     tx: &mut Transaction<'_>,
 ) -> Result<bool, PushError> {
-    let probe =
-        { "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_registrations'" };
+    let probe = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_registrations'";
     let mut rows = tx
         .query(probe, ())
         .await

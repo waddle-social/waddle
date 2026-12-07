@@ -1,8 +1,8 @@
 use super::{
-    build_waddle_context, load_page, AdoptionPhase, BareJid, DatabaseDriver, Digest,
-    EffectDescendantRepository, Element, IngressEffectIntent, IngressUowError, Jid, MessageKey,
-    NotificationActivityMutation, NotificationCandidate, NotificationClass,
-    NotificationOutboxStore, NotificationThreadId, Sha256, SuppressedReason, Uuid,
+    build_waddle_context, load_page, AdoptionPhase, BareJid, Digest, EffectDescendantRepository,
+    Element, IngressEffectIntent, IngressUowError, Jid, MessageKey, NotificationActivityMutation,
+    NotificationCandidate, NotificationClass, NotificationOutboxStore, NotificationThreadId,
+    Sha256, SuppressedReason, Uuid,
 };
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::EnteredTransaction;
@@ -397,26 +397,13 @@ async fn malformed_legacy_candidate_boot_isolated_and_retained(fixture: IngressF
         .begin_immediate()
         .await
         .expect("corruption fixture");
-    if fixture.db.driver() == DatabaseDriver::Sqlite {
-        conn.execute("PRAGMA ignore_check_constraints = ON", ())
-            .await
-            .expect("legacy unchecked fixture");
-    } else {
-        conn.execute("ALTER TABLE notification_candidates DROP CONSTRAINT notification_candidates_suppressed_reason_check", ()).await.expect("legacy audit constraint");
-    }
+    conn.execute("PRAGMA ignore_check_constraints = ON", ())
+        .await
+        .expect("legacy unchecked fixture");
     conn.execute("UPDATE notification_candidates SET suppressed_reason = ?, outboxed_at_ms = 1 WHERE stanza_id = ?", crate::db_params!["unknown-old-audit", bad_audit.archive_stanza_id.id.clone()]).await.expect("malformed audit");
-    if fixture.db.driver() == DatabaseDriver::Sqlite {
-        conn.execute("PRAGMA ignore_check_constraints = OFF", ())
-            .await
-            .expect("restore checks");
-    } else {
-        let values = SuppressedReason::ALL
-            .iter()
-            .map(|reason| format!("'{}'", reason.as_db_value()))
-            .collect::<Vec<_>>()
-            .join(",");
-        conn.execute(&format!("ALTER TABLE notification_candidates ADD CONSTRAINT notification_candidates_suppressed_reason_check CHECK (suppressed_reason IN ({values})) NOT VALID"), ()).await.expect("retain legacy invalid row with current audit shape");
-    }
+    conn.execute("PRAGMA ignore_check_constraints = OFF", ())
+        .await
+        .expect("restore checks");
     conn.commit().await.expect("persist corruption fixture");
     let reopened = NotificationOutboxStore::try_new(fixture.db.clone())
         .await
@@ -638,66 +625,53 @@ async fn malformed_audit_before_stale_check_rebuild(fixture: IngressFixture) {
         .begin_immediate()
         .await
         .expect("legacy schema fixture");
-    if fixture.db.driver() == DatabaseDriver::Sqlite {
-        let mut rows = tx.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notification_candidates'", ()).await.expect("table shape");
-        let sql: String = rows
-            .next()
-            .await
-            .expect("row")
-            .expect("table")
-            .get(0)
-            .expect("SQL");
-        drop(rows);
-        let stale = sql
-            .replace(
-                super::super::schema::NOTIFICATION_CANDIDATES_CLASS_CHECK_SQL,
-                "class IN ('dm')",
-            )
-            .replace(
-                super::super::schema::NOTIFICATION_CANDIDATES_REASON_CHECK_SQL,
-                "reason IN ('offline_dm')",
-            );
-        assert_ne!(stale, sql);
-        tx.execute(
-            "ALTER TABLE notification_candidates RENAME TO notification_candidates_audit_seed",
-            (),
-        )
+    let mut rows = tx.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notification_candidates'", ()).await.expect("table shape");
+    let sql: String = rows
+        .next()
         .await
-        .expect("legacy rename");
-        tx.execute(&stale, ()).await.expect("stale checks");
-        tx.execute(
-            "INSERT INTO notification_candidates SELECT * FROM notification_candidates_audit_seed",
-            (),
+        .expect("row")
+        .expect("table")
+        .get(0)
+        .expect("SQL");
+    drop(rows);
+    let stale = sql
+        .replace(
+            super::super::schema::NOTIFICATION_CANDIDATES_CLASS_CHECK_SQL,
+            "class IN ('dm')",
         )
+        .replace(
+            super::super::schema::NOTIFICATION_CANDIDATES_REASON_CHECK_SQL,
+            "reason IN ('offline_dm')",
+        );
+    assert_ne!(stale, sql);
+    tx.execute(
+        "ALTER TABLE notification_candidates RENAME TO notification_candidates_audit_seed",
+        (),
+    )
+    .await
+    .expect("legacy rename");
+    tx.execute(&stale, ()).await.expect("stale checks");
+    tx.execute(
+        "INSERT INTO notification_candidates SELECT * FROM notification_candidates_audit_seed",
+        (),
+    )
+    .await
+    .expect("legacy row");
+    tx.execute("DROP TABLE notification_candidates_audit_seed", ())
         .await
-        .expect("legacy row");
-        tx.execute("DROP TABLE notification_candidates_audit_seed", ())
-            .await
-            .expect("drop fixture source");
-        tx.execute("PRAGMA ignore_check_constraints = ON", ())
-            .await
-            .expect("unchecked audit fixture");
-    } else {
-        tx.execute("ALTER TABLE notification_candidates DROP CONSTRAINT notification_candidates_suppressed_reason_check", ()).await.expect("old audit check");
-        let values = SuppressedReason::ALL
-            .iter()
-            .map(|reason| format!("'{}'", reason.as_db_value()))
-            .chain(std::iter::once("'unknown-old-audit'".to_owned()))
-            .collect::<Vec<_>>()
-            .join(",");
-        tx.execute(&format!("ALTER TABLE notification_candidates ADD CONSTRAINT notification_candidates_suppressed_reason_check CHECK (suppressed_reason IN ({values}))"), ()).await.expect("stale superset");
-    }
+        .expect("drop fixture source");
+    tx.execute("PRAGMA ignore_check_constraints = ON", ())
+        .await
+        .expect("unchecked audit fixture");
     tx.execute(
         "UPDATE notification_candidates SET suppressed_reason = ? WHERE stanza_id = ?",
         crate::db_params!["unknown-old-audit", item.archive_stanza_id.id.clone()],
     )
     .await
     .expect("old audit");
-    if fixture.db.driver() == DatabaseDriver::Sqlite {
-        tx.execute("PRAGMA ignore_check_constraints = OFF", ())
-            .await
-            .expect("restore checks");
-    }
+    tx.execute("PRAGMA ignore_check_constraints = OFF", ())
+        .await
+        .expect("restore checks");
     tx.commit().await.expect("legacy fixture commit");
     let reopened = NotificationOutboxStore::try_new(fixture.db.clone())
         .await
@@ -814,7 +788,7 @@ async fn ambiguous_legacy_jobs_preserve_candidate(fixture: IngressFixture, mixed
         .expect("old schema had no links");
     tx.commit().await.expect("legacy commit");
     let id = stable_legacy_id(&store, &wanted).await;
-    let pruned_early = mixed && fixture.db.driver() == DatabaseDriver::Sqlite;
+    let pruned_early = mixed;
     if pruned_early {
         let matched = jobs
             .iter()

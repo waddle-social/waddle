@@ -4,7 +4,6 @@
 use jid::BareJid;
 
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::DatabaseDriver;
 use crate::permissions::host_grant::{ServedAccountDomains, SubjectHome};
 
 /// Whether the recipient of a remote sender's direct message is an account
@@ -60,11 +59,7 @@ impl RemoteRecipientRepository {
         let Some(ledger_key) = crate::auth::retirement::retirement_key_of(recipient) else {
             return Ok(RecipientAssertion::Unknown);
         };
-        let account = dialect_sql(
-            tx,
-            "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ? FOR KEY SHARE",
-            "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ?",
-        );
+        let account = "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ?";
         let mut rows = tx
             .transaction_mut()
             .query(account, crate::db_params![keys.tenant, keys.localpart])
@@ -72,11 +67,7 @@ impl RemoteRecipientRepository {
         let held = rows.next().await?.is_some();
         drop(rows);
         if !held {
-            let native = dialect_sql(
-                tx,
-                "SELECT 1 FROM native_users WHERE jid_key = ? FOR KEY SHARE",
-                "SELECT 1 FROM native_users WHERE jid_key = ?",
-            );
+            let native = "SELECT 1 FROM native_users WHERE jid_key = ?";
             let mut rows = tx
                 .transaction_mut()
                 .query(native, crate::db_params![keys.jid])
@@ -101,16 +92,6 @@ impl RemoteRecipientRepository {
         } else {
             RecipientAssertion::Asserted
         })
-    }
-}
-
-fn dialect_sql(
-    tx: &mut IngressUowTransaction<'_>,
-    _postgres: &'static str,
-    sqlite: &'static str,
-) -> &'static str {
-    match tx.transaction_mut().driver() {
-        DatabaseDriver::Sqlite => sqlite,
     }
 }
 

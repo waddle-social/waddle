@@ -200,9 +200,7 @@ async fn unsupported_epoch(fixture: IngressFixture) {
     // The Postgres activation guard admits exactly one +1 step per
     // transaction, so walk 0 -> 1 -> 2 -> 3 instead of jumping straight past
     // the supported epoch.
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1",
-    };
+    let sql = "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1";
     for _ in 0..3 {
         fixture
             .execute(

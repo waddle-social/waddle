@@ -3,31 +3,7 @@
 //! The table is intentionally outside the application migration ledger: it is
 //! support state for clustered MUC recovery, not application schema history.
 
-use crate::db::{Database, DatabaseDriver, DatabaseError};
-
-/// A restricted runtime may only adopt an owner-prepared outbox on its
-/// physically attested main lane. The legacy constructor still owns bootstrap.
-#[derive(Debug, thiserror::Error)]
-pub enum MucDestroyRuntimeAttachError {
-    #[error("MUC destroy outbox attachment requires PostgreSQL")]
-    PostgresRequired,
-    #[error("MUC destroy outbox attachment requires the main admission lane")]
-    MainLaneRequired,
-    #[error("MUC destroy outbox attachment requires a physically attested pool")]
-    AttestedPoolRequired,
-    #[error("MUC destroy outbox attachment found a different active schema")]
-    ActiveSchemaMismatch,
-    #[error("could not verify the PostgreSQL {setting} bound for MUC destroy outbox attachment")]
-    InvalidTimeoutSetting { setting: &'static str },
-    #[error("MUC destroy outbox relation or index has an unexpected shape")]
-    InvalidSchema,
-    #[error("the MUC destroy outbox runtime role or grants are unsafe")]
-    UnsafeRuntimeRole,
-    #[error("failed to inspect the MUC destroy outbox relation: {0}")]
-    Relation(#[source] DatabaseError),
-    #[error(transparent)]
-    Database(#[from] DatabaseError),
-}
+use crate::db::{Database, DatabaseError};
 
 /// Completions waiting in the outbox and the age of the oldest, on the
 /// caller's clock. A row armed for a destroy that has not committed carries
@@ -65,9 +41,7 @@ impl MucDestroyCompletionOutboxStore {
     }
 
     async fn ensure_schema(db: &Database) -> Result<(), DatabaseError> {
-        match db.driver() {
-            DatabaseDriver::Sqlite => Self::ensure_sqlite_schema(db).await,
-        }
+        Self::ensure_sqlite_schema(db).await
     }
 
     async fn ensure_sqlite_schema(db: &Database) -> Result<(), DatabaseError> {

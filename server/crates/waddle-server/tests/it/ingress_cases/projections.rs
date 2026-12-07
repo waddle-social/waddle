@@ -253,7 +253,6 @@ async fn ingress_gc_reclaims_expired_inbox_delivery(fixture: IngressFixture) {
     use chrono::{Duration, Utc};
     use std::time::Duration as StdDuration;
     use tokio::time::Instant;
-    use waddle_server::db::DatabaseDriver;
     use waddle_server::ingress_substrate::{
         gc_expired_aliases, AliasGcBudget, AliasGcProgress, TerminalizeOutcome, ALIAS_RETENTION,
     };
@@ -297,11 +296,7 @@ async fn ingress_gc_reclaims_expired_inbox_delivery(fixture: IngressFixture) {
     // Reproduce a previous GC pass that removed the alias but left its marker.
     fixture
         .execute(
-            match fixture.db.driver() {
-                DatabaseDriver::Sqlite => {
-                    "DELETE FROM ingress_origin_aliases WHERE message_key = ?"
-                }
-            },
+            "DELETE FROM ingress_origin_aliases WHERE message_key = ?",
             waddle_server::db_params![expired.to_storage().to_string()],
         )
         .await;

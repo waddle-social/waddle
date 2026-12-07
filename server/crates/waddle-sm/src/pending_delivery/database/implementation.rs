@@ -183,7 +183,7 @@ impl DatabasePendingDeliveryStorage {
         let db = match database_url {
             Some(url) => Database::from_config(
                 "pending_delivery",
-                &waddle_db::DatabaseConfig::new(waddle_db::DatabaseDriver::Sqlite, url.to_string()),
+                &waddle_db::DatabaseConfig::new(url.to_string()),
             )
             .await
             .map_err(|e| PendingStorageError::Other(e.to_string()))?,
@@ -226,10 +226,7 @@ impl DatabasePendingDeliveryStorage {
             retired_ledger: Default::default(),
         };
         schema::bootstrap_schema_owner(&storage.db).await?;
-        info!(
-            driver = ?storage.db.driver(),
-            "pending_delivery storage initialized (XEP-0160)"
-        );
+        info!("pending_delivery storage initialized (XEP-0160)");
         Ok(storage)
     }
 

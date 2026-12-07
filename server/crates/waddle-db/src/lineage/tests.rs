@@ -284,7 +284,7 @@ mod sticky_success {
         AttestedLineage, DurableStore, LineageAttestor, LineageRegistryBuilder, LineageStatus,
     };
     use crate::lineage::LineageConfig;
-    use crate::{DatabaseDriver, DatabaseError};
+    use crate::DatabaseError;
     use std::collections::VecDeque;
 
     struct ScriptedAttestor {
@@ -307,10 +307,6 @@ mod sticky_success {
                 .expect("script lock")
                 .pop_front()
                 .expect("scripted attestation available")
-        }
-
-        fn driver(&self) -> DatabaseDriver {
-            DatabaseDriver::Sqlite
         }
     }
 

@@ -4,8 +4,8 @@ use crate::db::Value;
 use chrono::{DateTime, SecondsFormat, Utc};
 use waddle_xmpp::ingress::MessageKey;
 
-use super::{dialect_sql, discard_database_error, EffectReceiptKind, IngressSubstrateError};
-use crate::db::{Database, DatabaseDriver, Row, Transaction};
+use super::{discard_database_error, EffectReceiptKind, IngressSubstrateError};
+use crate::db::{Database, Row, Transaction};
 use crate::ingress_uow::DbRetryClass;
 
 /// Counts of all durable obligations and completion evidence for a canonical row.
@@ -62,10 +62,6 @@ pub async fn recovery_evidence_pooled(
     db: &Database,
     key: MessageKey,
 ) -> Result<RecoveryEvidence, IngressSubstrateError> {
-    const POSTGRES: &str = "SELECT
-        (SELECT count(*) FROM ingress_effect_intents WHERE message_key = ?::uuid),
-        (SELECT count(*) FROM ingress_effect_receipts WHERE message_key = ?::uuid),
-        (SELECT count(*) FROM ingress_delivery_receipts WHERE message_key = ?::uuid)";
     const SQLITE: &str = "SELECT
         (SELECT count(*) FROM ingress_effect_intents WHERE message_key = ?),
         (SELECT count(*) FROM ingress_effect_receipts WHERE message_key = ?),
@@ -74,7 +70,7 @@ pub async fn recovery_evidence_pooled(
     let stored_key = key.to_storage().to_string();
     let mut rows = connection
         .query(
-            dialect_sql(db.driver(), POSTGRES, SQLITE),
+            SQLITE,
             crate::db_params![stored_key.clone(), stored_key.clone(), stored_key],
         )
         .await
@@ -99,13 +95,6 @@ async fn page_nonterminal_rows<T>(
     limit: u32,
     decode: fn(&Row) -> Result<T, IngressSubstrateError>,
 ) -> Result<Vec<T>, IngressSubstrateError> {
-    const POSTGRES: &str = r#"
-        SELECT to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-               m.message_key::text {evidence}
-        FROM ingress_messages m
-        WHERE m.terminal_at IS NULL AND m.created_at < ?::timestamptz
-          AND (?::timestamptz IS NULL OR (m.created_at, m.message_key) > (?::timestamptz, ?::uuid))
-    "#;
     const SQLITE: &str = r#"
         SELECT m.created_at, m.message_key {evidence} FROM ingress_messages m
         WHERE m.terminal_at IS NULL AND m.created_at < ?
@@ -143,7 +132,7 @@ async fn page_nonterminal_rows<T>(
     let sql = format!(
         "{} AND {existence} ({})
         ORDER BY m.created_at, m.message_key LIMIT ?",
-        dialect_sql(tx.driver(), POSTGRES, SQLITE).replace("{evidence}", &evidence),
+        SQLITE.replace("{evidence}", &evidence),
         UNRECEIPTED.replace("{kind_filter}", ""),
     );
     let after_time = after.map(|(created_at, _)| created_at.to_rfc3339());
@@ -151,7 +140,7 @@ async fn page_nonterminal_rows<T>(
     // SQLite stores created_at as fixed-width UTC milliseconds. Round the
     // exclusive cutoff upward so submillisecond caller timestamps retain their
     // strict chronological meaning, while the indexed column stays untouched.
-    let cutoff = if tx.driver() == DatabaseDriver::Sqlite {
+    let cutoff = {
         let milliseconds = older_than.timestamp_millis()
             + i64::from(
                 !older_than
@@ -161,8 +150,6 @@ async fn page_nonterminal_rows<T>(
         DateTime::<Utc>::from_timestamp_millis(milliseconds)
             .ok_or(IngressSubstrateError::InvalidStoredTimestamp)?
             .to_rfc3339_opts(SecondsFormat::Millis, true)
-    } else {
-        older_than.to_rfc3339()
     };
     // Positional placeholders bind in textual order: the recoverable-kind list
     // sits in the SELECT list, ahead of the WHERE-clause cutoff and cursor.
