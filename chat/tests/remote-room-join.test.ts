@@ -178,6 +178,25 @@ describe("rooms on other servers", () => {
     await expect(join).rejects.toThrow("Channel presence was rejected. Try again in a moment.");
   });
 
+  test("a denial of a room on another server is asked again in the next epoch, and a join clears it", async () => {
+    const { client, state, joinRoom, deliver } = connectedClient();
+    const first = client.fanOutAutoJoin([REMOTE_ROOM]);
+    await Promise.resolve();
+    deliver({ from: `${REMOTE_ROOM}/alice`, presence_type: "error", error_type: "auth", error_condition: "forbidden" });
+    await first;
+    expect(joinRoom).toHaveBeenCalledTimes(1);
+    expect(client.listRoomAccessRequirements().map((entry) => entry.roomJid)).toEqual([REMOTE_ROOM]);
+
+    // Access was granted since: the next sign-in tries the bookmark again.
+    (state as unknown as { autoJoinAttemptedRoomKeys: Set<string> }).autoJoinAttemptedRoomKeys.clear();
+    const second = client.fanOutAutoJoin([REMOTE_ROOM]);
+    await Promise.resolve();
+    expect(joinRoom).toHaveBeenCalledTimes(2);
+    deliver({ from: `${REMOTE_ROOM}/alice`, presence_type: "available", muc_status_codes: [110] });
+    await second;
+    expect(client.listRoomAccessRequirements()).toEqual([]);
+  });
+
   test("leaving uses the room's nickname and stops rejoining after reconnects", async () => {
     const { client, state, leaveRoom, deliver } = connectedClient();
     const join = client.ensureJoined(REMOTE_ROOM);

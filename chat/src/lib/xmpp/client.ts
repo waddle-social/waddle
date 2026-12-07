@@ -2235,7 +2235,11 @@ export class BrowserXmppClient {
       const key = this.roomJoinKey(roomJid);
       if (!key || seenThisCall.has(key)) continue;
       seenThisCall.add(key);
-      if (this.roomIsTerminallyDenied(roomJid)) continue;
+      // A home room's denial lasts until its catalog entry changes, which
+      // is how a grant shows. A room on another server has no entry here to
+      // change, so its denial cannot end that way: it is asked again once
+      // per epoch (sign-in or reconnect), and a join that succeeds clears it.
+      if (this.roomIsTerminallyDenied(roomJid) && !this.isRemoteRoom(roomJid)) continue;
       if (this.missingRemoteRooms.has(key)) continue;
       if (this.autoJoinAttemptedRoomKeys.has(key)) continue;
       this.autoJoinAttemptedRoomKeys.add(key);
