@@ -84,4 +84,25 @@ class SelfPresenceTest {
         assertFalse(isRoomOwnerOf(emptyMap()))
         assertFalse(canModerateOf(emptyMap()))
     }
+
+    @Test
+    fun `a visitor has no voice but an unknown or participating occupant does`() {
+        val visitor = occupants(
+            "me" to testPresence(
+                from = "$room/me",
+                mucRole = WaddleMucRole.VISITOR,
+                mucStatusCodes = listOf(110u),
+            ),
+        )
+        val participant = occupants(
+            "me" to testPresence(
+                from = "$room/me",
+                mucRole = WaddleMucRole.PARTICIPANT,
+                mucStatusCodes = listOf(110u),
+            ),
+        )
+        assertTrue(hasNoVoiceOf(visitor))
+        assertFalse(hasNoVoiceOf(participant))
+        assertFalse(hasNoVoiceOf(emptyMap()))
+    }
 }

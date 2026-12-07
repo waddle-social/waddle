@@ -40,3 +40,10 @@ fun canModerateOf(occupants: Map<String, WaddlePresence>): Boolean {
         self.mucAffiliation == WaddleMucAffiliation.OWNER ||
         self.mucAffiliation == WaddleMucAffiliation.ADMIN
 }
+
+/**
+ * XEP-0045 §7.5: a visitor has no voice, so a moderated room refuses its
+ * messages. Unknown (not yet joined) is not "no voice".
+ */
+fun hasNoVoiceOf(occupants: Map<String, WaddlePresence>): Boolean =
+    selfOccupantOf(occupants)?.mucRole == WaddleMucRole.VISITOR

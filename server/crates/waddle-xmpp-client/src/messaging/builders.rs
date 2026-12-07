@@ -73,18 +73,14 @@ pub fn build_displayed_message(
     if let Some(thread) = thread {
         builder = builder.append(xep_thread::build_thread_element(thread));
     }
-    if should_stamp_origin_id(message_type) {
-        builder = builder
-            .attr(
-                minidom::rxml::xml_ncname!("id").to_owned(),
-                stanza_id.as_str(),
-            )
-            .append(build_origin_id(&stanza_id));
-    }
+    builder = builder.attr(
+        minidom::rxml::xml_ncname!("id").to_owned(),
+        stanza_id.as_str(),
+    );
     builder.build()
 }
 
-/// Build an XEP-0444 complete reaction update with a generated stanza/origin identifier and storage hint.
+/// Build an XEP-0444 complete reaction update with a generated stanza identifier and storage hint.
 #[must_use]
 pub fn build_reaction_message(
     to: &str,
@@ -112,7 +108,6 @@ pub fn build_reaction_message(
             minidom::rxml::xml_ncname!("id").to_owned(),
             stanza_id.as_str(),
         )
-        .append(build_origin_id(&stanza_id))
         .append(reactions);
     if let Some(thread) = thread {
         builder = builder.append(xep_thread::build_thread_element(thread));
@@ -220,7 +215,6 @@ fn build_pin_message(
             minidom::rxml::xml_ncname!("id").to_owned(),
             stanza_id.as_str(),
         )
-        .append(build_origin_id(&stanza_id))
         .append(
             Element::builder(element_name, NS_WADDLE_PIN_V0)
                 .attr(
@@ -232,7 +226,7 @@ fn build_pin_message(
         .build()
 }
 
-/// Build an XEP-0424 retraction with a generated stanza/origin identifier and optional thread.
+/// Build an XEP-0424 retraction with a generated stanza identifier and optional thread.
 #[must_use]
 pub fn build_retraction_message(
     to: &str,
@@ -248,7 +242,6 @@ pub fn build_retraction_message(
             minidom::rxml::xml_ncname!("id").to_owned(),
             stanza_id.as_str(),
         )
-        .append(build_origin_id(&stanza_id))
         .append(
             Element::builder("retract", NS_MESSAGE_RETRACT)
                 .attr(minidom::rxml::xml_ncname!("id").to_owned(), retracts_id)
@@ -421,7 +414,8 @@ pub fn build_outbound_message(
         )
         .append(Element::builder("body", NS_CLIENT).append(body).build());
 
-    if matches!(message_type, "chat" | "groupchat") {
+    // XEP-0359 draft: origin-id only for MUCs without id reflection or stable_id.
+    if options.origin_id_for_unstable_muc && message_type == "groupchat" {
         builder = builder.append(build_origin_id(stanza_id.as_str()));
     }
 
@@ -566,10 +560,6 @@ pub fn build_outbound_message(
         );
     }
     Ok((stanza_id, builder.build()))
-}
-
-fn should_stamp_origin_id(message_type: &str) -> bool {
-    matches!(message_type, "chat" | "groupchat")
 }
 
 fn build_origin_id(stanza_id: &str) -> Element {

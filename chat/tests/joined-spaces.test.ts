@@ -1,15 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
-  buildClearLegacyJoinedSpacesIq,
   buildLoadJoinedSpacesIq,
-  buildLoadLegacyJoinedSpacesIq,
   buildPutJoinedSpaceIq,
   buildRemoveJoinedSpaceIq,
   joinedSpaceItemId,
   joinedSpaceKey,
   localSpaceUnfollowIntentStore,
   parseJoinedSpaceItems,
-  parseJoinedSpaces,
   pepJoinedSpaceStore,
   resolveUnfollowRevision,
   unfollowOvertaken,
@@ -20,10 +17,6 @@ const NODE = "urn:waddle:joined-spaces:0";
 
 function withXml(run: () => Promise<void>): Promise<void> {
   return withFakeDomParser(() => withFakeXmlDocument(run));
-}
-
-function legacyXml(spaces: string): string {
-  return `<iq type="result"><query xmlns="jabber:iq:private"><spaces xmlns="${NODE}">${spaces}</spaces></query></iq>`;
 }
 
 function itemsXml(items: Array<{ id: string; space: string }>): string {
@@ -72,17 +65,6 @@ describe("joined-space entries", () => {
       expect(Object.keys(preferences[0]!).sort()).toEqual(["follow", "name", "node", "serviceJid"]);
     });
   });
-
-  test("a document of earlier versions is read without duplicates", async () => {
-    await withFakeDomParser(async () => {
-      const doc = new DOMParser().parseFromString(legacyXml(
-        '<space service="spaces.a.test" node="main" follow="true"/>'
-        + '<space service="SPACES.A.test" node="main" name="Duplicate"/>'
-        + '<space service="" node="orphan"/>',
-      ), "text/xml");
-      expect(parseJoinedSpaces(doc)).toEqual([{ serviceJid: "spaces.a.test", node: "main", follow: true }]);
-    });
-  });
 });
 
 describe("joined-space requests", () => {
@@ -108,13 +90,9 @@ describe("joined-space requests", () => {
     });
   });
 
-  test("the list is read from the PEP node and the old document from private XML storage", async () => {
+  test("the list is read from the PEP node", async () => {
     await withXml(async () => {
       expect(buildLoadJoinedSpacesIq("l1")).toContain(`<items node="${NODE}">`);
-      expect(buildLoadLegacyJoinedSpacesIq("l2")).toContain(`<query xmlns="jabber:iq:private"><spaces xmlns="${NODE}">`);
-      const clear = buildClearLegacyJoinedSpacesIq("c1");
-      expect(clear).toContain('type="set"');
-      expect(clear).toContain(`<spaces xmlns="${NODE}"></spaces>`);
     });
   });
 });
@@ -137,58 +115,6 @@ describe("the PEP store", () => {
       expect(sent[0]).not.toContain("spaces.b.test");
       expect(sent[1]).toContain('<item id="xmpp:spaces.b.test?;node=main">');
       expect(sent[1]).not.toContain("spaces.a.test");
-    });
-  });
-
-  test("the first load moves a list of earlier versions into the node, then clears it", async () => {
-    await withXml(async () => {
-      const sent: string[] = [];
-      const xmpp = {
-        async send_raw_iq(xml: string) {
-          sent.push(xml);
-          if (xml.includes(`<items node="${NODE}">`)) {
-            return itemsXml([{ id: "xmpp:spaces.a.test?;node=main", space: 'service="spaces.a.test" node="main"' }]);
-          }
-          if (xml.includes("jabber:iq:private") && xml.includes('type="get"')) {
-            return legacyXml(
-              '<space service="spaces.a.test" node="main" follow="true"/>'
-              + '<space service="spaces.b.test" node="eng" name="Eng" follow="true"/>',
-            );
-          }
-          return '<iq type="result"/>';
-        },
-      };
-      const loaded = await pepJoinedSpaceStore(xmpp, "alice@home.test").load();
-      // The node's own entry wins over the old document's copy of it.
-      expect(loaded).toEqual([
-        { serviceJid: "spaces.a.test", node: "main", follow: false },
-        { serviceJid: "spaces.b.test", node: "eng", name: "Eng", follow: true },
-      ]);
-      const publishes = sent.filter((xml) => xml.includes("<publish "));
-      expect(publishes).toHaveLength(1);
-      expect(publishes[0]).toContain('<item id="xmpp:spaces.b.test?;node=eng">');
-      const clear = sent.findIndex((xml) => xml.includes("jabber:iq:private") && xml.includes('type="set"'));
-      expect(clear).toBeGreaterThan(sent.indexOf(publishes[0]!));
-    });
-  });
-
-  test("the old document is kept when moving it fails, and moved again next time", async () => {
-    await withXml(async () => {
-      const sent: string[] = [];
-      const xmpp = {
-        async send_raw_iq(xml: string) {
-          sent.push(xml);
-          if (xml.includes(`<items node="${NODE}">`)) throw stanzaError("item-not-found");
-          if (xml.includes("jabber:iq:private") && xml.includes('type="get"')) {
-            return legacyXml('<space service="spaces.b.test" node="eng" follow="true"/>');
-          }
-          if (xml.includes("<publish ")) throw stanzaError("remote-server-timeout", "wait");
-          return '<iq type="result"/>';
-        },
-      };
-      const loaded = await pepJoinedSpaceStore(xmpp, "alice@home.test").load();
-      expect(loaded).toEqual([{ serviceJid: "spaces.b.test", node: "eng", follow: true }]);
-      expect(sent.some((xml) => xml.includes("jabber:iq:private") && xml.includes('type="set"'))).toBe(false);
     });
   });
 });

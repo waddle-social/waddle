@@ -27,10 +27,6 @@
 // last saw it without comparing clocks across devices. An entry is a preference only: it never stands
 // for a membership, role or any permission. What the user may see or do in
 // a Space and its rooms is answered by their hosts every time.
-//
-// Earlier versions kept the whole list as one XEP-0049 private XML
-// document. The first load that finds such a document copies its entries
-// into the PEP node and then clears it.
 
 import { canonicalDomain, spaceNodeIri } from "./remote-address";
 import { qualifiedSpaceKey } from "./qualified-identity";
@@ -45,7 +41,6 @@ import {
   type RawIqClient,
 } from "./xml-stanza";
 
-const NS_PRIVATE = "jabber:iq:private";
 const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
 const NS_DATAFORM = "jabber:x:data";
 const PUBLISH_OPTIONS_FORM = "http://jabber.org/protocol/pubsub#publish-options";
@@ -117,17 +112,6 @@ function deduplicated(entries: Iterable<JoinedSpacePreference | null>): JoinedSp
     if (preferences.length >= MAX_JOINED_SPACES) break;
   }
   return preferences;
-}
-
-/**
- * Entries of an XEP-0049 document written by earlier versions, in order,
- * without duplicates or entries that name no Space. Attributes outside the
- * schema are ignored.
- */
-export function parseJoinedSpaces(doc: Document | Element): JoinedSpacePreference[] {
-  const root = firstElementNS(doc, NS_JOINED_SPACES, "spaces");
-  if (!root) return [];
-  return deduplicated(childElements(root, "space", NS_JOINED_SPACES).map(preferenceFromElement));
 }
 
 /**
@@ -225,24 +209,6 @@ export function buildRemoveJoinedSpaceIq(id: string, preference: Pick<JoinedSpac
   });
 }
 
-/** The XEP-0049 request that reads the list earlier versions stored. */
-export function buildLoadLegacyJoinedSpacesIq(id: string): string {
-  return buildIqXml({
-    type: "get",
-    id,
-    payload: { name: "query", ns: NS_PRIVATE, children: [{ name: "spaces", ns: NS_JOINED_SPACES }] },
-  });
-}
-
-/** The XEP-0049 request that clears the list earlier versions stored. */
-export function buildClearLegacyJoinedSpacesIq(id: string): string {
-  return buildIqXml({
-    type: "set",
-    id,
-    payload: { name: "query", ns: NS_PRIVATE, children: [{ name: "spaces", ns: NS_JOINED_SPACES }] },
-  });
-}
-
 /** The store backed by the private PEP node of the user's own account. */
 export function pepJoinedSpaceStore(xmpp: RawIqClient, ownBareJid: string): JoinedSpaceStore {
   async function loadItems(): Promise<JoinedSpacePreference[]> {
@@ -262,37 +228,9 @@ export function pepJoinedSpaceStore(xmpp: RawIqClient, ownBareJid: string): Join
     await sendRawIq(xmpp, { xml: buildPutJoinedSpaceIq(id, preference), id, to: ownBareJid, node: NS_JOINED_SPACES });
   }
 
-  /**
-   * Copy a list kept by earlier versions into the node, then clear it. The
-   * old document is cleared only once every entry it held is in the node;
-   * an entry the node already holds keeps the node's value.
-   */
-  async function migrateLegacy(current: JoinedSpacePreference[]): Promise<JoinedSpacePreference[]> {
-    let legacy: JoinedSpacePreference[];
-    try {
-      const id = crypto.randomUUID();
-      const response = await sendRawIq(xmpp, { xml: buildLoadLegacyJoinedSpacesIq(id), id, to: ownBareJid });
-      legacy = parseJoinedSpaces(parseXmlResponse(response));
-    } catch {
-      // Nothing readable to move; the node is the list.
-      return current;
-    }
-    if (legacy.length === 0) return current;
-    const known = new Set(current.map(joinedSpaceKey));
-    const missing = legacy.filter((preference) => !known.has(joinedSpaceKey(preference)));
-    try {
-      for (const preference of missing) await put(preference);
-      const id = crypto.randomUUID();
-      await sendRawIq(xmpp, { xml: buildClearLegacyJoinedSpacesIq(id), id, to: ownBareJid });
-    } catch {
-      // The old document stays and is moved again at the next load.
-    }
-    return [...current, ...missing];
-  }
-
   return {
     async load() {
-      return migrateLegacy(await loadItems());
+      return loadItems();
     },
     put,
     async remove(preference) {
