@@ -752,9 +752,11 @@ pub(crate) struct ProvisionedTenant {
 /// what it was provisioned for.
 pub(crate) type ProvisionedTenants = HashMap<TenantId, ProvisionedTenant>;
 
-/// Provision every active tenant other than the default that `provisioned`
-/// does not record with its current manifest `admins` and declared rooms,
-/// and record each that succeeds. A tenant whose administrators or rooms
+/// Provision every active tenant that `provisioned` does not record with its
+/// current manifest `admins` and declared rooms, and record each that
+/// succeeds. The default tenant is provisioned at startup, so its first
+/// pass only records what it was started with; a later reload that changes
+/// its administrators or rooms provisions it like any other tenant. A tenant whose administrators or rooms
 /// changed is provisioned again, which seeds its new administrators and rooms
 /// and revokes the authority of the ones removed. A tenant that is no longer
 /// active leaves `provisioned`,
@@ -767,12 +769,10 @@ pub(crate) async fn provision_new_tenants(
     provisioned: &mut ProvisionedTenants,
 ) {
     let default_tenant = state.tenant_resolver.fallback_tenant().tenant_id;
-    let active: Vec<ResolvedTenant> = state
-        .tenant_resolver
-        .active_tenants()
-        .into_iter()
-        .filter(|tenant| tenant.tenant_id != default_tenant)
-        .collect();
+    let mut active: Vec<ResolvedTenant> = state.tenant_resolver.active_tenants();
+    if !active.iter().any(|tenant| tenant.tenant_id == default_tenant) {
+        active.push(state.tenant_resolver.default_tenant());
+    }
     provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
     for tenant in active {
         // The administrators as the active tenants resolve them now: an
@@ -783,6 +783,11 @@ pub(crate) async fn provision_new_tenants(
             rooms: state.tenant_resolver.declared_rooms(&tenant.tenant_id),
         };
         if provisioned.get(&tenant.tenant_id) == Some(&current) {
+            continue;
+        }
+        if tenant.tenant_id == default_tenant && !provisioned.contains_key(&tenant.tenant_id) {
+            // Startup provisioned the default tenant for what it holds now.
+            provisioned.insert(tenant.tenant_id, current);
             continue;
         }
         let previous = provisioned.get(&tenant.tenant_id);
