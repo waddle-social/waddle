@@ -19,8 +19,8 @@ use super::IngressAuthority;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     ArchiveDispatchRepository, CanonicalMessageRepository, DeliveryProgressRepository,
-    EffectIntentRepository, EffectReceiptRepository, IngressFencing, IngressUowError,
-    IngressUowTransaction, SendAttemptRepository, SendAttemptStatus, SendClaim, SendObligation,
+    EffectIntentRepository, EffectReceiptRepository, IngressUowError, IngressUowTransaction,
+    SendAttemptRepository, SendAttemptStatus, SendClaim, SendObligation,
 };
 use crate::server::routes::interpret::{FullJidDeliveryOutcome, SmIngressAppendContext};
 
@@ -30,17 +30,13 @@ const LEASE_DURATION: Duration = Duration::from_secs(5);
 /// What proves that a sealed room child still belongs to the occupant it was
 /// frozen for when it is written to a sink.
 ///
-/// On the node that runs the actor the manifest was sealed by, the actor in
-/// `registry` checks the frozen occupancy in the turn that writes the copy.
-/// On any other node the room's durable occupancy must seat the target under
-/// `endpoint`, the generation of the connection the sink writes to; a sink
-/// that is not a connection has none and is proven only by the actor.
+/// The actor in `registry` checks the frozen occupancy in the turn that writes
+/// the copy.
 #[derive(Clone, Copy)]
 pub(crate) struct RoomChildProof<'a> {
     pub registry: Option<
         &'a kameo::actor::ActorRef<waddle_xmpp::muc::room_registry_actor::RoomRegistryActor>,
     >,
-    pub endpoint: Option<waddle_xmpp_core::OccupancySessionGeneration>,
 }
 
 impl IngressAuthority {
@@ -212,11 +208,9 @@ async fn accept_live_delivery_guarded_inner(
                 Some(manifest) => {
                     super::room_manifest_replay::enqueue(
                         &manifest,
-                        uow,
                         proof.registry,
                         &context.receipt,
                         target,
-                        proof.endpoint,
                         enqueue,
                     )
                     .await
@@ -274,9 +268,7 @@ where
     Fut: Future<Output = Result<BroadcastOutcome, IngressUowError>>,
 {
     check_admission()?;
-    let owner = match uow.fencing() {
-        IngressFencing::SingleNode => NodeIdentity::local(),
-    };
+    let owner = NodeIdentity::local();
     // Carbon and room envelopes have dedicated full-payload validators.
     // Run their pooled reads before taking the canonical transaction lock.
     let reference = IngressAppendObligationRef::for_message(Some(context), stanza)

@@ -157,8 +157,6 @@ pub enum IngressUowError {
     #[error("stored archive rich payload could not be decoded")]
     InvalidArchiveRichPayload,
 
-    #[error("this operation requires single-node ingress fencing")]
-    SingleNodeFencingRequired,
     #[error("this repository operation requires PostgreSQL")]
     PostgresRequired,
     #[error("ingress writer requires a physically attested PostgreSQL pool")]
@@ -218,10 +216,6 @@ pub enum IngressUowError {
     InvalidStoredPrincipalExpiry,
     #[error("the exact ownership claim is not held")]
     ClaimFenceMissing,
-    #[error(transparent)]
-    Mailbox(#[from] super::MailboxError),
-    #[error(transparent)]
-    RoomRequest(#[from] super::RoomRequestError),
 }
 
 /// `error` and each of its sources, outermost first, joined with `: `, for a

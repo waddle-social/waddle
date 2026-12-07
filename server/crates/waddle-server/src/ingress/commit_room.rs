@@ -1,26 +1,6 @@
 use super::submission::IngressSubmission;
 use crate::ingress_uow::CanonicalMessageRepository;
-use crate::ingress_uow::IngressFencing;
-use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
-
-/// Single-node rooms always seal. A clustered room seals in a transaction
-/// that carries remote room acceptance through the durable mailbox: the
-/// owner then seals in the transaction that records its decision, so the
-/// manifest is what was accepted. A clustered transaction below the mailbox
-/// epoch records no manifest and its copies
-/// settle through the keyed relay.
-pub(super) fn new_manifests_enabled(
-    uow: &IngressUnitOfWork,
-    tx: &IngressUowTransaction<'_>,
-) -> bool {
-    // Without clustering every room is single-node and the epoch is not
-    // consulted.
-    let _ = tx;
-    match uow.fencing() {
-        IngressFencing::SingleNode => true,
-    }
-}
 
 /// Admission coordinates fence the snapshot once. Later revisions do not revoke
 /// the children of an already accepted manifest.

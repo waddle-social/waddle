@@ -20,20 +20,6 @@ pub(crate) use effect_descendants::canonical_nowait_error;
 mod error;
 pub use effect_descendants::{EffectDeliveryBinding, EffectDescendantRepository};
 mod extension_grants;
-mod mailbox;
-pub use mailbox::{
-    DeadLetteredMailboxEntry, LockedMailboxLane, MailboxAppendOutcome, MailboxCutoverRefusal,
-    MailboxDeadLetterReason, MailboxError, MailboxLaneId, MailboxRepository, MailboxTargetFence,
-    StoredMailboxEntry,
-};
-mod room_requests;
-pub use room_requests::{
-    LatchedRoomDecision, NewRoomRequest, RoomDecisionLatch, RoomOccupancyLoad, RoomOccupantLookup,
-    RoomOccupantRecord, RoomOccupantRepository, RoomRequestError, RoomRequestInsert,
-    RoomRequestRepository, RoomRequestSource, RoomResponseRepository, StoredRoomRequest,
-    ROOM_OCCUPANT_PRESENCE_MAX_BYTES, ROOM_REQUEST_SETTLED_RETENTION,
-    ROOM_REQUEST_STANZA_MAX_BYTES, ROOM_RESPONSE_MAX_STANZAS,
-};
 mod room_observation;
 pub(crate) use room_observation::ObserverRetentionBatch;
 pub use room_observation::{
@@ -67,16 +53,11 @@ pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 pub use extension_grants::{
     ConfiguredPluginGrants, GrantAssertion, GrantAssertionFailure, GrantSync,
 };
-pub(crate) use repositories::RoomOwnerDecision;
 pub use repositories::{
     CanonicalMessageRepository, DeliveryEffectRepository, EffectIntentRepository,
     EffectReceiptRepository, ExtensionGrantRepository, FrontierOutcome, InboxRepository,
     MamArchiveRepository, PrincipalAssertion, PrincipalRepository, ReconcileVerdict,
     SmIngressRepository, SmIngressStreamRepository,
-};
-#[cfg(test)]
-pub(crate) use repositories::{
-    ClosedRoomOwnerResultOutcome, ClosedRoomOwnerResultProposal, ClosedRoomOwnerResultSource,
 };
 pub(crate) use retry::is_database_timeout;
 pub use retry::{run_with_retry, DatabaseCause, DbRetryClass, RetryExhausted};
@@ -115,15 +96,8 @@ use crate::notification_outbox::NotificationClass;
 pub(crate) use effect_descendants::begin_raw_ingress_writer;
 pub(crate) use error::display_chain;
 pub use error::IngressUowError;
-use uuid::Uuid;
 use waddle_xmpp::ingress::ProtocolEpoch;
 use waddle_xmpp_core::xep0359::StanzaId;
-
-/// Ownership authority available to an ingress unit of work.
-#[derive(Clone)]
-pub enum IngressFencing {
-    SingleNode,
-}
 
 impl IngressUnitOfWork {
     pub(crate) fn notification_outbox_wake(&self) -> Arc<Notify> {
@@ -175,83 +149,6 @@ impl IngressUnitOfWork {
     /// The gate that holds this replica's host-grant attachment.
     pub fn host_grant_gate(&self) -> Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
         Arc::clone(&self.host_grant_gate)
-    }
-
-    /// Whether a transaction opened now would carry remote room acceptance
-    /// through the durable mailbox, for a caller that holds no transaction.
-    ///
-    /// The answer comes from a transaction's proven protocol epoch. A proof
-    /// of the mailbox epoch is reused for five seconds, so a caller on a hot
-    /// path opens a transaction at most that often once the epoch is
-    /// reached; below it every call opens one.
-    pub async fn mailbox_acceptance_active_now(&self) -> Result<bool, IngressUowError> {
-        const PROOF_REUSE_MS: i64 = 5_000;
-        if !self.mailbox_acceptance_enabled() {
-            return Ok(false);
-        }
-        let now = crate::time::now_ms();
-        let proven = self
-            .mailbox_epoch_proven_at_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if proven != 0 && now.saturating_sub(proven) < PROOF_REUSE_MS {
-            return Ok(true);
-        }
-        let transaction = self
-            .begin_with_timeouts(
-                std::time::Duration::from_millis(250),
-                std::time::Duration::from_millis(500),
-            )
-            .await?;
-        let active = self.mailbox_acceptance_active(&transaction);
-        transaction.commit().await?;
-        if active {
-            self.mailbox_epoch_proven_at_ms
-                .store(now, std::sync::atomic::Ordering::Relaxed);
-        }
-        Ok(active)
-    }
-
-    /// Whether this node has seated `room`'s durable occupancy in its room
-    /// actor under the claim `epoch`. From then on the actor records every
-    /// seat it grants before it holds the occupant, so the occupancy table
-    /// names every occupant the actor has.
-    pub fn room_occupancy_seated(
-        &self,
-        room: &jid::BareJid,
-        epoch: waddle_xmpp::ownership::ClaimEpoch,
-    ) -> bool {
-        self.seated_rooms
-            .lock()
-            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
-            .get(room)
-            .is_some_and(|seated| *seated == epoch)
-    }
-
-    /// Record that `room`'s durable occupancy was seated under `epoch`.
-    pub fn mark_room_occupancy_seated(
-        &self,
-        room: jid::BareJid,
-        epoch: waddle_xmpp::ownership::ClaimEpoch,
-    ) {
-        self.seated_rooms
-            .lock()
-            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
-            .insert(room, epoch);
-    }
-
-    /// Whether `transaction` carries remote room acceptance through the
-    /// durable mailbox: the deployment supports it, and the
-    /// protocol epoch the transaction locked has reached the mailbox epoch.
-    /// A transaction at an earlier epoch keeps the relay's behaviour and
-    /// writes no mailbox row.
-    pub fn mailbox_acceptance_active(&self, transaction: &IngressUowTransaction<'_>) -> bool {
-        self.mailbox_acceptance_enabled()
-            && transaction.protocol_epoch() >= crate::ingress_substrate::mailbox_acceptance_epoch()
-    }
-
-    /// Ownership fencing configured for transactions opened by this factory.
-    pub fn fencing(&self) -> &IngressFencing {
-        &self.fencing
     }
 
     /// Begin an attested, epoch-proven ingress transaction.
@@ -344,22 +241,17 @@ impl IngressUnitOfWork {
             observations: self.observations.load(std::sync::atomic::Ordering::Acquire),
             entry,
             lineage,
-            identity: Uuid::new_v4(),
-            fencing: self.fencing.clone(),
             host_grant_gate: Arc::clone(&self.host_grant_gate),
             recorded_notification_candidates: Vec::new(),
         })
     }
 
-    /// Open against the supplied database admission lane in single-node mode.
+    /// Open against the supplied database admission lane.
     ///
     /// A full `Database` handle retains its main lane even when it also owns
     /// a reserved ingress lane. Only the attested `IngressAuthority` assembly
     /// path accepts that reserved lane; direct UoWs continue to use whichever
     /// admission class their supplied handle represents.
-    ///
-    /// A unit of work opened this way cannot mint claim fences; use
-    /// [`Self::open_with_node_identity`] where fenced SM writes are needed.
     pub fn open(db: Database, lineage: LineageConfig) -> Result<Self, IngressUowError> {
         let db = Arc::new(db);
         let standalone_receipt_writer = StandaloneReceiptWriter::from_shared(Arc::clone(&db));
@@ -369,22 +261,9 @@ impl IngressUnitOfWork {
             db,
             standalone_receipt_writer,
             lineage,
-            seated_rooms: Default::default(),
-            mailbox_epoch_proven_at_ms: Default::default(),
             host_grant_gate: Default::default(),
-            fencing: IngressFencing::SingleNode,
             occupant_id_secret: Default::default(),
         })
-    }
-
-    /// Whether this unit of work can carry remote room acceptance through
-    /// the durable mailbox: clustered fencing on PostgreSQL, where lanes
-    /// exist. A single-node deployment seals a room acceptance in its own
-    /// transaction and SQLite has no lanes, so neither uses the mailbox.
-    /// Whether a given transaction uses the mailbox also depends on its
-    /// protocol epoch; see [`Self::mailbox_acceptance_active`].
-    pub fn mailbox_acceptance_enabled(&self) -> bool {
-        false && !matches!(self.fencing, IngressFencing::SingleNode)
     }
 }
 
@@ -415,13 +294,6 @@ pub struct IngressUowTransaction<'a> {
     /// exists around a transaction that bypassed it.
     entry: IngressEntryTransaction<'a>,
     lineage: IngressLineage,
-    /// Private capability identity that binds an in-transaction claim fence
-    /// or locked mailbox lane to this exact transaction, not merely another
-    /// transaction sharing the same pool lifetime.
-    identity: Uuid,
-    /// The canonical identity source bound at [`IngressUnitOfWork`]
-    /// construction; single-node transactions cannot mint claim fences.
-    fencing: IngressFencing,
     /// Shared with the unit of work; see its field of the same name.
     /// Shared with the unit of work; see its field of the same name.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
@@ -431,11 +303,6 @@ impl<'a> IngressUowTransaction<'a> {
     /// The protocol epoch locked at transaction start.
     pub fn protocol_epoch(&self) -> ProtocolEpoch {
         self.entry.protocol_epoch()
-    }
-
-    /// The fencing mode bound to this transaction.
-    pub fn fencing(&self) -> &IngressFencing {
-        &self.fencing
     }
 
     /// The lineage attestation verified on this same transaction.
@@ -527,10 +394,6 @@ impl<'a> IngressUowTransaction<'a> {
             Err(IngressUowError::EpochProofMissing)
         }
     }
-
-    fn identity(&self) -> Uuid {
-        self.identity
-    }
 }
 
 #[cfg(test)]
@@ -551,17 +414,6 @@ pub struct IngressUnitOfWork {
     db: Arc<Database>,
     standalone_receipt_writer: StandaloneReceiptWriter,
     lineage: LineageConfig,
-    /// Rooms whose durable occupancy this node has seated in its room actor,
-    /// with the room claim epoch it did so under. Shared by every clone.
-    seated_rooms: Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<jid::BareJid, waddle_xmpp::ownership::ClaimEpoch>,
-        >,
-    >,
-    /// Milliseconds since the Unix epoch at which a transaction last proved
-    /// the mailbox epoch; zero before any did. See
-    /// [`Self::mailbox_acceptance_active_now`].
-    mailbox_epoch_proven_at_ms: Arc<std::sync::atomic::AtomicI64>,
     /// Set once a transaction has seen the host-grant relations on an
     /// unattested PostgreSQL handle, so later transactions do not look for
     /// them again. Shared by every clone.
@@ -569,10 +421,6 @@ pub struct IngressUnitOfWork {
     /// until [`Self::attach_host_grants`]. A room an enrolled scope manages
     /// is admitted only while it holds an attachment. Shared by every clone.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
-    /// The server's canonical node identity source. Bound once at
-    /// construction so claim fences can only be minted against the real
-    /// rotation gate, never a caller-constructed one.
-    fencing: IngressFencing,
     /// The deployment secret room-authored stanzas derive their XEP-0421
     /// occupant-id from. Bound once at boot; invitation reconstruction
     /// refuses to run until it is, so a stanza is never rebuilt without the

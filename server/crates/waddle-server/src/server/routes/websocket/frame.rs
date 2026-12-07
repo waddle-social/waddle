@@ -1871,23 +1871,14 @@ async fn dispatch_authoritative_message(
             ]);
         }
     };
-    let acceptance_slot: Option<()> = None;
-    let (disposition, inline_refusal): (_, Option<Stanza>) = (InboundDisposition::Handled, None);
     if resumable {
         if let (Some(seq), Some(checkpoint)) = (sequence, checkpoint) {
-            // The commit persisted a checkpoint that excludes a stanza still
-            // awaiting its owner.
-            let persisted = decision
-                .remote_acceptance
-                .as_ref()
-                .and_then(|pending| pending.persisted_checkpoint)
-                .map_or(checkpoint, |persisted| persisted.to_storage());
-            conn.sm_inbound_completion.mark_committed(seq, persisted);
+            conn.sm_inbound_completion.mark_committed(seq, checkpoint);
         }
     }
     settle_inbound_dispatch(
-        disposition,
-        acceptance_slot.is_some(),
+        InboundDisposition::Handled,
+        false,
         sequence,
         &mut conn.sm_inbound_completion,
         &mut conn.sm_state,
@@ -1911,15 +1902,11 @@ async fn dispatch_authoritative_message(
     }
     // Phase C owns its budget, including admission waits; cancellation cannot
     // revoke the disposition that was settled immediately after commit.
-    let mut batch = execute_committed_message(
+    execute_committed_message(
         ingress.execute(&decision, &ImmediateSink, &deps),
         std::time::Duration::from_secs(5),
     )
-    .await;
-    if let Some(refusal) = inline_refusal {
-        batch.frames.push(refusal.into());
-    }
-    batch
+    .await
 }
 
 pub(super) async fn execute_committed_message(

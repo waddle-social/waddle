@@ -336,7 +336,6 @@ async fn consume_host_frames(
                 stanza,
                 super::live_delivery::RoomChildProof {
                     registry: Some(&rooms),
-                    endpoint: None,
                 },
                 move || owned_consumer.consume(&owned_target, &owned_stanza),
             )
