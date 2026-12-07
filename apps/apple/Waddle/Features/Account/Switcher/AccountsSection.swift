@@ -63,9 +63,17 @@ struct AccountTileRow: View {
     var isSwitching = false
     let select: () -> Void
 
+    private var spacing: CGFloat {
+        #if os(iOS)
+        Theme.Spacing.s
+        #else
+        Theme.Spacing.m
+        #endif
+    }
+
     var body: some View {
         Button(action: select) {
-            HStack(spacing: Theme.Spacing.m) {
+            HStack(spacing: spacing) {
                 AvatarView(name: tile.jid.localpart ?? tile.jid.domain, size: Theme.Size.memberAvatar)
                     .overlay(alignment: .bottomTrailing) {
                         Circle()

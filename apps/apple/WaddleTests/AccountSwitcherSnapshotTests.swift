@@ -47,8 +47,8 @@ final class AccountSwitcherSnapshotTests: XCTestCase {
         XCTAssertTrue(confirmation.message.contains("another.example"))
     }
 
-    #if os(macOS)
     /// The rail is part of the sidebar, which is Night in both themes.
+    /// On iPad the sign-out controls are visible even without a pointer.
     func testRail() {
         let rail = AccountRailTiles(
             switcher: AccountSwitcher(tiles: Self.tiles), select: { _ in }, add: {}, signOut: { _ in })
@@ -57,6 +57,7 @@ final class AccountSwitcherSnapshotTests: XCTestCase {
         assertHuddleSnapshot(of: rail, width: AccountRail.width + 2 * Theme.Spacing.l)
     }
 
+    #if os(macOS)
     func testAccountsSettings() async throws {
         let form = Form {
             AccountsSection(tiles: Self.tiles, select: { _ in }, add: {}, signOut: { _ in })
