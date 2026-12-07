@@ -6,7 +6,7 @@
  * spaces, and channels.
  */
 import type { MemberSummary, RoomBotSummary } from "../chat-types";
-import { jidLocalpart } from "./jid";
+import { barePeerJid, jidDomainOrEmpty, jidLocalpart } from "./jid";
 import { stanzaErrorContext } from "./stanza-error-context";
 import type { ListRoomMembersOptions, XmppErrorEvent } from "./types";
 import type {
@@ -99,6 +99,19 @@ type MucAdminDeps = {
   emitError: (event: XmppErrorEvent) => void;
 };
 
+/**
+ * The nick-like label a member is listed and mentioned by. The server seats
+ * an account of another domain under its bare JID, so only the room's own
+ * domain gets the localpart: `bob@a` and `bob@b` must never share `bob`.
+ * The room's domain is the MUC service's parent (`muc.x` → `x`).
+ */
+function memberLabel(jid: string, roomJid: string): string {
+  const mucDomain = jidDomainOrEmpty(roomJid).toLowerCase();
+  const domain = jidDomainOrEmpty(jid).toLowerCase();
+  const roomDomain = mucDomain.slice(mucDomain.indexOf(".") + 1);
+  return domain && domain === roomDomain ? jidLocalpart(jid) : barePeerJid(jid);
+}
+
 export class MucAdmin {
   constructor(private readonly deps: MucAdminDeps) {}
 
@@ -117,7 +130,7 @@ export class MucAdmin {
           const entries: MemberSummary[] = [];
           for (const item of result ?? []) {
             if (!item.jid) continue;
-            entries.push({ jid: item.jid, username: jidLocalpart(item.jid), affiliation, joined_at: "" });
+            entries.push({ jid: item.jid, username: memberLabel(item.jid, roomJid), affiliation, joined_at: "" });
           }
           return { ok: true as const, entries };
         } catch (error) {

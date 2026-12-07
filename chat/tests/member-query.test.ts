@@ -64,7 +64,7 @@ describe("BrowserXmppClient.listRoomMembers", () => {
     const errors: XmppErrorEvent[] = [];
     client.onError((event) => errors.push(event));
 
-    const members = await client.listRoomMembers("general", { roomJid: "room-123@conference.example.net" });
+    const members = await client.listRoomMembers("general", { roomJid: "room-123@conference.example.com" });
 
     expect(members).toEqual([{
       jid: "bob@example.com",
@@ -73,10 +73,10 @@ describe("BrowserXmppClient.listRoomMembers", () => {
       joined_at: "",
     }]);
     expect(listRoomMembers.mock.calls.map((call) => call[0])).toEqual([
-      "room-123@conference.example.net",
-      "room-123@conference.example.net",
-      "room-123@conference.example.net",
-      "room-123@conference.example.net",
+      "room-123@conference.example.com",
+      "room-123@conference.example.com",
+      "room-123@conference.example.com",
+      "room-123@conference.example.com",
     ]);
     expect(errors.map((event) => event.condition)).toEqual(["forbidden", "service-unavailable"]);
     expect(errors[0].detail).toContain("forbidden affiliation query");

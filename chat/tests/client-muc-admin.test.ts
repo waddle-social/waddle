@@ -12,6 +12,7 @@ import {
   type MucAdminWasmClient,
 } from "../src/lib/xmpp/client-muc-admin";
 import type { XmppErrorEvent } from "../src/lib/xmpp/types";
+import { mentionAutocompleteCandidates, mergeMentionMembers } from "../src/lib/mentions";
 
 function createAdmin(xmpp: MucAdminWasmClient) {
   const errors: XmppErrorEvent[] = [];
@@ -45,6 +46,22 @@ describe("MucAdmin.listRoomMembers", () => {
       { jid: "bob@example.com", username: "bob", affiliation: "member", joined_at: "" },
     ]);
     expect(errors).toEqual([]);
+  });
+
+  test("labels another domain's member by bare JID so equal localparts never collide", async () => {
+    const { admin } = createAdmin({
+      list_room_members: async (_roomJid, affiliation) =>
+        affiliation === "member" ? [{ jid: "bob@example.com" }, { jid: "bob@rawkode.chat" }] : [],
+    });
+
+    const members = await admin.listRoomMembers("general");
+
+    expect(members.map((member) => member.username)).toEqual(["bob", "bob@rawkode.chat"]);
+    const candidates = mentionAutocompleteCandidates(members);
+    expect(candidates.filter((candidate) => candidate.kind === "member").map((candidate) => candidate.jid))
+      .toEqual(["bob@example.com", "bob@rawkode.chat"]);
+    const { authorJidByNick } = mergeMentionMembers({ members, roomPresence: {}, memberJidsByNick: {} });
+    expect(authorJidByNick).toEqual({ bob: "bob@example.com", "bob@rawkode.chat": "bob@rawkode.chat" });
   });
 
   test("partial failures surface recoverable member-query errors but keep the successful rows", async () => {
