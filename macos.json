@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943911,
+    "build": 29943961,
     "version": "0.1.0",
-    "length": 55234042,
-    "edSignature": "C8CbmP7LJSii8XBFdklEP6Ad6Ms+/3cfcyo0vzZ15ee7egwkcp++JmvMdGm4Bb2Q4O7m4PasMo2gh4lFYp5zCA==",
+    "length": 55240507,
+    "edSignature": "VCSx4K/3uboobLNKF79Quj/2NtTx6X+uaQ5ICz6/Wz6Bc3Dz9crckCy+srR1NXXFk2Ti1QCIXz7WD+hJULbcDQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943911-6ad8ccb/waddle-macos.dmg",
-    "notes": "fix(xmpp-client): stop stamping origin-id on messages (#3406)",
-    "publishedAt": "2026-12-07T09:19:23.874Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943961-ad4a964/waddle-macos.dmg",
+    "notes": "fix(chat): scope typing indicators to threads and show in-thread reply targets (#3414)",
+    "publishedAt": "2026-12-07T10:09:39.201Z"
   }
 }
