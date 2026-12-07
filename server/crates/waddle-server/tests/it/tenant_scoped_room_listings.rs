@@ -64,10 +64,7 @@ fn manifests() -> Vec<TenantManifestSpec> {
             auth_providers: Vec::new(),
             cors_origins: Vec::new(),
             gif_proxy_origin: None,
-            federation: TenantFederationSpec {
-                peers: Vec::new(),
-                ..Default::default()
-            },
+            federation: TenantFederationSpec::default(),
             rooms: None,
             ..Default::default()
         })

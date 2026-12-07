@@ -169,11 +169,11 @@ fn server_fcm_app_ok(raw: &str) -> bool {
 }
 
 /// Mirror of the server's `TenantFederationSpec`, which denies unknown fields.
+/// The server still tolerates a removed `peers` key; the operator must not emit it,
+/// so the mirror does not.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServerFederation {
-    #[serde(default)]
-    peers: Vec<String>,
     #[serde(default)]
     trusted_homes: Vec<String>,
 }
@@ -363,12 +363,6 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push(format!("admin {admin}"));
         }
     }
-    // `federation_peers_of`: each peer a canonical tenant id other than the tenant's own.
-    for peer in &manifest.federation.peers {
-        if !server_tenant_id_ok(peer) || peer == &manifest.tenant_id {
-            errors.push(format!("federation peer {peer}"));
-        }
-    }
     for home in &manifest.federation.trusted_homes {
         if !server_trusted_home_ok(home, &manifest.tenant_id) {
             errors.push(format!("federation trusted home {home}"));
@@ -506,18 +500,6 @@ fn projected_manifest(wt: &WaddleTenant) -> String {
 fn production_tenants_pass_admission_and_project_manifests_the_server_accepts() {
     let fixtures = load_tenant_fixtures();
     assert_eq!(fixtures.len(), 3, "one fixture per production tenant");
-    assert!(
-        fixtures
-            .iter()
-            .filter(|(_, wt)| wt
-                .spec
-                .federation
-                .as_ref()
-                .is_some_and(|f| !f.peers.is_empty()))
-            .count()
-            >= 2,
-        "the fixtures cover co-hosted federation peers"
-    );
     let update = std::env::var_os("UPDATE_TENANT_MANIFEST_FIXTURES").is_some();
     for (path, wt) in fixtures {
         wt.validate_cel()
@@ -556,10 +538,13 @@ fn production_gitops_tenants_match_the_fixtures() {
             .file_name()
             .expect("fixture file name")
             .to_owned();
-        let live: WaddleTenant = serde_yaml_ng::from_str(
+        let mut live: WaddleTenant = serde_yaml_ng::from_str(
             &std::fs::read_to_string(gitops.join(&name)).expect("gitops tenant"),
         )
         .expect("gitops tenant parses");
+        // A manifest that still carries the removed `federation.peers` parses as an
+        // empty `federation` block, which means the same as none.
+        live.spec.federation = live.spec.federation.filter(|f| *f != Default::default());
         assert_eq!(
             live.spec, fixture.spec,
             "{} differs from the production tenant; copy it over",
@@ -857,11 +842,6 @@ fn values_the_server_rejects_never_pass_operator_validation() {
                 "rawkode@rawkode.chat".to_owned(),
             ];
         }),
-        ("federation peer naming the tenant itself", |wt| {
-            if let Some(federation) = wt.spec.federation.as_mut() {
-                federation.peers = vec!["rawkode.chat".to_owned()];
-            }
-        }),
         ("trusted home naming the tenant itself", |wt| {
             set_trusted_homes(wt, &["rawkode.chat"]);
         }),
@@ -879,11 +859,6 @@ fn values_the_server_rejects_never_pass_operator_validation() {
         }),
         ("trusted home not in canonical form", |wt| {
             set_trusted_homes(wt, &["Home.Example"]);
-        }),
-        ("federation peer not in canonical form", |wt| {
-            if let Some(federation) = wt.spec.federation.as_mut() {
-                federation.peers = vec!["Waddle.Social".to_owned()];
-            }
         }),
     ];
     for (name, mutate) in cases {

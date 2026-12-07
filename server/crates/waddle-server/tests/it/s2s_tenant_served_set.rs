@@ -231,15 +231,14 @@ fn manifest(
     tenant_id: &str,
     trusted_homes: &[&str],
 ) -> waddle_server::server::tenancy_bootstrap::TenantManifestSpec {
+    let mut federation = waddle_server::server::tenancy_bootstrap::TenantFederationSpec::default();
+    federation.trusted_homes = trusted_homes
+        .iter()
+        .map(|home| (*home).to_owned())
+        .collect();
     waddle_server::server::tenancy_bootstrap::TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
-        federation: waddle_server::server::tenancy_bootstrap::TenantFederationSpec {
-            trusted_homes: trusted_homes
-                .iter()
-                .map(|home| (*home).to_owned())
-                .collect(),
-            ..Default::default()
-        },
+        federation,
         ..Default::default()
     }
 }

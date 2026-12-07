@@ -62,8 +62,8 @@ pub struct TenantProjectionSpec {
     /// Web app origin whose `/api/giphy` proxy serves this tenant's GIF search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif_proxy_origin: Option<String>,
-    /// Federation with other tenants of the same server. Peers name other tenants'
-    /// `tenantId`s; they are not claims, so listing a peer never conflicts with it.
+    /// Federation settings. Trusted homes name remote domains; they are not claims,
+    /// so listing one never conflicts with a tenant's claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
     /// Rooms the tenant defines; the server seeds them and keeps them immutable
@@ -953,29 +953,6 @@ mod tests {
                 json!(format!("/secrets/{tenant_id}/hook"))
             );
         }
-    }
-
-    #[test]
-    fn federation_peers_are_not_claims() {
-        let mut waddle = spec("waddle.social", &[]);
-        waddle["federation"] = json!({ "peers": ["rawkode.chat"] });
-        let mut rawkode = spec("rawkode.chat", &["waddle.rawkode.chat"]);
-        rawkode["federation"] = json!({ "peers": ["waddle.social"] });
-        let a = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
-        let b = tenant("rawkode-chat", "uid-b", "2026-02-01T00:00:00Z", rawkode);
-        let snapshot = ServerTenantSnapshot {
-            tenants: vec![a.clone(), b.clone()],
-            projections: vec![projection(&a), projection(&b)],
-            other_servers: Vec::new(),
-            served: BTreeMap::new(),
-        };
-        assert_eq!(find_claim_conflict(&snapshot, &a), None);
-        assert_eq!(find_claim_conflict(&snapshot, &b), None);
-        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
-        assert_eq!(data.len(), 2);
-        let manifest: serde_json::Value =
-            serde_json::from_str(&data["rawkode.chat.json"]).expect("manifest");
-        assert_eq!(manifest["federation"]["peers"], json!(["waddle.social"]));
     }
 
     #[test]

@@ -50,11 +50,6 @@ spec:
     - https://rawkode.chat
   # GIF search goes through the rawkode.chat web client's /api/giphy proxy.
   gifProxyOrigin: https://rawkode.chat
-  # Accounts of rawkode.chat join public rooms of waddle.social (and the
-  # reverse) as remote occupants; both tenants must list each other.
-  federation:
-    peers:
-      - waddle.social
   ingress:
     mode: CustomDomain
     hostnames:

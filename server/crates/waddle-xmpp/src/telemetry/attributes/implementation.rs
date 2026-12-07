@@ -2322,7 +2322,6 @@ pub enum TenantManifestRejection {
     InvalidAuthProviders,
     InvalidCorsOrigin,
     InvalidGifProxyOrigin,
-    InvalidFederationPeer,
     InvalidTrustedHome,
     InvalidRooms,
     InvalidCalls,
@@ -2341,7 +2340,7 @@ pub enum TenantManifestRejection {
 }
 
 impl TenantManifestRejection {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::Unreadable,
         Self::Malformed,
         Self::InvalidTenantId,
@@ -2349,7 +2348,6 @@ impl TenantManifestRejection {
         Self::InvalidAuthProviders,
         Self::InvalidCorsOrigin,
         Self::InvalidGifProxyOrigin,
-        Self::InvalidFederationPeer,
         Self::InvalidTrustedHome,
         Self::InvalidRooms,
         Self::InvalidCalls,
@@ -2375,7 +2373,6 @@ impl MetricAttribute for TenantManifestRejection {
             Self::InvalidAuthProviders => "invalid_auth_providers",
             Self::InvalidCorsOrigin => "invalid_cors_origin",
             Self::InvalidGifProxyOrigin => "invalid_gif_proxy_origin",
-            Self::InvalidFederationPeer => "invalid_federation_peer",
             Self::InvalidTrustedHome => "invalid_trusted_home",
             Self::InvalidRooms => "invalid_rooms",
             Self::InvalidCalls => "invalid_calls",

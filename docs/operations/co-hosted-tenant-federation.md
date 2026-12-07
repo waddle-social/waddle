@@ -76,9 +76,9 @@ authenticated the account itself.
   stores decide the guest as a remote principal. Nothing is read from the
   guest's tenant, and the host tenant's state reaches the guest only as it
   reaches a remote peer.
-- `federation.peers` in a `WaddleTenant` is no longer read to decide who can
-  reach whom. The server still refuses a malformed entry, and the operator
-  still projects the field; it has no other effect.
+- A `WaddleTenant` has no `federation.peers` field: who can reach whom is not
+  configured. A manifest that still carries the key loads, and the server
+  ignores it.
 - A single replica, or clustering off, as on waddle-next. A room another
   replica holds is not reached through this path.
 - A guest's display name reaches the room only once room presence carries

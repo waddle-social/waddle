@@ -70,7 +70,7 @@ pub(crate) const ARRIVES: Duration = Duration::from_secs(10);
 /// How long a case waits before concluding that nothing arrives.
 const QUIET: Duration = Duration::from_secs(1);
 
-fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
+fn tenant(tenant_id: &str, host: &str) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
         openfga_store_id: None,
@@ -81,10 +81,7 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
         gif_proxy_origin: None,
-        federation: TenantFederationSpec {
-            peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
-            ..Default::default()
-        },
+        federation: TenantFederationSpec::default(),
         rooms: None,
         ..Default::default()
     }
@@ -132,9 +129,9 @@ impl Server {
     /// Three tenants, none of which lists a federation peer.
     pub(crate) async fn hosting() -> Self {
         Self::start(&[
-            tenant("example.com", "example.com", &[]),
-            tenant("rawkode.chat", "waddle.rawkode.chat", &[]),
-            tenant("stranger.test", "stranger.test", &[]),
+            tenant("example.com", "example.com"),
+            tenant("rawkode.chat", "waddle.rawkode.chat"),
+            tenant("stranger.test", "stranger.test"),
         ])
         .await
     }
@@ -726,17 +723,6 @@ async fn tenants_need_no_peers_to_reach_one_another() {
         own.attr("from"),
         Some("lounge@muc.example.com/eve@stranger.test")
     );
-
-    // Listing peers makes no difference either, in either direction.
-    let listed = Server::start(&[
-        tenant("example.com", "example.com", &[]),
-        tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
-    ])
-    .await;
-    let _alice = listed.room_owner(true).await;
-    let mut guest = listed.guest().await;
-    let own = guest.join(ROOM, "rawkode").await;
-    assert_eq!(own.attr("type"), None, "{own:?}");
 }
 
 #[tokio::test]
@@ -1429,7 +1415,21 @@ fn a_co_hosted_home_is_admitted_without_privilege_and_never_on_a_stream() {
 }
 
 #[test]
-fn every_other_tenant_is_co_hosted_and_listed_peers_must_still_be_canonical_and_distinct() {
+fn a_manifest_that_still_lists_federation_peers_loads_and_ignores_them() {
+    let spec: TenantManifestSpec = serde_json::from_str(
+        r#"{
+            "tenantId": "example.com",
+            "hostnames": ["example.com"],
+            "admins": ["admin@example.com"],
+            "federation": { "peers": ["rawkode.chat", "Not A Tenant"], "trustedHomes": ["stranger.test"] }
+        }"#,
+    )
+    .expect("a manifest with the removed peers key still parses");
+    assert_eq!(spec.federation.trusted_homes, vec!["stranger.test"]);
+}
+
+#[test]
+fn every_other_tenant_is_co_hosted() {
     use waddle_server::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
 
     let fallback = ResolvedTenant::from_static_defaults(
@@ -1448,17 +1448,13 @@ fn every_other_tenant_is_co_hosted_and_listed_peers_must_still_be_canonical_and_
     let resolver = TenantHostResolver::multi_tenant(
         fallback.clone(),
         &[
-            tenant(
-                "example.com",
-                "example.com",
-                &["rawkode.chat", "stranger.test"],
-            ),
-            tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
-            tenant("stranger.test", "stranger.test", &[]),
+            tenant("example.com", "example.com"),
+            tenant("rawkode.chat", "waddle.rawkode.chat"),
+            tenant("stranger.test", "stranger.test"),
         ],
     )
     .expect("resolver");
-    // Tenants are co-hosted whatever their manifests list.
+    // Tenants are co-hosted without any manifest naming the others.
     assert!(resolver.co_hosted(&id("rawkode.chat"), &id("example.com")));
     assert!(resolver.co_hosted(&id("example.com"), &id("rawkode.chat")));
     assert!(resolver.co_hosted(&id("example.com"), &id("stranger.test")));
@@ -1501,16 +1497,6 @@ fn every_other_tenant_is_co_hosted_and_listed_peers_must_still_be_canonical_and_
             .map(|tenant| tenant.tenant_id.as_str().to_owned()),
         Some("rawkode.chat".to_owned())
     );
-    for peers in [&["example.com"][..], &["Rawkode.Chat"][..]] {
-        assert!(
-            TenantHostResolver::multi_tenant(
-                fallback.clone(),
-                &[tenant("example.com", "example.com", peers)],
-            )
-            .is_err(),
-            "{peers:?} must be refused"
-        );
-    }
     // A single-tenant server hosts no other tenant.
     let single = TenantHostResolver::single_tenant(fallback);
     assert!(single.co_hosted_tenants_of(&id("example.com")).is_empty());
