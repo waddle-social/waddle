@@ -5,8 +5,8 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp::pending_delivery::SmSessionId;
 
 use super::{
-    CanonicalMessageRepository, DeliveryEffectRepository, FrontierOutcome, IngressFencing,
-    IngressUnitOfWork, IngressUowError, SmIngressRepository, SmIngressStreamRepository,
+    CanonicalMessageRepository, DeliveryEffectRepository, FrontierOutcome, IngressUnitOfWork,
+    IngressUowError, SmIngressRepository, SmIngressStreamRepository,
 };
 use crate::config::LineageConfig;
 use crate::db::{lineage, Database};
@@ -16,7 +16,6 @@ use crate::ingress_substrate::MessageEnvelope;
 async fn sqlite_open_verifies_lineage_and_protocol_epoch() {
     let (db, uow) = sqlite_fixture("sqlite_open").await;
     let mut transaction = uow.begin().await.expect("begin SQLite UoW");
-    assert!(matches!(transaction.fencing(), IngressFencing::SingleNode));
     assert_eq!(transaction.protocol_epoch(), ProtocolEpoch::ZERO);
     transaction
         .set_local_timeouts(100, 250)

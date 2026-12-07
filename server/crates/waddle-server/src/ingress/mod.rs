@@ -11,13 +11,10 @@ mod reflection_dispatch;
 pub(crate) use capture::TEST_CAPTURE_LIMIT;
 pub use capture::{IngressEffectCapture, IngressEffectCaptureSnapshot};
 pub mod commit;
-mod commit_mailbox;
 mod commit_room;
 mod commit_stream;
 pub mod decision;
 mod durable;
-pub mod mailbox_worker;
-pub mod origin_gate;
 pub(crate) use durable::receipt_key;
 pub mod execute;
 mod execute_uow;
@@ -62,10 +59,7 @@ pub mod suppression;
 pub use crate::server::routes::interpret::{
     effects, plan_message_dispatch, Deps, HostOwnedResources,
 };
-pub use decision::{
-    AliasOutcomeClass, EffectReceiptKey, IngressDecision, IngressDecisionClass,
-    PendingRoomAcceptance,
-};
+pub use decision::{AliasOutcomeClass, EffectReceiptKey, IngressDecision, IngressDecisionClass};
 pub use effects::{
     DurableEffect, ExternalEffect, ImmediateSink, IngressPlan, PlanSuppressionPolicy,
     PlannedEffect, RoomExecutionPath,

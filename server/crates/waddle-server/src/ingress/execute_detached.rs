@@ -386,7 +386,6 @@ async fn append_resource(
                     effect_stanza(effect),
                     crate::ingress::live_delivery::RoomChildProof {
                         registry: rooms.as_ref(),
-                        endpoint: None,
                     },
                     move || consumer.consume(&target, &stanza),
                 )
@@ -407,7 +406,6 @@ async fn append_resource(
         let outcome = match deps.ingress_append_context.as_ref() {
             Some(context) => match crate::ingress::room_manifest_replay::queue_detached(
                 manifest,
-                uow,
                 deps,
                 context,
                 resource,

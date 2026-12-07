@@ -1,5 +1,4 @@
 //! A sealed room child may reach only its frozen endpoint and occupancy.
-use crate::ingress_uow::IngressFencing;
 use crate::server::routes::interpret::Deps;
 use crate::server::routes::interpret::FullJidDeliveryOutcome;
 use std::time::Duration;
@@ -17,13 +16,12 @@ use waddle_xmpp::muc::room_registry_actor::{
 };
 use waddle_xmpp::registry::BroadcastOutcome;
 use waddle_xmpp::Stanza;
-use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::{CarbonReceiptRepository, DeliveryPolicyDiscardReason, IngressUowError};
 use crate::server::routes::interpret::SmIngressAppendContext;
 
-use super::{EffectReceiptKey, FrozenRoomManifest, SealedSeat};
+use super::{EffectReceiptKey, FrozenRoomManifest};
 use crate::ingress_uow::IngressUnitOfWork;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -81,150 +79,16 @@ async fn current_actor(
     Ok((actor, snapshot.claim_fence))
 }
 
-/// Whether a child of `manifest` may be proven from durable rows on a node
-/// that does not run the actor the manifest was sealed by.
-///
-/// A clustered manifest is sealed by the room's owner, while a copy's target
-/// may be connected to any node, and the owner's process may have ended
-/// since. The occupancy incarnation and the watermarks in the manifest exist
-/// only in that owner's memory, so they cannot be checked anywhere else. The
-/// room's durable occupancy can: the owner records every seat it grants or
-/// removes in `ingress_room_occupants`, with the generation of the
-/// connection that holds it and the identity of the occupancy.
-fn durable_occupancy_applies(uow: &IngressUnitOfWork, manifest: &FrozenRoomManifest) -> bool {
-    manifest.claim_fence.is_some() && !matches!(uow.fencing(), IngressFencing::SingleNode)
-}
-
-/// The recorded seat of `target` in the manifest's room.
-async fn durable_seat(
-    uow: &IngressUnitOfWork,
-    manifest: &FrozenRoomManifest,
-    target: &FullJid,
-) -> Result<crate::ingress_uow::RoomOccupantLookup, IngressUowError> {
-    let mut transaction = uow
-        .begin_with_timeouts(Duration::from_millis(100), PROBE_TIMEOUT)
-        .await?;
-    let seat = crate::ingress_uow::RoomOccupantRepository::lookup(
-        &mut transaction,
-        &manifest.room,
-        target,
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(seat)
-}
-
-/// Whether the room's durable occupancy still seats the occupant a child was
-/// frozen for.
-///
-/// `sealed` is the seat the target held when the manifest was sealed. The
-/// frozen occupant is still seated while the recorded seat has the same
-/// connection generation and the same occupancy identity. A seat held by
-/// another generation belongs to a connection that joined later. A seat of
-/// the same generation with another identity belongs to a later join of the
-/// same connection: the room mints an identity for every join that starts
-/// an occupancy, so a leave followed by a join never leaves the earlier
-/// identity behind. A child that records no seat names no occupant these
-/// rows could be compared with. None of these is the frozen occupant, so
-/// none receives the copy.
-///
-/// A sealed seat without an identity (a child stored before identities were
-/// recorded, or a seat the sealing actor held without one) stands only at a
-/// row without one. Such a row was written before rows carried identities
-/// and has not been joined again since, because every join writes one. A
-/// leave and rejoin of one connection that both happened before rows
-/// carried identities cannot be told apart here.
-fn frozen_seat_stands(
-    sealed: Option<SealedSeat>,
-    seat: &crate::ingress_uow::RoomOccupantRecord,
-) -> bool {
-    sealed
-        .is_some_and(|sealed| sealed.generation == seat.generation && sealed.identity == seat.seat)
-}
-
-/// Hand a frozen child to the connection `endpoint` on this node when the
-/// room's durable occupancy still seats the occupant the child was frozen
-/// for, and that occupant is this connection.
-///
-/// The recorded seat must be the occupancy the child was sealed for
-/// (`sealed`) and be held by the connection the copy is written to. Any other
-/// seat, or none, means the frozen occupant has left or is not this
-/// connection, and the copy is reported as not connected. The seat is read
-/// and the socket written without the room actor, so a leave that commits
-/// between the two is not excluded: the copy then reaches a connection that
-/// was an occupant when the message was accepted.
-async fn enqueue_at_durable_seat(
-    uow: &IngressUnitOfWork,
-    manifest: &FrozenRoomManifest,
-    sealed: Option<SealedSeat>,
-    target: &FullJid,
-    endpoint: Option<OccupancySessionGeneration>,
-    action: impl FnOnce() -> BroadcastOutcome + Send + 'static,
-) -> Result<BroadcastOutcome, IngressUowError> {
-    use crate::ingress_uow::RoomOccupantLookup;
-    let Some(endpoint) = endpoint else {
-        return Err(IngressUowError::RoomGenerationStale);
-    };
-    match durable_seat(uow, manifest, target).await? {
-        RoomOccupantLookup::Seated(seat)
-            if frozen_seat_stands(sealed, &seat) && seat.generation == endpoint =>
-        {
-            Ok(action())
-        }
-        RoomOccupantLookup::Seated(_) | RoomOccupantLookup::Absent => {
-            Ok(BroadcastOutcome::NotConnected)
-        }
-        RoomOccupantLookup::Unparseable => Err(IngressUowError::RoomGenerationStale),
-    }
-}
-
-/// Without cluster claims a room has one owner and its actor decides.
-async fn retire_departed_durable_seat(
-    _uow: &IngressUnitOfWork,
-    _manifest: &FrozenRoomManifest,
-    _key: waddle_xmpp::ingress::MessageKey,
-    _progress: &super::recorded::RouteProgress,
-    _sealed_seat: Option<SealedSeat>,
-    _target: &FullJid,
-) -> Result<Option<Vec<IngressEffectIntent>>, IngressUowError> {
-    Ok(None)
-}
-
-/// The actor action owns this transaction so an asking task's timeout cannot
-/// release the exact claim lock while detached SM acceptance still commits.
-/// This transaction reads epoch/claim only; the inner sink owns canonical rows.
+/// The actor action runs only for a room without a claim fence: a single node
+/// has none to mint, so a fence is never current authority.
 async fn under_current_claim<R>(
-    uow: &IngressUnitOfWork,
-    room: &jid::BareJid,
     fence: Option<&RoomClaimFenceContext>,
     action: impl std::future::Future<Output = R>,
 ) -> Result<R, IngressUowError> {
-    if fence.is_some_and(|fence| {
-        fence.entity
-            != waddle_xmpp::ownership::Entity::new(
-                waddle_xmpp::ownership::EntityType::RoomActor,
-                room.to_string(),
-            )
-    }) {
+    if fence.is_some() {
         return Err(IngressUowError::ClaimFenceMissing);
     }
-    match uow.fencing() {
-        IngressFencing::SingleNode if fence.is_none() => Ok(action.await),
-        IngressFencing::SingleNode => Err(IngressUowError::ClaimFenceMissing),
-    }
-}
-
-/// The actor action owns this short publication guard. In particular, a
-/// caller timeout must not release node authority before the socket callback.
-async fn enqueue_under_current_node(
-    uow: &IngressUnitOfWork,
-    fence: Option<&RoomClaimFenceContext>,
-    action: impl FnOnce() -> BroadcastOutcome,
-) -> Result<BroadcastOutcome, IngressUowError> {
-    match uow.fencing() {
-        IngressFencing::SingleNode if fence.is_none() => Ok(action()),
-        IngressFencing::SingleNode => Err(IngressUowError::ClaimFenceMissing),
-    }
+    Ok(action.await)
 }
 
 /// Validate the payload before any endpoint decision. Unknown authority is an
@@ -310,7 +174,6 @@ pub(super) async fn settle_superseded(
     let watermark = child
         .occupancy
         .ok_or(IngressUowError::EffectIntentConflict)?;
-    let sealed_seat = child.seat;
     let intent = manifest
         .recorded_intents()
         .iter()
@@ -337,28 +200,15 @@ pub(super) async fn settle_superseded(
     if envelope.room_manifest() != Some(manifest) {
         return Err(IngressUowError::EffectIntentConflict);
     }
-    let allow_lost_occupancy = matches!(
-        uow.fencing(),
-        crate::ingress_uow::IngressFencing::SingleNode
-    );
     let Some(registry) = registry else {
-        return retire_departed_durable_seat(
-            uow,
-            manifest,
-            context.message_key,
-            &progress,
-            sealed_seat,
-            target,
-        )
-        .await;
+        return Ok(None);
     };
-    if allow_lost_occupancy
-        && !registry
-            .ask(GetSingleNodeRoomRetirementAuthority)
-            .mailbox_timeout(PROBE_TIMEOUT)
-            .reply_timeout(PROBE_TIMEOUT)
-            .await
-            .map_err(|_| IngressUowError::Timeout)?
+    if !registry
+        .ask(GetSingleNodeRoomRetirementAuthority)
+        .mailbox_timeout(PROBE_TIMEOUT)
+        .reply_timeout(PROBE_TIMEOUT)
+        .await
+        .map_err(|_| IngressUowError::Timeout)?
     {
         // A half-wired caller is not single-node authority merely because its
         // ingress UOW lacks the registry's cluster wiring. Prove neither
@@ -378,17 +228,6 @@ pub(super) async fn settle_superseded(
     let target_owned = target.clone();
     let key = context.message_key;
     let Some(actor) = actor else {
-        if !allow_lost_occupancy {
-            return retire_departed_durable_seat(
-                uow,
-                manifest,
-                key,
-                &progress,
-                sealed_seat,
-                target,
-            )
-            .await;
-        }
         return registry
             .ask(RunAbsentRoomGuardedAsync {
                 room_jid: room,
@@ -422,10 +261,6 @@ pub(super) async fn settle_superseded(
         .reply_timeout(PROBE_TIMEOUT)
         .await
         .map_err(|_| IngressUowError::Timeout)?;
-    if !allow_lost_occupancy && validate_current_snapshot(manifest, &snapshot).is_err() {
-        return retire_departed_durable_seat(uow, manifest, key, &progress, sealed_seat, target)
-            .await;
-    }
     let fence = snapshot.claim_fence;
     let result = actor
         .ask(RunRoomChildRetirementGuardedAsync {
@@ -433,7 +268,7 @@ pub(super) async fn settle_superseded(
             occupancy_incarnation: manifest.occupancy_incarnation,
             coordinates: manifest.coordinates,
             watermark,
-            allow_lost_occupancy,
+            allow_lost_occupancy: true,
             action: Box::new(move |reason| {
                 Box::pin(async move {
                     let reason = match reason {
@@ -447,7 +282,7 @@ pub(super) async fn settle_superseded(
                             DeliveryPolicyDiscardReason::OccupancyIncarnationLost
                         }
                     };
-                    under_current_claim(&uow_owned, &room, fence.as_ref(), async {
+                    under_current_claim(fence.as_ref(), async {
                         crate::ingress_uow::run_with_retry(5, || {
                             super::execute_uow::record_policy_progress(
                                 &uow_owned,
@@ -477,18 +312,11 @@ pub(super) async fn settle_superseded(
 /// The actor validates lifecycle and monotonic occupancy immediately before the
 /// synchronous socket enqueue, with no roster mutation between proof and sink.
 ///
-/// On a node that does not run the actor the manifest was sealed by, the
-/// room's durable occupancy stands in for that proof: the copy is handed to
-/// `endpoint`, the generation of the connection the caller writes to, while
-/// the recorded seat of the target is held by that connection and by the
-/// generation the child was sealed with.
 pub(super) async fn enqueue(
     manifest: &FrozenRoomManifest,
-    uow: &IngressUnitOfWork,
     registry: Option<&ActorRef<RoomRegistryActor>>,
     receipt: &EffectReceiptKey,
     target: &FullJid,
-    endpoint: Option<OccupancySessionGeneration>,
     action: impl FnOnce() -> BroadcastOutcome + Send + 'static,
 ) -> Result<BroadcastOutcome, IngressUowError> {
     let child = manifest
@@ -497,28 +325,16 @@ pub(super) async fn enqueue(
     let watermark = child
         .occupancy
         .ok_or(IngressUowError::EffectIntentConflict)?;
-    let (actor, fence) = match current_actor(manifest, registry, target).await {
-        Ok(current) => current,
-        Err(IngressUowError::RoomGenerationStale) if durable_occupancy_applies(uow, manifest) => {
-            return enqueue_at_durable_seat(uow, manifest, child.seat, target, endpoint, action)
-                .await;
-        }
-        Err(error) => return Err(error),
-    };
-    let uow = uow.clone();
-    let room = manifest.room.clone();
+    let (actor, fence) = current_actor(manifest, registry, target).await?;
     let result = actor
         .ask(RunOccupancyReplayGuardedAsync {
             jid: target.clone(),
             occupancy_incarnation: manifest.occupancy_incarnation,
             watermark,
             action: Box::new(move || {
-                Box::pin(async move {
-                    under_current_claim(&uow, &room, fence.as_ref(), async {
-                        enqueue_under_current_node(&uow, fence.as_ref(), action).await
-                    })
-                    .await?
-                })
+                Box::pin(
+                    async move { under_current_claim(fence.as_ref(), async { action() }).await },
+                )
             }),
         })
         .mailbox_timeout(PROBE_TIMEOUT)
@@ -614,30 +430,22 @@ pub(super) async fn release_transient_reflection(
             .map(|state| state.deps.protocol.ingress.delivery_stop_token())
     });
     let rooms = deps.rooms_of(&target.to_bare());
-    let outcome = enqueue(
-        manifest,
-        uow,
-        rooms.as_ref(),
-        &receipt,
-        target,
-        None,
-        move || {
-            if stop
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-            {
-                return BroadcastOutcome::DroppedClosed;
+    let outcome = enqueue(manifest, rooms.as_ref(), &receipt, target, move || {
+        if stop
+            .as_ref()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+        {
+            return BroadcastOutcome::DroppedClosed;
+        }
+        match sender_stream.lock() {
+            Ok(mut slot) if slot.is_none() => {
+                *slot = Some(owned_stanza);
+                BroadcastOutcome::Delivered
             }
-            match sender_stream.lock() {
-                Ok(mut slot) if slot.is_none() => {
-                    *slot = Some(owned_stanza);
-                    BroadcastOutcome::Delivered
-                }
-                Ok(_) => BroadcastOutcome::DroppedClosed,
-                Err(_) => BroadcastOutcome::DroppedClosed,
-            }
-        },
-    )
+            Ok(_) => BroadcastOutcome::DroppedClosed,
+            Err(_) => BroadcastOutcome::DroppedClosed,
+        }
+    })
     .await?;
     if outcome != BroadcastOutcome::Delivered {
         return Err(IngressUowError::EffectIntentConflict);
@@ -665,66 +473,10 @@ fn detached_append_key(
     }
 }
 
-/// Append a frozen child to the target's detached stream-management session
-/// on a node that does not run the actor the manifest was sealed by.
-///
-/// A detached session has no connection to compare with the recorded seat.
-/// The session belongs to the connection that last bound the full JID, so
-/// the copy is appended while the room's durable occupancy seats the target
-/// in the occupancy the child was sealed for (`sealed`) and the occupancy
-/// authority holds that seat's generation as current for the full JID.
-/// The append is keyed by the child, so a repeat allocates nothing.
-async fn queue_detached_at_durable_seat(
-    manifest: &FrozenRoomManifest,
-    uow: &IngressUnitOfWork,
-    sm: &std::sync::Arc<waddle_xmpp::stream_management::InMemorySmSessionRegistry>,
-    context: &SmIngressAppendContext,
-    target: &FullJid,
-    stanza: &Stanza,
-    sealed: Option<SealedSeat>,
-) -> Result<FullJidDeliveryOutcome, IngressUowError> {
-    use crate::ingress_uow::RoomOccupantLookup;
-    let RoomOccupantLookup::Seated(seat) = durable_seat(uow, manifest, target).await? else {
-        return Ok(FullJidDeliveryOutcome::Unavailable);
-    };
-    if !frozen_seat_stands(sealed, &seat) {
-        return Ok(FullJidDeliveryOutcome::Unavailable);
-    }
-    let current = crate::occupancy_authority::is_current(uow.database(), target, seat.generation)
-        .await
-        .map_err(|_| IngressUowError::RoomGenerationStale)?;
-    if !current {
-        return Ok(FullJidDeliveryOutcome::Unavailable);
-    }
-    let received_at = context.received_at.unwrap_or_else(chrono::Utc::now);
-    match sm
-        .record_keyed_stanza_for_detached_bound_resource(
-            target,
-            stanza,
-            received_at,
-            detached_append_key(context, target),
-        )
-        .await
-    {
-        Ok(outcome)
-            if outcome.is_allocated()
-                || matches!(
-                    outcome,
-                    waddle_xmpp::stream_management::SmKeyedAppendOutcome::Suppressed
-                ) =>
-        {
-            Ok(FullJidDeliveryOutcome::QueuedDetached)
-        }
-        Ok(_) => Ok(FullJidDeliveryOutcome::Unavailable),
-        Err(_) => Err(IngressUowError::EffectIntentConflict),
-    }
-}
-
 /// Keep a new detached allocation in the same serialized occupancy turn as its
 /// proof. The existing SM key remains the only durable acceptance ledger.
 pub(super) async fn queue_detached(
     manifest: &FrozenRoomManifest,
-    uow: &IngressUnitOfWork,
     deps: &Deps<'_>,
     context: &SmIngressAppendContext,
     target: &FullJid,
@@ -743,29 +495,9 @@ pub(super) async fn queue_detached(
     let watermark = child
         .occupancy
         .ok_or(IngressUowError::EffectIntentConflict)?;
-    let sealed_seat = child.seat;
     let key = detached_append_key(context, target);
     let (actor, fence) =
-        match current_actor(manifest, deps.rooms_of(&target.to_bare()).as_ref(), target).await {
-            Ok(current) => current,
-            Err(IngressUowError::RoomGenerationStale)
-                if durable_occupancy_applies(uow, manifest) =>
-            {
-                return queue_detached_at_durable_seat(
-                    manifest,
-                    uow,
-                    &sm,
-                    context,
-                    target,
-                    stanza,
-                    sealed_seat,
-                )
-                .await;
-            }
-            Err(error) => return Err(error),
-        };
-    let uow = uow.clone();
-    let room = manifest.room.clone();
+        current_actor(manifest, deps.rooms_of(&target.to_bare()).as_ref(), target).await?;
     let target_owned = target.clone();
     let stanza = stanza.clone();
     let received_at = context.received_at.unwrap_or_else(chrono::Utc::now);
@@ -776,7 +508,7 @@ pub(super) async fn queue_detached(
             watermark,
             action: Box::new(move || {
                 Box::pin(async move {
-                    under_current_claim(&uow, &room, fence.as_ref(), async move {
+                    under_current_claim(fence.as_ref(), async move {
                         sm.record_keyed_stanza_for_detached_bound_resource(
                             &target_owned,
                             &stanza,

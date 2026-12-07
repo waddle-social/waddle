@@ -1,8 +1,7 @@
 use super::identity::IngressStreamIdentity;
 use crate::ingress_substrate::{FrontierOutcome, MessageWriteOutcome};
 use crate::ingress_uow::{
-    IngressFencing, IngressUowError, IngressUowTransaction, SmIngressRepository,
-    SmIngressStreamRepository,
+    IngressUowError, IngressUowTransaction, SmIngressRepository, SmIngressStreamRepository,
 };
 use waddle_xmpp::ingress::{IngressOrdinal, MessageKey, SmIngressId, WireHandledCount};
 
@@ -36,11 +35,7 @@ pub(super) async fn lock_stream(
         | IngressStreamIdentity::RoomResult { .. }
         | IngressStreamIdentity::Remote { .. } => return Ok(None),
     };
-    let locked = match tx.fencing() {
-        IngressFencing::SingleNode => {
-            SmIngressStreamRepository::lock_single_node(tx, stream_id).await?
-        }
-    };
+    let locked = SmIngressStreamRepository::lock_single_node(tx, stream_id).await?;
     let (id, handled) = match locked {
         Some(locked) => locked,
         None => {
@@ -69,32 +64,15 @@ pub(super) async fn lock_stream(
         checkpoint: *checkpoint_h,
     }))
 }
-impl StreamAttempt {
-    /// The handled checkpoint to persist for this attempt.
-    ///
-    /// A stanza that still awaits its remote room owner is bound to its wire
-    /// position without being counted: the checkpoint stays at the prefix
-    /// before it, so a resumed session reports a handled count the owner's
-    /// decision has not yet been read for only up to that prefix.
-    pub(super) fn checkpoint(&self, awaiting_owner: bool) -> WireHandledCount {
-        if awaiting_owner && self.checkpoint == self.wire {
-            WireHandledCount::new(self.wire.to_storage().wrapping_sub(1))
-        } else {
-            self.checkpoint
-        }
-    }
-}
-
 pub(super) async fn finish_stream(
     tx: &mut IngressUowTransaction<'_>,
     stream: Option<&StreamAttempt>,
     key: MessageKey,
-    awaiting_owner: bool,
 ) -> Result<(), IngressUowError> {
     let Some(stream) = stream else {
         return Ok(());
     };
-    let checkpoint = stream.checkpoint(awaiting_owner);
+    let checkpoint = stream.checkpoint;
     if matches!(
         SmIngressRepository::insert_sm_ref(tx, stream.id, stream.ordinal, stream.wire, key).await?,
         MessageWriteOutcome::MessageVanished

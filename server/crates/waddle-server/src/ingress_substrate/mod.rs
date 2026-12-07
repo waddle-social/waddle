@@ -17,7 +17,7 @@ pub use maintenance::{
 };
 pub(crate) use retention::{
     invalidate_retention, invalidate_retention_in_prepared_transaction, refresh_retention,
-    refresh_retention_in_prepared_transaction_with_db_clock, refresh_retention_with_db_clock,
+    refresh_retention_with_db_clock,
 };
 #[cfg(test)]
 mod authority_tests;
@@ -65,6 +65,7 @@ pub(crate) struct CanonicalSourceBinding {
 }
 
 impl CanonicalSourceBinding {
+    #[cfg(test)]
     pub(crate) fn new(
         principal: AuthenticatedPrincipalRef,
         sm_occurrence: Option<(SmIngressId, IngressOrdinal)>,
@@ -127,7 +128,6 @@ pub(crate) use substrate::{
     terminalize_message_in_prepared_transaction, PreparedIngressRelation,
 };
 pub use waddle_db::ingress_epoch::discard_database_error;
-pub use waddle_db::ingress_epoch::mailbox_acceptance_epoch;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
 pub use waddle_db::ingress_epoch::IngressSubstrateError;
 pub(crate) use waddle_db::ingress_epoch::{

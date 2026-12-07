@@ -107,40 +107,6 @@ pub(super) fn rejection_plan(
     Ok(rejected)
 }
 
-/// The plan of a stanza refused because the mailbox to its room's owner is
-/// full: a `resource-constraint` error of type `wait` to the sender and no
-/// other work. The caller commits it as an ordinary denial.
-pub(super) fn mailbox_full_plan(plan: &IngressPlan, sender: &jid::FullJid) -> IngressPlan {
-    refusal_plan(
-        plan,
-        sender,
-        FrozenStanzaError::new(
-            FrozenStanzaErrorType::Wait,
-            StanzaErrorCondition::ResourceConstraint,
-        ),
-    )
-}
-
-/// `plan` reduced to one error reply to `sender`.
-fn refusal_plan(
-    plan: &IngressPlan,
-    sender: &jid::FullJid,
-    error: FrozenStanzaError,
-) -> IngressPlan {
-    let mut reply = plan.sanitized_message.clone();
-    reply.to = Some(sender.clone().into());
-    reply.from = plan.sanitized_message.to.clone();
-    reply.type_ = xmpp_parsers::message::MessageType::Error;
-    reply.payloads.push(error.to_xmpp().into());
-    let mut refused = plan.clone();
-    refused.intents = vec![IngressEffectIntent::ErrorReply {
-        recipient: sender.clone(),
-        error,
-    }];
-    refused.error_reply = Some(Stanza::Message(reply));
-    refused
-}
-
 /// XEP-0280 section 6.1: the sender's own `<sent/>` copy of the offered
 /// stanza, or a `<received/>` copy of the error bounce that stanza earned,
 /// which the sender's other resources receive so none believes the message
