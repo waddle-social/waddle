@@ -44,9 +44,7 @@ struct SidebarSpaceSection: View {
                             .font(.caption.weight(.semibold))
                             .frame(width: Theme.Spacing.m)
                             .accessibilityHidden(true)
-                        Text(group.title)
-                            .huddleText(Theme.Typography.sidebarSection)
-                            .lineLimit(1)
+                        SpaceGroupTitle(name: group.title, host: group.remote?.server)
                         Spacer(minLength: 0)
                         if !isExpanded {
                             activity
@@ -60,7 +58,7 @@ struct SidebarSpaceSection: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text(group.title))
+            .accessibilityLabel(Text(group.remote.map { "\(group.title), on \($0.server)" } ?? group.title))
             .accessibilityValue(Text(accessibilityValue))
             .accessibilityAddTraits(.isHeader)
             if let createRoom {
@@ -71,7 +69,7 @@ struct SidebarSpaceSection: View {
                 .foregroundStyle(Theme.Colors.fgSoft)
             }
         }
-        .navigationListRow(top: Theme.Spacing.xs)
+        .navigationListRow(top: Theme.Spacing.m)
     }
 
     @ViewBuilder
@@ -175,5 +173,43 @@ private struct SidebarDiscussionRow: View {
     private var accessibilityValue: String {
         let replies = thread.replyCount == 1 ? "1 reply" : "\(thread.replyCount) replies"
         return thread.unread > 0 ? "\(replies), \(thread.unread) unread" : replies
+    }
+}
+
+/// A Space's name in a navigation list: a tinted initial tile, the name in
+/// the display weight, and the server beneath it in a quiet mono line
+/// (`host` is nil for the account's own server).
+struct SpaceGroupTitle: View {
+    let name: String
+    let host: String?
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            Text(String(name.prefix(1)).uppercased())
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+                .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(name)
+                    .huddleText(Theme.Typography.subtitle)
+                    .foregroundStyle(Theme.Colors.fg)
+                    .lineLimit(1)
+                if let host {
+                    Text(host)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(Theme.Colors.fgSoft)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    /// A stable tint per name, so neighbouring Spaces are told apart at a glance.
+    private var tint: Color {
+        let tints = [Theme.Colors.actionText, Theme.Colors.gold, Theme.Colors.liveText, Theme.Colors.success]
+        let hash = name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
+        return tints[hash % tints.count]
     }
 }

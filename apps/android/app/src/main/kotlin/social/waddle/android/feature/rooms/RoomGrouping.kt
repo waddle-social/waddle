@@ -86,13 +86,11 @@ private val ROOM_BY_NAME: Comparator<RoomActivity> =
 sealed interface RoomListItem {
     val key: String
 
-    /** The heading of a server's rooms. */
-    data class ServerHeading(val domain: String) : RoomListItem {
-        override val key: String get() = "server:$domain"
-    }
-
-    /** The heading of a Space's rooms, or of a server's other rooms ([name] `null`). */
-    data class GroupHeading(val groupId: String, val name: String?) : RoomListItem {
+    /**
+     * The heading of a Space's rooms, or of a server's other rooms ([name]
+     * `null`). [host] is the server the rooms are on.
+     */
+    data class GroupHeading(val groupId: String, val name: String?, val host: String) : RoomListItem {
         override val key: String get() = "group:$groupId"
     }
 
@@ -106,9 +104,8 @@ sealed interface RoomListItem {
 fun roomListItemsOf(grouped: GroupedRooms): List<RoomListItem> = buildList {
     addCard(grouped.home)
     for (server in grouped.servers) {
-        add(RoomListItem.ServerHeading(server.domain))
         for (group in server.groups) {
-            add(RoomListItem.GroupHeading(group.id, group.name))
+            add(RoomListItem.GroupHeading(group.id, group.name, server.domain))
             addCard(group.rooms)
         }
     }

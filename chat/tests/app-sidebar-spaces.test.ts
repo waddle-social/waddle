@@ -81,7 +81,7 @@ describe("AppSidebar spaces and rooms", () => {
 
   test("a collapsed space holding the open room says so", async () => {
     const html = await render(["space:mine"]);
-    expect(html).toMatch(/ data-contains-current(?:="")?[ >][\s\S]*?Mine<span[^>]*>, contains the open room</);
+    expect(html).toMatch(/ data-contains-current(?:="")?[ >][\s\S]*?Mine(?:<!--[^>]*-->)?<span[^>]*>, contains the open room</);
     expect(await render()).not.toMatch(/ data-contains-current[ =>]/);
   });
 

@@ -207,9 +207,11 @@ fun RoomsContent(
             // a room (or the server's other rooms).
             else -> items(items = listItems, key = RoomListItem::key, contentType = { it::class }) { item ->
                 when (item) {
-                    is RoomListItem.ServerHeading -> ServerHeading(item.domain)
-                    is RoomListItem.GroupHeading ->
-                        GroupHeading(item.name ?: stringResource(R.string.rooms_group_other))
+                    is RoomListItem.GroupHeading -> SpaceGroupHeader(
+                        name = item.name ?: stringResource(R.string.rooms_group_other),
+                        host = item.host,
+                        modifier = Modifier.padding(top = Waddle.space.lg, bottom = Waddle.space.xs),
+                    )
                     is RoomListItem.Row -> Column(
                         Modifier
                             .animateItem()
@@ -231,42 +233,6 @@ fun RoomsContent(
         }
     }
 }
-
-/** A server's rooms start here: its domain, as a section heading. */
-@Composable
-private fun ServerHeading(domain: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Waddle.space.xs),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = Waddle.space.lg, bottom = Waddle.space.xxs)
-            .semantics(mergeDescendants = true) { heading() },
-    ) {
-        Icon(
-            Icons.Outlined.Public,
-            contentDescription = null,
-            tint = Waddle.colors.fgMuted,
-            modifier = Modifier.size(HEADING_GLYPH),
-        )
-        Text(text = domain, style = Waddle.type.eyebrow, color = Waddle.colors.fgMuted)
-    }
-}
-
-/** A Space's rooms (or the server's other rooms) start here. */
-@Composable
-private fun GroupHeading(name: String) {
-    Text(
-        text = name,
-        style = Waddle.type.control,
-        color = Waddle.colors.fgMuted,
-        modifier = Modifier
-            .padding(top = Waddle.space.sm, bottom = Waddle.space.xxs, start = Waddle.space.xs)
-            .semantics { heading() },
-    )
-}
-
-private val HEADING_GLYPH = 16.dp
 
 /** The slice of the list card one row draws: rounded at the ends only. */
 @Composable
