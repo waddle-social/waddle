@@ -82,6 +82,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "private_xml_storage",
     "provider_webhook_deliveries",
     "pubsub_affiliations",
+    "pubsub_item_moves",
     "pubsub_items",
     "pubsub_nodes",
     "pubsub_owner_configured",
@@ -407,6 +408,10 @@ const TENANT_BASELINE_V2_SQL: &str = include_str!("fixtures/tenant_baseline_v2.s
 /// recorded the inbox rows a tenant took (`inbox_entry_moves`).
 const TENANT_BASELINE_V3_SQL: &str = include_str!("fixtures/tenant_baseline_v3.sql");
 
+/// The baseline as stamped version 4, before the move of stranded rows
+/// recorded the PubSub items a tenant took (`pubsub_item_moves`).
+const TENANT_BASELINE_V4_SQL: &str = include_str!("fixtures/tenant_baseline_v4.sql");
+
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
 async fn schema_shape(db: &TenantDb) -> Vec<String> {
@@ -445,10 +450,11 @@ async fn schema_shape(db: &TenantDb) -> Vec<String> {
     shape
 }
 
-/// Build `baseline` as a file stamped `version`, write `seed` into it, and
+/// Build `baseline` as a file stamped `version`, write the `seed` statements
+/// into it, and
 /// open it at the current version: it must then have a fresh template's
 /// tables, columns, foreign keys, indexes and triggers.
-async fn migrated_fixture(dir: &TempDir, baseline: &str, version: i64, seed: &str) -> TenantDb {
+async fn migrated_fixture(dir: &TempDir, baseline: &str, version: i64, seed: &[&str]) -> TenantDb {
     let old = dir.path().join(format!("v{version}.db"));
     build_template(&old, baseline, version)
         .await
@@ -457,7 +463,11 @@ async fn migrated_fixture(dir: &TempDir, baseline: &str, version: i64, seed: &st
         let db = TenantDb::open(&old, TenantDbOptions::default())
             .await
             .expect("open old");
-        db.execute(seed, tenant_params![]).await.expect("old row");
+        for statement in seed {
+            db.execute(*statement, tenant_params![])
+                .await
+                .expect("old row");
+        }
         db.close().await.expect("close old");
     }
     let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
@@ -475,9 +485,9 @@ async fn a_version_one_database_migrates_to_the_current_baseline() {
         &dir,
         TENANT_BASELINE_V1_SQL,
         1,
-        "INSERT INTO s2s_federated_spaces \
+        &["INSERT INTO s2s_federated_spaces \
          (service_jid, node_name, node_created_at_ms, enabled_at_ms) \
-         VALUES ('pubsub.example.org', 'space', 1, 2)",
+         VALUES ('pubsub.example.org', 'space', 1, 2)"],
     )
     .await;
     let path = migrated.path().to_path_buf();
@@ -507,7 +517,7 @@ async fn a_version_two_database_migrates_to_the_current_baseline() {
         &dir,
         TENANT_BASELINE_V2_SQL,
         2,
-        "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
+        &["INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')"],
     )
     .await;
     let rows = migrated
@@ -521,30 +531,62 @@ async fn a_version_two_database_migrates_to_the_current_baseline() {
     migrated.close().await.expect("close");
 }
 
-#[tokio::test]
-async fn a_version_three_database_migrates_to_the_current_baseline() {
+/// Migrate `baseline` at `version` with `seed` written into it, and check
+/// that `check` (one text row) then reads `expected`.
+async fn migrates_keeping(
+    baseline: &str,
+    version: i64,
+    seed: &[&str],
+    check: &str,
+    expected: &str,
+    what: &str,
+) {
     let dir = TempDir::new().expect("tmp");
-    let migrated = migrated_fixture(
-        &dir,
-        TENANT_BASELINE_V3_SQL,
-        3,
-        "INSERT INTO inbox_entries (user_jid, partner_jid, kind, last_stanza_id, last_updated) \
-         VALUES ('a@b.example', 'c@b.example', 'chat', 's', 1)",
-    )
-    .await;
+    let migrated = migrated_fixture(&dir, baseline, version, seed).await;
     let rows = migrated
-        .query(
-            "SELECT (SELECT COUNT(*) FROM inbox_entries) || ':' || (SELECT COUNT(*) FROM inbox_entry_moves)",
-            tenant_params![],
-        )
+        .query(check, tenant_params![])
         .await
-        .expect("inbox tables");
+        .expect("check query");
     assert_eq!(
         rows.iter()
             .map(|row| row.text(0).expect("text").to_owned())
             .collect::<Vec<_>>(),
-        ["1:0"],
-        "the inbox survives and no move is recorded"
+        [expected],
+        "{what}"
     );
     migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_version_three_database_migrates_to_the_current_baseline() {
+    migrates_keeping(
+        TENANT_BASELINE_V3_SQL,
+        3,
+        &["INSERT INTO inbox_entries (user_jid, partner_jid, kind, last_stanza_id, last_updated) \
+         VALUES ('a@b.example', 'c@b.example', 'chat', 's', 1)"],
+        "SELECT (SELECT COUNT(*) FROM inbox_entries) || ':' || (SELECT COUNT(*) FROM inbox_entry_moves)",
+        "1:0",
+        "the inbox survives and no move is recorded",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_version_four_database_migrates_to_the_current_baseline() {
+    migrates_keeping(
+        TENANT_BASELINE_V4_SQL,
+        4,
+        &[
+            "INSERT INTO pubsub_nodes (owner_jid, node_name, access_model, publish_model, \
+             max_items, persist_items, deliver_payloads, notify_retract, notify_delete, \
+             send_last_published_item, created_at_ms) \
+             VALUES ('a@b.example', 'n', 'open', 'publishers', 10, 1, 1, 1, 1, 'never', 1)",
+            "INSERT INTO pubsub_items (owner_jid, node_name, item_id, published_at_ms) \
+             VALUES ('a@b.example', 'n', 'i', 1)",
+        ],
+        "SELECT (SELECT COUNT(*) FROM pubsub_items) || ':' || (SELECT COUNT(*) FROM pubsub_item_moves)",
+        "1:0",
+        "the node's items survive and no move is recorded",
+    )
+    .await;
 }

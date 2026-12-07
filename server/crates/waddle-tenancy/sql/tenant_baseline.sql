@@ -1256,6 +1256,17 @@ CREATE TABLE pubsub_subscriptions (
                         ON DELETE CASCADE
                 );
 
+-- The stranded deployment PubSub items a tenant took (ADR-0022, the move of
+-- stranded rows): written with the copy or merge, so an item whose delete
+-- from the deployment's database was interrupted is not merged again.
+CREATE TABLE pubsub_item_moves (
+    owner_jid TEXT NOT NULL,
+    node_name TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    published_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (owner_jid, node_name, item_id)
+);
+
 
 -- ---------------------------------------------------------------------------
 -- Extensions and webhooks
