@@ -15,8 +15,24 @@ export interface RemoteSpaceGrouping {
   key: string;
   name: string | null;
   node: string;
+  /** PubSub service hosting the Space; its domain is the Space's server. */
+  serviceJid?: string;
   roomJids: readonly string[];
 }
+
+/** One top-level row of the sidebar's combined list. */
+export type SidebarEntry = {
+  /** Stable id, shared with the Rooms page's collapse state for spaces. */
+  id: string;
+  name: string;
+  /** Server domain for a space or room on another server; null when local. */
+  origin: string | null;
+  /** Another top-level entry has the same name, so the origin must be shown. */
+  ambiguous: boolean;
+} & (
+  | { kind: "space"; spaceId: string | null; channels: ChannelSummary[] }
+  | { kind: "room"; channel: ChannelSummary }
+);
 
 const REMOTE_SERVER_GROUP_PREFIX = "remote-server:";
 const REMOTE_OTHER_CHANNELS_NAME = "Channels";
@@ -125,6 +141,62 @@ export function groupChannelsBySpace(
   }
 
   return [...groups, ...groupRemoteChannels(remoteChannels, remoteSpaces)];
+}
+
+/**
+ * The sidebar's combined list: local spaces, Spaces on other servers that list
+ * a joined room, and rooms no Space lists, as siblings sorted by name. Rooms
+ * inside a space keep their position order.
+ */
+export function buildSidebarEntries(
+  spaces: SpaceSummary[],
+  channels: ChannelSummary[],
+  remoteSpaces: readonly RemoteSpaceGrouping[] = [],
+): SidebarEntry[] {
+  const entries: SidebarEntry[] = [];
+  const localSpaces = new Set(spaces.map((space) => space.id));
+  const remoteSpaceOf = new Map<string, RemoteSpaceGrouping>();
+  for (const space of remoteSpaces) {
+    for (const jid of space.roomJids) if (!remoteSpaceOf.has(roomKey(jid))) remoteSpaceOf.set(roomKey(jid), space);
+  }
+
+  const inSpace = new Map<string, ChannelSummary[]>();
+  const add = (id: string, channel: ChannelSummary) => inSpace.set(id, [...(inSpace.get(id) ?? []), channel]);
+  for (const channel of channels) {
+    if (channel.isGroupDm) continue;
+    const remote = channel.remoteHost ? remoteSpaceOf.get(roomKey(channel.jid)) : undefined;
+    if (remote) add(`remote-space:${remote.key}`, channel);
+    else if (!channel.remoteHost && channel.spaceId && localSpaces.has(channel.spaceId)) add(`space:${channel.spaceId}`, channel);
+    else {
+      entries.push({
+        kind: "room",
+        id: `room:${channel.id}`,
+        name: channel.name,
+        origin: channel.remoteHost ? serverDomainForHost(channel.remoteHost) : null,
+        ambiguous: false,
+        channel,
+      });
+    }
+  }
+
+  for (const space of spaces) {
+    const id = `space:${space.id}`;
+    entries.push({ kind: "space", id, spaceId: space.id, name: space.name, origin: null, ambiguous: false, channels: sortChannels(inSpace.get(id) ?? []) });
+  }
+  for (const space of remoteSpaces) {
+    const id = `remote-space:${space.key}`;
+    const rooms = inSpace.get(id);
+    if (!rooms) continue;
+    inSpace.delete(id);
+    const host = space.serviceJid ?? rooms[0]!.remoteHost!;
+    entries.push({ kind: "space", id, spaceId: null, name: space.name ?? space.node, origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms) });
+  }
+
+  const names = new Map<string, number>();
+  for (const entry of entries) names.set(entry.name.toLowerCase(), (names.get(entry.name.toLowerCase()) ?? 0) + 1);
+  return entries
+    .map((entry) => ({ ...entry, ambiguous: (names.get(entry.name.toLowerCase()) ?? 0) > 1 }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.origin ?? "").localeCompare(b.origin ?? ""));
 }
 
 export function firstChannelIdForSpace(
