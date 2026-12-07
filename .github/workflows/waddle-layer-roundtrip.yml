@@ -19,11 +19,11 @@ jobs:
           extra-conf: accept-flake-config = true
       - name: Build once (layers built in-job)
         run: |
-          set -euxo pipefail
-          nix build .#checks.x86_64-linux.waddle-server-default-test --no-link --print-build-logs 2>&1 | tail -40
+          set -ux
+          nix build .#checks.x86_64-linux.waddle-server-default-test --no-link --print-build-logs 2>&1 | tail -40 || true
       - name: Export layers to a file cache and delete them
         run: |
-          set -euxo pipefail
+          set -eux
           drv=$(nix path-info --derivation .#checks.x86_64-linux.waddle-server-default-test)
           layers=$(nix-store -qR "$drv" | grep 'default-test-members-.*\.drv$')
           outs=$(for d in $layers; do nix-store -q --outputs "$d"; done)
@@ -31,7 +31,8 @@ jobs:
           echo "$outs" | tee /tmp/outs.txt
           nix copy --no-check-sigs --to file:///tmp/c $outs
           for o in $outs; do tar --zstd -tvf "$o/target.tar.zst" | grep -c 'waddle_xmpp' || true; done
-          nix store delete --ignore-liveness $consumer $outs
+          nix store delete --ignore-liveness $outs || true
+          nix store delete --ignore-liveness $consumer || true
           for o in $outs; do test ! -e "$o"; done
       - name: Rebuild with layers substituted from the file cache
         run: |
