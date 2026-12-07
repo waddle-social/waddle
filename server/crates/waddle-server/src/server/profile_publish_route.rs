@@ -49,8 +49,6 @@
 //! - 502 — upstream HTTP error / network / DNS / vCard storage
 //! - 500 — database actor unavailable
 
-use crate::db::actor::GetDatabase;
-use crate::vcard::VCardStore;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -201,15 +199,8 @@ async fn handler(
         None => NameIntent::Skip,
     };
 
-    let db = crate::server::tenant_sweeps::db_of(&state.websocket, &jid)
-        .global_actor()
-        .clone()
-        .ask(GetDatabase)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("db: {e}")))?;
     let deps = ProfilePublishDeps {
         state: Arc::clone(&state.websocket),
-        vcard_store: VCardStore::new(db.into()),
         // Tests serve avatars from wiremock on 127.0.0.1 over plain
         // HTTP. The fetcher's defense in depth requires loopback for
         // any non-https URL; the route is also gated on a

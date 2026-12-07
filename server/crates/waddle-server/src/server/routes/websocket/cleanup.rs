@@ -817,7 +817,7 @@ async fn cleanup_connection_shutdown_inner(
     // returned to the authority first: the session stays detached and
     // resumable, and this connection is cleaned up as one that never bound.
     // A resume whose outcome is still unknown is settled before that.
-    super::stream_management::release_unresolved_resume(state, &mut conn.durable_sm).await;
+    super::stream_management::release_unresolved_resume(&mut conn.durable_sm).await;
     super::stream_management::abandon_unpublished_resume(state, conn).await;
     // A session the durable authority owns is detached, closed or left to its
     // new owner there. What remains for this function is the cleanup of a
@@ -2109,7 +2109,10 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
         let resolver = MamArchiveResolver {
             mam_storage: std::sync::Arc::clone(&mam_storage),
         };
-        let recipient_tenant = state.tenant_of(recipient);
+        // A recipient whose tenant is no longer served is handed nothing.
+        let Some(recipient_tenant) = state.tenant_of(recipient) else {
+            return TerminalRedriveOutcome::Aborted;
+        };
         let ingress = state.ingress_for(&recipient_tenant);
         let outcome = tokio::select! {
             biased;
@@ -2207,13 +2210,19 @@ fn spawn_terminal_pending_ordering_retry(
     cancel: tokio_util::sync::CancellationToken,
 ) {
     let recipient = target.resource.to_bare();
+    // A recipient whose tenant is no longer served is retried no more: its
+    // stores refuse, and dropping the lease ends the retry custody.
+    let Some(recipient_tenant) = state.tenant_of(&recipient) else {
+        warn!(%recipient, "terminal pending retry dropped: the recipient's tenant is not served");
+        return;
+    };
     let storage = state.pending_delivery_storage_of(&recipient);
     let registry = state.deps.protocol.connection_registry.clone();
     let blocking = state.blocking_storage_of(&recipient);
     let ingress = state.ingress_of(&recipient);
     let mam_storage = state.mam_storage_of(&recipient);
     // The recipient's own tenant stamps the messages it is handed.
-    let domain = state.tenant_of(&recipient).domain().to_owned();
+    let domain = recipient_tenant.domain().to_owned();
     tokio::spawn(async move {
         let mut retry_lease = retry_lease;
         let resolver = MamArchiveResolver { mam_storage };
@@ -2510,7 +2519,6 @@ async fn promote_terminal_recovery_prefix(
     _blocklist: &waddle_xmpp::protocol::session_state::Blocklist,
     recent_tombstones: &[waddle_xmpp::stream_management::RecentTombstoneRecord],
 ) -> TerminalPrefixPromotion {
-    let recipient_tenant = state.tenant_of(&detached.jid.to_bare());
     if detached.unacked_stanzas.is_empty() {
         return TerminalPrefixPromotion {
             settled: true,
@@ -2518,6 +2526,15 @@ async fn promote_terminal_recovery_prefix(
             redrive_aborted: false,
         };
     }
+    // A recipient whose tenant is no longer served promotes nothing: its
+    // stores refuse, and the prefix is retained.
+    let Some(recipient_tenant) = state.tenant_of(&detached.jid.to_bare()) else {
+        return TerminalPrefixPromotion {
+            settled: false,
+            queued_rows: false,
+            redrive_aborted: false,
+        };
+    };
     // The sole outer guard keeps every unstarted entry through backend awaits.
     // Remove a prefix entry only once its canonical source row is retired.
     let entries = detached.unacked_stanzas.clone();
@@ -2694,11 +2711,42 @@ async fn refuse_detach_without_principal(
     // held batch is registered would let a sweep release the fence midway.
     let (retrying, promotion_queued_rows) = if detached_sessions.is_empty() {
         (false, false)
-    } else if inventory_failed
-        || row_recovery.ownership_unknown
-        || row_recovery.redrive_aborted
-        || pre_promotion_redrive_aborted
-    {
+    } else if let Some(account_tenant) = account_tenant.as_ref().filter(|_| {
+        !(inventory_failed
+            || row_recovery.ownership_unknown
+            || row_recovery.redrive_aborted
+            || pre_promotion_redrive_aborted)
+    }) {
+        let outcome = crate::sm_promotion::promote_guarded_sessions(
+            detached_sessions,
+            DisplacedPromotionDeps {
+                sm_registry: &state.deps.protocol.sm_session_registry,
+                connection_registry: &state.deps.protocol.connection_registry,
+                user_registry: &state.deps.protocol.user_registry,
+                pending_storage: &account_pending_storage,
+                blocking_storage: account_blocking_storage.as_ref(),
+                server_domain: account_tenant.domain(),
+            },
+        )
+        .await;
+        for completed in outcome.completed_stream_ids() {
+            retire_ingress_stream(
+                &state.ingress_for(account_tenant),
+                &waddle_xmpp::pending_delivery::SmSessionId::new(completed),
+            )
+            .await;
+        }
+        (
+            conn.sm_state
+                .stream_id
+                .as_deref()
+                .is_some_and(|stream_id| outcome.is_retrying(stream_id)),
+            outcome.queued_pending_rows(),
+        )
+    } else {
+        // An account whose tenant is no longer served (a reload removed it)
+        // is deferred the same way: its stores refuse, so nothing is
+        // promoted, and the retry finds it again.
         // Two deferral reasons share this arm: row ownership could not be
         // discovered (promoting could duplicate still-claimed durable rows),
         // or an earlier released row is stuck at a live replacement
@@ -2727,33 +2775,6 @@ async fn refuse_detach_without_principal(
             conn_stream_retrying |= retained && is_conn_stream;
         }
         (conn_stream_retrying, false)
-    } else {
-        let outcome = crate::sm_promotion::promote_guarded_sessions(
-            detached_sessions,
-            DisplacedPromotionDeps {
-                sm_registry: &state.deps.protocol.sm_session_registry,
-                connection_registry: &state.deps.protocol.connection_registry,
-                user_registry: &state.deps.protocol.user_registry,
-                pending_storage: &account_pending_storage,
-                blocking_storage: account_blocking_storage.as_ref(),
-                server_domain: account_tenant.domain(),
-            },
-        )
-        .await;
-        for completed in outcome.completed_stream_ids() {
-            retire_ingress_stream(
-                &state.ingress_for(&account_tenant),
-                &waddle_xmpp::pending_delivery::SmSessionId::new(completed),
-            )
-            .await;
-        }
-        (
-            conn.sm_state
-                .stream_id
-                .as_deref()
-                .is_some_and(|stream_id| outcome.is_retrying(stream_id)),
-            outcome.queued_pending_rows(),
-        )
     };
     if row_recovery.queued_pending_rows || promotion_queued_rows {
         // Rows promotion freshly queued while a replacement bound mid-await
@@ -3889,7 +3910,7 @@ pub(crate) async fn get_or_create_room_actor(
 /// service, each under its own address.
 pub(crate) async fn is_muc_room_jid(state: &WebSocketState, room_jid: &BareJid) -> bool {
     state
-        .tenant_for_address(room_jid)
+        .tenant_of(room_jid)
         .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
 }
 

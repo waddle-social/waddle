@@ -425,10 +425,14 @@ pub(super) async fn release_transient_reflection(
     let frame = std::sync::Arc::new(std::sync::Mutex::new(None));
     let sender_stream = frame.clone();
     let owned_stanza = stanza.clone();
-    let stop = deps.ingress_delivery_stop.clone().or_else(|| {
-        deps.web_socket_state
-            .map(|state| state.deps.protocol.ingress.delivery_stop_token())
-    });
+    let stop = deps
+        .ingress_delivery_stop
+        .clone()
+        .or_else(|| uow.delivery_stop())
+        .or_else(|| {
+            deps.web_socket_state
+                .map(|state| state.deps.protocol.ingress.delivery_stop_token())
+        });
     let rooms = deps.rooms_of(&target.to_bare());
     let outcome = enqueue(manifest, rooms.as_ref(), &receipt, target, move || {
         if stop

@@ -523,7 +523,7 @@ fn remote_destination(
     from: &BareJid,
     to: &Jid,
 ) -> Option<RemoteDestination> {
-    match unserved_destination(Some(to), &state.tenant_of(from), state)? {
+    match unserved_destination(Some(to), &state.tenant_of(from)?, state)? {
         UnservedDestination::Remote(remote) => Some(remote),
         UnservedDestination::Invalid(_) => None,
     }
@@ -834,7 +834,10 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
     }
     // The account's own tenant decides which domains are not remote, and
     // holds its roster and blocking list.
-    let Some(served) = state.tenant_of(account).served_domains().cloned() else {
+    let Some(served) = state
+        .tenant_of(account)
+        .and_then(|tenant| tenant.served_domains().cloned())
+    else {
         return;
     };
     let roster = super::super::tenant_stores::roster(state, account);

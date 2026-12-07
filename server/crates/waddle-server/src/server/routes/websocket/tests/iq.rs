@@ -1414,7 +1414,7 @@ async fn handle_iq_disco_items_lists_room_bots() {
     ] {
         crate::server::extension_bot_rooms::record(
             db,
-            state.tenant_of(&room).domain(),
+            state.tenant_of(&room).expect("the room's tenant").domain(),
             &room,
             &plugin,
         )

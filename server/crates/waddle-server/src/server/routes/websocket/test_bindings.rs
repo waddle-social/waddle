@@ -164,10 +164,15 @@ async fn sync_binding(
     let Some(binding) = entry.binding_ref().cloned() else {
         return;
     };
-    let status = authority
-        .slot_status(jid)
-        .await
-        .expect("account coordinator answers a slot read");
+    let status = match authority.slot_status(jid).await {
+        Ok(status) => status,
+        // An account at no served tenant has no binding store: a real
+        // connection of it publishes nothing either.
+        Err(crate::account_coordinator::AccountCoordinatorError::Store(
+            crate::account_bindings::AccountBindingStoreError::TenantUnavailable,
+        )) => return,
+        Err(error) => panic!("account coordinator answers a slot read: {error}"),
+    };
     match &status.binding {
         Some((current, AccountResourceBindingState::Active)) if current == &binding => {
             if !is_recorded(app, &binding) {
@@ -214,10 +219,15 @@ async fn update_snapshot(
     binding: BindingRef,
     snapshot: AccountResourceSnapshot,
 ) {
-    let status = authority
-        .slot_status(jid)
-        .await
-        .expect("account coordinator answers a slot read");
+    let status = match authority.slot_status(jid).await {
+        Ok(status) => status,
+        // An account at no served tenant has no binding store: a real
+        // connection of it publishes nothing either.
+        Err(crate::account_coordinator::AccountCoordinatorError::Store(
+            crate::account_bindings::AccountBindingStoreError::TenantUnavailable,
+        )) => return,
+        Err(error) => panic!("account coordinator answers a slot read: {error}"),
+    };
     let operation = AccountResourceOperation::new(
         AccountResourceOperationId::fresh(),
         AccountResourceMutation::UpdateSnapshot {

@@ -340,9 +340,13 @@ async fn wipe_destroyed_room_durable_state(
         if !destroyed_lifecycle_is_current(state, room_jid, lifecycle).await? {
             return Ok(false);
         }
+        let Some(room_tenant) = state.tenant_of(room_jid) else {
+            warn!(room = %room_jid, "The destroyed room's tenant is not served; its bot rows are kept");
+            return Err(());
+        };
         if let Err(error) = crate::server::extension_bot_rooms::delete_room(
             state.deps.app_state.db_pool.global(),
-            state.tenant_of(room_jid).domain(),
+            room_tenant.domain(),
             room_jid,
         )
         .await

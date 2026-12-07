@@ -78,6 +78,24 @@ impl DurableSmSelection {
         })
     }
 
+    /// The durable store over a tenant database provisioned from the
+    /// consolidated baseline schema, which already holds the authority's
+    /// relations: nothing is created, and no session predates its durable
+    /// record, so nothing is drained (ADR-0022).
+    pub fn from_baseline_database(db: &Database) -> Result<Self, DurableSmError> {
+        if !db.schema_is_baseline() {
+            return Err(DurableSmError::Unsupported {
+                operation: "a database without the baseline schema",
+            });
+        }
+        Ok(Self {
+            store: Arc::new(DurableSmStore {
+                db: db.clone(),
+                bounds: default_bounds()?,
+            }),
+        })
+    }
+
     /// The durable store.
     pub fn store(&self) -> &Arc<DurableSmStore> {
         &self.store

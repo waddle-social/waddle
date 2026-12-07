@@ -1617,7 +1617,7 @@ async fn session_init_failure_carries_the_bounded_tenant_label() {
 
     let served: FullJid = "alice@example.com/web".parse().expect("jid");
     let tenant_id = state
-        .tenant_for_address(&served.to_bare())
+        .tenant_of(&served.to_bare())
         .expect("the test state serves example.com")
         .tenant_id()
         .clone();

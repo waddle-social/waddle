@@ -23,6 +23,7 @@ use super::TerminalOverflowPromotionDeps;
 use super::WebSocketState;
 use super::{debug, info, warn, Instrument};
 use super::{Janitor, MetricAttribute, SweepOutcome};
+use waddle_xmpp::stream_management::persistence::SmPersistenceStorage as _;
 
 /// Named root span for one janitor sweep tick (#1483).
 ///
@@ -1099,6 +1100,18 @@ pub(crate) async fn run_ingress_retirement_sweep(state: &WebSocketState) -> bool
                         continue;
                     }
                 }
+                // The registry reads the deployment's sessions; a stream of
+                // a tenant with its own database keeps its session there
+                // (ADR-0022).
+                match tenant_session_protects(state, &stream).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(%stream, %error, "SM janitor: a tenant's session probe failed");
+                        completed = false;
+                        continue;
+                    }
+                }
                 // PostgreSQL checks claim absence under a transaction-held table lock,
                 // protecting foreign owners and claims acquired after the local check.
                 if let Err(error) = ingress.forget_stream(&stream).await {
@@ -1111,6 +1124,20 @@ pub(crate) async fn run_ingress_retirement_sweep(state: &WebSocketState) -> bool
     })
     .await
     .unwrap_or(false)
+}
+
+/// Whether a tenant with its own database holds the persisted session of
+/// `stream`, as the registry's own probe asks the deployment's.
+async fn tenant_session_protects(
+    state: &WebSocketState,
+    stream: &waddle_xmpp::pending_delivery::SmSessionId,
+) -> Result<bool, waddle_xmpp::stream_management::persistence::SmPersistenceError> {
+    for (_, persistence) in state.deps.app_state.tenant_sm_persistence() {
+        if persistence.get_session(stream).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(in crate::server::session_janitors) async fn retry_pending_sm_ownership(
@@ -1359,8 +1386,9 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
         live_sessions.extend(active_live);
         // A session of the durable authority is never in the in-memory
         // registry. While it can be resumed its claimed rows are not
-        // orphaned, attached or detached.
-        if let Some(store) = state.deps.app_state.durable_sm() {
+        // orphaned, attached or detached. Every tenant's authority is
+        // asked (ADR-0022).
+        for (_, store) in state.deps.app_state.served_durable_sm() {
             match store.live_stream_ids().await {
                 Ok(streams) => live_sessions.extend(streams),
                 Err(error) => {
@@ -1380,6 +1408,20 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
                     Janitor::PendingDeliveryClaim, SweepOutcome::Failed,
                 );
                 return;
+            }
+        }
+        // The registry reads the deployment's journal; a tenant with its
+        // own database keeps its sessions' journal there.
+        for (_, persistence) in state.deps.app_state.tenant_sm_persistence() {
+            match persistence.pending_claim_protected_streams().await {
+                Ok(streams) => live_sessions.extend(streams),
+                Err(error) => {
+                    warn!(%error, "claim-expiry janitor: a tenant's ACK journal is unavailable; skipping orphan release");
+                    waddle_xmpp::telemetry::reliability::record_janitor_sweep(
+                        Janitor::PendingDeliveryClaim, SweepOutcome::Failed,
+                    );
+                    return;
+                }
             }
         }
         // #1124 claim recency floor: only release claims older
@@ -2733,7 +2775,14 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 ) {
                     recent_tombstones = records;
                 }
-                let tenant = websocket_state.tenant_of(&session.jid.to_bare());
+                let Some(tenant) = websocket_state.tenant_of(&session.jid.to_bare()) else {
+                    warn!(
+                        jid = %session.jid,
+                        "Graceful shutdown: the session's tenant is not served; SKIPPING \
+                         promotion. Durable SM row will be retried on next startup."
+                    );
+                    return;
+                };
                 let summary = crate::sm_promotion::promote_session_with_custody(
                     &session,
                     TerminalOverflowPromotionDeps {
@@ -3051,33 +3100,35 @@ pub(crate) fn spawn_auth_state_janitor(websocket_state: &Arc<WebSocketState>) {
 /// Delete `sessions` rows whose `expires_at` has passed. Expiry alone only
 /// makes a row fail validation/resolution; nothing else ever deletes it, and
 /// native-SCRAM logins add a resume-fence row per authentication, so without
-/// this sweep the table grows monotonically (#1643 review).
+/// this sweep the table grows monotonically (#1643 review). Sessions are per
+/// tenant (ADR-0022), so every served tenant's account database is swept.
 pub(in crate::server::session_janitors) async fn sweep_expired_session_rows(
     state: &WebSocketState,
 ) {
+    for (tenant_id, db) in state.deps.auth_state.served_account_dbs() {
+        sweep_expired_session_rows_on(&tenant_id, db.global_actor()).await;
+    }
+}
+
+async fn sweep_expired_session_rows_on(
+    tenant_id: &waddle_broker_core::identity::TenantId,
+    actor: &kameo::actor::ActorRef<crate::db::actor::DbActor>,
+) {
     let now = chrono::Utc::now().to_rfc3339();
-    if let Err(error) = state
-        .deps
-        .auth_state
-        .session_manager
-        .actor_ref()
+    if let Err(error) = actor
         .ask(DbExecute {
             sql: "DELETE FROM sessions WHERE expires_at IS NOT NULL AND expires_at < ?".to_string(),
             params: vec![crate::db::Value::from(now)],
         })
         .await
     {
-        warn!(error = %error, "auth janitor: expired session-row sweep failed; will retry next tick");
+        warn!(%tenant_id, error = %error, "auth janitor: expired session-row sweep failed; will retry next tick");
         return;
     }
     // An OAuth grant is not a foreign key of its session (the pinned
     // restricted ingress profile fixes the trigger set of `sessions`), so
     // the grants of sessions deleted or expired above are removed here.
-    if let Err(error) = state
-        .deps
-        .auth_state
-        .session_manager
-        .actor_ref()
+    if let Err(error) = actor
         .ask(DbExecute {
             sql: "DELETE FROM xmpp_oauth_grants WHERE NOT EXISTS ( \
                   SELECT 1 FROM sessions s WHERE s.id = xmpp_oauth_grants.session_id)"
@@ -3086,29 +3137,42 @@ pub(in crate::server::session_janitors) async fn sweep_expired_session_rows(
         })
         .await
     {
-        warn!(error = %error, "auth janitor: orphan OAuth grant sweep failed; will retry next tick");
+        warn!(%tenant_id, error = %error, "auth janitor: orphan OAuth grant sweep failed; will retry next tick");
     }
 }
 
+/// Prune the expired OIDC/OAuth handshake rows of every served tenant's
+/// account database: handshakes are per tenant (ADR-0022).
 pub(in crate::server::session_janitors) async fn run_auth_state_sweep(state: &WebSocketState) {
     async {
-        let counts = match state
-            .deps
-            .auth_state
-            .auth_handshake
-            .sweep_expired(chrono::Utc::now())
-            .await
-        {
-            Ok(counts) => counts,
-            Err(error) => {
-                warn!(error = %error, "auth janitor: sweep failed; will retry next tick");
-                waddle_xmpp::telemetry::reliability::record_janitor_sweep(
-                    Janitor::AuthState,
-                    SweepOutcome::Failed,
-                );
-                return;
+        let mut counts = crate::server::routes::auth::AuthSweepCounts::default();
+        let mut failed = false;
+        for (tenant_id, db) in state.deps.auth_state.served_account_dbs() {
+            match crate::server::routes::auth::AuthHandshakeStore::new(db.global_actor().clone())
+                .sweep_expired(chrono::Utc::now())
+                .await
+            {
+                Ok(swept) => {
+                    counts.pending_pruned += swept.pending_pruned;
+                    counts.device_pruned += swept.device_pruned;
+                    counts.xmpp_pruned += swept.xmpp_pruned;
+                    counts.pending_remaining += swept.pending_remaining;
+                    counts.device_remaining += swept.device_remaining;
+                    counts.xmpp_remaining += swept.xmpp_remaining;
+                }
+                Err(error) => {
+                    warn!(%tenant_id, error = %error, "auth janitor: sweep failed; will retry next tick");
+                    failed = true;
+                }
             }
-        };
+        }
+        if failed {
+            waddle_xmpp::telemetry::reliability::record_janitor_sweep(
+                Janitor::AuthState,
+                SweepOutcome::Failed,
+            );
+            return;
+        }
         let total = counts.pending_pruned + counts.device_pruned + counts.xmpp_pruned;
         if total > 0 {
             info!(

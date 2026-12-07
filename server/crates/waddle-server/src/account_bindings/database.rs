@@ -53,6 +53,15 @@ impl DatabaseAccountBindingStore {
         Ok(Self { db })
     }
 
+    /// The store over a tenant database provisioned from the consolidated
+    /// baseline schema, which already holds its relations (ADR-0022).
+    pub fn from_baseline_database(db: Database) -> Result<Self, AccountBindingStoreError> {
+        if !db.schema_is_baseline() {
+            return Err(AccountBindingStoreError::BaselineSchemaRequired);
+        }
+        Ok(Self { db })
+    }
+
     /// Begin a write transaction. SQLite takes its write lock immediately,
     /// which serializes every store transaction. PostgreSQL runs READ
     /// COMMITTED with bounded lock and statement waits, so a transaction
@@ -358,6 +367,7 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
 
     async fn resources_for_session(
         &self,
+        account: &BareJid,
         session: SmSessionKey,
     ) -> Result<Vec<FullJid>, AccountBindingStoreError> {
         let mut tx = self.db.begin_read().await?;
@@ -366,8 +376,8 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
             let mut rows = tx
                 .query(
                     "SELECT full_jid FROM account_resource_bindings \
-                     WHERE sm_session_id = ? ORDER BY full_jid",
-                    crate::db_params![session.as_uuid().to_string()],
+                     WHERE sm_session_id = ? AND bare_jid = ? ORDER BY full_jid",
+                    crate::db_params![session.as_uuid().to_string(), account.to_string()],
                 )
                 .await?;
             while let Some(found) = rows.next().await? {
@@ -385,14 +395,15 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
 
     async fn session_resumable(
         &self,
+        account: &BareJid,
         session: SmSessionKey,
     ) -> Result<bool, AccountBindingStoreError> {
         let mut tx = self.db.begin_read().await?;
         let resumable = {
             let mut rows = tx
                 .query(
-                    "SELECT state FROM sm_durable_sessions WHERE session_id = ?",
-                    crate::db_params![session.as_uuid().to_string()],
+                    "SELECT state FROM sm_durable_sessions WHERE session_id = ? AND bare_jid = ?",
+                    crate::db_params![session.as_uuid().to_string(), account.to_string()],
                 )
                 .await?;
             match rows.next().await? {

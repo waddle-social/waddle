@@ -1658,8 +1658,20 @@ pub struct ProtocolServices {
     /// XEP-0198 detached-session registry — holds state for clients whose
     /// WebSocket has closed but may still resume within the session timeout.
     pub sm_session_registry: Arc<InMemorySmSessionRegistry>,
-    /// Durable ingress authority for message commits and SM handled-frontier writes.
+    /// Durable ingress authority for message commits and SM handled-frontier
+    /// writes: the deployment's, which the default tenant and every tenant
+    /// on the deployment's services use. A tenant with services of its own
+    /// has its own, derived from this one (ADR-0022; see
+    /// [`WebSocketState::ingress_for`](super::WebSocketState::ingress_for)).
     pub ingress: Arc<IngressAuthority>,
+    /// An authority that admits nothing: the one a served tenant whose
+    /// storage is not open resolves, so its stanzas fail closed.
+    pub(crate) closed_ingress: Arc<IngressAuthority>,
+    /// A tenant runtime whose every store refuses (built on a closed
+    /// database): the one the tenant accessors answer for an address at no
+    /// served tenant and for a tenant no longer served, so such a path fails
+    /// closed rather than reach the default tenant's database.
+    pub(crate) closed_tenant: Arc<crate::server::tenant_runtime::TenantRuntime>,
     /// Bounded admission for deferred link-preview resolver fetches
     /// (#1470). Serial frame dispatch used to throttle lookups to one in
     /// flight per connection as a side effect of blocking; once resolution
@@ -2137,6 +2149,16 @@ impl WsConnState {
         self.tenant_context
             .get_or_insert_with(|| state.connection_tenant(self.tenant.as_ref()))
             .clone()
+    }
+
+    /// This connection's pinned tenant while the routing table still serves
+    /// it; `None` once a reload removed it, when the connection is closed
+    /// with `<host-gone/>` and nothing it asks for is answered.
+    pub(crate) fn served_tenant(
+        &mut self,
+        state: &WebSocketState,
+    ) -> Option<super::tenancy::TenantContext> {
+        Some(self.tenant_context(state)).filter(|tenant| state.is_served(tenant))
     }
 
     /// The ingress authority of this connection's tenant: the one that

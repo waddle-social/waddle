@@ -752,6 +752,23 @@ async fn handle_xmpp_frame_impl(
 
     // Both transport and dormant owner inputs share the same typed SM dispatch.
     if let ClassifiedInboundInput::StreamManagement(sm) = input.input {
+        // Only an enable or a resume asks the durable authority. The account
+        // of a connection is of the tenant it is pinned to, and its streams
+        // keep their durable sessions on that tenant's authority. A
+        // connection with no account yet is refused by the deployment's
+        // before anything is read.
+        let durable_store = if matches!(sm, SmStanza::Enable(_) | SmStanza::Resume(_)) {
+            match super::stream_management::connection_account(phase) {
+                Some(account) => super::stream_management::durable_store_of(state, &account),
+                None => state
+                    .deps
+                    .app_state
+                    .durable_sm()
+                    .map(|store| crate::sm_authority::DurableSmStore::clone(store)),
+            }
+        } else {
+            None
+        };
         let ctx = SmCtx {
             binding_ref,
             bindings,
@@ -779,6 +796,7 @@ async fn handle_xmpp_frame_impl(
             pending_sm_enable_commit,
             durable_sm,
             ingress,
+            durable_store,
         };
         return match await_control_stage(
             admission,
@@ -965,13 +983,13 @@ async fn handle_xmpp_frame_impl(
             let responses = match await_control_stage(admission, async {
                 match mechanism.as_str() {
                     "SCRAM-SHA-256" => {
-                        handle_sasl_scram_client_first(&data, domain, state, phase, false).await
+                        handle_sasl_scram_client_first(&data, &tenant, state, phase, false).await
                     }
                     "OAUTHBEARER" => {
                         handle_sasl_oauthbearer(
                             &data,
                             super::sasl::OAuthBearerContext {
-                                domain,
+                                tenant: &tenant,
                                 base_url: &effective_base_url,
                                 stream_from: stream_open_from.as_ref(),
                                 sasl2: false,
@@ -1030,7 +1048,7 @@ async fn handle_xmpp_frame_impl(
             };
             let response = handle_sasl_scram_response(
                 &data,
-                domain,
+                &tenant,
                 state,
                 scram,
                 stream_open_from.as_ref(),
@@ -1103,7 +1121,7 @@ async fn handle_xmpp_frame_impl(
                         handle_sasl_oauthbearer(
                             &initial_response,
                             super::sasl::OAuthBearerContext {
-                                domain,
+                                tenant: &tenant,
                                 base_url: &effective_base_url,
                                 stream_from: stream_open_from.as_ref(),
                                 sasl2: true,
@@ -1117,7 +1135,7 @@ async fn handle_xmpp_frame_impl(
                     Sasl2Mechanism::ScramSha256 => {
                         handle_sasl_scram_client_first(
                             &initial_response,
-                            domain,
+                            &tenant,
                             state,
                             phase,
                             true,
@@ -1210,7 +1228,7 @@ async fn handle_xmpp_frame_impl(
             };
             let response_result = handle_sasl_scram_response(
                 &response.data.encoded(),
-                domain,
+                &tenant,
                 state,
                 scram,
                 stream_open_from.as_ref(),
@@ -1726,9 +1744,11 @@ async fn dispatch_authoritative_message(
                 Err(bare) => NormalizedTarget::Bare(bare.clone()),
             },
         };
-        // The sender's own tenant's MUC service.
+        // The sender's own tenant's MUC service. A sender whose tenant is no
+        // longer served has no principal here.
         let muc: jid::BareJid = state
             .tenant_of(principal.bare_jid())
+            .ok_or(IngressDecisionClass::PrincipalMissing)?
             .services()
             .muc
             .parse()

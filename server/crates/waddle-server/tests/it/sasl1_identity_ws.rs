@@ -197,7 +197,10 @@ async fn oauth_checks_supplied_authzid_without_committing_failed_attempts() {
         })
         .await
         .expect("set sentinel timestamp");
-    let sessions = &state.deps.auth_state.session_manager;
+    let sessions = &waddle_server::test_support::account_sessions(
+        &state,
+        &"alice@example.com".parse().expect("account"),
+    );
     let original = sessions
         .get_session(&session.id)
         .await

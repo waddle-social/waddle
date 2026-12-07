@@ -1074,7 +1074,7 @@ async fn a_terminal_session_is_released_by_retiring_its_detached_binding() {
     assert_eq!(
         harness
             .store
-            .resources_for_session(session)
+            .resources_for_session(&jid.to_bare(), session)
             .await
             .expect("resources for the session"),
         vec![jid.clone()]
@@ -1089,7 +1089,7 @@ async fn a_terminal_session_is_released_by_retiring_its_detached_binding() {
     assert!(
         harness
             .store
-            .resources_for_session(session)
+            .resources_for_session(&jid.to_bare(), session)
             .await
             .expect("resources for the session")
             .is_empty(),
@@ -1333,7 +1333,7 @@ async fn a_takeover_keeps_a_lost_binding_detached_only_while_its_session_can_res
         assert!(
             harness
                 .store
-                .resources_for_session(*session)
+                .resources_for_session(&resumable_jid.to_bare(), *session)
                 .await
                 .expect("resources for the session")
                 .is_empty(),

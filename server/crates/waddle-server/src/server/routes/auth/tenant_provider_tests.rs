@@ -104,6 +104,8 @@ async fn multi_tenant_app() -> (Router, Arc<AuthState>, Arc<TenantHostResolver>)
     );
     let mut app_state = AppState::new(Arc::new(db_pool));
     app_state.tenant_resolver = Arc::clone(&resolver);
+    // Every tenant's handshakes are on its own runtime's database.
+    app_state.reconcile_tenant_runtimes();
 
     let mut server_config = ServerConfig::test_homeserver();
     // A server-wide provider must never leak into a multi-tenant tenant.
@@ -123,6 +125,17 @@ async fn multi_tenant_app() -> (Router, Arc<AuthState>, Arc<TenantHostResolver>)
             resolve_tenant_host,
         ));
     (app, auth_state, resolver)
+}
+
+/// The handshake store of the tenant whose account domain is `domain`.
+fn handshake_of(auth_state: &AuthState, domain: &str) -> super::AuthHandshakeStore {
+    let tenant = auth_state
+        .tenant_resolver
+        .tenant_for_account_domain(domain)
+        .expect("tenant of the domain");
+    auth_state
+        .handshake(&tenant)
+        .expect("tenant handshake store")
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -213,8 +226,7 @@ async fn start_refuses_a_provider_declared_by_another_tenant() {
 #[tokio::test]
 async fn callback_refuses_a_sign_in_started_on_another_tenant() {
     let (app, auth_state, _) = multi_tenant_app().await;
-    auth_state
-        .auth_handshake
+    handshake_of(&auth_state, RKA)
         .insert_pending(&pending(
             "cross-tenant",
             RKA,
@@ -236,8 +248,7 @@ async fn callback_refuses_a_sign_in_started_on_another_tenant() {
 #[tokio::test]
 async fn callback_refuses_a_provider_whose_issuer_changed_since_start() {
     let (app, auth_state, _) = multi_tenant_app().await;
-    auth_state
-        .auth_handshake
+    handshake_of(&auth_state, RKA)
         .insert_pending(&pending(
             "stale-issuer",
             RKA,
@@ -268,8 +279,7 @@ async fn device_code_cannot_be_verified_on_another_tenant() {
         status: DeviceAuthStatus::Pending,
         session_id: None,
     };
-    auth_state
-        .auth_handshake
+    handshake_of(&auth_state, RKA)
         .insert_device(&device)
         .await
         .expect("insert device");
@@ -285,8 +295,7 @@ async fn device_code_cannot_be_verified_on_another_tenant() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_user_code", "{body}");
 
-    let untouched = auth_state
-        .auth_handshake
+    let untouched = handshake_of(&auth_state, RKA)
         .get_device("device-rka")
         .await
         .expect("get device")

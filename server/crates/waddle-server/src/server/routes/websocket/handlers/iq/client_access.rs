@@ -63,7 +63,8 @@ pub(super) async fn handle_client_access_iq(
         Err(_) => return error(bad_request_iq_error("Malformed IQ payload.")),
     };
 
-    let store = OAuthGrantStore::new(&state.deps.auth_state.session_manager);
+    // The account's grants are on its own tenant's database.
+    let store = OAuthGrantStore::new(&state.sessions_of(&account));
 
     // XEP-0493: a client granted `xmpp:client:normal` must not manage the
     // account's access.

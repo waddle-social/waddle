@@ -78,7 +78,9 @@ pub(super) async fn write(
     ) else {
         return build_pubsub_error(iq, PubSubError::InvalidJid);
     };
-    let tenant = state.tenant_of(service);
+    let Some(tenant) = state.tenant_of(service) else {
+        return build_pubsub_error(iq, PubSubError::ItemNotFound);
+    };
     if room.as_str() != id || !tenant.is_muc(room.domain()) {
         return build_pubsub_error(iq, PubSubError::InvalidJid);
     }

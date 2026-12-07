@@ -471,8 +471,13 @@ pub async fn session_handler(
     let Some(session_id) = session_id else {
         return auth_error_to_response(AuthError::SessionNotFound).into_response();
     };
+    // A session is the tenant's own: it is read on the tenant's database.
+    let sessions = match state.sessions(&tenant) {
+        Ok(sessions) => sessions,
+        Err(error) => return error.into_response(),
+    };
 
-    match state.session_manager.get_session(&session_id).await {
+    match sessions.get_session(&session_id).await {
         Ok(Some(session)) => {
             if !state.session_matches_tenant(&tenant, &session.user_jid) {
                 return (
@@ -488,12 +493,7 @@ pub async fn session_handler(
             let expires_at = session.expires_at.map(|v| v.to_rfc3339());
             let jid = localpart_to_jid(&session.xmpp_localpart, tenant.xmpp_domain.as_str())
                 .unwrap_or_else(|_| session.user_jid.clone());
-            let avatar_url = match load_avatar_url(
-                &state.session_manager.actor_ref(),
-                &session.user_jid,
-            )
-            .await
-            {
+            let avatar_url = match load_avatar_url(&sessions.actor_ref(), &session.user_jid).await {
                 Ok(avatar_url) => avatar_url,
                 Err(err) => return auth_error_to_response(err).into_response(),
             };
@@ -537,7 +537,13 @@ pub async fn logout_handler(
     let session_id = requested.or_else(|| AuthState::extract_session_cookie(&headers));
 
     if let Some(session_id) = session_id {
-        match state.session_manager.get_session(&session_id).await {
+        // A session is the tenant's own: it is ended on the tenant's
+        // database.
+        let sessions = match state.sessions(&tenant) {
+            Ok(sessions) => sessions,
+            Err(error) => return error.into_response(),
+        };
+        match sessions.get_session(&session_id).await {
             Ok(Some(session)) => {
                 if !state.session_matches_tenant(&tenant, &session.user_jid) {
                     return (
@@ -549,7 +555,7 @@ pub async fn logout_handler(
                     )
                         .into_response();
                 }
-                if let Err(err) = state.session_manager.delete_session(&session_id).await {
+                if let Err(err) = sessions.delete_session(&session_id).await {
                     warn!(error = %err, "Failed to delete session on logout");
                 }
             }

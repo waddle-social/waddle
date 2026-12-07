@@ -843,7 +843,7 @@ async fn sqlite_checks_the_session_reference_at_commit() {
         .expect("the resource row");
     assert_eq!(stored.image.revision, active);
     assert!(store
-        .resources_for_session(session)
+        .resources_for_session(&jid.to_bare(), session)
         .await
         .expect("resources for the session")
         .is_empty());
@@ -855,7 +855,7 @@ async fn sqlite_checks_the_session_reference_at_commit() {
     .await;
     assert_eq!(
         store
-            .resources_for_session(session)
+            .resources_for_session(&jid.to_bare(), session)
             .await
             .expect("resources for the session"),
         vec![jid]

@@ -1,9 +1,11 @@
 use crate::auth::redirect::TrustedWebOrigins;
+use crate::db::DatabasePool;
 use crate::profile::ProfileSource;
 use crate::server::caps_resolution::ServerDomainJid;
 use crate::server::tenant_admins::TenantAdmins;
 use crate::server::tenant_routing::TenantHostError;
 use std::sync::OnceLock;
+use waddle_broker_core::identity::TenantId;
 
 use super::{
     header, oidc, ActorRef, AppState, Arc, AuthError, AuthHandshakeStore, AuthProviderConfig,
@@ -23,9 +25,19 @@ use super::{
 pub type ProfilePublishHook = Arc<dyn Fn(jid::BareJid, ProfileSource) + Send + Sync + 'static>;
 
 /// Shared auth state.
+///
+/// Accounts and their sign-in state live on the database of the tenant that
+/// owns them (ADR-0022): `users`, `native_users`, `auth_identities`, the
+/// HTTP/OIDC `sessions`, and the OIDC/OAuth handshake rows (`pending_auth`,
+/// `device_auth`, `xmpp_auth_codes`, `xmpp_oauth_grants`). An HTTP or OIDC
+/// session is therefore per tenant too: it is minted, read and ended on the
+/// database of the tenant the request resolved to, and a session cookie of
+/// one tenant names no row on another's. The stores are built per call from
+/// the tenant's current runtime ([`Self::sessions`], [`Self::identities`],
+/// [`Self::handshake`]), never cached, since a reload rebuilds runtimes.
 pub struct AuthState {
-    pub session_manager: SessionManager,
-    pub identity_service: IdentityService,
+    /// Keys the session token hashes of every tenant's session store.
+    session_hash_key: Option<Vec<u8>>,
     /// Providers from `WADDLE_AUTH_PROVIDERS_JSON`. Used only in
     /// single-tenant mode; multi-tenant requests resolve providers from
     /// their tenant manifest via [`Self::providers_for`].
@@ -42,12 +54,6 @@ pub struct AuthState {
     /// `WADDLE_XMPP_DOMAIN` value at runtime.
     pub caps_server_domain: ServerDomainJid,
     pub http_client: reqwest::Client,
-    /// Durable OIDC/OAuth handshake state (`pending_auth`,
-    /// `device_auth`, `xmpp_auth_codes`) shared across replicas via the
-    /// global database — see #1336. Never cache these entries in
-    /// process memory: the pod that mints a state/code is not
-    /// necessarily the pod that redeems it.
-    pub auth_handshake: AuthHandshakeStore,
     pub dynamic_oidc_clients: Arc<DashMap<String, oidc::DynamicClientRegistration>>,
     pub dynamic_oidc_client_locks: Arc<DashMap<String, Arc<Mutex<()>>>>,
     /// The deployment's application state, from which a request's tenant
@@ -67,9 +73,6 @@ impl AuthState {
         public_xmpp_websocket_url: &url::Url,
         encryption_key: Option<&[u8]>,
     ) -> Self {
-        let session_manager =
-            SessionManager::new(app_state.db_pool.global_actor().clone(), encryption_key);
-        let identity_service = IdentityService::new(app_state.db_pool.global_actor().clone());
         let single_tenant_providers = Arc::new(
             ProviderRegistry::try_new(server_config.auth.providers.clone())
                 .unwrap_or_else(|e| panic!("invalid provider config at startup: {}", e)),
@@ -118,21 +121,82 @@ impl AuthState {
             }
         };
         Self {
-            session_manager,
-            identity_service,
+            session_hash_key: encryption_key.map(<[u8]>::to_vec),
             single_tenant_providers,
             base_url,
             public_xmpp_websocket_url: public_xmpp_websocket_url.clone(),
             xmpp_domain,
             caps_server_domain,
             http_client: reqwest::Client::new(),
-            auth_handshake: AuthHandshakeStore::new(app_state.db_pool.global_actor().clone()),
             dynamic_oidc_clients: Arc::new(DashMap::new()),
             dynamic_oidc_client_locks: Arc::new(DashMap::new()),
             app_state: Arc::clone(&app_state),
             tenant_resolver,
             profile_publish_hook: OnceLock::new(),
         }
+    }
+
+    /// The database holding the accounts and sign-in state of `tenant`: its
+    /// runtime's. A tenant with no runtime has none, except the deployment's
+    /// default tenant, whose accounts are on the deployment database; any
+    /// other fails closed rather than reach another tenant's accounts.
+    pub fn account_db(
+        &self,
+        tenant: &ResolvedTenant,
+    ) -> Result<Arc<DatabasePool>, TenantHostError> {
+        if let Some(runtime) = self.app_state.tenant_runtime(&tenant.tenant_id) {
+            return Ok(Arc::clone(&runtime.db));
+        }
+        if self
+            .tenant_resolver
+            .tenant_key(tenant)
+            .is_deployment_default()
+        {
+            return Ok(Arc::clone(&self.app_state.db_pool));
+        }
+        Err(TenantHostError::InternalUnavailable)
+    }
+
+    /// The HTTP/OIDC session store of `tenant` (see [`Self::account_db`]).
+    pub fn sessions(&self, tenant: &ResolvedTenant) -> Result<SessionManager, TenantHostError> {
+        let db = self.account_db(tenant)?;
+        Ok(self.sessions_on(&db))
+    }
+
+    /// The session store on `db`, for a caller that already resolved the
+    /// database of the account's tenant.
+    pub fn sessions_on(&self, db: &DatabasePool) -> SessionManager {
+        SessionManager::new(db.global_actor().clone(), self.session_hash_key.as_deref())
+    }
+
+    /// The external-identity store of `tenant` (see [`Self::account_db`]).
+    pub fn identities(&self, tenant: &ResolvedTenant) -> Result<IdentityService, TenantHostError> {
+        Ok(IdentityService::new(
+            self.account_db(tenant)?.global_actor().clone(),
+        ))
+    }
+
+    /// The durable OIDC/OAuth handshake rows (`pending_auth`, `device_auth`,
+    /// `xmpp_auth_codes`) of `tenant` (see [`Self::account_db`]). They are
+    /// durable, never process memory: the pod that mints a state or code is
+    /// not necessarily the one that redeems it (#1336). A handshake begun on
+    /// one tenant is redeemed only on that tenant.
+    pub fn handshake(
+        &self,
+        tenant: &ResolvedTenant,
+    ) -> Result<AuthHandshakeStore, TenantHostError> {
+        Ok(AuthHandshakeStore::new(
+            self.account_db(tenant)?.global_actor().clone(),
+        ))
+    }
+
+    /// Each served tenant's account database, one entry per distinct
+    /// database (tenants still on the deployment's share one, keyed by the
+    /// least of their ids), sorted by tenant. Never empty: with no runtime
+    /// bound it is the deployment database under the default tenant. For
+    /// work with no tenant of its own: janitors, inventories, startup passes.
+    pub fn served_account_dbs(&self) -> Vec<(TenantId, Arc<DatabasePool>)> {
+        self.app_state.served_account_dbs()
     }
 
     /// The permission actor of `tenant`'s runtime: the tenant is the
@@ -213,7 +277,7 @@ impl AuthState {
 
     /// Install the profile-publish hook. Idempotent (subsequent calls
     /// are no-ops). Called at HTTP bootstrap once `WebSocketState` and
-    /// its `pubsub_storage`/`vcard_store` deps exist.
+    /// its `pubsub_storage` deps exist.
     pub fn install_profile_publish_hook(&self, hook: ProfilePublishHook) {
         let _ = self.profile_publish_hook.set(hook);
     }
@@ -388,7 +452,8 @@ impl AuthState {
             qp.append_pair("nonce", &nonce);
         }
 
-        self.auth_handshake
+        self.handshake(tenant)
+            .map_err(|error| AuthError::DatabaseError(error.to_string()))?
             .insert_pending(&PendingAuthorization {
                 state,
                 tenant_id: tenant.tenant_id.clone(),

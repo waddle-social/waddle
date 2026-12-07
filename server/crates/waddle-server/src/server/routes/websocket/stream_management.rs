@@ -177,10 +177,13 @@ mod durable;
 mod implementation;
 mod local_resume;
 pub(super) use durable::{
-    close_unannounced_session, inline_enable, inline_resume, release_unresolved_resume,
-    selected_store, settle_unresolved_enable, settle_unresolved_resume, CustodyFrame,
+    close_unannounced_session, durable_sm_selected, inline_enable, inline_resume,
+    release_unresolved_resume, settle_unresolved_enable, settle_unresolved_resume, CustodyFrame,
     CustodyPayload, CustodyRefusal, DurableResumeSettlement, DurableSmLink, DurableSmOwner,
     EnableSettlement, InlineResumeStep, LiveCustody, OwnerRelease,
+};
+pub(in crate::server::routes::websocket) use durable::{
+    connection_account, store_of as durable_store_of,
 };
 #[cfg(test)]
 pub(super) use implementation::apply_sm_ack;

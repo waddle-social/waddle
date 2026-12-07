@@ -105,8 +105,8 @@ struct FactoryProvisioner {
 
 #[async_trait::async_trait]
 impl TenantStorageProvisioner for FactoryProvisioner {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
-        self.factory.open(tenant_id).await?;
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        self.factory.open(&tenant.tenant_id).await?;
         Ok(())
     }
 
@@ -648,24 +648,20 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
         .expect("load initial manifests")
         .expect("manifests present");
     let mut last_digest = Some(initial_digest);
-    let default_tid = TenantId::parse("waddle.social").expect("default tid");
     let registry = FactoryProvisioner {
         factory: TenantServicesFactory::new(&turso_dir),
     };
-    registry
-        .ensure_tenant(&default_tid)
-        .await
-        .expect("provision default tenant");
-    for spec in &initial_manifests {
-        registry
-            .ensure_tenant(&TenantId::parse(&spec.tenant_id).expect("manifest tenant id"))
-            .await
-            .expect("provision manifest tenant");
-    }
     let resolver = Arc::new(
         TenantHostResolver::multi_tenant(default_fallback_tenant(), &initial_manifests)
             .expect("resolver"),
     );
+    // The default tenant and every manifest tenant.
+    for tenant in resolver.active_tenants() {
+        registry
+            .ensure_tenant(&tenant)
+            .await
+            .expect("provision the tenant");
+    }
 
     // Initially, example.waddle.social is unknown.
     assert!(resolver

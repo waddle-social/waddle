@@ -6,6 +6,7 @@ use std::sync::Arc;
 use jid::{BareJid, DomainPart};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
+use waddle_broker_core::identity::TenantId;
 use waddle_extensions::{ExtensionCapability, ExtensionManager};
 
 use crate::ingress_uow::IngressUnitOfWork;
@@ -46,8 +47,32 @@ pub(crate) async fn sync_extension_grants(
     Ok(result)
 }
 
+/// The unit of work on the database of `tenant_id`'s ingress authority,
+/// where its grants are read (ADR-0022): its own for a tenant with services
+/// of its own, else `deployment`.
+fn tenant_grants_uow(
+    state: &AppState,
+    deployment: &IngressUnitOfWork,
+    tenant_id: &TenantId,
+) -> IngressUnitOfWork {
+    if *tenant_id == state.tenant_resolver.fallback_tenant().tenant_id {
+        return deployment.clone();
+    }
+    match state
+        .tenant_runtime(tenant_id)
+        .and_then(|runtime| runtime.own_services().cloned())
+    {
+        Some(services) => services.ingress().map_or_else(
+            || deployment.sharing_process_parts(services.db.global().clone()),
+            |authority| authority.unit_of_work().clone(),
+        ),
+        None => deployment.clone(),
+    }
+}
+
 /// Reconcile the grants of every tenant in `inputs` with its runtime.
 async fn sync_tenant_grants(
+    state: &AppState,
     extensions: &TenantExtensions,
     inputs: &[TenantExtensionsInput],
     uow: &IngressUnitOfWork,
@@ -59,7 +84,7 @@ async fn sync_tenant_grants(
             manager
                 .as_deref()
                 .map(|manager| (manager, &input.muc_domain)),
-            uow,
+            &tenant_grants_uow(state, uow, &input.tenant_id),
         )
         .await?;
     }
@@ -92,7 +117,7 @@ pub(crate) async fn start_tenant_extension_reconciliation(
             bot_avatars.prefetch(runtime.manager());
         }
     }
-    sync_tenant_grants(&extensions, &inputs, &uow).await?;
+    sync_tenant_grants(&state, &extensions, &inputs, &uow).await?;
     if !state.tenant_resolver.is_multi_tenant() {
         return Ok(());
     }
@@ -121,7 +146,7 @@ pub(crate) async fn start_tenant_extension_reconciliation(
                         .runtime
                         .as_ref()
                         .map(|runtime| (runtime.manager().as_ref(), runtime.muc_domain())),
-                    &uow,
+                    &tenant_grants_uow(&state, &uow, &tenant.tenant_id),
                 )
                 .await
                 {

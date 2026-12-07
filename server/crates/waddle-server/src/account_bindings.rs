@@ -27,6 +27,7 @@ mod memory;
 mod row;
 mod schema;
 mod store;
+mod tenant;
 
 pub use database::DatabaseAccountBindingStore;
 pub use error::AccountBindingStoreError;
@@ -35,3 +36,4 @@ pub use memory::InMemoryAccountBindingStore;
 pub use row::StoredResource;
 pub use schema::bootstrap_schema_owner as bootstrap_account_binding_owner_schema;
 pub use store::{AccountBindingStore, PresentationMark, StoredExecution};
+pub use tenant::{AccountBindingStores, TenantAccountBindingStore};

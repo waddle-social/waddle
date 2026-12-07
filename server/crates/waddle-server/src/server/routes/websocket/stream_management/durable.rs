@@ -192,6 +192,9 @@ pub(in crate::server::routes::websocket) struct UnresolvedEnable {
     /// The ingress authority the stream is enrolled with: the connection's
     /// tenant's, which forgets it if the enable did not commit (ADR-0022).
     ingress: std::sync::Arc<crate::ingress::IngressAuthority>,
+    /// The durable authority of the account's tenant, which settles the
+    /// outcome (ADR-0022).
+    store: DurableSmStore,
 }
 
 /// A resume attempt between its commit and a known outcome.
@@ -206,6 +209,9 @@ pub(in crate::server::routes::websocket) struct UnresolvedResume {
     /// The canonical ingress checkpoint of the session's inbound counter.
     inbound_checkpoint: u32,
     retry: SettlementRetry,
+    /// The durable authority of the account's tenant, which settles the
+    /// outcome (ADR-0022).
+    store: DurableSmStore,
 }
 
 /// A committed resume that has not published its session.
@@ -929,19 +935,14 @@ impl DurableSmLink {
     /// At teardown, settle an enable whose outcome is still unknown. A
     /// session it turns out to have committed is closed: its `<enabled/>`
     /// was never sent, so no client holds its token.
-    pub(in crate::server::routes::websocket) async fn release_unresolved_enable(
-        &mut self,
-        state: &WebSocketState,
-    ) {
+    pub(in crate::server::routes::websocket) async fn release_unresolved_enable(&mut self) {
         if !matches!(self, Self::EnableUnresolved(_)) {
             return;
         }
         let Self::EnableUnresolved(unresolved) = std::mem::take(self) else {
             return;
         };
-        let Some(store) = selected_store(state) else {
-            return;
-        };
+        let store = unresolved.store.clone();
         match store
             .resolve_enable(
                 &unresolved.operation,
@@ -1002,12 +1003,35 @@ fn admission_refusal(fence: &OwnerFence, rejection: &AdmissionRejection) -> Cust
     }
 }
 
-/// The durable store startup selected. `None` only on a state that never
-/// ran startup's selection.
-pub(in crate::server::routes::websocket) fn selected_store(
+/// Whether startup selected the durable authority. A state that never ran
+/// startup's selection offers no resumable session.
+pub(in crate::server::routes::websocket) fn durable_sm_selected(state: &WebSocketState) -> bool {
+    state.deps.app_state.durable_sm().is_some()
+}
+
+/// The account a connection authenticated as, bound or not.
+pub(in crate::server::routes::websocket) fn connection_account(
+    phase: &ConnectionPhase,
+) -> Option<jid::BareJid> {
+    phase
+        .bound_jid()
+        .map(|jid| jid.to_bare())
+        .or_else(|| phase.authenticated_bare_jid().cloned())
+}
+
+/// The durable authority of the tenant that owns `account`: the streams of
+/// `account` keep their sessions on its database (ADR-0022). `None` on a
+/// state that never ran startup's selection, and for an account of a
+/// served tenant with no runtime.
+pub(in crate::server::routes::websocket) fn store_of(
     state: &WebSocketState,
-) -> Option<&DurableSmStore> {
-    state.deps.app_state.durable_sm().map(|store| &**store)
+    account: &jid::BareJid,
+) -> Option<DurableSmStore> {
+    state
+        .deps
+        .app_state
+        .durable_sm_for_account(account)
+        .map(|store| DurableSmStore::clone(&store))
 }
 
 /// What a resumable `<enable/>` presents to the durable authority.
@@ -1068,6 +1092,7 @@ pub(super) async fn enable(
             occupancy_session,
             resumable: true,
             ingress: std::sync::Arc::clone(ingress),
+            store: store.clone(),
         },
     )
     .await;
@@ -1120,6 +1145,8 @@ struct EnableTerms {
     resumable: bool,
     /// The ingress authority of the connection's tenant (ADR-0022).
     ingress: std::sync::Arc<crate::ingress::IngressAuthority>,
+    /// The durable authority of the account's tenant (ADR-0022).
+    store: DurableSmStore,
 }
 
 /// Mint an enable operation and acquire what its commit asserts: the
@@ -1136,6 +1163,7 @@ async fn prepare_enable(
         occupancy_session,
         resumable,
         ingress,
+        store,
     } = terms;
     let principal = match session.authenticated_principal_ref() {
         Ok(principal) => principal,
@@ -1171,6 +1199,7 @@ async fn prepare_enable(
         resumable,
         retry: SettlementRetry::first(),
         ingress,
+        store,
     })
 }
 
@@ -1209,7 +1238,8 @@ pub(in crate::server::routes::websocket) async fn inline_enable(
             condition: Some(condition),
         })
     };
-    let Some(store) = selected_store(state).cloned() else {
+    let Some(store) = connection_account(&conn.phase).and_then(|account| store_of(state, &account))
+    else {
         return refused(DefinedCondition::FeatureNotImplemented);
     };
     let ingress = conn.ingress(state);
@@ -1242,6 +1272,7 @@ pub(in crate::server::routes::websocket) async fn inline_enable(
             occupancy_session: conn.occupancy_session,
             resumable: enable.resume,
             ingress,
+            store: store.clone(),
         },
     )
     .await;
@@ -1369,16 +1400,13 @@ pub(in crate::server::routes::websocket) enum EnableSettlement {
 /// Settle an enable whose commit outcome is unknown. Safe to drop and call
 /// again: the resolution is idempotent under the operation id.
 pub(in crate::server::routes::websocket) async fn settle_unresolved_enable(
-    state: &WebSocketState,
     link: &mut DurableSmLink,
     pending_commit: &mut Option<SmEnableCommit>,
 ) -> EnableSettlement {
     let DurableSmLink::EnableUnresolved(unresolved) = link else {
         return EnableSettlement::Pending;
     };
-    let Some(store) = selected_store(state) else {
-        return EnableSettlement::Pending;
-    };
+    let store = unresolved.store.clone();
     let resolution = store
         .resolve_enable(
             &unresolved.operation,
@@ -1709,6 +1737,7 @@ pub(super) async fn resume(
         sm_inbound_completion: _,
         durable_sm,
         ingress,
+        durable_store: _,
     } = ctx;
     let failed = |stream_id: SmSessionId, outcome| {
         DurableResumeStep::Failed(SmResumeTerminal::failed(stream_id, outcome))
@@ -1828,10 +1857,9 @@ pub(super) async fn resume(
             return failed(stream_id, SmResumeOutcome::Storage);
         }
     };
+    // The principal's sessions are on its own tenant's database.
     let resolution = state
-        .deps
-        .auth_state
-        .session_manager
+        .sessions_of(candidate.principal.bare_jid())
         .resolve_principal(&candidate.principal)
         .await;
     let Some(standing) = crate::sm_authority::principal_standing(&resolution) else {
@@ -1849,6 +1877,7 @@ pub(super) async fn resume(
         stream_id: stream_id.clone(),
         inbound_checkpoint,
         retry: SettlementRetry::first(),
+        store: store.clone(),
     }));
     let DurableSmLink::ResumeUnresolved(pending) = &*durable_sm else {
         return failed(stream_id, SmResumeOutcome::Internal);
@@ -1934,13 +1963,12 @@ pub(super) async fn resume(
 /// its own turn; a known rejection releases the hold. Safe to drop and call
 /// again: the resolution is idempotent under the operation id.
 pub(in crate::server::routes::websocket) async fn settle_unresolved_resume(
-    state: &WebSocketState,
     conn: &mut super::super::state::WsConnState,
 ) -> Option<DurableResumeSettlement> {
     let DurableSmLink::ResumeUnresolved(unresolved) = &mut conn.durable_sm else {
         return None;
     };
-    let store = selected_store(state)?.clone();
+    let store = unresolved.store.clone();
     let resolution = store
         .resolve_resume(
             &unresolved.operation,
@@ -2040,10 +2068,12 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
     // A failure before the authority is asked has no rejection of its own;
     // it is reported as the authority being unable to decide.
     let undecided = || InlineResumeStep::Failed(InlineResumeFailed::standing_unavailable());
-    let Some(store) = selected_store(state).cloned() else {
+    let Some(bare_jid) = conn.phase.authenticated_bare_jid().cloned() else {
         return undecided();
     };
-    let Some(bare_jid) = conn.phase.authenticated_bare_jid().cloned() else {
+    // Asked of the authority of the connection's account's tenant, a stream
+    // of another tenant is not found (ADR-0022).
+    let Some(store) = store_of(state, &bare_jid) else {
         return undecided();
     };
     if conn.resume_endpoint_handoff_blocked || !conn.durable_sm.admits_enable() {
@@ -2109,10 +2139,9 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
             return undecided();
         }
     };
+    // The principal's sessions are on its own tenant's database.
     let resolution = state
-        .deps
-        .auth_state
-        .session_manager
+        .sessions_of(attempt.stored_principal().bare_jid())
         .resolve_principal(attempt.stored_principal())
         .await;
     let Some(standing) = crate::sm_authority::principal_standing(&resolution) else {
@@ -2129,6 +2158,7 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
         stream_id: stream_id.clone(),
         inbound_checkpoint,
         retry: SettlementRetry::first(),
+        store: store.clone(),
     }));
     let DurableSmLink::ResumeUnresolved(pending) = &conn.durable_sm else {
         return undecided();
@@ -2188,7 +2218,6 @@ pub(in crate::server::routes::websocket) enum DurableResumeSettlement {
 /// At teardown, settle a resume whose outcome is still unknown and return a
 /// session it turns out to own to `Detached`.
 pub(in crate::server::routes::websocket) async fn release_unresolved_resume(
-    state: &WebSocketState,
     link: &mut DurableSmLink,
 ) {
     if !matches!(link, DurableSmLink::ResumeUnresolved(_)) {
@@ -2197,9 +2226,7 @@ pub(in crate::server::routes::websocket) async fn release_unresolved_resume(
     let DurableSmLink::ResumeUnresolved(unresolved) = std::mem::take(link) else {
         return;
     };
-    let Some(store) = selected_store(state) else {
-        return;
-    };
+    let store = unresolved.store.clone();
     match store
         .resolve_resume(
             &unresolved.operation,

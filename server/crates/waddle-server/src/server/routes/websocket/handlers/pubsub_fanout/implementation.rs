@@ -103,7 +103,7 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
     // recognised by the owner alone: a request addressed to a service
     // counts as a PEP request for `is_pep`.
     let space_node = state
-        .tenant_for_address(owner)
+        .tenant_of(owner)
         .is_some_and(|tenant| owner.as_str() == tenant.services().spaces);
     if space_node {
         let host_grants = &state.deps.app_state.host_grants;
@@ -304,9 +304,18 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
         // A Space's subscriber at another tenant of this process is a remote
         // principal here: it is told what a subscriber at another server is
         // told, and nothing else, on the evidence its subscription recorded.
-        let co_hosted_subscriber = space_node
-            && state.tenant_of(owner).tenant_id()
-                != state.tenant_of(&sub.subscriber.to_bare()).tenant_id();
+        // A Space at no served tenant (one a reload removed) tells no one
+        // anything; its subscribers here are served (above).
+        let co_hosted_subscriber = if space_node {
+            let Some(owner_tenant) = state.tenant_of(owner) else {
+                continue;
+            };
+            state
+                .tenant_of(&sub.subscriber.to_bare())
+                .is_none_or(|subscriber| subscriber.tenant_id() != owner_tenant.tenant_id())
+        } else {
+            false
+        };
         if co_hosted_subscriber {
             if co_hosted_audience.is_none() {
                 co_hosted_audience = Some(

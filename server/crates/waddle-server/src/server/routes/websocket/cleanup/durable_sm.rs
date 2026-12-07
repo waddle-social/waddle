@@ -17,7 +17,7 @@ use waddle_xmpp::stream_management::{
 };
 
 use super::super::replay::load_terminal_recovery_blocklist;
-use super::super::stream_management::{selected_store, DurableSmOwner, OwnerRelease};
+use super::super::stream_management::{durable_store_of, DurableSmOwner, OwnerRelease};
 use super::{
     cleanup_invalidated_detached_session, debug, drain_outbound_into_replay, finish_detached_route,
     mpsc, redrive_terminal_pending_rows_to_live_resource, retire_binding, retire_ingress_stream,
@@ -76,7 +76,7 @@ pub(super) async fn settle_owned_session(
     superseded: bool,
     force_detach_origin: Option<waddle_xmpp::registry::ForceDetachOrigin>,
 ) -> OwnedSessionTeardown {
-    conn.durable_sm.release_unresolved_enable(state).await;
+    conn.durable_sm.release_unresolved_enable().await;
     if conn.durable_sm.is_superseded() {
         conn.durable_sm = Default::default();
         return OwnedSessionTeardown::Finished(leave_session_to_its_owner(state, conn).await);
@@ -421,12 +421,18 @@ pub(super) async fn settle_terminal_session(
         ) else {
             return false;
         };
-        let tenant = state.tenant_of(&recipient);
+        let Some(tenant) = state.tenant_of(&recipient) else {
+            warn!(%stream_id, "terminal durable SM transfer deferred: the recipient's tenant is not served");
+            return false;
+        };
+        // The frames go to the offline store of the recipient's tenant, where
+        // its offline flush reads them (ADR-0022).
+        let pending = state.pending_delivery_storage_of(&recipient);
         let summary = crate::sm_promotion::promote_session_unacked(
             &detached,
             &state.deps.protocol.connection_registry,
             &state.deps.protocol.user_registry,
-            &state.deps.protocol.pending_delivery_storage,
+            &pending,
             &blocklist,
             tenant.domain(),
             &tombstones,
@@ -455,9 +461,7 @@ pub(super) async fn settle_terminal_session(
         return false;
     }
     if let Err(error) = state
-        .deps
-        .protocol
-        .pending_delivery_storage
+        .pending_delivery_storage_of(&record.full_jid.to_bare())
         .confirm_promotion(&stream_id)
         .await
     {
@@ -465,7 +469,12 @@ pub(super) async fn settle_terminal_session(
     }
     // The session is terminal and holds nothing: the account bindings that
     // name it are released now, so its row can be deleted later.
-    let _ = super::super::account_binding::release_session_bindings(state, session).await;
+    let _ = super::super::account_binding::release_session_bindings(
+        state,
+        &record.full_jid.to_bare(),
+        session,
+    )
+    .await;
     if resource.is_some() {
         // The session ended while detached: its resource is still shown as
         // present and still occupies its rooms.
@@ -482,14 +491,18 @@ pub(super) async fn settle_terminal_session(
     true
 }
 
-/// One pass of the durable session janitor: expire detached sessions whose
-/// resume window elapsed, transfer and release every terminal session that
-/// still holds custody, and purge released tombstones. Does nothing when the
-/// durable authority is not selected.
+/// One pass of the durable session janitor over every tenant's authority
+/// (ADR-0022). Does nothing when the durable authority is not selected.
 pub(crate) async fn run_durable_sm_sweep(state: &WebSocketState) {
-    let Some(store) = selected_store(state) else {
-        return;
-    };
+    for (_, store) in state.deps.app_state.served_durable_sm() {
+        sweep_durable_sm(state, &store).await;
+    }
+}
+
+/// One pass over one authority: expire detached sessions whose resume window
+/// elapsed, transfer and release every terminal session that still holds
+/// custody, and purge released tombstones.
+async fn sweep_durable_sm(state: &WebSocketState, store: &DurableSmStore) {
     let now = chrono::Utc::now();
     match store.due_for_expiry(now, SWEEP_LIMIT).await {
         Ok(due) => {
@@ -542,7 +555,18 @@ pub(crate) async fn run_durable_sm_sweep(state: &WebSocketState) {
         }
     };
     for session in purgeable {
-        if !super::super::account_binding::release_session_bindings(state, session).await {
+        // The bindings that name a session are of its account, on this
+        // store's tenant.
+        let account = match store.session(session).await {
+            Ok(Some(record)) => record.full_jid.to_bare(),
+            Ok(None) => continue,
+            Err(error) => {
+                debug!(session = ?session, %error, "durable SM tombstone kept: its session was not read");
+                continue;
+            }
+        };
+        if !super::super::account_binding::release_session_bindings(state, &account, session).await
+        {
             continue;
         }
         if let Err(error) = store.purge_terminal_session(session, purge_before).await {
@@ -562,9 +586,10 @@ pub(crate) async fn replace_durable_resource_sessions(
     state: &WebSocketState,
     resource: &FullJid,
 ) -> usize {
-    let Some(store) = selected_store(state) else {
+    let Some(store) = durable_store_of(state, &resource.to_bare()) else {
         return 0;
     };
+    let store = &store;
     match store
         .replace_resource_sessions(resource, chrono::Utc::now())
         .await

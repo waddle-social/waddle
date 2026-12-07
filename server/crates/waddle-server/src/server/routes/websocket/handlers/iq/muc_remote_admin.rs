@@ -35,7 +35,7 @@ fn answered_between(iq: &Iq) -> (Option<String>, Option<String>) {
 /// addressed to no room of a tenant of this process: a request is never
 /// decided as the default tenant's for want of a tenant of its own.
 fn room_tenant(state: &WebSocketState, iq: &Iq) -> Option<TenantContext> {
-    state.tenant_for_address(&iq.to()?.to_bare())
+    state.tenant_of(&iq.to()?.to_bare())
 }
 
 /// A `muc#admin` request of `requester`, decided on `evidence`. `None` when

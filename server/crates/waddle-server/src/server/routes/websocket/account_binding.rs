@@ -25,7 +25,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use jid::FullJid;
+use jid::{BareJid, FullJid};
 use tracing::{debug, warn};
 use waddle_xmpp::ownership::account_coordinator::Presentation;
 use waddle_xmpp::ownership::account_resource_transition::{
@@ -300,22 +300,29 @@ async fn retire_expired_binding(
 }
 
 /// Release every account binding that names a terminal stream-management
-/// session, so its row can be deleted: the resource row releases first,
-/// the session row is deleted last.
+/// session of `account`, so its row can be deleted: the resource row
+/// releases first, the session row is deleted last.
 ///
-/// Each binding is retired through its account's coordinator with the
-/// recovery paths as the owner of what it accepted. A binding that still
-/// has a connection is left to that connection. Returns whether no
-/// resource names the session any more; with the connection registry as
-/// the account authority nothing names one and this is `true`.
+/// The bindings are read on the database of `account`'s tenant alone, so
+/// another tenant's outage does not hold the release back. Each binding is
+/// retired through its account's coordinator with the recovery paths as the
+/// owner of what it accepted. A binding that still has a connection is left
+/// to that connection. Returns whether no resource names the session any
+/// more; with the connection registry as the account authority nothing
+/// names one and this is `true`.
 pub(super) async fn release_session_bindings(
     state: &WebSocketState,
+    account: &BareJid,
     session: waddle_xmpp::ownership::SmSessionKey,
 ) -> bool {
     let Some(authority) = selected_authority(state) else {
         return true;
     };
-    let resources = match authority.store().resources_for_session(session).await {
+    let resources = match authority
+        .store()
+        .resources_for_session(account, session)
+        .await
+    {
         Ok(resources) => resources,
         Err(error) => {
             warn!(?session, %error, "the bindings of a terminal session could not be read");

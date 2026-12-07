@@ -140,7 +140,11 @@ async fn drain_page(
         // A retired recipient's payload is discarded here, not handed to the
         // store: the promotion reads the ledger before any sink
         // (ADR-0020 D8), and its custody ends without delivery below.
-        let tenant = state.tenant_of(&append.key.resource.to_bare());
+        let Some(tenant) = state.tenant_of(&append.key.resource.to_bare()) else {
+            warn!(%stream, "SM custody recovery: the recipient's tenant is not served; retaining payload");
+            completed = false;
+            continue;
+        };
         let pending_storage =
             crate::server::tenant_sweeps::pending_storage_of(state, &append.key.resource.to_bare());
         let outcome = promote_ingress_custody(

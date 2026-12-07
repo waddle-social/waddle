@@ -819,26 +819,55 @@ where
     }
 }
 
+/// Where each tenant's accounts are: the database a requester's account is
+/// read from is the one of the tenant the inference runs for (ADR-0022).
+pub trait TenantAccountDatabases: Send + Sync {
+    /// The database holding the accounts of `tenant_id`, or `None` when the
+    /// tenant has none, in which case its requesters are not resolved.
+    fn account_db(&self, tenant_id: &TenantId) -> Option<ActorRef<DbActor>>;
+}
+
+/// One database holding the accounts of every tenant.
+impl TenantAccountDatabases for ActorRef<DbActor> {
+    fn account_db(&self, _tenant_id: &TenantId) -> Option<ActorRef<DbActor>> {
+        Some(self.clone())
+    }
+}
+
+/// Each tenant's accounts on its own runtime's database. Holds the state
+/// weakly: the state owns the host that owns this resolver.
+struct RuntimeAccountDatabases(std::sync::Weak<crate::server::AppState>);
+
+impl TenantAccountDatabases for RuntimeAccountDatabases {
+    fn account_db(&self, tenant_id: &TenantId) -> Option<ActorRef<DbActor>> {
+        self.0
+            .upgrade()?
+            .tenant_runtime(tenant_id)
+            .map(|runtime| runtime.db.global_actor().clone())
+    }
+}
+
 /// Production [`BrokerCredentialResolver`] resolving canonical requester
-/// accounts from the database and active tenant/member credentials from
-/// [`BrokerCustodyService`].
+/// accounts from the database of their tenant and active tenant/member
+/// credentials from [`BrokerCustodyService`].
 pub struct ServerBrokerCredentialResolver {
-    db_actor: ActorRef<DbActor>,
+    accounts: Arc<dyn TenantAccountDatabases>,
     custody: Arc<BrokerCustodyService>,
     tenants: Arc<dyn TenantInferencePolicySource>,
     member_invocations: RwLock<HashMap<(TenantId, AccountId, String), SignedInferenceInvocation>>,
 }
 
 impl ServerBrokerCredentialResolver {
-    /// Construct a resolver backed by `db_actor` and `custody`. `tenants`
-    /// names the account domain a tenant's requesters must be at.
+    /// Construct a resolver reading requester accounts from `accounts` and
+    /// credentials from `custody`. `tenants` names the account domain a
+    /// tenant's requesters must be at.
     pub fn new(
-        db_actor: ActorRef<DbActor>,
+        accounts: Arc<dyn TenantAccountDatabases>,
         custody: Arc<BrokerCustodyService>,
         tenants: Arc<dyn TenantInferencePolicySource>,
     ) -> Self {
         Self {
-            db_actor,
+            accounts,
             custody,
             tenants,
             member_invocations: RwLock::new(HashMap::new()),
@@ -940,8 +969,14 @@ impl BrokerCredentialResolver for ServerBrokerCredentialResolver {
                 "requester does not belong to the tenant",
             ));
         }
-        let row = self
-            .db_actor
+        // The requester's account is on its tenant's own database.
+        let Some(db_actor) = self.accounts.account_db(tenant_id) else {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::TemporaryFailure,
+                "no account database for the tenant",
+            ));
+        };
+        let row = db_actor
             .ask(DbQueryOne {
                 sql: "SELECT account_id FROM users WHERE tenant_id = ? AND jid = ? LIMIT 1"
                     .to_owned(),
@@ -1110,7 +1145,7 @@ pub fn build_kms_provider(
 /// `WADDLE_BROKER_ADMISSION_DB`) is configured, and the shared OpenFGA /
 /// permission backend.
 pub async fn build_broker_runtime_from_config(
-    db_actor: ActorRef<DbActor>,
+    accounts: Arc<dyn TenantAccountDatabases>,
     xmpp_domain: &str,
     broker_config: &BrokerRuntimeConfig,
     shared_permission_backend: Option<Arc<dyn PermissionBackend>>,
@@ -1173,7 +1208,7 @@ pub async fn build_broker_runtime_from_config(
         Arc::clone(&custody),
     ));
     let resolver = Arc::new(ServerBrokerCredentialResolver::new(
-        db_actor,
+        accounts,
         Arc::clone(&custody),
         Arc::clone(&tenants),
     ));
@@ -1234,12 +1269,9 @@ pub(crate) async fn build_startup_extension_inference_host(
     xmpp_domain: &str,
     broker_config: &BrokerRuntimeConfig,
 ) -> anyhow::Result<Option<StartupBrokerHandles>> {
-    let db_actor = websocket_state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
-        .clone();
+    let accounts: Arc<dyn TenantAccountDatabases> = Arc::new(RuntimeAccountDatabases(
+        Arc::downgrade(&websocket_state.deps.app_state),
+    ));
     let shared_permission_backend = websocket_state
         .deps
         .app_state
@@ -1254,7 +1286,7 @@ pub(crate) async fn build_startup_extension_inference_host(
             &websocket_state.deps.app_state.tenant_resolver,
         )));
     build_broker_runtime_from_config(
-        db_actor,
+        accounts,
         xmpp_domain,
         broker_config,
         shared_permission_backend,

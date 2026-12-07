@@ -89,17 +89,20 @@ pub trait AccountBindingStore: Send + Sync + 'static {
         full_jid: &FullJid,
     ) -> Result<Option<StoredResource>, AccountBindingStoreError>;
 
-    /// The resources whose current binding references `session`. The
-    /// durable session row cannot be deleted while this is not empty.
+    /// The resources of `account` whose current binding references
+    /// `session`, a session of `account`. The durable session row cannot be
+    /// deleted while this is not empty.
     async fn resources_for_session(
         &self,
+        account: &BareJid,
         session: SmSessionKey,
     ) -> Result<Vec<FullJid>, AccountBindingStoreError>;
 
-    /// Whether the durable stream-management session `session` can still
-    /// resume: its row exists and is not terminal.
+    /// Whether the durable stream-management session `session` of `account`
+    /// can still resume: its row exists and is not terminal.
     async fn session_resumable(
         &self,
+        account: &BareJid,
         session: SmSessionKey,
     ) -> Result<bool, AccountBindingStoreError>;
 

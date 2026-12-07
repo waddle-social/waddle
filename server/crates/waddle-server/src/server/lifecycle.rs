@@ -138,9 +138,9 @@ pub async fn start_with_config(
     })?;
     // Every account provisioning, session creation and offline-store write
     // reads the ledger of retired JIDs; a role that cannot is refused here,
-    // by name, before any of them runs.
+    // by name, before any of them runs. Each other tenant's database is
+    // checked when it is opened (`tenant_storage::open_verified`).
     crate::auth::retirement::verify_ledger_readable(db_pool.global()).await?;
-    ensure_fixed_test_account(&db_pool, &xmpp_config).await?;
     let global_db = Arc::new(db_pool.global().clone());
     let default_tenant = server_config
         .tenancy
@@ -192,7 +192,7 @@ pub async fn start_with_config(
     // storage provisioning: a rejected manifest never registers an OpenFGA
     // store reference or creates a tenant store. The default tenant's own
     // manifest is the one the server cannot run without.
-    let mut tenant_manifests = match &manifest_set {
+    let (mut tenant_manifests, accepting) = match &manifest_set {
         Some(set) => {
             let (accepting, rejected) =
                 super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
@@ -217,9 +217,9 @@ pub async fn start_with_config(
             for rejection in &rejected {
                 rejection.record();
             }
-            accepting.snapshot()?.accepted_manifests()
+            (accepting.snapshot()?.accepted_manifests(), Some(accepting))
         }
-        None => Vec::new(),
+        None => (Vec::new(), None),
     };
     let extra_openfga_stores =
         super::tenancy_bootstrap::extract_openfga_store_refs(&tenant_manifests)?;
@@ -246,7 +246,20 @@ pub async fn start_with_config(
             waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id).ok()
         })
         .collect();
-    let opened_tenants = storage.open_tenants(wanted_tenants).await;
+    let mut opened_tenants = storage.open_tenants(wanted_tenants).await;
+    // Rows the deployment's database holds for a tenant with its own
+    // database move there once, before anything serves (ADR-0022). A tenant
+    // whose rows did not all move is disabled, as one whose database did
+    // not open is.
+    if let Some(accepting) = &accepting {
+        storage
+            .move_stranded_rows(&mut opened_tenants, &|address| {
+                accepting
+                    .tenant_for_jid(address)
+                    .map(|tenant| tenant.tenant_id)
+            })
+            .await;
+    }
     tenant_manifests.retain(|manifest| {
         let Ok(tenant_id) = waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id)
         else {
@@ -473,6 +486,9 @@ pub async fn start_with_config(
         }
     }
     state.reconcile_tenant_runtimes();
+    // A fixed account is seeded on its own tenant's database, so it waits for
+    // the runtimes.
+    ensure_fixed_test_account(&state, &xmpp_config).await?;
     tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
     // Host-grant decisions about remote principals read the snapshot this
     // replica runs; while S2S is off they admit no remote domain.

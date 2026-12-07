@@ -40,13 +40,27 @@ async fn create_test_auth_state_with_websocket_url(
     )
 }
 
+/// The session store of `auth_state`'s fallback tenant, which a request
+/// without a resolved tenant reaches.
+pub(crate) fn fallback_sessions(auth_state: &AuthState) -> crate::auth::SessionManager {
+    auth_state
+        .sessions(&auth_state.tenant_resolver.fallback_tenant())
+        .expect("fallback tenant sessions")
+}
+
+/// The handshake store of `auth_state`'s fallback tenant.
+fn fallback_handshake(auth_state: &AuthState) -> super::AuthHandshakeStore {
+    auth_state
+        .handshake(&auth_state.tenant_resolver.fallback_tenant())
+        .expect("fallback tenant handshakes")
+}
+
 #[tokio::test]
 async fn session_response_includes_jid_websocket_url_and_link_preview_media_origin() {
     let server_config = ServerConfig::test_homeserver();
     let (auth_state, actor) = create_test_auth_state(&server_config).await;
     let session = Session::new("alice@example.com", "alice", "alice");
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .create_session(&session)
         .await
         .unwrap();
@@ -105,8 +119,7 @@ async fn session_response_advertises_the_configured_gif_proxy_origin() {
     );
     let (auth_state, _actor) = create_test_auth_state(&server_config).await;
     let session = Session::new("alice@example.com", "alice", "alice");
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .create_session(&session)
         .await
         .unwrap();
@@ -139,8 +152,7 @@ async fn session_response_advertises_public_wss_when_app_base_url_is_internal_ht
     let (auth_state, actor) =
         create_test_auth_state_with_websocket_url(&server_config, &public_websocket_url).await;
     let session = Session::new("alice@example.com", "alice", "alice");
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .create_session(&session)
         .await
         .expect("create session");
@@ -176,8 +188,7 @@ async fn session_response_falls_back_to_raw_claim_profile_avatar() {
     let server_config = ServerConfig::test_homeserver();
     let (auth_state, actor) = create_test_auth_state(&server_config).await;
     let session = Session::new("alice@example.com", "alice", "alice");
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .create_session(&session)
         .await
         .unwrap();
@@ -244,8 +255,7 @@ async fn callback_records_state_success_before_subsequent_provider_failure() {
     let guard = test_support::acquire().await;
     let server_config = ServerConfig::test_homeserver();
     let (auth_state, _) = create_test_auth_state(&server_config).await;
-    auth_state
-        .auth_handshake
+    fallback_handshake(&auth_state)
         .insert_pending(&PendingAuthorization {
             state: "validated-state".to_string(),
             tenant_id: auth_state.tenant_resolver.fallback_tenant().tenant_id,
@@ -292,8 +302,7 @@ async fn callback_records_state_success_before_subsequent_provider_failure() {
 }
 
 async fn insert_pending_flow(auth_state: &AuthState, state: &str, flow: PendingFlow) {
-    auth_state
-        .auth_handshake
+    fallback_handshake(auth_state)
         .insert_pending(&PendingAuthorization {
             state: state.to_string(),
             tenant_id: auth_state.tenant_resolver.fallback_tenant().tenant_id,
@@ -437,8 +446,7 @@ async fn session_id_never_becomes_a_span_field() {
     let server_config = ServerConfig::test_homeserver();
     let (auth_state, _actor) = create_test_auth_state(&server_config).await;
     let session = Session::new("alice@example.com", "alice", "alice");
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .create_session(&session)
         .await
         .unwrap();
@@ -454,8 +462,7 @@ async fn session_id_never_becomes_a_span_field() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .validate_session(&session.id)
         .await
         .unwrap();
@@ -488,8 +495,7 @@ async fn unknown_session_error_does_not_carry_the_presented_id() {
     let server_config = ServerConfig::test_homeserver();
     let (auth_state, _actor) = create_test_auth_state(&server_config).await;
 
-    let error = auth_state
-        .session_manager
+    let error = fallback_sessions(&auth_state)
         .validate_session("presented-bearer-credential")
         .await
         .expect_err("unknown session");
@@ -569,13 +575,11 @@ async fn xmpp_token_exchange_reports_the_scope_and_records_a_grant() {
     let server_config = ServerConfig::test_homeserver();
     let (auth_state, _) = create_test_auth_state(&server_config).await;
     let session = Session::new("alice@example.com", "alice", "alice");
-    auth_state
-        .session_manager
+    fallback_sessions(&auth_state)
         .create_session(&session)
         .await
         .unwrap();
-    auth_state
-        .auth_handshake
+    fallback_handshake(&auth_state)
         .insert_xmpp_code(
             "code-1",
             &super::XmppAuthCode {
@@ -609,7 +613,7 @@ async fn xmpp_token_exchange_reports_the_scope_and_records_a_grant() {
     assert_eq!(json["token_type"], "Bearer");
     assert_eq!(json["access_token"], session.id);
 
-    let grants = OAuthGrantStore::new(&auth_state.session_manager)
+    let grants = OAuthGrantStore::new(&fallback_sessions(&auth_state))
         .list("alice@example.com")
         .await
         .unwrap();

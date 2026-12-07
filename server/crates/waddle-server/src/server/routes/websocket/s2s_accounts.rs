@@ -334,9 +334,12 @@ pub(crate) fn admits_at(
 }
 
 /// Whether `account` is an account of the tenant it is at that has not been
-/// retired. Any failure answers `false`.
+/// retired. Any failure answers `false`, as does an address at no served
+/// tenant: it is no account here.
 pub(crate) async fn account_exists(state: &WebSocketState, account: &BareJid) -> bool {
-    let tenant = state.tenant_of(account);
+    let Some(tenant) = state.tenant_of(account) else {
+        return false;
+    };
     let pool = super::handlers::tenant_stores::db(state, account);
     let exists = crate::auth::local_account_jid_exists(
         pool.global_actor(),
@@ -1038,7 +1041,7 @@ fn admission_policy(
     recipient: &BareJid,
 ) -> Option<crate::permissions::host_grant::PrincipalPolicy> {
     let domain =
-        CanonicalDomain::parse_canonical(state.tenant_of(recipient).account_domain().as_str())
+        CanonicalDomain::parse_canonical(state.tenant_of(recipient)?.account_domain().as_str())
             .ok()?;
     Some(state.deps.app_state.grant_principals(domain))
 }
@@ -1114,7 +1117,13 @@ async fn receive_direct(
     };
     // The plan runs for the recipient's tenant: an account of any other
     // tenant of this process is as remote to it as one at another server.
-    let home = state.tenant_of(account).domain().to_owned();
+    let Some(home) = state
+        .tenant_of(account)
+        .map(|tenant| tenant.domain().to_owned())
+    else {
+        telemetry::direct_refused();
+        return;
+    };
     let mut deps = build_interpret_deps(state, None);
     deps.local_domain = &home;
     let plan = plan_remote_direct_message(&deps, route.address(account), message.clone()).await;

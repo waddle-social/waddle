@@ -177,19 +177,21 @@ impl AccountBindingStore for InMemoryAccountBindingStore {
 
     async fn resources_for_session(
         &self,
+        account: &BareJid,
         session: SmSessionKey,
     ) -> Result<Vec<FullJid>, AccountBindingStoreError> {
         Ok(self
             .state()?
             .resources
             .iter()
-            .filter(|(_, (stored, _))| {
-                stored
-                    .image
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.snapshot.stream_management_ref)
-                    .is_some_and(|reference| reference.session == session)
+            .filter(|(jid, (stored, _))| {
+                &jid.to_bare() == account
+                    && stored
+                        .image
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.snapshot.stream_management_ref)
+                        .is_some_and(|reference| reference.session == session)
             })
             .map(|(jid, _)| jid.clone())
             .collect())
@@ -199,6 +201,7 @@ impl AccountBindingStore for InMemoryAccountBindingStore {
     /// names is taken as resumable and its session authority decides.
     async fn session_resumable(
         &self,
+        _account: &BareJid,
         _session: SmSessionKey,
     ) -> Result<bool, AccountBindingStoreError> {
         drop(self.state()?);

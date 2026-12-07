@@ -382,11 +382,10 @@ pub(super) async fn handle_pubsub_iq(
                         // (a bridge error MUST NOT fail the user's
                         // PEP publish).
                         if is_pep && target_jid == user_jid {
-                            if let Ok(community_jid) = state
-                                .tenant_of(&user_jid)
-                                .services()
-                                .community
-                                .parse::<BareJid>()
+                            if let Some(community_jid) =
+                                state.tenant_of(&user_jid).and_then(|tenant| {
+                                    tenant.services().community.parse::<BareJid>().ok()
+                                })
                             {
                                 let _ = state
                                     .deps

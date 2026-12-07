@@ -65,7 +65,10 @@ async fn list(peer: &mut Peer, id: &str) -> Element {
 /// issues it: a session of its own plus the grant record.
 async fn grant(state: &WebSocketState, username: &str) -> (Session, String) {
     let session = create_test_session(state, username).await;
-    let grants = OAuthGrantStore::new(&state.deps.auth_state.session_manager);
+    let account = format!("{username}@example.com").parse().expect("account");
+    let grants = OAuthGrantStore::new(&waddle_server::test_support::account_sessions(
+        state, &account,
+    ));
     let id = grants
         .create(&session.id, &session.user_jid, &[OAuthScope::ClientNormal])
         .await
@@ -196,7 +199,10 @@ async fn an_account_cannot_see_or_revoke_another_accounts_grants() {
     )
     .await;
     assert_eq!(revoke.attr("type"), Some("error"));
-    let grants = OAuthGrantStore::new(&state.deps.auth_state.session_manager);
+    let grants = OAuthGrantStore::new(&waddle_server::test_support::account_sessions(
+        &state,
+        &"bob@example.com".parse().expect("account"),
+    ));
     assert_eq!(
         grants.list("bob@example.com").await.expect("list").len(),
         1,
@@ -224,7 +230,10 @@ async fn a_client_normal_credential_cannot_manage_account_access() {
             .and_then(|error| error.get_child("forbidden", "urn:ietf:params:xml:ns:xmpp-stanzas"))
             .is_some());
     }
-    let grants = OAuthGrantStore::new(&state.deps.auth_state.session_manager);
+    let grants = OAuthGrantStore::new(&waddle_server::test_support::account_sessions(
+        &state,
+        &"alice@example.com".parse().expect("account"),
+    ));
     assert_eq!(
         grants.list("alice@example.com").await.expect("list").len(),
         1

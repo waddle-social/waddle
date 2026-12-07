@@ -269,6 +269,22 @@ pub(super) fn build_not_authorized_stream_error() -> String {
     )
 }
 
+/// Build the RFC 6120 §4.9.3.6 `<host-gone/>` stream error sent to a live
+/// stream whose tenant a routing-table reload removed: the domain the
+/// stream was opened to ("the 'to' attribute provided in the initial stream
+/// header") is "no longer serviced by the receiving entity". Pairs with
+/// `websocket_stream_close_xml()`, as `build_conflict_stream_error()` does.
+pub(super) fn build_host_gone_stream_error() -> String {
+    element_to_xml(
+        xmpp_parsers::stream_error::StreamError {
+            condition: xmpp_parsers::stream_error::DefinedCondition::HostGone,
+            texts: Default::default(),
+            application_specific: Vec::new(),
+        }
+        .into(),
+    )
+}
+
 pub(super) fn build_stream_features_element(authenticated: bool) -> Element {
     build_stream_features_element_with_sasl2(authenticated, None)
 }
@@ -382,6 +398,20 @@ mod stream_error_tests {
                 "<conflict xmlns=\"urn:ietf:params:xml:ns:xmpp-streams\"/>",
                 "</stream:error>"
             )
+        );
+    }
+
+    #[test]
+    fn host_gone_stream_error_carries_the_rfc6120_host_gone_condition() {
+        // RFC 6120 §4.9.3.6: the stream's domain is no longer serviced.
+        let element: Element = build_host_gone_stream_error()
+            .parse()
+            .expect("the stream error parses");
+        let error =
+            xmpp_parsers::stream_error::StreamError::try_from(element).expect("a stream error");
+        assert_eq!(
+            error.condition,
+            xmpp_parsers::stream_error::DefinedCondition::HostGone
         );
     }
 

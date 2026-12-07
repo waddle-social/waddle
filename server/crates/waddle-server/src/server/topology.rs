@@ -252,8 +252,16 @@ async fn remove_identity_only_tenant_bookmarks(
 
     let scope = &topology.scope;
     let tenant_id = scope.tenant.tenant_id();
+    // The tenant's accounts are on its own runtime's database (ADR-0022).
+    let Some(runtime) = state.tenant_runtime_for_scope(scope).or_else(|| {
+        state.reconcile_tenant_runtimes();
+        state.tenant_runtime_for_scope(scope)
+    }) else {
+        warn!(%tenant_id, "No runtime for the identity-only tenant whose accounts to list");
+        return (0, 1);
+    };
     let accounts = match crate::server::bootstrap_membership::tenant_accounts(
-        state.db_pool.global_actor(),
+        runtime.db.global_actor(),
         topology.account_domain.as_str(),
     )
     .await
@@ -723,8 +731,21 @@ pub(crate) async fn provision_tenant(
     let previous_admins = previous.map_or(&[][..], |previous| previous.admins.jids());
     provision_admin_authority(state, &pubsub_storage, &topology, previous_admins).await?;
     let membership = BootstrapMembershipConfig::for_admins(topology.scope.admins.clone());
+    // The tenant's accounts are on its own runtime's database (ADR-0022).
+    // Provisioning follows the routing table, which may be ahead of the
+    // runtimes, so they are brought in line first; a tenant still without a
+    // runtime fails provisioning and is retried.
+    let runtime = state
+        .tenant_runtime(&tenant.tenant_id)
+        .or_else(|| {
+            state.reconcile_tenant_runtimes();
+            state.tenant_runtime(&tenant.tenant_id)
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("no runtime for tenant '{}' to reconcile", tenant.tenant_id)
+        })?;
     reconcile_tenant_accounts(
-        state.db_pool.global_actor(),
+        runtime.db.global_actor(),
         &state.permission_actor,
         &tenant.tenant_id,
         &membership,
