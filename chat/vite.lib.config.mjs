@@ -8,6 +8,9 @@ import { waddleEmitAssets, waddleEmitPublic } from "./scripts/vite-plugin-emit-a
 export default {
   plugins: [waddleEmitAssets(), waddleEmitPublic(fileURLToPath(new URL("./public", import.meta.url))), vue(), pandacss()],
   define: {
+    // Library mode leaves `process.env.NODE_ENV` in dependencies (Vue, ...); a
+    // browser has no `process`.
+    "process.env.NODE_ENV": JSON.stringify("production"),
     "import.meta.env.PUBLIC_COMMIT_SHA": JSON.stringify(process.env.GITHUB_SHA ?? "dev"),
     "import.meta.env.PUBLIC_FARO_APP_VERSION": JSON.stringify("1.0.0"),
   },

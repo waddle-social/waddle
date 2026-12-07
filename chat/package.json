@@ -22,7 +22,8 @@
     "lint": "bun run wasm:build && bun run panda:codegen && knip",
     "lint:fix": "bun run wasm:build && bun run panda:codegen && knip --fix --allow-remove-files",
     "panda:codegen": "panda codegen --silent",
-    "build:lib": "bun run wasm:build && bun run panda:codegen && bun run copy-background-assets && vite build -c vite.lib.config.mjs"
+    "build:lib": "bun run wasm:build && bun run panda:codegen && bun run copy-background-assets && vite build -c vite.lib.config.mjs",
+    "smoke:lib": "bun scripts/lib-smoke.mjs"
   },
   "dependencies": {
     "@ark-ui/vue": "5.39.2",
@@ -75,6 +76,7 @@
     "@vitejs/plugin-vue": "6.0.6",
     "fake-indexeddb": "^6.2.7",
     "knip": "^6.15.0",
+    "playwright-core": "1.63.0",
     "postcss": "^8.5.28",
     "typescript": "^6.0.3",
     "vite": "8.3.5"

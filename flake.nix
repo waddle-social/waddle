@@ -1812,6 +1812,8 @@
               pkgs.cargo-fuzz
               pkgs.rust-code-analysis
               pkgs.wasm-pack
+              # Headless browser for chat/scripts/lib-smoke.mjs (libSmoke task).
+              pkgs.chromium
               pkgs.teleport
               pkgs.openssl
               pkgs.pkg-config
