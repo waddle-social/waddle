@@ -465,6 +465,10 @@
         <item quantity="one">%1$d unread message</item>
         <item quantity="other">%1$d unread messages</item>
     </plurals>
+    <plurals name="tab_home_mentions_badge">
+        <item quantity="one">%1$d unread mention</item>
+        <item quantity="other">%1$d unread mentions</item>
+    </plurals>
     <string name="tab_home_live">a huddle is live</string>
     <string name="sidebar_search_hint">Search or jump to…</string>
     <string name="sidebar_browse_rooms">Browse rooms</string>
