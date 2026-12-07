@@ -48,8 +48,9 @@ spec:
         emailClaim: email
   corsOrigins:
     - https://rawkode.chat
-  # GIF search goes through the rawkode.chat web client's /api/giphy proxy.
-  gifProxyOrigin: https://rawkode.chat
+  # GIF search goes through waddle.chat's /api/giphy proxy, which allows this
+  # tenant's origins above (chat/src/lib/giphy-allowed-origins.ts).
+  gifProxyOrigin: https://waddle.chat
   ingress:
     mode: CustomDomain
     hostnames:
