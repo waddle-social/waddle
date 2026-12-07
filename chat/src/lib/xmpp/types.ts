@@ -492,6 +492,8 @@ export interface ChatStateEvent {
   roomJid: string;
   nick: string;
   state: ChatStateType;
+  /** XEP-0201 thread the state was sent in; absent for the main feed. */
+  threadId?: string;
 }
 
 export interface DmChatStateEvent {

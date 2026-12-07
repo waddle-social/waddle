@@ -7,6 +7,8 @@ import { waddle } from "styled-system/recipes";
 import JumpToLatestButton from "./JumpToLatestButton.vue";
 import { useJumpToLiveEdge } from "@/ui/use-jump-to-live-edge";
 import MessageCard from "@/components/chat/MessageCard.vue";
+import TypingIndicator from "@/components/chat/TypingIndicator.vue";
+import { typingAuthorAvatarJid } from "@/lib/avatars/author-jid";
 import MessageComposer from "@/components/chat/MessageComposer.vue";
 import ThreadPanelHeader from "@/components/chat/ThreadPanelHeader.vue";
 import VirtualTimeline from "@/components/chat/VirtualTimeline.vue";
@@ -74,6 +76,8 @@ const props = defineProps<{
   channelName: string;
   channelId?: string | null;
   roomJid?: string | null;
+  /** Nicks composing in the active thread (XEP-0201 scoped), not the channel. */
+  typingUsers?: string[];
   reactionMode?: { selectedMessageId: string | null } | null;
   targetMessageId?: string | null;
   targetMessageRequestId?: number;
@@ -423,6 +427,14 @@ function joinThreadCallAnchor() {
   emit("joinChannelCall", props.channelId ?? null, props.roomJid, state.media);
 }
 
+/** The chip is redundant when the reply targets the thread root itself. */
+function replyTargetsThreadRoot(message: TimelineMessage): boolean {
+  const target = message.replyTo?.id;
+  const root = activeEntry.value?.root;
+  if (!target || !root) return true;
+  return [root.id, root.replyableId, root.stanzaId, ...(root.wireIds ?? [])].includes(target);
+}
+
 function replyChildThreadTarget(message: TimelineMessage) {
   return resolveReplyChildThreadTarget(replyChildThreadTargets.value, message);
 }
@@ -597,7 +609,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
               :thread-reply-count="callThreadAnchorReplyCount(message, threadIndex) ?? replyChildThreadCount(message)"
               :grouped="isGroupedFollowUp(message)"
               hide-thread-chip
-              hide-reply-chip
+              :hide-reply-chip="replyTargetsThreadRoot(message)"
               :reaction-mode-selected="reactionMode?.selectedMessageId === message.id"
               :invoke-extension-action="props.invokeExtensionAction"
               :link-preview-lookup="props.linkPreviewLookup"
@@ -652,6 +664,14 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
     >
       No replies yet. Start the conversation.
     </div>
+
+    <TypingIndicator
+      v-if="(typingUsers?.length ?? 0) > 0"
+      :variant="isTopPinned ? 'social' : 'chat'"
+      :typing-users="typingUsers ?? []"
+      :avatar-jid-for="(nick) => typingAuthorAvatarJid(nick, { roomJid: props.roomJid })"
+      :room-presence="roomPresence"
+    />
 
     <!-- Composer: bottom-pinned mode (chat mode) - hidden in parent context pane -->
     <div v-if="!hideComposer && !isTopPinned" :class="noneClass">
