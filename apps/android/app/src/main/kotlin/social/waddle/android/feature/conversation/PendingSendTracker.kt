@@ -115,7 +115,11 @@ class PendingSendTracker {
         _pending.update { list ->
             val rows = if (retained != null && list.none { it.stanzaId == stanzaId }) list + retained else list
             rows.map {
-                if (it.stanzaId == stanzaId) it.copy(failed = true, acked = false, queued = false, failureReason = reason) else it
+                if (it.stanzaId == stanzaId) {
+                    it.copy(failed = true, acked = false, queued = false, failureReason = reason)
+                } else {
+                    it
+                }
             }
         }
     }
