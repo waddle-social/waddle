@@ -4115,6 +4115,33 @@ describe("CallActivityDock rendering", () => {
     expect(html).toMatch(/example\.org<\/span>[\s\S]*Club<\/span>/);
   });
 
+  test("header faces are their own buttons beside the details button", async () => {
+    const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
+      ...chatHeaderBaseProps(),
+      channel: { id: "general", name: "General" },
+      canManageChannels: true,
+      memberCount: 1,
+      members: [{ nick: "ana", name: "Ana", jid: "ana@example.com", avatarJid: null, presence: "online" }],
+    });
+    expect(html).toMatch(/<header [^>]*class="wd-header/);
+    expect(html).toContain('role="group" aria-label="People here"');
+    expect(html).toMatch(/<button type="button"[^>]*aria-label="Ana · [^"]+"/);
+    expect(html).not.toContain("tabindex");
+    // No button nests inside another.
+    expect(html).not.toMatch(/<button\b(?:(?!<\/button>)[\s\S])*<button\b/);
+    expect(html).toContain('aria-label="Room settings"');
+  });
+
+  test("header says members are unavailable, not the user", async () => {
+    const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
+      ...chatHeaderBaseProps(),
+      channel: { id: "general", name: "General" },
+      memberCount: null,
+      memberState: "unavailable",
+    });
+    expect(html).toContain("Members unavailable</span>");
+  });
+
   test("renders the group call header button when only ContentArea's room JID is known", async () => {
     const withoutRoom = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
       ...chatHeaderBaseProps(),

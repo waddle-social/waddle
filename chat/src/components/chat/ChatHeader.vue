@@ -128,7 +128,7 @@ const dmCallActivityLabel = computed(() => {
   const media = activity.media.video ? "Video" : "Voice";
   if (activity.state === "accepted") return `${media} call active`;
   if (activity.direction === "incoming") return `Incoming ${media.toLowerCase()} call`;
-  if (activity.direction === "outgoing") return `Calling ${media.toLowerCase()} call`;
+  if (activity.direction === "outgoing") return `Calling (${media.toLowerCase()})`;
   return `${media} call ringing`;
 });
 const showDmCallActivityStatus = computed(() =>
@@ -214,6 +214,10 @@ function presenceLabel(p: OccupantPresence): string {
   }
 }
 
+function memberLabel(member: ChannelHeaderMember): string {
+  return member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name;
+}
+
 function onAvatarClick(member: ChannelHeaderMember) {
   if (!member.jid) {
     emit("openDetails");
@@ -284,23 +288,30 @@ const wideOnlyClass = css({ display: "none", alignItems: "center", gap: "1", lg:
 const compactOnlyClass = css({ display: "flex", alignItems: "center", gap: "1", lg: { display: "none" } });
 const navButtonClass = cx(iconbtn(), css({ ml: "-1", md: { display: "none" }, _coarse: { width: "44px", height: "44px" } }));
 const connectionChipClass = css({ display: "none", md: { display: "inline-flex" } });
-const stackClass = css({
+const stackClass = css({ display: "inline-flex", alignItems: "center", gap: "1", height: "36px", ml: "1" });
+const stackDetailsClass = css({
   display: "inline-flex",
   alignItems: "center",
-  gap: "1",
+  gap: "1.5",
   height: "36px",
-  ml: "1",
   px: "1.5",
   border: 0,
   borderRadius: "pill",
   bg: "transparent",
   color: "fg.muted",
   cursor: "pointer",
+  textStyle: "caption",
+  fontWeight: 600,
   _hover: { bg: "state.hover", color: "fg" },
+  "& svg": { width: "16px", height: "16px" },
 });
 const stackFacesClass = css({ display: "inline-flex", "& > * + *": { ml: "-6px" } });
 const stackFaceClass = css({
   display: "inline-flex",
+  padding: 0,
+  border: 0,
+  bg: "transparent",
+  cursor: "pointer",
   borderRadius: "pill",
   boxShadow: "0 0 0 2px {colors.bg}",
   outline: "none",
@@ -308,7 +319,6 @@ const stackFaceClass = css({
   "&[data-presence=offline]": { opacity: 0.6 },
 });
 const stackMoreClass = css({ textStyle: "caption", fontWeight: 600, fontVariantNumeric: "tabular-nums", px: "1" });
-const stackFallbackClass = css({ display: "inline-flex", alignItems: "center", gap: "1.5", textStyle: "caption", fontWeight: 600, px: "1", "& svg": { width: "16px", height: "16px" } });
 
 const memberButtonCopy = computed(() => {
   if (props.memberCount !== null) {
@@ -334,7 +344,7 @@ const memberButtonCopy = computed(() => {
   return {
     title: "Members unavailable",
     aria: "Open details (members unavailable)",
-    primary: "Unavailable",
+    primary: "Members unavailable",
     secondary: "members",
   };
 });
@@ -342,7 +352,7 @@ const memberButtonCopy = computed(() => {
 
 <template>
   <!-- With nothing open (App-DMs, Pick a room) only the phone keeps the bar, for its sidebar button. -->
-  <div :class="cx(rootClass, !channel && !dmPeer && emptyClass)">
+  <header :class="cx(rootClass, !channel && !dmPeer && emptyClass)">
     <button
       :class="navButtonClass"
       type="button"
@@ -449,7 +459,7 @@ const memberButtonCopy = computed(() => {
         <AppTooltip v-if="canManageChannels && channel" label="Room settings">
           <button
             :class="iconbtn()"
-            aria-label="Channel settings"
+            aria-label="Room settings"
             type="button"
             @click="emit('editChannel')"
           >
@@ -467,44 +477,40 @@ const memberButtonCopy = computed(() => {
           :show-active-pill="showCallActivePill !== false"
           :hide-start-controls-when-active-call="hideMucStartControlsWhenActiveCall"
         />
-        <!-- Who is here right now: opens the room details; a face opens that person. -->
-        <AppTooltip v-if="channel" :label="memberButtonCopy.title">
-          <button
-            :class="stackClass"
-            type="button"
-            :aria-label="`${memberButtonCopy.aria}. ${onlineCount} online.`"
-            @click="emit('openDetails')"
-          >
-            <span v-if="visibleMembers.length > 0" :class="stackFacesClass" @click.stop @keydown.enter.stop>
-              <span
-                v-for="member in visibleMembers"
-                :key="`hdr-avatar:${member.nick}`"
-                :class="stackFaceClass"
-                :data-presence="member.presence"
-                :title="member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name"
-                tabindex="0"
-                @click.stop="onAvatarClick(member)"
-                @keydown.enter.stop="onAvatarClick(member)"
-              >
-                <UserAvatar
-                  :name="member.name"
-                  :jid="member.avatarJid"
-                  :presence="member.presence"
-                  size="sm"
-                />
-              </span>
-            </span>
-            <span
-              v-if="overflowCount > 0"
-              :class="stackMoreClass"
-              :title="`${overflowCount} more`"
-            >+{{ overflowCount }}</span>
-            <span v-else-if="visibleMembers.length === 0" :class="stackFallbackClass">
-              <Users aria-hidden="true" />
-              <span>{{ memberButtonCopy.primary }}</span>
-            </span>
-          </button>
-        </AppTooltip>
+        <!-- Who is here right now: each face opens that person, the count opens the room details. -->
+        <div v-if="channel" role="group" aria-label="People here" :class="stackClass">
+          <span v-if="visibleMembers.length > 0" :class="stackFacesClass">
+            <button
+              v-for="member in visibleMembers"
+              :key="`hdr-avatar:${member.nick}`"
+              type="button"
+              :class="stackFaceClass"
+              :data-presence="member.presence"
+              :title="memberLabel(member)"
+              :aria-label="memberLabel(member)"
+              @click="onAvatarClick(member)"
+            >
+              <UserAvatar
+                :name="member.name"
+                :jid="member.avatarJid"
+                :presence="member.presence"
+                size="sm"
+              />
+            </button>
+          </span>
+          <AppTooltip :label="memberButtonCopy.title">
+            <button
+              :class="stackDetailsClass"
+              type="button"
+              :aria-label="`${memberButtonCopy.aria}. ${onlineCount} online.`"
+              @click="emit('openDetails')"
+            >
+              <span v-if="overflowCount > 0" :class="stackMoreClass">+{{ overflowCount }}</span>
+              <Users v-else aria-hidden="true" />
+              <span v-if="visibleMembers.length === 0">{{ memberButtonCopy.primary }}</span>
+            </button>
+          </AppTooltip>
+        </div>
         <!-- Where a room shows who is here, a 1:1 DM offers to bring more people in. -->
         <AppTooltip v-else-if="dmPeer && !dmPeer.mucPm" label="Add people">
           <button :class="iconbtn()" type="button" aria-label="Add people to this conversation" @click="emit('addPeople')">
@@ -553,7 +559,7 @@ const memberButtonCopy = computed(() => {
             v-else-if="dmPeer?.peerJid"
             variant="submenu"
             :room-jid="dmPeer.peerJid"
-            :room-name="dmPeer.peerUsername"
+            :room-name="dmPeerTitle"
             conversation-kind="direct-chat"
             :client="xmppClient ?? null"
             :store="notifySettings"
@@ -561,5 +567,5 @@ const memberButtonCopy = computed(() => {
         </ChatHeaderOverflowMenu>
       </div>
     </div>
-  </div>
+  </header>
 </template>
