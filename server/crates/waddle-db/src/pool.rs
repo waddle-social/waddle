@@ -2,7 +2,7 @@
 //!
 //! Persistence routes through `DbActor` over one shared tenant database.
 
-use super::actor::{DbActor, DbHealthCheck};
+use super::actor::DbActor;
 use super::{Database, DatabaseConfig, DatabaseError};
 use kameo::actor::{ActorRef, Spawn};
 use tracing::{info, instrument};
@@ -75,15 +75,16 @@ impl DatabasePool {
 
     #[instrument(skip_all)]
     pub async fn health_check(&self) -> Result<PoolHealth, DatabaseError> {
-        let global_healthy = match self.global_actor.ask(DbHealthCheck).await {
+        // Probe the database directly, never through the actor: the actor's
+        // mailbox is shared with all data work, so a health probe queued there
+        // reports a busy queue as an unhealthy database (#3416). `SELECT 1`
+        // runs on a read connection.
+        let global_healthy = match self.global_db.health_check().await {
             Ok(healthy) => healthy,
             Err(e) => {
+                // `Database::health_check` already counted this failure.
                 crate::telemetry::mark_span_error("global database health check failed");
                 tracing::warn!(error = %e, "Global DB health check failed");
-                // Query-level failures count inside
-                // `Database::health_check`; this branch is the one case
-                // that never reaches it (actor unreachable).
-                super::Database::record_health_check_failure();
                 false
             }
         };
@@ -129,8 +130,7 @@ mod tests {
         let pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("pool");
-        pool.global_actor().kill();
-        pool.global_actor().wait_for_shutdown().await;
+        pool.global().close().await.expect("close database");
 
         let health = pool.health_check().await.expect("health result");
 
