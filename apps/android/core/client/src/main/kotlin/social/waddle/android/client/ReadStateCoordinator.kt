@@ -400,7 +400,15 @@ internal class ReadStateCoordinator(
         bootstrapMdsDisplayed(lease)
     }
 
-    internal suspend fun bootstrapMdsDisplayed(lease: ActiveSession.OwnerLease) {
+    /**
+     * [beforeApply] sees the fetched cursors before they are injected:
+     * the session pipeline pages each room's archive back to its cursor
+     * there, so the unread recompute has the messages it counts.
+     */
+    internal suspend fun bootstrapMdsDisplayed(
+        lease: ActiveSession.OwnerLease,
+        beforeApply: suspend (List<WaddleMdsDisplayedEntry>) -> Unit = {},
+    ) {
         val entries = try {
             when (val result = activeSession.invokeIfCurrent(lease) { it.fetchMdsDisplayed() }) {
                 ActiveSession.LeaseInvocation.Stale,
@@ -415,6 +423,13 @@ internal class ReadStateCoordinator(
         }
         entries.let { entries ->
             if (entries.isNotEmpty()) {
+                try {
+                    beforeApply(entries)
+                } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    // Best-effort: the cursors still apply to what is loaded.
+                }
                 // Handshake: the pipeline continues (pending-displayed
                 // drain!) only after the consumer APPLIED the fetched
                 // cursors — a parked read replayed before them could
