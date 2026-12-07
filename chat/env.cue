@@ -106,7 +106,7 @@ schema.#Project & {
 			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {contents: "read", "id-token": "write", packages: "none"}
-			"tasks": [tasks.wasmBuildContract, tasks.tokensCheck, tasks.tokensTest, tasks.nativeTelemetryContract, tasks.test, tasks.lint, tasks.build]
+			"tasks": [tasks.wasmBuildContract, tasks.tokensCheck, tasks.tokensTest, tasks.nativeTelemetryContract, tasks.test, tasks.lint, tasks.build, tasks.libSmoke]
 		}
 	}
 
@@ -262,6 +262,41 @@ schema.#Project & {
 			]
 			outputs: [
 				"dist/**",
+			]
+		}
+
+		// Library build of the chat (`mount()` for embedding hosts such as
+		// rawkode.chat), see vite.lib.config.mjs.
+		buildLib: schema.#Task & {
+			command: "bash"
+			args: ["-c", "bun run copy-background-assets && ./node_modules/.bin/vite build -c vite.lib.config.mjs"]
+			dependsOn: [buildWasm, pandaCodegen]
+			inputs: [
+				schema.#ModuleFiles & {paths: ["env.cue"]},
+				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				"package.json",
+				"panda.config.ts",
+				"tsconfig.json",
+				"vite.lib.config.mjs",
+				"scripts/vite-plugin-emit-assets.mjs",
+				"src/**",
+				"public/**",
+			]
+			outputs: [
+				"dist-lib/**",
+			]
+		}
+
+		// Loads the library build in headless Chromium under the embed CSP, calls
+		// mount() and instantiates the real WASM client.
+		libSmoke: schema.#Task & {
+			command: "bash"
+			args: ["-c", "CHROMIUM_PATH=\"$(command -v chromium)\" bun scripts/lib-smoke.mjs"]
+			dependsOn: [buildLib]
+			inputs: [
+				"package.json",
+				"scripts/lib-smoke.mjs",
+				"dist-lib/**",
 			]
 		}
 
