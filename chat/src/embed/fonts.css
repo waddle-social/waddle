@@ -1,0 +1,14 @@
+/* Self-hosted Polar Huddle faces for the library build. The standalone app
+   gets the same families from the Astro Fonts API (design/src/astro-fonts.ts),
+   which does not exist in a library build; keep the two in step. */
+@import "@fontsource-variable/bricolage-grotesque/wdth.css";
+@import "@fontsource-variable/atkinson-hyperlegible-next/wght.css";
+@import "@fontsource-variable/atkinson-hyperlegible-next/wght-italic.css";
+@import "@fontsource-variable/atkinson-hyperlegible-mono/wght.css";
+@import "@fontsource-variable/atkinson-hyperlegible-mono/wght-italic.css";
+
+:root {
+  --font-display: "Bricolage Grotesque Variable", "Atkinson Hyperlegible Next Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Atkinson Hyperlegible Next Variable", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
