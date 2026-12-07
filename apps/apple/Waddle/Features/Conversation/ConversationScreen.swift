@@ -160,12 +160,21 @@ private struct ConversationContent: View {
             if !newestFirst {
                 ConversationTypingIndicator(conversation: conversation)
             }
-            ConversationComposer(
-                model: composer,
-                conversation: conversation,
-                thread: nil,
-                placeholder: placeholder
-            )
+            if session.hasNoVoice(in: conversation) {
+                Text("You can't post in this room.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(Theme.Spacing.m)
+                    .accessibilityIdentifier("composer.readOnly")
+            } else {
+                ConversationComposer(
+                    model: composer,
+                    conversation: conversation,
+                    thread: nil,
+                    placeholder: placeholder
+                )
+            }
             if newestFirst {
                 ConversationTypingIndicator(conversation: conversation)
                     .padding(.bottom, Theme.Spacing.xs)

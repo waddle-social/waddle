@@ -186,18 +186,30 @@ impl WaddleWindow {
             .mentionable(&conversation.jid, &own_nick)
     }
 
+    /// XEP-0045 §7.5: a visitor has no voice, so a moderated room refuses
+    /// its messages. An unknown standing (not yet joined) is not "no voice".
+    fn has_no_voice(&self, conversation: &Conversation) -> bool {
+        conversation.kind == Kind::Room
+            && self.standing_in(&conversation.jid).role == Some(crate::rooms::Role::Visitor)
+    }
+
     /// The composer is usable when the open conversation can take a
-    /// message and no upload is in flight.
+    /// message, the account may speak in it, and no upload is in flight.
     pub(super) fn refresh_composer(&self) {
+        let no_voice = self
+            .current_conversation()
+            .is_some_and(|c| self.can_send(&c) && self.has_no_voice(&c));
         let ready = self
             .current_conversation()
-            .is_some_and(|c| self.can_send(&c));
+            .is_some_and(|c| self.can_send(&c) && !self.has_no_voice(&c));
         self.imp()
             .composer
             .set_sensitive(ready && !self.imp().uploading.get());
         if let Some(conversation) = self.current_conversation() {
             let hint = if !self.imp().connected.get() {
                 "Reconnecting…".to_string()
+            } else if no_voice {
+                "You can't post in this room".to_string()
             } else if ready {
                 format!(
                     "Message {}",
