@@ -27,6 +27,7 @@ kameo = { workspace = true }
 
 # XMPP Server
 waddle-db = { path = "../waddle-db" }
+waddle-permissions = { path = "../waddle-permissions" }
 waddle-s2s = { path = "../waddle-s2s" }
 waddle-sm = { path = "../waddle-sm" }
 waddle-xmpp = { path = "../waddle-xmpp" }
@@ -37,15 +38,8 @@ waddle-extensions = { path = "../waddle-extensions" }
 
 # Graceful restart (Ecdysis pattern)
 waddle-ecdysis = { path = "../waddle-ecdysis" }
-# Pinned exactly, here rather than in the workspace table so that crates
-# shared with other workspaces keep the ordinary `0.12` requirement. Cargo
-# unifies the workspace on this version. The set of user IDs the SpiceDB
-# authorization codec accepts is "bare JIDs this parser leaves unchanged"
-# (`permissions::authz_id`), so changing that set is a codec version change.
-# The set also depends on `jid`'s own dependencies `stringprep` and `idna`,
-# which only Cargo.lock fixes: a lockfile update of `jid`, `stringprep` or
-# `idna` is a codec-affecting change, never a routine dependency update.
-jid = { version = "=0.12.2", features = ["serde"] }
+# Unified with waddle-permissions' exact `=0.12.2` pin in Cargo.lock.
+jid = { workspace = true }
 # Compatibility decomposition for deriving ASCII account names from OIDC
 # display names (`auth::jid::username_to_localpart`); already in the lockfile
 # through `stringprep`.
@@ -123,7 +117,6 @@ html-escape = "0.2"
 # closure being re-exported.
 libc = "0.2"
 jsonwebtoken = { workspace = true }
-prescience = { version = "0.1.0", features = ["tls-rustls"] }
 
 # Avatar transcoding — XEP-0084 §3.2 mandates `image/png` for the
 # data node, so non-PNG OIDC avatar bytes are decoded by `image`
@@ -167,7 +160,7 @@ waddle-xmpp = { path = "../waddle-xmpp", features = ["test-utils"] }
 waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
 
 [features]
-test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support"]
+test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support", "waddle-permissions/test-support"]
 # Selects mimalloc for examples/alloc_contention.rs (the server binary always uses it).
 bench-mimalloc = []
 

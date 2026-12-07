@@ -6,6 +6,7 @@ members = [
     "crates/waddle-broker-core",
     "crates/waddle-db",
     "crates/waddle-ecdysis",
+    "crates/waddle-permissions",
     "crates/waddle-s2s",
     "crates/waddle-server",
     "crates/waddle-sfu",
@@ -61,7 +62,7 @@ tui-textarea = "0.7"
 # Actor Framework
 kameo = "0.20"
 
-# waddle-server pins its own `jid` exactly; see its manifest. The pin is not
+# waddle-permissions pins its own `jid` exactly; see its manifest. The pin is not
 # here because client crates inherit this entry and are also built from other
 # workspaces (apps/linux) with their own lockfiles.
 jid = { version = "0.12", features = ["serde"] }

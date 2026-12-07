@@ -434,15 +434,16 @@ class RunContext:
         test_stem: str,
         reason: str,
         *,
+        crate_name: str = "waddle-server",
         min_passed: int = 1,
     ) -> Path:
-        test_file = self.server_dir / "crates" / "waddle-server" / "tests" / "it" / f"{test_stem}.rs"
+        test_file = self.server_dir / "crates" / crate_name / "tests" / "it" / f"{test_stem}.rs"
         if not test_file.is_file():
             fail(f"MISSING_TARGET `{_rel(test_file)}`: {reason}")
-        res = self.run_cargo_test(["-p", "waddle-server", "--test", "it", f"{test_stem}::"])
+        res = self.run_cargo_test(["-p", crate_name, "--test", "it", f"{test_stem}::"])
         assert_cargo_tests_passed(
             res,
-            f"cargo test -p waddle-server --test it {test_stem}:: ({reason})",
+            f"cargo test -p {crate_name} --test it {test_stem}:: ({reason})",
             min_passed=min_passed,
         )
         return test_file

@@ -61,15 +61,19 @@ pub(crate) async fn deliver(
             }
         };
         if !store
-            .freeze_local_space_deletion_bindings(attempt, &targets)
+            .freeze_local_space_deletion_bindings(
+                attempt,
+                &targets,
+                AccountCoordinatorConfig::default().max_resources,
+            )
             .await?
         {
             return Ok(());
         }
     }
-    let max_resource_bindings = AccountCoordinatorConfig::default().max_resources.get();
+    let max_resources = AccountCoordinatorConfig::default().max_resources;
     let bindings = store
-        .claim_local_space_deletion_bindings(attempt, max_resource_bindings)
+        .claim_local_space_deletion_bindings(attempt, max_resources.get(), max_resources)
         .await?;
     stream::iter(bindings)
         .for_each_concurrent(8, |binding| async move {

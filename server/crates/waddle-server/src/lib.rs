@@ -44,7 +44,7 @@ pub mod occupancy_authority;
 pub mod operator_cli;
 pub mod pending_delivery;
 pub mod pep_feed_bridge;
-pub mod permissions;
+pub use waddle_permissions as permissions;
 pub mod profile;
 pub mod pubsub;
 pub mod pubsub_authz;

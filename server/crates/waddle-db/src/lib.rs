@@ -15,6 +15,7 @@ mod mam_executor;
 pub mod mam_storage;
 pub mod pool;
 pub mod private_xml;
+pub mod pubsub_items;
 pub mod retirement;
 pub mod roster;
 pub mod s2s_accounts;

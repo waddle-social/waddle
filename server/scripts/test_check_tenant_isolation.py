@@ -125,11 +125,12 @@ class TenantIsolationGuardTests(unittest.TestCase):
             _, errs = check.check_repo(root)
             self.assertEqual(len(errs), 1)
 
-    def test_scans_waddle_db_waddle_s2s_and_waddle_sm_crates(self):
+    def test_scans_waddle_db_waddle_permissions_waddle_s2s_and_waddle_sm_crates(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "crates/waddle-server").mkdir(parents=True)
             (root / "crates/waddle-db/src").mkdir(parents=True)
+            (root / "crates/waddle-permissions/src").mkdir(parents=True)
             (root / "crates/waddle-s2s/src").mkdir(parents=True)
             (root / "crates/waddle-sm/src").mkdir(parents=True)
             (root / "scripts").mkdir(parents=True)
@@ -138,6 +139,11 @@ class TenantIsolationGuardTests(unittest.TestCase):
             (root / "crates/waddle-db/src/db.rs").write_text(
                 'fn f() { let _ = WaddleId::try_new("local"); let _ = ConnectionRegistry::new(); }\n'
                 "static S: DashMap<BareJid, u32> = todo!();\n",
+                encoding="utf-8",
+            )
+            (root / "crates/waddle-permissions/src/perm.rs").write_text(
+                'fn p() { let _ = WaddleId::try_new("local"); let _ = ConnectionRegistry::new(); }\n'
+                "static P: HashMap<BareJid, u32> = todo!();\n",
                 encoding="utf-8",
             )
             (root / "crates/waddle-s2s/src/s2s.rs").write_text(
@@ -155,6 +161,13 @@ class TenantIsolationGuardTests(unittest.TestCase):
             self.assertIn("crates/waddle-db/src/db.rs: hardcoded-local-waddle:", joined)
             self.assertIn("crates/waddle-db/src/db.rs: unscoped-store-ctor:", joined)
             self.assertIn("crates/waddle-db/src/db.rs: global-barejid-static:", joined)
+            self.assertIn(
+                "crates/waddle-permissions/src/perm.rs: hardcoded-local-waddle:", joined
+            )
+            self.assertIn("crates/waddle-permissions/src/perm.rs: unscoped-store-ctor:", joined)
+            self.assertIn(
+                "crates/waddle-permissions/src/perm.rs: global-barejid-static:", joined
+            )
             self.assertIn("crates/waddle-s2s/src/s2s.rs: hardcoded-local-waddle:", joined)
             self.assertIn("crates/waddle-s2s/src/s2s.rs: global-barejid-static:", joined)
             self.assertIn("crates/waddle-sm/src/sm.rs: hardcoded-local-waddle:", joined)

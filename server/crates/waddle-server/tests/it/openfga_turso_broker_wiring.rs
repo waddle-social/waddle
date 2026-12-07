@@ -454,9 +454,13 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     assert_eq!(manifests.len(), 1);
     let extra_refs = extract_openfga_store_refs(&manifests).expect("extract refs");
     let (permission_actor_impl, broker_perm_backend) =
-        PermissionActor::from_server_config_with_broker_backend(
-            &server_config,
-            "waddle.social",
+        PermissionActor::from_authz_config_with_broker_backend(
+            &server_config.authz_config(),
+            || {
+                server_config
+                    .tenancy
+                    .resolved_default_tenant_id("waddle.social")
+            },
             &extra_refs,
         )
         .await

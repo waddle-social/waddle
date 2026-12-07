@@ -2,8 +2,7 @@
 //!
 //! Core infrastructure runs on per-tenant Turso databases (ADR-0022).
 
-pub mod local_space_subscriptions;
-pub mod s2s_spaces;
+pub use waddle_permissions::{local_space_subscriptions, s2s_spaces};
 
 pub use waddle_db::{
     actor, blocking, bootstrap, entity_caps, i64_sql_type, lineage, mam_storage, null_safe_eq,

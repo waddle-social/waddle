@@ -1245,19 +1245,35 @@ impl TenantHostResolver {
     }
 }
 
-/// The trusted homes of one tenant, as its manifest decides them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TenantTrustedHomes {
-    /// The tenant has a manifest: these are its trusted homes, and the S2S
-    /// snapshot's list is not read for it. An empty set trusts no remote
-    /// home.
-    Listed(std::collections::BTreeSet<CanonicalDomain>),
-    /// The tenant is served without a manifest (the default tenant of a
-    /// server started without `WADDLE_TENANTS_DIR`): the S2S snapshot's
-    /// `admission.trusted_homes` is its list.
-    Snapshot,
-    /// No active tenant has the account domain: nothing is trusted for it.
-    NoTenant,
+pub use waddle_permissions::TenantTrustedHomes;
+
+impl waddle_permissions::PermissionTenantResolver for TenantHostResolver {
+    fn is_multi_tenant(&self) -> bool {
+        self.multi_tenant
+    }
+
+    fn tenant_id_for_jid(&self, jid: &BareJid) -> Option<TenantId> {
+        self.tenant_for_jid(jid).map(|tenant| tenant.tenant_id)
+    }
+
+    fn serves_multi_tenant_account_domain(&self, domain: &str) -> bool {
+        self.multi_tenant && self.tenant_for_account_domain(domain).is_some()
+    }
+
+    fn fallback_tenant_id(&self) -> TenantId {
+        self.fallback_tenant().tenant_id
+    }
+
+    fn active_tenant_domains(
+        &self,
+        tenant: &TenantId,
+    ) -> Option<waddle_permissions::PermissionTenantDomains> {
+        self.active_tenant(tenant)
+            .map(|resolved| waddle_permissions::PermissionTenantDomains {
+                muc_domain: resolved.muc_domain,
+                spaces_jid: resolved.spaces_jid,
+            })
+    }
 }
 
 impl TenantHostResolver {

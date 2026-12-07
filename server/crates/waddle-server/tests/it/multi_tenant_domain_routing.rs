@@ -522,10 +522,13 @@ async fn permission_actor_for_tenant_isolates_openfga_stores_per_tenant() {
 
     let config = make_openfga_server_config(openfga.endpoint(), None);
 
-    let (actor_instance, broker_backend) =
-        PermissionActor::from_server_config_with_broker_backend(&config, "waddle.social", &[])
-            .await
-            .expect("boot OpenFGA permission actor");
+    let (actor_instance, broker_backend) = PermissionActor::from_authz_config_with_broker_backend(
+        &config.authz_config(),
+        || config.tenancy.resolved_default_tenant_id("waddle.social"),
+        &[],
+    )
+    .await
+    .expect("boot OpenFGA permission actor");
     let broker_backend = broker_backend.expect("broker backend");
 
     let tenant_example = TenantId::parse("example.waddle.social").expect("tenant example");
@@ -615,10 +618,17 @@ async fn tenants_dir_hot_reload_provisions_before_swap_isolates_conflicts_and_ev
         .await
         .expect("start openfga");
     let server_cfg = make_openfga_server_config(openfga.endpoint(), Some(tenants_dir.clone()));
-    let (_, broker_backend) =
-        PermissionActor::from_server_config_with_broker_backend(&server_cfg, "waddle.social", &[])
-            .await
-            .expect("openfga backend");
+    let (_, broker_backend) = PermissionActor::from_authz_config_with_broker_backend(
+        &server_cfg.authz_config(),
+        || {
+            server_cfg
+                .tenancy
+                .resolved_default_tenant_id("waddle.social")
+        },
+        &[],
+    )
+    .await
+    .expect("openfga backend");
     let broker_backend = broker_backend.expect("broker backend");
 
     // Seed only waddle.social initially.
@@ -908,10 +918,13 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
         .expect("start in-process OpenFGA");
     let config = make_openfga_server_config(openfga.endpoint(), None);
 
-    let (actor_instance, broker_backend) =
-        PermissionActor::from_server_config_with_broker_backend(&config, "waddle.social", &[])
-            .await
-            .expect("boot OpenFGA permission actor");
+    let (actor_instance, broker_backend) = PermissionActor::from_authz_config_with_broker_backend(
+        &config.authz_config(),
+        || config.tenancy.resolved_default_tenant_id("waddle.social"),
+        &[],
+    )
+    .await
+    .expect("boot OpenFGA permission actor");
     let broker_backend = broker_backend.expect("broker backend");
 
     let tenant_example = TenantId::parse("example.waddle.social").expect("tenant example");
