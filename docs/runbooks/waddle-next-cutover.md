@@ -649,8 +649,6 @@ does not recreate them):
    - `kustomization-infra-waddle-server.yaml`
    - `waddle-server-source.yaml`
    - `kustomization-infra-waddle-namespace.yaml`
-   - `kustomization-infra-spicedb-operator-source.yaml` (confirm zero remaining `SpiceDBCluster`s first: `kubectl get spicedbclusters -A`)
-   - `kustomization-infra-spicedb-operator.yaml`
    - `kustomization-infra-cloudnative-pg.yaml` (confirm no other namespace uses CNPG first: `kubectl get clusters.postgresql.cnpg.io -A`)
 2. Delete those legacy manifest files and `infrastructure/waddle.cloud/gitops/waddle-server/`.
 3. Merge the PR, reconcile `bootstrap`, and clean up any remaining Flux resources
@@ -665,9 +663,7 @@ does not recreate them):
    flux delete kustomization infra-waddle-namespace -n flux-system --silent || true
    kubectl delete namespace waddle --wait --timeout=5m --ignore-not-found
 
-   # Only if no other workload uses SpiceDB or CloudNativePG:
-   flux delete kustomization infra-spicedb-operator -n flux-system --silent || true
-   flux delete kustomization infra-spicedb-operator-source -n flux-system --silent || true
+   # Only if no other workload uses CloudNativePG:
    flux delete kustomization infra-cloudnative-pg -n flux-system --silent || true
    ```
 
