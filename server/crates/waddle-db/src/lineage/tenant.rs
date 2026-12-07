@@ -36,7 +36,9 @@ pub async fn verify_tenant(
     db: &Database,
     config: &LineageConfig,
 ) -> Result<AttestedLineage, DatabaseError> {
-    let mut tx = db.begin().await?;
+    // A read snapshot, not a write transaction: readiness probes this every
+    // few seconds and must not queue behind (or block) the writer (#3416).
+    let mut tx = db.begin_read().await?;
     // The baseline has no `_lineage` table; an unenrolled tenant is a missing
     // row, not an SQL error.
     let mut rows = tx
@@ -52,7 +54,7 @@ pub async fn verify_tenant(
     }
     let attested = verify_in_transaction(&mut tx, config).await?;
     check_epoch_binding(&mut tx, attested.lineage_uuid).await?;
-    tx.commit().await?;
+    tx.rollback().await?;
     Ok(attested)
 }
 

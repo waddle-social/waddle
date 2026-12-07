@@ -128,9 +128,11 @@ pub async fn verify(
     db: &Database,
     config: &LineageConfig,
 ) -> Result<AttestedLineage, DatabaseError> {
-    let mut tx = db.begin().await?;
+    // A read snapshot: readiness runs this every probe, and a write
+    // transaction would queue behind (and block) every writer (#3416).
+    let mut tx = db.begin_read().await?;
     let result = verify_in_transaction(&mut tx, config).await?;
-    tx.commit().await?;
+    tx.rollback().await?;
     Ok(result)
 }
 
