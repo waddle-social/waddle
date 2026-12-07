@@ -25,11 +25,14 @@ on:
     - chat/*.cue
     - chat/astro.config.mjs
     - chat/astro.config.mjs/**
+    - chat/astro/**
+    - chat/dist-lib/**
     - chat/dist/**
     - chat/env.cue
     - chat/env.cue/**
     - chat/package.json
     - chat/package.json/**
+    - chat/package/**
     - chat/panda.config.ts
     - chat/panda.config.ts/**
     - chat/public/**
@@ -37,15 +40,22 @@ on:
     - chat/scripts/build-xmpp-wasm.mjs/**
     - chat/scripts/generate-service-worker.mjs
     - chat/scripts/generate-service-worker.mjs/**
+    - chat/scripts/package-lib.mjs
+    - chat/scripts/package-lib.mjs/**
     - chat/scripts/resolve-commit-sha.mjs
     - chat/scripts/resolve-commit-sha.mjs/**
     - chat/scripts/strip-sourcemaps.mjs
     - chat/scripts/strip-sourcemaps.mjs/**
+    - chat/scripts/vite-plugin-emit-assets.mjs
+    - chat/scripts/vite-plugin-emit-assets.mjs/**
     - chat/src/**
+    - chat/src/service-worker/**
     - chat/tests/native-telemetry-off.test.ts
     - chat/tests/native-telemetry-off.test.ts/**
     - chat/tsconfig.json
     - chat/tsconfig.json/**
+    - chat/vite.lib.config.mjs
+    - chat/vite.lib.config.mjs/**
     - chat/wrangler.jsonc
     - chat/wrangler.jsonc/**
     - ci/*.cue

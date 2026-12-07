@@ -40,3 +40,6 @@ pnpm-debug.log*
 
 # jetbrains setting folder
 .idea/
+fixtures/astro-host/dist/
+fixtures/astro-host/.astro/
+dist-pkg/

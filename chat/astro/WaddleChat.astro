@@ -1,0 +1,30 @@
+---
+// The chat, filling its parent element. Configure it through the integration
+// (`waddleChat({ serverUrl, brand, lockHomeserver })`).
+import "../style.css";
+---
+
+<div data-waddle-chat style="height: 100%; min-height: 100dvh;"></div>
+
+<script>
+  import { mount, type WaddleChatHandle } from "../index.js";
+  import config from "virtual:waddle-chat/config";
+
+  let handle: WaddleChatHandle | null = null;
+  const attach = () => {
+    const el = document.querySelector("[data-waddle-chat]");
+    if (!el) return;
+    mount(el, config).then((mounted) => (handle = mounted), (error) => {
+      console.error(error);
+      el.textContent = `${config.brand?.name ?? "Chat"} could not start.`;
+    });
+  };
+  // With a host <ClientRouter />, release the chat before the swap and attach
+  // it again to the new page.
+  document.addEventListener("astro:before-swap", () => {
+    handle?.unmount();
+    handle = null;
+  });
+  document.addEventListener("astro:page-load", attach);
+  attach();
+</script>
