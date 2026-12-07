@@ -229,15 +229,14 @@ def _dump_sqlite(connection: sqlite3.Connection, row_counts: bool) -> dict[str, 
                         connection, name, index, None
                     )
         elif kind == "index":
-            listed = [
-                index
-                for index in _sqlite_rows(
-                    connection,
-                    "SELECT * FROM pragma_index_list(?)",
-                    (entry["tbl_name"],),
-                )
-                if index["name"] == name
-            ]
+            listed = _sqlite_rows(
+                connection,
+                "SELECT entry.* FROM sqlite_master AS master"
+                " JOIN pragma_index_list(master.tbl_name) AS entry"
+                " ON entry.name = master.name"
+                " WHERE master.type = 'index' AND master.name = ?",
+                (name,),
+            )
             if not listed:
                 raise CatalogError(f"index {name} is not listed for its table")
             key = f"index {name}"
@@ -325,6 +324,7 @@ def _sqlite_index(
     index: sqlite3.Row,
     sql: str | None,
 ) -> dict[str, Any]:
+    index_name: str = index["name"]
     columns = [
         {
             "name": column["name"],
@@ -335,7 +335,7 @@ def _sqlite_index(
         for column in _sqlite_rows(
             connection,
             "SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno",
-            (index["name"],),
+            (index_name,),
         )
     ]
     return {
