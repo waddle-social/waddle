@@ -13,9 +13,9 @@ import social.waddle.android.client.ConversationVerbs
 import social.waddle.android.client.OutboundMessenger
 import social.waddle.android.client.ReadStateCoordinator
 import social.waddle.android.client.XmppEvent
+import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.bareJid
 import social.waddle.android.client.normalizedBareJid
-import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.persistQuietly
 import social.waddle.android.client.prefs.SessionPrefs
 import social.waddle.android.client.store.SessionStores
