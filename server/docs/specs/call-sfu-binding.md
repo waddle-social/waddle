@@ -27,38 +27,72 @@ provides the transaction boundary for #1569.
 5. Verify rotation, change, removal, disable, restart recovery, call-name reuse,
    and rollback through the public storage and routing seams.
 
-## Implemented seams and remaining integration
+## Production transition boundaries
 
-The tenant DB schema stores provider descriptors and call incarnations; its
-caller-owned transaction API is suitable for an audit append in #1569. The
-authority adapter commits a binding before projecting it into `SfuRouter`,
-rehydrates existing bindings and reserves unavailable providers without
-falling back to the current endpoint. The provider's same-endpoint credential
-rotation is independently wired through validated routing-table publication
-and full resyncs. Registry state and existing admin executors survive rotation.
+The tenant DB schema stores provider descriptors and call incarnations. The
+caller-owned transaction API is the binding transition boundary for #1569.
+Production startup enables strict binding-only routing, selects each served
+tenant's accepting provider on its own database, and rehydrates active
+bindings and retained providers before admitting call traffic. Missing
+historical credentials reserve an unavailable route, not a manifest fallback.
+The manager refreshes durable projections across replicas and retains old
+provider handles while their bindings remain active. Whole-tenant eviction
+or purge detaches the local authority; this is distinct from replacing or
+disabling an SFU in a live tenant.
 
-The authority adapter is not yet installed in the production Jingle lifecycle.
-`IqHandler` is a pure synchronous boundary by design: admitting a durable
-binding requires an explicit async continuation after the authorization and
-rate-limit checks, not a blocking database call in the dispatcher. The current
-Muji preparation ordering (#3297) must be corrected before creating durable
-reservations; existing-action paths must resolve the owning tenant binding
-before any provider work. The legacy unbound router still follows the current
-manifest until those paths are connected. Do not enable the projection only
-for selected action paths, because that leaves an unaudited routing gap.
+The pure Jingle handler validates negotiation and charges its limiter once,
+then returns a typed prepared continuation. The WebSocket adapter checks the
+owning tenant, authorization and live occupancy before committing a binding or
+performing provider preparation. It revalidates the connection and occupancy
+around awaits. A final tenant write transaction rechecks the exact active
+binding and drain cutoff, runs synchronous token publication under the exact
+route and connection guards, and commits before token-bearing stanzas are
+returned. Direct invites are published only after commit. Refused initial
+requests do not create a binding. An admitted request that loses its connection
+or fails minting leaves an incumbent recoverable for a retry; a conservative
+provider-absence reaper handles abandoned bindings without canceling another
+participant's admission.
 
-Production drain also needs a durable ending fence and a provider-confirmed
-termination with the original incarnation, including a binding ID on delayed
-teardown intents. The store provides deadlines, refusal of new token
-admissions at the deadline and compare-and-set terminal reasons; a timer must
-not treat due-list observation as permission to delete a potentially reactivated
-provider's room. The adapter requires the caller to supply absolute deadlines;
-deployment configuration and the force-drain worker are pending.
+Issued media tokens carry an immutable binding ID attribute. Provider
+observations must name the current exact binding; an authenticated matching
+participant observation records the room SID durably. The ordinary finish
+path compares both the observed room SID and the monotone admission marker,
+so delayed callbacks cannot terminate a successor or race a refreshed
+admission. The periodic provider reconciliation repairs missed joined/finished
+webhooks with stable attributed room proof and confirmed absence. Durable
+teardown intents carry exact binding IDs; the provider operation runs behind
+the owning tenant's write fence and never falls back to the current manifest.
 
-Retained dedicated provider descriptors contain only tenant-local file names;
-their old credentials must remain mounted until their calls and teardown work
-finish. A shared SFU configured solely through the current environment has no
-historical credential reference after replacement across a restart. Recovery
-marks unavailable bindings explicitly rather than routing them to the new SFU;
-the retained shared credential configuration must be supplied by the deployment
-before that scenario can be supported.
+## Drain operation
+
+A provider replacement/disable writes the first drain deadline; existing
+bindings can use that provider until the deadline and new bindings use only
+the accepting provider. At a due deadline the durable ending CAS checks the
+provider's current draining state and marks the exact binding irreversible for
+admission. A second bounded write transaction spans the original provider's
+forced deletion and terminal CAS. Uncertain provider responses retain the
+ending fence for retry. Confirmed absence commits `sfu_drained` and the
+binding-specific room-cleanup outbox intent together. A delayed actor cleanup
+requires exact terminal proof and no successor binding. Normal completions
+persist `completed`; an abandoned binding can be marked cancelled only after
+conservative token-lifetime grace and provider absence.
+
+## Operational constraints
+
+Retained dedicated descriptors contain only tenant-local credential file
+names; their old credentials must remain available until drain completes. The
+deployment can provide retained shared descriptors in
+`WADDLE_RETAINED_SHARED_SFUS_FILE` with credential files under its adjacent
+`shared/` directory; no raw secrets belong in the tenant database. The maximum
+drain (`WADDLE_SFU_DRAIN_MAX_SECS`) defaults to one hour. Dedicated-only call
+discovery without any shared anchor is #3300.
+
+LiveKit room deletion is a name-addressed RPC, not a transactional SID CAS.
+The server serializes the bounded action and terminal state against durable
+admission and retries uncertain outcomes rather than releasing the binding
+early. The binding attribute fences server-side provider observations; it does
+not make previously issued LiveKit bearer tokens physically revocable before
+their provider-enforced expiry. Likewise, projected tenant manifests do not
+carry a cross-replica monotonic generation; startup refuses to re-accept a
+known non-accepting endpoint merely because a stale replica boots, and an
+explicitly observed local accepted configuration transition may reactivate it.

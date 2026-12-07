@@ -112,6 +112,17 @@ pub struct SessionPublication<'a> {
 }
 
 pub trait SfuService: Send + Sync + 'static {
+    /// The durable binding currently projected for a call, if any.
+    fn call_binding_id(&self, _call_id: &CallId) -> Option<CallBindingId> {
+        None
+    }
+
+    /// Install the authoritative durable incarnation before using this provider.
+    fn project_call_binding(&self, _call_id: &CallId, _binding_id: CallBindingId) {}
+
+    /// Clear only the exact ended incarnation, never a replacement.
+    fn release_call_binding(&self, _call_id: &CallId, _binding_id: CallBindingId) {}
+
     /// Snapshot unpersisted takeover obligations, including work currently
     /// being persisted by a background sink. Reading never consumes them.
     fn pending_media_retirements(

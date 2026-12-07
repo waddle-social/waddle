@@ -47,6 +47,63 @@ pub(crate) fn derive_room_voice_from_snapshot(
     voices
 }
 
+/// Resolve the owning tenant's durable incumbent before any existing-action
+/// provider work. No binding means there is nothing to tear down or moderate.
+pub(crate) async fn resolve_sfu_for_room(
+    manager: Option<&std::sync::Arc<crate::call_binding_runtime::CallBindingManager>>,
+    legacy: Option<&std::sync::Arc<dyn waddle_sfu::SfuService>>,
+    room_jid: &BareJid,
+) -> Result<
+    Option<std::sync::Arc<dyn waddle_sfu::SfuService>>,
+    crate::call_binding_runtime::CallBindingManagerError,
+> {
+    let Some(manager) = manager else {
+        return Ok(legacy.cloned());
+    };
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+        return Ok(None);
+    };
+    let binding = match manager.resolve_existing(&call_id).await {
+        Ok(Some(binding)) => binding,
+        Ok(None) | Err(crate::call_binding_runtime::CallBindingManagerError::UnknownOwner) => {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    manager
+        .router()
+        .bound_sfu(&call_id, binding.id)
+        .map(|sfu| sfu.service.clone())
+        .map(Some)
+        .ok_or(crate::call_binding_runtime::CallBindingManagerError::ProviderUnavailable)
+}
+
+pub(crate) async fn existing_sfu_for_room_with_manager(
+    manager: Option<&std::sync::Arc<crate::call_binding_runtime::CallBindingManager>>,
+    legacy: Option<&std::sync::Arc<dyn waddle_sfu::SfuService>>,
+    room_jid: &BareJid,
+) -> Option<std::sync::Arc<dyn waddle_sfu::SfuService>> {
+    match resolve_sfu_for_room(manager, legacy, room_jid).await {
+        Ok(sfu) => sfu,
+        Err(error) => {
+            tracing::warn!(room = %room_jid, %error, "could not resolve call binding for room effect");
+            None
+        }
+    }
+}
+
+pub(crate) async fn existing_sfu_for_room(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+) -> Option<std::sync::Arc<dyn waddle_sfu::SfuService>> {
+    existing_sfu_for_room_with_manager(
+        state.deps.app_state.call_binding_manager(),
+        state.deps.protocol.sfu.as_ref(),
+        room_jid,
+    )
+    .await
+}
+
 /// Tear down `jid`'s SFU participant in `room_jid`, if a SFU is
 /// configured for this deployment.
 ///
@@ -58,7 +115,7 @@ pub(crate) fn derive_room_voice_from_snapshot(
 ///   theoretically reject some MUC bare JIDs — those are rooms with
 ///   no calling capability and there is nothing on the SFU to undo
 ///   for them anyway).
-pub(crate) fn unregister_participant_from_room_if_occupant_matches(
+pub(crate) async fn unregister_participant_from_room_if_occupant_matches(
     state: &WebSocketState,
     room_jid: &BareJid,
     jid: &FullJid,
@@ -66,9 +123,9 @@ pub(crate) fn unregister_participant_from_room_if_occupant_matches(
     unbound: waddle_sfu::UnboundOccupantPolicy,
     observed_sids: Option<&ObservedCallSids>,
 ) -> Option<SessionScopedTeardown> {
-    let sfu = state.deps.protocol.sfu.as_ref()?;
+    let sfu = existing_sfu_for_room(state, room_jid).await?;
     unregister_participant_via_sfu_if_occupant_matches(
-        sfu,
+        &sfu,
         room_jid,
         jid,
         occupant,
@@ -119,15 +176,15 @@ pub(crate) fn unregister_participant_via_sfu_ungated(
     let _ = sfu.unregister_call_participant(&call_id, &identity, None);
 }
 
-pub(crate) fn unregister_participant_from_room_ungated(
+pub(crate) async fn unregister_participant_from_room_ungated(
     state: &WebSocketState,
     room_jid: &BareJid,
     jid: &FullJid,
 ) {
-    let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
+    let Some(sfu) = existing_sfu_for_room(state, room_jid).await else {
         return;
     };
-    unregister_participant_via_sfu_ungated(sfu, room_jid, jid);
+    unregister_participant_via_sfu_ungated(&sfu, room_jid, jid);
 }
 
 /// Push a session's XEP-0045 voice grant through an explicit SFU handle.
@@ -363,16 +420,45 @@ pub(crate) fn apply_derived_enforcement(
 /// relayed path must not be able to diverge from the local one (it
 /// composes [`derive_current_voice`] and [`apply_derived_enforcement`]
 /// with a claim re-check in between).
+#[cfg(test)]
 pub(crate) async fn enforce_current_voice_grants(
     state: &WebSocketState,
     room_jid: &BareJid,
     full_jid: &FullJid,
 ) -> GrantEnforcement {
-    let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
+    enforce_current_voice_grants_bound(state, room_jid, full_jid, None).await
+}
+
+pub(crate) async fn enforce_current_voice_grants_bound(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    full_jid: &FullJid,
+    binding_id: Option<waddle_sfu::CallBindingId>,
+) -> GrantEnforcement {
+    let derivation = derive_current_voice(state, room_jid, full_jid).await;
+    let sfu = if let Some(manager) = state.deps.app_state.call_binding_manager() {
+        let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+            return GrantEnforcement::SfuNotConfigured;
+        };
+        let Some(binding_id) = binding_id else {
+            return GrantEnforcement::SfuNotConfigured;
+        };
+        match manager.resolve_existing(&call_id).await {
+            Ok(Some(binding)) if binding.id == binding_id => {}
+            Ok(_) => return GrantEnforcement::SfuNotConfigured,
+            Err(_) => return GrantEnforcement::LookupFailed,
+        }
+        manager
+            .router()
+            .bound_sfu(&call_id, binding_id)
+            .map(|provider| provider.service.clone())
+    } else {
+        state.deps.protocol.sfu.clone()
+    };
+    let Some(sfu) = sfu else {
         return GrantEnforcement::SfuNotConfigured;
     };
-    let derivation = derive_current_voice(state, room_jid, full_jid).await;
-    apply_derived_enforcement(sfu, room_jid, full_jid, derivation)
+    apply_derived_enforcement(&sfu, room_jid, full_jid, derivation)
 }
 
 /// Push every occupant's current XEP-0045 voice to the SFU after a
@@ -575,7 +661,7 @@ mod tests {
         let room: BareJid = "room@muc.example.com".parse().unwrap();
         let alice: FullJid = "alice@example.com/web".parse().unwrap();
         // Should not panic, not write anywhere.
-        unregister_participant_from_room_ungated(&state, &room, &alice);
+        unregister_participant_from_room_ungated(&state, &room, &alice).await;
     }
 
     #[tokio::test]
@@ -585,7 +671,7 @@ mod tests {
         let room: BareJid = "room@muc.example.com".parse().unwrap();
         let alice: FullJid = "alice@example.com/web".parse().unwrap();
 
-        unregister_participant_from_room_ungated(&state, &room, &alice);
+        unregister_participant_from_room_ungated(&state, &room, &alice).await;
 
         let recorded = recorder.snapshot();
         assert_eq!(recorded.len(), 1, "exactly one teardown call expected");
@@ -607,8 +693,8 @@ mod tests {
         let room: BareJid = "room@muc.example.com".parse().unwrap();
         let alice: FullJid = "alice@example.com/web".parse().unwrap();
 
-        unregister_participant_from_room_ungated(&state, &room, &alice);
-        unregister_participant_from_room_ungated(&state, &room, &alice);
+        unregister_participant_from_room_ungated(&state, &room, &alice).await;
+        unregister_participant_from_room_ungated(&state, &room, &alice).await;
 
         let recorded = recorder.snapshot();
         assert_eq!(recorded.len(), 2, "both teardown calls reach the SFU");

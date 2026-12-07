@@ -12,6 +12,7 @@ pub mod admin;
 pub mod auth;
 pub mod call_binding;
 pub mod call_binding_authority;
+pub mod call_binding_runtime;
 pub mod call_teardown_outbox;
 pub mod channel_space_links;
 pub mod config;

@@ -1,4 +1,7 @@
 -- Tenant-local LiveKit provider generations and durable call incarnations.
+ALTER TABLE call_teardown_outbox ADD COLUMN binding_id TEXT NULL CHECK (binding_id IS NULL OR length(binding_id) > 0);
+ALTER TABLE call_teardown_outbox ADD COLUMN expected_admission_ms INTEGER NULL CHECK (expected_admission_ms IS NULL OR expected_admission_ms >= 0);
+
 CREATE TABLE call_sfu_providers (
     provider_id TEXT PRIMARY KEY NOT NULL CHECK (length(provider_id) > 0),
     kind TEXT NOT NULL CHECK (kind IN ('shared', 'dedicated')),
@@ -33,9 +36,14 @@ CREATE TABLE call_sfu_bindings (
     started_at_ms INTEGER NOT NULL CHECK (started_at_ms >= 0),
     ended_at_ms INTEGER,
     end_reason TEXT,
+    termination_requested_at_ms INTEGER,
+    observed_room_sid TEXT CHECK (observed_room_sid IS NULL OR length(observed_room_sid) > 0),
+    last_admitted_at_ms INTEGER NOT NULL CHECK (last_admitted_at_ms >= started_at_ms),
     CHECK ((ended_at_ms IS NULL AND end_reason IS NULL)
         OR (ended_at_ms IS NOT NULL AND ended_at_ms >= started_at_ms AND end_reason IS NOT NULL
-        AND end_reason IN ('completed', 'sfu_drained', 'sfu_failed', 'cancelled')))
+        AND end_reason IN ('completed', 'sfu_drained', 'sfu_failed', 'cancelled'))),
+    CHECK (termination_requested_at_ms IS NULL OR (termination_requested_at_ms >= started_at_ms
+        AND (ended_at_ms IS NULL OR (ended_at_ms >= termination_requested_at_ms AND end_reason = 'sfu_drained'))))
 );
 
 CREATE UNIQUE INDEX call_sfu_one_active_binding ON call_sfu_bindings (call_id) WHERE ended_at_ms IS NULL;
@@ -82,6 +90,9 @@ CREATE TRIGGER call_sfu_binding_immutable
 BEFORE UPDATE ON call_sfu_bindings
 WHEN OLD.ended_at_ms IS NOT NULL OR NEW.binding_id IS NOT OLD.binding_id OR NEW.call_id IS NOT OLD.call_id
     OR NEW.provider_id IS NOT OLD.provider_id OR NEW.started_at_ms IS NOT OLD.started_at_ms
+    OR (OLD.termination_requested_at_ms IS NOT NULL AND NEW.termination_requested_at_ms IS NOT OLD.termination_requested_at_ms)
+    OR (OLD.observed_room_sid IS NOT NULL AND NEW.observed_room_sid IS NOT OLD.observed_room_sid)
+    OR NEW.last_admitted_at_ms < OLD.last_admitted_at_ms
 BEGIN
     SELECT RAISE(ABORT, 'call SFU binding identity and terminal state are immutable');
 END;

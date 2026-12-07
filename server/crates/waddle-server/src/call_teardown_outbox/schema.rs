@@ -12,6 +12,10 @@ pub(super) async fn initialize(db: &Database) -> Result<(), CallTeardownOutboxEr
     add_non_blank_text_column_if_missing(&connection, "session_binding").await?;
     add_non_blank_text_column_if_missing(&connection, "occupant").await?;
     add_non_blank_text_column_if_missing(&connection, "unbound_occupant").await?;
+    add_non_blank_text_column_if_missing(&connection, "binding_id").await?;
+    if !sqlite_column_present(&connection, "expected_admission_ms").await? {
+        connection.execute("ALTER TABLE call_teardown_outbox ADD COLUMN expected_admission_ms INTEGER NULL CHECK (expected_admission_ms IS NULL OR expected_admission_ms >= 0)", ()).await?;
+    }
     drop(connection);
     upgrade_retirement_action(db).await?;
     let connection = db.guard().await?;
@@ -101,6 +105,8 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
         "CREATE TABLE IF NOT EXISTS {table} (\
                     intent_id TEXT PRIMARY KEY, \
                     call_id TEXT NOT NULL, \
+                    binding_id TEXT NULL CHECK (binding_id IS NULL OR binding_id <> ''), \
+                    expected_admission_ms INTEGER NULL CHECK (expected_admission_ms IS NULL OR expected_admission_ms >= 0), \
                     identity TEXT NULL CHECK (identity IS NULL OR identity <> ''), \
                     room_jid TEXT NULL CHECK (room_jid IS NULL OR room_jid <> ''), \
                     action TEXT NOT NULL CHECK ({ACTION_CHECK}), \
@@ -170,12 +176,12 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
                         thread_started_at_ms, thread_ended_at_ms, producing_node, status, \
                         attempt_count, last_error, next_attempt_at_ms, claimed_at_ms, claim_token, \
-                        created_at_ms, updated_at_ms, unbound_occupant\
+                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms\
                      ) SELECT intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
                         thread_started_at_ms, thread_ended_at_ms, producing_node, status, \
                         attempt_count, last_error, next_attempt_at_ms, claimed_at_ms, claim_token, \
-                        created_at_ms, updated_at_ms, unbound_occupant \
+                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms \
                      FROM call_teardown_outbox",
                     (),
                 ).await?;

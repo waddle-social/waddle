@@ -1,5 +1,5 @@
 use jid::FullJid;
-use waddle_sfu::{CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
+use waddle_sfu::{CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
 use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, NodeIdentity, SharedNodeIdentity};
 
 use super::store_rows::decode_job;
@@ -79,19 +79,57 @@ impl CallTeardownOutboxStore {
         let mut transaction = self.db.begin().await?;
         let mut intent_ids = Vec::with_capacity(intents.len());
         for intent in intents {
-            intent.validate_retirement_evidence()?;
-            let intent_id = CallTeardownIntentId::new();
-            let encoded = encode_target(&intent.target);
-            let generation = encode_generation(intent.generation)?;
             let producing_node =
                 Self::encode_producing_node(intent, producing_node_guard.as_ref())?;
-            transaction
+            intent_ids
+                .push(Self::insert_in_tx(&mut transaction, intent, now_ms, producing_node).await?);
+        }
+        transaction.commit().await?;
+        drop(producing_node_guard);
+        Ok(intent_ids)
+    }
+
+    /// Append pure actor cleanup inside the same owning-tenant terminal
+    /// transaction. The durable binding and the owed advertisement cleanup
+    /// commit together, including forced drains where no webhook arrives.
+    pub(crate) async fn append_terminal_muji_sweep(
+        tx: &mut crate::db::Transaction<'_>,
+        binding: &crate::call_binding::CallBinding,
+        now_ms: i64,
+    ) -> Result<(), CallTeardownOutboxError> {
+        let Some(intent) = CallTeardownIntent::terminal_room_sweep(binding) else {
+            return Ok(());
+        };
+        let mut existing = tx.query(
+            "SELECT 1 FROM call_teardown_outbox WHERE call_id=? AND binding_id=? AND action='muji_room_sweep' AND expected_admission_ms=? AND room_sid=? AND status IN (?,?) LIMIT 1",
+            crate::db_params![binding.call_id.as_str(), binding.id.as_uuid().to_string(), binding.last_admitted_at_ms,
+                intent.room_sid.as_ref().map(RoomSid::as_str), STATUS_QUEUED, STATUS_IN_PROGRESS],
+        ).await?;
+        let already_owed = existing.next().await?.is_some();
+        drop(existing);
+        if !already_owed {
+            Self::insert_in_tx(tx, &intent, now_ms, None).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_in_tx(
+        tx: &mut crate::db::Transaction<'_>,
+        intent: &CallTeardownIntent,
+        now_ms: i64,
+        producing_node: Option<String>,
+    ) -> Result<CallTeardownIntentId, CallTeardownOutboxError> {
+        intent.validate_retirement_evidence()?;
+        let intent_id = CallTeardownIntentId::new();
+        let encoded = encode_target(&intent.target);
+        let generation = encode_generation(intent.generation)?;
+        tx
                 .execute(
                     "INSERT INTO call_teardown_outbox (\
                         intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant\
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?)",
+                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms\
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
                     crate::db_params![
                         intent_id.as_str(),
                         intent.call_id.as_str(),
@@ -113,14 +151,12 @@ impl CallTeardownOutboxStore {
                         now_ms,
                         intent.session.as_ref().map(SessionBinding::as_str),
                         unbound_occupant_db_value(intent.unbound_occupant),
+                    intent.binding_id.map(|id| id.as_uuid().to_string()),
+                    encoded.expected_admission_ms,
                     ],
                 )
                 .await?;
-            intent_ids.push(intent_id);
-        }
-        transaction.commit().await?;
-        drop(producing_node_guard);
-        Ok(intent_ids)
+        Ok(intent_id)
     }
 
     pub(super) async fn enqueue_at(
@@ -163,6 +199,8 @@ impl CallTeardownOutboxStore {
                        AND producing_node {ns} ? \
                        AND session_binding {ns} ? \
                        AND unbound_occupant = ? \
+                       AND binding_id {ns} ? \
+                       AND expected_admission_ms {ns} ? \
                      LIMIT 1"
                 ),
                 crate::db_params![
@@ -182,6 +220,8 @@ impl CallTeardownOutboxStore {
                     producing_node.clone(),
                     intent.session.as_ref().map(SessionBinding::as_str),
                     unbound_occupant_db_value(intent.unbound_occupant),
+                    intent.binding_id.map(|id| id.as_uuid().to_string()),
+                    encoded.expected_admission_ms,
                 ],
             )
             .await?;
@@ -194,8 +234,8 @@ impl CallTeardownOutboxStore {
                 "INSERT INTO call_teardown_outbox (\
                     intent_id, call_id, identity, room_jid, action, generation, occupant, \
                     room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant\
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?)",
+                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms\
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
                 crate::db_params![
                     intent_id.as_str(),
                     intent.call_id.as_str(),
@@ -217,6 +257,8 @@ impl CallTeardownOutboxStore {
                     now_ms,
                     intent.session.as_ref().map(SessionBinding::as_str),
                     unbound_occupant_db_value(intent.unbound_occupant),
+                    intent.binding_id.map(|id| id.as_uuid().to_string()),
+                    encoded.expected_admission_ms,
                 ],
             )
             .await?;
@@ -246,18 +288,23 @@ impl CallTeardownOutboxStore {
     pub(crate) async fn has_pending_muji_presence_clear(
         &self,
         call_id: &CallId,
+        binding_id: Option<CallBindingId>,
         departed: &FullJid,
     ) -> Result<bool, CallTeardownOutboxError> {
         let connection = self.db.guard().await?;
         let mut rows = connection
             .query(
-                "SELECT 1 FROM call_teardown_outbox \
+                &format!(
+                    "SELECT 1 FROM call_teardown_outbox \
                  WHERE call_id = ? AND identity = ? AND action = ? \
-                   AND status IN (?, ?) LIMIT 1",
+                   AND binding_id {} ? AND status IN (?, ?) LIMIT 1",
+                    crate::db::null_safe_eq(self.db.driver())
+                ),
                 crate::db_params![
                     call_id.as_str(),
                     departed.to_string(),
                     "muji_presence_clear",
+                    binding_id.map(|id| id.as_uuid().to_string()),
                     STATUS_QUEUED,
                     STATUS_IN_PROGRESS,
                 ],
@@ -396,7 +443,7 @@ pub(super) fn select_columns() -> &'static str {
     "SELECT intent_id, call_id, identity, room_jid, action, generation, \
             room_sid, participant_sid, producing_node, status, attempt_count, last_error, \
             next_attempt_at_ms, claim_token, created_at_ms, thread_id, anchor_origin_id, \
-            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant \
+            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant, binding_id, expected_admission_ms \
      FROM call_teardown_outbox"
 }
 
@@ -410,6 +457,7 @@ struct EncodedTarget<'a> {
     anchor_origin_id: Option<&'a str>,
     thread_started_at_ms: Option<i64>,
     thread_ended_at_ms: Option<i64>,
+    expected_admission_ms: Option<i64>,
 }
 
 impl<'a> EncodedTarget<'a> {
@@ -428,6 +476,7 @@ impl<'a> EncodedTarget<'a> {
             anchor_origin_id: None,
             thread_started_at_ms: None,
             thread_ended_at_ms: None,
+            expected_admission_ms: None,
         }
     }
 }
@@ -471,9 +520,18 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             Some(room_jid.to_string()),
             participant_sid.as_ref().map(ParticipantSid::as_str),
         ),
-        TeardownTarget::MujiRoomSweep { room_jid } => {
-            EncodedTarget::without_thread("muji_room_sweep", None, Some(room_jid.to_string()), None)
-        }
+        TeardownTarget::MujiRoomSweep {
+            room_jid,
+            expected_admission_ms,
+        } => EncodedTarget {
+            expected_admission_ms: *expected_admission_ms,
+            ..EncodedTarget::without_thread(
+                "muji_room_sweep",
+                None,
+                Some(room_jid.to_string()),
+                None,
+            )
+        },
         TeardownTarget::CallThreadEndRetry {
             room_jid,
             thread_id,
@@ -489,6 +547,7 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             anchor_origin_id: Some(anchor_origin_id.as_str()),
             thread_started_at_ms: Some(started.timestamp_millis()),
             thread_ended_at_ms: Some(ended.timestamp_millis()),
+            expected_admission_ms: None,
         },
     }
 }

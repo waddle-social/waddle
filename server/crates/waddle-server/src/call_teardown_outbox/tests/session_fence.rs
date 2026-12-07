@@ -55,6 +55,7 @@ async fn participant_intent_with_stale_session_binding_is_skipped() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: alice.clone(),
@@ -135,6 +136,7 @@ async fn participant_intent_with_matching_session_binding_executes() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: alice.clone(),

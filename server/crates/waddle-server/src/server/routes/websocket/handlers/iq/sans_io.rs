@@ -3,9 +3,8 @@ use super::iq_to_xml;
 use super::{
     bad_request_iq_error, build_iq_error_xml_typed, forbidden_iq_error,
     internal_server_error_iq_error, is_time_query, is_version_query, not_authorized_iq_error,
-    service_unavailable_iq_error, stanza_to_xml, warn, ConnectionPhase, DatabaseBlockingStorage,
-    FullJid, IqConnState, IqHandlerContext, Jid, ProtocolStanzaContext, Session, Stanza,
-    WebSocketState, CARBONS_NS,
+    service_unavailable_iq_error, stanza_to_xml, warn, ConnectionPhase, FullJid, IqConnState,
+    IqHandlerContext, Jid, ProtocolStanzaContext, Session, Stanza, WebSocketState, CARBONS_NS,
 };
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
@@ -14,6 +13,426 @@ use crate::server::routes::interpret::effects::ImmediateSink;
 use crate::server::routes::interpret::DeliveryExecutionContext;
 use crate::server::routes::interpret::Deps;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_sfu::{
+    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantRegistrationExpectation,
+    SfuService,
+};
+use waddle_xmpp::protocol::handlers::jingle::{MujiPublicationCompletion, PreparedJingle};
+use waddle_xmpp::protocol::traits::BindingDispatchOutcome;
+use waddle_xmpp::telemetry::attributes::CallSetupFailureReason;
+use xmpp_parsers::stanza_error::StanzaError;
+
+struct BoundPublication {
+    events: Vec<waddle_xmpp::protocol::OutboundEvent>,
+    registration: Option<ParticipantRegistrationExpectation>,
+    capabilities: Option<MediaCapabilities>,
+    muji_completion: Option<MujiPublicationCompletion>,
+}
+
+fn fail_prepared(
+    prepared: PreparedJingle,
+    reason: CallSetupFailureReason,
+    reply: IqHandlerContext<'_>,
+    error: StanzaError,
+) -> Vec<String> {
+    prepared.fail(reason);
+    vec![build_iq_error_xml_typed(
+        reply.id,
+        reply.response_from,
+        reply.response_to,
+        error,
+    )]
+}
+
+async fn revalidate_prepared_muji(
+    state: &WebSocketState,
+    iq: &xmpp_parsers::iq::Iq,
+    ctx: &ProtocolStanzaContext<'_>,
+    room: &jid::BareJid,
+) -> Result<Option<MediaCapabilities>, StanzaError> {
+    let capabilities = match super::jingle_muji_gate::verify_muji_jingle_request(
+        state,
+        ctx.full_jid,
+        iq,
+        super::jingle_muji_gate::GateInvocation::PreparedRevalidate,
+    )
+    .await
+    {
+        super::jingle_muji_gate::GateOutcome::Allow { media_capabilities } => media_capabilities,
+        super::jingle_muji_gate::GateOutcome::Deny(error) => return Err(*error),
+        super::jingle_muji_gate::GateOutcome::RoomNotLocal { .. } => {
+            return Err(internal_server_error_iq_error(
+                "room ownership changed during call authorization; please retry",
+            ))
+        }
+    };
+    let generation = ctx
+        .occupant_session
+        .ok_or_else(|| internal_server_error_iq_error("missing occupant session"))?;
+    if let Some(error) = super::jingle_muji_gate::current_muji_generation_error(
+        state,
+        room,
+        ctx.full_jid,
+        generation,
+    )
+    .await
+    {
+        return Err(error);
+    }
+    Ok(capabilities)
+}
+
+/// Complete the already-validated Jingle negotiation after the durable
+/// authority commits its call incarnation. No media preparation or mint
+/// occurs for an unauthorized negotiation; the synchronous continuation
+/// is guarded by both the exact binding and the connection permit.
+async fn publish_prepared_binding(
+    state: &WebSocketState,
+    reply: IqHandlerContext<'_>,
+    iq: &xmpp_parsers::iq::Iq,
+    mut ctx: ProtocolStanzaContext<'_>,
+    registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
+    prepared: PreparedJingle,
+) -> Result<BoundPublication, Vec<String>> {
+    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+        return Err(fail_prepared(
+            prepared,
+            CallSetupFailureReason::MediaPreparationFailed,
+            reply,
+            service_unavailable_iq_error("call binding authority unavailable"),
+        ));
+    };
+    let call_id = prepared.call_id().clone();
+    let room = prepared.muji_room().cloned();
+    let allow_new = prepared.allow_new();
+    let expected_accept = prepared.expected_accept_binding();
+    let existing = match manager.resolve_existing(&call_id).await {
+        Ok(existing) => existing,
+        Err(error) => {
+            warn!(%error, "could not resolve existing call binding");
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::MediaPreparationFailed,
+                reply,
+                service_unavailable_iq_error("call provider unavailable; please retry"),
+            ));
+        }
+    };
+    let existing_id = existing.as_ref().map(|binding| binding.id);
+    if !allow_new && (expected_accept.is_none() || expected_accept != existing_id) {
+        return Err(fail_prepared(
+            prepared,
+            CallSetupFailureReason::NotAuthorized,
+            reply,
+            forbidden_iq_error("Jingle invite belongs to a different call incarnation"),
+        ));
+    }
+    if let Some(denial) = prepared.policy_denial(&ctx, existing.is_some()) {
+        return Ok(BoundPublication {
+            events: prepared.reject_policy(denial),
+            registration: None,
+            capabilities: ctx.media_capabilities,
+            muji_completion: None,
+        });
+    }
+    // Recheck the room after the durable lookup, before opening a fresh
+    // binding or invoking the provider's expensive preparation path.
+    if let Some(room) = room.as_ref() {
+        match revalidate_prepared_muji(state, iq, &ctx, room).await {
+            Ok(capabilities) => ctx.media_capabilities = capabilities,
+            Err(error) => {
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::MembershipCheckFailed,
+                    reply,
+                    error,
+                ))
+            }
+        }
+    }
+    let permit = registry_owner.and_then(|owner| {
+        state
+            .deps
+            .protocol
+            .connection_registry
+            .local_binding_permit_if_owner(ctx.full_jid, owner)
+    });
+    let Some(permit) = permit else {
+        return Err(fail_prepared(
+            prepared,
+            CallSetupFailureReason::NotAuthorized,
+            reply,
+            forbidden_iq_error("resource binding changed before call authorization"),
+        ));
+    };
+    let binding = match manager.admit(&call_id, allow_new).await {
+        Ok(binding) if existing_id.is_none() || existing_id == Some(binding.id) => binding,
+        Ok(_) => {
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::NotAuthorized,
+                reply,
+                forbidden_iq_error("call incarnation changed; retry setup"),
+            ))
+        }
+        Err(error) => {
+            warn!(%error, "durable call admission refused");
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::MediaPreparationFailed,
+                reply,
+                service_unavailable_iq_error("call unavailable; please retry"),
+            ));
+        }
+    };
+    if !permit.is_active() || manager.router().binding_id(&call_id) != Some(binding.id) {
+        return Err(fail_prepared(
+            prepared,
+            CallSetupFailureReason::NotAuthorized,
+            reply,
+            forbidden_iq_error("call or resource binding changed before publication"),
+        ));
+    }
+    if let Some(room) = room.as_ref() {
+        match revalidate_prepared_muji(state, iq, &ctx, room).await {
+            Ok(capabilities) => ctx.media_capabilities = capabilities,
+            Err(error) => {
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::MembershipCheckFailed,
+                    reply,
+                    error,
+                ))
+            }
+        }
+        if !permit.is_active() || manager.router().binding_id(&call_id) != Some(binding.id) {
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::NotAuthorized,
+                reply,
+                forbidden_iq_error("call or resource binding changed before media preparation"),
+            ));
+        }
+        // The router captures the exact durable incarnation in this
+        // expectation before any asynchronous provider observations.
+        ctx.participant_registration =
+            match super::jingle_muji_gate::admitted_participant_registration_expectation(
+                state,
+                room,
+                ctx.full_jid,
+            )
+            .await
+            {
+                Ok(expected) => Some(expected),
+                Err(error) => {
+                    return Err(fail_prepared(
+                        prepared,
+                        CallSetupFailureReason::MediaPreparationFailed,
+                        reply,
+                        *error,
+                    ))
+                }
+            };
+        match revalidate_prepared_muji(state, iq, &ctx, room).await {
+            Ok(capabilities) => ctx.media_capabilities = capabilities,
+            Err(error) => {
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::MembershipCheckFailed,
+                    reply,
+                    error,
+                ))
+            }
+        }
+        if let Some(denial) = prepared.policy_denial(&ctx, true) {
+            return Ok(BoundPublication {
+                events: prepared.reject_policy(denial),
+                registration: None,
+                capabilities: ctx.media_capabilities,
+                muji_completion: None,
+            });
+        }
+    } else {
+        if let Some(blocked) =
+            peer_jingle_blocklist_reply_inner(state, ctx.full_jid, iq, ctx.domain, false).await
+        {
+            let (reason, frame) = match blocked {
+                PeerJingleBlocklistReply::Bounce(stanza) => {
+                    (CallSetupFailureReason::PeerBlocked, stanza_to_xml(&stanza))
+                }
+                PeerJingleBlocklistReply::Error(error) => (
+                    CallSetupFailureReason::MembershipCheckFailed,
+                    build_iq_error_xml_typed(
+                        reply.id,
+                        reply.response_from,
+                        reply.response_to,
+                        error,
+                    ),
+                ),
+            };
+            prepared.fail(reason);
+            return Err(vec![frame]);
+        }
+    }
+    // Hold the owning tenant's write fence through synchronous publication
+    // and commit before any returned token-bearing event is interpreted.
+    let published = manager
+        .publish(&call_id, binding.id, |sfu| {
+            permit.start_if_current(|| prepared.resume(&ctx, binding.id, sfu))
+        })
+        .await;
+    match published {
+        Ok(Some(publication)) => {
+            if let Some(completion) = publication.direct_completion {
+                completion.complete();
+            }
+            Ok(BoundPublication {
+                events: publication.events,
+                registration: ctx.participant_registration,
+                capabilities: ctx.media_capabilities,
+                muji_completion: publication.muji_completion,
+            })
+        }
+        Ok(None) => Err(vec![build_iq_error_xml_typed(
+            reply.id,
+            reply.response_from,
+            reply.response_to,
+            forbidden_iq_error("call or resource binding changed before publication"),
+        )]),
+        Err(error) => {
+            // A failed commit never publishes the held events. Roll back
+            // only the precise Muji registration, not an incumbent call or
+            // a newer participant who raced this publication.
+            if let Some(expected) = ctx.participant_registration {
+                let identity = Identity::from_jid(ctx.full_jid.clone());
+                let _ = manager
+                    .router()
+                    .rollback_participant_registration(&call_id, &identity, expected);
+            }
+            warn!(%error, "durable call publication refused");
+            Err(vec![build_iq_error_xml_typed(
+                reply.id,
+                reply.response_from,
+                reply.response_to,
+                service_unavailable_iq_error("could not publish call; please retry"),
+            )])
+        }
+    }
+}
+
+enum FollowupResolution {
+    NotFollowup,
+    Missing,
+    Bound(crate::call_binding::CallBinding),
+}
+
+/// Resolve both legacy direct-party candidates without modifying the provider,
+/// then select the same membership precedence as the pure terminate handler.
+/// The caller subsequently holds the selected exact binding while dispatching.
+async fn resolve_bound_followups(
+    state: &WebSocketState,
+    iq: &xmpp_parsers::iq::Iq,
+    full_jid: &FullJid,
+    domain: &str,
+) -> Result<FollowupResolution, StanzaError> {
+    use waddle_xmpp::protocol::handlers::jingle::{
+        calls_mixer_jid, room_is_on_local_muc_service, scoped_call_id,
+    };
+    use xmpp_parsers::jingle::{Action, Jingle};
+    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+        return Ok(FollowupResolution::NotFollowup);
+    };
+    let xmpp_parsers::iq::Iq::Set {
+        payload,
+        to: Some(peer),
+        ..
+    } = iq
+    else {
+        return Ok(FollowupResolution::NotFollowup);
+    };
+    let Ok(jingle) = Jingle::try_from(payload.clone()) else {
+        return Ok(FollowupResolution::NotFollowup);
+    };
+    if matches!(
+        jingle.action,
+        Action::SessionInitiate | Action::SessionAccept
+    ) {
+        return Ok(FollowupResolution::NotFollowup);
+    }
+    let mixer = calls_mixer_jid(domain);
+    let error = |_error: crate::call_binding_runtime::CallBindingManagerError| {
+        service_unavailable_iq_error("call provider unavailable; please retry")
+    };
+    if peer.to_bare() == mixer {
+        let room = super::jingle_muji_gate::relayed_muji_room(iq)
+            .or_else(|| state.muji_session_rooms.room_of(full_jid, &jingle.sid.0));
+        let Some(room) = room else {
+            return Ok(FollowupResolution::Missing);
+        };
+        if !room_is_on_local_muc_service(&room, domain) {
+            return Ok(FollowupResolution::NotFollowup);
+        }
+        let Ok(call) = CallId::try_new(room.to_string()) else {
+            return Ok(FollowupResolution::NotFollowup);
+        };
+        return Ok(manager
+            .resolve_existing(&call)
+            .await
+            .map_err(error)?
+            .map_or(FollowupResolution::Missing, FollowupResolution::Bound));
+    }
+    if peer.domain() != full_jid.domain() || waddle_xmpp::xep::xep0272::find_muji(payload).is_some()
+    {
+        return Ok(FollowupResolution::NotFollowup);
+    }
+    let Ok(peer_full) = peer.clone().try_into_full() else {
+        return Ok(FollowupResolution::NotFollowup);
+    };
+    let sender = full_jid.to_bare();
+    let peer_bare = peer.to_bare();
+    let sender_identity = Identity::from_jid(full_jid.clone());
+    let peer_identity = Identity::from_jid(peer_full);
+    let candidates = if sender == peer_bare {
+        vec![sender]
+    } else {
+        vec![sender, peer_bare]
+    };
+    let mut resolved = Vec::new();
+    for party in candidates {
+        if let Ok(call) = scoped_call_id(&party, &jingle.sid.0) {
+            if let Some(binding) = manager.resolve_existing(&call).await.map_err(error)? {
+                if let Some(provider) = manager.router().bound_sfu(&call, binding.id) {
+                    let participants = provider.service.participants_for_call(&call);
+                    resolved.push((binding, participants));
+                }
+            }
+        }
+    }
+    let selected = if jingle.action == Action::SessionTerminate {
+        resolved
+            .iter()
+            .find(|(_, participants)| {
+                participants.contains(&sender_identity) && participants.contains(&peer_identity)
+            })
+            .or_else(|| {
+                resolved.iter().find(|(_, participants)| {
+                    !participants.is_empty() && participants.iter().all(|p| p == &sender_identity)
+                })
+            })
+            .or_else(|| {
+                resolved
+                    .iter()
+                    .find(|(_, participants)| !participants.is_empty())
+            })
+    } else {
+        resolved.first()
+    };
+    Ok(
+        selected.map_or(FollowupResolution::Missing, |(binding, _)| {
+            FollowupResolution::Bound(binding.clone())
+        }),
+    )
+}
 
 /// Whether any serialized reply frame is an IQ of `type='error'`.
 fn frames_contain_iq_error(frames: &[String]) -> bool {
@@ -346,10 +765,17 @@ async fn handle_sans_io_iq_with_relay_override(
                 }
             }
         }
-        // Admit and route before provider work. Only an initiate publishes
-        // credentials; its capabilities must be re-read after preparation.
-        let prepare_room = super::jingle_muji_gate::muji_session_initiate_room(iq);
-        let participant_registration = if let Some(room) = prepare_room {
+        // Manager-enabled Jingle dispatch pauses after pure authorization;
+        // only its admitted continuation may prepare or publish media. The
+        // direct legacy seam remains for tests without a binding authority.
+        let durable_jingle = payload_ns == waddle_xmpp::xep::xep0166::NS_JINGLE
+            && state.deps.app_state.call_binding_manager().is_some();
+        let prepare_room = if durable_jingle {
+            None
+        } else {
+            super::jingle_muji_gate::muji_session_initiate_room(iq)
+        };
+        let mut participant_registration = if let Some(room) = prepare_room {
             let registration = match super::jingle_muji_gate::participant_registration_expectation(
                 state, &room, full_jid,
             )
@@ -414,6 +840,7 @@ async fn handle_sans_io_iq_with_relay_override(
         } else {
             None
         };
+        let reply_context = ctx;
         let (reply_id, reply_from, reply_to) = (ctx.id, ctx.response_from, ctx.response_to);
         let ctx = ProtocolStanzaContext {
             participant_registration,
@@ -426,7 +853,98 @@ async fn handle_sans_io_iq_with_relay_override(
             ),
             occupant_session: Some(*conn_state.occupancy_session),
         };
-        let events = state.deps.protocol.dispatcher.dispatch_iq(iq, &ctx);
+        let mut terminate_binding = None;
+        let mut muji_completion = None;
+        let events = if durable_jingle {
+            let followup = match resolve_bound_followups(state, iq, full_jid, domain).await {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return Some(vec![build_iq_error_xml_typed(
+                        id,
+                        response_from,
+                        response_to,
+                        error,
+                    )])
+                }
+            };
+            match followup {
+                FollowupResolution::Missing => {
+                    waddle_xmpp::protocol::handlers::jingle::unknown_session_reply(iq)
+                }
+                FollowupResolution::Bound(binding) => {
+                    terminate_binding = Some(binding.id);
+                    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+                        return Some(vec![build_iq_error_xml_typed(
+                            id,
+                            response_from,
+                            response_to,
+                            service_unavailable_iq_error("call binding authority unavailable"),
+                        )]);
+                    };
+                    let permit = conn_state.registry_owner.and_then(|owner| {
+                        state
+                            .deps
+                            .protocol
+                            .connection_registry
+                            .local_binding_permit_if_owner(full_jid, owner)
+                    });
+                    let Some(permit) = permit else {
+                        return Some(vec![build_iq_error_xml_typed(
+                            id,
+                            response_from,
+                            response_to,
+                            forbidden_iq_error("resource binding changed before Jingle action"),
+                        )]);
+                    };
+                    manager
+                        .router()
+                        .with_binding_service(&binding.call_id, binding.id, |sfu| {
+                            permit.start_if_current(|| {
+                                state.deps.protocol.dispatcher.dispatch_bound_followup(
+                                    iq,
+                                    &ctx,
+                                    &binding.call_id,
+                                    sfu,
+                                )
+                            })
+                        })
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            waddle_xmpp::protocol::handlers::jingle::unknown_session_reply(iq)
+                        })
+                }
+                FollowupResolution::NotFollowup => match state
+                    .deps
+                    .protocol
+                    .dispatcher
+                    .dispatch_iq_for_binding(iq, &ctx)
+                {
+                    BindingDispatchOutcome::Complete(events) => events,
+                    BindingDispatchOutcome::Admit(prepared) => {
+                        match publish_prepared_binding(
+                            state,
+                            reply_context,
+                            iq,
+                            ctx,
+                            conn_state.registry_owner,
+                            *prepared,
+                        )
+                        .await
+                        {
+                            Ok(publication) => {
+                                participant_registration = publication.registration;
+                                media_capabilities = publication.capabilities;
+                                muji_completion = publication.muji_completion;
+                                publication.events
+                            }
+                            Err(frames) => return Some(frames),
+                        }
+                    }
+                },
+            }
+        } else {
+            state.deps.protocol.dispatcher.dispatch_iq(iq, &ctx)
+        };
         if muji_terminate_room.is_none() && !events_contain_iq_error(&events) {
             if let Some(room) = super::jingle_muji_gate::relayed_muji_room(iq) {
                 if let Err(error) = super::jingle_muji_gate::finalize_muji_publication(
@@ -444,6 +962,9 @@ async fn handle_sans_io_iq_with_relay_override(
                     )]);
                 }
                 record_initiated_session();
+                if let Some(completion) = muji_completion.take() {
+                    completion.complete();
+                }
             }
         }
         let muji_clear_after = muji_terminate_room.filter(|_| !events_contain_iq_error(&events));
@@ -480,16 +1001,21 @@ async fn handle_sans_io_iq_with_relay_override(
         let outcome = crate::server::routes::interpret::interpret(events, &deps).await;
         if let Some(room_jid) = muji_clear_after {
             let terminate_session = super::jingle_muji_gate::muji_session_terminate_session(iq);
-            crate::server::routes::muc_muji_clear::clear_muji_presence_for_departure(
-                state,
-                &room_jid,
-                full_jid,
-                None,
-                Some(*conn_state.occupancy_session),
-                waddle_sfu::UnboundOccupantPolicy::TearDown,
-                terminate_session.as_ref(),
-            )
-            .await;
+            if !durable_jingle || terminate_binding.is_some() {
+                crate::server::routes::muc_muji_clear::clear_muji_presence_for_departure_bound(
+                    state,
+                    &room_jid,
+                    full_jid,
+                    crate::server::routes::muc_muji_clear::DepartureEvidence {
+                        observed_sids: None,
+                        occupant: Some(*conn_state.occupancy_session),
+                        unbound: waddle_sfu::UnboundOccupantPolicy::TearDown,
+                        session: terminate_session.as_ref(),
+                        binding_id: terminate_binding,
+                    },
+                )
+                .await;
+            }
             if let xmpp_parsers::iq::Iq::Set { payload, .. } = iq {
                 if let Some(sid) = payload.attr("sid") {
                     state.muji_session_rooms.forget(full_jid, sid);
@@ -530,6 +1056,16 @@ async fn peer_jingle_blocklist_reply(
     iq: &xmpp_parsers::iq::Iq,
     local_domain: &str,
 ) -> Option<PeerJingleBlocklistReply> {
+    peer_jingle_blocklist_reply_inner(state, sender, iq, local_domain, true).await
+}
+
+async fn peer_jingle_blocklist_reply_inner(
+    state: &WebSocketState,
+    sender: &FullJid,
+    iq: &xmpp_parsers::iq::Iq,
+    local_domain: &str,
+    record_rejection: bool,
+) -> Option<PeerJingleBlocklistReply> {
     let xmpp_parsers::iq::Iq::Set { payload, to, .. } = iq else {
         return None;
     };
@@ -560,8 +1096,9 @@ async fn peer_jingle_blocklist_reply(
     // though the gate returns before a `CallSetupAttempt` ever opens
     // (#1612 review round 13). Accepts stay uncounted — the matching
     // initiate already paid.
-    let is_initiate = matches!(action, Some(xmpp_parsers::jingle::Action::SessionInitiate));
-    let blocking = DatabaseBlockingStorage::new(state.deps.app_state.db_pool.global().clone());
+    let is_initiate =
+        record_rejection && matches!(action, Some(xmpp_parsers::jingle::Action::SessionInitiate));
+    let blocking = super::super::tenant_stores::blocking(state, &target.to_bare());
     match blocking
         .is_blocked_jid(&target.to_bare(), &Jid::from(sender.clone()))
         .await
@@ -716,13 +1253,18 @@ async fn relay_muji_to_room_owner(
 /// could not deliver. The success ACK is only safe after this synchronous
 /// insert succeeds; the in-memory retry supervisor narrows an outage window
 /// but is not itself a durability boundary.
+enum QueuedFallback {
+    AlreadyEnded,
+    Queued(Option<CallBindingId>),
+}
+
 async fn enqueue_muji_relay_teardown_fallback(
     state: &WebSocketState,
     room_jid: &jid::BareJid,
     departed: &jid::FullJid,
     occupant: Option<waddle_xmpp_core::OccupancySessionGeneration>,
     session: Option<&waddle_sfu::SessionBinding>,
-) -> Result<(), CallTeardownOutboxError> {
+) -> Result<QueuedFallback, CallTeardownOutboxError> {
     let call_id = match waddle_sfu::CallId::try_new(room_jid.to_string()) {
         Ok(call_id) => call_id,
         Err(error) => {
@@ -734,6 +1276,15 @@ async fn enqueue_muji_relay_teardown_fallback(
             return Err(error.into());
         }
     };
+    let binding_id = if let Some(manager) = state.deps.app_state.call_binding_manager() {
+        match manager.resolve_existing(&call_id).await {
+            Ok(Some(binding)) => Some(binding.id),
+            Ok(None) => return Ok(QueuedFallback::AlreadyEnded),
+            Err(_) => return Err(CallTeardownOutboxError::OwningTenantUnavailable),
+        }
+    } else {
+        None
+    };
     // Both intents record the terminate's own Jingle session (#1608):
     // at drain time on the owning side, a registration bound to a
     // NEWER session proves this fallback was superseded by a rejoin,
@@ -742,6 +1293,7 @@ async fn enqueue_muji_relay_teardown_fallback(
     let intents = [
         CallTeardownIntent {
             call_id: call_id.clone(),
+            binding_id,
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room_jid.clone(),
                 departed: departed.clone(),
@@ -755,6 +1307,7 @@ async fn enqueue_muji_relay_teardown_fallback(
         },
         CallTeardownIntent {
             call_id,
+            binding_id,
             target: TeardownTarget::Participant {
                 identity: departed.clone(),
                 participant_sid: None,
@@ -766,9 +1319,8 @@ async fn enqueue_muji_relay_teardown_fallback(
             session: session.cloned(),
         },
     ];
-    let store = &state.deps.protocol.call_teardown_outbox;
-    match store.enqueue_batch(&intents).await {
-        Ok(_) => Ok(()),
+    match crate::call_teardown_outbox::enqueue_batch_for_call(state, intents.to_vec()).await {
+        Ok(_) => Ok(QueuedFallback::Queued(binding_id)),
         Err(error) => {
             tracing::warn!(
                 room = %room_jid,
@@ -776,11 +1328,6 @@ async fn enqueue_muji_relay_teardown_fallback(
                 %error,
                     "failed to persist Muji teardown fallback; rejecting the ACK and retrying asynchronously"
             );
-            state
-                .deps
-                .protocol
-                .call_teardown_persistence
-                .retry_batch(intents.to_vec());
             Err(error)
         }
     }
@@ -796,23 +1343,33 @@ async fn fallback_muji_terminate_owner_cleanup_ack(
 ) -> Vec<String> {
     let persisted =
         enqueue_muji_relay_teardown_fallback(state, room_jid, departed, occupant, session).await;
-    let _ = crate::server::routes::muc_muji_clear::clear_muji_presence_for_departure(
-        state,
-        room_jid,
-        departed,
-        None,
-        occupant,
-        waddle_sfu::UnboundOccupantPolicy::TearDown,
-        session,
-    )
-    .await;
-    if persisted.is_err() {
-        return vec![build_iq_error_xml_typed(
-            reply.id,
-            reply.response_from,
-            reply.response_to,
-            internal_server_error_iq_error("the leave could not be durably accepted; please retry"),
-        )];
+    match persisted {
+        Ok(QueuedFallback::Queued(binding_id)) => {
+            let _ = crate::server::routes::muc_muji_clear::clear_muji_presence_for_departure_bound(
+                state,
+                room_jid,
+                departed,
+                crate::server::routes::muc_muji_clear::DepartureEvidence {
+                    observed_sids: None,
+                    occupant,
+                    unbound: waddle_sfu::UnboundOccupantPolicy::TearDown,
+                    session,
+                    binding_id,
+                },
+            )
+            .await;
+        }
+        Ok(QueuedFallback::AlreadyEnded) => {}
+        Err(_) => {
+            return vec![build_iq_error_xml_typed(
+                reply.id,
+                reply.response_from,
+                reply.response_to,
+                internal_server_error_iq_error(
+                    "the leave could not be durably accepted; please retry",
+                ),
+            )]
+        }
     }
     muji_terminate_ack_frames(reply.id, reply.response_from, reply.response_to)
 }

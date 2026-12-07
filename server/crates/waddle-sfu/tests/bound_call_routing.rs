@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -43,6 +44,7 @@ type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Sen
 #[derive(Default)]
 struct ListingAdmin {
     rooms: Vec<(CallId, Identity)>,
+    bindings: Mutex<HashMap<CallId, CallBindingId>>,
     probed: Mutex<Vec<CallId>>,
     list_gate: Mutex<Option<Arc<ListGate>>>,
 }
@@ -105,6 +107,12 @@ impl LiveKitAdmin for ListingAdmin {
                         identity: identity.clone(),
                         participant_sid: None,
                         media_generation: None,
+                        binding_id: self
+                            .bindings
+                            .lock()
+                            .expect("binding fixture lock")
+                            .get(room)
+                            .copied(),
                     })
                     .collect(),
                 foreign: 0,
@@ -243,6 +251,46 @@ fn call(room: &str) -> CallId {
     CallId::try_new(format!("{room}@muc.tenant.test")).expect("call id")
 }
 
+#[test]
+fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
+    let shared = provider("shared.test", Arc::new(ListingAdmin::default()));
+    let dedicated = Arc::new(MutableDedicated::default());
+    let router = SfuRouter::new((*shared).clone(), dedicated);
+    router.require_durable_binding();
+    let call = call("durable-room");
+    let alice = identity("alice");
+    assert!(matches!(
+        router.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer()),
+        Err(SfuError::BindingUnavailable)
+    ));
+    assert!(router.teardown_executors().for_call(&call).is_none());
+    assert!(router.webhook_secret_for_call(&call).is_none());
+    let id = binding();
+    router
+        .install_binding(call.clone(), id, shared)
+        .expect("bind");
+    let token = router
+        .with_binding_service(&call, id, |sfu| {
+            sfu.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        })
+        .expect("exact route")
+        .expect("token");
+    assert_eq!(token.url.as_str(), "wss://shared.test/");
+    assert!(router
+        .with_binding_service(&call, binding(), |_| ())
+        .is_none());
+    assert!(router.release_binding(&call, id));
+    assert!(matches!(
+        router.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer()),
+        Err(SfuError::BindingUnavailable)
+    ));
+    router.set_shared_accepting(false);
+    assert!(matches!(
+        router.issue_turn_credentials(&alice),
+        Err(SfuError::BindingUnavailable)
+    ));
+}
+
 fn identity(localpart: &str) -> Identity {
     Identity::from_jid(
         format!("{localpart}@tenant.test/device")
@@ -305,6 +353,11 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     router
         .install_binding(bound.clone(), id, old.clone())
         .expect("install durable binding");
+    old_admin
+        .bindings
+        .lock()
+        .expect("binding fixture lock")
+        .insert(bound.clone(), id);
     router.register_call_participant(&bound, &alice);
     dedicated.set(Some(new.clone()));
 

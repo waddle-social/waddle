@@ -26,7 +26,9 @@ use super::{
 };
 use super::{MujiActionRateLimit, SessionInitiateRateLimit, TerminateRateLimit};
 use super::{OutboundEvent, StanzaContext};
-use waddle_sfu::{CallsDenial, SessionPublication, TenantCallsPolicy};
+use crate::protocol::traits::BindingDispatchOutcome;
+use waddle_sfu::{CallBindingId, CallsDenial, SessionPublication, TenantCallsPolicy};
+use waddle_xmpp_core::OccupancySessionGeneration;
 
 /// XEP-0298 conference-info namespace. We use only the `isfocus`
 /// attribute on a single element to signal that the Jingle peer
@@ -190,6 +192,7 @@ pub(in crate::protocol::handlers::jingle) struct PendingDmInvite {
     pub(in crate::protocol::handlers::jingle) initiator: Identity,
     pub(in crate::protocol::handlers::jingle) responder: Identity,
     pub(in crate::protocol::handlers::jingle) created_at: Instant,
+    binding_id: Option<CallBindingId>,
 }
 
 impl PendingDmInvite {
@@ -201,6 +204,7 @@ impl PendingDmInvite {
             initiator,
             responder,
             created_at: Instant::now(),
+            binding_id: None,
         }
     }
 
@@ -214,6 +218,261 @@ impl PendingDmInvite {
 
     pub(in crate::protocol::handlers::jingle) fn is_expired(&self, now: Instant) -> bool {
         now.duration_since(self.created_at) >= PENDING_DM_INVITE_TTL
+    }
+}
+
+/// Validated credential-bearing Jingle work. The interpreter must first
+/// establish the owning tenant's durable SFU binding, then resume exactly
+/// once against that bound provider (never the current-manifest fallback).
+pub struct PreparedJingle {
+    handler: JingleHandler,
+    iq: Iq,
+    call_id: CallId,
+    attempt: Option<CallSetupAttempt>,
+    kind: Option<PreparedJingleKind>,
+}
+
+/// Credential-bearing events held until the owning database commits and
+/// any post-mint Muji retirement persistence/occupancy checks complete.
+pub struct PreparedJinglePublication {
+    pub events: Vec<OutboundEvent>,
+    pub muji_completion: Option<MujiPublicationCompletion>,
+    pub direct_completion: Option<DirectPublicationCompletion>,
+}
+
+impl From<Vec<OutboundEvent>> for PreparedJinglePublication {
+    fn from(events: Vec<OutboundEvent>) -> Self {
+        Self {
+            events,
+            muji_completion: None,
+            direct_completion: None,
+        }
+    }
+}
+
+enum DirectInviteAction {
+    Install(PendingDmInvite),
+    Claimed(PendingDmInvite),
+}
+
+/// A responder may only observe a newly published direct invite after its
+/// owning binding transaction committed. Restore a claimed acceptance when
+/// that transaction fails, without superseding any newer invitation.
+pub struct DirectPublicationCompletion {
+    handler: JingleHandler,
+    call_id: CallId,
+    action: Option<DirectInviteAction>,
+}
+
+impl DirectPublicationCompletion {
+    pub fn complete(mut self) {
+        if let Some(DirectInviteAction::Install(invite)) = self.action.take() {
+            let mut pending = self.handler.lock_pending_dm_invites();
+            prune_expired_pending_dm_invites(&mut pending);
+            if pending
+                .get(&self.call_id)
+                .is_none_or(|newer| newer.created_at <= invite.created_at)
+            {
+                pending.insert(self.call_id.clone(), invite);
+            }
+        }
+    }
+}
+
+impl Drop for DirectPublicationCompletion {
+    fn drop(&mut self) {
+        if let Some(DirectInviteAction::Claimed(invite)) = self.action.take() {
+            if !invite.is_expired(Instant::now()) {
+                self.handler
+                    .lock_pending_dm_invites()
+                    .entry(self.call_id.clone())
+                    .or_insert(invite);
+            }
+        }
+    }
+}
+
+/// Keep a Muji setup attempt live across commit and the final retirement
+/// write. Dropping an unpublished reply closes it as one failure.
+pub struct MujiPublicationCompletion(Option<CallSetupAttempt>);
+
+impl MujiPublicationCompletion {
+    pub fn complete(mut self) {
+        if let Some(attempt) = self.0.take() {
+            attempt.ok();
+        }
+    }
+}
+
+impl Drop for MujiPublicationCompletion {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.0.take() {
+            attempt.failed(CallSetupFailureReason::MediaPreparationFailed);
+        }
+    }
+}
+
+struct DirectNegotiation {
+    jingle: Jingle,
+    peer: Jid,
+    peer_identity: Identity,
+    self_identity: Identity,
+    claimed_invite: Option<PendingDmInvite>,
+    binding_id: Option<CallBindingId>,
+}
+
+struct MujiNegotiation {
+    jingle: Jingle,
+    room_jid: BareJid,
+    session: SessionBinding,
+    identity: Identity,
+    occupant_session: OccupancySessionGeneration,
+}
+
+enum PreparedJingleKind {
+    Direct(DirectNegotiation),
+    Muji(MujiNegotiation),
+}
+
+impl PreparedJingle {
+    pub fn call_id(&self) -> &CallId {
+        &self.call_id
+    }
+
+    pub fn allow_new(&self) -> bool {
+        match self.kind.as_ref() {
+            Some(PreparedJingleKind::Direct(direct)) => {
+                direct.jingle.action == Action::SessionInitiate
+            }
+            Some(PreparedJingleKind::Muji(_)) => true,
+            None => false,
+        }
+    }
+
+    pub fn muji_room(&self) -> Option<&BareJid> {
+        match self.kind.as_ref() {
+            Some(PreparedJingleKind::Muji(room)) => Some(&room.room_jid),
+            _ => None,
+        }
+    }
+
+    /// The accepted direct invite names an exact call incarnation; a delayed
+    /// accept cannot authorize a successor that reused the same SID.
+    pub fn expected_accept_binding(&self) -> Option<CallBindingId> {
+        match self.kind.as_ref() {
+            Some(PreparedJingleKind::Direct(direct)) => direct.claimed_invite.as_ref()?.binding_id,
+            _ => None,
+        }
+    }
+
+    fn mint_identity(&self) -> Option<&Identity> {
+        match self.kind.as_ref() {
+            Some(PreparedJingleKind::Direct(direct)) => Some(&direct.peer_identity),
+            Some(PreparedJingleKind::Muji(room)) => Some(&room.identity),
+            None => None,
+        }
+    }
+
+    /// Run ownership and quota checks before provider preparation. A
+    /// disabled tenant may continue only an existing binding; the durable
+    /// authority still enforces that binding's drain deadline.
+    pub fn policy_denial(&self, ctx: &StanzaContext<'_>, existing: bool) -> Option<CallsDenial> {
+        let mut policy = *ctx.calls;
+        policy.enabled |= existing;
+        policy
+            .authorize(
+                &*self.handler.sfu,
+                ctx.domain,
+                &self.call_id,
+                self.mint_identity()?,
+            )
+            .err()
+    }
+
+    pub fn reject_policy(mut self, denial: CallsDenial) -> Vec<OutboundEvent> {
+        if let Some(identity) = self.mint_identity() {
+            record_sfu_token_denial(&self.call_id, identity, denial);
+        }
+        if let Some(attempt) = self.attempt.take() {
+            attempt.failed(calls_denial_failure_reason(denial));
+        }
+        match self.kind.as_ref() {
+            Some(PreparedJingleKind::Direct(direct)) => RewriteError::CallsDenied(denial)
+                .into_error_reply(&self.iq, &direct.jingle.sid, &direct.peer),
+            _ => calls_denial_reply(&self.iq, denial),
+        }
+    }
+
+    /// Close the single setup attempt when an interpreter-side admission
+    /// or occupancy check fails. Dropping restores any claimed DM invite.
+    pub fn fail(mut self, reason: CallSetupFailureReason) {
+        if let Some(attempt) = self.attempt.take() {
+            attempt.failed(reason);
+        }
+    }
+
+    /// Resume under the router's exact-binding guard. The selected
+    /// concrete provider is used for every synchronous mint/registration
+    /// in this continuation, not reselected from the manifest.
+    pub fn resume(
+        mut self,
+        ctx: &StanzaContext<'_>,
+        binding_id: CallBindingId,
+        sfu: Arc<dyn SfuService>,
+    ) -> PreparedJinglePublication {
+        let (Some(kind), Some(attempt)) = (self.kind.take(), self.attempt.take()) else {
+            return Vec::new().into();
+        };
+        let mut handler = self.handler.clone();
+        handler.sfu = sfu;
+        // Admission and policy checks have already run against the owning
+        // tenant/router; applying a per-provider room count would ignore
+        // calls on the tenant's other (draining) provider. Keep the TTL.
+        let policy = TenantCallsPolicy {
+            enabled: true,
+            max_concurrent_rooms: None,
+            max_participants_per_room: None,
+            token_ttl: ctx.calls.token_ttl,
+        };
+        match kind {
+            PreparedJingleKind::Direct(mut direct) => {
+                direct.binding_id = Some(binding_id);
+                handler.finish_session_negotiation(
+                    &self.iq,
+                    ctx,
+                    &self.call_id,
+                    attempt,
+                    direct,
+                    &policy,
+                )
+            }
+            PreparedJingleKind::Muji(room) => handler.finish_muji_session_initiate(
+                &self.iq,
+                ctx,
+                &self.call_id,
+                attempt,
+                room,
+                &policy,
+            ),
+        }
+    }
+}
+
+impl Drop for PreparedJingle {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            attempt.failed(CallSetupFailureReason::MediaPreparationFailed);
+        }
+        if let Some(PreparedJingleKind::Direct(direct)) = self.kind.as_mut() {
+            if let Some(invite) = direct.claimed_invite.take() {
+                if !invite.is_expired(Instant::now()) {
+                    self.handler
+                        .lock_pending_dm_invites()
+                        .entry(self.call_id.clone())
+                        .or_insert(invite);
+                }
+            }
+        }
     }
 }
 
@@ -275,6 +534,39 @@ impl IqHandler for JingleHandler {
     }
 
     fn handle(&self, iq: &Iq, ctx: &StanzaContext<'_>) -> Vec<OutboundEvent> {
+        self.handle_inner(iq, ctx, None, None)
+    }
+
+    fn handle_for_binding(&self, iq: &Iq, ctx: &StanzaContext<'_>) -> BindingDispatchOutcome {
+        let mut pending = None;
+        let events = self.handle_inner(iq, ctx, Some(&mut pending), None);
+        match pending {
+            Some(prepared) => BindingDispatchOutcome::Admit(Box::new(prepared)),
+            None => BindingDispatchOutcome::Complete(events),
+        }
+    }
+
+    fn handle_bound_followup(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+        call_id: &CallId,
+        provider: Arc<dyn SfuService>,
+    ) -> Vec<OutboundEvent> {
+        let mut handler = self.clone();
+        handler.sfu = provider;
+        handler.handle_inner(iq, ctx, None, Some(call_id))
+    }
+}
+
+impl JingleHandler {
+    fn handle_inner(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+        pending: Option<&mut Option<PreparedJingle>>,
+        bound_followup: Option<&CallId>,
+    ) -> Vec<OutboundEvent> {
         let Some(jingle_elem) = iq_set_jingle(iq) else {
             return error_reply(
                 iq,
@@ -299,6 +591,18 @@ impl IqHandler for JingleHandler {
         // rejections count the attempted/failed pair together because
         // the per-attempt tracker downstream never gets to open.
         let is_setup = matches!(jingle.action, Action::SessionInitiate);
+        if bound_followup.is_some()
+            && matches!(
+                jingle.action,
+                Action::SessionInitiate | Action::SessionAccept
+            )
+        {
+            return error_reply(
+                iq,
+                DefinedCondition::BadRequest,
+                "credential-bearing Jingle requires durable admission",
+            );
+        }
 
         let Some(peer) = iq.to().cloned() else {
             if is_setup {
@@ -368,7 +672,18 @@ impl IqHandler for JingleHandler {
                     );
                 }
             };
-            return self.handle_muji_jingle(iq, jingle, muji, peer, ctx);
+            if let Some(bound) = bound_followup {
+                if muji
+                    .room
+                    .as_ref()
+                    .and_then(|room| CallId::try_new(room.to_string()).ok())
+                    .as_ref()
+                    != Some(bound)
+                {
+                    return unknown_session_reply(iq);
+                }
+            }
+            return self.handle_muji_jingle(iq, jingle, muji, peer, ctx, pending);
         }
 
         // XEP-0166 identifies every action after the session-initiate by
@@ -377,7 +692,7 @@ impl IqHandler for JingleHandler {
         // room through the session recorded at session-initiate.
         if jingle.action != Action::SessionInitiate && peer.to_bare() == calls_mixer_jid(ctx.domain)
         {
-            return self.handle_mixer_session_action(iq, jingle, ctx);
+            return self.handle_mixer_session_action(iq, jingle, ctx, bound_followup);
         }
 
         match jingle.action {
@@ -402,16 +717,20 @@ impl IqHandler for JingleHandler {
                         "session-initiate rate limit exceeded",
                     );
                 }
-                self.handle_session_negotiation(iq, jingle, peer, ctx)
+                self.handle_session_negotiation(iq, jingle, peer, ctx, pending)
             }
-            Action::SessionAccept => self.handle_session_negotiation(iq, jingle, peer, ctx),
+            Action::SessionAccept => {
+                self.handle_session_negotiation(iq, jingle, peer, ctx, pending)
+            }
             // The terminate limiter is charged INSIDE the handler, only
             // on the authorized mutating branches: charging before
             // validation would let one resource exhaust the shared
             // bare-JID bucket with syntactically valid unknown-session
             // terminates and starve a legitimate hangup from another
             // resource of the same account (#1612 review round 8).
-            Action::SessionTerminate => self.handle_session_terminate(iq, jingle, peer, ctx),
+            Action::SessionTerminate => {
+                self.handle_session_terminate(iq, jingle, peer, ctx, bound_followup)
+            }
             Action::SessionInfo
             | Action::TransportInfo
             | Action::ContentAdd
@@ -437,9 +756,10 @@ impl JingleHandler {
     pub(in crate::protocol::handlers::jingle) fn handle_session_negotiation(
         &self,
         iq: &Iq,
-        mut jingle: Jingle,
+        jingle: Jingle,
         peer: Jid,
         ctx: &StanzaContext<'_>,
+        pending: Option<&mut Option<PreparedJingle>>,
     ) -> Vec<OutboundEvent> {
         let attempt =
             CallSetupAttempt::open(matches!(jingle.action, Action::SessionInitiate), ctx.tenant);
@@ -491,11 +811,6 @@ impl JingleHandler {
                 );
             }
         };
-        // #1452 correlation key: derived from the LiveKit room name
-        // the client and the inbound webhook both already know, so all
-        // three vantage points join on one bounded, non-PII value.
-        let correlation = CallCorrelationId::for_call(&call_id);
-
         let self_identity = Identity::from_jid(ctx.full_jid.clone());
         let claimed_invite = if jingle.action == Action::SessionAccept {
             let mut pending = self.lock_pending_dm_invites();
@@ -528,17 +843,119 @@ impl JingleHandler {
             None
         };
 
+        let direct = DirectNegotiation {
+            jingle,
+            peer,
+            peer_identity,
+            self_identity,
+            claimed_invite,
+            binding_id: None,
+        };
+        if let Some(pending) = pending {
+            // Validate every transport before admission can reserve a
+            // binding. A negotiation without media cannot start a call.
+            let invalid = direct
+                .jingle
+                .contents
+                .iter()
+                .find_map(|content| validate_transport_placeholder(content).err());
+            let empty = direct.jingle.contents.is_empty();
+            let sid = direct.jingle.sid.clone();
+            let peer = direct.peer.clone();
+            let prepared = PreparedJingle {
+                handler: self.clone(),
+                iq: iq.clone(),
+                call_id,
+                attempt: Some(attempt),
+                kind: Some(PreparedJingleKind::Direct(direct)),
+            };
+            if empty {
+                prepared.fail(CallSetupFailureReason::BadRequest);
+                return error_reply(
+                    iq,
+                    DefinedCondition::BadRequest,
+                    "Jingle negotiation requires at least one content",
+                );
+            }
+            if let Some(reason) = invalid {
+                prepared.fail(reason.setup_failure_reason());
+                return reason.into_error_reply(iq, &sid, &peer);
+            }
+            *pending = Some(prepared);
+            return Vec::new();
+        }
+
+        let publication =
+            self.finish_session_negotiation(iq, ctx, &call_id, attempt, direct, ctx.calls);
+        if let Some(completion) = publication.direct_completion {
+            completion.complete();
+        }
+        publication.events
+    }
+
+    fn finish_session_negotiation(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+        call_id: &CallId,
+        attempt: CallSetupAttempt,
+        direct: DirectNegotiation,
+        policy: &TenantCallsPolicy,
+    ) -> PreparedJinglePublication {
+        let DirectNegotiation {
+            mut jingle,
+            peer,
+            peer_identity,
+            self_identity,
+            claimed_invite,
+            binding_id,
+        } = direct;
+        let correlation = CallCorrelationId::for_call(call_id);
+
+        // The invite was checked and claimed before asynchronous admission;
+        // do not mint if it expired or a newer initiate superseded it.
+        if claimed_invite.as_ref().is_some_and(|invite| {
+            invite.binding_id != binding_id
+                || invite.is_expired(Instant::now())
+                || self.lock_pending_dm_invites().contains_key(call_id)
+        }) {
+            attempt.failed(CallSetupFailureReason::NotAuthorized);
+            return error_reply(
+                iq,
+                DefinedCondition::Forbidden,
+                "Jingle responder was superseded before this accept completed",
+            )
+            .into();
+        }
+        if self_identity.as_jid() != ctx.full_jid {
+            if let Some(invite) = claimed_invite {
+                self.lock_pending_dm_invites()
+                    .entry(call_id.clone())
+                    .or_insert(invite);
+            }
+            attempt.failed(CallSetupFailureReason::NotAuthorized);
+            return error_reply(
+                iq,
+                DefinedCondition::Forbidden,
+                "Jingle resource changed before publication",
+            )
+            .into();
+        }
+
         // One join token per stanza, shared across contents (#1142).
         // 1:1 peers are symmetric, mutually-consenting participants:
         // full grants by construction, no role model applies.
         if let Err(reason) = rewrite_contents_transport(
             &mut jingle.contents,
-            &call_id,
+            call_id,
             &correlation,
             &peer_identity,
             MediaCapabilities::direct_call_peer(),
             &*self.sfu,
-            TenantCalls::of(ctx),
+            TenantCalls {
+                domain: ctx.domain,
+                policy,
+            },
         ) {
             if let Some(invite) = claimed_invite.clone() {
                 let mut pending = self.lock_pending_dm_invites();
@@ -549,16 +966,17 @@ impl JingleHandler {
             // session-initiate to `peer`, so the Jingle-level
             // rejection must appear from that peer resource,
             // not from the requester back to itself.
-            return reason.into_error_reply(iq, &jingle.sid, &peer);
+            return reason.into_error_reply(iq, &jingle.sid, &peer).into();
         }
 
-        if claimed_invite.is_some() && self.lock_pending_dm_invites().contains_key(&call_id) {
+        if claimed_invite.is_some() && self.lock_pending_dm_invites().contains_key(call_id) {
             attempt.failed(CallSetupFailureReason::NotAuthorized);
             return error_reply(
                 iq,
                 DefinedCondition::Forbidden,
                 "Jingle responder was superseded before this accept completed",
-            );
+            )
+            .into();
         }
 
         // Register the authenticated sender and, for the initial
@@ -566,17 +984,16 @@ impl JingleHandler {
         // The pending full-JID invite is the later session-accept
         // authorization proof; the SFU registry is accounting and
         // token revocation state only.
-        self.sfu.register_call_participant(&call_id, &self_identity);
-        if jingle.action == Action::SessionInitiate {
-            revoke_other_dm_participants(&*self.sfu, &call_id, &self_identity, &peer_identity);
-            self.sfu.register_call_participant(&call_id, &peer_identity);
-            let mut pending = self.lock_pending_dm_invites();
-            prune_expired_pending_dm_invites(&mut pending);
-            pending.insert(
-                call_id.clone(),
-                PendingDmInvite::new(self_identity.clone(), peer_identity.clone()),
-            );
-        }
+        self.sfu.register_call_participant(call_id, &self_identity);
+        let invite_action = if jingle.action == Action::SessionInitiate {
+            revoke_other_dm_participants(&*self.sfu, call_id, &self_identity, &peer_identity);
+            self.sfu.register_call_participant(call_id, &peer_identity);
+            let mut invite = PendingDmInvite::new(self_identity.clone(), peer_identity.clone());
+            invite.binding_id = binding_id;
+            Some(DirectInviteAction::Install(invite))
+        } else {
+            claimed_invite.map(DirectInviteAction::Claimed)
+        };
 
         // Stamp the forwarded stanza's `from` with the authenticated
         // JID — never trust the client-supplied `iq.from`.
@@ -588,14 +1005,22 @@ impl JingleHandler {
             payload: forwarded_elem,
         };
 
-        vec![OutboundEvent::RouteToConnection {
-            jid: forwarded_iq
-                .to()
-                .cloned()
-                .unwrap_or_else(|| ctx.full_jid.clone().into()),
-            stanza: Box::new(Stanza::Iq(Box::new(forwarded_iq))),
-            call_setup: attempt.handed_to_router(),
-        }]
+        PreparedJinglePublication {
+            muji_completion: None,
+            direct_completion: invite_action.map(|action| DirectPublicationCompletion {
+                handler: self.clone(),
+                call_id: call_id.clone(),
+                action: Some(action),
+            }),
+            events: vec![OutboundEvent::RouteToConnection {
+                jid: forwarded_iq
+                    .to()
+                    .cloned()
+                    .unwrap_or_else(|| ctx.full_jid.clone().into()),
+                stanza: Box::new(Stanza::Iq(Box::new(forwarded_iq))),
+                call_setup: attempt.handed_to_router(),
+            }],
+        }
     }
 
     /// Handle a Muji-bearing Jingle stanza (XEP-0272 §Joining + a
@@ -629,6 +1054,7 @@ impl JingleHandler {
         muji: Muji,
         peer: Jid,
         ctx: &StanzaContext<'_>,
+        pending: Option<&mut Option<PreparedJingle>>,
     ) -> Vec<OutboundEvent> {
         // The mixer JID is `calls.<server-domain>`. Reject Muji
         // sessions addressed elsewhere so a malicious client can't
@@ -711,7 +1137,7 @@ impl JingleHandler {
             );
         }
 
-        self.dispatch_muji_action(iq, jingle, room_jid, ctx, attempt)
+        self.dispatch_muji_action(iq, jingle, room_jid, ctx, attempt, pending)
     }
 
     /// Resolve a plain (`<muji/>`-less) follow-up to the mixer through
@@ -722,16 +1148,23 @@ impl JingleHandler {
         iq: &Iq,
         jingle: Jingle,
         ctx: &StanzaContext<'_>,
+        bound_followup: Option<&CallId>,
     ) -> Vec<OutboundEvent> {
         let Some(room_jid) = self.resolve_mixer_session(ctx.full_jid, &jingle.sid.0) else {
             return unknown_session_reply(iq);
         };
+        if bound_followup
+            .is_some_and(|bound| CallId::try_new(room_jid.to_string()).ok().as_ref() != Some(bound))
+        {
+            return unknown_session_reply(iq);
+        }
         self.dispatch_muji_action(
             iq,
             jingle,
             room_jid,
             ctx,
             CallSetupAttempt::open(false, ctx.tenant),
+            None,
         )
     }
 
@@ -793,10 +1226,11 @@ impl JingleHandler {
         room_jid: BareJid,
         ctx: &StanzaContext<'_>,
         attempt: CallSetupAttempt,
+        pending: Option<&mut Option<PreparedJingle>>,
     ) -> Vec<OutboundEvent> {
         match jingle.action {
             Action::SessionInitiate => {
-                self.handle_muji_session_initiate(iq, jingle, room_jid, ctx, attempt)
+                self.handle_muji_session_initiate(iq, jingle, room_jid, ctx, attempt, pending)
             }
             // The terminate limiter is charged INSIDE the handler on the
             // authorized mutating branch only (#1612 review round 10):
@@ -848,10 +1282,11 @@ impl JingleHandler {
     pub(in crate::protocol::handlers::jingle) fn handle_muji_session_initiate(
         &self,
         iq: &Iq,
-        mut jingle: Jingle,
+        jingle: Jingle,
         room_jid: BareJid,
         ctx: &StanzaContext<'_>,
         attempt: CallSetupAttempt,
+        pending: Option<&mut Option<PreparedJingle>>,
     ) -> Vec<OutboundEvent> {
         // XEP-0166 §7.2 requires at least one content definition,
         // including when XEP-0272 associates the session with a room.
@@ -909,8 +1344,6 @@ impl JingleHandler {
                 );
             }
         };
-        let correlation = CallCorrelationId::for_call(&call_id);
-
         // Identity is the authenticated full JID. A Muji
         // session-initiate from alice@waddle.test/desktop mints a
         // token for THAT resource specifically, so alice/mobile
@@ -934,7 +1367,7 @@ impl JingleHandler {
         // than minting a listen-only token: a subscribe-capable JWT
         // still admits the holder to the room's media and would let an
         // unverified caller listen in.
-        let Some(capabilities) = ctx.media_capabilities else {
+        if ctx.media_capabilities.is_none() {
             record_sfu_token_authorization_denial(&room_jid, &ctx.full_jid.to_bare());
             attempt.failed(CallSetupFailureReason::NotAuthorized);
             return error_reply(
@@ -942,18 +1375,10 @@ impl JingleHandler {
                 DefinedCondition::Forbidden,
                 "Muji join was not authorized: no MUC membership decision accompanied this request",
             );
-        };
+        }
         let Some(occupant_session) = ctx.occupant_session else {
             attempt.failed(CallSetupFailureReason::MembershipCheckFailed);
             return error_reply(iq, DefinedCondition::InternalServerError, "internal error");
-        };
-        let Some(expected) = ctx.participant_registration else {
-            attempt.failed(CallSetupFailureReason::MembershipCheckFailed);
-            return error_reply(
-                iq,
-                DefinedCondition::InternalServerError,
-                "missing SFU authorization context",
-            );
         };
         for content in &jingle.contents {
             if let Err(reason) = validate_transport_placeholder(content) {
@@ -961,16 +1386,83 @@ impl JingleHandler {
                 return reason.into_error_reply(iq, &jingle.sid, &mixer_jid);
             }
         }
-        if let Err(denial) = ctx
-            .calls
-            .authorize(&*self.sfu, ctx.domain, &call_id, &identity)
-        {
-            record_sfu_token_denial(&call_id, &identity, denial);
+        let room = MujiNegotiation {
+            jingle,
+            room_jid,
+            session,
+            identity,
+            occupant_session,
+        };
+        if let Some(pending) = pending {
+            *pending = Some(PreparedJingle {
+                handler: self.clone(),
+                iq: iq.clone(),
+                call_id,
+                attempt: Some(attempt),
+                kind: Some(PreparedJingleKind::Muji(room)),
+            });
+            return Vec::new();
+        }
+        let publication =
+            self.finish_muji_session_initiate(iq, ctx, &call_id, attempt, room, ctx.calls);
+        if let Some(completion) = publication.muji_completion {
+            completion.complete();
+        }
+        publication.events
+    }
+
+    fn finish_muji_session_initiate(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+        call_id: &CallId,
+        attempt: CallSetupAttempt,
+        room: MujiNegotiation,
+        policy: &TenantCallsPolicy,
+    ) -> PreparedJinglePublication {
+        let MujiNegotiation {
+            mut jingle,
+            room_jid,
+            session,
+            identity,
+            occupant_session,
+        } = room;
+        if identity.as_jid() != ctx.full_jid || ctx.occupant_session != Some(occupant_session) {
+            attempt.failed(CallSetupFailureReason::MembershipCheckFailed);
+            return error_reply(
+                iq,
+                DefinedCondition::Forbidden,
+                "occupant session changed before token publication",
+            )
+            .into();
+        }
+        let Some(capabilities) = ctx.media_capabilities else {
+            attempt.failed(CallSetupFailureReason::NotAuthorized);
+            return error_reply(
+                iq,
+                DefinedCondition::Forbidden,
+                "Muji join was not authorized",
+            )
+            .into();
+        };
+        let Some(expected) = ctx.participant_registration else {
+            attempt.failed(CallSetupFailureReason::MembershipCheckFailed);
+            return error_reply(
+                iq,
+                DefinedCondition::InternalServerError,
+                "missing SFU authorization context",
+            )
+            .into();
+        };
+        let correlation = CallCorrelationId::for_call(call_id);
+        let mixer_jid: Jid = calls_mixer_jid(ctx.domain).into();
+        if let Err(denial) = policy.authorize(&*self.sfu, ctx.domain, call_id, &identity) {
+            record_sfu_token_denial(call_id, &identity, denial);
             attempt.failed(calls_denial_failure_reason(denial));
-            return calls_denial_reply(iq, denial);
+            return calls_denial_reply(iq, denial).into();
         }
         match self.sfu.issue_join_token_with_session_ttl(
-            &call_id,
+            call_id,
             &identity,
             capabilities,
             SessionPublication {
@@ -978,10 +1470,10 @@ impl JingleHandler {
                 occupant: occupant_session,
                 expected,
             },
-            ctx.calls.token_ttl,
+            policy.token_ttl,
         ) {
             Ok(Some(token)) => {
-                record_sfu_token_minted(&call_id, &correlation, &identity);
+                record_sfu_token_minted(call_id, &correlation, &identity);
                 apply_issued_transport(&mut jingle.contents, token);
             }
             Ok(None) => {
@@ -990,12 +1482,15 @@ impl JingleHandler {
                     iq,
                     DefinedCondition::Forbidden,
                     "occupant session changed during authorization; please retry",
-                );
+                )
+                .into();
             }
             Err(error) => {
-                record_sfu_token_mint_failure(&call_id, &correlation, &identity, &error);
+                record_sfu_token_mint_failure(call_id, &correlation, &identity, &error);
                 attempt.failed(RewriteError::SfuFailed.setup_failure_reason());
-                return RewriteError::SfuFailed.into_error_reply(iq, &jingle.sid, &mixer_jid);
+                return RewriteError::SfuFailed
+                    .into_error_reply(iq, &jingle.sid, &mixer_jid)
+                    .into();
             }
         }
 
@@ -1070,11 +1565,14 @@ impl JingleHandler {
         };
 
         self.record_mixer_session(ctx.full_jid, &jingle_sid, &room_for_session);
-        attempt.ok();
-        vec![
-            OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(ack)))),
-            OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(session_accept)))),
-        ]
+        PreparedJinglePublication {
+            muji_completion: Some(MujiPublicationCompletion(Some(attempt))),
+            direct_completion: None,
+            events: vec![
+                OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(ack)))),
+                OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(session_accept)))),
+            ],
+        }
     }
 
     pub(in crate::protocol::handlers::jingle) fn handle_muji_session_terminate(
@@ -1291,6 +1789,7 @@ impl JingleHandler {
         jingle: Jingle,
         peer: Jid,
         ctx: &StanzaContext<'_>,
+        bound_followup: Option<&CallId>,
     ) -> Vec<OutboundEvent> {
         let Ok(peer_full) = peer.clone().try_into_full() else {
             return error_reply(
@@ -1307,6 +1806,7 @@ impl JingleHandler {
         let candidates: Vec<CallId> = [ctx_bare, peer_bare]
             .into_iter()
             .filter_map(|initiator_bare| scoped_call_id(&initiator_bare, &jingle.sid.0).ok())
+            .filter(|candidate| bound_followup.is_none_or(|bound| candidate == bound))
             .collect();
 
         // Case 1: the fully-live session — both parties registered.
@@ -1510,10 +2010,7 @@ pub(in crate::protocol::handlers::jingle) fn resolve_muji_initiator(
 /// calls that never connected still carry the shared correlation id —
 /// changing this format requires changing the client twin, and the
 /// cross-pinned digest tests on both sides fail until they agree.
-pub(in crate::protocol::handlers::jingle) fn scoped_call_id(
-    initiator_bare: &BareJid,
-    sid: &str,
-) -> Result<CallId, SfuError> {
+pub fn scoped_call_id(initiator_bare: &BareJid, sid: &str) -> Result<CallId, SfuError> {
     CallId::try_new(format!("{}::{}", initiator_bare, sid))
 }
 
@@ -1774,15 +2271,6 @@ pub(in crate::protocol::handlers::jingle) struct TenantCalls<'a> {
     policy: &'a TenantCallsPolicy,
 }
 
-impl<'a> TenantCalls<'a> {
-    pub(in crate::protocol::handlers::jingle) fn of(ctx: &StanzaContext<'a>) -> Self {
-        Self {
-            domain: ctx.domain,
-            policy: ctx.calls,
-        }
-    }
-}
-
 fn record_sfu_token_denial(call_id: &CallId, identity: &Identity, denial: CallsDenial) {
     tracing::warn!(
         room = %call_id.as_str(),
@@ -1892,9 +2380,7 @@ pub(in crate::protocol::handlers::jingle) fn terminate_ack(original: &Iq) -> Vec
 /// live session (duplicate terminate, terminate glare, long-dead
 /// session). Deliberately NOT `<forbidden/>` (#1131) — nothing was
 /// torn down and repeating the request changes nothing.
-pub(in crate::protocol::handlers::jingle) fn unknown_session_reply(
-    original: &Iq,
-) -> Vec<OutboundEvent> {
+pub fn unknown_session_reply(original: &Iq) -> Vec<OutboundEvent> {
     let mut error = StanzaError::new(
         ErrorType::Cancel,
         DefinedCondition::ItemNotFound,

@@ -92,6 +92,7 @@ pub(crate) async fn enqueue_call_thread_end_retry(
         }
     };
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id,
         target: TeardownTarget::CallThreadEndRetry {
             room_jid: room_jid.clone(),
@@ -106,15 +107,12 @@ pub(crate) async fn enqueue_call_thread_end_retry(
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
         session: None,
     };
-    let store = &state.deps.protocol.call_teardown_outbox;
-    let persistence = &state.deps.protocol.call_teardown_persistence;
-    if let Err(error) = store.enqueue(intent.clone()).await {
+    if let Err(error) = crate::call_teardown_outbox::enqueue_for_call(state, intent).await {
         warn!(
             room = %room_jid,
             %error,
             "failed to persist call-thread completion retry; retrying asynchronously"
         );
-        persistence.retry_batch(vec![intent]);
         return Err(error);
     }
     Ok(())
@@ -152,6 +150,25 @@ pub(crate) async fn maybe_broadcast_call_thread_ended_for(
     state: &WebSocketState,
     room_jid: &BareJid,
     expected_thread: Option<CallThreadCompletionFence<'_>>,
+) -> WebhookEffectOutcome {
+    complete_thread(state, room_jid, expected_thread, None).await
+}
+
+/// A terminal actor-only sweep may complete its old thread, but cannot
+/// probe a replacement media provider or finish a successor's thread.
+pub(crate) async fn maybe_broadcast_terminal_call_thread_ended(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    binding_id: waddle_sfu::CallBindingId,
+) -> WebhookEffectOutcome {
+    complete_thread(state, room_jid, None, Some(binding_id)).await
+}
+
+async fn complete_thread(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    expected_thread: Option<CallThreadCompletionFence<'_>>,
+    terminal_binding_id: Option<waddle_sfu::CallBindingId>,
 ) -> WebhookEffectOutcome {
     // A processing delivery is deliberately re-executed. Serialize this
     // final call-thread effect so overlapping attempts cannot both clone the
@@ -196,7 +213,42 @@ pub(crate) async fn maybe_broadcast_call_thread_ended_for(
                 return complete_call_thread_from_fence(state, room_jid, fence).await;
             }
         }
-        if !sfu.participants_for_call(&call_id).is_empty() {
+        if let Some(binding_id) = terminal_binding_id {
+            let Some(manager) = state.deps.app_state.call_binding_manager() else {
+                return WebhookEffectOutcome::Stale;
+            };
+            match manager.binding(&call_id, binding_id).await {
+                Ok(Some(binding)) if binding.end.is_some() => {}
+                Ok(_) => return WebhookEffectOutcome::Stale,
+                Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+            }
+            match manager.resolve_existing(&call_id).await {
+                Ok(None) => {}
+                Ok(Some(_)) => return WebhookEffectOutcome::Stale,
+                Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+            }
+        } else if let Some(manager) = state.deps.app_state.call_binding_manager() {
+            match manager.resolve_existing(&call_id).await {
+                Ok(Some(binding)) => {
+                    let Some(provider) = manager.router().bound_sfu(&call_id, binding.id) else {
+                        return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
+                    };
+                    match provider.teardown_executor.live_room_occupancy(&call_id).await {
+                        Ok(occupancy) if !occupancy.waddle.is_empty() => return WebhookEffectOutcome::Completed,
+                        Ok(_) => {
+                            // The authoritative lookup may have overlapped a
+                            // replacement call; do not finish that call's thread.
+                            if manager.router().binding_id(&call_id) != Some(binding.id) {
+                                return WebhookEffectOutcome::Stale;
+                            }
+                        }
+                        Err(_) => return WebhookEffectOutcome::Retryable("provider_presence_unknown"),
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+            }
+        } else if !sfu.participants_for_call(&call_id).is_empty() {
             return WebhookEffectOutcome::Completed;
         }
         let Some(active) = live_active else {

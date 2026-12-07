@@ -6,7 +6,7 @@ use std::fmt;
 
 use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
-use waddle_sfu::{ApiKey, CallId, WebsocketUrl};
+use waddle_sfu::{ApiKey, CallId, RoomSid, WebsocketUrl};
 
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -176,6 +176,16 @@ pub struct CallBinding {
     pub provider_id: ProviderId,
     pub started_at_ms: i64,
     pub end: Option<BindingEnd>,
+    /// A durable forced-drain fence. The room cannot be opened by another
+    /// incarnation until the provider's termination has been confirmed.
+    pub termination_requested_at_ms: Option<i64>,
+    /// Provider room incarnation observed from an authenticated participant
+    /// carrying evidence of this exact durable binding.
+    pub observed_room_sid: Option<RoomSid>,
+    /// Advances strictly per accepted admission, even when two requests
+    /// share the same wall-clock millisecond. Fences a late absence probe
+    /// against a newer admission of the same durable incarnation.
+    pub last_admitted_at_ms: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -194,6 +204,8 @@ pub enum CallBindingError {
     NoAcceptingProvider,
     #[error("the call's SFU has reached its drain deadline")]
     DrainDeadlineReached,
+    #[error("the call's SFU termination is in progress")]
+    TerminationInProgress,
 }
 
 /// Tenant-local durable store. Select this handle through the call's owning
@@ -206,7 +218,7 @@ pub struct CallBindingStore {
 
 const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms";
 const BINDING_COLUMNS: &str =
-    "binding_id, call_id, provider_id, started_at_ms, ended_at_ms, end_reason";
+    "binding_id, call_id, provider_id, started_at_ms, ended_at_ms, end_reason, termination_requested_at_ms, observed_room_sid, last_admitted_at_ms";
 
 impl CallBindingStore {
     pub fn new(db: Database) -> Self {
@@ -289,24 +301,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<CallBinding, CallBindingError> {
-        if now_ms < 0 {
-            return Err(CallBindingError::InvalidTime);
-        }
-        if let Some(existing) = first_binding(tx.query(
-            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL"),
-            crate::db_params![call_id.as_str()],
-        ).await?).await? {
-            let provider = first_provider(tx.query(
-                &format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?"),
-                crate::db_params![existing.provider_id.to_string()],
-            ).await?).await?.ok_or(CallBindingError::InvalidRecord)?;
-            match provider.state {
-                ProviderState::Draining { deadline_ms } if deadline_ms <= now_ms => {
-                    return Err(CallBindingError::DrainDeadlineReached);
-                }
-                ProviderState::Retired => return Err(CallBindingError::InvalidRecord),
-                _ => {}
-            }
+        if let Some(existing) = Self::admit_existing(tx, call_id, now_ms).await? {
             return Ok(existing);
         }
         let provider = first_provider(
@@ -322,8 +317,8 @@ impl CallBindingStore {
         .ok_or(CallBindingError::NoAcceptingProvider)?;
         let id = BindingId::from_uuid(Uuid::new_v4());
         tx.execute(
-            "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms) VALUES (?, ?, ?, ?)",
-            crate::db_params![id.to_string(), call_id.as_str(), provider.id.to_string(), now_ms],
+            "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES (?, ?, ?, ?, ?)",
+            crate::db_params![id.to_string(), call_id.as_str(), provider.id.to_string(), now_ms, now_ms],
         ).await?;
         Ok(CallBinding {
             id,
@@ -331,11 +326,125 @@ impl CallBindingStore {
             provider_id: provider.id,
             started_at_ms: now_ms,
             end: None,
+            termination_requested_at_ms: None,
+            observed_room_sid: None,
+            last_admitted_at_ms: now_ms,
         })
     }
 
-    /// End exactly the addressed incarnation. A late callback for an ended
-    /// binding is a no-op, including after the same room name is rebound.
+    /// Admit only an existing incumbent in this write transaction. This
+    /// is also used when tenant policy refuses new calls; it cannot race a
+    /// terminal transition into accidentally starting another incarnation.
+    pub async fn admit_existing(
+        tx: &mut Transaction<'_>,
+        call_id: &CallId,
+        now_ms: i64,
+    ) -> Result<Option<CallBinding>, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let Some(mut existing) = first_binding(tx.query(
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL"),
+            crate::db_params![call_id.as_str()],
+        ).await?).await? else { return Ok(None) };
+        if existing.termination_requested_at_ms.is_some() {
+            return Err(CallBindingError::TerminationInProgress);
+        }
+        let provider = first_provider(
+            tx.query(
+                &format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?"),
+                crate::db_params![existing.provider_id.to_string()],
+            )
+            .await?,
+        )
+        .await?
+        .ok_or(CallBindingError::InvalidRecord)?;
+        match provider.state {
+            ProviderState::Draining { deadline_ms } if deadline_ms <= now_ms => {
+                return Err(CallBindingError::DrainDeadlineReached);
+            }
+            ProviderState::Retired => return Err(CallBindingError::InvalidRecord),
+            _ => {}
+        }
+        let next_admission = now_ms.max(
+            existing
+                .last_admitted_at_ms
+                .checked_add(1)
+                .ok_or(CallBindingError::InvalidTime)?,
+        );
+        if tx.execute(
+            "UPDATE call_sfu_bindings SET last_admitted_at_ms=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND last_admitted_at_ms=?",
+            crate::db_params![next_admission, existing.id.to_string(), existing.last_admitted_at_ms],
+        ).await? != 1 {
+            return Err(CallBindingError::InvalidRecord);
+        }
+        existing.last_admitted_at_ms = next_admission;
+        Ok(Some(existing))
+    }
+
+    /// Claim the deadline transition exactly once, checking the provider's
+    /// durable state in this transaction. A reactivation that won before
+    /// this CAS cancels an unclaimed deadline; reactivation after the CAS
+    /// cannot undo the ending fence.
+    pub async fn begin_due_drain(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
+            crate::db_params![now_ms, binding_id.to_string(), now_ms],
+        ).await? == 1)
+    }
+
+    /// Record the first authenticated room-incarnation observation for an
+    /// exact binding. The caller must already have validated binding evidence
+    /// from the participant's authenticated token metadata. A different or
+    /// stale SID cannot overwrite an existing proof.
+    pub async fn observe_room(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        room_sid: &RoomSid,
+    ) -> Result<bool, CallBindingError> {
+        if tx.execute(
+            "UPDATE call_sfu_bindings SET observed_room_sid=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND observed_room_sid IS NULL",
+            crate::db_params![room_sid.as_str(), binding_id.to_string()],
+        ).await? == 1 {
+            return Ok(true);
+        }
+        Ok(Self::binding_in(tx, binding_id)
+            .await?
+            .is_some_and(|binding| {
+                binding.end.is_none()
+                    && binding.termination_requested_at_ms.is_none()
+                    && binding.observed_room_sid.as_ref() == Some(room_sid)
+            }))
+    }
+
+    /// A provider room_finished event can end only the observed SID of
+    /// this exact current binding, and cannot release a forced drain.
+    pub async fn end_observed_room(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        room_sid: &RoomSid,
+        expected_admission_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason='completed' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND observed_room_sid=? AND last_admitted_at_ms=?",
+            crate::db_params![now_ms, binding_id.to_string(), room_sid.as_str(), expected_admission_ms],
+        ).await? == 1)
+    }
+
+    /// End exactly the addressed incarnation after ordinary provider
+    /// completion. A late callback is a no-op. A pending forced drain is
+    /// completed only by its worker after the provider operation confirms.
     pub async fn end(
         tx: &mut Transaction<'_>,
         binding_id: BindingId,
@@ -346,8 +455,43 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL",
+            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL",
             crate::db_params![now_ms, reason.as_str(), binding_id.to_string()],
+        ).await? == 1)
+    }
+
+    /// The caller must have confirmed the forced termination on the exact
+    /// bound SFU while holding this transaction's write lock.
+    pub async fn end_drained(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason='sfu_drained' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL",
+            crate::db_params![now_ms, binding_id.to_string()],
+        ).await? == 1)
+    }
+
+    /// End an unobserved binding only after its initial JWT window expired,
+    /// no admission refreshed the revision, and the exact provider confirmed
+    /// absence while this write transaction prevented name reuse.
+    pub async fn end_unused(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        expected_admission_ms: i64,
+        cutoff_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 || cutoff_ms > now_ms {
+            return Err(CallBindingError::InvalidTime);
+        }
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=? AND last_admitted_at_ms<=?",
+            crate::db_params![now_ms, binding_id.to_string(), expected_admission_ms, cutoff_ms],
         ).await? == 1)
     }
 
@@ -378,6 +522,20 @@ impl CallBindingStore {
         let conn = self.db.guard().await?;
         first_binding(
             conn.query(
+                &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE binding_id=?"),
+                crate::db_params![id.to_string()],
+            )
+            .await?,
+        )
+        .await
+    }
+
+    pub async fn binding_in(
+        tx: &mut Transaction<'_>,
+        id: BindingId,
+    ) -> Result<Option<CallBinding>, CallBindingError> {
+        first_binding(
+            tx.query(
                 &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE binding_id=?"),
                 crate::db_params![id.to_string()],
             )
@@ -425,8 +583,19 @@ impl CallBindingStore {
     pub async fn due_bindings(&self, now_ms: i64) -> Result<Vec<CallBinding>, CallBindingError> {
         let conn = self.db.guard().await?;
         all_bindings(conn.query(
-            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?) ORDER BY started_at_ms, binding_id"),
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND (termination_requested_at_ms IS NOT NULL OR provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)) ORDER BY started_at_ms, binding_id"),
             crate::db_params![now_ms],
+        ).await?).await
+    }
+
+    pub async fn absence_candidates_before(
+        &self,
+        cutoff_ms: i64,
+    ) -> Result<Vec<CallBinding>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        all_bindings(conn.query(
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms<=? ORDER BY last_admitted_at_ms, binding_id"),
+            crate::db_params![cutoff_ms],
         ).await?).await
     }
 }
@@ -515,11 +684,32 @@ fn decode_binding(row: &Row) -> Result<CallBinding, CallBindingError> {
         }),
         _ => return Err(CallBindingError::InvalidRecord),
     };
+    let termination_requested_at_ms: Option<i64> = row.get(6)?;
+    if termination_requested_at_ms.is_some_and(|requested| {
+        requested < started_at_ms
+            || end.is_some_and(|end| {
+                end.ended_at_ms < requested || end.reason != BindingEndReason::SfuDrained
+            })
+    }) {
+        return Err(CallBindingError::InvalidRecord);
+    }
+    let observed_room_sid = row
+        .get::<Option<String>>(7)?
+        .map(RoomSid::try_new)
+        .transpose()
+        .map_err(|_| CallBindingError::InvalidRecord)?;
+    let last_admitted_at_ms: i64 = row.get(8)?;
+    if last_admitted_at_ms < started_at_ms {
+        return Err(CallBindingError::InvalidRecord);
+    }
     Ok(CallBinding {
         id,
         call_id,
         provider_id,
         started_at_ms,
         end,
+        termination_requested_at_ms,
+        observed_room_sid,
+        last_admitted_at_ms,
     })
 }

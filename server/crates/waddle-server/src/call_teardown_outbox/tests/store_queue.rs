@@ -47,6 +47,7 @@ async fn enqueue_round_trip_preserves_occupant_generation() {
     let store = store("call-teardown-round-trip-occupant").await;
     let occupant = occupant_generation();
     let intent = CallTeardownIntent {
+        binding_id: None,
         occupant: Some(occupant),
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
         ..participant_intent()
@@ -174,6 +175,7 @@ async fn differing_unbound_policy_preserves_confirmed_departure_authority() {
     let store = store("call-teardown-dedupe-policy").await;
     let keep = participant_intent_with_occupant();
     let teardown = CallTeardownIntent {
+        binding_id: None,
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::TearDown,
         ..keep.clone()
     };
@@ -207,6 +209,7 @@ async fn differing_fence_evidence_inserts_a_second_queued_row() {
     let store = store("call-teardown-dedupe-fenced").await;
     let first = participant_intent();
     let second = CallTeardownIntent {
+        binding_id: None,
         generation: Some(CallGeneration::try_from(2).unwrap()),
         occupant: None,
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
@@ -398,6 +401,7 @@ async fn a_new_store_over_the_same_pool_drains_enqueued_work() {
 async fn muji_presence_clear_round_trips_with_typed_participant_sid() {
     let store = store("call-teardown-muji").await;
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@conference.example.test").unwrap(),
         target: TeardownTarget::MujiPresenceClear {
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
@@ -421,8 +425,10 @@ async fn muji_presence_clear_round_trips_with_typed_participant_sid() {
 async fn muji_room_sweep_round_trips_with_webhook_room_sid() {
     let store = store("call-teardown-muji-room-sweep").await;
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@conference.example.test").unwrap(),
         target: TeardownTarget::MujiRoomSweep {
+            expected_admission_ms: None,
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
         },
         generation: None,
@@ -441,6 +447,7 @@ async fn muji_room_sweep_round_trips_with_webhook_room_sid() {
 async fn muji_presence_clear_dedupe_is_exact_match_on_participant_sid() {
     let store = store("call-teardown-muji-dedupe").await;
     let first = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@conference.example.test").unwrap(),
         target: TeardownTarget::MujiPresenceClear {
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
@@ -455,6 +462,7 @@ async fn muji_presence_clear_dedupe_is_exact_match_on_participant_sid() {
     };
     let second = first.clone();
     let third = CallTeardownIntent {
+        binding_id: None,
         target: TeardownTarget::MujiPresenceClear {
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
             departed: FullJid::from_str("alice@example.test/device").unwrap(),
@@ -548,6 +556,7 @@ async fn ownership_release_defers_old_row_so_later_work_can_be_claimed() {
     let store = store("call-teardown-ownership-deferral").await;
     let foreign_id = store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: CallId::try_new("room@muc.example.test").expect("room call id"),
             target: TeardownTarget::Room,
             generation: None,
@@ -588,6 +597,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
     let call_id = CallId::try_new(room.to_string()).expect("call id");
     store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: departed.clone(),
@@ -603,6 +613,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
         .expect("enqueue participant");
     let clear_id = store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room,
@@ -619,7 +630,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
         .expect("enqueue presence clear");
 
     assert!(store
-        .has_pending_muji_presence_clear(&call_id, &departed)
+        .has_pending_muji_presence_clear(&call_id, None, &departed)
         .await
         .expect("dependency query"));
     let jobs = store.claim_due(8).await.expect("claim pair");
@@ -629,7 +640,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
         .expect("claimed presence clear");
     assert!(store.mark_done(clear).await.expect("complete clear"));
     assert!(!store
-        .has_pending_muji_presence_clear(&call_id, &departed)
+        .has_pending_muji_presence_clear(&call_id, None, &departed)
         .await
         .expect("dependency query"));
 }
@@ -644,10 +655,12 @@ async fn differing_session_binding_inserts_a_second_queued_row() {
     let old_session = waddle_sfu::SessionBinding::try_new("muji-old").unwrap();
     let new_session = waddle_sfu::SessionBinding::try_new("muji-new").unwrap();
     let first = CallTeardownIntent {
+        binding_id: None,
         session: Some(old_session),
         ..participant_intent()
     };
     let second = CallTeardownIntent {
+        binding_id: None,
         session: Some(new_session.clone()),
         ..participant_intent()
     };

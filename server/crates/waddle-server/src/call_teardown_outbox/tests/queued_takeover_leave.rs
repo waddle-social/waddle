@@ -85,6 +85,7 @@ async fn queued_untagged_old_sid_after_takeover_preserves_unobserved_successor()
     let store = &state.deps.protocol.call_teardown_outbox;
     let id = store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room_jid.clone(),

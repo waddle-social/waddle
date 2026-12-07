@@ -70,6 +70,7 @@ impl TakeoverFixture {
         self.admin.live.lock().expect("provider state").insert(
             self.call.clone(),
             vec![crate::LiveParticipant {
+                binding_id: None,
                 identity: self.alice.clone(),
                 participant_sid: Some(fixture_participant_sid(sid)),
                 media_generation: Some(generation),

@@ -122,6 +122,7 @@ mod tests {
 
     fn intent() -> CallTeardownIntent {
         CallTeardownIntent {
+            binding_id: None,
             call_id: CallId::try_new("alice@example.test:call-1").expect("call id"),
             target: TeardownTarget::Participant {
                 identity: "alice@example.test/device".parse::<FullJid>().expect("jid"),

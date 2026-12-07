@@ -99,3 +99,75 @@ async fn persist_with_retry(store: &CallTeardownOutboxStore, intents: &[CallTear
         }
     }
 }
+
+/// Select the call owner's durable store before persisting any teardown work.
+/// The deployment store is only for legacy/test configurations without a
+/// durable call binding manager.
+pub(crate) async fn enqueue_for_call(
+    state: &crate::server::routes::websocket::WebSocketState,
+    intent: CallTeardownIntent,
+) -> Result<(), super::CallTeardownOutboxError> {
+    if let Some(manager) = state.deps.app_state.call_binding_manager() {
+        let store = manager
+            .binding_outbox(&intent.call_id)
+            .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
+        if let Err(error) = store.enqueue(intent.clone()).await {
+            tokio::spawn(async move {
+                persist_with_retry(&store, &[intent]).await;
+            });
+            return Err(error);
+        }
+    } else if let Err(error) = state
+        .deps
+        .protocol
+        .call_teardown_outbox
+        .enqueue(intent.clone())
+        .await
+    {
+        state
+            .deps
+            .protocol
+            .call_teardown_persistence
+            .retry_batch(vec![intent]);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Atomic related teardown work must remain together in its owning store.
+pub(crate) async fn enqueue_batch_for_call(
+    state: &crate::server::routes::websocket::WebSocketState,
+    intents: Vec<CallTeardownIntent>,
+) -> Result<(), super::CallTeardownOutboxError> {
+    let Some(first) = intents.first() else {
+        return Ok(());
+    };
+    if intents.iter().any(|intent| intent.call_id != first.call_id) {
+        return Err(super::CallTeardownOutboxError::OwningTenantUnavailable);
+    }
+    if let Some(manager) = state.deps.app_state.call_binding_manager() {
+        let store = manager
+            .binding_outbox(&first.call_id)
+            .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
+        if let Err(error) = store.enqueue_batch(&intents).await {
+            tokio::spawn(async move {
+                persist_with_retry(&store, &intents).await;
+            });
+            return Err(error);
+        }
+    } else if let Err(error) = state
+        .deps
+        .protocol
+        .call_teardown_outbox
+        .enqueue_batch(&intents)
+        .await
+    {
+        state
+            .deps
+            .protocol
+            .call_teardown_persistence
+            .retry_batch(intents);
+        return Err(error);
+    }
+    Ok(())
+}

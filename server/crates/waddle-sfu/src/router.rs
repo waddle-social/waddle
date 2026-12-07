@@ -8,6 +8,7 @@
 //! the router as their one `SfuService`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -93,7 +94,13 @@ struct BoundCallRoute {
 }
 
 #[derive(Default)]
-struct BoundCallRoutes(DashMap<CallId, BoundCallRoute>);
+struct BoundCallRoutes(DashMap<CallId, BoundCallRoute>, AtomicBool);
+
+impl BoundCallRoutes {
+    fn binding_required(&self) -> bool {
+        self.1.load(Ordering::Acquire)
+    }
+}
 
 impl BoundCallRoutes {
     fn install(
@@ -114,6 +121,11 @@ impl BoundCallRoutes {
     ) -> Result<(), BindingRouteConflict> {
         match self.0.entry(call_id) {
             Entry::Vacant(entry) => {
+                if let Some(provider) = &sfu {
+                    provider
+                        .service
+                        .project_call_binding(entry.key(), binding_id);
+                }
                 entry.insert(BoundCallRoute {
                     id: binding_id,
                     sfu,
@@ -123,6 +135,16 @@ impl BoundCallRoutes {
             Entry::Occupied(mut entry) => {
                 let existing = entry.get();
                 if Some(existing.id) == ended_id {
+                    if let Some(provider) = &existing.sfu {
+                        provider
+                            .service
+                            .release_call_binding(entry.key(), existing.id);
+                    }
+                    if let Some(provider) = &sfu {
+                        provider
+                            .service
+                            .project_call_binding(entry.key(), binding_id);
+                    }
                     entry.insert(BoundCallRoute {
                         id: binding_id,
                         sfu,
@@ -141,6 +163,11 @@ impl BoundCallRoutes {
                     });
                 }
                 if existing.sfu.is_none() {
+                    if let Some(provider) = &sfu {
+                        provider
+                            .service
+                            .project_call_binding(entry.key(), binding_id);
+                    }
                     entry.get_mut().sfu = sfu;
                 }
                 Ok(())
@@ -157,9 +184,17 @@ impl BoundCallRoutes {
     }
 
     fn release(&self, call_id: &CallId, id: CallBindingId) -> bool {
-        self.0
-            .remove_if(call_id, |_, route| route.id == id)
-            .is_some()
+        let Entry::Occupied(entry) = self.0.entry(call_id.clone()) else {
+            return false;
+        };
+        if entry.get().id != id {
+            return false;
+        }
+        if let Some(provider) = &entry.get().sfu {
+            provider.service.release_call_binding(call_id, id);
+        }
+        entry.remove();
+        true
     }
 
     fn replace_ended(
@@ -198,7 +233,8 @@ fn selected_sfu(
 ) -> Option<Arc<TenantSfu>> {
     match routes.get(call_id) {
         Some(route) => route.sfu,
-        None => Some(current_sfu(shared, dedicated, call_id)),
+        None if !routes.binding_required() => Some(current_sfu(shared, dedicated, call_id)),
+        None => None,
     }
 }
 
@@ -214,6 +250,7 @@ pub struct SfuRouter {
     shared: Arc<TenantSfu>,
     dedicated: Arc<dyn DedicatedSfus>,
     routes: Arc<BoundCallRoutes>,
+    shared_accepting: AtomicBool,
 }
 
 impl SfuRouter {
@@ -222,7 +259,39 @@ impl SfuRouter {
             shared: Arc::new(shared),
             dedicated,
             routes: Arc::new(BoundCallRoutes::default()),
+            shared_accepting: AtomicBool::new(true),
         }
+    }
+
+    /// Production startup enables this before exposing the router. Only a
+    /// durable admission or recovered binding may address a call afterward.
+    pub fn require_durable_binding(&self) {
+        self.routes.1.store(true, Ordering::Release);
+    }
+
+    /// A retained shared SFU is an anchor for legacy metadata methods only;
+    /// it must not issue fresh unscoped TURN credentials after removal.
+    pub fn set_shared_accepting(&self, accepting: bool) {
+        self.shared_accepting.store(accepting, Ordering::Release);
+    }
+
+    /// Execute a prepared, already-authorized synchronous continuation under
+    /// the exact route guard. The concrete service must not route back into
+    /// this router while the guard is held.
+    pub fn with_binding_service<T>(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        apply: impl FnOnce(Arc<dyn SfuService>) -> T,
+    ) -> Option<T> {
+        let route = self.routes.0.get(call_id)?;
+        if route.id != binding_id {
+            return None;
+        }
+        route
+            .sfu
+            .as_ref()
+            .map(|provider| apply(Arc::clone(&provider.service)))
     }
 
     /// An admission authority uses this only to propose the provider of a
@@ -310,13 +379,33 @@ impl SfuRouter {
             .map(|sfu| Arc::clone(&sfu.service))
     }
 
+    /// Keep a call-scoped synchronous operation pinned to its selected
+    /// incarnation for the duration of that operation.
+    fn with_service<T>(
+        &self,
+        call_id: &CallId,
+        apply: impl FnOnce(&dyn SfuService) -> T,
+    ) -> Option<T> {
+        if let Some(route) = self.routes.0.get(call_id) {
+            return route
+                .sfu
+                .as_ref()
+                .map(|provider| apply(provider.service.as_ref()));
+        }
+        if self.routes.binding_required() {
+            return None;
+        }
+        Some(apply(self.current_sfu(call_id).service.as_ref()))
+    }
+
     fn snapshot_call_route(
         &self,
         call_id: &CallId,
     ) -> (Option<CallBindingId>, Option<Arc<TenantSfu>>) {
         match self.routes.get(call_id) {
             Some(route) => (Some(route.id), route.sfu),
-            None => (None, Some(self.current_sfu(call_id))),
+            None if !self.routes.binding_required() => (None, Some(self.current_sfu(call_id))),
+            None => (None, None),
         }
     }
 
@@ -345,20 +434,22 @@ impl SfuRouter {
             }
             return route.sfu.as_ref().map(|sfu| apply(sfu.service.as_ref()));
         }
-        if expected.call_binding_id.is_some() {
+        if expected.call_binding_id.is_some() || self.routes.binding_required() {
             return None;
         }
         // The legacy unbound route is intentionally unchanged.
         Some(apply(self.current_sfu(call_id).service.as_ref()))
     }
 
-    fn account_service(&self, identity: &Identity) -> Arc<dyn SfuService> {
+    fn account_service(&self, identity: &Identity) -> Option<Arc<dyn SfuService>> {
         self.dedicated
             .for_account(&identity.as_jid().to_bare())
-            .map_or_else(
-                || Arc::clone(&self.shared.service),
-                |sfu| Arc::clone(&sfu.service),
-            )
+            .map(|sfu| Arc::clone(&sfu.service))
+            .or_else(|| {
+                self.shared_accepting
+                    .load(Ordering::Acquire)
+                    .then(|| Arc::clone(&self.shared.service))
+            })
     }
 
     fn every_sfu(&self) -> Vec<Arc<TenantSfu>> {
@@ -389,20 +480,30 @@ impl std::fmt::Debug for SfuRouter {
 }
 
 impl SfuService for SfuRouter {
+    fn call_binding_id(&self, call_id: &CallId) -> Option<CallBindingId> {
+        self.binding_id(call_id)
+    }
     fn pending_media_retirements(
         &self,
         call_id: &CallId,
         identity: &Identity,
     ) -> Vec<PendingMediaRetirement> {
-        self.service(call_id).map_or_else(Vec::new, |sfu| {
+        self.with_service(call_id, |sfu| {
             sfu.pending_media_retirements(call_id, identity)
         })
+        .unwrap_or_default()
     }
 
     fn acknowledge_media_retirement(&self, receipt: &PendingMediaRetirement) {
         // The receipt names its call through its intent.
-        if let Some(sfu) = self.service(&receipt.intent.call_id) {
-            sfu.acknowledge_media_retirement(receipt);
+        if let Some(binding_id) = receipt.intent.binding_id {
+            let _ = self.with_binding_service(&receipt.intent.call_id, binding_id, |sfu| {
+                sfu.acknowledge_media_retirement(receipt)
+            });
+        } else if !self.routes.binding_required() {
+            let _ = self.with_service(&receipt.intent.call_id, |sfu| {
+                sfu.acknowledge_media_retirement(receipt)
+            });
         }
     }
 
@@ -412,9 +513,10 @@ impl SfuService for SfuRouter {
         identity: &Identity,
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError> {
-        self.service(call_id)
-            .ok_or(SfuError::BindingUnavailable)?
-            .issue_join_token(call_id, identity, capabilities)
+        self.with_service(call_id, |sfu| {
+            sfu.issue_join_token(call_id, identity, capabilities)
+        })
+        .ok_or(SfuError::BindingUnavailable)?
     }
 
     fn issue_join_token_with_ttl(
@@ -424,9 +526,10 @@ impl SfuService for SfuRouter {
         capabilities: MediaCapabilities,
         ttl_cap: Option<Duration>,
     ) -> Result<JoinToken, SfuError> {
-        self.service(call_id)
-            .ok_or(SfuError::BindingUnavailable)?
-            .issue_join_token_with_ttl(call_id, identity, capabilities, ttl_cap)
+        self.with_service(call_id, |sfu| {
+            sfu.issue_join_token_with_ttl(call_id, identity, capabilities, ttl_cap)
+        })
+        .ok_or(SfuError::BindingUnavailable)?
     }
 
     fn active_calls(&self) -> Vec<CallId> {
@@ -536,6 +639,7 @@ impl SfuService for SfuRouter {
 
     fn issue_turn_credentials(&self, identity: &Identity) -> Result<TurnCredential, SfuError> {
         self.account_service(identity)
+            .ok_or(SfuError::BindingUnavailable)?
             .issue_turn_credentials(identity)
     }
 
@@ -544,13 +648,14 @@ impl SfuService for SfuRouter {
         identity: &Identity,
     ) -> Result<(TurnCredential, Option<TurnEndpoint>), SfuError> {
         self.account_service(identity)
+            .ok_or(SfuError::BindingUnavailable)?
             .issue_turn_credentials_with_endpoint(identity)
     }
 
     fn register_call_participant(&self, call_id: &CallId, identity: &Identity) {
-        if let Some(sfu) = self.service(call_id) {
+        let _ = self.with_service(call_id, |sfu| {
             sfu.register_call_participant(call_id, identity);
-        }
+        });
     }
 
     fn register_call_participant_observed(
@@ -559,15 +664,15 @@ impl SfuService for SfuRouter {
         identity: &Identity,
         observed_sids: &ObservedCallSids,
     ) -> SidObservationDisposition {
-        self.service(call_id)
-            .map_or(SidObservationDisposition::RoomRotationPending, |sfu| {
-                sfu.register_call_participant_observed(call_id, identity, observed_sids)
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.register_call_participant_observed(call_id, identity, observed_sids)
+        })
+        .unwrap_or(SidObservationDisposition::RoomRotationPending)
     }
 
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
-        self.service(call_id)
-            .is_some_and(|sfu| sfu.has_call_participant(call_id, identity))
+        self.with_service(call_id, |sfu| sfu.has_call_participant(call_id, identity))
+            .unwrap_or(false)
     }
 
     fn participant_registered_at(
@@ -575,8 +680,10 @@ impl SfuService for SfuRouter {
         call_id: &CallId,
         identity: &Identity,
     ) -> Option<DateTime<Utc>> {
-        self.service(call_id)?
-            .participant_registered_at(call_id, identity)
+        self.with_service(call_id, |sfu| {
+            sfu.participant_registered_at(call_id, identity)
+        })
+        .flatten()
     }
 
     fn participant_last_minted_at(
@@ -584,8 +691,10 @@ impl SfuService for SfuRouter {
         call_id: &CallId,
         identity: &Identity,
     ) -> Option<DateTime<Utc>> {
-        self.service(call_id)?
-            .participant_last_minted_at(call_id, identity)
+        self.with_service(call_id, |sfu| {
+            sfu.participant_last_minted_at(call_id, identity)
+        })
+        .flatten()
     }
 
     fn register_call_participant_with_session(
@@ -595,9 +704,9 @@ impl SfuService for SfuRouter {
         session: &SessionBinding,
         occupant: OccupancySessionGeneration,
     ) {
-        if let Some(sfu) = self.service(call_id) {
+        let _ = self.with_service(call_id, |sfu| {
             sfu.register_call_participant_with_session(call_id, identity, session, occupant);
-        }
+        });
     }
 
     fn participant_session_binding(
@@ -605,8 +714,10 @@ impl SfuService for SfuRouter {
         call_id: &CallId,
         identity: &Identity,
     ) -> Option<SessionBinding> {
-        self.service(call_id)?
-            .participant_session_binding(call_id, identity)
+        self.with_service(call_id, |sfu| {
+            sfu.participant_session_binding(call_id, identity)
+        })
+        .flatten()
     }
 
     fn participant_occupant_session(
@@ -614,8 +725,10 @@ impl SfuService for SfuRouter {
         call_id: &CallId,
         identity: &Identity,
     ) -> Option<OccupancySessionGeneration> {
-        self.service(call_id)?
-            .participant_occupant_session(call_id, identity)
+        self.with_service(call_id, |sfu| {
+            sfu.participant_occupant_session(call_id, identity)
+        })
+        .flatten()
     }
 
     fn unregister_call_participant_if_session_matches(
@@ -625,15 +738,15 @@ impl SfuService for SfuRouter {
         presented: Option<&SessionBinding>,
         observed_sids: Option<&ObservedCallSids>,
     ) -> SessionScopedTeardown {
-        self.service(call_id)
-            .map_or(SessionScopedTeardown::SessionMismatch, |sfu| {
-                sfu.unregister_call_participant_if_session_matches(
-                    call_id,
-                    identity,
-                    presented,
-                    observed_sids,
-                )
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.unregister_call_participant_if_session_matches(
+                call_id,
+                identity,
+                presented,
+                observed_sids,
+            )
+        })
+        .unwrap_or(SessionScopedTeardown::SessionMismatch)
     }
 
     fn unregister_call_participant_if_occupant_matches(
@@ -645,17 +758,17 @@ impl SfuService for SfuRouter {
         sid: SidEvidence<'_>,
         observed_sids: Option<&ObservedCallSids>,
     ) -> SessionScopedTeardown {
-        self.service(call_id)
-            .map_or(SessionScopedTeardown::SessionMismatch, |sfu| {
-                sfu.unregister_call_participant_if_occupant_matches(
-                    call_id,
-                    identity,
-                    presented,
-                    unbound,
-                    sid,
-                    observed_sids,
-                )
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.unregister_call_participant_if_occupant_matches(
+                call_id,
+                identity,
+                presented,
+                unbound,
+                sid,
+                observed_sids,
+            )
+        })
+        .unwrap_or(SessionScopedTeardown::SessionMismatch)
     }
 
     fn unregister_call_participant(
@@ -664,16 +777,16 @@ impl SfuService for SfuRouter {
         identity: &Identity,
         observed_sids: Option<&ObservedCallSids>,
     ) -> TeardownDisposition {
-        self.service(call_id)
-            .map_or(TeardownDisposition::StaleSid, |sfu| {
-                sfu.unregister_call_participant(call_id, identity, observed_sids)
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.unregister_call_participant(call_id, identity, observed_sids)
+        })
+        .unwrap_or(TeardownDisposition::StaleSid)
     }
 
     fn revoke_issued_token(&self, call_id: &CallId, identity: &Identity, jti: &Jti) {
-        if let Some(sfu) = self.service(call_id) {
+        let _ = self.with_service(call_id, |sfu| {
             sfu.revoke_issued_token(call_id, identity, jti);
-        }
+        });
     }
 
     fn note_participant_left_if_session_matches(
@@ -683,15 +796,15 @@ impl SfuService for SfuRouter {
         observed_sids: Option<&ObservedCallSids>,
         presented: Option<&SessionBinding>,
     ) -> SessionScopedTeardown {
-        self.service(call_id)
-            .map_or(SessionScopedTeardown::SessionMismatch, |sfu| {
-                sfu.note_participant_left_if_session_matches(
-                    call_id,
-                    identity,
-                    observed_sids,
-                    presented,
-                )
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.note_participant_left_if_session_matches(
+                call_id,
+                identity,
+                observed_sids,
+                presented,
+            )
+        })
+        .unwrap_or(SessionScopedTeardown::SessionMismatch)
     }
 
     fn note_participant_left_if_occupant_matches(
@@ -703,17 +816,17 @@ impl SfuService for SfuRouter {
         unbound: UnboundOccupantPolicy,
         sid: SidEvidence<'_>,
     ) -> SessionScopedTeardown {
-        self.service(call_id)
-            .map_or(SessionScopedTeardown::SessionMismatch, |sfu| {
-                sfu.note_participant_left_if_occupant_matches(
-                    call_id,
-                    identity,
-                    observed_sids,
-                    presented,
-                    unbound,
-                    sid,
-                )
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.note_participant_left_if_occupant_matches(
+                call_id,
+                identity,
+                observed_sids,
+                presented,
+                unbound,
+                sid,
+            )
+        })
+        .unwrap_or(SessionScopedTeardown::SessionMismatch)
     }
 
     fn note_participant_left(
@@ -722,10 +835,10 @@ impl SfuService for SfuRouter {
         identity: &Identity,
         observed_sids: Option<&ObservedCallSids>,
     ) -> TeardownDisposition {
-        self.service(call_id)
-            .map_or(TeardownDisposition::StaleSid, |sfu| {
-                sfu.note_participant_left(call_id, identity, observed_sids)
-            })
+        self.with_service(call_id, |sfu| {
+            sfu.note_participant_left(call_id, identity, observed_sids)
+        })
+        .unwrap_or(TeardownDisposition::StaleSid)
     }
 
     fn observe_call_participant_sids(
@@ -739,9 +852,10 @@ impl SfuService for SfuRouter {
             SidObservationDirection::Join => SidObservationDisposition::RoomRotationPending,
             SidObservationDirection::Leave => SidObservationDisposition::StaleSid,
         };
-        self.service(call_id).map_or(unavailable, |sfu| {
+        self.with_service(call_id, |sfu| {
             sfu.observe_call_participant_sids(call_id, identity, observed_sids, direction)
         })
+        .unwrap_or(unavailable)
     }
 
     fn update_participant_capabilities(
@@ -750,9 +864,9 @@ impl SfuService for SfuRouter {
         identity: &Identity,
         capabilities: MediaCapabilities,
     ) {
-        if let Some(sfu) = self.service(call_id) {
+        let _ = self.with_service(call_id, |sfu| {
             sfu.update_participant_capabilities(call_id, identity, capabilities);
-        }
+        });
     }
 
     fn is_revoked(&self, jti: &Jti) -> bool {
@@ -783,16 +897,16 @@ impl SfuService for SfuRouter {
     }
 
     fn webhook_secret_for_call(&self, call_id: &CallId) -> Option<ApiSecret> {
-        self.service(call_id).map(|sfu| sfu.webhook_secret())
+        self.with_service(call_id, |sfu| sfu.webhook_secret())
     }
 
     fn turn_endpoint(&self, identity: &Identity) -> Option<TurnEndpoint> {
-        self.account_service(identity).turn_endpoint(identity)
+        self.account_service(identity)?.turn_endpoint(identity)
     }
 
     fn participants_for_call(&self, call_id: &CallId) -> Vec<Identity> {
-        self.service(call_id)
-            .map_or_else(Vec::new, |sfu| sfu.participants_for_call(call_id))
+        self.with_service(call_id, |sfu| sfu.participants_for_call(call_id))
+            .unwrap_or_default()
     }
 }
 
@@ -836,7 +950,9 @@ impl SfuReconciler for SfuRouter {
                     }
                     let selected = match routes.get(id) {
                         Some(route) if bindings_at_start.get(id) == Some(&route.id) => route.sfu,
-                        None if !bindings_at_start.contains_key(id) => {
+                        None if !routes.binding_required()
+                            && !bindings_at_start.contains_key(id) =>
+                        {
                             Some(current_sfu(&shared, dedicated.as_ref(), id))
                         }
                         _ => None,
@@ -888,6 +1004,9 @@ impl CallTeardownExecutors {
     pub fn for_call(&self, call_id: &CallId) -> Option<LiveKitTeardownExecutor> {
         if let Some(route) = self.routes.get(call_id) {
             return route.sfu.map(|sfu| sfu.teardown_executor.clone());
+        }
+        if self.routes.binding_required() {
+            return None;
         }
         Some(
             self.dedicated

@@ -484,12 +484,36 @@ async fn drain_claimed(
         .iter()
         .map(|change| (change.session.clone(), change.voice))
         .collect();
-    crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
-        state.deps.protocol.sfu.as_ref(),
-        &claimed.row.room_jid,
-        removed_sessions,
-        &voice_changes,
-    );
+    if !removed_sessions.is_empty() || !voice_changes.is_empty() {
+        match crate::server::routes::websocket::muc_call_sfu::resolve_sfu_for_room(
+            state.deps.app_state.call_binding_manager(),
+            state.deps.protocol.sfu.as_ref(),
+            &claimed.row.room_jid,
+        )
+        .await
+        {
+            Ok(sfu) => {
+                crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
+                    sfu.as_ref(),
+                    &claimed.row.room_jid,
+                    removed_sessions,
+                    &voice_changes,
+                )
+            }
+            Err(error) => {
+                tracing::warn!(room = %claimed.row.room_jid, %error, "room effect's bound SFU unavailable; releasing lease for retry");
+                store
+                    .release_unattempted(
+                        &claimed.row.key,
+                        &claimed.lease_token,
+                        actual_release_base_ms(now_ms),
+                        OWNERSHIP_RETRY_DELAY_MS,
+                    )
+                    .await?;
+                return Ok(ClaimDisposition::Requeued);
+            }
+        }
+    }
     let rendered = rebuild_effect(
         &claimed.row.room_jid,
         &claimed.row.effect,

@@ -28,6 +28,8 @@ pub mod archive_effect_writer;
 pub mod broker_extension_inference_host;
 pub mod call_binding;
 pub mod call_binding_authority;
+pub mod call_binding_production;
+pub mod call_teardown_binding;
 pub mod calls_e2e_ws;
 pub mod carbon_effect_writer;
 pub mod characterization_bind;

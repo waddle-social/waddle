@@ -118,6 +118,10 @@ impl DedicatedSfu {
         same_config(&self.config, config)
     }
 
+    pub(crate) fn accepted_config(&self) -> &SfuConfig {
+        &self.config
+    }
+
     pub(crate) fn activate(&self) {
         if let Some(rotation) = self
             .rotation

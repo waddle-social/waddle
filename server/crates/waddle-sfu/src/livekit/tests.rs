@@ -1135,6 +1135,7 @@ impl RecordingAdmin {
             identities
                 .into_iter()
                 .map(|identity| crate::LiveParticipant {
+                    binding_id: None,
                     identity,
                     participant_sid: None,
                     media_generation: None,
@@ -1153,6 +1154,7 @@ impl RecordingAdmin {
             participants
                 .into_iter()
                 .map(|(identity, participant_sid)| crate::LiveParticipant {
+                    binding_id: None,
                     identity,
                     participant_sid,
                     media_generation: None,
@@ -1577,6 +1579,7 @@ async fn teardown_executor_sid_guard_skips_a_new_room_incarnation() {
         SidObservationDisposition::Applied
     );
     let stale = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call,
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1607,6 +1610,7 @@ async fn teardown_executor_defers_when_live_entry_has_not_learned_persisted_sids
     let alice = fixture_identity("alice");
     sfu.register_call_participant(&call, &alice);
     let persisted = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call,
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1636,6 +1640,7 @@ async fn teardown_executor_requeues_fenced_missing_calls_until_a_reconcile_pass_
     let call = CallId::try_new("r-restart-fence").expect("call id");
     let alice = fixture_identity("alice");
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -1693,6 +1698,7 @@ async fn teardown_executor_declines_missing_call_when_live_sid_disproves_the_fen
     );
 
     let stale = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -1719,6 +1725,7 @@ async fn teardown_executor_declines_missing_call_when_live_sid_disproves_the_fen
     // Identity no longer connected at all: the removal already happened;
     // success without touching the room.
     let absent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: CallId::try_new("r-live-fence-gone").expect("call id"),
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1751,6 +1758,7 @@ async fn teardown_executor_defers_missing_call_when_live_participant_sid_is_unkn
     assert!(sfu.teardown_executor().current_generation(&call).is_none());
 
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call,
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -2208,6 +2216,7 @@ async fn rotating_credentials_keeps_registry_revocations_and_existing_executor()
     // This executor was acquired before rotation, but must use the new
     // credentials and the very same generation/registry fence.
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: bob.clone(),
@@ -3210,6 +3219,7 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
         &call,
         Some(fixture_room_sid("RM_adopted")),
         &[crate::LiveParticipant {
+            binding_id: None,
             identity: alice.clone(),
             participant_sid: None,
             media_generation: None
@@ -3492,6 +3502,7 @@ fn reconciliation_listing_never_regresses_an_already_known_participant_sid() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(stale_listed_sid),
                 media_generation: None
@@ -3533,6 +3544,7 @@ async fn adopted_participant_sid_makes_fenced_removal_decidable() {
     );
 
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -3610,6 +3622,7 @@ fn equal_event_time_join_contests_lineage_and_defers_matching_leave() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(twin_sid),
                 media_generation: None
@@ -3678,6 +3691,7 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid.clone()),
                 media_generation: None
@@ -3699,6 +3713,7 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid),
                 media_generation: None
@@ -3748,6 +3763,7 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(fixture_participant_sid("PA_rearm")),
                 media_generation: None
@@ -3944,6 +3960,7 @@ async fn executor_refuses_a_session_bearing_intent_after_a_rebind() {
 
     sfu.register_call_participant_with_session(&call, &alice, &rebound, occupant);
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -3978,6 +3995,7 @@ async fn executor_applies_a_session_bearing_intent_that_matches_the_binding() {
 
     sfu.register_call_participant_with_session(&call, &alice, &current, occupant);
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4369,6 +4387,7 @@ async fn teardown_executor_defers_occupant_fenced_missing_calls_until_reconcile(
     let call = CallId::try_new("r-occupant-fence").expect("call id");
     let alice = fixture_identity("alice");
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4408,6 +4427,7 @@ async fn teardown_executor_defers_occupant_fenced_intents_for_untracked_identiti
     // Bob was restored by a webhook; alice's live replacement is known only to LiveKit.
     sfu.register_call_participant(&call, &bob);
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4454,6 +4474,7 @@ async fn teardown_executor_honours_the_persisted_unbound_policy() {
     // Restored after a restart: no generation.
     sfu.register_call_participant(&call, &alice);
     let intent = |policy| CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -5054,4 +5075,167 @@ fn authorized_replacement_can_conditionally_replace_the_previous_binding() {
         sfu.participant_occupant_session(&call, &alice),
         Some(second)
     );
+}
+
+#[tokio::test]
+async fn durable_binding_stamps_teardown_and_rejects_old_intents_after_reuse() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let first = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let next = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, first);
+    let token = sfu
+        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("token");
+    sfu.register_call_participant(&call, &alice);
+    assert_eq!(sfu.calls.get(&call).expect("entry").binding_id, Some(first));
+    let old_generation = sfu
+        .teardown_executor()
+        .current_generation(&call)
+        .expect("generation");
+    assert_eq!(
+        applied_state(sfu.unregister_call_participant(&call, &alice, None)),
+        CallState::Ended
+    );
+    let intents = {
+        let state = sfu.teardown_reporter.state.lock().expect("reporter state");
+        state.unpersisted.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(intents.len(), 2);
+    assert!(intents.iter().all(
+        |intent| intent.binding_id == Some(first) && intent.generation == Some(old_generation)
+    ));
+    assert!(
+        admin.remove_snapshot().is_empty(),
+        "bound work only runs under durable fence"
+    );
+    sfu.release_call_binding(&call, first);
+    sfu.project_call_binding(&call, next);
+    sfu.register_call_participant(&call, &alice);
+    assert!(sfu.is_revoked(&token.jti));
+    sfu.release_call_binding(&call, first);
+    assert_eq!(sfu.call_binding_id(&call), Some(next));
+    let executor = sfu.teardown_executor();
+    for intent in &intents {
+        assert_eq!(
+            executor.execute(intent).await.expect("stale intent"),
+            TeardownExecution::StaleGeneration
+        );
+    }
+    assert_eq!(
+        executor
+            .force_end_bound_call(&call, first)
+            .await
+            .expect("stale force"),
+        TeardownExecution::StaleGeneration
+    );
+    assert!(sfu.has_call_participant(&call, &alice));
+    assert!(admin.remove_snapshot().is_empty());
+    assert!(admin.delete_snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn forced_end_requires_provider_confirmation_and_can_retry() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("drain@muc.waddle.social").expect("call");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: None, // Even a room without its SID is still present.
+        num_participants: Some(2),
+    }]);
+    let executor = sfu.teardown_executor();
+    admin.fail_delete();
+    assert!(executor.force_end_bound_call(&call, binding).await.is_err());
+    *admin.delete_errors.lock().expect("recording lock") = false;
+    assert_eq!(
+        executor
+            .force_end_bound_call(&call, binding)
+            .await
+            .expect("provider still has room"),
+        TeardownExecution::Occupied
+    );
+    assert_eq!(admin.delete_snapshot(), vec![call.clone(), call.clone()]);
+    admin.fail_list_rooms();
+    assert!(executor.force_end_bound_call(&call, binding).await.is_err());
+    *admin.list_rooms_errors.lock().expect("recording lock") = false;
+    admin.set_rooms(Vec::new());
+    assert_eq!(
+        executor
+            .force_end_bound_call(&call, binding)
+            .await
+            .expect("provider confirms absent"),
+        TeardownExecution::Executed
+    );
+    assert!(executor
+        .confirm_room_absent(&call, binding)
+        .await
+        .expect("confirmed"));
+}
+
+#[tokio::test]
+async fn same_name_reuse_ignores_old_binding_provider_evidence() {
+    use crate::SfuReconciler;
+
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("observed@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let first = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let next = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, first);
+    let mut old = observed_sids(Some("RM_old"), Some("PA_old"));
+    old.binding_id = Some(first);
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &old),
+        SidObservationDisposition::Applied
+    );
+    sfu.release_call_binding(&call, first);
+    sfu.project_call_binding(&call, next);
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &old),
+        SidObservationDisposition::StaleSid
+    );
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: old.room_sid.clone(),
+        num_participants: Some(1),
+    }]);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            identity: alice.clone(),
+            binding_id: Some(first),
+            participant_sid: old.participant_sid.clone(),
+            media_generation: None,
+        }],
+    );
+    let prepared = sfu
+        .prepare_participant_registration(&call, &alice)
+        .await
+        .expect("prepare");
+    assert!(prepared.revision.is_none());
+    assert_eq!(prepared.call_binding_id, Some(next));
+    assert_eq!(
+        sfu.reconcile_active_calls(Duration::zero())
+            .await
+            .rooms_adopted,
+        0
+    );
+    assert!(!sfu.has_call_participant(&call, &alice));
+    let mut fresh = observed_sids(Some("RM_new"), Some("PA_new"));
+    fresh.binding_id = Some(next);
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &fresh),
+        SidObservationDisposition::Applied
+    );
+    assert_eq!(
+        sfu.note_participant_left(&call, &alice, Some(&old)),
+        TeardownDisposition::StaleSid
+    );
+    assert!(sfu.has_call_participant(&call, &alice));
 }

@@ -2473,7 +2473,9 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     // handler-owned here; reservation-backed drains apply them from the
     // durable effect row itself.
     super::super::super::muc_call_sfu::converge_moderation_deltas_via_sfu(
-        state.deps.protocol.sfu.as_ref(),
+        super::super::super::muc_call_sfu::existing_sfu_for_room(state, &room_jid)
+            .await
+            .as_ref(),
         &room_jid,
         &applied.removed_by_moderation,
         &applied.voice_changes,

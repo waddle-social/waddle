@@ -3245,12 +3245,14 @@ async fn cleanup_muc_presence_in(
                     occupant,
                     unbound_policy,
                     None,
-                );
+                )
+                .await;
             }
             LeaveSessionSelector::Any | LeaveSessionSelector::JoinedAtOrBefore(_) => {
                 super::muc_call_sfu::unregister_participant_from_room_ungated(
                     state, &room_jid, jid,
-                );
+                )
+                .await;
             }
         }
         match leave_result {

@@ -427,6 +427,20 @@ impl TenantRoutingTable {
             .find(|tenant| tenant.tenant_id == *tenant_id)
     }
 
+    /// The descriptor and handle published together by this exact table.
+    /// The call-binding manager must not mix a manifest from one generation
+    /// with credentials from another.
+    pub(crate) fn configured_sfu(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Option<(
+        &crate::server::tenancy_bootstrap::TenantSfuSpec,
+        Option<&Arc<DedicatedSfu>>,
+    )> {
+        let spec = self.spec_of(tenant_id)?.calls.as_ref()?.sfu.as_ref()?;
+        Some((spec, self.sfus.get(tenant_id)))
+    }
+
     pub fn get_by_host(&self, normalized_host: &str) -> Option<&ResolvedTenant> {
         self.by_host.get(normalized_host)
     }
@@ -679,6 +693,24 @@ impl TenantHostResolver {
     /// durable teardown outbox), as the shared SFU's is.
     pub fn bind_teardown_failure_sink(&self, sink: waddle_sfu::TeardownFailureSink) {
         self.sfu_environment.bind_teardown_failure_sink(sink);
+    }
+
+    pub(crate) fn build_retained_sfu(
+        &self,
+        config: waddle_sfu::SfuConfig,
+        previous: Option<&Arc<DedicatedSfu>>,
+    ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
+        build_dedicated_sfu(&self.sfu_environment, config, previous)
+    }
+
+    pub(crate) fn load_retained_dedicated_sfu(
+        &self,
+        tenant_id: &TenantId,
+        spec: &crate::server::tenancy_bootstrap::TenantSfuSpec,
+        previous: Option<&Arc<DedicatedSfu>>,
+    ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
+        let config = sfu_config_from_spec(&self.sfu_environment, tenant_id, spec)?;
+        self.build_retained_sfu(config, previous)
     }
 
     /// The dedicated SFU of `tenant_id`, if its manifest has `calls.sfu`.

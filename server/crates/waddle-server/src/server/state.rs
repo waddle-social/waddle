@@ -166,9 +166,26 @@ pub struct AppState {
     /// Startup broker credential custody service, published once the
     /// extension inference host is wired.
     broker_custody: OnceLock<Arc<waddle_broker::custody::BrokerCustodyService>>,
+    /// Authoritative tenant-local call-to-provider routing in production.
+    call_binding_manager: OnceLock<Arc<crate::call_binding_runtime::CallBindingManager>>,
 }
 
 impl AppState {
+    pub fn call_binding_manager(
+        &self,
+    ) -> Option<&Arc<crate::call_binding_runtime::CallBindingManager>> {
+        self.call_binding_manager.get()
+    }
+
+    pub(crate) fn install_call_binding_manager(
+        &self,
+        manager: Arc<crate::call_binding_runtime::CallBindingManager>,
+    ) -> anyhow::Result<()> {
+        self.call_binding_manager
+            .set(manager)
+            .map_err(|_| anyhow::anyhow!("call binding manager already installed"))
+    }
+
     /// Bind the WebSocket state that notifies the subscribers of writes
     /// made outside a session's request ([`Self::notify_space_retracted`]).
     /// The first binding stays.
@@ -384,6 +401,7 @@ impl AppState {
             tenant_runtimes,
             tenant_services: std::sync::RwLock::new(std::collections::HashMap::new()),
             broker_custody: OnceLock::new(),
+            call_binding_manager: OnceLock::new(),
         }
     }
 

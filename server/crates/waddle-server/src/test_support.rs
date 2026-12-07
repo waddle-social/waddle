@@ -124,6 +124,101 @@ pub async fn websocket_state() -> Arc<WebSocketState> {
     .await
 }
 
+/// An in-process WebSocket fixture wired to the same strict Jingle binding
+/// manager as production, with the owning tenant's baseline DB services
+/// installed before dispatchers are built. Provider I/O is supplied by the
+/// integration suite's LiveKit test adapter; no deployment secrets are read.
+#[cfg(feature = "test-support")]
+pub async fn websocket_state_with_durable_calls(
+    descriptor: crate::call_binding::ProviderDescriptor,
+    provider: Arc<waddle_sfu::TenantSfu>,
+    manifest: &crate::server::tenancy_bootstrap::TenantManifestSpec,
+    secrets_dir: Option<std::path::PathBuf>,
+) -> (
+    Arc<WebSocketState>,
+    crate::db::Database,
+    Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
+    use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    use crate::server::tenant_services::TenantServices;
+    use waddle_broker_core::identity::TenantId;
+    use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
+
+    let db_pool = Arc::new(
+        DatabasePool::try_new(crate::db::DatabaseConfig::default())
+            .await
+            .expect("fixture DB"),
+    );
+    let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
+    let tenant_id = TenantId::parse("example.com").expect("fixture tenant");
+    let domain: jid::DomainPart = tenant_id.as_str().parse().expect("fixture domain");
+    let fallback = ResolvedTenant::from_static_defaults(
+        tenant_id.clone(),
+        "https://example.com",
+        &url::Url::parse("wss://example.com/ws").expect("fixture URL"),
+        domain.clone(),
+        "muc.example.com".parse().expect("fixture MUC domain"),
+        "spaces.example.com".parse().expect("fixture Spaces JID"),
+        crate::server::tenant_admins::TenantAdmins::none(&domain),
+    )
+    .expect("fixture fallback tenant");
+    app_state.tenant_resolver = Arc::new(
+        TenantHostResolver::multi_tenant_in(
+            fallback,
+            std::slice::from_ref(manifest),
+            crate::server::tenant_sfu::TenantSfuEnvironment::new(secrets_dir),
+        )
+        .expect("fixture manifest"),
+    );
+    // Match the in-process connection domain, including the MUC registry's
+    // configured domain, rather than the AppState constructor's localhost.
+    app_state.muc_domain = "muc.example.com".parse().expect("fixture MUC domain");
+    app_state.spaces_jid = "spaces.example.com".parse().expect("fixture Spaces JID");
+    use kameo::actor::Spawn;
+    app_state.room_registry = waddle_xmpp::muc::room_registry_actor::RoomRegistryActor::spawn(
+        waddle_xmpp::muc::room_registry_actor::RoomRegistryActor::new(
+            app_state.muc_domain.to_string(),
+            app_state.occupant_id_secret.clone(),
+        )
+        .with_server_hats(app_state.server_hats.clone()),
+    );
+    app_state.rebind_tenant_runtimes();
+    let services = Arc::new(
+        TenantServices::from_database(
+            db_pool.global().clone(),
+            SharedNodeIdentity::new(NodeIdentity::local()),
+        )
+        .expect("tenant baseline services"),
+    );
+    let binding_database = services.db.global().clone();
+    app_state.install_tenant_services(&tenant_id, services);
+    let app_state = Arc::new(app_state);
+    let provider_router = Arc::new(waddle_sfu::SfuRouter::new(
+        (*provider).clone(),
+        Arc::clone(&app_state.tenant_resolver) as Arc<dyn waddle_sfu::DedicatedSfus>,
+    ));
+    let manager = crate::call_binding_runtime::install_call_binding_manager_for_test(
+        &app_state,
+        Arc::clone(&provider_router),
+        Some((descriptor, provider)),
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .expect("fixture binding manager");
+    let state = create_test_websocket_state_with_ingress_factory(
+        empty_extension_manager().await,
+        TestStateOverrides {
+            db_pool: Some(db_pool),
+            app_state: Some(app_state),
+            call_sfu: Some(provider_router as Arc<dyn waddle_sfu::SfuService>),
+            ..TestStateOverrides::default()
+        },
+        || std::future::ready(None),
+    )
+    .await;
+    (state, binding_database, manager)
+}
+
 /// Build the production push display-name resolver over a test server's state.
 pub fn published_push_display_name_resolver(
     state: &Arc<WebSocketState>,

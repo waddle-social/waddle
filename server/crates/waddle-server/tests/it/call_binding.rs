@@ -61,12 +61,13 @@ async fn replacement_and_disable_preserve_incumbent_calls_until_the_deadline() {
         .expect("replace")
         .expect("provider");
     assert_ne!(provider_a.id, provider_b.id);
-    assert_eq!(
-        CallBindingStore::bind(&mut tx, &room_a, 21)
-            .await
-            .expect("incumbent"),
-        first
-    );
+    let refreshed = CallBindingStore::bind(&mut tx, &room_a, 21)
+        .await
+        .expect("incumbent");
+    assert_eq!(refreshed.id, first.id);
+    assert_eq!(refreshed.provider_id, first.provider_id);
+    assert_eq!(refreshed.last_admitted_at_ms, 21);
+    let first = refreshed;
     let second = CallBindingStore::bind(&mut tx, &room_b, 21)
         .await
         .expect("new call");
@@ -102,8 +103,9 @@ async fn replacement_and_disable_preserve_incumbent_calls_until_the_deadline() {
     assert_eq!(
         CallBindingStore::bind(&mut tx, &room_b, 31)
             .await
-            .expect("incumbent"),
-        second
+            .expect("incumbent")
+            .id,
+        second.id
     );
     // Repeated disable must not extend the first deadline.
     CallBindingStore::select_provider(&mut tx, None, 40, 90)
@@ -133,8 +135,9 @@ async fn replacement_and_disable_preserve_incumbent_calls_until_the_deadline() {
     assert_eq!(
         CallBindingStore::bind(&mut tx, &room_a, 49)
             .await
-            .expect("before deadline"),
-        first
+            .expect("before deadline")
+            .id,
+        first.id
     );
     assert!(matches!(
         CallBindingStore::bind(&mut tx, &room_a, 50).await,
@@ -184,12 +187,12 @@ async fn credentials_can_rotate_and_original_binding_recovers_after_database_reo
         .expect("provider");
     assert_eq!(rotated_provider.id, original.id);
     assert_eq!(rotated_provider.state, ProviderState::Accepting);
-    assert_eq!(
-        CallBindingStore::bind(&mut tx, &room, 13)
-            .await
-            .expect("bind"),
-        binding
-    );
+    let refreshed = CallBindingStore::bind(&mut tx, &room, 13)
+        .await
+        .expect("bind");
+    assert_eq!(refreshed.id, binding.id);
+    assert_eq!(refreshed.provider_id, binding.provider_id);
+    let binding = refreshed;
     let next = CallBindingStore::select_provider(&mut tx, Some(&replacement), 20, 45)
         .await
         .expect("replace")
@@ -376,5 +379,129 @@ async fn a_provider_cannot_change_kind_at_the_same_endpoint() {
     assert_eq!(
         store.active_binding(&room).await.expect("binding"),
         Some(binding)
+    );
+}
+
+#[tokio::test]
+async fn due_drain_request_is_atomic_and_survives_provider_reactivation() {
+    let db = Database::in_memory("drain-fence").await.expect("db");
+    let store = CallBindingStore::new(db.clone());
+    let a = shared("wss://old.example");
+    let b = shared("wss://replacement.example");
+    let room = call("room@muc.example");
+    let mut tx = db.begin_immediate().await.expect("begin");
+    let first_provider = CallBindingStore::select_provider(&mut tx, Some(&a), 10, 50)
+        .await
+        .expect("select")
+        .expect("provider");
+    let binding = CallBindingStore::bind(&mut tx, &room, 11)
+        .await
+        .expect("bind");
+    CallBindingStore::select_provider(&mut tx, Some(&b), 20, 50)
+        .await
+        .expect("replace");
+    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 49)
+        .await
+        .expect("not due"));
+    // A provider reactivated before the due CAS cannot be drained by a
+    // delayed observation of its prior deadline.
+    CallBindingStore::select_provider(&mut tx, Some(&a), 49, 80)
+        .await
+        .expect("reactivate");
+    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 50)
+        .await
+        .expect("not draining"));
+    assert_eq!(
+        CallBindingStore::bind(&mut tx, &room, 50)
+            .await
+            .expect("admission")
+            .id,
+        binding.id
+    );
+    CallBindingStore::select_provider(&mut tx, Some(&b), 51, 60)
+        .await
+        .expect("replace again");
+    tx.commit().await.expect("commit");
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert!(CallBindingStore::begin_due_drain(&mut tx, binding.id, 60)
+        .await
+        .expect("mark"));
+    tx.rollback().await.expect("rollback mark");
+    assert!(store
+        .binding(binding.id)
+        .await
+        .expect("lookup")
+        .expect("binding")
+        .termination_requested_at_ms
+        .is_none());
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert!(CallBindingStore::begin_due_drain(&mut tx, binding.id, 60)
+        .await
+        .expect("mark"));
+    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 61)
+        .await
+        .expect("already marked"));
+    CallBindingStore::select_provider(&mut tx, Some(&a), 62, 90)
+        .await
+        .expect("reactivate after mark");
+    assert!(matches!(
+        CallBindingStore::bind(&mut tx, &room, 63).await,
+        Err(CallBindingError::TerminationInProgress)
+    ));
+    // Ordinary completion (including a provider webhook racing the drain
+    // RPC) does not free this room for another incarnation.
+    assert!(
+        !CallBindingStore::end(&mut tx, binding.id, 63, BindingEndReason::Completed)
+            .await
+            .expect("ordinary end")
+    );
+    tx.commit().await.expect("commit pending");
+    let pending = store
+        .active_binding(&room)
+        .await
+        .expect("active")
+        .expect("still reserved");
+    assert_eq!(pending.termination_requested_at_ms, Some(60));
+    assert_eq!(pending.provider_id, first_provider.id);
+    assert_eq!(
+        store
+            .due_bindings(63)
+            .await
+            .expect("retry despite reactivation"),
+        vec![pending]
+    );
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert!(CallBindingStore::end_drained(&mut tx, binding.id, 64)
+        .await
+        .expect("confirmed forced end"));
+    assert!(!CallBindingStore::end_drained(&mut tx, binding.id, 65)
+        .await
+        .expect("duplicate"));
+    let next = CallBindingStore::bind(&mut tx, &room, 66)
+        .await
+        .expect("reuse name");
+    assert_ne!(binding.id, next.id);
+    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 67)
+        .await
+        .expect("stale ID"));
+    assert!(!CallBindingStore::end_drained(&mut tx, binding.id, 67)
+        .await
+        .expect("stale completion"));
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        store.active_binding(&room).await.expect("active"),
+        Some(next)
+    );
+    let ended = store
+        .binding(binding.id)
+        .await
+        .expect("ended")
+        .expect("record");
+    assert_eq!(
+        ended.end.expect("terminal").reason,
+        BindingEndReason::SfuDrained
     );
 }

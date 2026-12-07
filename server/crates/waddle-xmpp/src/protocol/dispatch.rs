@@ -13,7 +13,9 @@
 
 use super::event::{OutboundEvent, StanzaContext};
 use super::message_context::MessageContext;
-use super::traits::{HandlerId, HandlerOutcome, IqHandler, MessageHandler, PresenceHandler};
+use super::traits::{
+    BindingDispatchOutcome, HandlerId, HandlerOutcome, IqHandler, MessageHandler, PresenceHandler,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::Level;
@@ -123,6 +125,38 @@ impl StanzaDispatcher {
                 ),
             }],
         }
+    }
+
+    /// Perform the same pure validation as the ordinary dispatch, pausing
+    /// credential-bearing Jingle negotiations for a durable binding decision.
+    pub fn dispatch_iq_for_binding(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+    ) -> BindingDispatchOutcome {
+        if let Iq::Get { payload, .. } | Iq::Set { payload, .. } = iq {
+            if let Some(handler) = self.iq_handlers.get(payload.ns().as_str()) {
+                return handler.handle_for_binding(iq, ctx);
+            }
+        }
+        BindingDispatchOutcome::Complete(self.dispatch_iq(iq, ctx))
+    }
+
+    /// Dispatch a follow-up only while its exact provider route is held by
+    /// the caller. Jingle restricts any teardown candidates to this call.
+    pub fn dispatch_bound_followup(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+        call_id: &waddle_sfu::CallId,
+        provider: Arc<dyn waddle_sfu::SfuService>,
+    ) -> Vec<OutboundEvent> {
+        if let Iq::Get { payload, .. } | Iq::Set { payload, .. } = iq {
+            if let Some(handler) = self.iq_handlers.get(payload.ns().as_str()) {
+                return handler.handle_bound_followup(iq, ctx, call_id, provider);
+            }
+        }
+        self.dispatch_iq(iq, ctx)
     }
 
     /// Run the message pipeline against `message`.

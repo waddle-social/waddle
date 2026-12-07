@@ -182,8 +182,10 @@ TURN credentials, the registry the room and participant limits count, the
 teardown and the ghost reconciliation. Every consumer holds one router that
 sends a call to the SFU of the tenant its room belongs to (the rule the room
 limit uses: a MUC room on `muc.<tenant domain>`, a 1:1 call by its initiator's
-domain), and TURN credentials to the SFU of the requester's account. Without
-an endpoint replacement all actions select the same SFU. `calls.enabled`,
+domain), and TURN credentials to the SFU of the requester's account. An
+accepted call is bound durably to its provider in the owning tenant database;
+later tokens, provider observations and teardown use that binding instead of
+the current manifest. `calls.enabled`,
 the limits and `tokenTtlSeconds` apply as before; `LIVEKIT_TOKEN_TTL_SECONDS`
 does not (a dedicated SFU's own token lifetime is 600 s). The shared `LIVEKIT_*`
 configuration remains required to enable calls on a server at all: it serves
@@ -206,10 +208,8 @@ their place.
 2. Write the secret files under `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`
    (for example from a Kubernetes Secret mounted there).
 3. Point the SFU's webhook at the server (below).
-4. Add `calls.sfu` to the manifest. Calls already in progress on the shared SFU
-   are not moved: a room belongs to the SFU named when its tenant's manifest was
-   in force. Do it when the tenant has no calls up, or accept that live calls
-   end when the routing changes.
+4. Add `calls.sfu` to the manifest. Existing durably bound calls remain on the
+   shared SFU; new calls use the dedicated SFU.
 
 The server reads the secret files on manifest changes and checks valid credential
 rotations during full tenant resyncs. A reload that retains the same LiveKit URL
@@ -219,9 +219,49 @@ routing table is published. On a cluster, update the Secret named by
 `spec.secretRef` and wait for kubelet to refresh the mounted files and the
 server's next full resync. A manifest that stops being valid still follows the
 manifest rejection path. Changing the LiveKit URL creates a different media
-provider; the production durable-binding/draining integration is tracked by
-#3302, so do not replace an endpoint while calls are active until that integration
-is complete.
+provider; the previous provider stops accepting new call bindings and drains
+its incumbents. Setting `calls.enabled=false` also stops new bindings. Existing
+bound calls may obtain credentials until the drain deadline. The deployment
+sets `WADDLE_SFU_DRAIN_MAX_SECS` (default 3600 seconds, nonnegative); a deadline
+is persisted when a provider stops accepting, so polling or restart does not
+extend it. At expiry the drain worker requests termination on the bound SFU,
+persists `sfu_drained` after the provider confirms termination, and retains the
+binding for retry when the provider response is uncertain.
+
+Retain the old dedicated provider's secret files under its tenant's secret
+directory until its calls have drained. Give replacement credentials distinct
+file names if both providers are running. When replacing or removing the
+deployment-wide shared SFU across a restart, also set
+`WADDLE_RETAINED_SHARED_SFUS_FILE` to an absolute path to a deployment-managed
+JSON array of previous SFU descriptors. Example contents (file names, not
+secrets):
+
+```json
+[
+  {
+    "wsUrl": "wss://old-livekit.example",
+    "apiKey": "APIold",
+    "apiSecretFile": "old-api-secret",
+    "webhookSecretFile": "old-webhook-secret",
+    "turnHost": "old-turn.example",
+    "turnSharedSecretFile": "old-turn-secret"
+  }
+]
+```
+
+The referenced files are read from `shared/` beside this JSON file. These
+descriptors are deployment-only, not tenant-controlled, and never accept new
+bindings. If a previously bound endpoint cannot be restored, the server refuses
+that call rather than routing it to a different provider. Keep at least the
+current or a retained shared provider handle while upgrading a deployment;
+dedicated-only discovery without any shared anchor remains #3300.
+
+The call binding ID is present in server-issued LiveKit participant attributes,
+so stale media observations cannot be attributed to a successor binding. LiveKit
+itself does not consult the server's revocation registry when a bearer token
+connects: a previously issued token can still attempt physical media reconnection
+until its provider-enforced expiry. Do not treat termination confirmation as
+retroactive revocation of all prior bearer tokens.
 
 ### Webhook configuration
 

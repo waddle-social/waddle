@@ -330,6 +330,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room.clone(),

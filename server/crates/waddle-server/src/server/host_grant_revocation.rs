@@ -105,6 +105,7 @@ pub(crate) fn install(state: &WebSocketState) {
         rooms: state.deps.protocol.room_registry.downgrade(),
         connections: Arc::clone(&state.deps.protocol.connection_registry),
         sfu: state.deps.protocol.sfu.clone(),
+        app_state: Arc::downgrade(&state.deps.app_state),
         effects: state.deps.protocol.room_effect_arm_supervisor.clone(),
     };
     runtime.spawn(run(sweep, pending));
@@ -119,6 +120,7 @@ pub(crate) async fn sweep_room_for_test(state: &WebSocketState, room: &BareJid) 
         rooms: state.deps.protocol.room_registry.downgrade(),
         connections: Arc::clone(&state.deps.protocol.connection_registry),
         sfu: state.deps.protocol.sfu.clone(),
+        app_state: Arc::downgrade(&state.deps.app_state),
         effects: state.deps.protocol.room_effect_arm_supervisor.clone(),
     }
     .room(room)
@@ -130,6 +132,7 @@ struct Sweep {
     rooms: WeakActorRef<RoomRegistryActor>,
     connections: Arc<ConnectionRegistry>,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
+    app_state: std::sync::Weak<crate::server::state::AppState>,
     effects: RoomEffectArmSupervisor,
 }
 
@@ -312,16 +315,26 @@ impl Sweep {
                 u64::try_from(removed_by_moderation.len()).unwrap_or(u64::MAX),
             );
         }
+        let app_state = self.app_state.upgrade();
+        let bound_sfu =
+            crate::server::routes::websocket::muc_call_sfu::existing_sfu_for_room_with_manager(
+                app_state
+                    .as_ref()
+                    .and_then(|state| state.call_binding_manager()),
+                self.sfu.as_ref(),
+                room,
+            )
+            .await;
         match outbox_reservation {
             // The actor committed the effects with the change; the outbox
             // delivers them, on whichever replica holds each session.
             Some(reservation) => {
-                end_media(self.sfu.as_ref(), room, &removed_by_moderation);
+                end_media(bound_sfu.as_ref(), room, &removed_by_moderation);
                 self.effects.spawn_reservation_drain(reservation);
             }
             None => {
                 crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
-                    self.sfu.as_ref(),
+                    bound_sfu.as_ref(),
                     room,
                     &removed_by_moderation,
                     &voice_changes,

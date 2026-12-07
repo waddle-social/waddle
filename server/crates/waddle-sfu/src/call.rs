@@ -58,7 +58,8 @@ impl std::fmt::Display for CallId {
 /// Durable identity of one accepted call incarnation. Unlike [`CallId`],
 /// which is a reusable room name, this identity must never name another
 /// call after the first one ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct CallBindingId(uuid::Uuid);
 
 impl CallBindingId {
@@ -238,6 +239,8 @@ impl TryFrom<u64> for CallGeneration {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallTeardownIntentLite {
     pub call_id: CallId,
+    /// Durable incarnation captured when the work was created.
+    pub binding_id: Option<CallBindingId>,
     pub target: TeardownTargetLite,
     pub generation: Option<CallGeneration>,
     pub room_sid: Option<RoomSid>,
@@ -284,6 +287,8 @@ impl std::fmt::Display for CallGeneration {
 /// envelopes and call sites that do not yet propagate them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ObservedCallSids {
+    /// Durable binding credential echoed by the provider.
+    pub binding_id: Option<CallBindingId>,
     pub room_sid: Option<RoomSid>,
     pub participant_sid: Option<ParticipantSid>,
     /// Provider-observed media generation, never MUC occupancy authority.
@@ -301,6 +306,7 @@ impl ObservedCallSids {
         Self {
             room_sid,
             participant_sid,
+            binding_id: None,
             media_generation: None,
             observed_event_at: None,
         }
@@ -310,6 +316,7 @@ impl ObservedCallSids {
         Self {
             room_sid: None,
             participant_sid: None,
+            binding_id: None,
             media_generation: None,
             observed_event_at: None,
         }
@@ -323,11 +330,29 @@ impl ObservedCallSids {
 pub struct ParticipantAttributes {
     #[serde(
         default,
+        rename = "waddle.call_binding_id",
+        deserialize_with = "deserialize_call_binding_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub binding_id: Option<CallBindingId>,
+    #[serde(
+        default,
         rename = "waddle.occupancy_generation",
         deserialize_with = "deserialize_media_generation",
         skip_serializing_if = "Option::is_none"
     )]
     pub media_generation: Option<OccupancySessionGeneration>,
+}
+
+fn deserialize_call_binding_id<'de, D>(deserializer: D) -> Result<Option<CallBindingId>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        .map(CallBindingId::from_uuid))
 }
 
 fn deserialize_media_generation<'de, D>(
@@ -519,6 +544,35 @@ mod tests {
             ParticipantSid::try_new("π"),
             Err(SfuError::InvalidParticipantSid)
         ));
+    }
+
+    #[test]
+    fn provider_binding_attribute_roundtrips_and_malformed_values_are_missing_evidence() {
+        let binding_id = CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        let attributes = ParticipantAttributes {
+            binding_id: Some(binding_id),
+            ..ParticipantAttributes::default()
+        };
+        let encoded = serde_json::to_value(&attributes).expect("encode binding");
+        assert_eq!(
+            encoded["waddle.call_binding_id"].as_str(),
+            Some(binding_id.to_string().as_str())
+        );
+        assert_eq!(
+            serde_json::from_value::<ParticipantAttributes>(encoded).expect("decode binding"),
+            attributes
+        );
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(123),
+            serde_json::json!("not-uuid"),
+            serde_json::json!({"unexpected": true}),
+        ] {
+            let decoded: ParticipantAttributes =
+                serde_json::from_value(serde_json::json!({"waddle.call_binding_id": value}))
+                    .expect("ignore malformed binding");
+            assert_eq!(decoded.binding_id, None);
+        }
     }
 
     #[test]

@@ -353,7 +353,7 @@ pub(crate) async fn try_handle_muc_presence_update(
                 occupancy_session,
                 waddle_sfu::UnboundOccupantPolicy::TearDown,
                 None,
-            );
+            ).await;
     }
 
     // XEP-0045 §7.7: a user may change their *own* in-room presence

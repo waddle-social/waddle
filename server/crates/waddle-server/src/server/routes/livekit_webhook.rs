@@ -19,6 +19,7 @@
 //! [`waddle_sfu::verify_webhook_signature`]; this module composes
 //! that with the MUC dispatch + SFU registry teardown.
 
+use crate::call_binding::CallBinding;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
@@ -35,9 +36,9 @@ use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    peek_unverified_room_name, verify_webhook_signature, CallCorrelationId, CallId, CallRoomOwner,
-    LiveKitWebhookEvent, ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid,
-    SfuReconciler, SidObservationDisposition, TeardownDisposition, WebhookVerifyError,
+    peek_unverified_room_name, verify_webhook_signature, CallBindingId, CallCorrelationId, CallId,
+    CallRoomOwner, LiveKitWebhookEvent, ObservedCallSids, ParticipantEnvelope, RoomEnvelope,
+    RoomSid, SfuReconciler, SidObservationDisposition, TeardownDisposition, WebhookVerifyError,
     RECONCILE_GRACE_SECONDS,
 };
 use waddle_xmpp::telemetry::attributes::{
@@ -46,8 +47,8 @@ use waddle_xmpp::telemetry::attributes::{
 use waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped;
 
 use super::muc_muji_clear::{
-    clear_muji_presence_for_departure, clear_muji_presence_only, enqueue_muji_presence_clear_only,
-    WebhookEffectOutcome,
+    clear_muji_presence_for_departure_bound, clear_muji_presence_only_bound,
+    enqueue_muji_presence_clear_only, DepartureEvidence, WebhookEffectOutcome,
 };
 use super::webhook_delivery::{WebhookDeliveryObservation, WebhookDeliveryStore, WebhookEventId};
 use super::websocket::{note_participant_left_by_call_id, WebSocketState};
@@ -155,20 +156,61 @@ async fn livekit_webhook_handler(
     //   instead of being routed on one tenant's secret and applied to
     //   another's room.
     let peeked_room = peek_unverified_room_name(&body);
-    let secret = match peeked_room
-        .as_deref()
-        .and_then(|room| CallId::try_new(room).ok())
-    {
-        Some(call_id) => match sfu.webhook_secret_for_call(&call_id) {
-            Some(secret) => secret,
-            None => return StatusCode::SERVICE_UNAVAILABLE,
-        },
-        None => sfu.webhook_secret_for_room(
-            peeked_room
-                .as_deref()
-                .and_then(CallRoomOwner::parse)
-                .as_ref(),
-        ),
+    let manager = state.deps.app_state.call_binding_manager();
+    let mut bound = None;
+    let secret = if let Some(manager) = manager {
+        let Some(call_id) = peeked_room
+            .as_deref()
+            .and_then(|room| CallId::try_new(room).ok())
+        else {
+            record_webhook_outcome(
+                TenantLabel::UNKNOWN,
+                WebhookEventType::Unknown,
+                WebhookOutcome::UnknownTenant,
+            );
+            return StatusCode::OK;
+        };
+        // The unverified room is only a lookup hint, never an admission or
+        // provider-selection instruction. An unbound room has no effects.
+        let binding = match manager.resolve_existing(&call_id).await {
+            Ok(Some(binding)) => binding,
+            Ok(None) => {
+                record_webhook_outcome(
+                    TenantLabel::UNKNOWN,
+                    WebhookEventType::Unknown,
+                    WebhookOutcome::UnknownTenant,
+                );
+                return StatusCode::OK;
+            }
+            Err(error) => {
+                warn!(%call_id, %error, "durable webhook binding unavailable");
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
+        };
+        let Some(secret) = manager
+            .router()
+            .webhook_secret_for_binding(&call_id, binding.id)
+        else {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        bound = Some(binding);
+        secret
+    } else {
+        match peeked_room
+            .as_deref()
+            .and_then(|room| CallId::try_new(room).ok())
+        {
+            Some(call_id) => match sfu.webhook_secret_for_call(&call_id) {
+                Some(secret) => secret,
+                None => return StatusCode::SERVICE_UNAVAILABLE,
+            },
+            None => sfu.webhook_secret_for_room(
+                peeked_room
+                    .as_deref()
+                    .and_then(CallRoomOwner::parse)
+                    .as_ref(),
+            ),
+        }
     };
 
     let auth = headers
@@ -223,6 +265,25 @@ async fn livekit_webhook_handler(
         return StatusCode::UNAUTHORIZED;
     }
 
+    if let Some(binding) = &bound {
+        let participant = match &event {
+            LiveKitWebhookEvent::ParticipantJoined(env)
+            | LiveKitWebhookEvent::ParticipantLeft(env)
+            | LiveKitWebhookEvent::ParticipantConnectionAborted(env) => Some(env),
+            _ => None,
+        };
+        if let Some(env) = participant {
+            if env.participant.attributes.binding_id != Some(binding.id) {
+                record_webhook_outcome(
+                    TenantLabel::UNKNOWN,
+                    webhook_event_type(&event),
+                    WebhookOutcome::PermanentFailure,
+                );
+                warn!(call_id = %binding.call_id, "webhook participant belongs to a different or unknown durable incarnation");
+                return StatusCode::OK;
+            }
+        }
+    }
     let event_type = webhook_event_type(&event);
     let correlation = webhook_room_name(&event).map(CallCorrelationId::for_room_name);
     let call_id_field = correlation
@@ -232,43 +293,52 @@ async fn livekit_webhook_handler(
 
     // The tenant is the one whose secret verified: the peeked room, which an
     // event that names a room equals (checked above).
-    let tenant = match webhook_tenant(&state, peeked_room.as_deref()) {
-        Ok(tenant) => tenant,
-        Err(WebhookTenantError::Unknown) => {
-            // Permanent: no retry can make an unserved tenant appear, and a
-            // non-2xx would have LiveKit redeliver it for nothing. Ack it
-            // and count it, so a misrouted or removed tenant is visible.
-            record_webhook_outcome(
-                TenantLabel::UNKNOWN,
-                event_type,
-                WebhookOutcome::UnknownTenant,
-            );
-            warn!(
-                event_id = ?event.event_id(),
-                event = %event_type.value(),
-                room = ?webhook_room_name(&event),
-                call.id = %call_id_field,
-                "LiveKit webhook names a room of no served tenant; acknowledging without effects",
-            );
-            return StatusCode::OK;
-        }
-        Err(WebhookTenantError::NotReady(tenant_id)) => {
-            warn!(
-                event = %event_type.value(),
-                call.id = %call_id_field,
-                "LiveKit webhook tenant has no runtime yet; asking LiveKit to retry",
-            );
-            record_webhook_outcome(
-                TenantLabel::of(&tenant_id),
-                event_type,
-                WebhookOutcome::RetryableFailure,
-            );
+    let (tenant_id, deliveries) = if let (Some(manager), Some(binding)) = (manager, &bound) {
+        let Some(ledger) = manager.binding_webhook_deliveries(&binding.call_id) else {
             return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        ledger
+    } else {
+        match webhook_tenant(&state, peeked_room.as_deref()) {
+            Ok(tenant) => (
+                tenant.tenant_id().clone(),
+                tenant.webhook_deliveries().clone(),
+            ),
+            Err(WebhookTenantError::Unknown) => {
+                // Permanent: no retry can make an unserved tenant appear, and a
+                // non-2xx would have LiveKit redeliver it for nothing. Ack it
+                // and count it, so a misrouted or removed tenant is visible.
+                record_webhook_outcome(
+                    TenantLabel::UNKNOWN,
+                    event_type,
+                    WebhookOutcome::UnknownTenant,
+                );
+                warn!(
+                    event_id = ?event.event_id(),
+                    event = %event_type.value(),
+                    room = ?webhook_room_name(&event),
+                    call.id = %call_id_field,
+                    "LiveKit webhook names a room of no served tenant; acknowledging without effects",
+                );
+                return StatusCode::OK;
+            }
+            Err(WebhookTenantError::NotReady(tenant_id)) => {
+                warn!(
+                    event = %event_type.value(),
+                    call.id = %call_id_field,
+                    "LiveKit webhook tenant has no runtime yet; asking LiveKit to retry",
+                );
+                record_webhook_outcome(
+                    TenantLabel::of(&tenant_id),
+                    event_type,
+                    WebhookOutcome::RetryableFailure,
+                );
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
         }
     };
     // Bounded: a served tenant's id or `unknown`, never the room name.
-    let tenant_label = TenantLabel::of(tenant.tenant_id());
-    let deliveries = tenant.webhook_deliveries();
+    let tenant_label = TenantLabel::of(&tenant_id);
     if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
         match deliveries.observe(&event_id).await {
             Ok(WebhookDeliveryObservation::Done) => {
@@ -307,128 +377,131 @@ async fn livekit_webhook_handler(
         "LiveKit webhook accepted",
     );
 
-    let effect_outcome = match &event {
-        LiveKitWebhookEvent::ParticipantLeft(env)
-        | LiveKitWebhookEvent::ParticipantConnectionAborted(env) => {
-            process_participant_left(&state, env).await
-        }
-        LiveKitWebhookEvent::RoomFinished(env) => {
-            // LiveKit typically emits `participant_left` for every
-            // still-connected participant before `room_finished`, but
-            // each event is retried independently — a brief outage on
-            // our endpoint can exhaust the 5-retry budget for some
-            // participants while later events deliver successfully.
-            // Iterate the SFU registry's surviving identities and
-            // clear each one's MUC state as a safety net so a
-            // straggling participant_left loss can't leave permanent
-            // ghost Muji presence in the room.
-            info!(room = %env.room.name, "LiveKit reported room finished; sweeping surviving participants");
-            match CallId::try_new(env.room.name.clone()) {
-                Ok(call_id) => {
-                    let survivors = sfu.participants_for_call(&call_id);
-                    if survivors.is_empty() {
-                        if let Ok(room_jid) = env.room.name.parse::<BareJid>() {
-                            match env.room.sid.as_ref() {
-                                Some(room_sid) => {
-                                    let enqueue_outcome =
-                                        enqueue_muji_room_sweep(&state, &room_jid, room_sid).await;
-                                    match enqueue_outcome {
-                                        Ok(()) => WebhookEffectOutcome::Completed,
-                                        Err(_) => WebhookEffectOutcome::Retryable(
-                                            "teardown_outbox_enqueue_failed",
-                                        ),
+    // A delivery may spend time in the durable replay ledger. Revalidate
+    // the selected incarnation before applying the now-verified effects.
+    let still_bound = match (bound.as_mut(), manager) {
+        (Some(binding), Some(manager)) => match manager.resolve_existing(&binding.call_id).await {
+            Ok(Some(current)) if current.id == binding.id => {
+                *binding = current;
+                true
+            }
+            Ok(Some(_)) => false,
+            Ok(None) => false,
+            Err(error) => {
+                warn!(call_id = %binding.call_id, %error, "webhook binding refresh failed");
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
+        },
+        _ => true,
+    };
+    let binding_id = bound.as_ref().map(|binding| binding.id);
+    let effect_outcome = if !still_bound {
+        WebhookEffectOutcome::Stale
+    } else {
+        match &event {
+            LiveKitWebhookEvent::ParticipantLeft(env)
+            | LiveKitWebhookEvent::ParticipantConnectionAborted(env) => {
+                process_participant_left(&state, env, binding_id).await
+            }
+            LiveKitWebhookEvent::RoomFinished(env) if bound.is_some() => match bound.as_ref() {
+                Some(binding) => process_bound_room_finished(&state, env, binding).await,
+                None => WebhookEffectOutcome::Stale,
+            },
+            LiveKitWebhookEvent::RoomFinished(env) => {
+                // LiveKit typically emits `participant_left` for every
+                // still-connected participant before `room_finished`, but
+                // each event is retried independently — a brief outage on
+                // our endpoint can exhaust the 5-retry budget for some
+                // participants while later events deliver successfully.
+                // Iterate the SFU registry's surviving identities and
+                // clear each one's MUC state as a safety net so a
+                // straggling participant_left loss can't leave permanent
+                // ghost Muji presence in the room.
+                info!(room = %env.room.name, "LiveKit reported room finished; sweeping surviving participants");
+                match CallId::try_new(env.room.name.clone()) {
+                    Ok(call_id) => {
+                        let survivors = sfu.participants_for_call(&call_id);
+                        if survivors.is_empty() {
+                            if let Ok(room_jid) = env.room.name.parse::<BareJid>() {
+                                match env.room.sid.as_ref() {
+                                    Some(room_sid) => {
+                                        let enqueue_outcome =
+                                            enqueue_muji_room_sweep(&state, &room_jid, room_sid)
+                                                .await;
+                                        match enqueue_outcome {
+                                            Ok(()) => WebhookEffectOutcome::Completed,
+                                            Err(_) => WebhookEffectOutcome::Retryable(
+                                                "teardown_outbox_enqueue_failed",
+                                            ),
+                                        }
+                                    }
+                                    None => {
+                                        warn!(
+                                            room = %env.room.name,
+                                            "LiveKit room_finished webhook omitted the room SID; cannot enqueue owner-gated survivor sweep",
+                                        );
+                                        WebhookEffectOutcome::Permanent("missing_room_sid")
                                     }
                                 }
-                                None => {
-                                    warn!(
-                                        room = %env.room.name,
-                                        "LiveKit room_finished webhook omitted the room SID; cannot enqueue owner-gated survivor sweep",
-                                    );
-                                    WebhookEffectOutcome::Permanent("missing_room_sid")
-                                }
+                            } else {
+                                WebhookEffectOutcome::Completed
                             }
                         } else {
-                            WebhookEffectOutcome::Completed
-                        }
-                    } else {
-                        let mut outcome = WebhookEffectOutcome::Completed;
-                        for identity in survivors {
-                            let survivor_outcome = process_participant_left_for_identity(
-                                &state,
-                                &env.room.name,
-                                identity.as_jid().to_string().as_str(),
-                                Some(&observed_sids_for_room(env)),
-                            )
-                            .await;
-                            if matches!(survivor_outcome, WebhookEffectOutcome::Retryable(_)) {
-                                outcome = survivor_outcome;
-                                break;
+                            let mut outcome = WebhookEffectOutcome::Completed;
+                            for identity in survivors {
+                                let survivor_outcome = process_participant_left_for_identity_bound(
+                                    &state,
+                                    &env.room.name,
+                                    identity.as_jid().to_string().as_str(),
+                                    Some(&observed_sids_for_room(env)),
+                                    None,
+                                )
+                                .await;
+                                if matches!(survivor_outcome, WebhookEffectOutcome::Retryable(_)) {
+                                    outcome = survivor_outcome;
+                                    break;
+                                }
+                                if matches!(survivor_outcome, WebhookEffectOutcome::Permanent(_)) {
+                                    outcome = survivor_outcome;
+                                }
                             }
-                            if matches!(survivor_outcome, WebhookEffectOutcome::Permanent(_)) {
-                                outcome = survivor_outcome;
-                            }
+                            outcome
                         }
-                        outcome
                     }
-                }
-                Err(error) => {
-                    warn!(
-                        room = %env.room.name,
-                        %error,
-                        "LiveKit room_finished room name is not a valid call id; cannot sweep survivors",
-                    );
-                    WebhookEffectOutcome::Permanent("invalid_call_id")
-                }
-            }
-        }
-        LiveKitWebhookEvent::ParticipantJoined(env) => {
-            // Normally the join already flowed through Jingle
-            // session-initiate → `register_call_participant`, but after
-            // a process restart this webhook is also the authoritative
-            // recovery signal that restores local registry membership.
-            // It is the ONLY moment
-            // we learn that a specific token was actually redeemed —
-            // and therefore the only place a stale token can be
-            // caught.
-            //
-            // Self-hosted LiveKit derives permissions from the JWT at
-            // join and does not invalidate previously-minted tokens
-            // when permissions change (that is a LiveKit Cloud
-            // feature), and our own JTI revocation is local
-            // bookkeeping LiveKit never consults. So an occupant who
-            // was de-voiced between mint and connect — or who
-            // reconnects with a cached pre-demotion token — would
-            // otherwise publish for the remainder of the token's TTL.
-            // Re-deriving their current voice here and pushing it
-            // converges them within one webhook round-trip.
-            let observed_sids = observed_sids_for_participant(env);
-            match register_participant_from_join(&state, env, &observed_sids) {
-                SidObservationDisposition::RoomRotationPending => {
-                    WebhookEffectOutcome::Retryable("room_sid_rotation_pending")
-                }
-                SidObservationDisposition::StaleSid => WebhookEffectOutcome::Completed,
-                SidObservationDisposition::Applied => {
-                    if reassert_voice_grants_on_join(
-                        &state,
-                        &env.room.name,
-                        &env.participant.identity,
-                    )
-                    .await
-                        == ReassertOutcome::RetryableFailure
-                    {
+                    Err(error) => {
                         warn!(
                             room = %env.room.name,
-                            call.id = %call_id_field,
-                            "asking LiveKit to retry participant_joined after a transient failure",
+                            %error,
+                            "LiveKit room_finished room name is not a valid call id; cannot sweep survivors",
                         );
-                        WebhookEffectOutcome::Retryable("voice_grant_reassert_failed")
-                    } else {
-                        WebhookEffectOutcome::Completed
+                        WebhookEffectOutcome::Permanent("invalid_call_id")
                     }
                 }
             }
+            LiveKitWebhookEvent::ParticipantJoined(env) => {
+                // Normally the join already flowed through Jingle
+                // session-initiate → `register_call_participant`, but after
+                // a process restart this webhook is also the authoritative
+                // recovery signal that restores local registry membership.
+                // It is the ONLY moment
+                // we learn that a specific token was actually redeemed —
+                // and therefore the only place a stale token can be
+                // caught.
+                //
+                // Self-hosted LiveKit derives permissions from the JWT at
+                // join and does not invalidate previously-minted tokens
+                // when permissions change (that is a LiveKit Cloud
+                // feature), and our own JTI revocation is local
+                // bookkeeping LiveKit never consults. So an occupant who
+                // was de-voiced between mint and connect — or who
+                // reconnects with a cached pre-demotion token — would
+                // otherwise publish for the remainder of the token's TTL.
+                // Re-deriving their current voice here and pushing it
+                // converges them within one webhook round-trip.
+                process_participant_joined(&state, env, bound.as_ref(), call_id_field).await
+            }
+            LiveKitWebhookEvent::Other => WebhookEffectOutcome::Completed,
         }
-        LiveKitWebhookEvent::Other => WebhookEffectOutcome::Completed,
     };
 
     match effect_outcome {
@@ -473,6 +546,68 @@ async fn livekit_webhook_handler(
                 }
             }
             StatusCode::OK
+        }
+    }
+}
+
+async fn process_participant_joined(
+    state: &WebSocketState,
+    env: &ParticipantEnvelope,
+    binding: Option<&CallBinding>,
+    call_id_field: &str,
+) -> WebhookEffectOutcome {
+    if let (Some(binding), Some(manager)) = (binding, state.deps.app_state.call_binding_manager()) {
+        let Some(room_sid) = env.room.sid.as_ref() else {
+            return WebhookEffectOutcome::Retryable("missing_room_sid");
+        };
+        match manager
+            .observe_room(&binding.call_id, binding.id, room_sid)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                // The provider may recreate its room without changing this
+                // durable call binding. Do not overwrite the original SID
+                // proof with a delayed event; an exact still-active binding
+                // may still enforce grants for its verified participant.
+                match manager.resolve_existing(&binding.call_id).await {
+                    Ok(Some(current))
+                        if current.id == binding.id
+                            && current.termination_requested_at_ms.is_none() => {}
+                    Ok(_) => return WebhookEffectOutcome::Stale,
+                    Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+                }
+            }
+            Err(error) => {
+                warn!(call_id = %binding.call_id, %error, "failed to persist exact observed SFU room");
+                return WebhookEffectOutcome::Retryable("call_binding_observation_failed");
+            }
+        }
+        if manager.router().binding_id(&binding.call_id) != Some(binding.id) {
+            return WebhookEffectOutcome::Stale;
+        }
+    }
+    let observed_sids = observed_sids_for_participant(env);
+    match register_participant_from_join(state, env, &observed_sids) {
+        SidObservationDisposition::RoomRotationPending => {
+            WebhookEffectOutcome::Retryable("room_sid_rotation_pending")
+        }
+        SidObservationDisposition::StaleSid => WebhookEffectOutcome::Completed,
+        SidObservationDisposition::Applied => {
+            if reassert_voice_grants_on_join(
+                state,
+                &env.room.name,
+                &env.participant.identity,
+                binding.map(|binding| binding.id),
+            )
+            .await
+                == ReassertOutcome::RetryableFailure
+            {
+                warn!(room = %env.room.name, call.id = %call_id_field, "asking LiveKit to retry participant_joined after a transient failure");
+                WebhookEffectOutcome::Retryable("voice_grant_reassert_failed")
+            } else {
+                WebhookEffectOutcome::Completed
+            }
         }
     }
 }
@@ -538,6 +673,7 @@ fn observed_sids_for_participant(env: &ParticipantEnvelope) -> ObservedCallSids 
         room_sid: env.room.sid.clone(),
         participant_sid: env.participant.sid.clone(),
         media_generation: env.participant.attributes.media_generation,
+        binding_id: env.participant.attributes.binding_id,
         // Envelope `createdAt` (unix seconds) orders redelivered joins
         // against already-learned sids (#1612 review round 12).
         observed_event_at: env
@@ -551,9 +687,72 @@ fn observed_sids_for_room(env: &RoomEnvelope) -> ObservedCallSids {
         room_sid: env.room.sid.clone(),
         participant_sid: None,
         media_generation: None,
+        binding_id: None,
         observed_event_at: env
             .created_at
             .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)),
+    }
+}
+
+async fn process_bound_room_finished(
+    state: &WebSocketState,
+    env: &RoomEnvelope,
+    binding: &CallBinding,
+) -> WebhookEffectOutcome {
+    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+        return WebhookEffectOutcome::Retryable("call_binding_unavailable");
+    };
+    let Some(room_sid) = env.room.sid.as_ref() else {
+        return WebhookEffectOutcome::Permanent("missing_room_sid");
+    };
+    if env
+        .created_at
+        .is_some_and(|seconds| binding.last_admitted_at_ms.div_euclid(1000) > seconds)
+    {
+        // A later admission may still be joining the provider. Keep the
+        // binding; fresh reconciliation can confirm its end.
+        return WebhookEffectOutcome::Stale;
+    }
+    if binding.observed_room_sid.as_ref() != Some(room_sid) {
+        // A delayed finish for an old same-name room cannot end this
+        // incarnation, even when both calls used the same endpoint.
+        return WebhookEffectOutcome::Stale;
+    }
+    let Some(executor) = manager
+        .router()
+        .teardown_executors()
+        .for_binding(&binding.call_id, binding.id)
+    else {
+        return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
+    };
+    match executor
+        .confirm_room_absent(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return WebhookEffectOutcome::Stale,
+        Err(error) => {
+            warn!(call_id = %binding.call_id, %error, "could not confirm bound SFU room finished");
+            return WebhookEffectOutcome::Retryable("provider_presence_unknown");
+        }
+    }
+    // The terminal CAS also appends any owed exact MUC advertisement
+    // sweep in the owning tenant database. No room actor (local or
+    // remote) must remain available for the provider-confirmed end.
+    match manager
+        .end_observed_room(
+            &binding.call_id,
+            binding.id,
+            room_sid,
+            binding.last_admitted_at_ms,
+        )
+        .await
+    {
+        Ok(_) => WebhookEffectOutcome::Completed,
+        Err(error) => {
+            warn!(call_id = %binding.call_id, %error, "failed to end exact verified room binding");
+            WebhookEffectOutcome::Retryable("call_binding_end_failed")
+        }
     }
 }
 
@@ -574,8 +773,10 @@ async fn enqueue_muji_room_sweep(
         }
     };
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id,
         target: TeardownTarget::MujiRoomSweep {
+            expected_admission_ms: None,
             room_jid: room_jid.clone(),
         },
         generation: None,
@@ -584,16 +785,13 @@ async fn enqueue_muji_room_sweep(
         room_sid: Some(room_sid.clone()),
         session: None,
     };
-    let store = &state.deps.protocol.call_teardown_outbox;
-    let persistence = &state.deps.protocol.call_teardown_persistence;
-    if let Err(error) = store.enqueue(intent.clone()).await {
+    if let Err(error) = crate::call_teardown_outbox::enqueue_for_call(state, intent).await {
         warn!(
             room = %room_jid,
             room_sid = %room_sid.as_str(),
             %error,
             "failed to persist owner-gated room-finished survivor sweep; keeping webhook retryable and retrying asynchronously"
         );
-        persistence.retry_batch(vec![intent]);
         return Err(error);
     }
     Ok(())
@@ -681,6 +879,29 @@ async fn reconcile_once(
     non_occupant_streaks: &mut super::sfu_voice_reconcile::NonOccupantStreaks,
 ) {
     let started = std::time::Instant::now();
+    let manager = state.deps.app_state.call_binding_manager();
+    if let Some(manager) = manager {
+        if let Err(error) = manager.refresh().await {
+            warn!(%error, "could not refresh durable call bindings for reconciliation");
+            return;
+        }
+    }
+    let bindings_at_start: std::collections::HashMap<_, _> = manager
+        .map(|manager| {
+            use waddle_sfu::SfuService;
+            manager
+                .router()
+                .active_calls()
+                .into_iter()
+                .filter_map(|id| {
+                    manager
+                        .router()
+                        .binding_id(&id)
+                        .map(|binding_id| (id, binding_id))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let summary = reconciler.reconcile_active_calls(grace).await;
     waddle_xmpp::telemetry::call::record_reconcile_pass_duration(started.elapsed().as_secs_f64());
     waddle_xmpp::telemetry::call::add_reconcile_rooms_examined(summary.rooms_examined);
@@ -697,12 +918,25 @@ async fn reconcile_once(
                 let Ok(room_jid) = call_id.as_str().parse::<BareJid>() else {
                     continue;
                 };
+                let binding_id = bindings_at_start.get(&call_id).copied();
+                if let Some(manager) = manager {
+                    match manager.resolve_existing(&call_id).await {
+                        Ok(Some(binding)) if Some(binding.id) == binding_id => {}
+                        _ => continue,
+                    }
+                }
                 if let WebhookEffectOutcome::Retryable(reason) =
-                    clear_muji_presence_only(state, &room_jid, identity.as_jid()).await
+                    clear_muji_presence_only_bound(state, &room_jid, identity.as_jid(), binding_id)
+                        .await
                 {
                     warn!(room = %room_jid, reason, "ghost sweep owes actor-only Muji cleanup; queueing its distinct retry");
-                    let _ =
-                        enqueue_muji_presence_clear_only(state, &room_jid, identity.as_jid()).await;
+                    let _ = enqueue_muji_presence_clear_only(
+                        state,
+                        &room_jid,
+                        identity.as_jid(),
+                        binding_id,
+                    )
+                    .await;
                 }
             }
         }
@@ -714,13 +948,15 @@ async fn reconcile_once(
 async fn process_participant_left(
     state: &WebSocketState,
     env: &ParticipantEnvelope,
+    binding_id: Option<CallBindingId>,
 ) -> WebhookEffectOutcome {
     let observed_sids = observed_sids_for_participant(env);
-    process_participant_left_for_identity(
+    process_participant_left_for_identity_bound(
         state,
         &env.room.name,
         &env.participant.identity,
         Some(&observed_sids),
+        binding_id,
     )
     .await
 }
@@ -779,6 +1015,7 @@ async fn reassert_voice_grants_on_join(
     state: &WebSocketState,
     room_name: &str,
     identity: &str,
+    binding_id: Option<CallBindingId>,
 ) -> ReassertOutcome {
     let Ok(full_jid) = identity.parse::<FullJid>() else {
         // Permanent: retrying cannot make this parse.
@@ -798,9 +1035,9 @@ async fn reassert_voice_grants_on_join(
         return ReassertOutcome::Handled;
     };
     use crate::server::routes::websocket::muc_call_sfu::{
-        enforce_current_voice_grants, GrantEnforcement,
+        enforce_current_voice_grants_bound, GrantEnforcement,
     };
-    match enforce_current_voice_grants(state, &room_jid, &full_jid).await {
+    match enforce_current_voice_grants_bound(state, &room_jid, &full_jid, binding_id).await {
         GrantEnforcement::Applied
         | GrantEnforcement::EvictedNonOccupant
         | GrantEnforcement::SfuNotConfigured => ReassertOutcome::Handled,
@@ -830,11 +1067,23 @@ async fn reassert_voice_grants_on_join(
     }
 }
 
+#[cfg(test)]
 async fn process_participant_left_for_identity(
     state: &WebSocketState,
     room_name: &str,
     identity: &str,
     observed_sids: Option<&ObservedCallSids>,
+) -> WebhookEffectOutcome {
+    process_participant_left_for_identity_bound(state, room_name, identity, observed_sids, None)
+        .await
+}
+
+async fn process_participant_left_for_identity_bound(
+    state: &WebSocketState,
+    room_name: &str,
+    identity: &str,
+    observed_sids: Option<&ObservedCallSids>,
+    binding_id: Option<CallBindingId>,
 ) -> WebhookEffectOutcome {
     let full_jid = match identity.parse::<FullJid>() {
         Ok(full_jid) => full_jid,
@@ -849,14 +1098,17 @@ async fn process_participant_left_for_identity(
         }
     };
     if let Ok(room_jid) = room_name.parse::<BareJid>() {
-        let outcome = clear_muji_presence_for_departure(
+        let outcome = clear_muji_presence_for_departure_bound(
             state,
             &room_jid,
             &full_jid,
-            observed_sids,
-            None,
-            waddle_sfu::UnboundOccupantPolicy::Keep,
-            None,
+            DepartureEvidence {
+                observed_sids,
+                occupant: None,
+                unbound: waddle_sfu::UnboundOccupantPolicy::Keep,
+                session: None,
+                binding_id,
+            },
         )
         .await;
         if outcome == WebhookEffectOutcome::Stale {
@@ -878,6 +1130,11 @@ async fn process_participant_left_for_identity(
         }
     };
 
+    if let Some(manager) = state.deps.app_state.call_binding_manager() {
+        if manager.router().binding_id(&call_id) != binding_id || binding_id.is_none() {
+            return WebhookEffectOutcome::Stale;
+        }
+    }
     debug!(
         room = %room_name,
         identity = %identity,
@@ -894,6 +1151,7 @@ async fn process_participant_left_for_identity(
 
 #[cfg(test)]
 mod tests {
+    use super::super::muc_muji_clear::clear_muji_presence_only;
     use super::*;
     use crate::server::routes::webhook_delivery::DatabaseWebhookDeliveryStore;
     use crate::server::routes::websocket::get_room_actor;
@@ -1116,6 +1374,7 @@ mod tests {
         let current_generation = waddle_xmpp_core::OccupancySessionGeneration::mint();
         let admin = Arc::new(CachedMediaAdmin {
             participant: waddle_sfu::LiveParticipant {
+                binding_id: None,
                 identity: identity.clone(),
                 participant_sid: Some(ParticipantSid::try_new("PA_cached").expect("SID")),
                 media_generation: Some(cached_generation),
@@ -1273,6 +1532,7 @@ mod tests {
         let generation = waddle_xmpp_core::OccupancySessionGeneration::mint();
         let admin = Arc::new(CachedMediaAdmin {
             participant: waddle_sfu::LiveParticipant {
+                binding_id: None,
                 identity: if target_is_live {
                     identity.clone()
                 } else {
@@ -1631,6 +1891,7 @@ mod tests {
         assert_eq!(
             jobs[0].intent.target,
             crate::call_teardown_outbox::TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: None,
                 room_jid: "empty-room@muc.example.com".parse().expect("room jid"),
             }
         );
@@ -1948,6 +2209,7 @@ mod tests {
                 .call_teardown_outbox
                 .has_pending_muji_presence_clear(
                     &CallId::try_new("room@muc.example.com").expect("room call id"),
+                    None,
                     &"alice@example.com/web"
                         .parse::<FullJid>()
                         .expect("full jid"),
@@ -2366,6 +2628,7 @@ mod tests {
         let call_id = "alice@example.com::dm-observed";
         let departed = "bob@example.com/phone";
         let observed_sids = ObservedCallSids {
+            binding_id: None,
             media_generation: None,
             observed_event_at: None,
             room_sid: Some(RoomSid::try_new("RM_observed").expect("room sid")),
@@ -2408,6 +2671,7 @@ mod tests {
                 sid: Some(ParticipantSid::try_new("PA_joined").expect("participant sid")),
                 state: None,
                 attributes: waddle_sfu::ParticipantAttributes {
+                    binding_id: None,
                     media_generation: Some(media_generation),
                 },
             },
@@ -2751,8 +3015,10 @@ mod tests {
             .protocol
             .call_teardown_outbox
             .enqueue(CallTeardownIntent {
+                binding_id: None,
                 call_id: call.clone(),
                 target: TeardownTarget::MujiRoomSweep {
+                    expected_admission_ms: None,
                     room_jid: room_jid.clone(),
                 },
                 generation: None,
@@ -3084,6 +3350,7 @@ mod tests {
         )
         .await;
         let observed_sids = ObservedCallSids {
+            binding_id: None,
             media_generation: Some(alice_occupancy_session),
             observed_event_at: None,
             room_sid: Some(RoomSid::try_new("RM_stale").expect("room sid")),

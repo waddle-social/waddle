@@ -693,10 +693,25 @@ async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
         tenant_params![]
     ).await.is_err(), "the same physical endpoint cannot be both shared and dedicated");
 
-    let binding = "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms) VALUES (?1, 'room@muc.example', ?2, 10)";
+    let binding = "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES (?1, 'room@muc.example', ?2, 10, 10)";
     db.execute(binding, tenant_params!["first", "a"])
         .await
         .expect("call binding");
+    db.execute(
+        "UPDATE call_sfu_bindings SET last_admitted_at_ms=11 WHERE binding_id='first'",
+        tenant_params![],
+    )
+    .await
+    .expect("admission marker advances");
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET last_admitted_at_ms=10 WHERE binding_id='first'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "admission marker cannot rewind"
+    );
     let replace_binding = binding.replacen("INSERT INTO", "INSERT OR REPLACE INTO", 1);
     for (id, provider_id) in [("first", "b"), ("second", "b")] {
         assert!(
@@ -749,6 +764,39 @@ async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
     db.execute(binding, tenant_params!["second", "b"])
         .await
         .expect("room name reused");
+    db.execute(
+        "UPDATE call_sfu_bindings SET observed_room_sid='second-room' WHERE binding_id='second'",
+        tenant_params![],
+    )
+    .await
+    .expect("observe room");
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET observed_room_sid='stale-room' WHERE binding_id='second'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "the room SID proof cannot be overwritten"
+    );
+    db.execute(
+        "UPDATE call_sfu_bindings SET termination_requested_at_ms=50 WHERE binding_id='second'",
+        tenant_params![],
+    )
+    .await
+    .expect("request drain");
+    assert!(db.execute("UPDATE call_sfu_bindings SET termination_requested_at_ms=NULL WHERE binding_id='second'", tenant_params![]).await.is_err(), "a committed drain fence cannot be removed");
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=51 WHERE binding_id='second'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "a committed drain fence cannot be moved"
+    );
+    assert!(db.execute("UPDATE call_sfu_bindings SET ended_at_ms=51, end_reason='completed' WHERE binding_id='second'", tenant_params![]).await.is_err(), "drain terminal reason is fixed");
+    db.execute("UPDATE call_sfu_bindings SET ended_at_ms=51, end_reason='sfu_drained' WHERE binding_id='second'", tenant_params![]).await.expect("confirm drain");
     assert_eq!(count(&db, "call_sfu_bindings").await, 2);
     assert_eq!(count(&other, "call_sfu_providers").await, 0);
     assert_eq!(count(&other, "call_sfu_bindings").await, 0);

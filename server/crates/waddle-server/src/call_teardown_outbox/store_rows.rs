@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use jid::{BareJid, FullJid};
-use waddle_sfu::{CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
+use waddle_sfu::{CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::CallTeardownOutboxError;
@@ -21,6 +21,7 @@ pub(super) fn decode_job(row: &Row) -> Result<CallTeardownJob, CallTeardownOutbo
         anchor_origin_id: row.get::<Option<String>>(16)?,
         thread_started_at_ms: row.get::<Option<i64>>(17)?,
         thread_ended_at_ms: row.get::<Option<i64>>(18)?,
+        expected_admission_ms: row.get::<Option<i64>>(23)?,
     };
     let target = decode_target(&action, identity, room_jid, participant_sid, thread)?;
     let generation = row
@@ -38,6 +39,14 @@ pub(super) fn decode_job(row: &Row) -> Result<CallTeardownJob, CallTeardownOutbo
         intent_id: CallTeardownIntentId::from_stored(row.get(0)?),
         intent: CallTeardownIntent {
             call_id: CallId::try_new(row.get::<String>(1)?)?,
+            binding_id: row
+                .get::<Option<String>>(22)?
+                .map(|value| {
+                    uuid::Uuid::parse_str(&value)
+                        .map(CallBindingId::from_uuid)
+                        .map_err(|_| CallTeardownOutboxError::InvalidBindingId(value))
+                })
+                .transpose()?,
             target,
             generation,
             occupant: row
@@ -89,6 +98,7 @@ struct ThreadPayloadColumns {
     anchor_origin_id: Option<String>,
     thread_started_at_ms: Option<i64>,
     thread_ended_at_ms: Option<i64>,
+    expected_admission_ms: Option<i64>,
 }
 
 fn decode_target(
@@ -153,6 +163,7 @@ fn decode_target(
         },
         "muji_room_sweep" => match (identity, room_jid, participant_sid) {
             (None, Some(room_jid), None) => Ok(TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: thread.expected_admission_ms,
                 room_jid: BareJid::from_str(&room_jid)
                     .map_err(|_| CallTeardownOutboxError::InvalidBareJid(room_jid))?,
             }),
