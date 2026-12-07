@@ -217,7 +217,9 @@ def validate(rows, transport="volume"):
 
 
 def summary(args):
-    jobs = {j["name"]: j for page in json.loads(Path(args.jobs).read_text()) for j in page["jobs"]}
+    # Sonar false positive (path traversal): --jobs is a local file the
+    # maintainer running this measurement passes; it is only read.
+    jobs = {j["name"]: j for page in json.loads(Path(args.jobs).read_text()) for j in page["jobs"]}  # NOSONAR
     roots = Path(args.input)
     phases = ARTIFACT_PHASES if args.transport == "artifact" else PHASES
     warm_phase = "warm" if args.transport == "artifact" else "delayed"

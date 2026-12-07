@@ -117,12 +117,11 @@ def normalise_sqlite_sql(sql: str | None) -> str | None:
     return "".join(tokens).strip()
 
 
-def _sqlite_rows(connection: sqlite3.Connection, sql: str) -> list[sqlite3.Row]:
-    return connection.execute(sql).fetchall()
-
-
-def _sqlite_literal(name: str) -> str:
-    return "'" + name.replace("'", "''") + "'"
+def _sqlite_rows(
+    connection: sqlite3.Connection, sql: str, parameters: tuple[Any, ...] = ()
+) -> list[sqlite3.Row]:
+    """Run a constant statement; names reach it only as bound parameters."""
+    return connection.execute(sql, parameters).fetchall()
 
 
 def fingerprint_sqlite(path: str) -> dict[str, str]:
@@ -146,17 +145,23 @@ def dump_sqlite(
     `rows` names tables whose contents are recorded too, each value as the
     SQL literal `quote()` gives; a named table the database lacks is skipped.
     """
-    if not Path(path).is_file():
+    database = Path(path)
+    if not database.is_file():
         raise CatalogError(f"{path} is not a SQLite database file")
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    # as_uri() percent-encodes the path, so a `?` or `#` in a file name
+    # cannot add or replace URI parameters such as the read-only mode.
+    connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
         document = _dump_sqlite(connection, row_counts)
         if rows is not None:
+            # Only tables the catalog read from this database are queried,
+            # under the name the database stores, never the caller's text.
+            requested = set(rows)
             document["rows"] = {
-                name: _sqlite_table_rows(connection, name)
-                for name in rows
-                if f"table {name}" in document["objects"]
+                entry["name"]: _sqlite_table_rows(connection, entry["name"])
+                for key, entry in document["objects"].items()
+                if key.startswith("table ") and entry["name"] in requested
             }
         return document
     except sqlite3.DatabaseError as error:
@@ -182,7 +187,6 @@ def _dump_sqlite(connection: sqlite3.Connection, row_counts: bool) -> dict[str, 
     }
     for entry in master:
         kind, name, sql = entry["type"], entry["name"], entry["sql"]
-        literal = _sqlite_literal(name)
         if kind in ("table", "view"):
             flags = table_flags.get(name)
             key = f"{kind} {name}"
@@ -191,7 +195,7 @@ def _dump_sqlite(connection: sqlite3.Connection, row_counts: bool) -> dict[str, 
                 row["without_rowid"] = bool(flags["wr"]) if flags else None
                 row["strict"] = bool(flags["strict"]) if flags else None
                 row["virtual"] = bool(flags and flags["type"] == "virtual")
-                row["foreign_keys"] = _sqlite_foreign_keys(connection, literal)
+                row["foreign_keys"] = _sqlite_foreign_keys(connection, name)
                 if row_counts and not row["virtual"]:
                     counts[name] = connection.execute(
                         f"SELECT count(*) FROM {quote_identifier(name)}"
@@ -199,7 +203,7 @@ def _dump_sqlite(connection: sqlite3.Connection, row_counts: bool) -> dict[str, 
             objects[key] = row
             sources[key] = sql
             for column in _sqlite_rows(
-                connection, f"SELECT * FROM pragma_table_xinfo({literal})"
+                connection, "SELECT * FROM pragma_table_xinfo(?)", (name,)
             ):
                 objects[f"column {name}.{column['name']}"] = {
                     "relation": name,
@@ -215,7 +219,7 @@ def _dump_sqlite(connection: sqlite3.Connection, row_counts: bool) -> dict[str, 
                 }
             if kind == "table":
                 for index in _sqlite_rows(
-                    connection, f"SELECT * FROM pragma_index_list({literal})"
+                    connection, "SELECT * FROM pragma_index_list(?)", (name,)
                 ):
                     # Indexes that back a PRIMARY KEY or UNIQUE constraint
                     # have no row of their own in `sqlite_master`.
@@ -225,14 +229,14 @@ def _dump_sqlite(connection: sqlite3.Connection, row_counts: bool) -> dict[str, 
                         connection, name, index, None
                     )
         elif kind == "index":
-            listed = [
-                index
-                for index in _sqlite_rows(
-                    connection,
-                    f"SELECT * FROM pragma_index_list({_sqlite_literal(entry['tbl_name'])})",
-                )
-                if index["name"] == name
-            ]
+            listed = _sqlite_rows(
+                connection,
+                "SELECT entry.* FROM sqlite_master AS master"
+                " JOIN pragma_index_list(master.tbl_name) AS entry"
+                " ON entry.name = master.name"
+                " WHERE master.type = 'index' AND master.name = ?",
+                (name,),
+            )
             if not listed:
                 raise CatalogError(f"index {name} is not listed for its table")
             key = f"index {name}"
@@ -276,7 +280,7 @@ def _sqlite_table_rows(connection: sqlite3.Connection, table: str) -> list[Any]:
     columns = [
         row["name"]
         for row in _sqlite_rows(
-            connection, f"SELECT name FROM pragma_table_info({_sqlite_literal(table)})"
+            connection, "SELECT name FROM pragma_table_info(?)", (table,)
         )
     ]
     quoted = ", ".join(f"quote({quote_identifier(name)})" for name in columns)
@@ -289,11 +293,13 @@ def _sqlite_table_rows(connection: sqlite3.Connection, table: str) -> list[Any]:
 
 
 def _sqlite_foreign_keys(
-    connection: sqlite3.Connection, literal: str
+    connection: sqlite3.Connection, table: str
 ) -> list[dict[str, Any]]:
     grouped: dict[int, dict[str, Any]] = {}
     for row in _sqlite_rows(
-        connection, f"SELECT * FROM pragma_foreign_key_list({literal}) ORDER BY id, seq"
+        connection,
+        "SELECT * FROM pragma_foreign_key_list(?) ORDER BY id, seq",
+        (table,),
     ):
         key = grouped.setdefault(
             row["id"],
@@ -318,6 +324,8 @@ def _sqlite_index(
     index: sqlite3.Row,
     sql: str | None,
 ) -> dict[str, Any]:
+    # Sonar false positive (python:S6663): sqlite3.Row takes column names.
+    index_name: str = index["name"]  # NOSONAR
     columns = [
         {
             "name": column["name"],
@@ -327,7 +335,8 @@ def _sqlite_index(
         }
         for column in _sqlite_rows(
             connection,
-            f"SELECT * FROM pragma_index_xinfo({_sqlite_literal(index['name'])}) ORDER BY seqno",
+            "SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno",
+            (index_name,),
         )
     ]
     return {
@@ -354,7 +363,10 @@ def render(document: dict[str, Any]) -> str:
 
 def load(path: str) -> dict[str, Any]:
     try:
-        document = json.loads(Path(path).read_text(encoding="utf-8"))
+        # Sonar false positive (path traversal): a local developer tool; the
+        # operator names the catalog documents and output files it reads and
+        # writes.
+        document = json.loads(Path(path).read_text(encoding="utf-8"))  # NOSONAR
     except (OSError, ValueError) as error:
         raise CatalogError(f"could not read the catalog document {path}: {error}") from error
     if not isinstance(document, dict) or document.get("format") != FORMAT:
@@ -530,13 +542,13 @@ def render_fingerprint(fingerprint: dict[str, str]) -> str:
 def _fingerprint_command(arguments: argparse.Namespace) -> int:
     found = fingerprint_sqlite(arguments.sqlite)
     if arguments.output:
-        Path(arguments.output).write_text(render_fingerprint(found), encoding="utf-8")
+        Path(arguments.output).write_text(render_fingerprint(found), encoding="utf-8")  # NOSONAR
     elif not arguments.expected:
         sys.stdout.write(render_fingerprint(found))
     if not arguments.expected:
         return 0
     try:
-        expected = json.loads(Path(arguments.expected).read_text(encoding="utf-8"))
+        expected = json.loads(Path(arguments.expected).read_text(encoding="utf-8"))  # NOSONAR
     except (OSError, ValueError) as error:
         raise CatalogError(f"could not read {arguments.expected}: {error}") from error
     lines = fingerprint_differences(expected, found)
@@ -553,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
             document = dump_sqlite(arguments.sqlite, arguments.row_counts, arguments.rows)
             text = render(document)
             if arguments.output:
-                Path(arguments.output).write_text(text, encoding="utf-8")
+                Path(arguments.output).write_text(text, encoding="utf-8")  # NOSONAR
             else:
                 sys.stdout.write(text)
             return 0
