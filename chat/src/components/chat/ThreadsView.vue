@@ -4,7 +4,6 @@ import { connectionStore } from "@/lib/connection-store";
 import type { ChannelSummary } from "@/lib/chat-types";
 import type { CallMedia } from "@/lib/calls/types";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
-import { resolveChannelIdForRoomJid } from "@/lib/threads-channel-resolve";
 import ThreadsListPanel from "@/components/chat/ThreadsListPanel.vue";
 import InboxTabs from "@/components/chat/InboxTabs.vue";
 import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
@@ -34,11 +33,11 @@ async function openThread(entry: WasmThreadEntry) {
 }
 
 // Join routes through the same shared handler the call banner and the
-// in-channel anchor card use (`joinChannelCallFromActivity` in the shell),
-// resolving the row's channel via the same lookup as `openThread`.
+// in-channel anchor card use (`joinChannelCallFromActivity` in the shell).
+// No channel id: the shell resolves the room JID against its home MUC
+// service, so another server's `general` never lands on the home `general`.
 function joinCall(entry: WasmThreadEntry, media: CallMedia) {
-  const channelId = resolveChannelIdForRoomJid(entry.channel, props.channels);
-  props.onJoinChannelCall(channelId, entry.channel, media);
+  props.onJoinChannelCall(null, entry.channel, media);
 }
 </script>
 

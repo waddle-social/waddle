@@ -143,11 +143,13 @@ const replyAuthorName = computed(() => addressLabel(props.message.replyTo?.autho
 
 /**
  * Reactors are stored by handle: the occupant nick in a room, the localpart
- * in a 1:1 chat (where only the two participants can react).
+ * in a 1:1 chat (where only the two participants can react), or the bare
+ * JID for an account of another domain.
  */
 function reactorLabel(nick: string): string {
   const occupant = props.message.authorOccupantJid;
   if (occupant) return addressLabel(`${barePeerJid(occupant)}/${nick}`);
+  if (nick.includes("@")) return personLabel(nick, nick);
   for (const jid of [props.message.authorJid, props.currentUserJid]) {
     if (jid && jidLocalpart(jid) === nick) return personLabel(jid, nick);
   }

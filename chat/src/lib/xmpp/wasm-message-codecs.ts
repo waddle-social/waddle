@@ -3,7 +3,7 @@ import type { MarkupSpan, MessageReference } from "@/lib/rich-message";
 import type { RichInlineStyle } from "@/lib/rich-message/types";
 
 import type { WaddleEncryptedFile } from "./extensions/encrypted-file";
-import { bareJidKey, barePeerJid, jidDomain, jidLocalpart, resourceOf } from "./jid";
+import { accountHandle, bareJidKey, barePeerJid, jidDomain, jidLocalpart, resourceOf } from "./jid";
 import type { InboxEntry } from "./inbox-types";
 import { isTrustedCachedPreviewImageUrl } from "./link-preview";
 import { isAllowedPlayerEmbedOrigin } from "@/lib/xmpp/player-embed-allowlist";
@@ -701,7 +701,7 @@ export function dmMessageFromArchived(
   if (!peerJid) return null;
   const ownStanzaId = assignedStanzaIdBy(message, [jidDomain(selfBareJid), selfBareJid]);
   const fromJid = message.from ?? fromBare;
-  const nick = jidLocalpart(fromJid);
+  const nick = accountHandle(fromJid, selfBareJid);
   const { createdAt, createdAtSource } = deriveCreatedAt(message.timestamp, source);
   const dmPrimaryId = message.id ?? message.origin_id ?? message.mam_id;
   // XEP-0422 fastenings are metadata on another message, never a row of
