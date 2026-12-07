@@ -116,20 +116,29 @@ impl TenantContext {
         domain.as_str() == self.inner.services.muc
     }
 
+    /// Whether the tenant runs its MUC and Spaces services: it is not
+    /// identity only.
+    pub(crate) fn serves_rooms(&self) -> bool {
+        self.inner.services.serves_rooms()
+    }
+
     /// Every domain this tenant serves: its account domain and each of its
-    /// services, the call mixer included.
+    /// services, the call mixer included. An identity-only tenant's MUC and
+    /// Spaces domains are withheld, not served.
     fn domains(&self) -> Vec<String> {
         let services = &self.inner.services;
-        vec![
-            self.domain().to_owned(),
-            services.muc.clone(),
-            services.spaces.clone(),
+        let mut domains = vec![self.domain().to_owned()];
+        if services.serves_rooms() {
+            domains.extend([services.muc.clone(), services.spaces.clone()]);
+        }
+        domains.extend([
             services.upload.clone(),
             services.extensions.clone(),
             services.push.clone(),
             services.community.clone(),
             format!("{MIXER_LOCALPART}.{}", self.domain()),
-        ]
+        ]);
+        domains
     }
 }
 
@@ -259,7 +268,21 @@ fn configured_default_tenant(state: &WebSocketState) -> TenantContext {
             Err(_) => fallback,
         }
     };
-    TenantContext::new(tenant, state.deps.default_services.clone())
+    // A manifest naming the default tenant may make it identity only.
+    let identity_only = state
+        .deps
+        .app_state
+        .tenant_resolver
+        .default_tenant()
+        .identity_only;
+    TenantContext::new(
+        tenant,
+        state
+            .deps
+            .default_services
+            .clone()
+            .with_identity_only(identity_only),
+    )
 }
 
 impl WebSocketState {
@@ -405,7 +428,18 @@ impl WebSocketState {
         tenant: &TenantContext,
         to: Option<&jid::Jid>,
     ) -> Option<Destination> {
-        Some(tenant.served_domains()?.classify(to))
+        let destination = tenant.served_domains()?.classify(to);
+        // A domain another tenant of this process withholds is no remote
+        // server's: it names nothing anywhere.
+        if let Destination::Remote(remote) = &destination {
+            if self.hosted().served().withholds(remote.domain()) {
+                return Some(Destination::Invalid {
+                    address: remote.address().clone(),
+                    reason: crate::destination::InvalidDestination::WithheldService,
+                });
+            }
+        }
+        Some(destination)
     }
 
     /// Whether `address` is at a domain of any tenant of this process.

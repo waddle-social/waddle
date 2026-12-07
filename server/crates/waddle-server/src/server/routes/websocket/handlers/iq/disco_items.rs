@@ -891,15 +891,28 @@ pub(super) async fn handle_disco_items_iq(
         }
 
         debug!("Disco items query on server");
-        let items = vec![
-            DiscoItem::muc_service(muc_domain, Some("Chatrooms")),
-            DiscoItem::upload_service(upload_domain, Some("HTTP File Upload")),
-            DiscoItem::spaces_service(spaces_domain, Some("Spaces")),
+        // An identity-only tenant runs no MUC or Spaces service: none is
+        // listed.
+        let serves_rooms = state
+            .tenant_for_domain(domain)
+            .is_none_or(|tenant| tenant.serves_rooms());
+        let mut items = Vec::with_capacity(7);
+        if serves_rooms {
+            items.push(DiscoItem::muc_service(muc_domain, Some("Chatrooms")));
+        }
+        items.push(DiscoItem::upload_service(
+            upload_domain,
+            Some("HTTP File Upload"),
+        ));
+        if serves_rooms {
+            items.push(DiscoItem::spaces_service(spaces_domain, Some("Spaces")));
+        }
+        items.extend([
             DiscoItem::community_service(community_domain, Some("Community")),
             DiscoItem::pubsub_service(extensions_domain, Some("Extensions")),
             DiscoItem::pubsub_service(push_domain, Some("Push Service")),
             DiscoItem::calls_mixer(&calls_mixer_domain, Some("Group Call Mixer")),
-        ];
+        ]);
         let response = build_disco_items_response(request_iq, &items, None);
         return vec![iq_to_xml(response)];
     }

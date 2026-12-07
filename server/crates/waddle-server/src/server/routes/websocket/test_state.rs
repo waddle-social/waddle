@@ -458,6 +458,7 @@ where
         extensions: "extensions.example.com".to_string(),
         push: "push.example.com".to_string(),
         community: "community.example.com".to_string(),
+        identity_only: false,
     };
     let pubsub_storage = shared_pubsub.unwrap_or(pubsub_storage);
     let extensions = match extensions_override {

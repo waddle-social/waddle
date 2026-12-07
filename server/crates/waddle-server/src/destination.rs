@@ -46,10 +46,17 @@ pub enum ServedService {
 
 /// The exact domains this deployment serves. Matching is exact: a subdomain
 /// of a served domain is not served unless it is configured itself.
+///
+/// A withheld domain is one of the tenant's own service domains that names
+/// no service: the MUC and Spaces domains of an identity-only tenant, which
+/// declares no rooms. It is not served, and no other server can own it, so
+/// it is never offered to the remote route either
+/// ([`InvalidDestination::WithheldService`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServedDomains {
     local: DomainPart,
     services: Vec<(DomainPart, ServedService)>,
+    withheld: Vec<DomainPart>,
 }
 
 impl ServedDomains {
@@ -58,6 +65,7 @@ impl ServedDomains {
         Self {
             local,
             services: Vec::new(),
+            withheld: Vec::new(),
         }
     }
 
@@ -66,6 +74,19 @@ impl ServedDomains {
     pub fn with_service(mut self, service: ServedService, domain: DomainPart) -> Self {
         self.services.push((domain, service));
         self
+    }
+
+    /// Add one withheld domain: a domain of this tenant that names no
+    /// service.
+    #[must_use]
+    pub fn with_withheld(mut self, domain: DomainPart) -> Self {
+        self.withheld.push(domain);
+        self
+    }
+
+    /// Whether `domain` is one of this tenant's withheld domains.
+    pub fn withholds(&self, domain: &DomainRef) -> bool {
+        self.withheld.iter().any(|withheld| **withheld == *domain)
     }
 
     /// The account domain of this server.
@@ -120,6 +141,12 @@ impl ServedDomains {
             return Destination::Service {
                 service,
                 address: address.clone(),
+            };
+        }
+        if self.withholds(domain) {
+            return Destination::Invalid {
+                address: address.clone(),
+                reason: InvalidDestination::WithheldService,
             };
         }
         match unroutable_domain(domain) {
@@ -244,6 +271,11 @@ pub enum InvalidDestination {
     /// `_`. Client stanzas never carry one, because the frame parser refuses
     /// it first.
     UnpreparableDomain,
+    /// A service domain of a tenant this deployment hosts that the tenant
+    /// does not provide: the MUC and Spaces domains of an identity-only
+    /// tenant. Nothing answers at it, and since the domain is this
+    /// deployment's own name no peer can own it.
+    WithheldService,
 }
 
 impl InvalidDestination {
@@ -360,6 +392,12 @@ impl UnroutableReason {
                 ErrorType::Cancel,
                 DefinedCondition::RemoteServerNotFound,
                 "The domain is not a valid domain name.",
+            ),
+            // The domain has no server, as one no route resolves to.
+            Self::InvalidDestination(InvalidDestination::WithheldService) => (
+                ErrorType::Cancel,
+                DefinedCondition::RemoteServerNotFound,
+                "No service exists at this domain.",
             ),
             Self::RouteTimedOut => (
                 ErrorType::Wait,

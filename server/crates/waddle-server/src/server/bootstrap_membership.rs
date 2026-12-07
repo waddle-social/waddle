@@ -261,18 +261,13 @@ pub async fn reconcile_existing_accounts(
     Ok(())
 }
 
-/// Reconcile, in the authorization store of the tenant `tenant_id`, the
-/// deployment roles of every existing account at the account domain
-/// `config` serves: a configured owner is provisioned as owner, any other
-/// account keeps a role it holds or is provisioned as member. Accounts of
-/// other domains belong to other tenants and are left alone.
-pub async fn reconcile_tenant_accounts(
+/// The existing accounts at the account domain `account_domain`: its rows of
+/// `users` and of `native_users`, with the number of rows skipped because
+/// they name no representable account.
+pub(crate) async fn tenant_accounts(
     db_actor: &ActorRef<DbActor>,
-    permission_actor: &ActorRef<PermissionActor>,
-    tenant_id: &TenantId,
-    config: &BootstrapMembershipConfig,
-) -> Result<(), String> {
-    let account_domain = config.account_domain();
+    account_domain: &str,
+) -> Result<(Vec<AuthzUserJid>, u64), String> {
     let users = db_actor
         .ask(DbQuery {
             sql: "SELECT jid FROM users".to_string(),
@@ -316,11 +311,24 @@ pub async fn reconcile_tenant_accounts(
             }
         }
     }
+    accounts.retain(|subject| subject.jid().domain().as_str() == account_domain);
+    Ok((accounts, skipped))
+}
 
-    for subject in accounts
-        .iter()
-        .filter(|subject| subject.jid().domain().as_str() == account_domain)
-    {
+/// Reconcile, in the authorization store of the tenant `tenant_id`, the
+/// deployment roles of every existing account at the account domain
+/// `config` serves: a configured owner is provisioned as owner, any other
+/// account keeps a role it holds or is provisioned as member. Accounts of
+/// other domains belong to other tenants and are left alone.
+pub async fn reconcile_tenant_accounts(
+    db_actor: &ActorRef<DbActor>,
+    permission_actor: &ActorRef<PermissionActor>,
+    tenant_id: &TenantId,
+    config: &BootstrapMembershipConfig,
+) -> Result<(), String> {
+    let account_domain = config.account_domain();
+    let (accounts, skipped) = tenant_accounts(db_actor, account_domain).await?;
+    for subject in &accounts {
         reconcile_user_membership_for_tenant(
             permission_actor,
             tenant_id,

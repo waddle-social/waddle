@@ -87,6 +87,10 @@ pub struct ResolvedTenant {
     /// What this tenant's manifest allows of calls (`calls`); a tenant
     /// without a manifest block has calls on and unlimited.
     pub calls: waddle_sfu::TenantCallsPolicy,
+    /// Whether the tenant is identity only: its manifest declares an empty
+    /// `rooms` list, so it has accounts and JIDs but runs no MUC or Spaces
+    /// service. Its `muc_domain` and `spaces_jid` name withheld domains.
+    pub identity_only: bool,
 }
 
 impl ResolvedTenant {
@@ -120,6 +124,7 @@ impl ResolvedTenant {
             gif_proxy_origin: None,
             quotas: TenantQuotas::default(),
             calls: waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
+            identity_only: false,
         })
     }
 
@@ -144,6 +149,7 @@ impl ResolvedTenant {
             self.muc_domain.as_str(),
             self.spaces_jid.domain().as_str(),
         )
+        .with_identity_only(self.identity_only)
     }
 
     /// Public base URL without trailing slash.
@@ -429,6 +435,7 @@ impl TenantRoutingTable {
             }
             tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
             tenant.calls = calls_policy_from_spec(spec.calls.as_ref()).unwrap_or_default();
+            tenant.identity_only = spec.rooms.as_ref().is_some_and(Vec::is_empty);
         }
         tenant
     }
@@ -1179,6 +1186,9 @@ impl TenantHostResolver {
                     gif_proxy_origin: gif_proxy_origin.clone(),
                     quotas,
                     calls,
+                    identity_only: declared_rooms
+                        .as_ref()
+                        .is_some_and(|rooms| rooms.is_empty()),
                 },
             ));
         }

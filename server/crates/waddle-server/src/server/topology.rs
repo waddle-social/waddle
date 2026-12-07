@@ -213,15 +213,91 @@ async fn remove_identity_only_tenant_rooms(state: &Arc<AppState>, topology: &Ten
         }
     }
 
-    if removed_rooms > 0 || removed_spaces > 0 || failures > 0 {
+    let (removed_bookmarks, bookmark_failures) =
+        remove_identity_only_tenant_bookmarks(state, topology, &runtime.pubsub_storage).await;
+    failures += bookmark_failures;
+
+    if removed_rooms > 0 || removed_spaces > 0 || removed_bookmarks > 0 || failures > 0 {
         info!(
             %tenant_id,
             removed_rooms,
             removed_spaces,
+            removed_bookmarks,
             failures,
-            "Removed the rooms and Spaces of an identity-only tenant"
+            "Removed the rooms, Spaces and room bookmarks of an identity-only tenant"
         );
     }
+}
+
+/// Retract, from the XEP-0402 bookmarks (`urn:xmpp:bookmarks:1`) of each
+/// account of an identity-only tenant, every bookmark of a room at the
+/// tenant's own MUC domain, which serves no room: a client would otherwise
+/// keep trying to join it. A bookmark of a room at any other domain is left
+/// alone. The retraction is the storage's own, which clears the bookmark's
+/// notification-settings projection as an explicit retract does. Returns the
+/// bookmarks retracted and the failures, each logged.
+async fn remove_identity_only_tenant_bookmarks(
+    state: &Arc<AppState>,
+    topology: &TenantTopology,
+    pubsub_storage: &Arc<dyn PubSubStorage>,
+) -> (usize, usize) {
+    use waddle_xmpp::xep::xep0402::NS_BOOKMARKS2;
+
+    let scope = &topology.scope;
+    let tenant_id = scope.tenant.tenant_id();
+    let accounts = match crate::server::bootstrap_membership::tenant_accounts(
+        state.db_pool.global_actor(),
+        topology.account_domain.as_str(),
+    )
+    .await
+    {
+        Ok((accounts, _)) => accounts,
+        Err(error) => {
+            warn!(%tenant_id, %error, "Failed to list the accounts of an identity-only tenant");
+            return (0, 1);
+        }
+    };
+    let mut removed = 0_usize;
+    let mut failures = 0_usize;
+    for account in accounts.iter().map(|subject| subject.jid()) {
+        let items = match pubsub_storage
+            .get_items(account, NS_BOOKMARKS2, None, &[])
+            .await
+        {
+            Ok(items) => items,
+            Err(error) => {
+                failures += 1;
+                warn!(%tenant_id, %error, "Failed to read an account's bookmarks");
+                continue;
+            }
+        };
+        for item in items {
+            let at_own_muc = item
+                .id
+                .parse::<BareJid>()
+                .is_ok_and(|room| scope.serves_room(&room));
+            if !at_own_muc {
+                continue;
+            }
+            match pubsub_storage
+                .retract_item(account, NS_BOOKMARKS2, &item.id)
+                .await
+            {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    failures += 1;
+                    warn!(
+                        %tenant_id,
+                        room = %item.id,
+                        %error,
+                        "Failed to retract a bookmark of an identity-only tenant's room"
+                    );
+                }
+            }
+        }
+    }
+    (removed, failures)
 }
 
 async fn seed_initial_xmpp_topology(
@@ -262,10 +338,12 @@ async fn seed_initial_xmpp_topology(
     // A declared room's name, description, kind and default flag are its
     // declaration's: seeding again restores them. Its position is set when
     // it is first seeded only.
+    let mut seeded_rooms: Vec<&str> = Vec::new();
     for (position, (channel, room_jid)) in declared.iter().zip(&initial_rooms).enumerate() {
         if enrolled_initial.contains(room_jid.as_str()) {
             continue;
         }
+        seeded_rooms.push(channel.id.as_str());
         actor
             .ask(DbExecute {
                 sql: r#"
@@ -390,7 +468,9 @@ async fn seed_initial_xmpp_topology(
         .enrolled_rooms(&persisted_room_refs)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let mut opened_rooms = 0_usize;
     for (channel_record, room_jid) in persisted_channels.iter().zip(persisted_rooms) {
+        opened_rooms += 1;
         match room_registry
             .ask(GetOrCreateRoom {
                 room_jid: room_jid.clone(),
@@ -447,6 +527,7 @@ async fn seed_initial_xmpp_topology(
         }
     }
 
+    let mut placed_in_general = 0_usize;
     for channel in declared.iter() {
         if general_enrolled || enrolled_initial.contains(&channel.id) {
             continue;
@@ -491,14 +572,31 @@ async fn seed_initial_xmpp_topology(
                     anyhow::anyhow!("failed to publish {} bookmark: {error}", channel.name)
                 })?;
             write_channel_parent_tuple(state, catalog, &channel.id, "general").await?;
+            placed_in_general += 1;
         }
     }
 
-    info!(
-        muc = %services.muc,
-        spaces = %services.spaces,
-        "Seeded baseline XMPP General Space managed MUCs"
-    );
+    if declared.is_empty() {
+        info!(
+            tenant_id = %catalog.tenant_id(),
+            muc = %services.muc,
+            spaces = %services.spaces,
+            existing_rooms = opened_rooms,
+            "Identity-only tenant: no rooms, General Space or Spaces seeded; its MUC and Spaces services are not served"
+        );
+    } else {
+        info!(
+            tenant_id = %catalog.tenant_id(),
+            muc = %services.muc,
+            spaces = %services.spaces,
+            seeded_rooms = seeded_rooms.len(),
+            seeded_room_ids = %seeded_rooms.join(","),
+            general_space = !general_enrolled,
+            placed_in_general,
+            opened_rooms,
+            "Seeded the tenant's declared rooms and General Space"
+        );
+    }
     Ok(())
 }
 
@@ -788,6 +886,7 @@ mod tests {
             extensions: "extensions.example.com".to_string(),
             push: "push.example.com".to_string(),
             community: "community.example.com".to_string(),
+            identity_only: false,
         }
     }
 

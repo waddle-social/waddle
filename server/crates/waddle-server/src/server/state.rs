@@ -307,6 +307,7 @@ impl AppState {
                     gif_proxy_origin: None,
                     quotas: Default::default(),
                     calls: Default::default(),
+                    identity_only: false,
                 },
             ),
         );

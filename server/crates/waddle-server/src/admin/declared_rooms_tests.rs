@@ -416,3 +416,87 @@ async fn a_tenant_that_becomes_identity_only_loses_its_rooms_and_spaces() {
         assert_eq!(space_nodes(&state, &state.spaces_jid).await, default_spaces);
     }
 }
+
+/// The ids of an account's XEP-0402 bookmarks.
+async fn bookmark_ids(state: &AppState, account: &BareJid) -> Vec<String> {
+    let mut ids: Vec<String> = state
+        .pubsub_storage
+        .get_items(account, waddle_xmpp::xep::xep0402::NS_BOOKMARKS2, None, &[])
+        .await
+        .expect("bookmarks")
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn an_identity_only_tenants_bookmarks_of_its_own_rooms_are_retracted() {
+    use waddle_xmpp::xep::xep0402::{build_bookmark_element, Bookmark, NS_BOOKMARKS2};
+
+    let manifests: Vec<crate::server::tenancy_bootstrap::TenantManifestSpec> =
+        serde_json::from_value(serde_json::json!([
+            { "tenantId": "rawkode.chat", "admins": ["rawkode@rawkode.chat"], "rooms": [] },
+            {
+                "tenantId": "other.chat",
+                "admins": ["owner@other.chat"],
+                "rooms": [{ "id": "lobby", "default": true }]
+            }
+        ]))
+        .expect("manifests");
+    let state = multi_tenant_state(&manifests, vec![jid("owner@localhost")]).await;
+    let accounts = crate::auth::NativeUserStore::new(state.db_pool.global_actor().clone());
+    for (username, domain) in [("rawkode", "rawkode.chat"), ("guest", "other.chat")] {
+        accounts
+            .register(crate::auth::RegisterRequest {
+                username: username.to_string(),
+                domain: domain.to_string(),
+                password: "correct horse battery staple".to_string(),
+                email: None,
+            })
+            .await
+            .expect("account");
+    }
+    let bookmarks = [
+        "announcements@muc.rawkode.chat",
+        "chat@muc.rawkode.chat",
+        "lobby@muc.other.chat",
+        "room@conference.remote.example",
+    ];
+    let identity = jid("rawkode@rawkode.chat");
+    let guest = jid("guest@other.chat");
+    for account in [&identity, &guest] {
+        state
+            .pubsub_storage
+            .get_or_create_node(account, NS_BOOKMARKS2)
+            .await
+            .expect("bookmarks node");
+        for room in bookmarks {
+            let item = waddle_xmpp::pubsub::PubSubItem {
+                id: Some(room.to_string()),
+                publisher: Some(account.clone()),
+                payload: Some(build_bookmark_element(
+                    &Bookmark::new(jid(room)).with_autojoin(true),
+                )),
+            };
+            state
+                .pubsub_storage
+                .publish_item(account, NS_BOOKMARKS2, &item, Some(account), false)
+                .await
+                .expect("bookmark");
+        }
+    }
+
+    for _ in 0..2 {
+        seed_every_tenant(&state).await;
+        // Only the bookmarks of the identity-only tenant's own rooms go;
+        // any other domain's room stays bookmarked.
+        assert_eq!(
+            bookmark_ids(&state, &identity).await,
+            ["lobby@muc.other.chat", "room@conference.remote.example"]
+        );
+        // Another tenant's account keeps every bookmark it has.
+        assert_eq!(bookmark_ids(&state, &guest).await, bookmarks);
+    }
+}
