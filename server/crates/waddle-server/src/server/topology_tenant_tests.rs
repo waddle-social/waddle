@@ -596,3 +596,36 @@ async fn a_co_hosted_admin_owns_the_tenant_of_the_announcement_room() {
         .await
     );
 }
+
+/// A reload that changes the administrators of the default tenant seeds the
+/// new ones and revokes the removed ones, as it does for every other tenant.
+#[tokio::test]
+async fn a_reload_reconciles_the_default_tenants_administrators() {
+    let default_tenant = tenant("localhost");
+    let state = multi_tenant_state(
+        &[manifest("waddle.test", &["rawkode"])],
+        vec![jid("old@localhost")],
+    )
+    .await;
+    let mut provisioned = seed_every_tenant(&state).await;
+    assert!(is_deployment_owner(&state, &default_tenant, "old@localhost").await);
+    assert!(!is_deployment_owner(&state, &default_tenant, "new@localhost").await);
+
+    // A manifest now names the default tenant with other administrators.
+    replace_manifests(
+        &state,
+        &[
+            manifest_of("localhost", &["new@localhost"]),
+            manifest_of("waddle.test", &["rawkode@waddle.test"]),
+        ],
+    );
+    provision_new_tenants(
+        &state,
+        &state.pubsub_storage,
+        &state.room_registry,
+        &mut provisioned,
+    )
+    .await;
+    assert!(is_deployment_owner(&state, &default_tenant, "new@localhost").await);
+    assert!(!is_deployment_owner(&state, &default_tenant, "old@localhost").await);
+}
