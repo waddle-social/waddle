@@ -194,6 +194,31 @@ export function generate(lanes: Lane[]): string {
       ],
     },
   };
+  // The always-on cargo gate: one incremental clippy over every target and
+  // feature (so every test and bench target compiles) on a Namespace runner
+  // with a cache volume for target/ and the cargo registry. About 3.5 minutes
+  // cold and under 2 warm, against 19 for the hermetic Nix clippy, which stays
+  // on main (mainClippy).
+  jobs.cargo_gate = {
+    name: "Cargo gate / clippy all targets and features",
+    "runs-on": ["nscloud-ubuntu-24.04-amd64-16x32-with-cache", "nscloud-cache-size-50gb", "nscloud-cache-tag-waddle-gate-cargo"],
+    "timeout-minutes": 30, needs: ["plan"],
+    if: "${{ needs.plan.result == 'success' }}",
+    permissions: { contents: "read" },
+    steps: [
+      { name: "Checkout exact candidate", uses: checkout, with: { ref: "${{ github.sha }}", "fetch-depth": 1, "persist-credentials": false } },
+      { name: "Restore cargo registry and target", uses: "namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9", with: { path: "/home/runner/.cargo/registry\n/home/runner/.cargo/git\nserver/target" } },
+      { name: "System build dependencies", run: "sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler cmake clang pkg-config libssl-dev mold" },
+      { name: "Toolchain", "working-directory": "server", run: [
+        "set -euo pipefail",
+        'v="$(python3 -c \'import tomllib;print(tomllib.load(open("rust-toolchain.toml","rb"))["toolchain"]["channel"])\')"',
+        'rustup toolchain install "$v" --profile minimal --component clippy --no-self-update',
+        'echo "RUST_VERSION=$v" >> "$GITHUB_ENV"',
+      ].join("\n") },
+      { name: "Clippy, all targets and features", "working-directory": "server", env: { CARGO_INCREMENTAL: "1", CARGO_PROFILE_DEV_DEBUG: "0" },
+        run: 'cargo "+$RUST_VERSION" clippy --locked --workspace --all-targets --all-features -- -D warnings' },
+    ],
+  };
   for (const lane of lanes) {
     if (Object.keys(lane.workflow).some(key => !["name", "on", "concurrency", "permissions", "jobs", "env", "defaults", "run-name"].includes(key))) throw new Error(`Unsupported workflow setting in ${lane.file}`);
     for (const [id, source] of Object.entries(lane.workflow.jobs) as [string, Workflow][]) {
@@ -279,6 +304,7 @@ export function generate(lanes: Lane[]): string {
 
 export function verifyGate(results: Record<string, { result: string }>, expected: string[], allJobs: string[]): void {
   if (results.plan?.result !== "success") throw new Error("Candidate planning did not succeed");
+  if (results.cargo_gate?.result !== "success") throw new Error(`cargo_gate: expected success, received ${results.cargo_gate?.result ?? "missing"}`);
   if (!Array.isArray(expected) || new Set(expected).size !== expected.length || expected.some(id => !allJobs.includes(id))) throw new Error("Invalid expected job inventory");
   for (const id of allJobs) {
     const required = expected.includes(id);
