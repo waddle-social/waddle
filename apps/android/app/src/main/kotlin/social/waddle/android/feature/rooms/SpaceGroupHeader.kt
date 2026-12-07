@@ -105,7 +105,13 @@ fun SpaceTitle(name: String, count: Int, modifier: Modifier = Modifier) {
 /** A stable tint per name, so neighbouring servers are told apart at a glance. */
 @Composable
 private fun tintOf(name: String): Color {
-    val tints = listOf(Waddle.colors.actionText, Waddle.colors.goldText, Waddle.colors.liveText, Waddle.colors.successText)
+    val colors = Waddle.colors
+    val tints = listOf(
+        colors.actionText,
+        colors.goldText,
+        colors.liveText,
+        colors.successText,
+    )
     return tints[Math.floorMod(name.lowercase().hashCode(), tints.size)]
 }
 

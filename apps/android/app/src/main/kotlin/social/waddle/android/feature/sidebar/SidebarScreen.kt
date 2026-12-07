@@ -70,8 +70,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.client.FollowedSpaceView
-import social.waddle.android.feature.rooms.ServerHeader
-import social.waddle.android.feature.rooms.SpaceTitle
 import social.waddle.android.feature.account.AccountSheet
 import social.waddle.android.feature.dm.DmListItem
 import social.waddle.android.feature.dm.DmListRow
@@ -80,6 +78,8 @@ import social.waddle.android.feature.home.HomeViewModel
 import social.waddle.android.feature.home.LiveHuddleCard
 import social.waddle.android.feature.home.homeSectionsOf
 import social.waddle.android.feature.rooms.RoomActivity
+import social.waddle.android.feature.rooms.ServerHeader
+import social.waddle.android.feature.rooms.SpaceTitle
 import social.waddle.android.feature.rooms.groupRooms
 import social.waddle.android.feature.rooms.rememberHuddleJoiner
 import social.waddle.android.feature.you.YouIdentity
