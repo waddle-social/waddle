@@ -14,6 +14,7 @@ import org.junit.Test
 import social.waddle.android.client.prefs.SessionPrefs
 import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.client.ffi.WaddleClientEvent
+import social.waddle.client.ffi.WaddleMamPage
 import social.waddle.client.ffi.WaddleMdsDisplayedEntry
 import social.waddle.client.ffi.WaddleMessageAudience
 
@@ -356,6 +357,58 @@ class XmppSessionManagerReadStateTest {
         assertEquals("s2", harness.manager.readCursorStore.cursor("room@muc.waddle.test"))
         assertNull(harness.manager.unreadStore.counts.value["room@muc.waddle.test"])
         assertTrue(harness.factory.clients.last().mdsSubscribeCalls >= 1)
+        harness.manager.logout()
+    }
+
+    private fun archivedRoomMessage(stanzaId: String) = testArchivedMessage(
+        mamId = "mam-$stanzaId",
+        id = "id-$stanzaId",
+        stanzaId = stanzaId,
+        stanzaIdBy = "room@muc.waddle.test",
+        from = "room@muc.waddle.test/alice",
+        to = null,
+        messageType = "groupchat",
+        body = "msg $stanzaId",
+    )
+
+    @Test
+    fun `mds bootstrap pages the archive back to a cursor older than the catch-up window`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.manager.ensureRoomJoined("room@muc.waddle.test", "me")
+        runCurrent()
+
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        val client = harness.client
+        // The newest page holds s5..s6; the cursor s2 sits one page back.
+        client.roomPages[NEWEST_PAGE] = WaddleMamPage(
+            messages = listOf(archivedRoomMessage("s5"), archivedRoomMessage("s6")),
+            firstId = "mam-s5",
+            lastId = "mam-s6",
+            isComplete = false,
+        )
+        client.roomPages["mam-s5"] = WaddleMamPage(
+            messages = listOf(archivedRoomMessage("s1"), archivedRoomMessage("s2"), archivedRoomMessage("s3")),
+            firstId = "mam-s1",
+            lastId = "mam-s3",
+            isComplete = true,
+        )
+        client.mdsEntries = listOf(
+            WaddleMdsDisplayedEntry(
+                chatId = "room@muc.waddle.test",
+                stanzaId = "s2",
+                stanzaIdBy = "room@muc.waddle.test",
+            ),
+        )
+        harness.factory.emit(WaddleClientEvent.Connected)
+        runCurrent()
+
+        assertEquals("s2", harness.manager.readCursorStore.cursor("room@muc.waddle.test"))
+        // s3, s5 and s6 arrived after the cursor.
+        assertEquals(3, harness.manager.unreadStore.counts.value["room@muc.waddle.test"])
         harness.manager.logout()
     }
 }

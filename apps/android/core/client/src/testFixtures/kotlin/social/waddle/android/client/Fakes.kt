@@ -1009,6 +1009,9 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     var mamPage: WaddleMamPage =
         WaddleMamPage(messages = emptyList(), firstId = null, lastId = null, isComplete = true)
 
+    /** Room MAM pages by RSM `before` id (`null` = newest page); unlisted ids serve [mamPage]. */
+    val roomPages = java.util.concurrent.ConcurrentHashMap<String, WaddleMamPage>()
+
     val messageSends = FakeMessageSends()
 
     override suspend fun connect() {
@@ -1305,7 +1308,7 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
 
     override suspend fun fetchRoomHistory(roomJid: String, maxMessages: UInt, beforeId: String?): WaddleMamPage {
         fetchHistoryCalls += Triple(roomJid, maxMessages, beforeId)
-        return mamPage
+        return roomPages[beforeId ?: NEWEST_PAGE] ?: mamPage
     }
 
     override suspend fun fetchRoomThreadHistory(
@@ -1716,3 +1719,6 @@ class InMemoryAccountStores : social.waddle.android.client.account.AccountStoreP
         stores.remove(key)
     }
 }
+
+/** [FakeWaddleClient.roomPages] key for the newest page (a `null` RSM `before`). */
+const val NEWEST_PAGE = ""

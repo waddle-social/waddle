@@ -13,12 +13,15 @@ import social.waddle.android.client.ConversationVerbs
 import social.waddle.android.client.OutboundMessenger
 import social.waddle.android.client.ReadStateCoordinator
 import social.waddle.android.client.XmppEvent
+import social.waddle.android.client.bareJid
+import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.persistQuietly
 import social.waddle.android.client.prefs.SessionPrefs
 import social.waddle.android.client.store.SessionStores
 import social.waddle.client.ffi.WaddleInboxMessageContent
 import social.waddle.client.ffi.WaddleInboxReadFilter
+import social.waddle.client.ffi.WaddleMdsDisplayedEntry
 import social.waddle.client.ffi.WaddleTopology
 
 /**
@@ -96,7 +99,7 @@ internal class SessionCatchup(
             }
             // After catch-up so fetched cursors can resolve against
             // the freshly loaded newest pages.
-            readState.bootstrapMdsDisplayed(lease)
+            readState.bootstrapMdsDisplayed(lease) { entries -> backfillToCursors(lease, entries) }
             readState.drainPendingDisplayed()
         }
     }
@@ -271,7 +274,46 @@ internal class SessionCatchup(
         }
     }
 
+    /**
+     * XEP-0490 unread beyond the catch-up window: a room's displayed
+     * cursor older than the newest page would be dropped (its target is
+     * not loaded) and the room would show nothing unread. Page the
+     * room's archive back until the cursor's message is loaded, then the
+     * recompute counts everything after it. Rooms the XEP-0430 inbox
+     * already answers for are skipped; remote rooms never appear in the
+     * home server's inbox, so this is their only unread source.
+     */
+    private suspend fun backfillToCursors(lease: ActiveSession.OwnerLease, entries: List<WaddleMdsDisplayedEntry>) {
+        val joined = stores.roomStore.joinedRooms.value.mapTo(HashSet()) { normalizedBareJid(it) }
+        val inboxed = stores.inboxStore.muc.value.keys.mapTo(HashSet()) { normalizedBareJid(it) }
+        val targets = entries.filter { entry ->
+            val room = normalizedBareJid(entry.chatId)
+            room in joined && room !in inboxed && !cursorLoaded(entry)
+        }
+        val permits = Semaphore(CATCHUP_PARALLELISM)
+        coroutineScope {
+            targets.forEach { entry ->
+                launch { permits.withPermit { pageBackTo(lease, entry) } }
+            }
+        }
+    }
+
+    private fun cursorLoaded(entry: WaddleMdsDisplayedEntry): Boolean =
+        stores.timelineStore.timeline(bareJid(entry.chatId)).value.any { entry.stanzaId in it.identityIds }
+
+    private suspend fun pageBackTo(lease: ActiveSession.OwnerLease, entry: WaddleMdsDisplayedEntry) {
+        var before: String? = null
+        repeat(BACKFILL_MAX_PAGES) {
+            val page = verbs.fetchRoomHistory(lease, entry.chatId, CATCHUP_PAGE_SIZE, before) ?: return
+            if (cursorLoaded(entry) || page.isComplete) return
+            before = page.firstId ?: return
+        }
+    }
+
     companion object {
+        /** Archive pages paged back per room to reach a read cursor (500 messages). */
+        const val BACKFILL_MAX_PAGES = 10
+
         /** Newest page per conversation on fresh-stream catch-up. */
         const val CATCHUP_PAGE_SIZE = 50u
 
