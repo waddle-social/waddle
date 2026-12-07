@@ -748,7 +748,7 @@ pub(crate) struct ProvisionedTenant {
     pub(crate) rooms: Arc<DeclaredRooms>,
 }
 
-/// The tenants other than the default that have been provisioned, each with
+/// The tenants that have been provisioned, the default tenant included, each with
 /// what it was provisioned for.
 pub(crate) type ProvisionedTenants = HashMap<TenantId, ProvisionedTenant>;
 

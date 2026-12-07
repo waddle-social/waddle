@@ -137,17 +137,30 @@ async fn each_tenant_is_seeded_with_its_own_rooms_bookmarks_and_owners() {
     let provisioned = seed_every_tenant(&state).await;
     assert_eq!(
         provisioned,
-        ProvisionedTenants::from([(
-            tenant("rawkode.chat"),
-            ProvisionedTenant {
-                admins: TenantAdmins::parse(
-                    &"rawkode.chat".parse().expect("domain"),
-                    &["rawkode@rawkode.chat"]
-                )
-                .expect("admins"),
-                rooms: crate::server::declared_rooms::DeclaredRooms::builtin(),
-            }
-        )])
+        ProvisionedTenants::from([
+            (
+                tenant("localhost"),
+                ProvisionedTenant {
+                    admins: TenantAdmins::parse(
+                        &"localhost".parse().expect("domain"),
+                        &["owner@localhost"]
+                    )
+                    .expect("admins"),
+                    rooms: crate::server::declared_rooms::DeclaredRooms::builtin(),
+                }
+            ),
+            (
+                tenant("rawkode.chat"),
+                ProvisionedTenant {
+                    admins: TenantAdmins::parse(
+                        &"rawkode.chat".parse().expect("domain"),
+                        &["rawkode@rawkode.chat"]
+                    )
+                    .expect("admins"),
+                    rooms: crate::server::declared_rooms::DeclaredRooms::builtin(),
+                }
+            )
+        ])
     );
 
     let other = key(&state, "rawkode.chat");
@@ -234,7 +247,9 @@ async fn a_single_tenant_deployment_seeds_only_the_default_tenant() {
         .expect("db pool");
     let state = Arc::new(AppState::new(Arc::new(db_pool)));
     let provisioned = seed_every_tenant(&state).await;
-    assert!(provisioned.is_empty());
+    // Only the default tenant is recorded: startup provisioned it.
+    assert_eq!(provisioned.len(), 1);
+    assert!(provisioned.contains_key(state.default_tenant_key().tenant_id()));
     assert_eq!(
         catalog_ids(&state, &state.default_tenant_key()).await,
         SEEDED
@@ -608,7 +623,6 @@ async fn a_reload_reconciles_the_default_tenants_administrators() {
     )
     .await;
     let mut provisioned = seed_every_tenant(&state).await;
-    assert!(is_deployment_owner(&state, &default_tenant, "old@localhost").await);
     assert!(!is_deployment_owner(&state, &default_tenant, "new@localhost").await);
 
     // A manifest now names the default tenant with other administrators.

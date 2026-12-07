@@ -78,13 +78,14 @@ fn stanza_id(value: &str) -> waddle_xmpp_client::request::StanzaId {
     waddle_xmpp_client::request::StanzaId::try_new(value).expect("test stanza id")
 }
 
-/// The origin-id every chat/groupchat verb stanza must carry
-/// (XEP-0359 §5, stamped by the shared builders).
-fn assert_origin_id(stanza: &Element) {
-    let origin = stanza
-        .get_child("origin-id", NS_ORIGIN_ID)
-        .expect("origin-id present");
-    assert_eq!(origin.attr("id"), stanza.attr("id"));
+/// XEP-0359 draft v0.8.0 limits origin-id to groupchat messages sent to
+/// MUCs that neither reflect the id nor advertise `muc#stable_id`, so the
+/// shared builders stamp none by default.
+fn assert_no_origin_id(stanza: &Element) {
+    assert!(
+        stanza.get_child("origin-id", NS_ORIGIN_ID).is_none(),
+        "origin-id must not be stamped by default"
+    );
 }
 
 // ── XEP-0444: Message Reactions ──────────────────────────────────────────────
@@ -116,7 +117,7 @@ mod xep0444 {
         assert_eq!(emojis, vec!["👍".to_string(), "❤️".to_string()]);
         // XEP-0444 §4: reactions SHOULD be stored in the archive.
         assert!(stanza.get_child("store", NS_HINTS).is_some());
-        assert_origin_id(&stanza);
+        assert_no_origin_id(&stanza);
     }
 
     #[test]
@@ -213,7 +214,7 @@ mod xep0308 {
             .get_child("body", "jabber:client")
             .expect("body present");
         assert_eq!(body.text(), "fixed typo");
-        assert_origin_id(&stanza);
+        assert_no_origin_id(&stanza);
     }
 
     #[test]
@@ -296,7 +297,7 @@ mod xep0424 {
             .expect("fallback marker");
         assert_eq!(fallback.attr("for"), Some(NS_MESSAGE_RETRACT));
         assert!(stanza.get_child("store", NS_HINTS).is_some());
-        assert_origin_id(&stanza);
+        assert_no_origin_id(&stanza);
     }
 
     #[test]
@@ -481,7 +482,7 @@ mod xep0333 {
         // Markers are ephemeral: hint the archive away from storing.
         assert!(stanza.get_child("no-store", NS_HINTS).is_some());
         assert!(stanza.get_child("no-permanent-store", NS_HINTS).is_some());
-        assert_origin_id(&stanza);
+        assert_no_origin_id(&stanza);
     }
 
     #[test]
@@ -633,7 +634,7 @@ mod waddle_pin {
             .get_child("pinned", NS_WADDLE_PIN_V0)
             .expect("pinned payload");
         assert_eq!(pinned.attr("target"), Some("sid-1"));
-        assert_origin_id(&stanza);
+        assert_no_origin_id(&stanza);
     }
 
     #[test]

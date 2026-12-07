@@ -340,12 +340,10 @@ impl WaddleClient {
         let Some(handle) = self.clone_handle().await else {
             return false;
         };
-        let thread = thread_id
-            .filter(|id| !id.is_empty())
-            .map(|id| ThreadRef {
-                id,
-                parent: parent_thread_id.filter(|parent| !parent.is_empty()),
-            });
+        let thread = thread_id.filter(|id| !id.is_empty()).map(|id| ThreadRef {
+            id,
+            parent: parent_thread_id.filter(|parent| !parent.is_empty()),
+        });
         match handle
             .send_chat_state(
                 to.as_str(),
