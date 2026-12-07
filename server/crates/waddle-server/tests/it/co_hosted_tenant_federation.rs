@@ -2030,7 +2030,17 @@ async fn an_account_reads_the_avatar_nodes_of_an_account_of_another_tenant() {
             ),
             (
                 "urn:xmpp:avatar:metadata",
-                Element::builder("metadata", "urn:xmpp:avatar:metadata").build(),
+                Element::builder("metadata", "urn:xmpp:avatar:metadata")
+                    .append(
+                        Element::builder("info", "urn:xmpp:avatar:metadata")
+                            .attr(attr!("id"), "abc")
+                            .attr(attr!("bytes"), "8")
+                            .attr(attr!("type"), "image/png")
+                            .attr(attr!("width"), "1")
+                            .attr(attr!("height"), "1")
+                            .build(),
+                    )
+                    .build(),
             ),
         ] {
             let item = waddle_xmpp::pubsub::PubSubItem::new(Some("abc".to_owned()), Some(payload));
@@ -2047,6 +2057,26 @@ async fn an_account_reads_the_avatar_nodes_of_an_account_of_another_tenant() {
             let answer = gus.get(&stefan_jid, "avatar", pubsub).await;
             let from = (host.domain, reader_home.domain, node);
             assert_eq!(answer.attr("type"), Some("result"), "{from:?}: {answer:?}");
+            let ns = "http://jabber.org/protocol/pubsub";
+            let delivered = answer
+                .get_child("pubsub", ns)
+                .and_then(|pubsub| pubsub.get_child("items", ns))
+                .and_then(|items| items.get_child("item", ns))
+                .unwrap_or_else(|| panic!("{from:?}: no item in {answer:?}"));
+            assert_eq!(delivered.attr("id"), Some("abc"), "{from:?}: {answer:?}");
+            let payload = delivered
+                .children()
+                .next()
+                .unwrap_or_else(|| panic!("{from:?}: an empty item in {answer:?}"));
+            if node == "urn:xmpp:avatar:data" {
+                assert_eq!(payload.text(), "iVBORw0KGgo=", "{from:?}: {answer:?}");
+            } else {
+                let info = payload
+                    .get_child("info", "urn:xmpp:avatar:metadata")
+                    .unwrap_or_else(|| panic!("{from:?}: no info in {answer:?}"));
+                assert_eq!(info.attr("id"), Some("abc"), "{from:?}: {answer:?}");
+                assert_eq!(info.attr("type"), Some("image/png"), "{from:?}: {answer:?}");
+            }
         }
     }
 }
