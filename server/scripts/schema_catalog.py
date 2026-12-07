@@ -119,9 +119,12 @@ def normalise_sqlite_sql(sql: str | None) -> str | None:
 
 def _sqlite_rows(
     connection: sqlite3.Connection, sql: str, parameters: tuple[Any, ...] = ()
-) -> list[sqlite3.Row]:
-    """Run a constant statement; names reach it only as bound parameters."""
-    return connection.execute(sql, parameters).fetchall()
+) -> list[dict[str, Any]]:
+    """Run a constant statement; names reach it only as bound parameters.
+
+    Rows are returned as plain dicts so callers index them by column name.
+    """
+    return [dict(row) for row in connection.execute(sql, parameters).fetchall()]
 
 
 def fingerprint_sqlite(path: str) -> dict[str, str]:
@@ -321,11 +324,10 @@ def _sqlite_foreign_keys(
 def _sqlite_index(
     connection: sqlite3.Connection,
     table: str,
-    index: sqlite3.Row,
+    index: dict[str, Any],
     sql: str | None,
 ) -> dict[str, Any]:
-    # Sonar false positive (python:S6663): sqlite3.Row takes column names.
-    index_name: str = index["name"]  # NOSONAR
+    index_name: str = index["name"]
     columns = [
         {
             "name": column["name"],
