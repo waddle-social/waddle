@@ -343,7 +343,7 @@ fn spawn_session_recovery_delivery(
     let storage = crate::server::routes::websocket::handlers::tenant_stores::pending_delivery(
         state, &recipient,
     );
-    let ingress = std::sync::Arc::clone(&state.deps.protocol.ingress);
+    let ingress = state.ingress_of(&recipient);
     let registry = std::sync::Arc::clone(&state.deps.protocol.connection_registry);
     let blocking_storage =
         crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(state, &recipient);

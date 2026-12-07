@@ -2139,6 +2139,12 @@ impl WsConnState {
             .clone()
     }
 
+    /// The ingress authority of this connection's tenant: the one that
+    /// commits its stanzas and fences its XEP-0198 stream (ADR-0022).
+    pub(crate) fn ingress(&mut self, state: &WebSocketState) -> Arc<IngressAuthority> {
+        state.ingress_for(&self.tenant_context(state))
+    }
+
     pub(crate) fn with_tenant(
         mut self,
         tenant: crate::server::tenant_routing::ResolvedTenant,

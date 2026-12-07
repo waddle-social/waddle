@@ -189,6 +189,9 @@ pub(in crate::server::routes::websocket) struct UnresolvedEnable {
     /// Whether the client asked for a resumable session.
     resumable: bool,
     retry: SettlementRetry,
+    /// The ingress authority the stream is enrolled with: the connection's
+    /// tenant's, which forgets it if the enable did not commit (ADR-0022).
+    ingress: std::sync::Arc<crate::ingress::IngressAuthority>,
 }
 
 /// A resume attempt between its commit and a known outcome.
@@ -968,7 +971,7 @@ impl DurableSmLink {
                 );
             }
         }
-        abandon_enable(state, *unresolved).await;
+        abandon_enable(*unresolved).await;
     }
 }
 
@@ -1009,6 +1012,8 @@ pub(in crate::server::routes::websocket) fn selected_store(
 
 /// What a resumable `<enable/>` presents to the durable authority.
 pub(super) struct DurableEnable<'a> {
+    /// The ingress authority of the connection's tenant (ADR-0022).
+    pub(super) ingress: &'a std::sync::Arc<crate::ingress::IngressAuthority>,
     pub(super) link: &'a mut DurableSmLink,
     pub(super) binding: Option<&'a BindingRef>,
     pub(super) session: Option<&'a Session>,
@@ -1040,6 +1045,7 @@ pub(super) async fn enable(
     request: DurableEnable<'_>,
 ) -> Vec<ResponseFrame> {
     let DurableEnable {
+        ingress,
         link,
         binding,
         session,
@@ -1061,6 +1067,7 @@ pub(super) async fn enable(
             max_resume_secs,
             occupancy_session,
             resumable: true,
+            ingress: std::sync::Arc::clone(ingress),
         },
     )
     .await;
@@ -1086,7 +1093,7 @@ pub(super) async fn enable(
                 "durable SM enable rejected"
             );
             let condition = rejection_condition(&rejection);
-            abandon_enable(state, unresolved).await;
+            abandon_enable(unresolved).await;
             record_sm_enable(match rejection {
                 EnableRejection::Store(_) => SmEnableOutcome::Failed,
                 _ => SmEnableOutcome::Refused,
@@ -1111,6 +1118,8 @@ struct EnableTerms {
     occupancy_session: waddle_xmpp_core::OccupancySessionGeneration,
     /// Whether the client asked for a resumable session.
     resumable: bool,
+    /// The ingress authority of the connection's tenant (ADR-0022).
+    ingress: std::sync::Arc<crate::ingress::IngressAuthority>,
 }
 
 /// Mint an enable operation and acquire what its commit asserts: the
@@ -1126,6 +1135,7 @@ async fn prepare_enable(
         max_resume_secs,
         occupancy_session,
         resumable,
+        ingress,
     } = terms;
     let principal = match session.authenticated_principal_ref() {
         Ok(principal) => principal,
@@ -1145,14 +1155,7 @@ async fn prepare_enable(
     };
     let claim = registry.current_sm_claim_fence(stream_id.as_str());
     let claim_guard = SmEnableClaimGuard::new(registry.clone(), stream_id.clone(), publication);
-    if state
-        .deps
-        .protocol
-        .ingress
-        .enroll_stream(&stream_id)
-        .await
-        .is_err()
-    {
+    if ingress.enroll_stream(&stream_id).await.is_err() {
         record_sm_enable(SmEnableOutcome::Failed);
         return Err("resource-constraint");
     }
@@ -1167,6 +1170,7 @@ async fn prepare_enable(
         occupancy_session,
         resumable,
         retry: SettlementRetry::first(),
+        ingress,
     })
 }
 
@@ -1208,6 +1212,7 @@ pub(in crate::server::routes::websocket) async fn inline_enable(
     let Some(store) = selected_store(state).cloned() else {
         return refused(DefinedCondition::FeatureNotImplemented);
     };
+    let ingress = conn.ingress(state);
     let (Some(binding), Some(session), Some(full_jid)) = (
         conn.binding_ref.clone(),
         conn.authenticated_session.as_ref(),
@@ -1236,6 +1241,7 @@ pub(in crate::server::routes::websocket) async fn inline_enable(
             max_resume_secs,
             occupancy_session: conn.occupancy_session,
             resumable: enable.resume,
+            ingress,
         },
     )
     .await;
@@ -1259,7 +1265,7 @@ pub(in crate::server::routes::websocket) async fn inline_enable(
             );
         }
         Bind2EnableOutcome::Failed(_) => {
-            abandon_enable(state, unresolved).await;
+            abandon_enable(unresolved).await;
             record_sm_enable(SmEnableOutcome::Failed);
         }
         Bind2EnableOutcome::Unknown(cause) => {
@@ -1333,14 +1339,8 @@ fn adopt_committed_enable(
 
 /// Release what an enable acquired once it is known not to have committed:
 /// the ingress stream it enrolled and, through the guard, its session claim.
-async fn abandon_enable(state: &WebSocketState, enable: UnresolvedEnable) {
-    if let Err(error) = state
-        .deps
-        .protocol
-        .ingress
-        .forget_stream(&enable.stream_id)
-        .await
-    {
+async fn abandon_enable(enable: UnresolvedEnable) {
+    if let Err(error) = enable.ingress.forget_stream(&enable.stream_id).await {
         warn!(
             stream_id = %enable.stream_id,
             %error,
@@ -1415,7 +1415,7 @@ pub(in crate::server::routes::websocket) async fn settle_unresolved_enable(
                     "durable SM enable committed and was superseded before its reply"
                 );
             }
-            abandon_enable(state, *unresolved).await;
+            abandon_enable(*unresolved).await;
             record_sm_enable(SmEnableOutcome::Failed);
             EnableSettlement::Failed(ResponseFrame::from(
                 SmFailed::with_condition("internal-server-error").to_element(),
@@ -1708,6 +1708,7 @@ pub(super) async fn resume(
         pending_sm_enable_commit: _,
         sm_inbound_completion: _,
         durable_sm,
+        ingress,
     } = ctx;
     let failed = |stream_id: SmSessionId, outcome| {
         DurableResumeStep::Failed(SmResumeTerminal::failed(stream_id, outcome))
@@ -1816,13 +1817,7 @@ pub(super) async fn resume(
     };
     let claim = held_claim.fence.clone();
 
-    let inbound_checkpoint = match state
-        .deps
-        .protocol
-        .ingress
-        .load_resume_checkpoint(&stream_id)
-        .await
-    {
+    let inbound_checkpoint = match ingress.load_resume_checkpoint(&stream_id).await {
         Ok(Some(checkpoint)) => checkpoint.to_storage(),
         Ok(None) => {
             warn!(%stream_id, "durable SM resume refused: the session's ingress stream has no checkpoint");
@@ -2103,13 +2098,7 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
         }
     };
     let claim = held_claim.fence.clone();
-    let inbound_checkpoint = match state
-        .deps
-        .protocol
-        .ingress
-        .load_resume_checkpoint(&stream_id)
-        .await
-    {
+    let inbound_checkpoint = match conn.ingress(state).load_resume_checkpoint(&stream_id).await {
         Ok(Some(checkpoint)) => checkpoint.to_storage(),
         Ok(None) => {
             warn!(%stream_id, "inline durable SM resume refused: the session's ingress stream has no checkpoint");

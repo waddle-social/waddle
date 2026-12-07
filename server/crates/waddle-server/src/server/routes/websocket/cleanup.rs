@@ -13,6 +13,7 @@ use super::{
     InFlightLease, LeaveByRealJid, OutboundStanza, PendingLocalMucDepartures, RoomActor,
     RoomConfig, Stanza, WebSocketState,
 };
+use crate::ingress::IngressAuthority;
 use crate::pending_delivery::FlushOutcome;
 use crate::pending_delivery::MamArchiveResolver;
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
@@ -850,7 +851,12 @@ async fn cleanup_connection_shutdown_inner(
         if let Some(jid) = conn.phase.cleanup_jid() {
             cleanup_terminal_muc_presence(state, jid, conn).await;
         }
-        forget_terminal_ingress_stream_and_release_claim(state, &conn.sm_state).await;
+        forget_terminal_ingress_stream_and_release_claim(
+            state,
+            &conn.ingress(state),
+            &conn.sm_state,
+        )
+        .await;
         return ConnectionShutdownOutcome::NotPersisted;
     }
     // Note: we deliberately do NOT mirror `conn.phase` Closing into
@@ -912,7 +918,12 @@ async fn cleanup_connection_shutdown_inner(
         let Some(owner) = conn.registry_owner.as_ref() else {
             debug!(jid = %jid, "Skipped SM detach for connection without registry ownership");
             cleanup_terminal_muc_presence(state, &jid, conn).await;
-            forget_terminal_ingress_stream_and_release_claim(state, &conn.sm_state).await;
+            forget_terminal_ingress_stream_and_release_claim(
+                state,
+                &conn.ingress(state),
+                &conn.sm_state,
+            )
+            .await;
             return ConnectionShutdownOutcome::NotPersisted;
         };
         let presence_state = state.deps.protocol.connection_registry.presence_state(&jid);
@@ -932,7 +943,12 @@ async fn cleanup_connection_shutdown_inner(
             // exact claim itself.
             debug!(jid = %jid, "Skipped SM detach for non-owned registry entry");
             cleanup_terminal_muc_presence(state, &jid, conn).await;
-            forget_terminal_ingress_stream_and_release_claim(state, &conn.sm_state).await;
+            forget_terminal_ingress_stream_and_release_claim(
+                state,
+                &conn.ingress(state),
+                &conn.sm_state,
+            )
+            .await;
             return ConnectionShutdownOutcome::NotPersisted;
         };
 
@@ -1003,12 +1019,10 @@ async fn cleanup_connection_shutdown_inner(
                 .pending_subscribes_flushed
                 .load(std::sync::atomic::Ordering::Acquire),
         };
+        let ingress = state.ingress_for(&shutdown_tenant);
         if let Some(stream_id) = conn.sm_state.stream_id.as_deref() {
             let stream_id = waddle_xmpp::pending_delivery::SmSessionId::new(stream_id);
-            if !state
-                .deps
-                .protocol
-                .ingress
+            if !ingress
                 .wait_for_stream_idle(&stream_id, std::time::Duration::from_secs(30))
                 .await
             {
@@ -1180,7 +1194,7 @@ async fn cleanup_connection_shutdown_inner(
                                 .await;
                                 for completed in outcome.completed_stream_ids() {
                                     retire_ingress_stream(
-                                        state,
+                                        &state.ingress_for(&shutdown_tenant),
                                         &waddle_xmpp::pending_delivery::SmSessionId::new(completed),
                                     )
                                     .await;
@@ -1297,8 +1311,12 @@ async fn cleanup_connection_shutdown_inner(
                         }
                     }
                     if recovered_any && !promotion_retrying {
-                        forget_terminal_ingress_stream_and_release_claim(state, &conn.sm_state)
-                            .await;
+                        forget_terminal_ingress_stream_and_release_claim(
+                            state,
+                            &conn.ingress(state),
+                            &conn.sm_state,
+                        )
+                        .await;
                     }
                     if !recovered_any {
                         // Nothing came back from displacement: either the
@@ -1427,7 +1445,8 @@ async fn cleanup_connection_shutdown_inner(
     }
     // Every path reaching here is a non-detach (full-cleanup or no-op)
     // teardown — never a persisted resumable snapshot.
-    forget_terminal_ingress_stream_and_release_claim(state, &conn.sm_state).await;
+    forget_terminal_ingress_stream_and_release_claim(state, &conn.ingress(state), &conn.sm_state)
+        .await;
     ConnectionShutdownOutcome::NotPersisted
 }
 
@@ -1634,9 +1653,10 @@ async fn displace_failed_detach_snapshot(
 
 async fn forget_terminal_ingress_stream_and_release_claim(
     state: &WebSocketState,
+    ingress: &IngressAuthority,
     sm_state: &waddle_xmpp::stream_management::StreamManagementState,
 ) {
-    let Some(stream_id) = forget_terminal_ingress_stream_and_wait(state, sm_state).await else {
+    let Some(stream_id) = forget_terminal_ingress_stream_and_wait(ingress, sm_state).await else {
         return;
     };
     state
@@ -1645,20 +1665,19 @@ async fn forget_terminal_ingress_stream_and_release_claim(
         .sm_session_registry
         .release_attached_session_claim(&stream_id)
         .await;
-    retire_ingress_stream(state, &stream_id).await;
+    retire_ingress_stream(ingress, &stream_id).await;
 }
 
+/// Wait for the connection's tenant's ingress authority (`ingress`) to
+/// finish the stream's admitted commits.
 async fn forget_terminal_ingress_stream_and_wait(
-    state: &WebSocketState,
+    ingress: &IngressAuthority,
     sm_state: &waddle_xmpp::stream_management::StreamManagementState,
 ) -> Option<waddle_xmpp::pending_delivery::SmSessionId> {
     // Finish admitted commits before releasing the claim and retiring its refs.
     let session_id =
         waddle_xmpp::pending_delivery::SmSessionId::new(sm_state.stream_id.as_deref()?);
-    while !state
-        .deps
-        .protocol
-        .ingress
+    while !ingress
         .wait_for_stream_idle(&session_id, std::time::Duration::from_secs(30))
         .await
     {
@@ -1841,7 +1860,7 @@ async fn promote_terminal_recovery_inner(
     let row_release = if inventory_ready {
         // The captured queue is durable and guarded before waiting for admitted
         // ingress commits to quiesce; no source is released or promoted yet.
-        let _ = forget_terminal_ingress_stream_and_wait(state, &conn.sm_state).await;
+        let _ = forget_terminal_ingress_stream_and_wait(&conn.ingress(state), &conn.sm_state).await;
         crate::sm_promotion::release_row_backed_replay_copies(
             &state.deps.protocol.sm_session_registry,
             &state.pending_delivery_storage_of(&jid.to_bare()),
@@ -2091,6 +2110,7 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
             mam_storage: std::sync::Arc::clone(&mam_storage),
         };
         let recipient_tenant = state.tenant_of(recipient);
+        let ingress = state.ingress_for(&recipient_tenant);
         let outcome = tokio::select! {
             biased;
             _ = cancel.cancelled() => return TerminalRedriveOutcome::Aborted,
@@ -2105,7 +2125,7 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
                     blocking_storage: Some(&blocking_storage),
                     owner: Some(&target.owner),
                     archive_resolver: &resolver,
-                    dispatch_gate: Some(state.deps.protocol.ingress.as_ref()),
+                    dispatch_gate: Some(ingress.as_ref()),
                 },
             ) => outcome,
         };
@@ -2190,7 +2210,7 @@ fn spawn_terminal_pending_ordering_retry(
     let storage = state.pending_delivery_storage_of(&recipient);
     let registry = state.deps.protocol.connection_registry.clone();
     let blocking = state.blocking_storage_of(&recipient);
-    let ingress = state.deps.protocol.ingress.clone();
+    let ingress = state.ingress_of(&recipient);
     let mam_storage = state.mam_storage_of(&recipient);
     // The recipient's own tenant stamps the messages it is handed.
     let domain = state.tenant_of(&recipient).domain().to_owned();
@@ -2641,7 +2661,7 @@ async fn refuse_detach_without_principal(
         }
     }
     if !inventory_failed {
-        let _ = forget_terminal_ingress_stream_and_wait(state, &conn.sm_state).await;
+        let _ = forget_terminal_ingress_stream_and_wait(&conn.ingress(state), &conn.sm_state).await;
     }
     // A terminal session must disappear from the exact-FullJID routing table
     // before promotion. Otherwise `send_to` can successfully target this
@@ -2722,7 +2742,7 @@ async fn refuse_detach_without_principal(
         .await;
         for completed in outcome.completed_stream_ids() {
             retire_ingress_stream(
-                state,
+                &state.ingress_for(&account_tenant),
                 &waddle_xmpp::pending_delivery::SmSessionId::new(completed),
             )
             .await;
@@ -3426,7 +3446,7 @@ pub(super) async fn cleanup_invalidated_detached_session(
     // shadow enrollment gate must not outlive it (a fresh bind mints a new
     // stream id, and the expiry janitor never sees an invalidated session).
     retire_ingress_stream(
-        state,
+        &state.ingress_of(&detached.jid.to_bare()),
         &waddle_xmpp::pending_delivery::SmSessionId::new(detached.stream_id.clone()),
     )
     .await;
@@ -4240,11 +4260,13 @@ mod eviction_tests {
     }
 }
 
+/// Forget `stream_id` at `ingress`, the authority of the tenant whose
+/// session the stream was (ADR-0022).
 async fn retire_ingress_stream(
-    state: &WebSocketState,
+    ingress: &IngressAuthority,
     stream_id: &waddle_xmpp::pending_delivery::SmSessionId,
 ) {
-    if let Err(error) = Box::pin(state.deps.protocol.ingress.forget_stream(stream_id)).await {
+    if let Err(error) = Box::pin(ingress.forget_stream(stream_id)).await {
         warn!(%stream_id, %error, "failed to retire ingress stream");
     }
 }

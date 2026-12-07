@@ -10,6 +10,7 @@ use super::{
     StreamManagementState, WebSocketState,
 };
 use super::{ResponseFrame, StreamErrorFrame};
+use crate::ingress::IngressAuthority;
 use waddle_xmpp::stream_management::{SmFailed, SmMalformed};
 
 pub(in crate::server::routes::websocket::stream_management) struct SmEnableClaimGuard {
@@ -328,6 +329,10 @@ pub(in crate::server::routes::websocket) struct SmCtx<'a> {
         &'a mut Option<SmEnableCommit>,
     /// The connection's handle on the durable session authority.
     pub(in crate::server::routes::websocket) durable_sm: &'a mut super::durable::DurableSmLink,
+    /// The ingress authority of the connection's tenant, which enrolls and
+    /// fences its XEP-0198 stream (ADR-0022).
+    pub(in crate::server::routes::websocket) ingress:
+        std::sync::Arc<crate::ingress::IngressAuthority>,
 }
 
 /// Dispatch an XEP-0198 control nonza. Isolated helper so the main frame
@@ -347,6 +352,7 @@ pub(in crate::server::routes::websocket) async fn handle_sm_stanza(
                 ctx.phase,
                 ctx.pending_sm_enable_commit,
                 SmEnableOwner {
+                    ingress: &ctx.ingress,
                     durable_sm: ctx.durable_sm,
                     binding: ctx.binding_ref.as_ref(),
                     session: ctx.authenticated_session.as_ref(),
@@ -356,7 +362,7 @@ pub(in crate::server::routes::websocket) async fn handle_sm_stanza(
             .await
         }
         SmStanza::Request => handle_sm_request(
-            state,
+            &ctx.ingress,
             ctx.phase,
             ctx.sm_state,
             ctx.sm_inbound_completion,
@@ -369,6 +375,7 @@ pub(in crate::server::routes::websocket) async fn handle_sm_stanza(
         SmStanza::Ack(ack) => {
             apply_sm_ack_with_fence(
                 state,
+                &ctx.ingress,
                 ctx.sm_state,
                 ctx.phase,
                 ack.h,
@@ -406,13 +413,13 @@ pub(in crate::server::routes::websocket) async fn handle_sm_stanza(
 
 /// Flush the handled prefix before returning the one possible SM response.
 pub(in crate::server::routes::websocket) async fn handle_sm_request(
-    state: &WebSocketState,
+    ingress: &IngressAuthority,
     phase: &mut ConnectionPhase,
     sm_state: &mut StreamManagementState,
     completion: &mut SmInboundCompletionTracker,
     durable_sm: &mut super::durable::DurableSmLink,
 ) -> Option<waddle_xmpp::stream_management::SmAck> {
-    if flush_ingress_checkpoint(state, sm_state, completion)
+    if flush_ingress_checkpoint(ingress, sm_state, completion)
         .await
         .is_err()
     {
@@ -460,12 +467,12 @@ pub(in crate::server::routes::websocket::stream_management) async fn complete_ac
 }
 
 pub(in crate::server::routes::websocket) async fn complete_acknowledged_ingress_receipts(
-    state: &WebSocketState,
+    ingress: &std::sync::Arc<IngressAuthority>,
     sm_state: &StreamManagementState,
     h: u32,
 ) -> bool {
     super::super::batch_write::complete_replayed_ingress_receipts(
-        state,
+        ingress,
         &sm_state.ingress_receipts_through(h),
     )
     .await
@@ -517,6 +524,7 @@ pub(in crate::server::routes::websocket) async fn apply_sm_ack(
 ) -> Vec<ResponseFrame> {
     apply_sm_ack_with_fence(
         state,
+        &state.ingress_for(&state.default_tenant()),
         sm_state,
         phase,
         h,
@@ -528,6 +536,7 @@ pub(in crate::server::routes::websocket) async fn apply_sm_ack(
 
 pub(in crate::server::routes::websocket) async fn apply_sm_ack_with_fence(
     state: &WebSocketState,
+    ingress: &std::sync::Arc<IngressAuthority>,
     sm_state: &mut StreamManagementState,
     phase: &mut ConnectionPhase,
     h: u32,
@@ -594,7 +603,7 @@ pub(in crate::server::routes::websocket) async fn apply_sm_ack_with_fence(
         }
         // Move proofs to the authority's retry queue before releasing replay
         // carriers. Receipt storage must not veto a valid XEP-0198 ACK.
-        super::complete_acknowledged_ingress_receipts(state, sm_state, h).await;
+        super::complete_acknowledged_ingress_receipts(ingress, sm_state, h).await;
     }
     let observation = apply_sm_ack_observation(sm_state, h);
     observe_sm_ack(observation);
@@ -750,6 +759,9 @@ pub(in crate::server::routes::websocket::stream_management) async fn settle_pend
 /// The binding and principal an `<enable/>` is made for, with the
 /// connection's handle on the durable authority.
 pub(in crate::server::routes::websocket::stream_management) struct SmEnableOwner<'a> {
+    /// The ingress authority of the connection's tenant (ADR-0022).
+    pub(in crate::server::routes::websocket::stream_management) ingress:
+        &'a std::sync::Arc<crate::ingress::IngressAuthority>,
     pub(in crate::server::routes::websocket::stream_management) durable_sm:
         &'a mut super::durable::DurableSmLink,
     pub(in crate::server::routes::websocket::stream_management) binding:
@@ -821,6 +833,7 @@ pub(in crate::server::routes::websocket::stream_management) async fn handle_sm_e
             store,
             state,
             super::durable::DurableEnable {
+                ingress: owner.ingress,
                 link: owner.durable_sm,
                 binding: owner.binding,
                 session: owner.session,
@@ -888,7 +901,7 @@ pub(in crate::server::routes::websocket::stream_management) async fn handle_sm_r
 
 /// Persist a newly exposed contiguous frontier before acknowledging it.
 pub(in crate::server::routes::websocket) async fn flush_ingress_checkpoint(
-    state: &WebSocketState,
+    ingress: &IngressAuthority,
     sm_state: &StreamManagementState,
     tracker: &mut SmInboundCompletionTracker,
 ) -> Result<(), IngressUowError> {
@@ -899,19 +912,13 @@ pub(in crate::server::routes::websocket) async fn flush_ingress_checkpoint(
         .stream_id
         .as_ref()
         .ok_or(IngressUowError::SmIngressStreamMissing)?;
-    let stream = state
-        .deps
-        .protocol
-        .ingress
+    let stream = ingress
         .lookup_stream(&waddle_xmpp::pending_delivery::SmSessionId::new(
             stream_id.clone(),
         ))
         .await?
         .ok_or(IngressUowError::SmIngressStreamMissing)?;
-    state
-        .deps
-        .protocol
-        .ingress
+    ingress
         .flush_checkpoint(
             stream,
             waddle_xmpp::ingress::WireHandledCount::from_storage(sm_state.inbound_count()),

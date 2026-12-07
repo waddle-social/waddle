@@ -1063,53 +1063,48 @@ pub(in crate::server::session_janitors) async fn run_sm_expiry_sweep_with_custod
 }
 
 /// Retry abandoned enrollment and failed terminal retirement from their durable rows.
+///
+/// Sweeps every served tenant's ingress authority, each within the one
+/// budget, and forgets a stream at the authority that listed it (ADR-0022).
 pub(crate) async fn run_ingress_retirement_sweep(state: &WebSocketState) -> bool {
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
     tokio::time::timeout(BUDGET, async {
-        let candidates = match state
-            .deps
-            .protocol
-            .ingress
-            .next_retirement_candidates()
-            .await
-        {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                warn!(%error, "SM janitor: ingress retirement scan failed");
-                return false;
-            }
-        };
         let mut completed = true;
-        for stream in candidates {
-            state
-                .deps
-                .protocol
-                .ingress
-                .mark_retirement_candidate_attempted(&stream)
-                .await;
-
-            // Enrollment follows claim acquisition. Snapshot after listing each row,
-            // so a fresh <enable/> cannot disappear behind an earlier snapshot.
-            match state
-                .deps
-                .protocol
-                .sm_session_registry
-                .has_retirement_protection(&stream)
-                .await
-            {
-                Ok(true) => continue,
-                Ok(false) => {}
+        for (_, ingress) in state.served_ingress() {
+            let candidates = match ingress.next_retirement_candidates().await {
+                Ok(candidates) => candidates,
                 Err(error) => {
-                    warn!(%stream, %error, "SM janitor: ingress retirement ownership probe failed");
+                    warn!(%error, "SM janitor: ingress retirement scan failed");
                     completed = false;
                     continue;
                 }
-            }
-            // PostgreSQL checks claim absence under a transaction-held table lock,
-            // protecting foreign owners and claims acquired after the local check.
-            if let Err(error) = state.deps.protocol.ingress.forget_stream(&stream).await {
-                warn!(%stream, %error, "SM janitor: orphan ingress retirement failed");
-                completed = false;
+            };
+            for stream in candidates {
+                ingress.mark_retirement_candidate_attempted(&stream).await;
+
+                // Enrollment follows claim acquisition. Snapshot after listing each row,
+                // so a fresh <enable/> cannot disappear behind an earlier snapshot.
+                match state
+                    .deps
+                    .protocol
+                    .sm_session_registry
+                    .has_retirement_protection(&stream)
+                    .await
+                {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(%stream, %error, "SM janitor: ingress retirement ownership probe failed");
+                        completed = false;
+                        continue;
+                    }
+                }
+                // PostgreSQL checks claim absence under a transaction-held table lock,
+                // protecting foreign owners and claims acquired after the local check.
+                if let Err(error) = ingress.forget_stream(&stream).await {
+                    warn!(%stream, %error, "SM janitor: orphan ingress retirement failed");
+                    completed = false;
+                }
             }
         }
         completed
@@ -2883,9 +2878,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                     waddle_xmpp::pending_delivery::SmSessionId::new(session.stream_id.clone());
                 crate::sm_promotion::confirm_pending_promotion(&pending_storage, &session_id).await;
                 if let Err(error) = websocket_state
-                    .deps
-                    .protocol
-                    .ingress
+                    .ingress_of(&session.jid.to_bare())
                     .forget_stream(&session_id)
                     .await
                 {
@@ -2934,10 +2927,17 @@ pub(crate) async fn run_graceful_shutdown_drain(
         "Graceful shutdown: SM Q6 drain complete (iterative)"
     );
     let ingress_budget = drain_deadline.saturating_duration_since(std::time::Instant::now());
+    // Every served tenant's authority drains concurrently within the one
+    // budget; the drain is complete only when each of them is (ADR-0022).
+    let authorities = websocket_state.served_ingress();
     let ingress_drained = tokio::select! {
         biased;
         _ = fatal_fence.cancelled() => return,
-        drained = websocket_state.deps.protocol.ingress.drain_and_join(ingress_budget) => drained,
+        drained = futures::future::join_all(
+            authorities
+                .iter()
+                .map(|(_, ingress)| ingress.drain_and_join(ingress_budget)),
+        ) => drained.into_iter().all(|drained| drained),
     };
     if !ingress_drained {
         warn!(

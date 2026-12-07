@@ -30,8 +30,8 @@ impl ExtensionHostAdapter {
         target: Jid,
         request: DirectDispatchMessage,
     ) -> Result<(), ExtensionHostAdapterError> {
-        let authority = &self.state.deps.protocol.ingress;
         let invoking_tenant = self.invocation_tenant(invocation)?;
+        let authority = self.state.ingress_for(&invoking_tenant);
         let grant = authority
             .active_extension_send_grant(invoking_tenant.account_domain(), &invocation.plugin_id)
             .await

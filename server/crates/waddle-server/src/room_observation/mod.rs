@@ -127,7 +127,10 @@ impl RoomObservationActors {
         // retractions, so it initializes the store and binds an empty service.
         let global = state.deps.app_state.db_pool.global();
         initialize_room_observations(global).await?;
-        let authority = &state.deps.protocol.ingress;
+        // One set of actors serves every tenant, so it binds to and stops
+        // with the default tenant's authority; it is bound to each tenant's
+        // own once tenants get their own (ADR-0022).
+        let authority = state.ingress_for(&state.default_tenant());
         let actors = Arc::new(Self {
             tenants: Mutex::new(HashMap::new()),
             reconcile: tokio::sync::Mutex::new(()),
@@ -234,7 +237,11 @@ impl RoomObservationActors {
     ) -> Result<TenantObservers, ObservationRuntimeError> {
         let configured = runtime.manager().configured_room_observers();
         let muc_domain = runtime.muc_domain();
-        let authority = &state.deps.protocol.ingress;
+        let authority = state.ingress_for(
+            &state
+                .tenant_by_id(runtime.tenant_id())
+                .unwrap_or_else(|| state.default_tenant()),
+        );
         if !configured.is_empty() {
             crate::ingress_uow::run_with_retry(5, || async {
                 let mut tx = authority.observation_transaction().await?;

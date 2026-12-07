@@ -1154,7 +1154,8 @@ async fn receive_direct(
         digest_input,
         connection_generation: TransportGeneration::Host,
     };
-    let authority = &state.deps.protocol.ingress;
+    // The recipient's tenant commits the message (ADR-0022).
+    let authority = state.ingress_of(account);
     let decision = authority.commit(&submission).await;
     if !decision.class.advances() {
         // The acceptance's assertions refuse a domain no longer admitted

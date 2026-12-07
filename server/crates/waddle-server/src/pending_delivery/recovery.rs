@@ -125,6 +125,7 @@ impl RecoveryWork {
         .await;
         // The recipient's own tenant stamps what it is handed.
         let recipient_tenant = self.state.tenant_of(&self.recipient);
+        let ingress = self.state.ingress_for(&recipient_tenant);
         let resolver = MamArchiveResolver {
             mam_storage: mam_storage.clone(),
         };
@@ -139,7 +140,7 @@ impl RecoveryWork {
                 blocking_storage: Some(&blocking_storage),
                 owner: Some(&self.target.owner),
                 archive_resolver: &resolver,
-                dispatch_gate: Some(protocol.ingress.as_ref()),
+                dispatch_gate: Some(ingress.as_ref()),
             },
             self.outcome,
         )

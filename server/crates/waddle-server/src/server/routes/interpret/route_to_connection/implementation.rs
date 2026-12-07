@@ -1421,9 +1421,10 @@ pub(crate) async fn deliver_ordered_local_copy(
     if context.ensure_verified(stanza).await.is_err() {
         return Some(FullJidDeliveryOutcome::Unavailable);
     }
+    // The recipient's tenant's authority settles its live delivery (ADR-0022).
     let authority = deps
         .web_socket_state
-        .map(|state| &state.deps.protocol.ingress);
+        .map(|state| state.ingress_of(&target.to_bare()));
     if deps.ingress_delivery_uow.is_none() && authority.is_none() {
         return Some(FullJidDeliveryOutcome::MaybeCommitted);
     }
@@ -1433,7 +1434,7 @@ pub(crate) async fn deliver_ordered_local_copy(
         .connection_registry
         .entry(target)
         .filter(|entry| entry.is_locally_hosted());
-    let status = match (&deps.ingress_delivery_uow, authority) {
+    let status = match (&deps.ingress_delivery_uow, authority.as_ref()) {
         (Some(uow), _) => {
             crate::ingress::live_delivery::live_delivery_status(
                 uow,
@@ -1461,7 +1462,7 @@ pub(crate) async fn deliver_ordered_local_copy(
         return Some(FullJidDeliveryOutcome::MaybeCommitted);
     }
     if !context.archive_positions.is_empty() {
-        let readiness = match (&deps.ingress_delivery_uow, authority) {
+        let readiness = match (&deps.ingress_delivery_uow, authority.as_ref()) {
             (Some(uow), _) => {
                 crate::ingress::socket_delivery_readiness(
                     uow,
@@ -1515,7 +1516,7 @@ pub(crate) async fn deliver_ordered_local_copy(
         }
         outcome
     };
-    let outcome = match (&deps.ingress_delivery_uow, authority) {
+    let outcome = match (&deps.ingress_delivery_uow, authority.as_ref()) {
         (Some(uow), _) => {
             crate::ingress::live_delivery::accept_live_delivery_guarded(
                 uow,

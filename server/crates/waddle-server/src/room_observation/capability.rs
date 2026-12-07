@@ -60,19 +60,11 @@ impl ExtensionDeliveryCapability for ObservationDeliveryCapability {
             return Err(denied());
         }
         let state = self.state.upgrade().ok_or_else(denied)?;
-        if state
-            .deps
-            .protocol
-            .ingress
-            .observation_cancellation()
-            .is_cancelled()
-        {
+        let authority = state.ingress_of(&self.work.subscription.room);
+        if authority.observation_cancellation().is_cancelled() {
             return Err(denied());
         }
-        let mut tx = state
-            .deps
-            .protocol
-            .ingress
+        let mut tx = authority
             .observation_transaction()
             .await
             .map_err(|_| unavailable())?;

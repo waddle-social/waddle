@@ -893,9 +893,7 @@ async fn clear_offline_messages(state: &WebSocketState, account: &BareJid) {
 /// <metadata/> element". `None` if the archive cannot be read.
 async fn archive_metadata(state: &WebSocketState, account: &BareJid) -> Option<Element> {
     match state
-        .deps
-        .protocol
-        .mam_storage
+        .mam_storage_of(account)
         .archive_bounds(account, waddle_xmpp::mam::MamArchiveKind::Personal, None)
         .await
     {
