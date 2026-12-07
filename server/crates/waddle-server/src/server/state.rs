@@ -121,6 +121,9 @@ pub struct AppState {
     /// not-Serving readiness responses so the operator sees the failure
     /// that actually took the node down, not a stale startup snapshot.
     pub lineage_latched: OnceLock<LineageReport>,
+    /// When readiness last proved the database and lineage healthy; lets a
+    /// probe that only ran out of time ride out a busy DB actor queue.
+    pub(crate) readiness_grace: crate::server::health::ReadinessGrace,
     /// Which `adopt=<uuid>` list entries actually matched a durable
     /// boundary. An entry that matched nothing is an operator typo (or a
     /// boundary that no longer exists) and must fail the startup gate loudly.
@@ -364,6 +367,7 @@ impl AppState {
             lineage_config,
             lineage_startup: OnceLock::new(),
             lineage_latched: OnceLock::new(),
+            readiness_grace: crate::server::health::ReadinessGrace::default(),
             notifications: OnceLock::new(),
             lineage_adopt_matched: Mutex::new(HashSet::new()),
             runtime_progress: Arc::new(RuntimeProgress::new()),
