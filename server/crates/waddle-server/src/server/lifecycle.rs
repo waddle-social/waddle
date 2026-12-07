@@ -315,7 +315,24 @@ pub async fn start_with_config(
     let served_tenants =
         crate::s2s::route::ServedTenants::of_resolver(Arc::clone(&tenant_resolver));
     if let Some(config) = &s2s_config {
-        let unserved = crate::s2s::conn::unserved_local_domains(config, &served_tenants);
+        // An identity-only tenant withholds its MUC and Spaces domains on
+        // purpose; they are not a tenant that failed to load.
+        let withheld: std::collections::HashSet<String> = tenant_resolver
+            .active_tenants()
+            .iter()
+            .filter(|tenant| tenant.identity_only)
+            .flat_map(|tenant| {
+                [
+                    tenant.muc_domain.to_string(),
+                    tenant.spaces_jid.domain().to_string(),
+                ]
+            })
+            .collect();
+        let unserved: Vec<String> =
+            crate::s2s::conn::unserved_local_domains(config, &served_tenants)
+                .into_iter()
+                .filter(|domain| !withheld.contains(domain))
+                .collect();
         if !unserved.is_empty() {
             tracing::warn!(
                 domains = ?unserved,
