@@ -110,13 +110,21 @@ schema.#Project & {
 		}
 
 		// Builds the flake's `packages.<system>.linux`, the exact derivation
-		// `nix build .#linux` produces for consumers. Runs on main with Cachix
-		// active, so the post-build hook pushes its outputs to waddle-social.
+		// `nix build .#linux` produces for consumers, and on main pushes its
+		// closure to waddle-social.cachix.org. The Cachix post-build hook does
+		// not fire for builds started from a cuenv task, so the push is explicit.
 		nixBuild: schema.#Task & {
 			hermetic: false
-			command:  "nix"
-			args: ["build", "--print-build-logs", "--no-link", "../..#linux"]
-			inputs:   _rustInputs
+			command:  "bash"
+			args: ["-c", """
+				set -euo pipefail
+				out="$(nix build --print-build-logs --print-out-paths --no-link ../..#linux)"
+				printf '%s\\n' "$out"
+				if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+				  printf '%s\\n' "$out" | cachix push waddle-social
+				fi
+				"""]
+			inputs: _rustInputs
 		}
 
 		// The desktop entry and AppStream metadata Flathub and software
