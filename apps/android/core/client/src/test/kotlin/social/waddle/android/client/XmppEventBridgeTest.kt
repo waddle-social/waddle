@@ -37,7 +37,12 @@ class XmppEventBridgeTest {
         assertEquals(XmppEvent.DeliveryFailed("stanza-2"), received())
 
         bridge.onEvent(
-            WaddleClientEvent.MessageRejected("stanza-3", "alice@waddle.test", "bob@waddle.test/p", "Only owners can post"),
+            WaddleClientEvent.MessageRejected(
+                "stanza-3",
+                "alice@waddle.test",
+                "bob@waddle.test/p",
+                "Only owners can post",
+            ),
         )
         assertEquals(
             XmppEvent.MessageRejected("stanza-3", "alice@waddle.test", "bob@waddle.test/p", "Only owners can post"),

@@ -53,7 +53,7 @@ final class FFIEventListener: WaddleEventListener {
             return .deliveryAcked(stanzaID: stanzaId)
         case let .deliveryFailed(stanzaId):
             return .deliveryFailed(stanzaID: stanzaId)
-        case let .messageRejected(stanzaId, from, to):
+        case let .messageRejected(stanzaId, from, to, _):
             guard let sender = JID(parsing: from) else { return nil }
             let recipient = to.flatMap(JID.init(parsing:))
             guard to == nil || recipient != nil else { return nil }

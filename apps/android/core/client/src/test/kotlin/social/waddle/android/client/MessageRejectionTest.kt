@@ -48,7 +48,9 @@ class MessageRejectionTest {
                 runCurrent()
             }
             h.manager.events.test {
-                h.factory.emit(WaddleClientEvent.MessageRejected(id, "alice@waddle.test/p", "icepuma@waddle.test/p", null))
+                h.factory.emit(
+                    WaddleClientEvent.MessageRejected(id, "alice@waddle.test/p", "icepuma@waddle.test/p", null),
+                )
                 runCurrent()
                 assertEquals(XmppEvent.MessageRejected(id, "alice@waddle.test/p", "icepuma@waddle.test/p"), awaitItem())
                 assertTrue(h.prefs.outboundQueue.first().isEmpty())
