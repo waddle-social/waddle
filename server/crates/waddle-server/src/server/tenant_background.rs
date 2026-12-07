@@ -30,8 +30,9 @@ pub(crate) fn served_inbox_storages(state: &WebSocketState) -> Vec<Arc<dyn Inbox
         let Some(runtime) = state.deps.app_state.tenant_runtime(&id) else {
             continue;
         };
-        if seen.insert(Arc::as_ptr(&runtime.inbox_storage).cast::<()>()) {
-            out.push(Arc::clone(&runtime.inbox_storage));
+        let inbox = runtime.inbox_storage();
+        if seen.insert(Arc::as_ptr(&inbox).cast::<()>()) {
+            out.push(inbox);
         }
     }
     if out.is_empty() {
@@ -85,7 +86,7 @@ impl TenantInterpretStores {
                 .unwrap_or_else(|| Arc::clone(&protocol.mam_storage)),
             inbox: own.map_or_else(
                 || Arc::clone(&protocol.inbox_storage),
-                |runtime| Arc::clone(&runtime.inbox_storage),
+                |runtime| runtime.inbox_storage(),
             ),
             blocking: own.map_or_else(
                 || Arc::clone(&protocol.blocking_storage),
@@ -130,9 +131,11 @@ mod tests {
             .await
             .expect("open tenant services");
 
+        // The inbox stays the deployment's: the ingress authority projects it
+        // on the deployment's database.
         let served = served_inbox_storages(&state);
         assert_eq!(served.len(), 1);
-        assert!(!Arc::ptr_eq(&served[0], &state.deps.protocol.inbox_storage));
+        assert!(Arc::ptr_eq(&served[0], &state.deps.protocol.inbox_storage));
         assert!(!Arc::ptr_eq(
             &pubsub_storage_for_tenant(
                 &state.deps.app_state,
@@ -142,7 +145,7 @@ mod tests {
             &state.deps.protocol.pubsub_storage
         ));
         let stores = TenantInterpretStores::of_tenant(&state, &tenant);
-        assert!(!Arc::ptr_eq(
+        assert!(Arc::ptr_eq(
             &stores.inbox,
             &state.deps.protocol.inbox_storage
         ));

@@ -88,8 +88,10 @@ pub(crate) fn served_outboxes(state: &WebSocketState) -> Vec<ServedOutboxes> {
             room_effect_outbox: Arc::clone(&own.room_effect_outbox),
             push_store: Arc::clone(&own.push_registration_store) as Arc<dyn PushSubscriptionStore>,
             blocking_storage: runtime.blocking_storage(),
-            inbox_storage: Arc::clone(&own.inbox_storage) as Arc<dyn InboxStorage>,
-            mam_storage: Arc::clone(&own.mam_storage) as Arc<dyn MamStorage>,
+            // The archive and the inbox are the deployment's for every
+            // tenant: the ingress authority writes them there.
+            inbox_storage: Arc::clone(&protocol.inbox_storage),
+            mam_storage: Arc::clone(&protocol.mam_storage),
         });
     }
     out

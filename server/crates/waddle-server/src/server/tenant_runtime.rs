@@ -55,8 +55,9 @@ pub struct TenantRuntime {
     /// The tenant's database: its own pool when built with
     /// [`TenantServices`], else the deployment's shared pool.
     pub db: Arc<DatabasePool>,
-    /// The tenant's inbox projection storage.
-    pub inbox_storage: Arc<dyn InboxStorage>,
+    /// The deployment's inbox, for a runtime built before startup bound the
+    /// ingress-side stores; see [`Self::inbox_storage`].
+    fallback_inbox_storage: Arc<dyn InboxStorage>,
     /// The tenant's PubSub/PEP storage.
     pub pubsub_storage: Arc<dyn PubSubStorage>,
     /// The tenant's Spaces metadata storage.
@@ -88,14 +89,15 @@ impl TenantRuntime {
 
     /// The tenant's XEP-0313 archive. `None` only before startup has bound
     /// the deployment's ingress stores.
+    ///
+    /// Every tenant's archive is the deployment's, own services or not: the
+    /// ingress authority commits each archive write in its transaction on the
+    /// deployment's database, so an archive read from a tenant's own database
+    /// would miss every message the ingress stored.
     pub fn mam_storage(&self) -> Option<Arc<dyn MamStorage>> {
-        match &self.services {
-            Some(own) => Some(Arc::clone(&own.mam_storage) as Arc<dyn MamStorage>),
-            None => self
-                .shared_ingress
-                .get()
-                .map(|s| Arc::clone(&s.mam_storage)),
-        }
+        self.shared_ingress
+            .get()
+            .map(|s| Arc::clone(&s.mam_storage))
     }
 
     /// The tenant's XEP-0160 pending-delivery storage.
@@ -111,15 +113,23 @@ impl TenantRuntime {
         }
     }
 
-    /// The tenant's threads storage.
+    /// The tenant's XEP-0430 inbox projection: the deployment's for every
+    /// tenant, own services or not, as [`Self::mam_storage`] is. The ingress
+    /// authority projects each inbox row in its transaction on the
+    /// deployment's database.
+    pub fn inbox_storage(&self) -> Arc<dyn InboxStorage> {
+        self.shared_ingress.get().map_or_else(
+            || Arc::clone(&self.fallback_inbox_storage),
+            |s| Arc::clone(&s.inbox_storage),
+        )
+    }
+
+    /// The tenant's threads storage, a view of its inbox
+    /// ([`Self::inbox_storage`]) and so the deployment's for every tenant.
     pub fn threads_storage(&self) -> Option<Arc<dyn ThreadsStorage>> {
-        match &self.services {
-            Some(own) => Some(Arc::clone(&own.threads_storage) as Arc<dyn ThreadsStorage>),
-            None => self
-                .shared_ingress
-                .get()
-                .map(|s| Arc::clone(&s.threads_storage)),
-        }
+        self.shared_ingress
+            .get()
+            .map(|s| Arc::clone(&s.threads_storage))
     }
 
     /// The tenant's XEP-0357 registration store.
@@ -177,6 +187,7 @@ impl std::fmt::Debug for TenantRuntime {
 #[derive(Clone)]
 pub(crate) struct SharedIngressStores {
     pub(crate) mam_storage: Arc<dyn MamStorage>,
+    pub(crate) inbox_storage: Arc<dyn InboxStorage>,
     pub(crate) pending_delivery_storage: Arc<dyn PendingDeliveryStorage>,
     pub(crate) blocking_storage: Arc<dyn BlockingStorage>,
     pub(crate) threads_storage: Arc<dyn ThreadsStorage>,
@@ -320,10 +331,7 @@ impl TenantRuntimes {
                 input.tenant_id.clone(),
             )),
             db,
-            inbox_storage: own.map_or_else(
-                || Arc::clone(&shared.inbox_storage),
-                |s| Arc::clone(&s.inbox_storage) as Arc<dyn InboxStorage>,
-            ),
+            fallback_inbox_storage: Arc::clone(&shared.inbox_storage),
             pubsub_storage: own.map_or_else(
                 || Arc::clone(&shared.pubsub_storage),
                 |s| Arc::clone(&s.pubsub_storage) as Arc<dyn PubSubStorage>,
@@ -668,7 +676,7 @@ mod tests {
             .expect("default tenant runtime");
         assert_eq!(runtime.tenant_id(), &id("localhost"));
         assert!(Arc::ptr_eq(&runtime.db, &state.db_pool));
-        assert!(Arc::ptr_eq(&runtime.inbox_storage, &state.inbox_storage));
+        assert!(Arc::ptr_eq(&runtime.inbox_storage(), &state.inbox_storage));
         assert_eq!(runtime.spaces_jid, state.spaces_jid);
         assert_eq!(runtime.muc_domain, state.muc_domain);
     }
@@ -730,10 +738,20 @@ mod tests {
         let after = state.tenant_runtime(&id("localhost")).expect("runtime");
         assert!(after.has_own_services());
         assert!(!Arc::ptr_eq(&after.db, &state.db_pool));
-        // The ingress-side stores come from its own services, MAM included.
-        assert!(after.mam_storage().is_some());
+        // The other ingress-side stores come from its own services; the
+        // archive, the inbox and its threads stay the deployment's, which
+        // the ingress authority writes.
+        match (before.mam_storage(), after.mam_storage()) {
+            (None, None) => {}
+            (Some(shared), Some(own)) => assert!(Arc::ptr_eq(&shared, &own)),
+            archives => panic!("own services changed the archive: {}", archives.1.is_some()),
+        }
+        assert!(Arc::ptr_eq(&before.inbox_storage(), &after.inbox_storage()));
+        assert_eq!(
+            before.threads_storage().is_some(),
+            after.threads_storage().is_some()
+        );
         assert!(after.pending_delivery_storage().is_some());
-        assert!(after.threads_storage().is_some());
         assert!(after.push_store().is_some());
         // A tenant on the shared objects has none until startup binds them.
         let shared_only = TenantRuntimes::new(

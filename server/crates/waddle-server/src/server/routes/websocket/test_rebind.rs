@@ -21,6 +21,7 @@ impl WebSocketState {
             .tenant_runtimes
             .rebind_shared_ingress(SharedIngressStores {
                 mam_storage: Arc::clone(&protocol.mam_storage),
+                inbox_storage: Arc::clone(&protocol.inbox_storage),
                 pending_delivery_storage: Arc::clone(&protocol.pending_delivery_storage),
                 blocking_storage: Arc::clone(&protocol.blocking_storage),
                 threads_storage: Arc::clone(&protocol.threads_storage),

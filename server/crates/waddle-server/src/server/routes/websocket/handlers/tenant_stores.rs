@@ -70,7 +70,7 @@ pub(crate) fn pubsub(state: &WebSocketState, account: &BareJid) -> Arc<dyn PubSu
 pub(crate) fn inbox(state: &WebSocketState, account: &BareJid) -> Arc<dyn InboxStorage> {
     own_runtime(state, account).map_or_else(
         || Arc::clone(&state.deps.protocol.inbox_storage),
-        |runtime| Arc::clone(&runtime.inbox_storage),
+        |runtime| runtime.inbox_storage(),
     )
 }
 

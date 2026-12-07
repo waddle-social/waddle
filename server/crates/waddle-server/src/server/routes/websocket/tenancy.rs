@@ -382,7 +382,7 @@ impl WebSocketState {
     ) -> Arc<dyn waddle_xmpp::inbox::storage::InboxStorage> {
         self.runtime_of(account).map_or_else(
             || Arc::clone(&self.deps.protocol.inbox_storage),
-            |runtime| Arc::clone(&runtime.inbox_storage),
+            |runtime| runtime.inbox_storage(),
         )
     }
 
@@ -631,9 +631,11 @@ mod own_services_tests {
         assert!(Arc::ptr_eq(&state.db_of(&account), &own.db));
         assert!(Arc::ptr_eq(
             &state.inbox_storage_of(&account),
-            &own.inbox_storage
+            &own.inbox_storage()
         ));
-        assert!(!Arc::ptr_eq(
+        // The inbox stays the deployment's: the ingress authority projects it
+        // on the deployment's database.
+        assert!(Arc::ptr_eq(
             &state.inbox_storage_of(&account),
             &state.deps.protocol.inbox_storage
         ));

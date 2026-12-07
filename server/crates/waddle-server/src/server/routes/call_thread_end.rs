@@ -229,7 +229,7 @@ pub(crate) async fn maybe_broadcast_call_thread_ended_for(
             return WebhookEffectOutcome::Retryable("tenant_runtime_missing");
         };
         if let Err(error) = tenant_runtime
-            .inbox_storage
+            .inbox_storage()
             .mark_call_thread_ended(room_jid, &active.thread_id, ended, &duration)
             .await
         {
@@ -327,7 +327,7 @@ async fn complete_call_thread_from_fence(
         return WebhookEffectOutcome::Retryable("tenant_runtime_missing");
     };
     if let Err(error) = tenant_runtime
-        .inbox_storage
+        .inbox_storage()
         .mark_call_thread_ended(room_jid, fence.thread_id.as_str(), ended, &duration)
         .await
     {
