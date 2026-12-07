@@ -90,6 +90,7 @@
     "env.cue",
     "flake.lock",
     "flake.nix",
+    "infrastructure/waddle.cloud/gitops/waddle-next/**",
     "package.json",
     "scripts/check-native-remote-telemetry.sh",
     "scripts/design-tokens/**",

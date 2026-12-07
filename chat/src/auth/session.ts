@@ -1,4 +1,4 @@
-import { ref, type Ref } from "vue";
+import { ref, watch, type Ref } from "vue";
 import { createServerAuth, type WaddleSession, type AuthProvider } from "@/lib/server-auth";
 import type { AppState } from "@/lib/chat-ui";
 import { discoverHomeServer, normalizeHomeServer } from "@/auth/home-server";
@@ -8,6 +8,7 @@ import { createAccount, type Account } from "@/accounts/account";
 import { locationAccountKey, replaceLocationAccount, withAccountPath } from "@/accounts/account-route";
 import { purgeAccountStorage } from "@/accounts/purge";
 import { readCredential, readRegistry, updateRegistry, type RegistrySnapshot } from "@/accounts/registry-store";
+import { setGifProxyOrigin } from "@/lib/gif-proxy";
 
 /** What the signed-out screen says about an account whose session the server refused. */
 function reauthenticationMessage(account: Account): string {
@@ -31,6 +32,8 @@ export function useSessionAuth(
   const providers = ref<AuthProvider[]>([]);
   const appState = ref<AppState>("loading");
   const session: Ref<WaddleSession | null> = ref(null);
+  // GIF search follows the signed-in tenant.
+  watch(session, (current) => setGifProxyOrigin(current?.gif_proxy_origin), { immediate: true });
   const appError = ref("");
   const isBootstrapping = ref(false);
   const accounts = ref<Account[]>([]);

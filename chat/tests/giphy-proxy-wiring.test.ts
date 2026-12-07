@@ -15,7 +15,7 @@ describe("giphy proxy wiring", () => {
 
   test("GifPicker fetches the same-origin proxy and never talks to Giphy directly", () => {
     const source = read("src/components/chat/GifPicker.vue");
-    expect(source).toContain("/api/giphy");
+    expect(source).toContain("gifProxyUrl");
     expect(source).not.toContain("api.giphy.com");
     expect(source).not.toContain("api_key");
     expect(source).not.toContain("apiKey");

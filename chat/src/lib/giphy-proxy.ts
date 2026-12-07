@@ -80,6 +80,21 @@ export function clientRateKey(ip: string): string {
   return groups.slice(0, 4).join(":");
 }
 
+/**
+ * CORS for the proxy: an allowed web origin may read the response, nobody
+ * else. The proxy is public and credential-free, so this only controls which
+ * pages the browser lets read it; `Vary: Origin` keeps caches honest.
+ */
+export function giphyCorsHeaders(
+  origin: string | null,
+  allowed: ReadonlySet<string>,
+): Record<string, string> {
+  if (origin && allowed.has(origin)) {
+    return { "Access-Control-Allow-Origin": origin, Vary: "Origin" };
+  }
+  return { Vary: "Origin" };
+}
+
 export async function handleGiphyProxyRequest(
   apiKey: string | undefined,
   params: URLSearchParams,

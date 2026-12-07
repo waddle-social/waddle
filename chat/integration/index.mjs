@@ -14,8 +14,8 @@
 // and its service worker are published at the site root, as on waddle.chat; a
 // static host also needs a rewrite of unknown paths to the page (room, DM and
 // sign-in-return paths are client-routed).
-import { cp } from "node:fs/promises";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { cp, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +23,20 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const VIRTUAL = "virtual:waddle-chat/config";
 const RESOLVED = `\0${VIRTUAL}`;
 const MIME = { ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".js": "text/javascript", ".html": "text/html", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm", ".tflite": "application/octet-stream", ".json": "application/json" };
+
+/** The package's web manifest, named and iconed for the host's brand. */
+function brandedManifest(staticDir, brand) {
+  const manifest = JSON.parse(readFileSync(join(staticDir, "manifest.webmanifest"), "utf8"));
+  if (!brand?.name) return manifest;
+  manifest.name = brand.name;
+  manifest.short_name = brand.name;
+  if (brand.logo) {
+    for (const icon of manifest.icons ?? []) {
+      if (icon.type === "image/svg+xml") icon.src = brand.logo;
+    }
+  }
+  return manifest;
+}
 
 /**
  * @param {object} options
@@ -66,6 +80,11 @@ export default function waddleChat(options) {
                 apply: "serve",
                 configureServer(server) {
                   server.middlewares.use((req, res, next) => {
+                    if ((req.url ?? "").split(/[?#]/)[0] === "/manifest.webmanifest") {
+                      res.setHeader("Content-Type", MIME[".webmanifest"]);
+                      res.end(JSON.stringify(brandedManifest(staticDir, config.brand)));
+                      return;
+                    }
                     const path = normalize(decodeURIComponent((req.url ?? "/").split(/[?#]/)[0])).replace(/^(\.\.[/\\])+/, "");
                     const candidate = path === "/sw.js" ? join(packageRoot, "sw.js") : join(staticDir, path);
                     if (path !== "/" && existsSync(candidate) && statSync(candidate).isFile()) {
@@ -85,7 +104,12 @@ export default function waddleChat(options) {
       },
       "astro:build:done": async ({ dir }) => {
         const out = fileURLToPath(dir);
-        await cp(staticDir, out, { recursive: true });
+        // The host's own files (public/) win over the package's.
+        const hostManifest = existsSync(join(out, "manifest.webmanifest"));
+        await cp(staticDir, out, { recursive: true, force: false });
+        if (!hostManifest) {
+          await writeFile(join(out, "manifest.webmanifest"), JSON.stringify(brandedManifest(staticDir, config.brand), null, 2));
+        }
         await cp(join(packageRoot, "sw.js"), join(out, "sw.js"));
       },
     },

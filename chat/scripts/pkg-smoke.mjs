@@ -75,6 +75,10 @@ try {
       }
     }),
   );
+  const manifest = await (await tab.request.get(origin + "/manifest.webmanifest")).json();
+  if (manifest.name !== "Fixture Chat" || manifest.short_name !== "Fixture Chat") {
+    failures.push(`the web manifest is not branded (name=${JSON.stringify(manifest.name)})`);
+  }
   failures.push(...bad);
 } finally {
   await browser.close();
