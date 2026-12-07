@@ -8,6 +8,6 @@ pub use waddle_db::{
     actor, blocking, bootstrap, entity_caps, i64_sql_type, lineage, mam_storage, null_safe_eq,
     roster, row_value, s2s_accounts, ConnectionGuard, Database, DatabaseConfig, DatabaseError,
     DatabaseErrorKind, DatabaseMamStorage, DatabasePool, IntoParams, PoolHealth, Row, Rows,
-    Transaction, Value, ValueExt,
+    Transaction, Value, ValueExt, WriteTransaction,
 };
 pub(crate) use waddle_db::{last_activity, private_xml};

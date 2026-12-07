@@ -4,6 +4,7 @@ use super::{
     IngressOrdinal, IngressSubstrateError, MessageKey, SemanticDigest, SmIngressId, Transaction,
     Uuid, WireHandledCount,
 };
+use crate::db::{Row, WriteTransaction};
 use crate::ingress::room_manifest::{FrozenRoomManifest, StoredRoomManifest};
 use crate::ingress_substrate::EnteredTransaction;
 use xmpp_parsers::message::Message;
@@ -515,17 +516,42 @@ pub async fn load_envelope(
     load_envelope_in_prepared_transaction(tx, key).await
 }
 
+const LOAD_ENVELOPE_SQLITE: &str =
+    "SELECT envelope_version, envelope FROM ingress_messages WHERE message_key = ?";
+
 pub(crate) async fn load_envelope_in_prepared_transaction(
     tx: &mut Transaction<'_>,
     key: MessageKey,
 ) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
-    const SQLITE: &str =
-        "SELECT envelope_version, envelope FROM ingress_messages WHERE message_key = ?";
     let mut rows = tx
-        .query(SQLITE, crate::db_params![key.to_storage().to_string()])
+        .query(
+            LOAD_ENVELOPE_SQLITE,
+            crate::db_params![key.to_storage().to_string()],
+        )
         .await
         .map_err(discard_database_error)?;
-    let Some(row) = rows.next().await.map_err(discard_database_error)? else {
+    decode_envelope_row(key, rows.next().await.map_err(discard_database_error)?)
+}
+
+/// [`load_envelope_in_prepared_transaction`] on a synchronous write closure.
+pub(crate) fn load_envelope_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
+    let row = tx
+        .query_one(
+            LOAD_ENVELOPE_SQLITE,
+            crate::db_params![key.to_storage().to_string()],
+        )
+        .map_err(discard_database_error)?;
+    decode_envelope_row(key, row)
+}
+
+fn decode_envelope_row(
+    key: MessageKey,
+    row: Option<Row>,
+) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
+    let Some(row) = row else {
         return Ok(None);
     };
     let version: Option<i64> = row.get(0).map_err(discard_database_error)?;

@@ -16,15 +16,19 @@ use waddle_xmpp::Stanza;
 
 use super::identity::IngressAppendObligationRef;
 use super::IngressAuthority;
+use crate::db::WriteTransaction;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     ArchiveDispatchRepository, CanonicalMessageRepository, DeliveryProgressRepository,
     EffectIntentRepository, EffectReceiptRepository, IngressUowError, IngressUowTransaction,
-    SendAttemptRepository, SendAttemptStatus, SendClaim, SendObligation,
+    SendAttemptRepository, SendAttemptStatus, SendClaim, SendLease, SendObligation, Settle,
 };
 use crate::server::routes::interpret::{FullJidDeliveryOutcome, SmIngressAppendContext};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a command waits for the tenant's writer before it gives up and
+/// never runs: the lock bound each live-delivery transaction was opened with.
+const WRITER_ACQUISITION: Duration = Duration::from_millis(100);
 const LEASE_DURATION: Duration = Duration::from_secs(5);
 
 /// What proves that a sealed room child still belongs to the occupant it was
@@ -76,7 +80,7 @@ impl IngressAuthority {
                 stanza,
                 || async { Ok(enqueue()) },
                 false,
-                || self.check_live_admission(*admission),
+                self.admission_check(*admission),
             ))
             .await
         }))
@@ -111,12 +115,22 @@ impl IngressAuthority {
                 stanza,
                 proof,
                 enqueue,
-                || self.check_live_admission(*admission),
+                self.admission_check(*admission),
             )
             .await
         }))
         .await;
         report_outcome(result, context, target)
+    }
+
+    /// What a live delivery re-checks between its transactions, owned so the
+    /// check can also run inside a writer-thread command.
+    fn admission_check(&self, admitted: bool) -> Admission {
+        Admission {
+            admitted,
+            cancellation: Some(self.cancellation.clone()),
+            stop: Some(self.force_stop.clone()),
+        }
     }
 
     fn check_live_admission(&self, admitted: bool) -> Result<(), IngressUowError> {
@@ -140,11 +154,7 @@ pub(crate) async fn live_delivery_status(
     // interpreter future: unoptimized builds must fit the default thread stack.
     bounded(Box::pin(async {
         check_stop(stop)?;
-        let mut tx = transaction(uow).await?;
-        authorize_resource(&mut tx, context, target).await?;
-        let status = delivery_status(&mut tx, &obligation(context, target)).await?;
-        tx.commit().await?;
-        Ok(status)
+        status_command(uow, context, target).await
     }))
     .await
 }
@@ -179,7 +189,11 @@ pub(crate) async fn accept_live_delivery_guarded(
             stanza,
             proof,
             enqueue,
-            || check_stop(stop),
+            Admission {
+                admitted: true,
+                cancellation: None,
+                stop: stop.cloned(),
+            },
         )))
         .await,
         context,
@@ -194,9 +208,9 @@ async fn accept_live_delivery_guarded_inner(
     stanza: &Stanza,
     proof: RoomChildProof<'_>,
     enqueue: impl FnOnce() -> BroadcastOutcome + Send + 'static,
-    check_admission: impl Fn() -> Result<(), IngressUowError>,
+    admission: Admission,
 ) -> Result<FullJidDeliveryOutcome, IngressUowError> {
-    check_admission()?;
+    admission.check()?;
     let manifest = super::room_manifest_replay::load(uow, context, target, stanza).await?;
     accept_live_delivery_inner(
         uow,
@@ -219,7 +233,7 @@ async fn accept_live_delivery_guarded_inner(
             }
         },
         true,
-        check_admission,
+        admission,
     )
     .await
 }
@@ -247,11 +261,27 @@ fn report_outcome(
     }
 }
 
-async fn transaction(
-    uow: &IngressUnitOfWork,
-) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-    uow.begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-        .await
+/// What a live delivery re-checks between its transactions: whether the
+/// authority admitted it and whether it has since been cancelled or stopped.
+/// Owned, so the check can run inside a command on the writer thread.
+#[derive(Clone)]
+struct Admission {
+    admitted: bool,
+    cancellation: Option<CancellationToken>,
+    stop: Option<CancellationToken>,
+}
+
+impl Admission {
+    fn check(&self) -> Result<(), IngressUowError> {
+        let cancelled = |token: &Option<CancellationToken>| {
+            token.as_ref().is_some_and(CancellationToken::is_cancelled)
+        };
+        if !self.admitted || cancelled(&self.cancellation) || cancelled(&self.stop) {
+            Err(IngressUowError::AuthorityStopped)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 async fn accept_live_delivery_inner<F, Fut>(
@@ -261,13 +291,13 @@ async fn accept_live_delivery_inner<F, Fut>(
     stanza: &Stanza,
     enqueue: F,
     sealed_sink_guarded: bool,
-    check_admission: impl Fn() -> Result<(), IngressUowError>,
+    admission: Admission,
 ) -> Result<FullJidDeliveryOutcome, IngressUowError>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<BroadcastOutcome, IngressUowError>>,
 {
-    check_admission()?;
+    admission.check()?;
     let owner = NodeIdentity::local();
     // Carbon and room envelopes have dedicated full-payload validators.
     // Run their pooled reads before taking the canonical transaction lock.
@@ -293,31 +323,20 @@ where
         .map_err(|_| IngressUowError::EffectIntentConflict)?;
     }
     let obligation = obligation(context, target);
-    let mut tx = transaction(uow).await?;
-    let intents = authorize_resource(&mut tx, context, target).await?;
-    let envelope = CanonicalMessageRepository::load_envelope(&mut tx, context.message_key)
-        .await?
-        .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-    super::room_manifest_replay::validate_child(&envelope, &context.receipt, target, stanza)?;
-    if envelope.room_manifest().is_some() && !sealed_sink_guarded {
-        return Err(IngressUowError::EffectIntentConflict);
-    }
-    authorize_direct_stanza(
-        &mut tx,
+    let claim = match claim_command(
+        uow,
         context,
         target,
         stanza,
-        &intents,
-        uow.occupant_id_secret(),
+        sealed_sink_guarded,
+        &owner,
+        &admission,
     )
-    .await?;
-    if let Some(status) = delivery_status(&mut tx, &obligation).await? {
-        tx.commit().await?;
-        return Ok(status);
-    }
-    check_admission()?;
-    let claim = SendAttemptRepository::claim(&mut tx, &obligation, &owner, LEASE_DURATION).await?;
-    tx.commit().await?;
+    .await?
+    {
+        Claimed::Status(status) => return Ok(status),
+        Claimed::Claim(claim) => claim,
+    };
     let lease = match claim {
         SendClaim::Acquired(lease) => lease,
         SendClaim::Completed => return Ok(FullJidDeliveryOutcome::Delivered),
@@ -327,35 +346,20 @@ where
     };
     #[cfg(test)]
     test_hooks::after_claim(context.message_key, target).await;
-    check_admission()?;
-    let mut tx = transaction(uow).await?;
-    authorize_resource(&mut tx, context, target).await?;
-    if let Some(status) = accepted_status(&mut tx, &obligation).await? {
-        tx.commit().await?;
-        return Ok(status);
+    admission.check()?;
+    match start_command(uow, context, target, &obligation, &lease, &admission).await? {
+        Started::Accepted(status) => return Ok(status),
+        Started::Refused => return Ok(FullJidDeliveryOutcome::MaybeCommitted),
+        Started::Ready => {}
     }
-    check_admission()?;
-    if !SendAttemptRepository::start(&mut tx, &lease).await? {
-        return Ok(FullJidDeliveryOutcome::MaybeCommitted);
-    }
-    tx.commit().await?;
-    check_admission()?;
+    admission.check()?;
     #[cfg(test)]
     test_hooks::after_start(context.message_key, target).await;
-    check_admission()?;
+    admission.check()?;
     let outcome = enqueue().await?;
     // No transaction or canonical lock is held while touching the sink.
     // Failed completion leaves Started, excluding retry until its recovery deadline.
-    let mut tx = transaction(uow).await?;
-    let changed = if outcome == BroadcastOutcome::Delivered {
-        SendAttemptRepository::complete(&mut tx, &lease).await?
-    } else {
-        SendAttemptRepository::release_proven_not_enqueued(&mut tx, &lease).await?
-    };
-    if !changed {
-        return Err(IngressUowError::InvalidStoredSendAttempt);
-    }
-    tx.commit().await?;
+    settle_command(uow, &lease, outcome == BroadcastOutcome::Delivered).await?;
     Ok(match outcome {
         BroadcastOutcome::Delivered => FullJidDeliveryOutcome::Delivered,
         BroadcastOutcome::DroppedFull => FullJidDeliveryOutcome::Dropped,
@@ -381,16 +385,142 @@ fn obligation(context: &SmIngressAppendContext, target: &FullJid) -> SendObligat
     }
 }
 
-async fn authorize_resource(
-    tx: &mut IngressUowTransaction<'_>,
+/// What a claim command saw: a status that settles the delivery, or the claim.
+#[derive(Debug)]
+enum Claimed {
+    Status(FullJidDeliveryOutcome),
+    Claim(SendClaim),
+}
+
+/// What a start command saw.
+#[derive(Debug)]
+enum Started {
+    /// Another path already accepted the resource.
+    Accepted(FullJidDeliveryOutcome),
+    /// The lease no longer permits invoking the sink.
+    Refused,
+    Ready,
+}
+
+/// The durable status of one resource, authorized against the frozen intent:
+/// one write transaction.
+#[track_caller]
+fn status_command<'a>(
+    uow: &'a IngressUnitOfWork,
+    context: &SmIngressAppendContext,
+    target: &FullJid,
+) -> impl Future<Output = Result<Option<FullJidDeliveryOutcome>, IngressUowError>> + 'a {
+    let (context, target) = (context.clone(), target.clone());
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        let tx = write.transaction_mut();
+        authorize_resource(tx, &context, &target)?;
+        let status = delivery_status_in_write(tx, &obligation(&context, &target))?;
+        Ok(Settle::Commit(status))
+    })
+}
+
+/// Authorize the resource and the stanza, report an existing acceptance, or
+/// otherwise take the durable send claim: one write transaction, committed
+/// before the sink is touched.
+#[track_caller]
+fn claim_command<'a>(
+    uow: &'a IngressUnitOfWork,
+    context: &SmIngressAppendContext,
+    target: &FullJid,
+    stanza: &Stanza,
+    sealed_sink_guarded: bool,
+    owner: &NodeIdentity,
+    admission: &Admission,
+) -> impl Future<Output = Result<Claimed, IngressUowError>> + 'a {
+    let obligation = obligation(context, target);
+    let (context, target, stanza) = (context.clone(), target.clone(), stanza.clone());
+    let (owner, admission) = (owner.clone(), admission.clone());
+    let occupant_id_secret = uow.occupant_id_secret().cloned();
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        let tx = write.transaction_mut();
+        let intents = authorize_resource(tx, &context, &target)?;
+        let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, context.message_key)?
+            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        super::room_manifest_replay::validate_child(&envelope, &context.receipt, &target, &stanza)?;
+        if envelope.room_manifest().is_some() && !sealed_sink_guarded {
+            return Err(IngressUowError::EffectIntentConflict);
+        }
+        authorize_direct_stanza(
+            tx,
+            &context,
+            &target,
+            &stanza,
+            &intents,
+            occupant_id_secret.as_ref(),
+        )?;
+        if let Some(status) = delivery_status_in_write(tx, &obligation)? {
+            return Ok(Settle::Commit(Claimed::Status(status)));
+        }
+        admission.check()?;
+        let claim = SendAttemptRepository::claim_in_write(tx, &obligation, &owner, LEASE_DURATION)?;
+        Ok(Settle::Commit(Claimed::Claim(claim)))
+    })
+}
+
+/// Re-authorize the resource, then move the claimed lease to started: one
+/// write transaction, committed before the sink is touched. A refused start
+/// writes nothing and rolls back.
+#[track_caller]
+fn start_command<'a>(
+    uow: &'a IngressUnitOfWork,
+    context: &SmIngressAppendContext,
+    target: &FullJid,
+    obligation: &SendObligation,
+    lease: &SendLease,
+    admission: &Admission,
+) -> impl Future<Output = Result<Started, IngressUowError>> + 'a {
+    let (context, target) = (context.clone(), target.clone());
+    let (obligation, lease, admission) = (obligation.clone(), lease.clone(), admission.clone());
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        let tx = write.transaction_mut();
+        authorize_resource(tx, &context, &target)?;
+        if let Some(status) = accepted_status_in_write(tx, &obligation)? {
+            return Ok(Settle::Commit(Started::Accepted(status)));
+        }
+        admission.check()?;
+        if !SendAttemptRepository::start_in_write(tx, &lease)? {
+            return Ok(Settle::Rollback(Started::Refused));
+        }
+        Ok(Settle::Commit(Started::Ready))
+    })
+}
+
+/// Record the sink's observed outcome on the lease: one write transaction.
+#[track_caller]
+fn settle_command<'a>(
+    uow: &'a IngressUnitOfWork,
+    lease: &SendLease,
+    delivered: bool,
+) -> impl Future<Output = Result<(), IngressUowError>> + 'a {
+    let lease = lease.clone();
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        let tx = write.transaction_mut();
+        let changed = if delivered {
+            SendAttemptRepository::complete_in_write(tx, &lease)?
+        } else {
+            SendAttemptRepository::release_proven_not_enqueued_in_write(tx, &lease)?
+        };
+        if !changed {
+            return Err(IngressUowError::InvalidStoredSendAttempt);
+        }
+        Ok(Settle::Commit(()))
+    })
+}
+
+fn authorize_resource(
+    tx: &mut WriteTransaction<'_, '_>,
     context: &SmIngressAppendContext,
     target: &FullJid,
 ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
     // Loading intents takes the canonical lock, protecting subsequent receipt,
     // custody, claim and progress reads against competing writers.
-    let intents = EffectIntentRepository::load(tx, context.message_key).await?;
-    let envelope = CanonicalMessageRepository::load_envelope(tx, context.message_key)
-        .await?
+    let intents = EffectIntentRepository::load_in_write(tx, context.message_key)?;
+    let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, context.message_key)?
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
     if envelope.room_manifest().is_some_and(|manifest| {
         manifest.message_key() != context.message_key
@@ -422,7 +552,7 @@ async fn authorize_resource(
         }
     });
     if !authorized
-        || ArchiveDispatchRepository::positions(tx, context.message_key, &context.receipt).await?
+        || ArchiveDispatchRepository::positions_in_write(tx, context.message_key, &context.receipt)?
             != context.archive_positions
     {
         return Err(IngressUowError::EffectIntentConflict);
@@ -430,8 +560,8 @@ async fn authorize_resource(
     Ok(intents)
 }
 
-async fn authorize_direct_stanza(
-    tx: &mut IngressUowTransaction<'_>,
+fn authorize_direct_stanza(
+    tx: &mut WriteTransaction<'_, '_>,
     context: &SmIngressAppendContext,
     target: &FullJid,
     stanza: &Stanza,
@@ -444,8 +574,7 @@ async fn authorize_direct_stanza(
     else {
         return Ok(());
     };
-    let envelope = CanonicalMessageRepository::load_envelope(tx, context.message_key)
-        .await?
+    let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, context.message_key)?
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
     let Stanza::Message(message) = stanza else {
         return Err(IngressUowError::EffectIntentConflict);
@@ -574,6 +703,27 @@ async fn accepted_status(
     Ok(None)
 }
 
+fn accepted_status_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    obligation: &SendObligation,
+) -> Result<Option<FullJidDeliveryOutcome>, IngressUowError> {
+    if SendAttemptRepository::has_custody_in_write(tx, obligation)? {
+        return Ok(Some(FullJidDeliveryOutcome::QueuedDetached));
+    }
+    if EffectReceiptRepository::contains_in_write(
+        tx,
+        obligation.message,
+        obligation.receipt.kind,
+        &obligation.receipt.semantic_identity_hash,
+    )? || DeliveryProgressRepository::load_in_write(tx, obligation.message, &obligation.receipt)?
+        .contains(&obligation.recipient)
+        || SendAttemptRepository::has_resource_receipt_in_write(tx, obligation)?
+    {
+        return Ok(Some(FullJidDeliveryOutcome::Delivered));
+    }
+    Ok(None)
+}
+
 pub(super) async fn delivery_status(
     tx: &mut IngressUowTransaction<'_>,
     obligation: &SendObligation,
@@ -581,18 +731,41 @@ pub(super) async fn delivery_status(
     if let Some(status) = accepted_status(tx, obligation).await? {
         return Ok(Some(status));
     }
-    Ok(match SendAttemptRepository::status(tx, obligation).await? {
+    Ok(attempt_status(
+        SendAttemptRepository::status(tx, obligation).await?,
+    ))
+}
+
+fn delivery_status_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    obligation: &SendObligation,
+) -> Result<Option<FullJidDeliveryOutcome>, IngressUowError> {
+    if let Some(status) = accepted_status_in_write(tx, obligation)? {
+        return Ok(Some(status));
+    }
+    Ok(attempt_status(SendAttemptRepository::status_in_write(
+        tx, obligation,
+    )?))
+}
+
+/// What a recorded send attempt proves about the resource, if anything.
+fn attempt_status(status: Option<SendAttemptStatus>) -> Option<FullJidDeliveryOutcome> {
+    match status {
         Some(SendAttemptStatus::Completed) => Some(FullJidDeliveryOutcome::Delivered),
         Some(SendAttemptStatus::Leased | SendAttemptStatus::Started) => {
             Some(FullJidDeliveryOutcome::MaybeCommitted)
         }
         None | Some(SendAttemptStatus::ExpiredStarted | SendAttemptStatus::ExpiredLease) => None,
-    })
+    }
 }
 
 #[cfg(test)]
 #[path = "live_delivery_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "live_delivery_command_tests.rs"]
+mod command_tests;
 
 #[cfg(test)]
 #[path = "live_delivery_test_hooks.rs"]

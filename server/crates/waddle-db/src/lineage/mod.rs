@@ -13,8 +13,8 @@ mod tenant;
 
 pub use config::{LineageConfig, LineageConfigError};
 pub use engine::{
-    adopt_if_matched, enroll, ensure_table, verify, verify_in_transaction, AdoptOutcome,
-    AttestedLineage,
+    adopt_if_matched, enroll, ensure_table, verify, verify_in_transaction,
+    verify_in_write_transaction, AdoptOutcome, AttestedLineage,
 };
 pub use error::LineageError;
 pub use record::{DeploymentUuid, LineageAction, LineageRecord, LineageUuid};

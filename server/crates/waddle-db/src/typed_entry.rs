@@ -37,12 +37,12 @@ use waddle_xmpp::telemetry::attributes::{IngressEntryAuthorityKind, IngressEntry
 use waddle_xmpp::telemetry::authority::record_ingress_entry;
 
 use crate::ingress_epoch::{
-    acquire_epoch_lock_first, discard_database_error, read_live_epoch_for_share,
-    set_local_transaction_timeouts, supported_protocol_epoch, EpochLockError,
-    IngressSubstrateError,
+    acquire_epoch_lock_first, acquire_epoch_lock_first_in_write, discard_database_error,
+    read_live_epoch_for_share, set_local_transaction_timeouts, supported_protocol_epoch,
+    EpochLockError, IngressSubstrateError,
 };
 use crate::ingress_retry::DbRetryClass;
-use crate::{Database, DatabaseError, Transaction};
+use crate::{Database, DatabaseError, Transaction, WriteTransaction};
 
 /// How the entry obtains its transaction from the admission lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,10 +155,21 @@ pub async fn begin_ingress_entry_at<'a>(
     db: &'a Database,
     request: IngressEntryRequest,
 ) -> Result<IngressEntryTransaction<'a>, IngressEntryError> {
-    let authority = IngressEntryAuthorityKind::Unattested;
     let requested = std::time::Instant::now();
     let entered = enter_ingress_transaction(site, db, request).await;
-    let outcome = match &entered {
+    record_entry_outcome(requested, &entered);
+    entered
+}
+
+/// Count one entry attempt and its preparation time, by how it ended.
+///
+/// The asynchronous entry and a synchronous [`enter_ingress_write_transaction`]
+/// report through this one function so their telemetry cannot drift.
+pub fn record_entry_outcome<T>(
+    requested: std::time::Instant,
+    entered: &Result<T, IngressEntryError>,
+) {
+    let outcome = match entered {
         Ok(_) => IngressEntryOutcome::Entered,
         Err(IngressEntryError::AcquisitionTimeout) => IngressEntryOutcome::AcquisitionTimeout,
         Err(IngressEntryError::Database(_)) => IngressEntryOutcome::Failed,
@@ -169,8 +180,35 @@ pub async fn begin_ingress_entry_at<'a>(
         Err(IngressEntryError::EpochUnsupported { .. }) => IngressEntryOutcome::EpochUnsupported,
         Err(IngressEntryError::BoundsUnproven) => IngressEntryOutcome::Refused,
     };
-    record_ingress_entry(authority, outcome, requested.elapsed());
-    entered
+    record_ingress_entry(
+        IngressEntryAuthorityKind::Unattested,
+        outcome,
+        requested.elapsed(),
+    );
+}
+
+/// The entry's statements for a transaction a synchronous
+/// [`Database::write`](crate::Database::write) closure already holds: lock the
+/// live epoch first, then refuse one this binary does not implement. Neither
+/// SQLite bound installation nor acquisition happens here; the caller's
+/// closure runs between `BEGIN IMMEDIATE` and `COMMIT`.
+///
+/// Does not report telemetry; the caller reports through
+/// [`record_entry_outcome`] with the time it requested the transaction.
+pub fn enter_ingress_write_transaction(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<ProtocolEpoch, IngressEntryError> {
+    let protocol_epoch =
+        acquire_epoch_lock_first_in_write(tx).map_err(IngressEntryError::Preparation)?;
+    check_supported_epoch(protocol_epoch)
+}
+
+fn check_supported_epoch(live: ProtocolEpoch) -> Result<ProtocolEpoch, IngressEntryError> {
+    let supported = supported_protocol_epoch();
+    if live > supported {
+        return Err(IngressEntryError::EpochUnsupported { live, supported });
+    }
+    Ok(live)
 }
 
 /// A transaction that one of this module's begin functions opened.
@@ -306,13 +344,7 @@ async fn enter_ingress_transaction<'a>(
     let protocol_epoch = acquire_epoch_lock_first(&mut transaction)
         .await
         .map_err(IngressEntryError::Preparation)?;
-    let supported = supported_protocol_epoch();
-    if protocol_epoch > supported {
-        return Err(IngressEntryError::EpochUnsupported {
-            live: protocol_epoch,
-            supported,
-        });
-    }
+    let protocol_epoch = check_supported_epoch(protocol_epoch)?;
     Ok(IngressEntryTransaction {
         transaction: EnteredTransaction { transaction },
         protocol_epoch,

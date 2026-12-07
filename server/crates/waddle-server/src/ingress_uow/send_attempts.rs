@@ -9,6 +9,7 @@ use waddle_xmpp::ingress::MessageKey;
 use waddle_xmpp::ownership::NodeIdentity;
 
 use super::{CanonicalMessageRepository, IngressUowError, IngressUowTransaction};
+use crate::db::{Row, WriteTransaction};
 use crate::ingress::decision::EffectReceiptKey;
 
 /// One resource within a recorded effect. The caller must authorize the resource
@@ -80,49 +81,41 @@ impl SendAttemptRepository {
         owner: &NodeIdentity,
         duration: Duration,
     ) -> Result<SendClaim, IngressUowError> {
-        let ttl = i64::try_from(duration.as_millis())
-            .ok()
-            .filter(|ttl| *ttl > 0 && *ttl <= i64::MAX / 2)
-            .ok_or(IngressUowError::InvalidSendLeaseDuration)?;
-        if !owner.is_active() {
-            return Err(IngressUowError::AuthorityStopped);
-        }
-        let (recovered, previously_started) = match Self::status(tx, obligation).await? {
-            Some(SendAttemptStatus::Leased) => return Ok(SendClaim::Busy),
-            Some(SendAttemptStatus::Started) => return Ok(SendClaim::Ambiguous),
-            Some(SendAttemptStatus::Completed) => return Ok(SendClaim::Completed),
-            Some(SendAttemptStatus::ExpiredStarted) => (true, true),
-            Some(SendAttemptStatus::ExpiredLease) => (true, false),
-            None => (false, false),
+        let ttl = claim_ttl(owner, duration)?;
+        let status = Self::status(tx, obligation).await?;
+        let (recovered, previously_started) = match claim_plan(status) {
+            ClaimPlan::Take {
+                recovered,
+                previously_started,
+            } => (recovered, previously_started),
+            ClaimPlan::Return(claim) => return Ok(claim),
         };
-        let (key, clock) = dialect(tx);
-        let lease = SendLease {
-            obligation: obligation.clone(),
-            owner: owner.clone(),
-            token: Uuid::new_v4(),
-            recovered,
-            previously_started,
+        let lease = new_lease(obligation, owner, recovered, previously_started);
+        let params = claim_params(&lease, ttl);
+        tx.transaction_mut().execute(&claim_sql(), params).await?;
+        Ok(SendClaim::Acquired(lease))
+    }
+
+    /// [`Self::claim`] inside a synchronous write closure: the same
+    /// statements in the same order.
+    pub(crate) fn claim_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        obligation: &SendObligation,
+        owner: &NodeIdentity,
+        duration: Duration,
+    ) -> Result<SendClaim, IngressUowError> {
+        let ttl = claim_ttl(owner, duration)?;
+        let status = Self::status_in_write(tx, obligation)?;
+        let (recovered, previously_started) = match claim_plan(status) {
+            ClaimPlan::Take {
+                recovered,
+                previously_started,
+            } => (recovered, previously_started),
+            ClaimPlan::Return(claim) => return Ok(claim),
         };
-        let attempts = attempt_relation(tx);
-        let sql = format!(
-            "INSERT INTO {attempts} (message_key, kind, semantic_identity_hash, recipient, node_id, node_incarnation, lease_token, expires_at_ms, state, recovered) VALUES ({key}, ?, ?, ?, ?, ?, ?, {clock} + ?, 0, ?) ON CONFLICT (message_key, kind, semantic_identity_hash, recipient) DO UPDATE SET node_id = excluded.node_id, node_incarnation = excluded.node_incarnation, lease_token = excluded.lease_token, expires_at_ms = excluded.expires_at_ms, state = 0, recovered = excluded.recovered"
-        );
-        tx.transaction_mut()
-            .execute(
-                &sql,
-                crate::db_params![
-                    obligation.message.to_storage().to_string(),
-                    obligation.receipt.kind.to_storage(),
-                    obligation.receipt.semantic_identity_hash.to_vec(),
-                    obligation.recipient.to_string(),
-                    owner.node_id.clone(),
-                    owner.node_epoch.clone(),
-                    lease.token.to_string(),
-                    ttl,
-                    i64::from(previously_started)
-                ],
-            )
-            .await?;
+        let lease = new_lease(obligation, owner, recovered, previously_started);
+        let params = claim_params(&lease, ttl);
+        tx.execute(&claim_sql(), params)?;
         Ok(SendClaim::Acquired(lease))
     }
 
@@ -133,38 +126,20 @@ impl SendAttemptRepository {
         obligation: &SendObligation,
     ) -> Result<Option<SendAttemptStatus>, IngressUowError> {
         lock(tx, obligation).await?;
-        let (key, clock) = dialect(tx);
-        let transaction = tx.transaction_mut();
-        let attempts = "ingress_send_attempts";
-        let sql = format!(
-            "SELECT state, CASE WHEN expires_at_ms <= {clock} THEN 1 ELSE 0 END, recovered FROM {attempts} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ?"
-        );
-        let mut rows = transaction
-            .query(
-                &sql,
-                crate::db_params![
-                    obligation.message.to_storage().to_string(),
-                    obligation.receipt.kind.to_storage(),
-                    obligation.receipt.semantic_identity_hash.to_vec(),
-                    obligation.recipient.to_string()
-                ],
-            )
+        let mut rows = tx
+            .transaction_mut()
+            .query(&status_sql(), status_params(obligation))
             .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let state: i64 = row.get(0)?;
-        let expired: i64 = row.get(1)?;
-        let recovered: i64 = row.get(2)?;
-        match state {
-            0 if expired == 1 && recovered == 1 => Ok(Some(SendAttemptStatus::ExpiredStarted)),
-            0 if expired == 1 => Ok(Some(SendAttemptStatus::ExpiredLease)),
-            0 => Ok(Some(SendAttemptStatus::Leased)),
-            1 if expired == 1 => Ok(Some(SendAttemptStatus::ExpiredStarted)),
-            1 => Ok(Some(SendAttemptStatus::Started)),
-            2 => Ok(Some(SendAttemptStatus::Completed)),
-            _ => Err(IngressUowError::InvalidStoredSendAttempt),
-        }
+        decode_status(rows.next().await?)
+    }
+
+    /// [`Self::status`] inside a synchronous write closure.
+    pub(crate) fn status_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        obligation: &SendObligation,
+    ) -> Result<Option<SendAttemptStatus>, IngressUowError> {
+        lock_in_write(tx, obligation)?;
+        decode_status(tx.query_one(&status_sql(), status_params(obligation))?)
     }
 
     /// Earliest active delivery deadline, measured using the database clock.
@@ -236,47 +211,43 @@ impl SendAttemptRepository {
         obligation: &SendObligation,
     ) -> Result<bool, IngressUowError> {
         lock(tx, obligation).await?;
-        let transaction = tx.transaction_mut();
-        let appends = "sm_ingress_appends";
-        let sql = format!(
-            "SELECT 1 FROM {appends} WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ?"
-        );
-        let mut rows = transaction
-            .query(
-                &sql,
-                crate::db_params![
-                    obligation.message.to_storage().to_string(),
-                    obligation.receipt.kind.to_storage(),
-                    obligation.receipt.semantic_identity_hash.to_vec(),
-                    obligation.recipient.to_string()
-                ],
-            )
+        let mut rows = tx
+            .transaction_mut()
+            .query(CUSTODY_SQL, obligation_params(obligation))
             .await?;
         Ok(rows.next().await?.is_some())
+    }
+
+    /// [`Self::has_custody`] inside a synchronous write closure.
+    pub(crate) fn has_custody_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        obligation: &SendObligation,
+    ) -> Result<bool, IngressUowError> {
+        lock_in_write(tx, obligation)?;
+        Ok(tx
+            .query_one(CUSTODY_SQL, obligation_params(obligation))?
+            .is_some())
     }
 
     pub(crate) async fn has_resource_receipt(
         tx: &mut IngressUowTransaction<'_>,
         obligation: &SendObligation,
     ) -> Result<bool, IngressUowError> {
-        let (key, _) = dialect(tx);
-        let transaction = tx.transaction_mut();
-        let receipts = "ingress_carbon_receipts";
-        let sql = format!(
-            "SELECT 1 FROM {receipts} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ?"
-        );
-        let mut rows = transaction
-            .query(
-                &sql,
-                crate::db_params![
-                    obligation.message.to_storage().to_string(),
-                    obligation.receipt.kind.to_storage(),
-                    obligation.receipt.semantic_identity_hash.to_vec(),
-                    obligation.recipient.to_string()
-                ],
-            )
+        let mut rows = tx
+            .transaction_mut()
+            .query(RESOURCE_RECEIPT_SQL, obligation_params(obligation))
             .await?;
         Ok(rows.next().await?.is_some())
+    }
+
+    /// [`Self::has_resource_receipt`] inside a synchronous write closure.
+    pub(crate) fn has_resource_receipt_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        obligation: &SendObligation,
+    ) -> Result<bool, IngressUowError> {
+        Ok(tx
+            .query_one(RESOURCE_RECEIPT_SQL, obligation_params(obligation))?
+            .is_some())
     }
 
     /// Commit this transition before queue invocation. A false result revokes
@@ -286,13 +257,20 @@ impl SendAttemptRepository {
         lease: &SendLease,
     ) -> Result<bool, IngressUowError> {
         lock(tx, &lease.obligation).await?;
-        let attempts = attempt_relation(tx);
-        let sql = start_sql(attempts, false);
         Ok(tx
             .transaction_mut()
-            .execute(&sql, lease_params(lease))
+            .execute(&start_sql(ATTEMPTS, false), lease_params(lease))
             .await?
             == 1)
+    }
+
+    /// [`Self::start`] inside a synchronous write closure.
+    pub(crate) fn start_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        lease: &SendLease,
+    ) -> Result<bool, IngressUowError> {
+        lock_in_write(tx, &lease.obligation)?;
+        Ok(tx.execute(&start_sql(ATTEMPTS, false), lease_params(lease))? == 1)
     }
 
     /// Record observed enqueue success while this token still owns the row.
@@ -301,14 +279,17 @@ impl SendAttemptRepository {
         tx: &mut IngressUowTransaction<'_>,
         lease: &SendLease,
     ) -> Result<bool, IngressUowError> {
-        let attempts = attempt_relation(tx);
-        transition(
-            tx,
-            lease,
-            &format!("UPDATE {attempts} SET state = 2"),
-            "state = 1",
-        )
-        .await
+        let (action, condition) = complete_transition();
+        transition(tx, lease, &action, condition).await
+    }
+
+    /// [`Self::complete`] inside a synchronous write closure.
+    pub(crate) fn complete_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        lease: &SendLease,
+    ) -> Result<bool, IngressUowError> {
+        let (action, condition) = complete_transition();
+        transition_in_write(tx, lease, &action, condition)
     }
 
     /// Caller must have positive evidence that this attempt never enqueued.
@@ -317,27 +298,160 @@ impl SendAttemptRepository {
         tx: &mut IngressUowTransaction<'_>,
         lease: &SendLease,
     ) -> Result<bool, IngressUowError> {
-        let attempts = attempt_relation(tx);
-        let action = if lease.recovered && lease.previously_started {
-            // A definite failure of THIS retry does not prove the older
-            // unknown attempt failed. Retain the earlier start evidence.
-            format!("UPDATE {attempts} SET state = 1, expires_at_ms = 0")
-        } else if lease.recovered {
-            // Even a known uninvoked reservation must remain eligible for
-            // offline handoff if its socket disappeared before the retry.
-            format!("UPDATE {attempts} SET state = 0, expires_at_ms = 0")
-        } else {
-            format!("DELETE FROM {attempts}")
-        };
-        transition(tx, lease, &action, "state IN (0, 1)").await
+        let (action, condition) = release_transition(lease);
+        transition(tx, lease, &action, condition).await
+    }
+
+    /// [`Self::release_proven_not_enqueued`] inside a synchronous write closure.
+    pub(crate) fn release_proven_not_enqueued_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        lease: &SendLease,
+    ) -> Result<bool, IngressUowError> {
+        let (action, condition) = release_transition(lease);
+        transition_in_write(tx, lease, &action, condition)
     }
 }
 
-fn attempt_relation(_tx: &mut IngressUowTransaction<'_>) -> &'static str {
-    "ingress_send_attempts"
+const ATTEMPTS: &str = "ingress_send_attempts";
+const CUSTODY_SQL: &str = "SELECT 1 FROM sm_ingress_appends WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ?";
+const RESOURCE_RECEIPT_SQL: &str = "SELECT 1 FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ?";
+
+fn claim_ttl(owner: &NodeIdentity, duration: Duration) -> Result<i64, IngressUowError> {
+    let ttl = i64::try_from(duration.as_millis())
+        .ok()
+        .filter(|ttl| *ttl > 0 && *ttl <= i64::MAX / 2)
+        .ok_or(IngressUowError::InvalidSendLeaseDuration)?;
+    if !owner.is_active() {
+        return Err(IngressUowError::AuthorityStopped);
+    }
+    Ok(ttl)
+}
+
+/// What the observed state allows a claim to do.
+enum ClaimPlan {
+    /// Take the row, recording what the previous holder left behind.
+    Take {
+        recovered: bool,
+        previously_started: bool,
+    },
+    /// Return this claim without writing.
+    Return(SendClaim),
+}
+
+fn claim_plan(status: Option<SendAttemptStatus>) -> ClaimPlan {
+    let take = |recovered, previously_started| ClaimPlan::Take {
+        recovered,
+        previously_started,
+    };
+    match status {
+        Some(SendAttemptStatus::Leased) => ClaimPlan::Return(SendClaim::Busy),
+        Some(SendAttemptStatus::Started) => ClaimPlan::Return(SendClaim::Ambiguous),
+        Some(SendAttemptStatus::Completed) => ClaimPlan::Return(SendClaim::Completed),
+        Some(SendAttemptStatus::ExpiredStarted) => take(true, true),
+        Some(SendAttemptStatus::ExpiredLease) => take(true, false),
+        None => take(false, false),
+    }
+}
+
+fn new_lease(
+    obligation: &SendObligation,
+    owner: &NodeIdentity,
+    recovered: bool,
+    previously_started: bool,
+) -> SendLease {
+    SendLease {
+        obligation: obligation.clone(),
+        owner: owner.clone(),
+        token: Uuid::new_v4(),
+        recovered,
+        previously_started,
+    }
+}
+
+fn claim_sql() -> String {
+    let (key, clock) = dialect_sql();
+    format!(
+        "INSERT INTO {ATTEMPTS} (message_key, kind, semantic_identity_hash, recipient, node_id, node_incarnation, lease_token, expires_at_ms, state, recovered) VALUES ({key}, ?, ?, ?, ?, ?, ?, {clock} + ?, 0, ?) ON CONFLICT (message_key, kind, semantic_identity_hash, recipient) DO UPDATE SET node_id = excluded.node_id, node_incarnation = excluded.node_incarnation, lease_token = excluded.lease_token, expires_at_ms = excluded.expires_at_ms, state = 0, recovered = excluded.recovered"
+    )
+}
+
+fn claim_params(lease: &SendLease, ttl: i64) -> Vec<crate::db::Value> {
+    crate::db_params![
+        lease.obligation.message.to_storage().to_string(),
+        lease.obligation.receipt.kind.to_storage(),
+        lease.obligation.receipt.semantic_identity_hash.to_vec(),
+        lease.obligation.recipient.to_string(),
+        lease.owner.node_id.clone(),
+        lease.owner.node_epoch.clone(),
+        lease.token.to_string(),
+        ttl,
+        i64::from(lease.previously_started)
+    ]
+}
+
+fn status_sql() -> String {
+    let (key, clock) = dialect_sql();
+    format!(
+        "SELECT state, CASE WHEN expires_at_ms <= {clock} THEN 1 ELSE 0 END, recovered FROM {ATTEMPTS} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ?"
+    )
+}
+
+fn status_params(obligation: &SendObligation) -> Vec<crate::db::Value> {
+    obligation_params(obligation)
+}
+
+/// The four columns that identify one resource's row.
+fn obligation_params(obligation: &SendObligation) -> Vec<crate::db::Value> {
+    crate::db_params![
+        obligation.message.to_storage().to_string(),
+        obligation.receipt.kind.to_storage(),
+        obligation.receipt.semantic_identity_hash.to_vec(),
+        obligation.recipient.to_string()
+    ]
+}
+
+fn decode_status(row: Option<Row>) -> Result<Option<SendAttemptStatus>, IngressUowError> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let state: i64 = row.get(0)?;
+    let expired: i64 = row.get(1)?;
+    let recovered: i64 = row.get(2)?;
+    match state {
+        0 if expired == 1 && recovered == 1 => Ok(Some(SendAttemptStatus::ExpiredStarted)),
+        0 if expired == 1 => Ok(Some(SendAttemptStatus::ExpiredLease)),
+        0 => Ok(Some(SendAttemptStatus::Leased)),
+        1 if expired == 1 => Ok(Some(SendAttemptStatus::ExpiredStarted)),
+        1 => Ok(Some(SendAttemptStatus::Started)),
+        2 => Ok(Some(SendAttemptStatus::Completed)),
+        _ => Err(IngressUowError::InvalidStoredSendAttempt),
+    }
+}
+
+fn complete_transition() -> (String, &'static str) {
+    (format!("UPDATE {ATTEMPTS} SET state = 2"), "state = 1")
+}
+
+fn release_transition(lease: &SendLease) -> (String, &'static str) {
+    let action = if lease.recovered && lease.previously_started {
+        // A definite failure of THIS retry does not prove the older
+        // unknown attempt failed. Retain the earlier start evidence.
+        format!("UPDATE {ATTEMPTS} SET state = 1, expires_at_ms = 0")
+    } else if lease.recovered {
+        // Even a known uninvoked reservation must remain eligible for
+        // offline handoff if its socket disappeared before the retry.
+        format!("UPDATE {ATTEMPTS} SET state = 0, expires_at_ms = 0")
+    } else {
+        format!("DELETE FROM {ATTEMPTS}")
+    };
+    (action, "state IN (0, 1)")
 }
 
 fn dialect(_tx: &mut IngressUowTransaction<'_>) -> (&'static str, &'static str) {
+    dialect_sql()
+}
+
+fn dialect_sql() -> (&'static str, &'static str) {
     {
         (
             "?",
@@ -354,6 +468,26 @@ async fn lock(
         return Err(IngressUowError::EffectIntentMessageMissing);
     }
     Ok(())
+}
+
+fn lock_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    obligation: &SendObligation,
+) -> Result<(), IngressUowError> {
+    if !CanonicalMessageRepository::lock_in_write(tx, obligation.message)? {
+        return Err(IngressUowError::EffectIntentMessageMissing);
+    }
+    Ok(())
+}
+
+fn transition_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    lease: &SendLease,
+    action: &str,
+    condition: &str,
+) -> Result<bool, IngressUowError> {
+    lock_in_write(tx, &lease.obligation)?;
+    Ok(tx.execute(&transition_sql(action, condition), lease_params(lease))? == 1)
 }
 
 async fn transition(

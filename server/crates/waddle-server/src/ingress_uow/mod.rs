@@ -49,6 +49,8 @@ mod settlement;
 pub(crate) use settlement::settle_recorded;
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
+mod write_command;
+pub use write_command::{IngressWrite, Settle};
 
 pub use extension_grants::{
     ConfiguredPluginGrants, GrantAssertion, GrantAssertionFailure, GrantSync,
