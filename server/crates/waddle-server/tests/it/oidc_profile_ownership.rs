@@ -25,8 +25,11 @@ use xmpp_parsers::minidom::Element;
 
 const USER_ITEM_ID: &str = "user-self-published";
 
+/// An account of the fixture's served (default) tenant, `example.com`: an
+/// OIDC sign-in mints the account at the domain of the tenant it signed in
+/// on, which this process serves.
 fn alice() -> BareJid {
-    "alice@localhost".parse().expect("valid jid")
+    "alice@example.com".parse().expect("valid jid")
 }
 
 /// A 1×1 PNG with a valid signature (the fetcher checks magic bytes).
@@ -210,5 +213,39 @@ async fn oidc_sync_removes_a_previously_user_published_avatar_when_the_provider_
         metadata.children().count(),
         0,
         "XEP-0084 §4.3: the latest metadata is the empty removal shape: {metadata:?}"
+    );
+}
+
+/// An address at no tenant this process serves is no tenant's: the publish
+/// chain refuses rather than fall back to the default tenant's storage.
+#[tokio::test]
+async fn oidc_sync_refuses_an_account_at_no_served_tenant() {
+    let state = waddle_server::test_support::websocket_state().await;
+    let stranger: BareJid = "alice@unserved.example".parse().expect("valid jid");
+
+    let outcome = ensure_pep_profile_published(
+        &deps(&state),
+        &stranger,
+        ProfileSource::Oidc {
+            photo: PhotoIntent::Remove,
+            name: NameIntent::Set("Alice Elsewhere".to_string()),
+        },
+    )
+    .await;
+
+    assert!(
+        outcome.is_err(),
+        "an account at no served tenant MUST fail closed: {outcome:?}"
+    );
+    let default_items = state
+        .deps
+        .protocol
+        .pubsub_storage
+        .get_items(&stranger, PEP_NODE_VCARD4, Some(1), &[])
+        .await
+        .expect("read the deployment's vcard4");
+    assert!(
+        default_items.is_empty(),
+        "nothing MUST reach the default tenant's storage: {default_items:?}"
     );
 }
