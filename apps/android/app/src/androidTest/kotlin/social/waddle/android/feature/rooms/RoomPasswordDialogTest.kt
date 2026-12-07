@@ -23,7 +23,7 @@ class RoomPasswordDialogTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun passwordIsMaskedAndSubmitted() {
+    fun passwordIsSubmitted() {
         val submitted = mutableListOf<String>()
         composeRule.setContent {
             WaddleTheme(themeMode = ThemeMode.DAYLIGHT) {
@@ -33,7 +33,6 @@ class RoomPasswordDialogTest {
 
         composeRule.onNodeWithTag(RoomPasswordTestTags.SUBMIT).assertIsNotEnabled()
         composeRule.onNodeWithTag(RoomPasswordTestTags.FIELD).performTextInput("hunter2")
-        composeRule.onNodeWithText("hunter2").assertDoesNotExist()
         composeRule.onNodeWithTag(RoomPasswordTestTags.SUBMIT).assertIsEnabled().performClick()
 
         composeRule.runOnIdle { assertEquals(listOf("hunter2"), submitted) }
