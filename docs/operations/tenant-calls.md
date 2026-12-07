@@ -171,8 +171,8 @@ kubectl -n waddle-next create secret generic a-example-secrets \
 the commands above only show the key names.) The `*File` names in `spec.calls.sfu`
 must be keys of the Secret: the operator reports `SecretsReady=False`
 (`SecretKeysMissing`) on the tenant when one is not. To rotate, update the
-Secret and then `kubectl -n waddle-next rollout restart deployment/waddle`, as
-described in the Rollout section below.
+Secret and wait for the mounted files to refresh and the full tenant resync,
+as described in the Rollout section below.
 
 ### What runs on the dedicated SFU
 
@@ -182,8 +182,8 @@ TURN credentials, the registry the room and participant limits count, the
 teardown and the ghost reconciliation. Every consumer holds one router that
 sends a call to the SFU of the tenant its room belongs to (the rule the room
 limit uses: a MUC room on `muc.<tenant domain>`, a 1:1 call by its initiator's
-domain), and TURN credentials to the SFU of the requester's account. A call is
-therefore never minted on one SFU and torn down on another. `calls.enabled`,
+domain), and TURN credentials to the SFU of the requester's account. Without
+an endpoint replacement all actions select the same SFU. `calls.enabled`,
 the limits and `tokenTtlSeconds` apply as before; `LIVEKIT_TOKEN_TTL_SECONDS`
 does not (a dedicated SFU's own token lifetime is 600 s). The shared `LIVEKIT_*`
 configuration remains required to enable calls on a server at all: it serves
@@ -211,16 +211,17 @@ their place.
    in force. Do it when the tenant has no calls up, or accept that live calls
    end when the routing changes.
 
-The server reads the secret files when the routing table is built, which is when
-the manifest changes. A reload that leaves `calls.sfu` and the secrets as they
-were keeps the running SFU and its registry; a changed key, secret, URL or TURN
-setting builds a new SFU, so calls registered on the old one are not tracked
-any more. Rotate a secret by updating the file and then touching the manifest
-(any change to it triggers a reload). On a cluster, update the Secret named by
-`spec.secretRef`, wait for kubelet to refresh the mounted files (about a minute
-and a half), then restart the server (`kubectl rollout restart
-deployment/<server>`) or change the tenant's manifest. A manifest that stops being valid
-disables its tenant, and with it the routing of its calls.
+The server reads the secret files on manifest changes and checks valid credential
+rotations during full tenant resyncs. A reload that retains the same LiveKit URL
+keeps the running SFU and its registry, including issued/revoked credentials;
+new API, webhook and TURN credentials become active together when the validated
+routing table is published. On a cluster, update the Secret named by
+`spec.secretRef` and wait for kubelet to refresh the mounted files and the
+server's next full resync. A manifest that stops being valid still follows the
+manifest rejection path. Changing the LiveKit URL creates a different media
+provider; the production durable-binding/draining integration is tracked by
+#3302, so do not replace an endpoint while calls are active until that integration
+is complete.
 
 ### Webhook configuration
 

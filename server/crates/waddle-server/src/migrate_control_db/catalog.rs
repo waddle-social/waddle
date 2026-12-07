@@ -42,6 +42,9 @@ pub enum Treatment {
     /// The table holds one deployment-wide set of rows that every tenant
     /// needs. Each tenant file receives all of them.
     Broadcast,
+    /// Introduced after the control database was retired; the legacy source
+    /// must contain no rows and the destination must start empty.
+    DestinationOnly,
     /// The table is not migrated.
     Dropped(&'static str),
 }
@@ -111,6 +114,13 @@ const fn broadcast(name: &'static str) -> TableSpec {
         null_columns: &[],
         after: &[],
         source_only: false,
+    }
+}
+
+const fn destination_only(name: &'static str) -> TableSpec {
+    TableSpec {
+        treatment: Treatment::DestinationOnly,
+        ..copy(name, &[])
     }
 }
 
@@ -285,6 +295,8 @@ pub const CATALOG: &[TableSpec] = &[
         ],
     )
     .indexed(&[&["call_id"]]),
+    destination_only("call_sfu_providers"),
+    destination_only("call_sfu_bindings"),
     // Archive
     copy("mam_archive_sequences", &[jid(&["archive_jid"])]),
     copy("mam_messages", &[jid(&["room_jid"])]),

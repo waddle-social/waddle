@@ -278,10 +278,10 @@ impl SfuService for PausedPreparationSfu {
     fn ws_url(&self) -> &WebsocketUrl {
         self.inner.ws_url()
     }
-    fn turn_host(&self) -> &TurnHost {
+    fn turn_host(&self) -> TurnHost {
         self.inner.turn_host()
     }
-    fn webhook_secret(&self) -> &ApiSecret {
+    fn webhook_secret(&self) -> ApiSecret {
         self.inner.webhook_secret()
     }
     fn participants_for_call(&self, call: &CallId) -> Vec<Identity> {

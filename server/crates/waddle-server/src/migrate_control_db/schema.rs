@@ -61,7 +61,7 @@ impl BaselineSchema {
         self.columns.get(table).map(Vec::as_slice)
     }
 
-    /// The copied tables (`Copy` and `Broadcast`) in an order that inserts
+    /// The destination tables (copied, broadcast or empty) in an order that inserts
     /// every table after the tables its foreign keys and `after` name.
     pub fn insertion_order(&self) -> Result<Vec<&'static TableSpec>, MigrateError> {
         let copied: Vec<&'static TableSpec> = CATALOG

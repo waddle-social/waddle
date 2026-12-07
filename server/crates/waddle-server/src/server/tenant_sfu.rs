@@ -4,17 +4,18 @@
 //! files are read, checked and the SFU built when the routing table is built,
 //! so a missing or weak secret or a malformed URL disables only that tenant
 //! (`InvalidCalls`), never silently moves its calls to the shared SFU. An
-//! unchanged `calls.sfu` keeps its running SFU across reloads, registry
-//! included; a changed one is rebuilt. See `docs/operations/tenant-calls.md`.
+//! unchanged endpoint keeps its running SFU across reloads, registry
+//! included; key rotation is staged and published only with the accepted
+//! routing table. A different endpoint gets a new service.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::Duration;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    ApiKey, ApiSecret, LiveKitSfu, SfuConfig, TeardownFailureSink, TenantSfu, TurnHost,
-    TurnSharedSecret, WebsocketUrl, DEFAULT_TOKEN_TTL_SECONDS,
+    ApiKey, ApiSecret, LiveKitSfu, PreparedSfuRotation, SfuConfig, TeardownFailureSink, TenantSfu,
+    TurnHost, TurnSharedSecret, WebsocketUrl, DEFAULT_TOKEN_TTL_SECONDS,
 };
 
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -100,13 +101,28 @@ impl TenantSfuEnvironment {
 #[derive(Debug)]
 pub struct DedicatedSfu {
     config: SfuConfig,
+    livekit: Arc<LiveKitSfu>,
     pub sfu: Arc<TenantSfu>,
+    /// Only a routing-table publication may consume this rotation. A
+    /// rejected candidate has no effect on the serving credentials.
+    rotation: Mutex<Option<PreparedSfuRotation>>,
 }
 
 impl DedicatedSfu {
     /// Whether `config` is what this SFU runs.
     pub fn runs(&self, config: &SfuConfig) -> bool {
         same_config(&self.config, config)
+    }
+
+    pub(crate) fn activate(&self) {
+        if let Some(rotation) = self
+            .rotation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            rotation.activate();
+        }
     }
 }
 
@@ -205,8 +221,9 @@ fn secret_file(
 }
 
 /// The dedicated SFU `config` describes: `previous` when it already runs
-/// exactly that, so a reload that did not touch `calls.sfu` keeps the SFU's
-/// registry of live calls; a new one otherwise.
+/// exactly that, a staged rotation of the existing SFU for the same endpoint,
+/// or a new SFU when the endpoint changes. Only an accepted routing-table
+/// publication applies a staged rotation.
 pub fn build_dedicated_sfu(
     environment: &TenantSfuEnvironment,
     config: SfuConfig,
@@ -215,14 +232,33 @@ pub fn build_dedicated_sfu(
     if let Some(previous) = previous.filter(|previous| previous.runs(&config)) {
         return Ok(Arc::clone(previous));
     }
-    let sfu = LiveKitSfu::new_with_observer(
-        config.clone(),
-        Arc::new(crate::server::http::LiveKitAdminFailureObserver),
-    )
-    .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?
-    .with_teardown_failure_sink(environment.failure_sink());
+    if let Some(previous) = previous.filter(|previous| previous.config.ws_url == config.ws_url) {
+        let rotation = previous
+            .livekit
+            .prepare_credential_rotation(
+                config.clone(),
+                Arc::new(crate::server::http::LiveKitAdminFailureObserver),
+            )
+            .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?;
+        return Ok(Arc::new(DedicatedSfu {
+            config,
+            livekit: Arc::clone(&previous.livekit),
+            sfu: Arc::clone(&previous.sfu),
+            rotation: Mutex::new(Some(rotation)),
+        }));
+    }
+    let livekit = Arc::new(
+        LiveKitSfu::new_with_observer(
+            config.clone(),
+            Arc::new(crate::server::http::LiveKitAdminFailureObserver),
+        )
+        .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?
+        .with_teardown_failure_sink(environment.failure_sink()),
+    );
     Ok(Arc::new(DedicatedSfu {
         config,
-        sfu: Arc::new(TenantSfu::new(Arc::new(sfu))),
+        sfu: Arc::new(TenantSfu::new(Arc::clone(&livekit))),
+        livekit,
+        rotation: Mutex::new(None),
     }))
 }

@@ -2134,6 +2134,100 @@ async fn unregister_schedules_remove_participant_on_the_admin_client() {
 }
 
 #[tokio::test]
+async fn rotating_credentials_keeps_registry_revocations_and_existing_executor() {
+    let old_admin = Arc::new(RecordingAdmin::default());
+    let new_admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&old_admin) as Arc<_>);
+    let executor = sfu.teardown_executor();
+    let call = CallId::try_new("credential-rotation@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let bob = fixture_identity("bob");
+    let caps = MediaCapabilities::direct_call_peer();
+    sfu.register_call_participant(&call, &alice);
+    sfu.register_call_participant(&call, &bob);
+    let generation = stored_generation(&sfu, &call).expect("call generation");
+    let revoked_token = sfu.issue_join_token(&call, &alice, caps).expect("token");
+    sfu.revoke_issued_token(&call, &alice, &revoked_token.jti);
+    let still_issued = sfu.issue_join_token(&call, &bob, caps).expect("token");
+    drain_admin_tasks().await;
+    let old_removes = old_admin.remove_snapshot().len();
+
+    let new_secret = ApiSecret::from_text("rotated-api-secret-32-bytes-long!").expect("secret");
+    let new_webhook = ApiSecret::from_text("rotated-hook-secret-32-bytes-long!").expect("secret");
+    let new_turn = TurnSharedSecret::from_text("rotated-turn-secret");
+    let rotated = SfuConfig {
+        api_key: ApiKey::new("APIrotated"),
+        api_secret: new_secret.clone(),
+        webhook_secret: new_webhook.clone(),
+        turn_host: TurnHost::new("turn.rotated.example"),
+        turn_shared_secret: new_turn.clone(),
+        ..fixture_config()
+    };
+    let rotation = sfu
+        .prepare_rotation_with_admin(rotated, Arc::clone(&new_admin) as Arc<_>)
+        .expect("same endpoint");
+    // Planning a candidate must not publish its credentials.
+    assert_ne!(sfu.webhook_secret().as_bytes(), new_webhook.as_bytes());
+    rotation.activate();
+
+    assert_eq!(sfu.participant_count(&call), 2);
+    assert_eq!(stored_generation(&sfu, &call), Some(generation));
+    assert!(sfu.is_revoked(&revoked_token.jti));
+    assert!(!sfu.is_revoked(&still_issued.jti));
+    assert_eq!(sfu.issued_count(&call, &bob), 1);
+    assert_eq!(sfu.webhook_secret().as_bytes(), new_webhook.as_bytes());
+    assert_eq!(sfu.turn_host().as_str(), "turn.rotated.example");
+    let token = sfu
+        .issue_join_token(&call, &alice, caps)
+        .expect("rotated token");
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.validate_aud = false;
+    let claims = jsonwebtoken::decode::<serde_json::Value>(
+        token.jwt.as_str(),
+        &jsonwebtoken::DecodingKey::from_secret(new_secret.as_bytes()),
+        &validation,
+    )
+    .expect("new signing key");
+    assert_eq!(claims.claims["iss"], "APIrotated");
+    let (turn, endpoint) = sfu
+        .issue_turn_credentials_with_endpoint(&alice)
+        .expect("rotated TURN credential");
+    assert_eq!(
+        endpoint.expect("rotated endpoint").host.as_str(),
+        "turn.rotated.example"
+    );
+    use base64::Engine as _;
+    use hmac::{KeyInit, Mac};
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(new_turn.as_bytes()).expect("HMAC");
+    mac.update(turn.username.as_str().as_bytes());
+    assert_eq!(
+        turn.password.as_str(),
+        base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    );
+
+    // This executor was acquired before rotation, but must use the new
+    // credentials and the very same generation/registry fence.
+    let intent = CallTeardownIntentLite {
+        call_id: call.clone(),
+        target: TeardownTargetLite::Participant {
+            identity: bob.clone(),
+            participant_sid: None,
+        },
+        generation: Some(generation),
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    assert_eq!(
+        executor.execute(&intent).await.expect("teardown"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(old_admin.remove_snapshot().len(), old_removes);
+    assert_eq!(new_admin.remove_snapshot(), vec![(call, bob)]);
+}
+
+#[tokio::test]
 async fn unregister_last_participant_also_schedules_delete_room() {
     let admin = Arc::new(RecordingAdmin::default());
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
@@ -2998,6 +3092,44 @@ async fn reconcile_discovers_listed_livekit_rooms_and_sweeps_disconnected_after_
     assert_eq!(second_absent.rooms_swept, 1);
     assert_eq!(second_absent.swept, vec![(call.clone(), alice.clone())]);
     assert!(!sfu.has_call_participant(&call, &alice));
+}
+
+#[tokio::test]
+async fn scoped_reconcile_neither_adopts_other_rooms_nor_sweeps_other_registry_entries() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let owned = CallId::try_new("owned@muc.waddle.social").expect("call");
+    let unrelated_live = CallId::try_new("foreign@muc.waddle.social").expect("call");
+    let unrelated_registry = CallId::try_new("other@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    sfu.register_call_participant(&unrelated_registry, &alice);
+    admin.set_rooms(vec![
+        crate::admin::ListedRoom {
+            name: crate::admin::ListedRoomName::Waddle(owned.clone()),
+            sid: Some(fixture_room_sid("RM_owned")),
+            num_participants: None,
+        },
+        crate::admin::ListedRoom {
+            name: crate::admin::ListedRoomName::Waddle(unrelated_live.clone()),
+            sid: Some(fixture_room_sid("RM_other")),
+            num_participants: None,
+        },
+    ]);
+    admin.set_live(&owned, vec![alice.clone()]);
+    admin.set_live(&unrelated_live, vec![alice.clone()]);
+    let selected = owned.clone();
+    let includes: Arc<dyn Fn(&CallId) -> bool + Send + Sync> =
+        Arc::new(move |call| call == &selected);
+    for _ in 0..2 {
+        let summary = sfu
+            .reconcile_active_calls_matching(ChronoDuration::zero(), Arc::clone(&includes))
+            .await;
+        assert_eq!(summary.rooms_examined, 1);
+        assert!(summary.swept.is_empty());
+    }
+    assert!(sfu.has_call_participant(&owned, &alice));
+    assert!(!sfu.has_call_participant(&unrelated_live, &alice));
+    assert!(sfu.has_call_participant(&unrelated_registry, &alice));
 }
 
 #[tokio::test]

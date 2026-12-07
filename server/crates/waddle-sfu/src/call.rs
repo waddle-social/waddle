@@ -55,6 +55,28 @@ impl std::fmt::Display for CallId {
     }
 }
 
+/// Durable identity of one accepted call incarnation. Unlike [`CallId`],
+/// which is a reusable room name, this identity must never name another
+/// call after the first one ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CallBindingId(uuid::Uuid);
+
+impl CallBindingId {
+    pub const fn from_uuid(id: uuid::Uuid) -> Self {
+        Self(id)
+    }
+
+    pub const fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}
+
+impl std::fmt::Display for CallBindingId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Opaque signaling-session identifier bound to one participant
 /// registration (#1608). For Muji group calls this is the Jingle
 /// `sid` the occupant's `session-initiate` carried; a later

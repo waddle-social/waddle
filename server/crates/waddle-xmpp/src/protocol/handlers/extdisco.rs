@@ -80,7 +80,7 @@ impl ExtDiscoHandler {
         &self,
         iq: &Iq,
         ctx: &StanzaContext<'_>,
-    ) -> Result<TurnCredential, Vec<OutboundEvent>> {
+    ) -> Result<(TurnCredential, TurnEndpoint), Vec<OutboundEvent>> {
         let requester = ctx.full_jid.to_bare();
         if let Err(exceeded) = self.turn_credential_rate_limit.check_and_record(&requester) {
             tracing::warn!(
@@ -98,10 +98,13 @@ impl ExtDiscoHandler {
             ));
         }
         let identity = Identity::from_jid(ctx.full_jid.clone());
-        match self.sfu.issue_turn_credentials(&identity) {
-            Ok(cred) => {
+        match self.sfu.issue_turn_credentials_with_endpoint(&identity) {
+            Ok((cred, endpoint)) => {
                 record_turn_credential_outcome(RequestOutcome::Success);
-                Ok(cred)
+                Ok((
+                    cred,
+                    endpoint.unwrap_or_else(|| self.fallback_turn_endpoint()),
+                ))
             }
             Err(e) => {
                 record_turn_credential_outcome(RequestOutcome::Failure);
@@ -126,11 +129,15 @@ impl ExtDiscoHandler {
         let identity = Identity::from_jid(ctx.full_jid.clone());
         self.sfu
             .turn_endpoint(&identity)
-            .unwrap_or_else(|| TurnEndpoint {
-                host: self.sfu.turn_host().clone(),
-                tls_port: self.turn_tls_port,
-                udp_port: self.turn_udp_port,
-            })
+            .unwrap_or_else(|| self.fallback_turn_endpoint())
+    }
+
+    fn fallback_turn_endpoint(&self) -> TurnEndpoint {
+        TurnEndpoint {
+            host: self.sfu.turn_host(),
+            tls_port: self.turn_tls_port,
+            udp_port: self.turn_udp_port,
+        }
     }
 
     fn handle_services(
@@ -159,16 +166,15 @@ impl ExtDiscoHandler {
 
         // Mint TURN credentials only when the response will include a
         // credential-bearing entry.
-        let cred = if wants(ServiceKind::Turn) || wants(ServiceKind::Turns) {
+        let (cred, endpoint) = if wants(ServiceKind::Turn) || wants(ServiceKind::Turns) {
             match self.mint_credential(iq, ctx) {
-                Ok(cred) => Some(cred),
+                Ok((cred, endpoint)) => (Some(cred), endpoint),
                 Err(reply) => return reply,
             }
         } else {
-            None
+            (None, self.turn_endpoint(ctx))
         };
 
-        let endpoint = self.turn_endpoint(ctx);
         let host = &endpoint.host;
         let mut services: Vec<Element> = Vec::with_capacity(3);
         if let Some(cred) = &cred {
@@ -260,10 +266,20 @@ impl ExtDiscoHandler {
             );
         }
 
-        let cred = match self.mint_credential(iq, ctx) {
+        let (cred, minted_endpoint) = match self.mint_credential(iq, ctx) {
             Ok(cred) => cred,
             Err(reply) => return reply,
         };
+        // A manifest may rotate while a client requests credentials for
+        // the previous endpoint. Never return a newly signed credential
+        // for old service coordinates; the client can refresh discovery.
+        if minted_endpoint != endpoint {
+            return error_reply(
+                iq,
+                DefinedCondition::ItemNotFound,
+                "requested service changed; refresh service discovery",
+            );
+        }
         let services = matched
             .into_iter()
             .map(|(kind, port)| build_credentials_service(kind, host, port, &cred))

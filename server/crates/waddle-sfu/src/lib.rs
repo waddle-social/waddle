@@ -40,10 +40,10 @@ pub use admin::{
     RoomOccupancy,
 };
 pub use call::{
-    CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity, MediaCapabilities,
-    ObservedCallSids, ParticipantAttributes, ParticipantSid, RoomSid, SessionBinding,
-    SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
-    TeardownTargetLite,
+    CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
+    MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantSid, RoomSid,
+    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
+    TeardownDisposition, TeardownTargetLite,
 };
 pub use config::{
     ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,
@@ -52,8 +52,8 @@ pub use config::{
 pub use correlation::{CallCorrelationId, CORRELATION_ID_HEX_LEN};
 pub use error::SfuError;
 pub use livekit::{
-    LiveKitSfu, LiveKitTeardownExecutor, TeardownExecution, TeardownFailureSink,
-    RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
+    LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation, TeardownExecution,
+    TeardownFailureSink, RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
 };
 pub use tenant_calls::{
     call_belongs_to_tenant, CallRoomOwner, CallsDenial, TenantCallsPolicy,
@@ -67,7 +67,9 @@ pub use webhook::{
 };
 
 mod router;
-pub use router::{CallTeardownExecutors, DedicatedSfus, SfuRouter, TenantSfu};
+pub use router::{
+    BindingRouteConflict, CallTeardownExecutors, DedicatedSfus, SfuRouter, TenantSfu,
+};
 
 mod service;
 pub use service::LiveParticipantsFuture;

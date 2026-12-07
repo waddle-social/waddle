@@ -1,0 +1,552 @@
+//! Tenant-local authority for the immutable binding of a call incarnation to
+//! one media provider. All writes use the caller's transaction so a start or
+//! terminal transition can commit its audit event in the same unit of work.
+
+use std::fmt;
+
+use uuid::Uuid;
+pub use waddle_sfu::CallBindingId as BindingId;
+use waddle_sfu::{ApiKey, CallId, WebsocketUrl};
+
+use crate::db::{Database, DatabaseError, Row, Rows, Transaction};
+use crate::server::tenancy_bootstrap::TenantSfuSpec;
+
+/// Tenant-local, non-secret identity of a physical SFU endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProviderId(Uuid);
+
+impl ProviderId {
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
+    }
+
+    pub const fn as_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl fmt::Display for ProviderId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    Shared,
+    Dedicated,
+}
+
+impl ProviderKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Dedicated => "dedicated",
+        }
+    }
+}
+
+/// Configuration needed to re-open a generation which is no longer current.
+/// Stores only endpoint, public API key and dedicated secret *file names*;
+/// shared secrets are resolved from the deployment configuration, never SQL.
+/// The descriptor's identity is its canonical endpoint with immutable kind,
+/// not its credentials. A physical endpoint cannot serve as both kinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDescriptor {
+    endpoint: WebsocketUrl,
+    api_key: String,
+    dedicated: Option<TenantSfuSpec>,
+}
+
+impl ProviderDescriptor {
+    pub fn shared(endpoint: WebsocketUrl, api_key: &ApiKey) -> Result<Self, CallBindingError> {
+        let endpoint = validated_endpoint(endpoint.as_str(), ProviderKind::Shared)?;
+        let api_key = nonempty_key(api_key.as_str())?;
+        Ok(Self {
+            endpoint,
+            api_key,
+            dedicated: None,
+        })
+    }
+
+    pub fn dedicated(spec: &TenantSfuSpec) -> Result<Self, CallBindingError> {
+        let endpoint = validated_endpoint(&spec.ws_url, ProviderKind::Dedicated)?;
+        let api_key = nonempty_key(&spec.api_key)?;
+        if spec.turn_host.trim().is_empty()
+            || !plain_file_name(&spec.api_secret_file)
+            || !plain_file_name(&spec.turn_shared_secret_file)
+            || spec
+                .webhook_secret_file
+                .as_ref()
+                .is_some_and(|name| !plain_file_name(name))
+            || spec.turn_tls_port == Some(0)
+            || spec.turn_udp_port == Some(0)
+        {
+            return Err(CallBindingError::InvalidDescriptor);
+        }
+        let mut spec = spec.clone();
+        spec.ws_url = endpoint.as_str().to_owned();
+        spec.api_key = api_key.clone();
+        spec.turn_host = spec.turn_host.trim().to_owned();
+        Ok(Self {
+            endpoint,
+            api_key,
+            dedicated: Some(spec),
+        })
+    }
+
+    pub fn kind(&self) -> ProviderKind {
+        if self.dedicated.is_some() {
+            ProviderKind::Dedicated
+        } else {
+            ProviderKind::Shared
+        }
+    }
+
+    pub fn endpoint(&self) -> &WebsocketUrl {
+        &self.endpoint
+    }
+
+    pub fn api_key(&self) -> &str {
+        &self.api_key
+    }
+
+    pub fn dedicated_spec(&self) -> Option<&TenantSfuSpec> {
+        self.dedicated.as_ref()
+    }
+}
+
+fn validated_endpoint(raw: &str, kind: ProviderKind) -> Result<WebsocketUrl, CallBindingError> {
+    let url: url::Url = raw
+        .parse()
+        .map_err(|_| CallBindingError::InvalidDescriptor)?;
+    // Never persist userinfo, query parameters or a fragment: they may carry
+    // credentials, and none is part of a LiveKit service endpoint's identity.
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || (kind == ProviderKind::Dedicated && url.scheme() != "wss")
+    {
+        return Err(CallBindingError::InvalidDescriptor);
+    }
+    WebsocketUrl::try_new(url).map_err(|_| CallBindingError::InvalidDescriptor)
+}
+
+fn nonempty_key(key: &str) -> Result<String, CallBindingError> {
+    if key.trim().is_empty() {
+        return Err(CallBindingError::InvalidDescriptor);
+    }
+    Ok(key.trim().to_owned())
+}
+
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderState {
+    Accepting,
+    Draining { deadline_ms: i64 },
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderRecord {
+    pub id: ProviderId,
+    pub descriptor: ProviderDescriptor,
+    pub state: ProviderState,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingEndReason {
+    Completed,
+    SfuDrained,
+    SfuFailed,
+    Cancelled,
+}
+
+impl BindingEndReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::SfuDrained => "sfu_drained",
+            Self::SfuFailed => "sfu_failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self, CallBindingError> {
+        match raw {
+            "completed" => Ok(Self::Completed),
+            "sfu_drained" => Ok(Self::SfuDrained),
+            "sfu_failed" => Ok(Self::SfuFailed),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(CallBindingError::InvalidRecord),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BindingEnd {
+    pub ended_at_ms: i64,
+    pub reason: BindingEndReason,
+}
+
+/// One durable call incarnation. Reusing a room name creates a new `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallBinding {
+    pub id: BindingId,
+    pub call_id: CallId,
+    pub provider_id: ProviderId,
+    pub started_at_ms: i64,
+    pub end: Option<BindingEnd>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CallBindingError {
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+    #[error("invalid SFU generation descriptor")]
+    InvalidDescriptor,
+    #[error("the same SFU endpoint cannot change between shared and dedicated")]
+    ProviderKindConflict,
+    #[error("invalid durable call binding or SFU generation record")]
+    InvalidRecord,
+    #[error("invalid call binding timestamp or drain deadline")]
+    InvalidTime,
+    #[error("no SFU is accepting new calls for this tenant")]
+    NoAcceptingProvider,
+    #[error("the call's SFU has reached its drain deadline")]
+    DrainDeadlineReached,
+}
+
+/// Tenant-local durable store. Select this handle through the call's owning
+/// tenant, not the participant's tenant. State transitions take the same
+/// caller-owned write transaction as any associated audit writes.
+#[derive(Clone)]
+pub struct CallBindingStore {
+    db: Database,
+}
+
+const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms";
+const BINDING_COLUMNS: &str =
+    "binding_id, call_id, provider_id, started_at_ms, ended_at_ms, end_reason";
+
+impl CallBindingStore {
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    /// Replace the accepting provider, or disable new calls with `None`.
+    /// Existing bindings continue to name their original provider. Repeated
+    /// reloads do not extend an already established drain deadline. Rotated
+    /// credentials on the same endpoint keep the provider ID unchanged.
+    pub async fn select_provider(
+        tx: &mut Transaction<'_>,
+        descriptor: Option<&ProviderDescriptor>,
+        now_ms: i64,
+        drain_deadline_ms: i64,
+    ) -> Result<Option<ProviderRecord>, CallBindingError> {
+        if now_ms < 0 || drain_deadline_ms < now_ms {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let Some(descriptor) = descriptor else {
+            tx.execute(
+                "UPDATE call_sfu_providers SET state='draining', drain_deadline_ms=? WHERE state='accepting'",
+                crate::db_params![drain_deadline_ms],
+            ).await?;
+            return Ok(None);
+        };
+        let existing = first_provider(
+            tx.query(
+                &format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE ws_url=?"),
+                crate::db_params![descriptor.endpoint().as_str()],
+            )
+            .await?,
+        )
+        .await?;
+        if existing
+            .as_ref()
+            .is_some_and(|provider| provider.descriptor.kind() != descriptor.kind())
+        {
+            return Err(CallBindingError::ProviderKindConflict);
+        }
+        let (id, created_at_ms) = existing.as_ref().map_or_else(
+            || (ProviderId(Uuid::new_v4()), now_ms),
+            |provider| (provider.id, provider.created_at_ms),
+        );
+        tx.execute(
+            "UPDATE call_sfu_providers SET state='draining', drain_deadline_ms=? WHERE state='accepting' AND provider_id<>?",
+            crate::db_params![drain_deadline_ms, id.to_string()],
+        ).await?;
+
+        let spec = descriptor.dedicated_spec();
+        let api_secret_file = spec.map(|spec| spec.api_secret_file.as_str());
+        let webhook_secret_file = spec.and_then(|spec| spec.webhook_secret_file.as_deref());
+        let turn_host = spec.map(|spec| spec.turn_host.as_str());
+        let turn_tls_port = spec.and_then(|spec| spec.turn_tls_port).map(i64::from);
+        let turn_udp_port = spec.and_then(|spec| spec.turn_udp_port).map(i64::from);
+        let turn_shared_secret_file = spec.map(|spec| spec.turn_shared_secret_file.as_str());
+        if existing.is_some() {
+            tx.execute(
+                "UPDATE call_sfu_providers SET api_key=?, api_secret_file=?, webhook_secret_file=?, turn_host=?, turn_tls_port=?, turn_udp_port=?, turn_shared_secret_file=?, state='accepting', drain_deadline_ms=NULL WHERE provider_id=?",
+                crate::db_params![descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, id.to_string()],
+            ).await?;
+        } else {
+            tx.execute(
+                "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepting', ?)",
+                crate::db_params![id.to_string(), descriptor.kind().as_str(), descriptor.endpoint().as_str(), descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, created_at_ms],
+            ).await?;
+        }
+        Ok(Some(ProviderRecord {
+            id,
+            descriptor: descriptor.clone(),
+            state: ProviderState::Accepting,
+            created_at_ms,
+        }))
+    }
+
+    /// Bind an authorized start, or return its active incumbent. The caller
+    /// must not invoke this from a pre-authorization provider preparation.
+    pub async fn bind(
+        tx: &mut Transaction<'_>,
+        call_id: &CallId,
+        now_ms: i64,
+    ) -> Result<CallBinding, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        if let Some(existing) = first_binding(tx.query(
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL"),
+            crate::db_params![call_id.as_str()],
+        ).await?).await? {
+            let provider = first_provider(tx.query(
+                &format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?"),
+                crate::db_params![existing.provider_id.to_string()],
+            ).await?).await?.ok_or(CallBindingError::InvalidRecord)?;
+            match provider.state {
+                ProviderState::Draining { deadline_ms } if deadline_ms <= now_ms => {
+                    return Err(CallBindingError::DrainDeadlineReached);
+                }
+                ProviderState::Retired => return Err(CallBindingError::InvalidRecord),
+                _ => {}
+            }
+            return Ok(existing);
+        }
+        let provider = first_provider(
+            tx.query(
+                &format!(
+                    "SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE state='accepting'"
+                ),
+                (),
+            )
+            .await?,
+        )
+        .await?
+        .ok_or(CallBindingError::NoAcceptingProvider)?;
+        let id = BindingId::from_uuid(Uuid::new_v4());
+        tx.execute(
+            "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms) VALUES (?, ?, ?, ?)",
+            crate::db_params![id.to_string(), call_id.as_str(), provider.id.to_string(), now_ms],
+        ).await?;
+        Ok(CallBinding {
+            id,
+            call_id: call_id.clone(),
+            provider_id: provider.id,
+            started_at_ms: now_ms,
+            end: None,
+        })
+    }
+
+    /// End exactly the addressed incarnation. A late callback for an ended
+    /// binding is a no-op, including after the same room name is rebound.
+    pub async fn end(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        now_ms: i64,
+        reason: BindingEndReason,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL",
+            crate::db_params![now_ms, reason.as_str(), binding_id.to_string()],
+        ).await? == 1)
+    }
+
+    /// Retire a drained provider only after all its bindings have ended.
+    /// The record remains available for delayed teardown references.
+    pub async fn retire_provider(
+        tx: &mut Transaction<'_>,
+        provider_id: ProviderId,
+    ) -> Result<bool, CallBindingError> {
+        Ok(tx.execute(
+            "UPDATE call_sfu_providers SET state='retired', drain_deadline_ms=NULL WHERE provider_id=? AND state='draining' AND NOT EXISTS (SELECT 1 FROM call_sfu_bindings WHERE provider_id=? AND ended_at_ms IS NULL)",
+            crate::db_params![provider_id.to_string(), provider_id.to_string()],
+        ).await? == 1)
+    }
+
+    pub async fn active_binding(
+        &self,
+        call_id: &CallId,
+    ) -> Result<Option<CallBinding>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        first_binding(conn.query(
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL"),
+            crate::db_params![call_id.as_str()],
+        ).await?).await
+    }
+
+    pub async fn binding(&self, id: BindingId) -> Result<Option<CallBinding>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        first_binding(
+            conn.query(
+                &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE binding_id=?"),
+                crate::db_params![id.to_string()],
+            )
+            .await?,
+        )
+        .await
+    }
+
+    pub async fn provider(
+        &self,
+        id: ProviderId,
+    ) -> Result<Option<ProviderRecord>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        first_provider(
+            conn.query(
+                &format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?"),
+                crate::db_params![id.to_string()],
+            )
+            .await?,
+        )
+        .await
+    }
+
+    pub async fn providers(&self) -> Result<Vec<ProviderRecord>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        let mut rows = conn.query(
+            &format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers ORDER BY created_at_ms, provider_id"),
+            (),
+        ).await?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next().await? {
+            records.push(decode_provider(&row)?);
+        }
+        Ok(records)
+    }
+
+    pub async fn active_bindings(&self) -> Result<Vec<CallBinding>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        all_bindings(conn.query(
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL ORDER BY started_at_ms, binding_id"),
+            (),
+        ).await?).await
+    }
+
+    pub async fn due_bindings(&self, now_ms: i64) -> Result<Vec<CallBinding>, CallBindingError> {
+        let conn = self.db.guard().await?;
+        all_bindings(conn.query(
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?) ORDER BY started_at_ms, binding_id"),
+            crate::db_params![now_ms],
+        ).await?).await
+    }
+}
+
+async fn first_provider(mut rows: Rows) -> Result<Option<ProviderRecord>, CallBindingError> {
+    rows.next().await?.as_ref().map(decode_provider).transpose()
+}
+
+async fn first_binding(mut rows: Rows) -> Result<Option<CallBinding>, CallBindingError> {
+    rows.next().await?.as_ref().map(decode_binding).transpose()
+}
+
+async fn all_bindings(mut rows: Rows) -> Result<Vec<CallBinding>, CallBindingError> {
+    let mut bindings = Vec::new();
+    while let Some(row) = rows.next().await? {
+        bindings.push(decode_binding(&row)?);
+    }
+    Ok(bindings)
+}
+
+fn decode_uuid(raw: &str) -> Result<Uuid, CallBindingError> {
+    Uuid::parse_str(raw).map_err(|_| CallBindingError::InvalidRecord)
+}
+
+fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
+    let id = ProviderId(decode_uuid(&row.get::<String>(0)?)?);
+    let kind: String = row.get(1)?;
+    let endpoint: String = row.get(2)?;
+    let api_key: String = row.get(3)?;
+    let descriptor = match kind.as_str() {
+        "shared" => ProviderDescriptor::shared(
+            validated_endpoint(&endpoint, ProviderKind::Shared)?,
+            &ApiKey::new(api_key),
+        )?,
+        "dedicated" => {
+            let port = |index| -> Result<Option<u16>, CallBindingError> {
+                let raw = row.get::<Option<i64>>(index)?;
+                raw.map(|value| u16::try_from(value).map_err(|_| CallBindingError::InvalidRecord))
+                    .transpose()
+            };
+            ProviderDescriptor::dedicated(&TenantSfuSpec {
+                ws_url: endpoint,
+                api_key,
+                api_secret_file: row.get(4)?,
+                webhook_secret_file: row.get(5)?,
+                turn_host: row.get(6)?,
+                turn_tls_port: port(7)?,
+                turn_udp_port: port(8)?,
+                turn_shared_secret_file: row.get(9)?,
+            })?
+        }
+        _ => return Err(CallBindingError::InvalidRecord),
+    };
+    let state: String = row.get(10)?;
+    let created_at_ms: i64 = row.get(11)?;
+    let deadline: Option<i64> = row.get(12)?;
+    let state = match (state.as_str(), deadline) {
+        ("accepting", None) => ProviderState::Accepting,
+        ("draining", Some(deadline_ms)) if deadline_ms >= created_at_ms => {
+            ProviderState::Draining { deadline_ms }
+        }
+        ("retired", None) => ProviderState::Retired,
+        _ => return Err(CallBindingError::InvalidRecord),
+    };
+    Ok(ProviderRecord {
+        id,
+        descriptor,
+        state,
+        created_at_ms,
+    })
+}
+
+fn decode_binding(row: &Row) -> Result<CallBinding, CallBindingError> {
+    let id = BindingId::from_uuid(decode_uuid(&row.get::<String>(0)?)?);
+    let call_id =
+        CallId::try_new(row.get::<String>(1)?).map_err(|_| CallBindingError::InvalidRecord)?;
+    let provider_id = ProviderId(decode_uuid(&row.get::<String>(2)?)?);
+    let started_at_ms: i64 = row.get(3)?;
+    let ended_at_ms: Option<i64> = row.get(4)?;
+    let reason: Option<String> = row.get(5)?;
+    let end = match (ended_at_ms, reason) {
+        (None, None) => None,
+        (Some(ended_at_ms), Some(reason)) if ended_at_ms >= started_at_ms => Some(BindingEnd {
+            ended_at_ms,
+            reason: BindingEndReason::parse(&reason)?,
+        }),
+        _ => return Err(CallBindingError::InvalidRecord),
+    };
+    Ok(CallBinding {
+        id,
+        call_id,
+        provider_id,
+        started_at_ms,
+        end,
+    })
+}

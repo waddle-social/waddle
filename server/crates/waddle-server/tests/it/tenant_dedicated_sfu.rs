@@ -15,7 +15,7 @@ use waddle_broker_core::identity::TenantId;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::server::tenant_calls::InvalidTenantCalls;
 use waddle_server::server::tenant_routing::{
-    ResolvedTenant, TenantHostResolver, TenantRoutingError,
+    ResolvedTenant, TenantHostResolver, TenantRoutingError, TenantsReloadOutcome, TenantsReloader,
 };
 use waddle_server::server::tenant_sfu::{InvalidTenantSfu, TenantSfuEnvironment};
 use waddle_sfu::{
@@ -481,7 +481,7 @@ fn debug_output_and_errors_never_print_secrets() {
 }
 
 #[test]
-fn an_unchanged_sfu_block_survives_a_reload_and_a_changed_one_is_rebuilt() {
+fn an_unchanged_or_rotated_sfu_block_keeps_its_registry_until_endpoint_replacement() {
     let dir = tempfile::tempdir().expect("tempdir");
     secrets_for_a(dir.path());
     let manifests = [manifest("a.example", Some(sfu_block()))];
@@ -506,15 +506,113 @@ fn an_unchanged_sfu_block_survives_a_reload_and_a_changed_one_is_rebuilt() {
     reload(&[unrelated]);
     assert!(router.has_call_participant(&a_call, &alice));
 
-    // A rotated secret is a changed SFU: it is rebuilt, new calls use the new
-    // key, and the old registry is gone.
+    // A rotated key, secret and TURN credentials at the same URL are not a
+    // change of media provider. Preparing the next table is side-effect free.
     let rotated = "tenant-a-rotated-secret-0123456789-";
     write_secret(dir.path(), "a.example", "api-secret", rotated);
-    reload(&manifests);
-    assert!(!router.has_call_participant(&a_call, &alice));
+    write_secret(
+        dir.path(),
+        "a.example",
+        "turn-secret",
+        "rotated-turn-secret",
+    );
+    let mut rotated_block = sfu_block();
+    rotated_block["apiKey"] = json!("APItenantArotated");
+    rotated_block["turnHost"] = json!("turn.rotated.example");
+    let mut rejected_candidate = manifest("a.example", Some(rotated_block.clone()));
+    // Host validation runs after the SFU credential candidate is built.
+    rejected_candidate.hostnames = vec!["not a hostname".to_owned()];
+    let (_, rejected) = resolver.build_table_isolated(&[rejected_candidate]);
+    assert!(!rejected.is_empty());
+    let still_original = router
+        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("rejected candidate must leave the running credentials untouched");
+    assert!(claims(still_original.jwt.as_str(), A_SECRET).is_some());
+    let candidate = [manifest("a.example", Some(rotated_block.clone()))];
+    let (table, rejected) = resolver.build_table_isolated(&candidate);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let token = router
+        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("original token before publish");
+    assert!(claims(token.jwt.as_str(), A_SECRET).is_some());
+    resolver.replace_table(table);
+    assert!(router.has_call_participant(&a_call, &alice));
     let token = router
         .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
         .expect("token");
+    assert_eq!(
+        claims(token.jwt.as_str(), rotated).expect("rotated secret")["iss"],
+        "APItenantArotated"
+    );
+    assert!(claims(token.jwt.as_str(), A_SECRET).is_none());
+    assert_eq!(
+        router
+            .turn_endpoint(&alice)
+            .expect("TURN endpoint")
+            .host
+            .as_str(),
+        "turn.rotated.example"
+    );
+
+    // A different endpoint represents a new provider and must not reuse the
+    // previous provider's local registry.
+    rotated_block["wsUrl"] = json!("wss://replacement.a.example");
+    let old = resolver
+        .for_room(CallRoomOwner::parse(a_call.as_str()).as_ref())
+        .expect("old provider");
+    reload(&[manifest("a.example", Some(rotated_block))]);
+    let replacement = resolver
+        .for_room(CallRoomOwner::parse(a_call.as_str()).as_ref())
+        .expect("new provider");
+    assert!(!Arc::ptr_eq(&old, &replacement));
+    assert!(!replacement.service.has_call_participant(&a_call, &alice));
+    assert!(old.service.has_call_participant(&a_call, &alice));
+}
+
+#[tokio::test]
+async fn a_secret_only_rotation_is_loaded_on_a_full_scan_without_losing_calls() {
+    let secrets = tempfile::tempdir().expect("secrets");
+    let manifests_dir = tempfile::tempdir().expect("manifests");
+    secrets_for_a(secrets.path());
+    let manifest = json!({"tenantId":"a.example", "admins":[], "hostnames":["chat.a.example"], "calls":{"sfu":sfu_block()}});
+    std::fs::write(
+        manifests_dir.path().join("a.example.json"),
+        manifest.to_string(),
+    )
+    .expect("manifest");
+    let specs = [serde_json::from_value(manifest).expect("spec")];
+    let (resolver, rejected) = resolver(secrets.path(), &specs);
+    assert!(rejected.is_empty());
+    let mut reloader = TenantsReloader::new(manifests_dir.path().to_path_buf(), None);
+    reloader
+        .reconcile(true, &resolver, None, None)
+        .await
+        .expect("initial scan");
+    let shared = shared_sfu();
+    let router = router(&shared, &resolver);
+    let room = call("room@muc.a.example");
+    let alice = identity("alice@a.example/web");
+    router.register_call_participant(&room, &alice);
+    let rotated = "tenant-a-rotated-secret-0123456789-";
+    write_secret(secrets.path(), "a.example", "api-secret", rotated);
+    assert!(matches!(
+        reloader
+            .reconcile(true, &resolver, None, None)
+            .await
+            .expect("refresh"),
+        TenantsReloadOutcome::Reloaded { .. }
+    ));
+    assert!(router.has_call_participant(&room, &alice));
+    let token = router
+        .issue_join_token(&room, &alice, MediaCapabilities::direct_call_peer())
+        .expect("rotated token");
     assert!(claims(token.jwt.as_str(), rotated).is_some());
     assert!(claims(token.jwt.as_str(), A_SECRET).is_none());
+    assert_eq!(
+        reloader
+            .reconcile(true, &resolver, None, None)
+            .await
+            .expect("unchanged"),
+        TenantsReloadOutcome::Unchanged
+    );
 }

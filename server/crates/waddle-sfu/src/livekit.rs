@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -628,17 +628,71 @@ enum TeardownGuard {
     Unresolved,
 }
 
+/// Credential/endpoint settings and the admin client that uses them are one
+/// publication unit. Old handles keep the registry, not an old signing key.
+struct SfuCredentialSnapshot {
+    config: SfuConfig,
+    admin: Arc<dyn LiveKitAdmin>,
+}
+
+type SfuCredentialSlot = Arc<RwLock<Arc<SfuCredentialSnapshot>>>;
+
+fn credential_snapshot(slot: &SfuCredentialSlot) -> Arc<SfuCredentialSnapshot> {
+    // The lock guards only an Arc swap; no provider I/O or user callbacks
+    // execute under it. Recovering a poisoned lock still yields a complete
+    // snapshot rather than a partially rotated key pair.
+    Arc::clone(
+        &slot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Validated, staged credential rotation for an unchanged media endpoint.
+/// Dropping it does not change the running SFU, e.g. if a candidate routing
+/// table is rejected after its credentials were read.
+pub struct PreparedSfuRotation {
+    credentials: SfuCredentialSlot,
+    next: Arc<SfuCredentialSnapshot>,
+}
+
+impl PreparedSfuRotation {
+    pub fn activate(self) {
+        let previous = {
+            let mut current = self
+                .credentials
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::replace(&mut *current, self.next)
+        };
+        // Dropping a transport client or zeroizing a key is not part of the
+        // publication critical section.
+        drop(previous);
+    }
+}
+
+impl std::fmt::Debug for PreparedSfuRotation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSfuRotation")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Cloneable admin executor shared by the inline path and durable outbox
 /// drainers. It owns no persistence policy.
 #[derive(Clone)]
 pub struct LiveKitTeardownExecutor {
-    admin: Arc<dyn LiveKitAdmin>,
+    credentials: SfuCredentialSlot,
     calls: CallRegistry,
     reconcile_pass_completed: Arc<AtomicBool>,
     allow_missing_entry_before_reconcile: bool,
 }
 
 impl LiveKitTeardownExecutor {
+    fn admin(&self) -> Arc<dyn LiveKitAdmin> {
+        Arc::clone(&credential_snapshot(&self.credentials).admin)
+    }
+
     pub fn current_generation(&self, call_id: &CallId) -> Option<CallGeneration> {
         self.calls.get(call_id).map(|entry| entry.generation)
     }
@@ -649,7 +703,7 @@ impl LiveKitTeardownExecutor {
         &self,
         call_id: &CallId,
     ) -> Result<crate::RoomOccupancy, SfuError> {
-        self.admin.room_occupancy(call_id).await
+        self.admin().room_occupancy(call_id).await
     }
 
     async fn remove_participant(
@@ -686,7 +740,7 @@ impl LiveKitTeardownExecutor {
         }
         if let Some(fence) = participant_sid {
             if participant_fence_unresolved_locally {
-                let occupancy = self.admin.room_occupancy(call_id).await?;
+                let occupancy = self.admin().room_occupancy(call_id).await?;
                 match occupancy
                     .waddle
                     .iter()
@@ -779,7 +833,7 @@ impl LiveKitTeardownExecutor {
                 None => {}
             }
         }
-        self.admin.remove_participant(call_id, identity).await?;
+        self.admin().remove_participant(call_id, identity).await?;
         Ok(TeardownExecution::Executed)
     }
 
@@ -814,7 +868,7 @@ impl LiveKitTeardownExecutor {
             }
         }
         let probe_started = Utc::now();
-        let occupancy = self.admin.room_occupancy(&intent.call_id).await?;
+        let occupancy = self.admin().room_occupancy(&intent.call_id).await?;
         let Some(live) = occupancy
             .waddle
             .iter()
@@ -858,7 +912,7 @@ impl LiveKitTeardownExecutor {
         }
         // LiveKit cannot atomically compare this SID with identity-keyed removal.
         // A successor connecting during this last request remains a provider race.
-        self.admin
+        self.admin()
             .remove_participant(&intent.call_id, identity)
             .await?;
         finish(TeardownExecution::Executed, "removed")
@@ -867,7 +921,7 @@ impl LiveKitTeardownExecutor {
     /// LiveKit's current sid for this room name, if the room exists.
     async fn live_room_sid(&self, call_id: &CallId) -> Result<Option<RoomSid>, SfuError> {
         Ok(self
-            .admin
+            .admin()
             .lookup_room(call_id)
             .await?
             .and_then(|room| room.sid))
@@ -903,7 +957,7 @@ impl LiveKitTeardownExecutor {
         if self.calls.get(call_id).is_some() {
             return Ok(TeardownExecution::Occupied);
         }
-        let occupancy = self.admin.room_occupancy(call_id).await?;
+        let occupancy = self.admin().room_occupancy(call_id).await?;
         let empty = match departing {
             Some(departing) => occupancy.is_empty_except(departing),
             None => occupancy.foreign == 0 && occupancy.waddle.is_empty(),
@@ -911,7 +965,7 @@ impl LiveKitTeardownExecutor {
         if !empty || self.calls.get(call_id).is_some() {
             return Ok(TeardownExecution::Occupied);
         }
-        self.admin.delete_room(call_id).await?;
+        self.admin().delete_room(call_id).await?;
         Ok(TeardownExecution::Executed)
     }
 
@@ -1000,7 +1054,9 @@ impl LiveKitTeardownExecutor {
 }
 
 pub struct LiveKitSfu {
-    config: SfuConfig,
+    /// A rotation never changes the immutable media endpoint.
+    ws_url: WebsocketUrl,
+    credentials: SfuCredentialSlot,
     calls: CallRegistry,
     call_generations: Arc<DashMap<CallId, GenerationEntry>>,
     /// Live JWT identifiers per `(call, identity)`, each carrying
@@ -1068,13 +1124,6 @@ pub struct LiveKitSfu {
     /// NOT in `clear_local_state`, so a key's serialization survives an
     /// unregister/rejoin while a push is still in flight.
     grant_locks: GrantLocks,
-    /// LiveKit admin REST client. Used to evict participants and
-    /// delete empty rooms when a teardown signal arrives over XMPP —
-    /// without this, LiveKit only notices a hangup when the underlying
-    /// PeerConnection's DTLS read deadline expires, leaving "dtls
-    /// timeout" warnings in `livekit-sfu` logs and stale rooms
-    /// lingering up to `empty_timeout` (default 5 min).
-    admin: Arc<dyn LiveKitAdmin>,
     /// Captured at construction time. Remote evict happens as a
     /// `tokio::spawn` here so the synchronous `SfuService` surface
     /// can stay sync and the IQ-result on session-terminate never
@@ -1093,8 +1142,9 @@ pub struct LiveKitSfu {
 
 impl std::fmt::Debug for LiveKitSfu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let credentials = credential_snapshot(&self.credentials);
         f.debug_struct("LiveKitSfu")
-            .field("config", &self.config)
+            .field("config", &credentials.config)
             .field("calls_len", &self.calls.len())
             .field("issued_len", &self.issued.len())
             .field("revoked_len", &self.revoked.len())
@@ -1104,6 +1154,10 @@ impl std::fmt::Debug for LiveKitSfu {
 }
 
 impl LiveKitSfu {
+    fn admin(&self) -> Arc<dyn LiveKitAdmin> {
+        Arc::clone(&credential_snapshot(&self.credentials).admin)
+    }
+
     fn next_call_generation(&self, call_id: &CallId, floor: u64) -> CallGeneration {
         self.call_generations
             .entry(call_id.clone())
@@ -1432,7 +1486,11 @@ impl LiveKitSfu {
     pub fn with_admin(config: SfuConfig, admin: Arc<dyn LiveKitAdmin>) -> Self {
         let runtime = Handle::try_current().ok();
         Self {
-            config,
+            ws_url: config.ws_url.clone(),
+            credentials: Arc::new(RwLock::new(Arc::new(SfuCredentialSnapshot {
+                config,
+                admin,
+            }))),
             calls: Arc::new(DashMap::new()),
             call_generations: Arc::new(DashMap::new()),
             issued: DashMap::new(),
@@ -1443,7 +1501,6 @@ impl LiveKitSfu {
             pending_revocation_ejects: DashMap::new(),
             desired_grants: Arc::new(DashMap::new()),
             grant_locks: Arc::new(DashMap::new()),
-            admin,
             runtime: runtime.clone(),
             admin_permits: Arc::new(Semaphore::new(ADMIN_CONCURRENCY)),
             teardown_reporter: TeardownReporter {
@@ -1455,6 +1512,39 @@ impl LiveKitSfu {
         }
     }
 
+    /// Construct the next signing keys and admin client for this media
+    /// endpoint without changing the live registry or publishing them yet.
+    pub fn prepare_credential_rotation(
+        &self,
+        config: SfuConfig,
+        observer: Arc<dyn AdminCallObserver>,
+    ) -> Result<PreparedSfuRotation, SfuError> {
+        if config.ws_url != self.ws_url {
+            return Err(SfuError::SfuEndpointChanged);
+        }
+        let admin = ReqwestLiveKitAdmin::new_with_observer(
+            admin_base_url_from_ws(&config.ws_url)?,
+            config.api_key.clone(),
+            config.api_secret.clone(),
+            observer,
+        )?;
+        self.prepare_rotation_with_admin(config, Arc::new(admin))
+    }
+
+    fn prepare_rotation_with_admin(
+        &self,
+        config: SfuConfig,
+        admin: Arc<dyn LiveKitAdmin>,
+    ) -> Result<PreparedSfuRotation, SfuError> {
+        if config.ws_url != self.ws_url {
+            return Err(SfuError::SfuEndpointChanged);
+        }
+        Ok(PreparedSfuRotation {
+            credentials: Arc::clone(&self.credentials),
+            next: Arc::new(SfuCredentialSnapshot { config, admin }),
+        })
+    }
+
     pub fn with_teardown_failure_sink(mut self, sink: TeardownFailureSink) -> Self {
         self.teardown_reporter.sink = Some(sink);
         self
@@ -1462,7 +1552,7 @@ impl LiveKitSfu {
 
     pub fn teardown_executor(&self) -> LiveKitTeardownExecutor {
         LiveKitTeardownExecutor {
-            admin: Arc::clone(&self.admin),
+            credentials: Arc::clone(&self.credentials),
             calls: Arc::clone(&self.calls),
             reconcile_pass_completed: Arc::clone(&self.reconcile_pass_completed),
             allow_missing_entry_before_reconcile: false,
@@ -1471,15 +1561,15 @@ impl LiveKitSfu {
 
     fn inline_teardown_executor(&self) -> LiveKitTeardownExecutor {
         LiveKitTeardownExecutor {
-            admin: Arc::clone(&self.admin),
+            credentials: Arc::clone(&self.credentials),
             calls: Arc::clone(&self.calls),
             reconcile_pass_completed: Arc::clone(&self.reconcile_pass_completed),
             allow_missing_entry_before_reconcile: true,
         }
     }
 
-    pub fn config(&self) -> &SfuConfig {
-        &self.config
+    pub fn config(&self) -> SfuConfig {
+        credential_snapshot(&self.credentials).config.clone()
     }
 
     /// Number of distinct identities currently registered against
@@ -1838,6 +1928,7 @@ impl LiveKitSfu {
             ParticipantRegistrationExpectation {
                 revision: participant.map(|participant| participant.registration_revision),
                 publication_revision: uuid::Uuid::new_v4(),
+                call_binding_id: None,
             },
             PreparationAnchor::from_participant(participant),
         )
@@ -1886,18 +1977,18 @@ impl LiveKitSfu {
     ) -> Result<ParticipantRegistrationExpectation, ParticipantPreparationError> {
         let started = Utc::now();
         let room_sid = self
-            .admin
+            .admin()
             .lookup_room(call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?
             .and_then(|room| room.sid);
         let occupancy = self
-            .admin
+            .admin()
             .room_occupancy(call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?;
         let confirmed_room_sid = self
-            .admin
+            .admin()
             .lookup_room(call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?
@@ -2675,7 +2766,7 @@ impl LiveKitSfu {
             self.grant_locks.remove(&key);
             return;
         };
-        let admin = Arc::clone(&self.admin);
+        let credentials = Arc::clone(&self.credentials);
         let permits = Arc::clone(&self.admin_permits);
         let desired = Arc::clone(&self.desired_grants);
         let locks = Arc::clone(&self.grant_locks);
@@ -2715,7 +2806,7 @@ impl LiveKitSfu {
                 1
             };
             for attempt in 1..=attempts {
-                match admin
+                match Arc::clone(&credential_snapshot(&credentials).admin)
                     .update_participant(&call_id, &identity, capabilities)
                     .await
                 {
@@ -2803,7 +2894,11 @@ impl LiveKitSfu {
     /// empty participant lists) only marks streaks, clients silently
     /// rejoin, and the second pass observes them connected and clears
     /// the streaks.
-    async fn reconcile_active_calls_inner(&self, grace: ChronoDuration) -> ReconcilePassSummary {
+    async fn reconcile_active_calls_inner(
+        &self,
+        grace: ChronoDuration,
+        includes: &(dyn Fn(&CallId) -> bool + Send + Sync),
+    ) -> ReconcilePassSummary {
         let now = Utc::now();
         self.prune_generation_tombstones(now);
         // Snapshot the registry into owned values up front so no
@@ -2830,16 +2925,22 @@ impl LiveKitSfu {
                 )
             })
             .collect();
+        // Do not invoke provider routing filters while holding a registry
+        // shard guard. A filtered pass must also omit local-only entries.
+        rooms.retain(|call_id, _| includes(call_id));
 
         let mut listing_authoritative = true;
         let listing_started_at = Utc::now();
-        match self.admin.list_rooms().await {
+        match self.admin().list_rooms().await {
             Ok(listed) => {
                 for room in listed {
                     let ListedRoomName::Waddle(call_id) = room.name else {
                         tracing::debug!("SFU reconcile: ignoring non-Waddle LiveKit room name");
                         continue;
                     };
+                    if !includes(&call_id) {
+                        continue;
+                    }
                     if let Some(listed_room_sid) = room.sid.as_ref() {
                         self.rotate_room_incarnation_from_listing(
                             &call_id,
@@ -2869,7 +2970,7 @@ impl LiveKitSfu {
         let rooms_examined = rooms.len() as u64;
         let probes = stream::iter(rooms.into_iter().map(
             |(call_id, (registered, listed_room_sid, was_registered))| async move {
-                let occupancy = self.admin.room_occupancy(&call_id).await;
+                let occupancy = self.admin().room_occupancy(&call_id).await;
                 (
                     call_id,
                     registered,
@@ -2888,6 +2989,9 @@ impl LiveKitSfu {
         let mut occupancy_failures = 0_u64;
         let mut swept_rooms = HashSet::new();
         for (call_id, registered, listed_room_sid, was_registered, occupancy) in probes {
+            if !includes(&call_id) {
+                continue;
+            }
             // Ghost detection reasons only about participants we
             // minted; a foreign participant (recorder, SIP) is by
             // definition not one of our registry entries.
@@ -2936,7 +3040,7 @@ impl LiveKitSfu {
                 // path only runs for registry-vacant (restart) rooms. On
                 // listing failure adopt sid-less; later observations
                 // teach the current sid under the usual gates.
-                let adoption_room_sid = match self.admin.list_rooms().await {
+                let adoption_room_sid = match self.admin().list_rooms().await {
                     Ok(rooms) => rooms
                         .into_iter()
                         .find(|room| room.name.as_waddle() == Some(&call_id))
@@ -2950,6 +3054,9 @@ impl LiveKitSfu {
                         None
                     }
                 };
+                if !includes(&call_id) {
+                    continue;
+                }
                 if adoption_room_sid != listed_room_sid {
                     tracing::info!(
                         call_id = %call_id,
@@ -3067,7 +3174,7 @@ impl LiveKitSfu {
 impl crate::SfuReconciler for LiveKitSfu {
     fn live_participants<'a>(&'a self, call_id: &'a CallId) -> LiveParticipantsFuture<'a> {
         Box::pin(async move {
-            match self.admin.room_occupancy(call_id).await {
+            match self.admin().room_occupancy(call_id).await {
                 Ok(occupancy) => Some(
                     occupancy
                         .waddle
@@ -3095,7 +3202,18 @@ impl crate::SfuReconciler for LiveKitSfu {
     }
 
     fn reconcile_active_calls(&self, grace: ChronoDuration) -> ReconcileFuture<'_> {
-        Box::pin(self.reconcile_active_calls_inner(grace))
+        Box::pin(async move { self.reconcile_active_calls_inner(grace, &|_| true).await })
+    }
+
+    fn reconcile_active_calls_matching<'a>(
+        &'a self,
+        grace: ChronoDuration,
+        includes: Arc<dyn Fn(&CallId) -> bool + Send + Sync>,
+    ) -> ReconcileFuture<'a> {
+        Box::pin(async move {
+            self.reconcile_active_calls_inner(grace, includes.as_ref())
+                .await
+        })
     }
 }
 
@@ -3137,14 +3255,16 @@ impl SfuService for LiveKitSfu {
         capabilities: MediaCapabilities,
         ttl_cap: Option<ChronoDuration>,
     ) -> Result<JoinToken, SfuError> {
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
         let token = mint_join_token(MintInputs {
-            api_key: &self.config.api_key,
-            api_secret: &self.config.api_secret,
-            ws_url: &self.config.ws_url,
+            api_key: &config.api_key,
+            api_secret: &config.api_secret,
+            ws_url: &config.ws_url,
             call_id,
             identity,
             capabilities,
-            ttl: self.config.effective_token_ttl(ttl_cap),
+            ttl: config.effective_token_ttl(ttl_cap),
             occupant_session: None,
         })?;
         // Track the (jti, exp) pair against `(call, identity)` so a
@@ -3205,6 +3325,7 @@ impl SfuService for LiveKitSfu {
         Some(ParticipantRegistrationExpectation {
             revision,
             publication_revision: uuid::Uuid::new_v4(),
+            call_binding_id: None,
         })
     }
 
@@ -3244,14 +3365,16 @@ impl SfuService for LiveKitSfu {
             expected,
         } = publication;
         // JWT construction is side-effect free; publish it only after CAS.
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
         let token = mint_join_token(MintInputs {
-            api_key: &self.config.api_key,
-            api_secret: &self.config.api_secret,
-            ws_url: &self.config.ws_url,
+            api_key: &config.api_key,
+            api_secret: &config.api_secret,
+            ws_url: &config.ws_url,
             call_id,
             identity,
             capabilities,
-            ttl: self.config.effective_token_ttl(ttl_cap),
+            ttl: config.effective_token_ttl(ttl_cap),
             occupant_session: Some(occupant),
         })?;
         let registered = self.register_participant_with_binding(
@@ -3265,11 +3388,25 @@ impl SfuService for LiveKitSfu {
     }
 
     fn issue_turn_credentials(&self, identity: &Identity) -> Result<TurnCredential, SfuError> {
-        mint_turn_credential(
-            &self.config.turn_shared_secret,
-            identity,
-            self.config.turn_ttl,
-        )
+        Ok(self.issue_turn_credentials_with_endpoint(identity)?.0)
+    }
+
+    fn issue_turn_credentials_with_endpoint(
+        &self,
+        identity: &Identity,
+    ) -> Result<(TurnCredential, Option<crate::TurnEndpoint>), SfuError> {
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
+        let credential =
+            mint_turn_credential(&config.turn_shared_secret, identity, config.turn_ttl)?;
+        Ok((
+            credential,
+            Some(crate::TurnEndpoint {
+                host: config.turn_host.clone(),
+                tls_port: config.turn_tls_port,
+                udp_port: config.turn_udp_port,
+            }),
+        ))
     }
 
     fn rollback_participant_registration(
@@ -3675,22 +3812,29 @@ impl SfuService for LiveKitSfu {
     }
 
     fn ws_url(&self) -> &WebsocketUrl {
-        &self.config.ws_url
+        &self.ws_url
     }
 
-    fn turn_host(&self) -> &TurnHost {
-        &self.config.turn_host
+    fn turn_host(&self) -> TurnHost {
+        credential_snapshot(&self.credentials)
+            .config
+            .turn_host
+            .clone()
     }
 
-    fn webhook_secret(&self) -> &ApiSecret {
-        &self.config.webhook_secret
+    fn webhook_secret(&self) -> ApiSecret {
+        credential_snapshot(&self.credentials)
+            .config
+            .webhook_secret
+            .clone()
     }
 
     fn turn_endpoint(&self, _identity: &Identity) -> Option<crate::TurnEndpoint> {
+        let credentials = credential_snapshot(&self.credentials);
         Some(crate::TurnEndpoint {
-            host: self.config.turn_host.clone(),
-            tls_port: self.config.turn_tls_port,
-            udp_port: self.config.turn_udp_port,
+            host: credentials.config.turn_host.clone(),
+            tls_port: credentials.config.turn_tls_port,
+            udp_port: credentials.config.turn_udp_port,
         })
     }
 

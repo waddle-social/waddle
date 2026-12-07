@@ -1041,17 +1041,19 @@ mod tests {
             })
         }
 
-        fn turn_host(&self) -> &TurnHost {
+        fn turn_host(&self) -> TurnHost {
             static HOST: std::sync::OnceLock<TurnHost> = std::sync::OnceLock::new();
-            HOST.get_or_init(|| TurnHost::new("turn.test"))
+            HOST.get_or_init(|| TurnHost::new("turn.test")).clone()
         }
 
-        fn webhook_secret(&self) -> &ApiSecret {
+        fn webhook_secret(&self) -> ApiSecret {
             static SECRET: std::sync::OnceLock<ApiSecret> = std::sync::OnceLock::new();
-            SECRET.get_or_init(|| {
-                ApiSecret::from_text("recording-webhook-secret-32-bytes")
-                    .expect("recording webhook secret meets minimum length")
-            })
+            SECRET
+                .get_or_init(|| {
+                    ApiSecret::from_text("recording-webhook-secret-32-bytes")
+                        .expect("recording webhook secret meets minimum length")
+                })
+                .clone()
         }
 
         fn participants_for_call(&self, _: &CallId) -> Vec<Identity> {

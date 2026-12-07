@@ -26,3 +26,39 @@ provides the transaction boundary for #1569.
    through drain; no raw secret belongs in the tenant database.
 5. Verify rotation, change, removal, disable, restart recovery, call-name reuse,
    and rollback through the public storage and routing seams.
+
+## Implemented seams and remaining integration
+
+The tenant DB schema stores provider descriptors and call incarnations; its
+caller-owned transaction API is suitable for an audit append in #1569. The
+authority adapter commits a binding before projecting it into `SfuRouter`,
+rehydrates existing bindings and reserves unavailable providers without
+falling back to the current endpoint. The provider's same-endpoint credential
+rotation is independently wired through validated routing-table publication
+and full resyncs. Registry state and existing admin executors survive rotation.
+
+The authority adapter is not yet installed in the production Jingle lifecycle.
+`IqHandler` is a pure synchronous boundary by design: admitting a durable
+binding requires an explicit async continuation after the authorization and
+rate-limit checks, not a blocking database call in the dispatcher. The current
+Muji preparation ordering (#3297) must be corrected before creating durable
+reservations; existing-action paths must resolve the owning tenant binding
+before any provider work. The legacy unbound router still follows the current
+manifest until those paths are connected. Do not enable the projection only
+for selected action paths, because that leaves an unaudited routing gap.
+
+Production drain also needs a durable ending fence and a provider-confirmed
+termination with the original incarnation, including a binding ID on delayed
+teardown intents. The store provides deadlines, refusal of new token
+admissions at the deadline and compare-and-set terminal reasons; a timer must
+not treat due-list observation as permission to delete a potentially reactivated
+provider's room. The adapter requires the caller to supply absolute deadlines;
+deployment configuration and the force-drain worker are pending.
+
+Retained dedicated provider descriptors contain only tenant-local file names;
+their old credentials must remain mounted until their calls and teardown work
+finish. A shared SFU configured solely through the current environment has no
+historical credential reference after replacement across a restart. Recovery
+marks unavailable bindings explicitly rather than routing them to the new SFU;
+the retained shared credential configuration must be supplied by the deployment
+before that scenario can be supported.

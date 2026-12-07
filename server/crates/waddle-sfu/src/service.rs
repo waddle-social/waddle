@@ -6,8 +6,9 @@ use super::Pin;
 use super::SfuError;
 use super::{ApiSecret, WebsocketUrl};
 use super::{
-    CallId, CallTeardownIntentLite, Identity, MediaCapabilities, ObservedCallSids, SessionBinding,
-    SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
+    CallBindingId, CallId, CallTeardownIntentLite, Identity, MediaCapabilities, ObservedCallSids,
+    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
+    TeardownDisposition,
 };
 use super::{JoinToken, Jti};
 use super::{TurnCredential, TurnEndpoint, TurnHost};
@@ -62,6 +63,9 @@ impl SidEvidence<'_> {
 pub struct ParticipantRegistrationExpectation {
     pub(crate) revision: Option<uuid::Uuid>,
     pub(crate) publication_revision: uuid::Uuid,
+    /// Durable call incarnation observed by the routing adapter, distinct
+    /// from the provider's own participant-revision fence.
+    pub(crate) call_binding_id: Option<CallBindingId>,
 }
 
 impl ParticipantRegistrationExpectation {
@@ -71,6 +75,7 @@ impl ParticipantRegistrationExpectation {
         Self {
             revision: None,
             publication_revision: uuid::Uuid::new_v4(),
+            call_binding_id: None,
         }
     }
 }
@@ -231,6 +236,19 @@ pub trait SfuService: Send + Sync + 'static {
     /// the time-limited-credentials draft that LiveKit's coturn
     /// configuration follows.
     fn issue_turn_credentials(&self, identity: &Identity) -> Result<TurnCredential, SfuError>;
+
+    /// Mint credentials and report the endpoint from the same provider
+    /// snapshot. Rotatable implementations must not return a credential
+    /// signed for an old relay alongside a newly configured relay address.
+    fn issue_turn_credentials_with_endpoint(
+        &self,
+        identity: &Identity,
+    ) -> Result<(TurnCredential, Option<TurnEndpoint>), SfuError> {
+        Ok((
+            self.issue_turn_credentials(identity)?,
+            self.turn_endpoint(identity),
+        ))
+    }
 
     /// Record that `identity` has joined `call_id`. Idempotent within
     /// one call generation: a repeat join is a no-op.
@@ -587,20 +605,25 @@ pub trait SfuService: Send + Sync + 'static {
 
     /// TURN host advertised via XEP-0215 (e.g.
     /// `turn.waddle.social`).
-    fn turn_host(&self) -> &TurnHost;
+    fn turn_host(&self) -> TurnHost;
 
     /// Shared secret used by [`verify_webhook_signature`] to validate
     /// inbound LiveKit webhook deliveries. Typically distinct from
     /// the JWT-signing API secret per LK operational guidance, but
     /// defaults to the API secret for dev parity.
-    fn webhook_secret(&self) -> &ApiSecret;
+    fn webhook_secret(&self) -> ApiSecret;
 
     /// The secret LiveKit signs webhooks with for the room named `owner`
     /// (`None`: a delivery naming no room, which belongs to the default
     /// tenant). A router over several SFUs returns the secret of the SFU that
     /// room's tenant runs; any other implementation has one secret.
     fn webhook_secret_for_room(&self, _owner: Option<&crate::CallRoomOwner>) -> ApiSecret {
-        self.webhook_secret().clone()
+        self.webhook_secret()
+    }
+
+    /// The signing secret of the provider bound to this call, if routed.
+    fn webhook_secret_for_call(&self, call_id: &CallId) -> Option<ApiSecret> {
+        Some(self.webhook_secret_for_room(crate::CallRoomOwner::parse(call_id.as_str()).as_ref()))
     }
 
     /// Where `identity`'s client reaches this SFU's TURN service, when the
@@ -658,6 +681,16 @@ pub trait SfuReconciler: Send + Sync + 'static {
     /// respecting the registration grace window. The summary includes
     /// swept identities for idempotent MUC Muji presence cleanup.
     fn reconcile_active_calls(&self, grace: chrono::Duration) -> ReconcileFuture<'_>;
+
+    /// Reconcile only calls belonging to this provider. An adapter without
+    /// scoped reconciliation must not adopt or sweep unselected calls.
+    fn reconcile_active_calls_matching<'a>(
+        &'a self,
+        _grace: chrono::Duration,
+        _includes: std::sync::Arc<dyn Fn(&CallId) -> bool + Send + Sync>,
+    ) -> ReconcileFuture<'a> {
+        Box::pin(async { ReconcilePassSummary::default() })
+    }
 
     /// The identities the SFU itself reports as currently connected to
     /// `call_id`. `Some(vec![])` means the SFU confirmed nobody is

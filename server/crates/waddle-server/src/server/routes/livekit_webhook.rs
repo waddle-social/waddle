@@ -155,12 +155,21 @@ async fn livekit_webhook_handler(
     //   instead of being routed on one tenant's secret and applied to
     //   another's room.
     let peeked_room = peek_unverified_room_name(&body);
-    let secret = sfu.webhook_secret_for_room(
-        peeked_room
-            .as_deref()
-            .and_then(CallRoomOwner::parse)
-            .as_ref(),
-    );
+    let secret = match peeked_room
+        .as_deref()
+        .and_then(|room| CallId::try_new(room).ok())
+    {
+        Some(call_id) => match sfu.webhook_secret_for_call(&call_id) {
+            Some(secret) => secret,
+            None => return StatusCode::SERVICE_UNAVAILABLE,
+        },
+        None => sfu.webhook_secret_for_room(
+            peeked_room
+                .as_deref()
+                .and_then(CallRoomOwner::parse)
+                .as_ref(),
+        ),
+    };
 
     let auth = headers
         .get(axum::http::header::AUTHORIZATION)

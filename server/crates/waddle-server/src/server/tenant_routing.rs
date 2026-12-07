@@ -719,6 +719,12 @@ impl TenantHostResolver {
     /// Atomically replace the active routing table.
     pub fn replace_table(&self, next: TenantRoutingTable) {
         if let Ok(mut guard) = self.table.write() {
+            // SFU key rotation is prepared while candidates are validated,
+            // but the serving provider is changed only once this table is
+            // actually accepted for publication.
+            for sfu in next.sfus.values() {
+                sfu.activate();
+            }
             *guard = Arc::new(next);
         } else {
             error!("TenantHostResolver lock poisoned; refusing to recover poisoned state");
@@ -1573,6 +1579,38 @@ impl TenantHostResolver {
         }
     }
 
+    /// Secrets can rotate without changing the manifest bytes. A full scan
+    /// re-reads the files of currently serving SFUs and stages valid changes
+    /// through the same routing-table publication as a manifest update.
+    fn has_rotated_sfu_credentials(&self, set: &ManifestSet) -> bool {
+        if self
+            .reload_retry
+            .lock()
+            .map_or(true, |retry| retry.is_some())
+        {
+            return false;
+        }
+        let Ok(table) = self.snapshot() else {
+            return false;
+        };
+        set.manifests.iter().any(|manifest| {
+            let Ok(tenant) = TenantId::parse(&manifest.tenant_id) else {
+                return false;
+            };
+            let Some(previous) = table.sfus.get(&tenant) else {
+                return false;
+            };
+            let Some(spec) = manifest.calls.as_ref().and_then(|calls| calls.sfu.as_ref()) else {
+                return false;
+            };
+            // An invalid or temporarily absent file is not a successful
+            // rotation. An explicit manifest update still follows the existing
+            // validation/rejection path; a periodic scan retries valid files.
+            sfu_config_from_spec(&self.sfu_environment, &tenant, spec)
+                .is_ok_and(|config| !previous.runs(&config))
+        })
+    }
+
     /// Treat the directory whose digest is `digest` as not yet applied:
     /// the reloader retries it with a growing delay.
     pub(crate) fn note_reload_failure(&self, digest: Option<[u8; 32]>) {
@@ -1853,7 +1891,8 @@ impl TenantsReloader {
         }
         let scan = self.scanner.scan(&self.dir, full).await?;
         let current_digest = scan.as_ref().map(|scan| scan.digest);
-        if resolver.reload_not_due(current_digest, self.last_digest) {
+        let not_due = resolver.reload_not_due(current_digest, self.last_digest);
+        if not_due && !full {
             return Ok(TenantsReloadOutcome::Unchanged);
         }
         let Some(scan) = scan else {
@@ -1863,6 +1902,9 @@ impl TenantsReloader {
             return Ok(TenantsReloadOutcome::Unchanged);
         };
         let set = scan.into_set();
+        if not_due && !resolver.has_rotated_sfu_credentials(&set) {
+            return Ok(TenantsReloadOutcome::Unchanged);
+        }
         let digest = set.digest;
         match reload_manifest_set(
             &set,

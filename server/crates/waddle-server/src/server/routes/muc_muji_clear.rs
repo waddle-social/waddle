@@ -61,7 +61,7 @@ pub(crate) async fn clear_muji_presence_only(
         .protocol
         .call_teardown_executor
         .as_ref()
-        .map(|executors| executors.for_call(&call_id))
+        .and_then(|executors| executors.for_call(&call_id))
     else {
         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
     };

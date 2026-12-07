@@ -250,7 +250,7 @@ async fn drain_store_at(
             .protocol
             .call_teardown_executor
             .as_ref()
-            .map(|executors| executors.for_call(&job.intent.call_id));
+            .and_then(|executors| executors.for_call(&job.intent.call_id));
         match execute_intent(state, executor.as_ref(), &job.intent).await {
             IntentExecution::Done => {
                 if store.mark_done(&job).await? {
