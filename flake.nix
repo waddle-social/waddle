@@ -1299,17 +1299,6 @@
           clippyExtraArgs = "--all-targets -- -D warnings";
           doctestCargoArgs = "--locked --workspace --all-features --exclude waddle-server";
           doctestExtraArgs = "--doc";
-          clippyMemberArtifacts = mkMemberLayers {
-            inherit craneLib lib;
-            pname = "waddle-server-clippy";
-            cargoArtifacts = workspaceAllFeaturesArtifacts;
-            args = baseArgs // {
-              CARGO_PROFILE = "ci-test";
-              CARGO_BUILD_JOBS = "1";
-              nativeBuildInputs = baseArgs.nativeBuildInputs ++ [ craneLib.clippy ];
-            };
-            buildPhaseCargoCommand = "cargoWithProfile clippy ${clippyCargoArgs} ${clippyExtraArgs}";
-          };
           # Warm doctests for base members only; waddle-server edits do not
           # invalidate either doctestBaseArtifacts or waddle-server-doctest.
           doctestBaseArtifacts = mkMemberLayers {
@@ -1422,7 +1411,9 @@
               CARGO_PROFILE = "ci-test";
               # The server library and its test build each need several GiB.
               CARGO_BUILD_JOBS = "1";
-              cargoArtifacts = clippyMemberArtifacts;
+              # No member layers: substituted layers fail to resolve the
+              # workspace crates (E0463), as in waddle-server-default-test.
+              cargoArtifacts = workspaceAllFeaturesArtifacts;
               cargoExtraArgs = clippyCargoArgs;
               cargoClippyExtraArgs = clippyExtraArgs;
               preBuild = baseArgs.preBuild + ''
