@@ -107,9 +107,9 @@ impl ExtensionHostAdapter {
         let offered_id = response.stanza_id.clone().ok_or_else(|| {
             ExtensionHostAdapterError::Protocol("host message has no offered stanza id".to_owned())
         })?;
-        let authority = &self.state.deps.protocol.ingress;
         let provider = invocation.kind == InvocationKind::ProviderWebhook;
         let tenant = self.invocation_tenant(invocation)?;
+        let authority = self.state.ingress_for(&tenant);
         if !tenant.is_muc(room.domain()) {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         }

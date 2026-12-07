@@ -670,7 +670,8 @@ pub(crate) async fn reconcile_groupchat_notification_recovery(
     recovery: &waddle_xmpp::inbox::storage::GroupchatNotificationRecovery,
 ) -> Result<RecoverySweepOutcome, IngressUowError> {
     use crate::ingress::{RecoveryPolicyDecision, RecoveryPreparation, RecoverySweepOutcome};
-    let authority = &state.deps.protocol.ingress;
+    // The inbox owner's tenant holds the recovery row (ADR-0022).
+    let authority = state.ingress_of(&recovery.key.recipient);
     let preparation = authority.prepare_notification_recovery(recovery).await?;
     let RecoveryPreparation::Ready {
         envelope,

@@ -91,12 +91,9 @@ async fn due_rooms(
     observer: &ConfiguredRoomObserver,
     after: Option<&BareJid>,
 ) -> Result<Vec<BareJid>, ObservationRuntimeError> {
-    let mut tx = state
-        .deps
-        .protocol
-        .ingress
-        .observation_transaction()
-        .await?;
+    // The MUC service's tenant holds its rooms' observations (ADR-0022).
+    let authority = state.ingress_of(&BareJid::from_parts(None, muc_domain));
+    let mut tx = authority.observation_transaction().await?;
     let rooms = RoomObservationRepository::due_rooms(
         &mut tx,
         muc_domain,
@@ -135,7 +132,7 @@ async fn process_room(
         return Ok(false);
     }
     super::publication::publish_pending(state, subscription).await?;
-    let authority = &state.deps.protocol.ingress;
+    let authority = state.ingress_of(&subscription.room);
     let work = crate::ingress_uow::run_with_retry(5, || async {
         let mut tx = authority.observation_transaction().await?;
         let work =
@@ -188,12 +185,8 @@ pub(super) async fn persist_outcome(
     outcome: &waddle_extensions::RoomObservationOutcome,
 ) -> Result<bool, ObservationRuntimeError> {
     crate::ingress_uow::run_with_retry(5, || async {
-        let mut tx = state
-            .deps
-            .protocol
-            .ingress
-            .observation_transaction()
-            .await?;
+        let authority = state.ingress_of(&work.subscription.room);
+        let mut tx = authority.observation_transaction().await?;
         let saved =
             RoomObservationRepository::finish(&mut tx, work, outcome, crate::time::now_ms())
                 .await?;

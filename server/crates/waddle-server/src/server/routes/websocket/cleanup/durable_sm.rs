@@ -167,10 +167,8 @@ pub(super) async fn settle_owned_session(
     )
     .await;
     let stream_id = SmSessionId::new(owner.session().as_uuid().to_string());
-    if !state
-        .deps
-        .protocol
-        .ingress
+    if !conn
+        .ingress(state)
         .wait_for_stream_idle(&stream_id, INGRESS_IDLE_TIMEOUT)
         .await
     {
@@ -263,10 +261,8 @@ async fn end_session(
             // it waits for admitted ingress work; a stream that stays busy
             // is settled by the janitor instead.
             let stream_id = SmSessionId::new(owner.session().as_uuid().to_string());
-            if state
-                .deps
-                .protocol
-                .ingress
+            if conn
+                .ingress(state)
                 .wait_for_stream_idle(&stream_id, INGRESS_IDLE_TIMEOUT)
                 .await
             {
@@ -475,7 +471,7 @@ pub(super) async fn settle_terminal_session(
         // present and still occupies its rooms.
         cleanup_invalidated_detached_session(state, detached, None).await;
     } else {
-        retire_ingress_stream(state, &stream_id).await;
+        retire_ingress_stream(&state.ingress_of(&record.full_jid.to_bare()), &stream_id).await;
     }
     state
         .deps

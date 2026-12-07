@@ -389,15 +389,11 @@ async fn enqueue_xep0357_notification_candidate_from_committed_archive(
 
 async fn recover_canonical_pending_notification(
     state: &WebSocketState,
+    ingress: &crate::ingress::IngressAuthority,
     row: &waddle_xmpp::pending_delivery::PendingRow,
 ) -> NotificationCandidateQueueOutcome {
     let recovered = async {
-        let preparation = state
-            .deps
-            .protocol
-            .ingress
-            .prepare_pending_notification_recovery(row)
-            .await?;
+        let preparation = ingress.prepare_pending_notification_recovery(row).await?;
         let crate::ingress_uow::PendingNotificationPreparation::Ready(preparation) = preparation
         else {
             return Ok(RecoverySweepOutcome::CanonicalGone);
@@ -427,10 +423,7 @@ async fn recover_canonical_pending_notification(
             PreparedOfflineNotification::Suppressed => RecoveryPolicyDecision::Suppressed,
             PreparedOfflineNotification::RetryLater => RecoveryPolicyDecision::RetryLater,
         };
-        state
-            .deps
-            .protocol
-            .ingress
+        ingress
             .settle_pending_notification_recovery(&preparation, policy)
             .await
     }
@@ -839,8 +832,15 @@ pub(crate) async fn reconcile_xep0357_notification_candidates_for_sweep(
     let mut total = super::NotificationRecoverySweepOutcome::default();
     for (tenant_id, storage) in crate::server::tenant_sweeps::served_pending_storages(state) {
         let mut tenant_cursor = cursor.tenants.remove(&tenant_id).unwrap_or_default();
+        // The tenant's own authority recovers its canonical rows (ADR-0022).
+        let ingress = state.ingress_for(
+            &state
+                .tenant_by_id(&tenant_id)
+                .unwrap_or_else(|| state.default_tenant()),
+        );
         let outcome = reconcile_xep0357_pending_storage(
             state,
+            &ingress,
             storage.as_ref(),
             batch_size,
             &mut tenant_cursor,
@@ -855,6 +855,7 @@ pub(crate) async fn reconcile_xep0357_notification_candidates_for_sweep(
 
 async fn reconcile_xep0357_pending_storage(
     state: &WebSocketState,
+    ingress: &crate::ingress::IngressAuthority,
     pending_storage: &dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage,
     batch_size: usize,
     cursor: &mut StoragePendingCursor,
@@ -906,7 +907,7 @@ async fn reconcile_xep0357_pending_storage(
             continue;
         };
         let outcome = match pending_storage.notification_custody_mode() {
-            waddle_xmpp::pending_delivery::storage::PendingNotificationCustodyMode::CanonicalRequired => recover_canonical_pending_notification(state, &row).await,
+            waddle_xmpp::pending_delivery::storage::PendingNotificationCustodyMode::CanonicalRequired => recover_canonical_pending_notification(state, ingress, &row).await,
             waddle_xmpp::pending_delivery::storage::PendingNotificationCustodyMode::NoncanonicalMemory => enqueue_xep0357_notification_candidate_from_committed_archive(state, &row.recipient, archive_stanza_id, row.original_receipt_at).await,
         };
         match outcome {

@@ -271,14 +271,9 @@ where
     )
     .await;
     if matches!(report.outcome, BatchWriteOutcome::Continue) {
+        let ingress = conn.ingress(state);
         for ingress_report in &mut responses.ingress_reports {
-            if let Err(error) = state
-                .deps
-                .protocol
-                .ingress
-                .complete_frame_obligations(ingress_report)
-                .await
-            {
+            if let Err(error) = ingress.complete_frame_obligations(ingress_report).await {
                 warn!(%error, "Failed to receipt written ingress response frames");
             }
         }
@@ -290,15 +285,10 @@ where
 /// retries run independently of this socket; success means the authority now
 /// owns the proofs, so the replay entry can be dropped.
 pub(super) async fn complete_replayed_ingress_receipts(
-    state: &WebSocketState,
+    ingress: &std::sync::Arc<crate::ingress::IngressAuthority>,
     receipts: &[waddle_xmpp::stream_management::SmIngressFrameReceipt],
 ) -> bool {
-    state
-        .deps
-        .protocol
-        .ingress
-        .retry_frame_receipts(receipts)
-        .await
+    ingress.retry_frame_receipts(receipts).await
 }
 
 pub(super) async fn write_response_batch_report_with_admission<S, SE, R, RE, F>(
@@ -355,7 +345,7 @@ where
     let mut accepted_frame_indices = Vec::new();
     let mut written_frame_count = 0usize;
     let mut durable_custody_count = 0usize;
-    complete_replayed_ingress_receipts(state, &[]).await;
+    complete_replayed_ingress_receipts(&conn.ingress(state), &[]).await;
     let mut frames = frames.into_iter().enumerate();
     if !batch_authoritative(authority) {
         accepted_frame_indices.extend(record_remaining_for_replay_indexed(conn, frames, policy));
@@ -701,7 +691,7 @@ where
             };
         }
         written_frame_count += 1;
-        complete_replayed_ingress_receipts(state, &replayed_receipts).await;
+        complete_replayed_ingress_receipts(&conn.ingress(state), &replayed_receipts).await;
         if request_ack {
             if !batch_authoritative(authority) {
                 accepted_frame_indices
@@ -899,8 +889,10 @@ where
                         "Dropping oversized inbound frame during send-window pause"
                     );
                 } else if let Some(h) = parse_sm_ack_h(text.as_str()) {
+                    let ingress = conn.ingress(state);
                     let responses = apply_sm_ack_with_fence(
                         state,
+                        &ingress,
                         &mut conn.sm_state,
                         &mut conn.phase,
                         h,
@@ -953,8 +945,9 @@ where
                     if !batch_authoritative(authority) {
                         return SendWindowOutcome::AuthorityRevoked;
                     }
+                    let ingress = conn.ingress(state);
                     if super::stream_management::flush_ingress_checkpoint(
-                        state,
+                        &ingress,
                         &conn.sm_state,
                         &mut conn.sm_inbound_completion,
                     )
@@ -1038,8 +1031,9 @@ where
             return Err(SendWindowOutcome::AuthorityRevoked);
         }
         conn.deferred_inbound.remove(index);
+        let ingress = conn.ingress(state);
         super::stream_management::flush_ingress_checkpoint(
-            state,
+            &ingress,
             &conn.sm_state,
             &mut conn.sm_inbound_completion,
         )
@@ -1300,8 +1294,10 @@ where
                     // frames and flip the phase to Closing instead of
                     // purging the replay queue. Write them and end the
                     // batch — the connection is terminating.
+                    let ingress = conn.ingress(state);
                     let responses = apply_sm_ack_with_fence(
                         state,
+                        &ingress,
                         &mut conn.sm_state,
                         &mut conn.phase,
                         h,

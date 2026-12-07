@@ -305,7 +305,11 @@ async fn receipt_boundary_case(state: Arc<WebSocketState>, boundary: ReceiptBoun
             // tick on the shared authority still settles the retained proof.
             conn.sm_state = Default::default();
             assert!(
-                super::super::batch_write::complete_replayed_ingress_receipts(&state, &[]).await
+                super::super::batch_write::complete_replayed_ingress_receipts(
+                    &conn.ingress(&state),
+                    &[]
+                )
+                .await
             );
             assert_eq!(conn.sm_state.queue_len(), 0);
         }
@@ -314,7 +318,7 @@ async fn receipt_boundary_case(state: Arc<WebSocketState>, boundary: ReceiptBoun
             // Exercise the admission gate shared by resume.h and live ACK.
             assert!(
                 super::super::stream_management::complete_acknowledged_ingress_receipts(
-                    &state,
+                    &conn.ingress(&state),
                     &conn.sm_state,
                     1,
                 )

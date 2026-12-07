@@ -704,6 +704,7 @@ async fn handle_xmpp_frame_impl(
     let muc_domain = tenant.services().muc.clone();
 
     let stream_open_committed = conn.stream_open_handled;
+    let ingress = conn.ingress(state);
     let WsConnState {
         connection_ref: _,
         binding_ref,
@@ -777,6 +778,7 @@ async fn handle_xmpp_frame_impl(
             blocklist_interested,
             pending_sm_enable_commit,
             durable_sm,
+            ingress,
         };
         return match await_control_stage(
             admission,
@@ -1681,6 +1683,9 @@ async fn dispatch_authoritative_message(
         .map(waddle_xmpp::pending_delivery::SmSessionId::new);
     let fence = conn.sm_ingress_fence.clone();
     let resumable = conn.sm_state.is_resumable();
+    // The connection's tenant's authority commits the message and executes
+    // the decision it returns: one authority for both (ADR-0022).
+    let ingress = conn.ingress(state);
     let deps = super::interpret_loop::build_interpret_deps(
         state,
         conn.authenticated_session
@@ -1696,10 +1701,7 @@ async fn dispatch_authoritative_message(
             let _ = fence;
             let sequence = sequence.ok_or(IngressDecisionClass::Storage)?;
             let stream_id = stream_id.as_ref().ok_or(IngressDecisionClass::Storage)?;
-            let sm_ingress_id = state
-                .deps
-                .protocol
-                .ingress
+            let sm_ingress_id = ingress
                 .lookup_stream(stream_id)
                 .await
                 .map_err(|_| IngressDecisionClass::Storage)?
@@ -1815,7 +1817,7 @@ async fn dispatch_authoritative_message(
                 conn.ingress_generation,
             ),
         };
-        Ok::<_, IngressDecisionClass>(state.deps.protocol.ingress.commit(&submission).await)
+        Ok::<_, IngressDecisionClass>(ingress.commit(&submission).await)
     });
     let (result, revoked) = match admission {
         Some((permit, shutdown)) => {
@@ -1910,11 +1912,7 @@ async fn dispatch_authoritative_message(
     // Phase C owns its budget, including admission waits; cancellation cannot
     // revoke the disposition that was settled immediately after commit.
     let mut batch = execute_committed_message(
-        state
-            .deps
-            .protocol
-            .ingress
-            .execute(&decision, &ImmediateSink, &deps),
+        ingress.execute(&decision, &ImmediateSink, &deps),
         std::time::Duration::from_secs(5),
     )
     .await;

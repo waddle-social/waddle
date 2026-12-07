@@ -149,7 +149,7 @@ async fn observe_room(
     _error_request: Box<xmpp_parsers::message::Message>,
 ) -> EffectOutcome {
     if let Some(state) = deps.web_socket_state {
-        if let Some(actors) = state.deps.protocol.ingress.room_observers() {
+        if let Some(actors) = state.ingress_of(&room).room_observers() {
             actors.notify_room(state, &room, &plugin).await;
         }
     }

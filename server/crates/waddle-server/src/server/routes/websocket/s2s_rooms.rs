@@ -290,7 +290,10 @@ pub(crate) fn host_rooms_carrying(
         .protocol
         .connection_registry
         .set_foreign_delivery(Arc::new(SeatDelivery(router.clone())));
-    let gate = state.deps.protocol.ingress.host_grant_gate();
+    // The S2S router is the process's, so its seats attach to the default
+    // tenant's gate; the gate becomes process-wide when tenants get their
+    // own ingress authorities (ADR-0022).
+    let gate = state.ingress_for(&state.default_tenant()).host_grant_gate();
     gate.attach_seat_evidence(router.seats());
     // Decisions that name a seated remote occupant (its moderator role, an
     // owner or admin standing for its account) read the seats' evidence
@@ -697,6 +700,7 @@ fn told_to_remote(feature: &str) -> bool {
 /// the whole.
 pub(crate) async fn settle_answered(
     state: &Arc<WebSocketState>,
+    ingress: &crate::ingress::IngressAuthority,
     batch: ResponseBatch,
 ) -> Option<Vec<Stanza>> {
     let ResponseBatch {
@@ -707,12 +711,7 @@ pub(crate) async fn settle_answered(
     } = batch;
     let stanzas: Option<Vec<Stanza>> = frames.into_iter().map(stanza_of).collect();
     for report in &mut ingress_reports {
-        let completed = state
-            .deps
-            .protocol
-            .ingress
-            .complete_frame_obligations(report)
-            .await;
+        let completed = ingress.complete_frame_obligations(report).await;
         if completed.is_err() {
             tracing::warn!("recording a remote principal's answered room request failed");
         }
@@ -1303,7 +1302,9 @@ impl Asked<'_> {
     /// other occupants' connections to take their copies, so it is settled
     /// off the room's request order.
     async fn answered(&self, batch: ResponseBatch) -> RoomReplies {
-        match settle_answered(self.state, batch).await {
+        // The tenant of the room or service asked holds its obligations.
+        let ingress = self.state.ingress_of(&self.to.to_bare());
+        match settle_answered(self.state, &ingress, batch).await {
             Some(stanzas) => RoomReplies::of(stanzas),
             // The request may have been applied, and its answer cannot be
             // given in full.
@@ -1497,7 +1498,7 @@ impl Asked<'_> {
             digest_input,
             connection_generation: TransportGeneration::Host,
         };
-        let authority = &self.state.deps.protocol.ingress;
+        let authority = self.state.ingress_of(&room);
         // From here the room may accept the message: one the router gives
         // up on is no longer answered with an error.
         self.request.taken.take();

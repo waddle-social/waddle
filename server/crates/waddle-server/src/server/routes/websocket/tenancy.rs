@@ -27,6 +27,7 @@ use waddle_xmpp::protocol::handlers::jingle::MIXER_LOCALPART;
 use super::state::XmppServiceDomains;
 use super::WebSocketState;
 use crate::destination::{Destination, ServedDomains};
+use crate::ingress::IngressAuthority;
 use crate::s2s::route::ServedTenants;
 use crate::server::tenant_routing::{ResolvedTenant, TenantRoutingTable};
 
@@ -407,6 +408,42 @@ impl WebSocketState {
             .unwrap_or_else(|| Arc::clone(&self.deps.protocol.pending_delivery_storage))
     }
 
+    /// The ingress authority of `tenant`: the authority that commits its
+    /// stanzas, fences its streams and delivers its effects. Every tenant
+    /// shares the deployment's authority until a tenant with its own
+    /// services gets its own, which replaces it here (ADR-0022).
+    pub(crate) fn ingress_for(&self, _tenant: &TenantContext) -> Arc<IngressAuthority> {
+        Arc::clone(&self.deps.protocol.ingress)
+    }
+
+    /// The ingress authority of the tenant `address` is at (the default
+    /// tenant's for an address at none, like [`Self::tenant_of`]).
+    pub(crate) fn ingress_of(&self, address: &BareJid) -> Arc<IngressAuthority> {
+        self.ingress_for(&self.tenant_of(address))
+    }
+
+    /// Each served tenant's ingress authority, one entry per distinct
+    /// authority: tenants still on the deployment's share one. Never empty.
+    /// For process-wide work over every authority, such as a retirement
+    /// sweep or the shutdown drain (ADR-0022).
+    pub(crate) fn served_ingress(&self) -> Vec<(TenantId, Arc<IngressAuthority>)> {
+        let mut ids = self.deps.app_state.tenant_runtimes.tenant_ids();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let default = self.default_tenant();
+        let mut out: Vec<(TenantId, Arc<IngressAuthority>)> =
+            vec![(default.tenant_id().clone(), self.ingress_for(&default))];
+        for id in ids {
+            let Some(tenant) = self.tenant_by_id(&id) else {
+                continue;
+            };
+            let authority = self.ingress_for(&tenant);
+            if !out.iter().any(|(_, seen)| Arc::ptr_eq(seen, &authority)) {
+                out.push((id, authority));
+            }
+        }
+        out
+    }
+
     /// The tenant of the session bound as `session`, or the default tenant
     /// for a request no session made.
     pub(crate) fn session_tenant(&self, session: Option<&jid::FullJid>) -> TenantContext {
@@ -644,6 +681,22 @@ mod own_services_tests {
         // An address at no tenant is the default tenant's, explicitly.
         let stranger = BareJid::new("bob@elsewhere.example").expect("stranger");
         assert!(Arc::ptr_eq(&state.db_of(&stranger), &own.db));
+    }
+
+    /// Until tenants get their own ingress authorities, every tenant
+    /// resolves the deployment's, which is served once (ADR-0022).
+    #[tokio::test]
+    async fn every_tenant_resolves_the_deployment_ingress_authority() {
+        let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
+        let default = state.default_tenant();
+        let account = BareJid::new(&format!("alice@{}", default.domain())).expect("account");
+        let shared = &state.deps.protocol.ingress;
+        assert!(Arc::ptr_eq(&state.ingress_for(&default), shared));
+        assert!(Arc::ptr_eq(&state.ingress_of(&account), shared));
+        let served = state.served_ingress();
+        assert_eq!(served.len(), 1);
+        assert_eq!(&served[0].0, default.tenant_id());
+        assert!(Arc::ptr_eq(&served[0].1, shared));
     }
 }
 
