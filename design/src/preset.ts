@@ -798,7 +798,10 @@ export const waddlePreset = definePreset({
             gap: '2.5',
             minHeight: 'rowH',
             px: '2.5',
+            border: 0,
             borderRadius: 'control',
+            // Rows are links and buttons; reset here so hover and current backgrounds still apply.
+            bg: 'transparent',
             color: 'fg.muted',
             textDecoration: 'none',
             textStyle: 'sidebar',
