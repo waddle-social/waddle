@@ -449,6 +449,13 @@ extension SessionCoordinator {
         return selfOccupant(in: conversation.jid)?.canModerate == true
     }
 
+    /// XEP-0045 §7.5: a visitor has no voice, so a moderated room refuses
+    /// its messages. Unknown (not yet joined) is not "no voice".
+    public func hasNoVoice(in conversation: ConversationID) -> Bool {
+        guard conversation.isRoom else { return false }
+        return selfOccupant(in: conversation.jid)?.role == .visitor
+    }
+
     // MARK: - Typing (XEP-0085)
 
     /// Call on every composer edit. Sends `composing` once, then `paused`

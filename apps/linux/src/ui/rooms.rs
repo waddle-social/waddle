@@ -224,6 +224,9 @@ impl WaddleWindow {
                 }
             }
         }
+        if own {
+            self.refresh_composer();
+        }
         if own && presence.muc_destroyed {
             let name = self
                 .imp()
@@ -239,7 +242,7 @@ impl WaddleWindow {
         }
     }
 
-    fn standing_in(&self, room: &str) -> Standing {
+    pub(super) fn standing_in(&self, room: &str) -> Standing {
         self.imp()
             .rooms
             .borrow()
