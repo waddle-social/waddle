@@ -88,17 +88,15 @@ pub(crate) async fn register_extension_commands(
     command_registry
         .register(INVOKE_COMMAND_NODE, "Invoke extension action", move |ctx| {
             let manager = Arc::clone(&launch_manager);
-            // The tenant's own PubSub store when it has one, read when the
-            // command runs: the tenant may open its services after install.
-            let storage = crate::server::tenant_background::pubsub_storage_for_tenant(
-                &launch_app_state,
-                &launch_tenant,
-                &launch_storage,
-            );
+            let storage =
+                tenant_command_storage(&launch_app_state, &launch_tenant, &launch_storage);
             let owner = launch_owner.clone();
             let app_state = Arc::clone(&launch_app_state);
             let muc_domain = launch_muc_domain.clone();
             async move {
+                let Some(storage) = storage else {
+                    return unserved_tenant_command();
+                };
                 let submitted_form = ctx.command.form.as_ref();
                 let fields = extension_command_fields(submitted_form);
                 let Some(plugin) = extension_field_value(&fields, "plugin")
@@ -212,17 +210,16 @@ pub(crate) async fn register_extension_commands(
         command_registry
             .register(registered_node.clone(), registered_name, move |ctx| {
                 let manager = Arc::clone(&manager);
-                let storage = crate::server::tenant_background::pubsub_storage_for_tenant(
-                    &app_state,
-                    &tenant_id,
-                    &fallback_storage,
-                );
+                let storage = tenant_command_storage(&app_state, &tenant_id, &fallback_storage);
                 let owner = owner.clone();
                 let app_state = Arc::clone(&app_state);
                 let muc_domain = muc_domain.clone();
                 let registered_node = registered_node.clone();
                 let command_plugin_id = command_plugin_id.clone();
                 async move {
+                    let Some(storage) = storage else {
+                        return unserved_tenant_command();
+                    };
                     let waddle_id = match WaddleId::try_new(ctx.from.to_string()) {
                         Ok(value) => value,
                         Err(error) => {
@@ -359,6 +356,30 @@ fn extension_field_value(
         .find(|field| field.name.as_str() == name)
         .and_then(|field| field.values.first())
         .map(|value| value.as_str().to_string())
+}
+
+/// The PubSub storage an extension command of `tenant_id` acts on, read
+/// when the command runs: the tenant may open its services after install.
+/// A tenant this process no longer serves has none
+/// ([`unserved_tenant_command`]) rather than another tenant's storage.
+fn tenant_command_storage(
+    app_state: &AppState,
+    tenant_id: &waddle_broker_core::identity::TenantId,
+    deployment: &Arc<dyn PubSubStorage>,
+) -> Option<Arc<dyn PubSubStorage>> {
+    let storage = crate::server::tenant_background::pubsub_storage_for_tenant(
+        app_state, tenant_id, deployment,
+    );
+    if storage.is_none() {
+        tracing::warn!(%tenant_id, "Refused an extension command of a tenant this process does not serve");
+    }
+    storage
+}
+
+/// A command of a tenant this process no longer serves does not exist
+/// (XEP-0050 `<item-not-found/>`).
+fn unserved_tenant_command() -> waddle_xmpp::commands::CommandResult {
+    waddle_xmpp::commands::CommandResult::Error(waddle_xmpp::XmppError::item_not_found(None))
 }
 
 fn extension_warning_result(message: &str) -> waddle_xmpp::commands::CommandResult {

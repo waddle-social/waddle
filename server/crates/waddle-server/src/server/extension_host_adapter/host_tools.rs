@@ -279,9 +279,7 @@ impl ext_host::ExtensionHostTools for ExtensionHostAdapter {
             .iter()
             .map(|id| id.as_str().to_string())
             .collect::<Vec<_>>();
-        let pubsub = crate::server::tenant_sweeps::runtime_of_tenant(&self.state, tenant_id)
-            .map(|runtime| self.tenant_pubsub(&runtime))
-            .ok_or_else(|| host_tool_error(ExtensionHostAdapterError::NotAuthorized))?;
+        let pubsub = self.tenant_pubsub(tenant_id).map_err(host_tool_error)?;
         let stored = pubsub
             .get_items(&owner, node_name, request.max_items, &id_filter)
             .await
