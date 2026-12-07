@@ -16,6 +16,12 @@
 //! reference its sessions are here as well: a stream of the tenant's
 //! accounts keeps its stream-management state in the tenant's file.
 //!
+//! The tenant's ingress authority is here too, once the running server has
+//! derived it from the deployment's ([`TenantServices::ingress`]): it
+//! commits the ingress journal, the archive, the inbox, pending delivery,
+//! the stream-management appends and the receipts of the tenant's stanzas
+//! in one transaction on this database.
+//!
 //! The deployment-database outbox stores (notification candidates and
 //! outbox, call teardown, room effects) are here as well, drained per tenant.
 //!
@@ -38,6 +44,7 @@ use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxSto
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
 use crate::db::{Database, DatabaseMamStorage, DatabasePool};
 use crate::inbox::DatabaseInboxStorage;
+use crate::ingress::IngressAuthority;
 use crate::notification_outbox::{NotificationOutboxError, NotificationOutboxStore};
 use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pubsub::DatabasePubSubStorage;
@@ -116,6 +123,12 @@ pub struct TenantServices {
     pub call_teardown_outbox: Arc<CallTeardownOutboxStore>,
     /// Durable per-room mutation effects on the tenant database.
     pub room_effect_outbox: Arc<RoomEffectOutboxStore>,
+    /// The tenant's ingress authority, on this database. Derived from the
+    /// deployment's authority the first time the running server resolves
+    /// the tenant's, after the database was opened and its lineage
+    /// verified; dropped (and drained by whoever releases the tenant) with
+    /// these services.
+    ingress: std::sync::OnceLock<Arc<IngressAuthority>>,
 }
 
 impl TenantServices {
@@ -180,7 +193,28 @@ impl TenantServices {
             pubsub_storage,
             spaces_metadata_store,
             channel_space_link_store,
+            ingress: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The tenant's ingress authority, if it was derived.
+    pub(crate) fn ingress(&self) -> Option<&Arc<IngressAuthority>> {
+        self.ingress.get()
+    }
+
+    /// The tenant's ingress authority, derived from `deployment` on this
+    /// database the first time it is asked for. The answer is the authority
+    /// and whether this call derived it.
+    pub(crate) fn ingress_from(
+        &self,
+        deployment: &IngressAuthority,
+    ) -> (Arc<IngressAuthority>, bool) {
+        let mut derived = false;
+        let authority = self.ingress.get_or_init(|| {
+            derived = true;
+            Arc::new(deployment.for_tenant(self.db.global().clone()))
+        });
+        (Arc::clone(authority), derived)
     }
 }
 

@@ -79,9 +79,11 @@ pub(super) async fn execute(
     immediate.effects = &ImmediateSink;
     immediate.ingress_delivery_uow = Some(uow.clone());
     if immediate.ingress_delivery_stop.is_none() {
-        immediate.ingress_delivery_stop = immediate
-            .web_socket_state
-            .map(|state| state.deps.protocol.ingress.delivery_stop_token());
+        immediate.ingress_delivery_stop = uow.delivery_stop().or_else(|| {
+            immediate
+                .web_socket_state
+                .map(|state| state.deps.protocol.ingress.delivery_stop_token())
+        });
     }
     let mut destinations = Vec::with_capacity(resources.len());
     let mut persisted = Vec::new();

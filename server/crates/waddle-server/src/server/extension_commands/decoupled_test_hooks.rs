@@ -385,6 +385,11 @@ pub async fn build_websocket_state_for_test(
                 notification_activity,
                 sm_session_registry,
                 ingress,
+                closed_ingress: Arc::new(
+                    IngressAuthority::closed()
+                        .await
+                        .expect("closed ingress authority"),
+                ),
                 link_preview_resolves: default_link_preview_resolve_permits(),
                 caps_resolver: Arc::new(CapsResolver::default()),
                 profile_locks: Arc::new(ProfileLockMap::new()),

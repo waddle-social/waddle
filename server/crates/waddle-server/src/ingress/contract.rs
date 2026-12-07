@@ -54,8 +54,13 @@ const RESUME_CHECKPOINT_STREAM_WAIT: Duration = Duration::from_secs(1);
 
 /// Boot-owned handle. Shutdown blocks new work and joins admitted operations and GC.
 pub struct IngressAuthority {
+    /// The process's room observers, shared with every tenant authority
+    /// derived from this one.
     pub(in crate::ingress) observers:
-        std::sync::OnceLock<Arc<crate::room_observation::RoomObservationActors>>,
+        Arc<std::sync::OnceLock<Arc<crate::room_observation::RoomObservationActors>>>,
+    /// Whether this authority's drain stops the observers: only the
+    /// deployment's does, as they serve every tenant.
+    pub(in crate::ingress) owns_observers: bool,
     pub(in crate::ingress) database: Database,
     pub(in crate::ingress) uow: IngressUnitOfWork,
     pub(in crate::ingress) config: IngressConfig,
@@ -98,6 +103,11 @@ impl IngressAuthority {
         &self,
     ) -> std::sync::Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
         self.uow.host_grant_gate()
+    }
+
+    /// The unit of work this authority's transactions open on.
+    pub(crate) fn unit_of_work(&self) -> &IngressUnitOfWork {
+        &self.uow
     }
 
     pub(crate) fn notification_outbox_wake(&self) -> Arc<tokio::sync::Notify> {
@@ -216,7 +226,9 @@ impl IngressAuthority {
         lineage: LineageConfig,
     ) -> Result<Self, IngressStartupError> {
         let clustered = false;
-        let uow = IngressUnitOfWork::open(database.clone(), lineage)?;
+        let force_stop = CancellationToken::new();
+        let uow = IngressUnitOfWork::open(database.clone(), lineage)?
+            .with_delivery_stop(force_stop.clone());
         // Probe the epoch and lineage before publishing a usable authority. A
         // lineage attestation failure is not fatal at boot: the readiness gate
         // holds the node unready and every ingress transaction keeps failing
@@ -237,7 +249,6 @@ impl IngressAuthority {
         let recovery = RecoveryBinding::default();
         let gc = gc::RetentionGcCoordinator::new(database.clone(), uow.clone(), recovery.clone());
         let cancellation = CancellationToken::new();
-        let force_stop = CancellationToken::new();
         let admission = Arc::new(RwLock::new(true));
         let receipt_custody = receipt_custody::ReceiptCustody::new(
             uow.standalone_receipt_writer().clone(),
@@ -250,7 +261,8 @@ impl IngressAuthority {
             force_stop.clone(),
         ));
         Ok(Self {
-            observers: std::sync::OnceLock::new(),
+            observers: Arc::default(),
+            owns_observers: true,
             database,
             uow,
             config,
@@ -295,18 +307,20 @@ impl IngressAuthority {
 
     #[cfg(any(test, feature = "test-support"))]
     fn fixture_without_gc(database: Database, lineage: LineageConfig) -> Self {
+        let force_stop = CancellationToken::new();
         let uow = IngressUnitOfWork::open(database.clone(), lineage)
-            .expect("open test ingress unit of work");
+            .expect("open test ingress unit of work")
+            .with_delivery_stop(force_stop.clone());
         let recovery = RecoveryBinding::default();
         let admission = Arc::new(RwLock::new(true));
-        let force_stop = CancellationToken::new();
         let receipt_custody = receipt_custody::ReceiptCustody::new(
             uow.standalone_receipt_writer().clone(),
             Arc::clone(&admission),
             force_stop.clone(),
         );
         Self {
-            observers: std::sync::OnceLock::new(),
+            observers: Arc::default(),
+            owns_observers: true,
             gc: gc::RetentionGcCoordinator::new(database.clone(), uow.clone(), recovery.clone()),
             recovery,
             database,
@@ -708,7 +722,7 @@ impl IngressAuthority {
                     return false;
                 }
             }
-            if let Some(observers) = self.room_observers() {
+            if let Some(observers) = self.room_observers().filter(|_| self.owns_observers) {
                 observers.join().await;
             }
             *self.admission.write().await = false;
@@ -736,6 +750,126 @@ impl IngressAuthority {
     ) -> Result<Self, IngressStartupError> {
         config.validate()?;
         Self::finish_startup(config, database, lineage).await
+    }
+
+    /// The authority of a tenant whose stanzas commit to its own database
+    /// (ADR-0022), derived from this, the deployment's authority.
+    ///
+    /// The tenant's database is open and its lineage verified, so no startup
+    /// probe runs here; every transaction still attests against this
+    /// authority's lineage and fails closed until it verifies. It owns its
+    /// journal, its stream fences, its receipt custody and its maintenance
+    /// task (retention, recovery and repair of its rows), which starts now
+    /// on the current Tokio runtime. What is process-wide is shared with
+    /// this authority, so a binding made on either reaches both: the
+    /// recovery environment, the occupant-id secret, the host-grant gate,
+    /// the notification outbox wake, the node fatal fence and the room
+    /// observers, whose lifetime stays this authority's. Derived from a
+    /// drained authority it is born drained.
+    pub(crate) fn for_tenant(&self, database: Database) -> Self {
+        let force_stop = CancellationToken::new();
+        let uow = self
+            .uow
+            .sharing_process_parts(database.clone())
+            .with_delivery_stop(force_stop.clone());
+        let recovery = self.recovery.clone();
+        let gc = gc::RetentionGcCoordinator::new(database.clone(), uow.clone(), recovery.clone());
+        let cancellation = CancellationToken::new();
+        let admission = Arc::new(RwLock::new(true));
+        let receipt_custody = receipt_custody::ReceiptCustody::new(
+            uow.standalone_receipt_writer().clone(),
+            Arc::clone(&admission),
+            force_stop.clone(),
+        );
+        if let Some(fatal_fence) = self.receipt_custody.fatal_fence() {
+            receipt_custody.bind_fatal_fence(fatal_fence);
+        }
+        let drained = self.cancellation.is_cancelled();
+        if drained {
+            cancellation.cancel();
+            force_stop.cancel();
+        }
+        let gc_task = (!drained).then(|| {
+            tokio::spawn(gc::run_retention_gc_coordinator(
+                gc.clone(),
+                cancellation.clone(),
+                force_stop.clone(),
+            ))
+        });
+        Self {
+            observers: Arc::clone(&self.observers),
+            owns_observers: false,
+            database,
+            uow,
+            config: self.config.clone(),
+            gc,
+            recovery,
+            cancellation,
+            force_stop,
+            gc_task: Mutex::new(gc_task),
+            admission: Arc::new(RwLock::new(!drained)),
+            executing: RwLock::new(!drained),
+            clustered: self.clustered,
+            receipt_custody,
+            streams: StdMutex::new(HashMap::new()),
+            #[cfg(test)]
+            stream_wait_observer: StdMutex::new(None),
+            #[cfg(test)]
+            retirement_batch_gate: StdMutex::new(None),
+            retirement_cursor: Mutex::new(None),
+            frame_receipt_retries: StdMutex::new(
+                frame_receipt_retry::FrameReceiptRetries::default(),
+            ),
+        }
+    }
+
+    /// An authority that admits nothing, over a private throwaway database
+    /// that holds no tenant's rows: the authority of a served tenant whose
+    /// storage is not open, so its stanzas fail closed instead of reaching
+    /// another tenant's database (ADR-0022).
+    pub(crate) async fn closed() -> Result<Self, IngressStartupError> {
+        let database = Database::in_memory("closed-ingress")
+            .await
+            .map_err(IngressStartupError::Pool)?;
+        let force_stop = CancellationToken::new();
+        let uow = IngressUnitOfWork::open(database.clone(), LineageConfig::default())?
+            .with_delivery_stop(force_stop.clone());
+        let recovery = RecoveryBinding::default();
+        let admission = Arc::new(RwLock::new(false));
+        let receipt_custody = receipt_custody::ReceiptCustody::new(
+            uow.standalone_receipt_writer().clone(),
+            Arc::clone(&admission),
+            force_stop.clone(),
+        );
+        receipt_custody.close();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        force_stop.cancel();
+        Ok(Self {
+            observers: Arc::default(),
+            owns_observers: false,
+            gc: gc::RetentionGcCoordinator::new(database.clone(), uow.clone(), recovery.clone()),
+            recovery,
+            database,
+            uow,
+            config: IngressConfig::default(),
+            cancellation,
+            force_stop,
+            gc_task: Mutex::new(None),
+            admission,
+            executing: RwLock::new(false),
+            clustered: false,
+            receipt_custody,
+            streams: StdMutex::new(HashMap::new()),
+            #[cfg(test)]
+            stream_wait_observer: StdMutex::new(None),
+            #[cfg(test)]
+            retirement_batch_gate: StdMutex::new(None),
+            retirement_cursor: Mutex::new(None),
+            frame_receipt_retries: StdMutex::new(
+                frame_receipt_retry::FrameReceiptRetries::default(),
+            ),
+        })
     }
 }
 

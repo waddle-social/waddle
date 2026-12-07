@@ -51,7 +51,7 @@ async fn open_and_bootstrap(
 }
 
 /// A tenant database that is open, enrolled and attested.
-async fn open_verified(
+pub(crate) async fn open_verified(
     factory: &TenantServicesFactory,
     lineage_config: &LineageConfig,
     tenant_id: &TenantId,
@@ -213,6 +213,21 @@ impl TenantStorage {
     }
 }
 
+/// How long a released tenant's ingress authority may take to finish the
+/// work it admitted before it is stopped.
+const TENANT_INGRESS_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stop the ingress authority of a tenant whose services were released, and
+/// wait for the work it admitted, within [`TENANT_INGRESS_DRAIN`].
+pub(crate) async fn drain_tenant_ingress(tenant_id: &TenantId, services: &TenantServices) {
+    let Some(authority) = services.ingress() else {
+        return;
+    };
+    if !authority.drain_and_join(TENANT_INGRESS_DRAIN).await {
+        warn!(tenant_id = %tenant_id, "the released tenant's ingress authority did not drain in time; its unfinished work was stopped");
+    }
+}
+
 /// Opens a tenant's database into the running server state.
 struct TenantServicesProvisioner {
     state: Arc<AppState>,
@@ -240,8 +255,11 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         if *tenant_id != self.default_tenant {
-            self.state.release_tenant_services(tenant_id);
+            let held = self.state.take_tenant_services(tenant_id);
             self.state.reconcile_tenant_runtimes();
+            if let Some(services) = held {
+                drain_tenant_ingress(tenant_id, &services).await;
+            }
         }
         Ok(())
     }
@@ -257,6 +275,11 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
         } else {
             let held = self.state.take_tenant_services(&request.tenant_id);
             self.state.reconcile_tenant_runtimes();
+            // Its ingress authority stops and its admitted work finishes
+            // before the file is closed under it.
+            if let Some(services) = &held {
+                drain_tenant_ingress(&request.tenant_id, services).await;
+            }
             held
         };
         Ok(self

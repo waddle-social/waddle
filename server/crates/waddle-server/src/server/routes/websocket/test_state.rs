@@ -614,6 +614,11 @@ where
                         ingress.bind_occupant_id_secret(crate::config::test_occupant_id_secret());
                         ingress
                     },
+                    closed_ingress: Arc::new(
+                        IngressAuthority::closed()
+                            .await
+                            .expect("closed ingress authority"),
+                    ),
                     link_preview_resolves:
                         crate::server::routes::websocket::default_link_preview_resolve_permits(),
                     caps_resolver: Arc::new(

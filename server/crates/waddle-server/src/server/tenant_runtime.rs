@@ -473,17 +473,21 @@ impl AppState {
             .map_or_else(|_| HashMap::new(), |guard| guard.clone())
     }
 
-    /// Open `tenant_id`'s own database-backed services through `factory` and
-    /// give them to its runtime. The tenant must be served (the default tenant
-    /// or one of the routing table); the runtime is rebuilt on the new
-    /// services, so a consumer holding the old `Arc` keeps the shared ones.
+    /// Open `tenant_id`'s own database-backed services through `factory`,
+    /// enrolled (if it never served) and verified under this state's lineage
+    /// as at startup, and give them to its runtime. The tenant must be served
+    /// (the default tenant or one of the routing table); the runtime is
+    /// rebuilt on the new services, so a consumer holding the old `Arc`
+    /// keeps the shared ones.
     pub async fn open_tenant_services(
         &self,
         factory: &crate::server::tenant_services::TenantServicesFactory,
         tenant_id: &TenantId,
-    ) -> Result<TenantRuntimeChanges, crate::server::tenant_services::TenantServicesError> {
-        let services = Arc::new(factory.open(tenant_id).await?);
-        Ok(self.install_tenant_services(tenant_id, services))
+    ) -> anyhow::Result<TenantRuntimeChanges> {
+        let (services, _) =
+            crate::server::tenant_storage::open_verified(factory, &self.lineage_config, tenant_id)
+                .await?;
+        Ok(self.install_tenant_services(tenant_id, Arc::new(services)))
     }
 
     /// Give `tenant_id`'s runtime the already opened `services`.
@@ -495,7 +499,13 @@ impl AppState {
         if let Ok(mut guard) = self.tenant_services.write() {
             guard.insert(tenant_id.clone(), services);
         }
-        self.reconcile_tenant_runtimes()
+        let changes = self.reconcile_tenant_runtimes();
+        // A running server starts the tenant's ingress authority, and its
+        // maintenance, now rather than at the tenant's first stanza.
+        if let Some(websocket_state) = self.bound_websocket_state() {
+            websocket_state.start_tenant_ingress(tenant_id);
+        }
+        changes
     }
 
     /// The default tenant's own services: `None` on a state that runs on one
@@ -512,13 +522,9 @@ impl AppState {
             .is_ok_and(|guard| guard.contains_key(tenant_id))
     }
 
-    /// Drop `tenant_id`'s services (the database file stays); its runtime
-    /// follows the next reconcile.
-    pub(crate) fn release_tenant_services(&self, tenant_id: &TenantId) {
-        self.take_tenant_services(tenant_id);
-    }
-
-    /// [`Self::release_tenant_services`], handing back what it dropped.
+    /// Drop `tenant_id`'s services (the database file stays), handing back
+    /// what it dropped so the caller can drain its ingress authority; its
+    /// runtime follows the next reconcile.
     pub(crate) fn take_tenant_services(&self, tenant_id: &TenantId) -> Option<Arc<TenantServices>> {
         self.tenant_services
             .write()

@@ -91,6 +91,11 @@ impl ReceiptCustody {
         self.shared.fatal_fence.get().is_some()
     }
 
+    /// The bound fatal fence, for an authority that shares this one's node.
+    pub(super) fn fatal_fence(&self) -> Option<CancellationToken> {
+        self.shared.fatal_fence.get().cloned()
+    }
+
     /// Retain the complete eligible set synchronously, or reject it in full.
     /// Only the admitted live executor calls this after calculating proof for
     /// all siblings and excluding transaction-arm-owned receipts.

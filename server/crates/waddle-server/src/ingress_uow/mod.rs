@@ -263,8 +263,43 @@ impl IngressUnitOfWork {
             lineage,
             host_grant_gate: Default::default(),
             occupant_id_secret: Default::default(),
+            delivery_stop: None,
         })
     }
+
+    /// A unit of work on another tenant's database (ADR-0022) that shares
+    /// this one's process-wide parts: the lineage it attests against, the
+    /// notification outbox wake, the host-grant gate, the occupant-id secret
+    /// and whether room observation is enabled. A binding made on this one
+    /// later reaches it too. Its own is its receipt writer.
+    pub(crate) fn sharing_process_parts(&self, db: Database) -> Self {
+        let db = Arc::new(db);
+        let standalone_receipt_writer = StandaloneReceiptWriter::from_shared(Arc::clone(&db));
+        Self {
+            notification_outbox_wake: Arc::clone(&self.notification_outbox_wake),
+            observations: Arc::clone(&self.observations),
+            db,
+            standalone_receipt_writer,
+            lineage: self.lineage.clone(),
+            host_grant_gate: Arc::clone(&self.host_grant_gate),
+            occupant_id_secret: Arc::clone(&self.occupant_id_secret),
+            delivery_stop: None,
+        }
+    }
+
+    /// Stamp the token that stops live delivery of the authority this unit
+    /// of work belongs to; every clone carries it to the effects it executes.
+    pub(crate) fn with_delivery_stop(mut self, stop: tokio_util::sync::CancellationToken) -> Self {
+        self.delivery_stop = Some(stop);
+        self
+    }
+
+    /// The live-delivery stop token of the authority this unit of work
+    /// belongs to; `None` for a unit of work no authority owns.
+    pub(crate) fn delivery_stop(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.delivery_stop.clone()
+    }
+
 }
 
 /// The lineage attestation an ingress transaction runs under.
@@ -426,4 +461,7 @@ pub struct IngressUnitOfWork {
     /// refuses to run until it is, so a stanza is never rebuilt without the
     /// `<occupant-id/>` the live relay stamped. Shared by every clone.
     occupant_id_secret: Arc<std::sync::OnceLock<waddle_xmpp::xep::xep0421::OccupantIdSecret>>,
+    /// The force-stop token of the authority that owns this unit of work,
+    /// which stops the live deliveries its executions hand to sockets.
+    delivery_stop: Option<tokio_util::sync::CancellationToken>,
 }

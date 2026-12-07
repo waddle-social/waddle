@@ -1836,6 +1836,7 @@ async fn create_websocket_state(
     );
     let provider_dispatch_tasks = ProviderDispatchTracker::new();
     let ingress = open_ingress_authority(server_config, &state).await?;
+    let closed_ingress = Arc::new(IngressAuthority::closed().await?);
     let websocket_state = Arc::new(WebSocketState {
         #[cfg(feature = "test-support")]
         sasl2_test_capability: false,
@@ -1889,6 +1890,7 @@ async fn create_websocket_state(
                 notification_activity,
                 sm_session_registry,
                 ingress,
+                closed_ingress,
                 link_preview_resolves:
                     crate::server::routes::websocket::default_link_preview_resolve_permits(),
                 caps_resolver,
@@ -1943,6 +1945,10 @@ async fn create_websocket_state(
         .protocol
         .ingress
         .bind_occupant_id_secret(server_config.occupant_id_secret.clone());
+    // Each tenant opened with its own services gets its ingress authority,
+    // and the authority's maintenance, now (ADR-0022); one opened later gets
+    // it when it is installed.
+    let _ = websocket_state.served_ingress();
     room_effect_arm_supervisor.attach_drain_state(&websocket_state);
     // The revocation fence drives this replica's sweep of the rooms it
     // hosts: a seated occupant the grants no longer admit is removed.

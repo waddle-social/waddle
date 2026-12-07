@@ -432,11 +432,78 @@ impl WebSocketState {
     }
 
     /// The ingress authority of `tenant`: the authority that commits its
-    /// stanzas, fences its streams and delivers its effects. Every tenant
-    /// shares the deployment's authority until a tenant with its own
-    /// services gets its own, which replaces it here (ADR-0022).
-    pub(crate) fn ingress_for(&self, _tenant: &TenantContext) -> Arc<IngressAuthority> {
-        Arc::clone(&self.deps.protocol.ingress)
+    /// stanzas, fences its streams and delivers its effects, on the database
+    /// its stanzas are archived in (ADR-0022). The default tenant and a
+    /// tenant on the deployment's services have the deployment's; a tenant
+    /// with services of its own has its own, on its database; a served
+    /// tenant with no runtime has one that admits nothing, so its stanzas
+    /// fail closed rather than reach another tenant's database.
+    pub(crate) fn ingress_for(&self, tenant: &TenantContext) -> Arc<IngressAuthority> {
+        self.tenant_ingress(tenant)
+            .unwrap_or_else(|| Arc::clone(&self.deps.protocol.closed_ingress))
+    }
+
+    /// [`Self::ingress_for`], `None` for a tenant whose storage is not open.
+    fn tenant_ingress(&self, tenant: &TenantContext) -> Option<Arc<IngressAuthority>> {
+        let deployment = &self.deps.protocol.ingress;
+        if tenant.tenant_id() == self.default_tenant().tenant_id() {
+            return Some(Arc::clone(deployment));
+        }
+        let runtime = self.runtime_for(tenant)?;
+        let Some(services) = runtime.own_services() else {
+            return Some(Arc::clone(deployment));
+        };
+        let (authority, derived) = services.ingress_from(deployment);
+        if derived {
+            self.adopt_tenant_ingress(tenant.tenant_id(), &authority);
+        }
+        Some(authority)
+    }
+
+    /// Bring a tenant authority just derived in line with what the
+    /// deployment's was given at startup that lives on its database: the
+    /// tenant's extension grants and its configured room observers. What is
+    /// process-wide (recovery environment, occupant-id secret, host-grant
+    /// gate, observers) it already shares with the deployment's.
+    fn adopt_tenant_ingress(&self, tenant_id: &TenantId, authority: &Arc<IngressAuthority>) {
+        let Some(account_domain) = self
+            .tenant_by_id(tenant_id)
+            .map(|tenant| tenant.account_domain().clone())
+        else {
+            return;
+        };
+        let runtime = self.deps.protocol.extensions.runtime(tenant_id);
+        let authority = Arc::clone(authority);
+        let tenant_id = tenant_id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = crate::server::extension_commands::startup::sync_extension_grants(
+                &account_domain,
+                runtime
+                    .as_ref()
+                    .map(|runtime| (runtime.manager().as_ref(), runtime.muc_domain())),
+                authority.unit_of_work(),
+            )
+            .await
+            {
+                tracing::warn!(%tenant_id, %error, "failed to reconcile the extension grants of the tenant's ingress authority");
+            }
+            if let Some(runtime) = runtime.filter(|_| authority.room_observers().is_some()) {
+                if let Err(error) =
+                    crate::room_observation::sync_configured_observers(&authority, &runtime).await
+                {
+                    tracing::warn!(%tenant_id, %error, "failed to record the tenant's room observers on its ingress authority");
+                }
+            }
+        });
+    }
+
+    /// Derive `tenant_id`'s ingress authority now, if it has services of
+    /// its own: a tenant opened while the server runs starts its authority's
+    /// maintenance before its first stanza.
+    pub(crate) fn start_tenant_ingress(&self, tenant_id: &TenantId) {
+        if let Some(tenant) = self.tenant_by_id(tenant_id) {
+            let _ = self.tenant_ingress(&tenant);
+        }
     }
 
     /// The ingress authority of the tenant `address` is at (the default
@@ -446,9 +513,12 @@ impl WebSocketState {
     }
 
     /// Each served tenant's ingress authority, one entry per distinct
-    /// authority: tenants still on the deployment's share one. Never empty.
-    /// For process-wide work over every authority, such as a retirement
-    /// sweep or the shutdown drain (ADR-0022).
+    /// authority: tenants still on the deployment's share one, and a tenant
+    /// whose storage is not open has none. Never empty: the deployment's is
+    /// first. For process-wide work over every authority, such as a
+    /// retirement sweep or the shutdown drain (ADR-0022). Resolving a tenant
+    /// derives its authority, so this also starts the authority (and its
+    /// maintenance) of a tenant no stanza has reached yet.
     pub(crate) fn served_ingress(&self) -> Vec<(TenantId, Arc<IngressAuthority>)> {
         let mut ids = self.deps.app_state.tenant_runtimes.tenant_ids();
         ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -459,7 +529,9 @@ impl WebSocketState {
             let Some(tenant) = self.tenant_by_id(&id) else {
                 continue;
             };
-            let authority = self.ingress_for(&tenant);
+            let Some(authority) = self.tenant_ingress(&tenant) else {
+                continue;
+            };
             if !out.iter().any(|(_, seen)| Arc::ptr_eq(seen, &authority)) {
                 out.push((id, authority));
             }
@@ -706,10 +778,10 @@ mod own_services_tests {
         assert!(Arc::ptr_eq(&state.db_of(&stranger), &own.db));
     }
 
-    /// Until tenants get their own ingress authorities, every tenant
-    /// resolves the deployment's, which is served once (ADR-0022).
+    /// The default tenant resolves the deployment's ingress authority, which
+    /// is served once (ADR-0022).
     #[tokio::test]
-    async fn every_tenant_resolves_the_deployment_ingress_authority() {
+    async fn the_default_tenant_resolves_the_deployment_ingress_authority() {
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
         let default = state.default_tenant();
         let account = BareJid::new(&format!("alice@{}", default.domain())).expect("account");

@@ -360,9 +360,12 @@ async fn execute_effects_inner(
     let mut scoped_deps = deps.clone();
     scoped_deps.ingress_delivery_uow = Some(uow.clone());
     if scoped_deps.ingress_delivery_stop.is_none() {
-        scoped_deps.ingress_delivery_stop = scoped_deps
-            .web_socket_state
-            .map(|state| state.deps.protocol.ingress.delivery_stop_token());
+        // The authority that executes is the one whose unit of work this is.
+        scoped_deps.ingress_delivery_stop = uow.delivery_stop().or_else(|| {
+            scoped_deps
+                .web_socket_state
+                .map(|state| state.deps.protocol.ingress.delivery_stop_token())
+        });
     }
     let probe_budget = scoped_deps
         .dispatch_probe_budget

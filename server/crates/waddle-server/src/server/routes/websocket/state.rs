@@ -1658,8 +1658,15 @@ pub struct ProtocolServices {
     /// XEP-0198 detached-session registry — holds state for clients whose
     /// WebSocket has closed but may still resume within the session timeout.
     pub sm_session_registry: Arc<InMemorySmSessionRegistry>,
-    /// Durable ingress authority for message commits and SM handled-frontier writes.
+    /// Durable ingress authority for message commits and SM handled-frontier
+    /// writes: the deployment's, which the default tenant and every tenant
+    /// on the deployment's services use. A tenant with services of its own
+    /// has its own, derived from this one (ADR-0022; see
+    /// [`WebSocketState::ingress_for`](super::WebSocketState::ingress_for)).
     pub ingress: Arc<IngressAuthority>,
+    /// An authority that admits nothing: the one a served tenant whose
+    /// storage is not open resolves, so its stanzas fail closed.
+    pub(crate) closed_ingress: Arc<IngressAuthority>,
     /// Bounded admission for deferred link-preview resolver fetches
     /// (#1470). Serial frame dispatch used to throttle lookups to one in
     /// flight per connection as a side effect of blocking; once resolution
