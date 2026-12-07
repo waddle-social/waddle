@@ -2790,6 +2790,11 @@ export class BrowserXmppClient {
    * policy: never for the viewer's own domain or rooms, de-duplicated,
    * negative-cached and rate-bounded. Resolves `null` when none is learned.
    */
+  /** This account's own display name (vCard FN from its own server). */
+  async fetchOwnName(): Promise<string | null> {
+    return (await this.fetchVCard4(this.session.jid))?.fullName ?? null;
+  }
+
   async resolveDisplayName(jid: string): Promise<string | null> {
     try {
       return (await this.xmpp?.resolve_display_name?.(jid)) ?? null;

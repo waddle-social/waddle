@@ -164,6 +164,12 @@ export interface DisplayNameClient {
   /** Fetch a federated author's name from their own server (WASM policy applies). */
   resolveDisplayName?: (jid: string) => Promise<string | null>;
   isKnownMucRoom?: (bareJid: string) => boolean;
+  /**
+   * The account's own display name from its own server (vCard FN). Own
+   * messages echoed by another server's room carry no stamp, so the
+   * session learns its own name here.
+   */
+  fetchOwnName?: () => Promise<string | null | undefined>;
   addDisplayNameHandler: (handler: (bareJid: string, name: string) => void) => () => void;
 }
 
@@ -188,8 +194,19 @@ export function createDisplayNameBinding(directory: DisplayNameDirectory = displ
             isCandidate: (jid) => remoteAuthorInfo(jid) !== null,
           })
         : null;
+      if (client.bareJid && client.fetchOwnName) {
+        const self = client.bareJid;
+        const fetchOwnName = client.fetchOwnName.bind(client);
+        void fetchOwnName()
+          .then((name) => {
+            if (!disposed) directory.record(self, name);
+          })
+          .catch(() => undefined);
+      }
       directory.setMissHandler(resolver ? (jid) => resolver.request(jid) : null);
+      let disposed = false;
       unbind = () => {
+        disposed = true;
         off();
         resolver?.dispose();
         directory.setMissHandler(null);

@@ -197,3 +197,33 @@ describe("1:1 mention directory", () => {
     ]);
   });
 });
+
+describe("own display name", () => {
+  test("binding learns the session's own name from its server", async () => {
+    const directory = new DisplayNameDirectory();
+    const binding = createDisplayNameBinding(directory);
+    binding.bind({
+      bareJid: "rawkode@rawkode.academy",
+      displayName: () => undefined,
+      addDisplayNameHandler: () => () => undefined,
+      fetchOwnName: async () => "David Flanagan",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(directory.lookup("rawkode@rawkode.academy")).toBe("David Flanagan");
+    binding.unbind();
+  });
+
+  test("a name arriving after unbind is dropped", async () => {
+    const directory = new DisplayNameDirectory();
+    const binding = createDisplayNameBinding(directory);
+    binding.bind({
+      bareJid: "rawkode@rawkode.academy",
+      displayName: () => undefined,
+      addDisplayNameHandler: () => () => undefined,
+      fetchOwnName: async () => "David Flanagan",
+    });
+    binding.unbind();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(directory.lookup("rawkode@rawkode.academy")).toBeNull();
+  });
+});
