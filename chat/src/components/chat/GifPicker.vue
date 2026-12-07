@@ -67,7 +67,7 @@ watch(query, (q) => {
   debounceTimer = setTimeout(() => fetchGifs(q), 300);
 });
 
-fetchGifs(query.value);
+void fetchGifs(query.value);
 
 function selectGif(gif: GiphyGif) {
   emit("select", gif.images.original.url);

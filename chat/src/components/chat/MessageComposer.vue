@@ -751,6 +751,7 @@ const cls = {
         type="file"
         multiple
         hidden
+        aria-label="Attach files"
         :disabled="disabled || isPreparingSend"
         @change="onFileInputChange"
       />

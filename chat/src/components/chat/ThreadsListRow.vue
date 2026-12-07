@@ -125,7 +125,7 @@ const DmCallFlagIcon = computed(() => {
 
 <template>
   <article :class="rowClass">
-    <div
+    <!-- NOSONAR: mouse-only convenience; CallAnchorCard exposes keyboard-reachable Open thread and Join buttons --><div
       v-if="isCallThread && callState"
       class="call-thread-row__open"
       :class="callOpenClass"
