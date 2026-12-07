@@ -324,7 +324,7 @@ def _sqlite_index(
     index: sqlite3.Row,
     sql: str | None,
 ) -> dict[str, Any]:
-    # NOSONAR: python:S6663 does not know sqlite3.Row takes column names.
+    # Sonar false positive (python:S6663): sqlite3.Row takes column names.
     index_name: str = index["name"]  # NOSONAR
     columns = [
         {
