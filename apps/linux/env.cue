@@ -120,7 +120,10 @@ schema.#Project & {
 				set -euo pipefail
 				out="$(nix build --print-build-logs --print-out-paths --no-link ../..#linux)"
 				printf '%s\\n' "$out"
-				if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+				# PRs never write the Cachix token, so its presence marks a push run.
+				config="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/cachix/cachix.dhall"
+				echo "cachix: config=$config present=$([ -s "$config" ] && echo yes || echo no) event=${GITHUB_EVENT_NAME:-unset} ref=${GITHUB_REF:-unset}"
+				if [ -s "$config" ]; then
 				  printf '%s\\n' "$out" | cachix push waddle-social
 				fi
 				"""]
