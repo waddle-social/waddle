@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29943961,
+    "build": 29943999,
     "version": "0.1.0",
-    "length": 55240507,
-    "edSignature": "VCSx4K/3uboobLNKF79Quj/2NtTx6X+uaQ5ICz6/Wz6Bc3Dz9crckCy+srR1NXXFk2Ti1QCIXz7WD+hJULbcDQ==",
+    "length": 55245066,
+    "edSignature": "ZDl0zFP0uSz9r97fun0I2enIcn3+JuUQv+g1UiUgNBccJyRo3JKYNQ7idMB4WwqnsdZ/VToIW3lRX/4QQJrMAA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943961-ad4a964/waddle-macos.dmg",
-    "notes": "fix(chat): scope typing indicators to threads and show in-thread reply targets (#3414)",
-    "publishedAt": "2026-12-07T10:09:39.201Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29943999-d468e51/waddle-macos.dmg",
+    "notes": "feat(client): plumb the server's rejection reason through Apple and Linux clients (#3421)",
+    "publishedAt": "2026-12-07T10:47:25.987Z"
   }
 }
