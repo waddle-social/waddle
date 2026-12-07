@@ -5,7 +5,7 @@ use waddle_xmpp::inbox::storage::InboxStorage;
 use waddle_xmpp::XmppError;
 
 use crate::auth::{NativeUserStore, SessionManager};
-use crate::db::actor::{DbActor, GetDatabase};
+use crate::db::actor::DbActor;
 use crate::db::Database;
 use crate::permissions::{Object, PermissionActor, Subject};
 use crate::vcard::VCardStore;
@@ -20,6 +20,7 @@ pub struct XmppAppState {
     pub(super) native_user_store: NativeUserStore,
     pub(super) vcard_store: VCardStore,
     pub(super) global_db_actor: ActorRef<DbActor>,
+    global_db: Arc<Database>,
     pub(super) space_db_actor: Option<ActorRef<DbActor>>,
     pub(super) inbox_storage: Option<Arc<dyn InboxStorage>>,
 }
@@ -45,6 +46,7 @@ impl XmppAppState {
             native_user_store,
             vcard_store,
             global_db_actor: db_actor,
+            global_db: db,
             space_db_actor: None,
             inbox_storage: None,
         }
@@ -59,9 +61,6 @@ impl XmppAppState {
     }
 
     pub(super) async fn global_database(&self) -> Result<Database, XmppError> {
-        self.global_db_actor
-            .ask(GetDatabase)
-            .await
-            .map_err(|e| XmppError::internal(format!("Failed to access global database: {}", e)))
+        Ok(Database::clone(&self.global_db))
     }
 }

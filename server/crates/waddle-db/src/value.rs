@@ -475,12 +475,15 @@ impl Rows {
     }
 
     pub async fn next(&mut self) -> Result<Option<Row>, DatabaseError> {
-        if self.cursor >= self.rows.len() {
-            return Ok(None);
-        }
-        let row = self.rows[self.cursor].clone();
+        Ok(self.next_row())
+    }
+
+    /// The next row, for synchronous code such as a
+    /// [`Database::write`](crate::Database::write) closure.
+    pub fn next_row(&mut self) -> Option<Row> {
+        let row = self.rows.get(self.cursor)?.clone();
         self.cursor += 1;
-        Ok(Some(row))
+        Some(row)
     }
 }
 

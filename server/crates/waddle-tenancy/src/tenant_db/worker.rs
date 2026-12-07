@@ -1,5 +1,6 @@
 //! The owner thread: the only code that touches a `turso::Connection`.
 
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -13,7 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::tenant_db::blocking::block_on;
 use crate::tenant_db::error::TenantDbError;
-use crate::tenant_db::observe::{report_tx, TxEnd, TxReport};
+use crate::tenant_db::observe::{report_tx, TxEnd, TxReport, TxSite};
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
 use crate::tenant_db::value::{Row, Value};
@@ -58,6 +59,7 @@ pub(crate) struct WorkerShared {
 /// owner thread, between `BEGIN IMMEDIATE` and `COMMIT`.
 pub struct Tx<'a> {
     worker: &'a Worker,
+    statements: &'a Cell<u64>,
 }
 
 impl Tx<'_> {
@@ -67,6 +69,7 @@ impl Tx<'_> {
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<u64, TenantDbError> {
+        self.statements.set(self.statements.get() + 1);
         self.worker.raw_execute(sql, &params.into())
     }
 
@@ -76,11 +79,13 @@ impl Tx<'_> {
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<Vec<Row>, TenantDbError> {
+        self.statements.set(self.statements.get() + 1);
         self.worker.raw_query(sql, &params.into())
     }
 
     /// Run several `;`-separated statements without parameters.
     pub fn execute_batch(&mut self, sql: &str) -> Result<(), TenantDbError> {
+        self.statements.set(self.statements.get() + 1);
         self.worker.raw_batch(sql)
     }
 }
@@ -546,32 +551,84 @@ impl Worker {
         E: From<TenantDbError>,
         F: FnOnce(&mut Tx<'_>) -> Result<T, E>,
     {
-        self.check_poisoned()?;
-        self.ensure_autocommit()?;
-        self.retrying("BEGIN IMMEDIATE")?;
-        let outcome = catch_unwind(AssertUnwindSafe(|| f(&mut Tx { worker: &*self })));
-        match outcome {
+        self.run_tx_reported(None, f)
+    }
+
+    /// [`Worker::run_tx`], reporting the transaction as a write transaction
+    /// (wait, hold, statements, how it ended) against `site`, given with the
+    /// instant the caller queued it.
+    pub(crate) fn run_tx_reported<T, E, F>(
+        &mut self,
+        site: Option<(TxSite, Instant)>,
+        f: F,
+    ) -> Result<T, E>
+    where
+        E: From<TenantDbError>,
+        F: FnOnce(&mut Tx<'_>) -> Result<T, E>,
+    {
+        let mut report = site.map(|(site, queued)| TxReport {
+            site,
+            wait: Instant::now().saturating_duration_since(queued),
+            hold: Duration::ZERO,
+            statements: 0,
+            max_gap: Duration::ZERO,
+            end: TxEnd::BeginFailed,
+        });
+        let begun = self
+            .check_poisoned()
+            .and_then(|()| self.ensure_autocommit())
+            .and_then(|()| self.retrying("BEGIN IMMEDIATE"));
+        let acquired = Instant::now();
+        if let Some((report, (_, queued))) = report.as_mut().zip(site) {
+            report.wait = acquired.saturating_duration_since(queued);
+        }
+        if let Err(e) = begun {
+            if let Some(report) = &report {
+                report_tx(report);
+            }
+            return Err(e.into());
+        }
+        let statements = Cell::new(0);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            f(&mut Tx {
+                worker: &*self,
+                statements: &statements,
+            })
+        }));
+        let (result, end) = match outcome {
             Ok(Ok(value)) => {
                 if matches!(self.conn.is_autocommit(), Ok(true)) {
-                    return Err(TenantDbError::TransactionEnded.into());
-                }
-                match self.retrying("COMMIT") {
-                    Ok(()) => Ok(value),
-                    Err(e) => {
-                        self.ensure_autocommit()?;
-                        Err(e.into())
+                    (Err(TenantDbError::TransactionEnded.into()), TxEnd::Failed)
+                } else {
+                    match self.retrying("COMMIT") {
+                        Ok(()) => (Ok(value), TxEnd::Commit),
+                        Err(e) => {
+                            let restored = self.ensure_autocommit();
+                            (Err(restored.err().unwrap_or(e).into()), TxEnd::Failed)
+                        }
                     }
                 }
             }
-            Ok(Err(e)) => {
-                self.ensure_autocommit()?;
-                Err(e)
-            }
+            Ok(Err(e)) => match self.ensure_autocommit() {
+                Ok(()) => (Err(e), TxEnd::Rollback),
+                Err(poisoned) => (Err(poisoned.into()), TxEnd::Rollback),
+            },
             Err(payload) => {
-                self.ensure_autocommit()?;
-                Err(TenantDbError::Panicked(panic_message(payload.as_ref())).into())
+                let message = panic_message(payload.as_ref());
+                let error = self
+                    .ensure_autocommit()
+                    .err()
+                    .unwrap_or(TenantDbError::Panicked(message));
+                (Err(error.into()), TxEnd::Rollback)
             }
+        };
+        if let Some(mut report) = report {
+            report.hold = acquired.elapsed();
+            report.statements = statements.get();
+            report.end = end;
+            report_tx(&report);
         }
+        result
     }
 
     pub(crate) fn check_schema_version(&mut self, expected: i64) -> Result<(), TenantDbError> {

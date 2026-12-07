@@ -5,8 +5,8 @@ use tracing::{debug, instrument};
 
 use super::super::PermissionError;
 use super::types::{Object, ObjectType, Relation, Subject, SubjectType, Tuple};
-use waddle_db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne, GetDatabase, RowValues};
-use waddle_db::{db_params, row_value, Database, DatabaseError, Transaction, Value, ValueExt};
+use waddle_db::actor::{DbActor, DbExecute, DbExecuteAtomic, DbQuery, DbQueryOne, RowValues};
+use waddle_db::{db_params, row_value, Value, ValueExt};
 
 /// Storage layer for permission tuples.
 ///
@@ -221,20 +221,13 @@ impl TupleStore {
                 return Ok(!held);
             }
         };
-        // Serialize every swap on this (object, subject) family across pods:
-        // a snapshot predicate alone lets two writers that both observe an
-        // empty family insert two different relations. SQLite has a single
-        // writer, so BEGIN IMMEDIATE is that serialization; PostgreSQL takes
-        // a transaction-scoped advisory lock keyed by the family's scope.
-        let db = self
+        // One conditional statement: the snapshot predicate and the write
+        // are atomic on SQLite's single writer, with no read between them.
+        let rows = self
             .actor
-            .ask(GetDatabase)
+            .ask(DbExecute { sql, params })
             .await
             .map_err(|e| PermissionError::DatabaseError(e.to_string()))?;
-        let db_error = |e: DatabaseError| PermissionError::DatabaseError(e.to_string());
-        let mut tx = Self::begin_exclusive_relation(&db, &self.tenant_id, object, subject).await?;
-        let rows = tx.execute(&sql, params).await.map_err(db_error)?;
-        tx.commit().await.map_err(db_error)?;
         Ok(rows > 0)
     }
 
@@ -248,19 +241,16 @@ impl TupleStore {
         family: &[Relation],
         replacement: Option<&Relation>,
     ) -> Result<(), PermissionError> {
-        let db = self
-            .actor
-            .ask(GetDatabase)
-            .await
-            .map_err(|e| PermissionError::DatabaseError(e.to_string()))?;
-        let mut tx = Self::begin_exclusive_relation(&db, &self.tenant_id, object, subject).await?;
-        // Delete each member inside the same transaction; readers can observe
-        // only the old complete family or its committed replacement.
+        // Delete each member and insert the replacement in one write
+        // transaction; readers can observe only the old complete family or
+        // its committed replacement.
+        let mut statements: Vec<(String, Vec<Value>)> = Vec::with_capacity(family.len() + 1);
         for relation in family {
-            tx.execute(
+            statements.push((
                 "DELETE FROM permission_tuples WHERE tenant_id = ? AND object_type = ? \
                  AND object_id = ? AND subject_type = ? AND subject_id = ? AND relation = ? \
-                 AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))",
+                 AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))"
+                    .to_string(),
                 db_params![
                     self.tenant_id.as_str(),
                     object.object_type.to_string(),
@@ -271,15 +261,15 @@ impl TupleStore {
                     subject.relation.as_deref(),
                     subject.relation.as_deref(),
                 ],
-            )
-            .await?;
+            ));
         }
         if let Some(replacement) = replacement {
             let tuple = Tuple::new(object.clone(), replacement.clone(), subject.clone());
-            tx.execute(
+            statements.push((
                 "INSERT INTO permission_tuples (id, tenant_id, object_type, object_id, \
                  relation, subject_type, subject_id, subject_relation) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                    .to_string(),
                 db_params![
                     tuple.id,
                     self.tenant_id.as_str(),
@@ -290,21 +280,13 @@ impl TupleStore {
                     subject.id.as_str(),
                     subject.relation.as_deref(),
                 ],
-            )
-            .await?;
+            ));
         }
-        tx.commit().await?;
+        self.actor
+            .ask(DbExecuteAtomic { statements })
+            .await
+            .map_err(|e| PermissionError::DatabaseError(e.to_string()))?;
         Ok(())
-    }
-
-    async fn begin_exclusive_relation<'a>(
-        db: &'a Database,
-        _tenant_id: &str,
-        _object: &Object,
-        _subject: &Subject,
-    ) -> Result<Transaction<'a>, PermissionError> {
-        let tx = db.begin_immediate().await?;
-        Ok(tx)
     }
 
     /// Check if a specific tuple exists.

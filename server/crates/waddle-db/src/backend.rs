@@ -2,7 +2,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 
 use waddle_tenancy::tenant_db::{TenantTxHandle, TxMode, TxSite};
-use waddle_tenancy::TenantDb;
+use waddle_tenancy::{TenantDb, TenantTx};
 
 use super::{DatabaseError, IntoParams, Row, Rows, Value};
 
@@ -45,6 +45,45 @@ fn tenant_rows_to_rows(rows: Vec<waddle_tenancy::tenant_db::Row>) -> Rows {
         rows: converted,
         cursor: 0,
         column_count,
+    }
+}
+
+/// The synchronous transaction a [`Database::write`](super::Database::write)
+/// closure runs in. Statements execute on the tenant's owner thread between
+/// `BEGIN IMMEDIATE` and `COMMIT`, so they must not block on anything else.
+pub struct WriteTransaction<'a, 'b> {
+    tx: &'a mut TenantTx<'b>,
+}
+
+impl<'a, 'b> WriteTransaction<'a, 'b> {
+    pub(super) fn new(tx: &'a mut TenantTx<'b>) -> Self {
+        Self { tx }
+    }
+
+    /// Execute a statement that returns no rows; returns the rows changed.
+    pub fn execute(&mut self, sql: &str, params: impl IntoParams) -> Result<u64, DatabaseError> {
+        Ok(self.tx.execute(sql, tenant_params(params.into_params()))?)
+    }
+
+    /// Run a row-returning statement (`SELECT`, `... RETURNING`).
+    pub fn query(&mut self, sql: &str, params: impl IntoParams) -> Result<Rows, DatabaseError> {
+        Ok(tenant_rows_to_rows(
+            self.tx.query(sql, tenant_params(params.into_params()))?,
+        ))
+    }
+
+    /// The first row of a row-returning statement, if any.
+    pub fn query_one(
+        &mut self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> Result<Option<Row>, DatabaseError> {
+        Ok(self.query(sql, params)?.next_row())
+    }
+
+    /// Run several `;`-separated statements without parameters.
+    pub fn execute_batch(&mut self, sql: &str) -> Result<(), DatabaseError> {
+        Ok(self.tx.execute_batch(sql)?)
     }
 }
 

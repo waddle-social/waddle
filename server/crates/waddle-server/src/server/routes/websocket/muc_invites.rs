@@ -23,11 +23,9 @@
 //! was genuinely invited, so a late decline from them is authentic
 //! (if unusual).
 
-use crate::db::actor::GetDatabase;
-use crate::db::Value;
 use jid::BareJid;
 
-use crate::db::actor::{DbActor, DbExecute, DbQuery};
+use crate::db::actor::{ClaimMucInvite, ClaimMucInviteError, DbActor, DbExecute, DbQuery};
 use crate::db::{row_value, DatabaseError, ValueExt};
 use kameo::actor::ActorRef;
 
@@ -200,58 +198,25 @@ pub(crate) async fn claim_invite_for_message(
     message_key: waddle_xmpp::ingress::MessageKey,
     not_after: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<bool, InviteStorageError> {
-    let database = actor
-        .ask(GetDatabase)
+    actor
+        .ask(ClaimMucInvite {
+            message_key,
+            room: invite.room.clone(),
+            invitee: invite.invitee.clone(),
+            inviter: invite.inviter.clone(),
+            created_after: chrono::Utc::now() - INVITE_TTL,
+            not_after,
+        })
         .await
-        .map_err(|_| InviteStorageError::ActorUnavailable)?;
-    let mut transaction = database.begin_immediate().await?;
-    let lock = "SELECT message_key FROM ingress_messages WHERE message_key = ?";
-    if transaction
-        .query(
-            lock,
-            vec![crate::db::Value::from(message_key.to_storage().to_string())],
-        )
-        .await?
-        .next()
-        .await?
-        .is_none()
-    {
-        return Err(InviteStorageError::CanonicalMissing);
-    }
-    let identity = || -> Vec<Value> {
-        vec![
-            message_key.to_storage().to_string().into(),
-            invite.room.to_string().into(),
-            invite.invitee.to_string().into(),
-            invite.inviter.to_string().into(),
-        ]
-    };
-    let select = "SELECT claimed FROM muc_invite_claims WHERE message_key = ? AND room_jid = ? AND invitee_jid = ? AND inviter_jid = ?";
-    if let Some(row) = transaction.query(select, identity()).await?.next().await? {
-        let claimed = row.get::<i64>(0)? != 0;
-        transaction.commit().await?;
-        return Ok(claimed);
-    }
-    let mut params = vec![
-        invite.room.to_string().into(),
-        invite.invitee.to_string().into(),
-        invite.inviter.to_string().into(),
-        expiry_cutoff().into(),
-    ];
-    let delete = if let Some(not_after) = not_after {
-        params.push(not_after.to_rfc3339().into());
-        "DELETE FROM muc_pending_invites WHERE room_jid = ? AND invitee_jid = ? AND inviter_jid = ? AND created_at > ? AND created_at <= ?"
-    } else {
-        "DELETE FROM muc_pending_invites WHERE room_jid = ? AND invitee_jid = ? AND inviter_jid = ? AND created_at > ?"
-    };
-    let affected = transaction.execute(delete, params).await?;
-    let claimed = affected > 0;
-    let insert = "INSERT INTO muc_invite_claims (message_key, room_jid, invitee_jid, inviter_jid, claimed) VALUES (?, ?, ?, ?, ?)";
-    let mut params = identity();
-    params.push(claimed.into());
-    transaction.execute(insert, params).await?;
-    transaction.commit().await?;
-    Ok(claimed)
+        .map_err(|error| match error {
+            kameo::error::SendError::HandlerError(ClaimMucInviteError::CanonicalMissing) => {
+                InviteStorageError::CanonicalMissing
+            }
+            kameo::error::SendError::HandlerError(ClaimMucInviteError::Database(error)) => {
+                InviteStorageError::Database(error)
+            }
+            _ => InviteStorageError::ActorUnavailable,
+        })
 }
 
 /// Wipe every outstanding invite for `room` — the room-destroy path

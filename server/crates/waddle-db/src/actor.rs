@@ -6,7 +6,7 @@ use std::time::Instant;
 use kameo::message::Context;
 use kameo::Actor;
 
-use super::{Database, DatabaseError};
+use super::{Database, DatabaseError, TxSite};
 
 #[derive(Clone, Copy)]
 enum AuthTable {
@@ -51,19 +51,133 @@ impl DbActor {
     }
 }
 
-pub struct GetDatabase;
+/// Statements run in order inside one write transaction: all commit or none.
+/// The result holds the rows each statement changed, in order. For
+/// invariants that hold across several writes with no read between them; a
+/// transaction with reads has its own typed command.
+pub struct DbExecuteAtomic {
+    pub statements: Vec<(String, Vec<Value>)>,
+}
 
-impl kameo::message::Message<GetDatabase> for DbActor {
-    type Reply = Database;
+impl kameo::message::Message<DbExecuteAtomic> for DbActor {
+    type Reply = Result<Vec<u64>, DatabaseError>;
 
     async fn handle(
         &mut self,
-        _msg: GetDatabase,
+        msg: DbExecuteAtomic,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.touch();
-        self.db.clone()
+        // The handler's own line labels the writer metrics.
+        let result = self
+            .db
+            .write_at(TxSite::caller(), move |tx| {
+                msg.statements
+                    .into_iter()
+                    .map(|(sql, params)| tx.execute(&sql, params))
+                    .collect::<Result<Vec<u64>, DatabaseError>>()
+            })
+            .await;
+        mark_actor_result(result)
     }
+}
+
+/// Why [`ClaimMucInvite`] did not claim.
+#[derive(Debug, thiserror::Error)]
+pub enum ClaimMucInviteError {
+    /// The message's canonical ingress row does not exist, so no claim can be
+    /// retained against it.
+    #[error("canonical invitation claim identity is missing")]
+    CanonicalMissing,
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+}
+
+/// Consume a mediated invitation (XEP-0045 §7.8.2) and retain the winning
+/// canonical identity atomically. A retry is authorized only by its own
+/// journal entry, never by mere absence. Replies whether this message holds
+/// the claim.
+pub struct ClaimMucInvite {
+    pub message_key: waddle_xmpp::ingress::MessageKey,
+    pub room: jid::BareJid,
+    pub invitee: jid::BareJid,
+    pub inviter: jid::BareJid,
+    /// Invitations recorded at or before this instant have expired.
+    pub created_after: chrono::DateTime<chrono::Utc>,
+    /// Only invitations recorded at or before this instant may be claimed.
+    pub not_after: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl kameo::message::Message<ClaimMucInvite> for DbActor {
+    type Reply = Result<bool, ClaimMucInviteError>;
+
+    async fn handle(
+        &mut self,
+        msg: ClaimMucInvite,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.touch();
+        let result = self
+            .db
+            .write_at(TxSite::caller(), move |tx| claim_muc_invite(tx, msg))
+            .await;
+        if result.is_err() {
+            crate::telemetry::mark_span_error("database actor operation failed");
+        }
+        result
+    }
+}
+
+fn claim_muc_invite(
+    tx: &mut crate::WriteTransaction<'_, '_>,
+    claim: ClaimMucInvite,
+) -> Result<bool, ClaimMucInviteError> {
+    let ClaimMucInvite {
+        message_key,
+        room,
+        invitee,
+        inviter,
+        created_after,
+        not_after,
+    } = claim;
+    let key = message_key.to_storage().to_string();
+    let canonical = tx.query_one(
+        "SELECT message_key FROM ingress_messages WHERE message_key = ?",
+        vec![Value::from(key.clone())],
+    )?;
+    if canonical.is_none() {
+        return Err(ClaimMucInviteError::CanonicalMissing);
+    }
+    let identity = || -> Vec<Value> {
+        vec![
+            key.clone().into(),
+            room.to_string().into(),
+            invitee.to_string().into(),
+            inviter.to_string().into(),
+        ]
+    };
+    let select = "SELECT claimed FROM muc_invite_claims WHERE message_key = ? AND room_jid = ? AND invitee_jid = ? AND inviter_jid = ?";
+    if let Some(row) = tx.query_one(select, identity())? {
+        return Ok(row.get::<i64>(0)? != 0);
+    }
+    let mut params = vec![
+        room.to_string().into(),
+        invitee.to_string().into(),
+        inviter.to_string().into(),
+        created_after.to_rfc3339().into(),
+    ];
+    let delete = if let Some(not_after) = not_after {
+        params.push(not_after.to_rfc3339().into());
+        "DELETE FROM muc_pending_invites WHERE room_jid = ? AND invitee_jid = ? AND inviter_jid = ? AND created_at > ? AND created_at <= ?"
+    } else {
+        "DELETE FROM muc_pending_invites WHERE room_jid = ? AND invitee_jid = ? AND inviter_jid = ? AND created_at > ?"
+    };
+    let claimed = tx.execute(delete, params)? > 0;
+    let insert = "INSERT INTO muc_invite_claims (message_key, room_jid, invitee_jid, inviter_jid, claimed) VALUES (?, ?, ?, ?, ?)";
+    let mut params = identity();
+    params.push(claimed.into());
+    tx.execute(insert, params)?;
+    Ok(claimed)
 }
 
 pub struct DbExecute {
