@@ -58,9 +58,10 @@ export interface HomeAddresses {
  * services tell:
  * - `home`: on the account domain, a discovered home service or a component
  *   the home server lists;
- * - `remote`: anywhere else, once the home MUC service is known;
- * - `unknown`: anywhere else while the home MUC service is not yet
- *   discovered. Callers decide what waiting means for them: timers and
+ * - `remote`: anywhere else, once the home MUC service is known or the home
+ *   server's component list was read (an account-only tenant lists no MUC
+ *   service, so every room outside its own components is elsewhere);
+ * - `unknown`: anywhere else while neither is known. Callers decide what waiting means for them: timers and
  *   copy treat it as home, while nothing that grants a room a place in a
  *   home Space or joins it on someone else's word treats it as either.
  */
@@ -205,7 +206,8 @@ export function roomHost(roomJid: string, home: HomeAddresses): RoomHost {
   const domain = domainOf(roomJid);
   if (!canonicalDomain(domain)) return "unknown";
   if (isHomeDomain(domain, home)) return "home";
-  return home.mucService && canonicalDomain(domainOf(home.mucService)) ? "remote" : "unknown";
+  const mucKnown = !!home.mucService && !!canonicalDomain(domainOf(home.mucService));
+  return mucKnown || Array.isArray(home.components) ? "remote" : "unknown";
 }
 
 /**

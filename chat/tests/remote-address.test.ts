@@ -123,6 +123,16 @@ describe("home and remote addresses", () => {
     expect(roomHost("general@muc.other.test", HOME)).toBe("remote");
     expect(roomHost("not a jid", HOME)).toBe("unknown");
   });
+
+  test("an account-only home that lists no MUC service still tells rooms elsewhere as remote", () => {
+    const accountOnly = { accountDomain: "home.test", mucService: null, spacesService: "spaces.home.test", components: [] };
+    expect(roomHost("chat@muc.other.test", accountOnly)).toBe("remote");
+    expect(isRemoteRoomJid("chat@muc.other.test", accountOnly)).toBe(true);
+    expect(roomHost("chat@home.test", accountOnly)).toBe("home");
+    const listed = { ...accountOnly, components: ["muc.home.test"] };
+    expect(roomHost("chat@muc.home.test", listed)).toBe("home");
+    expect(roomHost("chat@muc.other.test", { ...accountOnly, components: null })).toBe("unknown");
+  });
 });
 
 describe("room ids across servers", () => {

@@ -12,6 +12,8 @@ function topologyClient(options: {
   spaceItems?: Bookmark[];
   parents?: Record<string, string>;
   serverItemsFail?: boolean;
+  /** The home server lists no components at all, as an account-only tenant. */
+  noComponents?: boolean;
   /** The home server lists the federation feature (default: it does). */
   federation?: boolean;
   /** The home server's own disco#info fails. */
@@ -24,6 +26,7 @@ function topologyClient(options: {
       if (xml.includes('xmlns="http://jabber.org/protocol/disco#items"')) {
         if (xml.includes('to="example.test"')) {
           if (options.serverItemsFail) throw new Error("server items unavailable");
+          if (options.noComponents) return discoItemsXml([]);
           return discoItemsXml([
             { jid: "spaces.example.test", name: "Spaces" },
             { jid: "muc.example.test", name: "Chatrooms" },
@@ -120,6 +123,22 @@ describe("rooms on other servers in the room list", () => {
       // Its absence is no evidence the bookmark is gone.
       expect(topology.roomCatalogComplete).toBe(false);
       expect(topology.roomReconciliationAuthority.absentRoomKeysAuthoritative).toBe(false);
+    });
+  });
+
+  test("an account-only home lists a bookmarked room elsewhere from its bookmark", async () => {
+    await withFakeDomParser(async () => {
+      const { client, sent } = topologyClient({
+        rooms: [],
+        noComponents: true,
+        userBookmarks: [{ id: "chat@muc.remote.test", name: "Chat", autojoin: true }],
+      });
+      const topology = await discoverTopology(client, "alice@example.test");
+      expect(topology.services?.mucDiscovered).toBe(false);
+      const remote = topology.rooms.find((room) => room.jid === "chat@muc.remote.test");
+      expect(remote?.remoteHost).toBe("muc.remote.test");
+      expect(remote?.autojoin).toBe(true);
+      expect(sent.some((xml) => xml.includes("remote.test"))).toBe(false);
     });
   });
 
