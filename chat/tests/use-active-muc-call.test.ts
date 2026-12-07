@@ -21,6 +21,7 @@ import {
 } from "../src/lib/calls/muc-call-session-cache";
 import type { CallMedia, LiveKitJoin } from "../src/lib/calls/types";
 import type { WaddleSession } from "../src/lib/server-auth";
+import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
 
 /**
  * Imperative readActiveMucCall is the testable surface — the
@@ -111,6 +112,26 @@ describe("readActiveMucCall selector", () => {
       participantCount: 2,
       media: { audio: true, video: true },
     });
+  });
+
+  test("finds us in the call under the nick the room assigned", () => {
+    setSession("alice");
+    occupantJidDirectory.recordOwnNick(ROOM, "alice@remote.test");
+    try {
+      $callState.set({
+        phase: "active",
+        kind: "muc",
+        peer: ROOM,
+        sid: "c1",
+        media: audioVideo,
+        join,
+        selfNick: "alice@remote.test",
+      });
+      $mucCallParticipants.set({ [ROOM]: ["alice@remote.test", "bob"] });
+      expect(readActiveMucCall().selfInCall).toBe(true);
+    } finally {
+      occupantJidDirectory.clear();
+    }
   });
 
   test("returns selfInCall=false when the local nick is not yet in the participants list", () => {
@@ -207,6 +228,19 @@ describe("readRoomHasActiveCall selector", () => {
       participantCount: 2,
       media: { audio: true, video: false },
     });
+  });
+
+  test("same-nick presence under the nick the room assigned is ours, not a namesake's", () => {
+    setSession("alice");
+    occupantJidDirectory.recordOwnNick(ROOM, "alice@remote.test");
+    try {
+      $mucCallParticipants.set({ [ROOM]: ["alice@remote.test", "alice"] });
+      expect(readRoomHasActiveCall(ROOM).selfInCall).toBe(true);
+      $mucCallParticipants.set({ [ROOM]: ["alice"] });
+      expect(readRoomHasActiveCall(ROOM).selfInCall).toBe(false);
+    } finally {
+      occupantJidDirectory.clear();
+    }
   });
 
   test("reports localResourceInCall when this browser owns the active MUC call", () => {

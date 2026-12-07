@@ -70,7 +70,7 @@ import { buildHomeDashboardProps } from "@/home/dashboard-props";
 import type { MessageThreadEntry } from "@/channels/threads";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
-import { occupantJidDirectory } from "@/lib/avatars/author-jid";
+import { selfRoomNick } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
@@ -254,10 +254,8 @@ const managedMucDomain = computed(() =>
   normalizeMucServiceDomain(waddles.mucServiceJid.value) || (selfDomain.value ? `muc.${selfDomain.value}` : ""),
 );
 const selfFullJid = computed(() => getSelfFullJid() ?? null);
-// XEP-0045 §7.2.9: a room may seat us under a nick it assigned (a room on
-// another server uses our bare JID), so "me" in a room is that nick.
 function selfNickIn(roomJid: string | null | undefined): string | undefined {
-  return (roomJid ? occupantJidDirectory.ownNick(roomJid) : null) ?? connectionStore.session?.username;
+  return selfRoomNick(roomJid, connectionStore.session?.username);
 }
 const retainedMucCallParticipantsStore = computed<Record<string, string[]>>(() => {
   const next: Record<string, string[]> = {};
@@ -265,10 +263,11 @@ const retainedMucCallParticipantsStore = computed<Record<string, string[]>>(() =
     next[roomJid] = [...nicks];
   }
   const self = selfFullJid.value;
-  const nick = connectionStore.session?.username;
-  if (!self || !nick) return next;
+  if (!self) return next;
   for (const session of Object.values(mucCallTerminatePendingStore.value)) {
     if (!session.terminatePending || session.selfFullJid !== self) continue;
+    const nick = selfNickIn(session.roomJid);
+    if (!nick) continue;
     const current = next[session.roomJid] ?? [];
     if (!current.includes(nick)) {
       next[session.roomJid] = [...current, nick];
@@ -598,7 +597,7 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
       activityGroupCallStarting.value = next;
     },
     getSender: getMucCallSender,
-    getSelfNick: () => connectionStore.session?.username ?? undefined,
+    getSelfNick: () => selfNickIn(roomJid),
     getSelfFullJid,
     ensureJoined: async () => {
       await getClientJoiner()?.(roomJid);
@@ -623,7 +622,7 @@ function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
         activityGroupCallStarting.value = next;
       },
       getSender: getMucCallSender,
-      getSelfNick: () => connectionStore.session?.username ?? undefined,
+      getSelfNick: () => selfNickIn(roomJid),
       getSelfFullJid,
       ensureJoined: async () => {
         await getClientJoiner()?.(roomJid);
@@ -637,7 +636,7 @@ function leaveRetainedChannelCall(roomJid: string): void {
   void leaveRetainedMucCallAction({
     roomJid,
     getSender: getMucCallSender,
-    getSelfNick: () => connectionStore.session?.username ?? undefined,
+    getSelfNick: () => selfNickIn(roomJid),
     getSelfFullJid,
   });
 }

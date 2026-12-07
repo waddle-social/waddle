@@ -8,6 +8,7 @@ import type { CallWireSender } from "./outbound";
 import type { CallMedia } from "./types";
 import { useRoomHasActiveCall } from "./use-active-muc-call";
 import { connectionStore } from "@/lib/connection-store";
+import { selfRoomNick } from "@/lib/avatars/author-jid";
 
 /**
  * Start-call wiring shared by the header call buttons and the compact
@@ -104,8 +105,7 @@ export function useMucCallStart(
     // room-scoped LiveKit token via a XEP-0272 Muji-bearing Jingle
     // session-initiate, publishes active Muji presence, then flips the
     // store to `active` so the overlay's LiveKit connect only starts
-    // after the room-visible call indicator is valid. Our MUC nick is
-    // the session username — also what `joinRoom` registered.
+    // after the room-visible call indicator is valid.
     await startMucCallAction({
       roomJid: room,
       media,
@@ -114,7 +114,7 @@ export function useMucCallStart(
         starting.value = next;
       },
       getSender: () => wasmClient<RawIqSender>(),
-      getSelfNick: () => connectionStore.session?.username ?? undefined,
+      getSelfNick: () => selfRoomNick(room, connectionStore.session?.username),
       getSelfFullJid: selfFullJid,
       ensureJoined: async () => {
         const client = connectionStore.client as unknown as {

@@ -168,6 +168,15 @@ export function resolveAuthorJid(
 /** Process-wide occupant directory fed by MUC presence. */
 export const occupantJidDirectory = new OccupantJidDirectory();
 
+/**
+ * Reactive: our occupant nick in `roomJid`. A room may seat us under a nick
+ * it assigned (XEP-0045 §7.2.9; a room on another server uses our bare
+ * JID), so the account username is only the fallback before self-presence.
+ */
+export function selfRoomNick(roomJid: string | null | undefined, username: string | null | undefined): string | undefined {
+  return (roomJid ? occupantJidDirectory.ownNick(roomJid) : null) ?? username ?? undefined;
+}
+
 /** Reactive: `jid` is a known server-hosted bot, which cannot take direct messages. */
 export function isBotJid(jid: string | null | undefined): boolean {
   return occupantJidDirectory.isBot(jid);

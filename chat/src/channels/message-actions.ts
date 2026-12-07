@@ -4,7 +4,7 @@ import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { ExtensionAnnotationAction, TimelineMessage } from "@/lib/chat-ui";
 import type { ExtensionCommandResult } from "@/lib/xmpp/extension-commands";
 import { findMessageById } from "@/lib/message-ids";
-import { occupantJidDirectory } from "@/lib/avatars/author-jid";
+import { selfRoomNick } from "@/lib/avatars/author-jid";
 
 // Derive an XEP-0201 thread reference from a timeline message, if it belongs
 // to one. Returns undefined for top-level (non-threaded) messages so callers
@@ -72,10 +72,8 @@ export function useChannelMessageActions(deps: UseChannelMessageActionsDeps) {
     const msg = findMessageById(messages.value, messageId);
     const targetId = msg?.reactionTargetId;
     if (!targetId) return;
-    // XEP-0045 §7.2.9: the room reflects our reaction under the nick it
-    // assigned us, which a room on another server sets to our bare JID.
-    const roomJid = currentRoomJid.value;
-    const myNick = (roomJid ? occupantJidDirectory.ownNick(roomJid) : null) ?? session.value.username;
+    // The room reflects our reaction under the nick it seated us with.
+    const myNick = selfRoomNick(currentRoomJid.value, session.value.username) ?? session.value.username;
     const currentReactions = msg?.reactions ?? {};
 
     const previousEmojis: string[] = [];
