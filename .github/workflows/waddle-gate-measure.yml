@@ -25,6 +25,8 @@ jobs:
             /home/runner/.cargo/registry
             /home/runner/.cargo/git
             server/target
+      - name: System build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler cmake clang pkg-config libssl-dev mold
       - name: Toolchain
         working-directory: server
         run: |
