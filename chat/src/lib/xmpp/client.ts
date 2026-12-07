@@ -1753,7 +1753,7 @@ export class BrowserXmppClient {
     if (xmpp?.leave_room) {
       for (const roomJid of joinedRooms) {
         try {
-          await xmpp.leave_room(roomJid, this.session.username);
+          await xmpp.leave_room(roomJid, this.ownOccupantNicks.get(this.roomJoinKey(roomJid)) ?? this.session.username);
         } catch {}
       }
     }

@@ -70,6 +70,7 @@ import { buildHomeDashboardProps } from "@/home/dashboard-props";
 import type { MessageThreadEntry } from "@/channels/threads";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
+import { occupantJidDirectory } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
@@ -253,6 +254,11 @@ const managedMucDomain = computed(() =>
   normalizeMucServiceDomain(waddles.mucServiceJid.value) || (selfDomain.value ? `muc.${selfDomain.value}` : ""),
 );
 const selfFullJid = computed(() => getSelfFullJid() ?? null);
+// XEP-0045 §7.2.9: a room may seat us under a nick it assigned (a room on
+// another server uses our bare JID), so "me" in a room is that nick.
+function selfNickIn(roomJid: string | null | undefined): string | undefined {
+  return (roomJid ? occupantJidDirectory.ownNick(roomJid) : null) ?? connectionStore.session?.username;
+}
 const retainedMucCallParticipantsStore = computed<Record<string, string[]>>(() => {
   const next: Record<string, string[]> = {};
   for (const [roomJid, nicks] of Object.entries(mucCallParticipantsStore.value)) {
@@ -1059,7 +1065,7 @@ async function recoverSupersededFromShell() {
               :member-count="displayedMemberCount"
               :member-state="displayedMemberState"
               :typing-users="activeTypingUsers"
-              :current-user="connectionStore.session?.username"
+              :current-user="selfNickIn(activeRoomChannel ? activeChannelRoomJid : null)"
               :current-user-jid="connectionStore.session?.jid"
               :self-full-jid="selfFullJid"
               :author-jid-by-nick="authorJidByNick"
@@ -1189,7 +1195,7 @@ async function recoverSupersededFromShell() {
               :thread-stack="activeThreadStack.slice(0, -1)"
               :thread-index="threads.index.value"
               :resolve-entry="threads.resolveEntry"
-              :current-user="connectionStore.session?.username"
+              :current-user="selfNickIn(threadPanelIsDm ? null : activeChannelRoomJid)"
               :current-user-jid="connectionStore.session?.jid"
               :author-jid-by-nick="authorJidByNick"
               :room-hats="authorHatsByNick"
@@ -1233,7 +1239,7 @@ async function recoverSupersededFromShell() {
               :thread-stack="activeThreadStack"
               :thread-index="threads.index.value"
               :resolve-entry="threads.resolveEntry"
-              :current-user="connectionStore.session?.username"
+              :current-user="selfNickIn(threadPanelIsDm ? null : activeChannelRoomJid)"
               :current-user-jid="connectionStore.session?.jid"
               :author-jid-by-nick="authorJidByNick"
               :room-hats="authorHatsByNick"

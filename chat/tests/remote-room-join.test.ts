@@ -230,6 +230,17 @@ describe("rooms on other servers", () => {
     expect(typists).toEqual(["bob@remote.test"]);
   });
 
+  test("signing out leaves with the nick the room assigned", async () => {
+    const { client, leaveRoom, deliver } = connectedClient();
+    const join = client.ensureJoined(REMOTE_ROOM);
+    await Promise.resolve();
+    deliver({ from: `${REMOTE_ROOM}/alice@example.com`, presence_type: "available", muc_status_codes: [110, 210] });
+    await join;
+
+    await client.disconnect();
+    expect(leaveRoom).toHaveBeenCalledWith(REMOTE_ROOM, "alice@example.com");
+  });
+
   test("a ban ends rejoining in this session and after reconnects", async () => {
     const { client, state, deliver } = connectedClient();
     const join = client.ensureJoined(REMOTE_ROOM);
