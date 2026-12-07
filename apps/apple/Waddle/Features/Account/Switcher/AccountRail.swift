@@ -9,13 +9,17 @@ struct AccountRail: View {
     let switcher: AccountSwitcher
     let select: (AccountKey) -> Void
     let add: () -> Void
+    let signOut: (AccountKey) async -> Void
+    var signingOutAccounts: Set<AccountKey> = []
 
     static let width: CGFloat = 64
     fileprivate static let tile: CGFloat = 44
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            AccountRailTiles(switcher: switcher, select: select, add: add)
+            AccountRailTiles(
+                switcher: switcher, select: select, add: add,
+                signOut: signOut, signingOutAccounts: signingOutAccounts)
         }
         .frame(width: Self.width)
         .background(Theme.Colors.bgRail)
@@ -34,13 +38,16 @@ struct AccountRailTiles: View {
     let switcher: AccountSwitcher
     let select: (AccountKey) -> Void
     let add: () -> Void
+    let signOut: (AccountKey) async -> Void
+    var signingOutAccounts: Set<AccountKey> = []
 
     var body: some View {
         VStack(spacing: Theme.Spacing.s) {
             ForEach(switcher.tiles) { tile in
-                AccountRailTile(tile: tile, shortcut: switcher.shortcut(for: tile.id)) {
-                    select(tile.id)
-                }
+                AccountRailTile(
+                    tile: tile, shortcut: switcher.shortcut(for: tile.id),
+                    isSigningOut: signingOutAccounts.contains(tile.id),
+                    action: { select(tile.id) }, signOut: signOut)
             }
             AddAccountTile(action: add)
         }
@@ -56,11 +63,12 @@ struct SidebarAccountRail: View {
     var body: some View {
         let switcher = AccountSwitcher(tiles: app.accountTiles)
         if switcher.showsRail {
-            AccountRail(switcher: switcher) { key in
-                Task { await app.switchAccount(to: key) }
-            } add: {
-                Task { await app.beginAddAccount() }
-            }
+            AccountRail(
+                switcher: switcher,
+                select: { key in Task { await app.switchAccount(to: key) } },
+                add: { Task { await app.beginAddAccount() } },
+                signOut: { await app.signOut($0) },
+                signingOutAccounts: app.signingOutAccounts)
         }
     }
 }
@@ -68,33 +76,89 @@ struct SidebarAccountRail: View {
 private struct AccountRailTile: View {
     let tile: AccountTile
     let shortcut: Int?
+    let isSigningOut: Bool
     let action: () -> Void
+    let signOut: (AccountKey) async -> Void
     @State private var isHovered = false
+    @State private var confirming: AccountSignOutConfirmation?
+    @FocusState private var focused: FocusedControl?
+
+    private enum FocusedControl: Hashable { case select, signOut }
+    private var signOutTitle: String { "Sign out of \(tile.identityLabel)" }
 
     var body: some View {
-        Button(action: action) {
-            letter
-                .overlay(alignment: .bottomTrailing) { dot }
-                .overlay(alignment: .topTrailing) { badge }
-                .opacity(isDimmed ? 0.65 : 1)
-                .contentShape(Rectangle())
+        ZStack(alignment: .bottomLeading) {
+            Button(action: action) {
+                letter
+                    .overlay(alignment: .bottomTrailing) { dot }
+                    .overlay(alignment: .topTrailing) { badge }
+                    .opacity(isDimmed ? 0.65 : 1)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focused($focused, equals: .select)
+            .help(help)
+            .accessibilityLabel(Text(tile.spokenSummary + (tile.server.map { ", \($0)" } ?? "")))
+            .accessibilityAddTraits(tile.isSelected ? .isSelected : [])
+            .accessibilityHint(Text(tile.isSelected ? "" : "Shows this account"))
+            .accessibilityAction(named: Text(signOutTitle), confirm)
+            // A full-sized touch target for this action on iPad.
+            .contextMenu {
+                Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: confirm)
+            }
+            signOutButton
+        }
+        .onHover { isHovered = $0 }
+        .disabled(isSigningOut)
+        .confirmAccountSignOut($confirming, signOut: signOut)
+    }
+
+    private func confirm() {
+        confirming = AccountSignOutConfirmation(account: tile)
+    }
+
+    private var showsSignOut: Bool {
+        #if os(macOS)
+        isHovered || focused != nil
+        #else
+        true
+        #endif
+    }
+
+    private var signOutButton: some View {
+        Button(action: confirm) {
+            Image(systemName: "rectangle.portrait.and.arrow.right")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.Colors.dangerText)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Theme.Colors.surface))
+                .overlay(Circle().strokeBorder(Theme.Colors.borderStrong, lineWidth: WaddleTokens.BorderWidth.hair))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(help)
-        .accessibilityLabel(Text(tile.spokenSummary))
-        .accessibilityAddTraits(tile.isSelected ? .isSelected : [])
-        .accessibilityHint(Text(tile.isSelected ? "" : "Shows this account"))
+        .focused($focused, equals: .signOut)
+        .help(signOutTitle)
+        .accessibilityLabel(Text(signOutTitle))
+        .opacity(showsSignOut && !isSigningOut ? 1 : 0)
+        .allowsHitTesting(showsSignOut)
+        .accessibilityHidden(!showsSignOut)
+        .offset(x: -4, y: 4)
     }
 
     private var letter: some View {
-        Text(tile.initial)
-            .huddleText(Theme.Typography.title)
-            .foregroundStyle(tile.status == .needsSignIn ? Theme.Colors.warningText : Theme.Colors.fg)
-            .frame(width: AccountRail.tile, height: AccountRail.tile)
-            .background(shape.fill(Theme.Colors.surface))
-            .overlay(shape.fill(isHovered ? Theme.State.hover : Color.clear))
-            .overlay(shape.strokeBorder(outline, lineWidth: WaddleTokens.BorderWidth.strong))
+        Group {
+            if isSigningOut {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(tile.initial)
+                    .huddleText(Theme.Typography.title)
+                    .foregroundStyle(tile.status == .needsSignIn ? Theme.Colors.warningText : Theme.Colors.fg)
+            }
+        }
+        .frame(width: AccountRail.tile, height: AccountRail.tile)
+        .background(shape.fill(Theme.Colors.surface))
+        .overlay(shape.fill(isHovered ? Theme.State.hover : Color.clear))
+        .overlay(shape.strokeBorder(outline, lineWidth: WaddleTokens.BorderWidth.strong))
     }
 
     private var dot: some View {

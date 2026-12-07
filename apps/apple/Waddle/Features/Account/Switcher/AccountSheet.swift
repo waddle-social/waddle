@@ -17,7 +17,14 @@ struct AccountSheet: View {
                     dismiss()
                     await app.switchAccount(to: key)
                 },
-                add: { Task { await app.beginAddAccount() } })
+                add: { Task { await app.beginAddAccount() } },
+                signOut: { key in
+                    // A different account goes away without closing the
+                    // current sheet. Its selected account's sheet is dismissed.
+                    if app.accounts.activeKey == key { dismiss() }
+                    await app.signOut(key)
+                },
+                signingOutAccounts: app.signingOutAccounts)
         } close: {
             dismiss()
         }

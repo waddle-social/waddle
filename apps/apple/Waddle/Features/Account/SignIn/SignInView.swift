@@ -11,6 +11,11 @@ struct SignInView: View {
     init() {}
 
     var body: some View {
+        let tiles = app.accountTiles
+        // A saved account that needs sign-in must still be removable,
+        // including when no account has a shell yet.
+        let expiredAccounts = tiles.filter { $0.status == .needsSignIn }
+        let otherAccounts = tiles.filter { $0.status != .needsSignIn && (app.isAddingAccount || !$0.isSelected) }
         SignInScreen(
             server: app.server,
             stage: SignInScreen.Stage(app),
@@ -20,8 +25,8 @@ struct SignInView: View {
         // none: a call on another account is still seen and answered.
         .safeAreaInset(edge: .top) { CallDock(isInSheet: true) }
         .safeAreaInset(edge: .bottom) {
-            if isCancellable || !otherAccounts.isEmpty {
-                SignInAccountsBar(accounts: otherAccounts, isAddingAccount: isCancellable)
+            if isCancellable || !otherAccounts.isEmpty || !expiredAccounts.isEmpty {
+                SignInAccountsBar(accounts: otherAccounts, expiredAccounts: expiredAccounts, isAddingAccount: isCancellable)
             }
         }
     }
@@ -29,36 +34,48 @@ struct SignInView: View {
     /// Sign-in over the shell can always be closed.
     private var isCancellable: Bool { app.isAddingAccount || app.isSigningInOverShell }
 
-    /// Accounts this screen can switch to: every signed-in one while adding
-    /// another, else all but the one asked to sign in again.
-    private var otherAccounts: [Account] {
-        app.accounts.accounts.filter { account in
-            !account.needsSignIn && (app.isAddingAccount || account.key != app.accounts.activeKey)
-        }
-    }
 }
 
 /// Under the sign-in card: back to an account already on this device.
-private struct SignInAccountsBar: View {
+struct SignInAccountsBar: View {
     @Environment(AppState.self) private var app
-    let accounts: [Account]
+    let accounts: [AccountTile]
+    let expiredAccounts: [AccountTile]
     let isAddingAccount: Bool
+    @State private var confirming: AccountSignOutConfirmation?
 
     var body: some View {
         HStack(spacing: Theme.Spacing.s) {
-            if !accounts.isEmpty {
+            if !accounts.isEmpty || !expiredAccounts.isEmpty {
                 Menu {
-                    ForEach(accounts) { account in
-                        Button(account.jid.description) {
-                            Task { await app.switchAccount(to: account.key) }
+                    if !accounts.isEmpty {
+                        Section("Use another account") {
+                            ForEach(accounts) { account in
+                                Button(account.identityLabel) {
+                                    Task { await app.switchAccount(to: account.id) }
+                                }
+                                .disabled(app.signingOutAccounts.contains(account.id))
+                            }
+                        }
+                    }
+                    if !expiredAccounts.isEmpty {
+                        Section("Sign out") {
+                            ForEach(expiredAccounts) { tile in
+                                let target = AccountSignOutConfirmation(account: tile)
+                                Button("Sign out of \(tile.identityLabel)", role: .destructive) {
+                                    confirming = target
+                                }
+                                .disabled(app.signingOutAccounts.contains(tile.id))
+                            }
                         }
                     }
                 } label: {
-                    Label("Use another account", systemImage: "person.2")
+                    Label(expiredAccounts.isEmpty ? "Use another account" : "Manage accounts", systemImage: "person.2")
                 }
                 .menuStyle(.button)
                 .buttonStyle(.huddle(size: .large))
                 .fixedSize()
+                .confirmAccountSignOut($confirming) { await app.signOut($0) }
             }
             if isAddingAccount {
                 Button("Cancel", role: .cancel) {
