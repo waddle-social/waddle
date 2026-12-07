@@ -80,7 +80,9 @@ async fn create_test_upload_state_with(
         permission_actor,
         node_lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
         max_websocket_connections: crate::config::MaxWebSocketConnections::default(),
-        lineage_config: crate::config::LineageConfig::default(),
+        // Opening a tenant's own database enrolls it under the deployment's
+        // lineage, as at startup.
+        lineage_config: crate::ingress::test_lineage_config(),
         server_hats: waddle_xmpp::xep::xep0317::ServerHats::default(),
     });
     if let Some(manifests) = tenants {

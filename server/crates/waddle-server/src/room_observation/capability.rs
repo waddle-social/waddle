@@ -111,8 +111,10 @@ mod tests {
             .await
             .expect("schema");
         let state = crate::server::routes::websocket::tests::create_test_websocket_state_with_durable_ingress(&fixture).await;
-        let room = "room@conference.example.org".parse().expect("room");
-        let sender: jid::BareJid = "author@example.org".parse().expect("sender");
+        // A room of the fixture's tenant: an address at no served tenant
+        // resolves to the closed ingress authority, which admits nothing.
+        let room = "room@muc.example.com".parse().expect("room");
+        let sender: jid::BareJid = "author@example.com".parse().expect("sender");
         let observer = ConfiguredRoomObserver {
             plugin: PluginId::try_new("capability-fixture").expect("plugin"),
             generation: ObservationGeneration::try_new(1).expect("generation"),
@@ -120,17 +122,11 @@ mod tests {
             scope: RoomObservationScope::Rooms(vec![room]),
             max_concurrent: 1,
         };
-        let subscription = super::super::subscription(
-            &observer,
-            "room@conference.example.org".parse().expect("room"),
-        );
+        let subscription =
+            super::super::subscription(&observer, "room@muc.example.com".parse().expect("room"));
         let mut message = Message::new(Some(subscription.room.clone().into()));
         message.type_ = MessageType::Groupchat;
-        message.from = Some(
-            "room@conference.example.org/author"
-                .parse()
-                .expect("occupant"),
-        );
+        message.from = Some("room@muc.example.com/author".parse().expect("occupant"));
         message.bodies.insert(Lang::new(), "body".into());
         add_origin_id(&mut message, "origin");
         add_stanza_id(
@@ -140,9 +136,7 @@ mod tests {
         let intent = IngressEffectIntent::RoomObserver {
             room: subscription.room.clone(),
             requester: sender.clone(),
-            sender: "room@conference.example.org/author"
-                .parse()
-                .expect("occupant"),
+            sender: "room@muc.example.com/author".parse().expect("occupant"),
             plugin: subscription.plugin.clone(),
             generation: subscription.generation,
             identity: subscription.identity.clone(),

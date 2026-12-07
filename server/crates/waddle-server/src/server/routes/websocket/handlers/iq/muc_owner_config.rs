@@ -1450,8 +1450,10 @@ mod tests {
     };
     use crate::server::routes::websocket::{stanza_to_xml, WebSocketState};
 
+    /// A room at the fixture tenant's MUC service: a room at no served
+    /// tenant has the closed tenant's stores, which refuse every read.
     fn room_jid() -> BareJid {
-        BareJid::from_str("cancellation-room@conference.example.test").expect("room JID")
+        BareJid::from_str("cancellation-room@muc.example.com").expect("room JID")
     }
 
     fn full_jid(value: &str) -> FullJid {
