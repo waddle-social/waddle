@@ -8,6 +8,7 @@ function controller(collapsed: string[] = []) {
   const spaces: SpaceSummary[] = [
     { id: "mine", name: "Mine", role: "owner" },
     { id: "theirs", name: "Theirs", role: "member" },
+    { id: "empty", name: "Empty", role: "owner" },
   ];
   const channels: ChannelSummary[] = [
     { id: "general", name: "general", jid: "general@muc.home.test", spaceId: "mine", position: 0 },
@@ -73,6 +74,31 @@ describe("AppSidebar spaces and rooms", () => {
 
   test("a collapsed space rolls up its rooms' counts", async () => {
     const html = await render(["space:theirs"]);
-    expect(html).toMatch(/aria-expanded="false"[^>]*>[\s\S]*?Theirs[\s\S]*?aria-label="2 mentions">@2</);
+    expect(html).toMatch(/aria-expanded="false"[^>]*>[\s\S]*?Theirs[\s\S]*?aria-hidden="true">@2<\/span><span[^>]*>, 2 mentions</);
+    // Counts are words for screen readers, not labels on plain spans.
+    expect(html).not.toMatch(/<span[^>]*aria-label=/);
+  });
+
+  test("a collapsed space holding the open room says so", async () => {
+    const html = await render(["space:mine"]);
+    expect(html).toMatch(/ data-contains-current(?:="")?[ >][\s\S]*?Mine<span[^>]*>, contains the open room</);
+    expect(await render()).not.toMatch(/ data-contains-current[ =>]/);
+  });
+
+  test("the server is spoken once, in the name", async () => {
+    const html = await render();
+    expect(html).not.toMatch(/<a [^>]*title=/);
+    expect(html).toMatch(/aria-hidden="true"[^>]*title="Hosted on example.org"|title="Hosted on example.org"[^>]*aria-hidden="true"/);
+  });
+
+  test("an empty space says so and offers to create a room", async () => {
+    const html = await render();
+    expect(html).toMatch(/No rooms yet\.\s*<button[^>]*>Create one<\/button>/);
+  });
+
+  test("view rows and Browse leave modified clicks to the browser", async () => {
+    const source = await Bun.file(new URL("../src/components/community/AppSidebar.vue", import.meta.url)).text();
+    expect(source).not.toContain("@click.prevent");
+    expect(source).not.toContain("ChevronDown");
   });
 });

@@ -34,7 +34,6 @@ use waddle_operator_crd::{
 #[derive(Default)]
 struct MockClusterInner {
     cnpg_installed: bool,
-    spicedb_installed: bool,
     eso_installed: bool,
     stall_lease_puts: bool,
     resources: BTreeMap<String, Value>,
@@ -55,7 +54,6 @@ impl MockCluster {
     async fn start() -> Self {
         let inner = Arc::new(Mutex::new(MockClusterInner {
             cnpg_installed: true,
-            spicedb_installed: true,
             eso_installed: true,
             rv_counter: 1,
             ..MockClusterInner::default()
@@ -82,10 +80,9 @@ impl MockCluster {
         Client::try_from(Config::new(self.base_uri.clone())).expect("mock kube client")
     }
 
-    fn set_crds_installed(&self, cnpg: bool, spicedb: bool, eso: bool) {
+    fn set_crds_installed(&self, cnpg: bool, eso: bool) {
         let mut g = self.inner.lock().expect("lock");
         g.cnpg_installed = cnpg;
-        g.spicedb_installed = spicedb;
         g.eso_installed = eso;
     }
 
@@ -212,19 +209,6 @@ fn handle_discovery_get(g: &MockClusterInner, path: &str) -> Option<Response> {
                     "apiVersion": "v1",
                     "groupVersion": "postgresql.cnpg.io/v1",
                     "resources": [{ "name": "clusters", "singularName": "cluster", "namespaced": true, "kind": "Cluster", "verbs": ["get", "list", "watch"] }]
-                }),
-            )
-        } else {
-            missing_crd_response()
-        }),
-        "/apis/authzed.com/v1alpha1" => Some(if g.spicedb_installed {
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "kind": "APIResourceList",
-                    "apiVersion": "v1",
-                    "groupVersion": "authzed.com/v1alpha1",
-                    "resources": [{ "name": "spicedbclusters", "singularName": "spicedbcluster", "namespaced": true, "kind": "SpiceDBCluster", "verbs": ["get", "list", "watch"] }]
                 }),
             )
         } else {
@@ -360,7 +344,6 @@ fn handle_configmap_list(g: &MockClusterInner, path: &str, query: &str) -> Respo
 fn handle_resource_get(g: &mut MockClusterInner, path: &str) -> Response {
     g.gets.push(path.to_owned());
     if (path.starts_with("/apis/postgresql.cnpg.io/v1/") && !g.cnpg_installed)
-        || (path.starts_with("/apis/authzed.com/v1alpha1/") && !g.spicedb_installed)
         || (path.starts_with("/apis/external-secrets.io/v1/") && !g.eso_installed)
     {
         return missing_crd_response();
@@ -768,15 +751,15 @@ fn yolo_waddle_json(ns: &str, name: &str) -> Value {
                 "postgres": { "mode": "CloudNativePg", "cnpg": { "clusterName": "pg" } }
             },
             "authz": {
-                "backend": "SpiceDb",
-                "spicedb": { "mode": "SpiceDbOperator", "operator": { "clusterName": "spicedb" } }
+                "backend": "OpenFga",
+                "openfga": { "serviceName": "openfga" }
             },
             "secrets": { "mode": "Yolo" }
         }
     })
 }
 
-fn seed_healthy_cnpg_and_spicedb(cluster: &MockCluster, ns: &str) {
+fn seed_healthy_cnpg_and_openfga(cluster: &MockCluster, ns: &str) {
     cluster.put(
         &format!("/apis/postgresql.cnpg.io/v1/namespaces/{ns}/clusters/pg"),
         json!({
@@ -801,33 +784,17 @@ fn seed_healthy_cnpg_and_spicedb(cluster: &MockCluster, ns: &str) {
         }),
     );
     cluster.put(
-        &format!("/apis/authzed.com/v1alpha1/namespaces/{ns}/spicedbclusters/spicedb"),
-        json!({
-            "apiVersion": "authzed.com/v1alpha1",
-            "kind": "SpiceDBCluster",
-            "metadata": { "name": "spicedb", "namespace": ns, "generation": 1 },
-            "spec": { "secretName": "spicedb-key", "config": { "datastoreEngine": "postgres" } },
-            "status": {
-                "observedGeneration": 1,
-                "currentMigrationHash": "m1",
-                "targetMigrationHash": "m1",
-                "conditions": []
-            }
-        }),
-    );
-    cluster.put(
-        &format!("/api/v1/namespaces/{ns}/secrets/spicedb-key"),
+        &format!("/api/v1/namespaces/{ns}/services/openfga"),
         json!({
             "apiVersion": "v1",
-            "kind": "Secret",
-            "metadata": { "name": "spicedb-key", "namespace": ns },
-            "data": { "preshared_key": base64::engine::general_purpose::STANDARD.encode("spicedb-secret-value") }
+            "kind": "Service",
+            "metadata": { "name": "openfga", "namespace": ns }
         }),
     );
-    set_spicedb_endpoints(cluster, ns, "spicedb", true);
+    set_openfga_endpoints(cluster, ns, "openfga", true);
 }
 
-fn set_spicedb_endpoints(cluster: &MockCluster, ns: &str, svc: &str, ready: bool) {
+fn set_openfga_endpoints(cluster: &MockCluster, ns: &str, svc: &str, ready: bool) {
     cluster.put(
         &format!("/apis/discovery.k8s.io/v1/namespaces/{ns}/endpointslices/{svc}-slice"),
         json!({
@@ -865,7 +832,7 @@ fn mark_deployment_available(cluster: &MockCluster, ns: &str, name: &str) {
 #[tokio::test]
 async fn pending_when_crds_missing_and_full_yolo_lifecycle_to_ready_with_idempotency() {
     let cluster = MockCluster::start().await;
-    cluster.set_crds_installed(false, false, false);
+    cluster.set_crds_installed(false, false);
     let ns = "dev";
     let name = "waddle-yolo";
     cluster.put(
@@ -875,7 +842,6 @@ async fn pending_when_crds_missing_and_full_yolo_lifecycle_to_ready_with_idempot
 
     let caps = discover_capabilities(&cluster.client()).await;
     assert!(!caps.has_cnpg);
-    assert!(!caps.has_spicedb);
     let ctx = make_ctx(&cluster, true, caps);
 
     // Pass 1: Missing external CRDs -> stays Pending, creates zero workload resources.
@@ -886,7 +852,7 @@ async fn pending_when_crds_missing_and_full_yolo_lifecycle_to_ready_with_idempot
     let st1 = ws1.status.as_ref().expect("status set");
     assert_eq!(st1.phase, WaddleServerPhase::Pending);
     assert_eq!(st1.dependencies.storage.reason, "CrdNotInstalled");
-    assert_eq!(st1.dependencies.authz.reason, "CrdNotInstalled");
+    assert_eq!(st1.dependencies.authz.reason, "OpenFGAServiceMissing");
     assert!(
         cluster
             .get(&format!("/apis/apps/v1/namespaces/{ns}/deployments/{name}"))
@@ -894,9 +860,9 @@ async fn pending_when_crds_missing_and_full_yolo_lifecycle_to_ready_with_idempot
         "must not create Deployment while Pending"
     );
 
-    // Install CRDs + healthy Postgres + SpiceDB
-    cluster.set_crds_installed(true, true, true);
-    seed_healthy_cnpg_and_spicedb(&cluster, ns);
+    // Install CRDs + healthy Postgres + OpenFGA
+    cluster.set_crds_installed(true, true);
+    seed_healthy_cnpg_and_openfga(&cluster, ns);
     let ctx = make_ctx(
         &cluster,
         true,
@@ -962,7 +928,7 @@ async fn yolo_409_conflict_preserves_existing_keys_and_never_overwrites() {
         &format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddleservers/{name}"),
         yolo_waddle_json(ns, name),
     );
-    seed_healthy_cnpg_and_spicedb(&cluster, ns);
+    seed_healthy_cnpg_and_openfga(&cluster, ns);
 
     let preset_session = "A".repeat(48);
     let preset_occupant = "B".repeat(48);
@@ -1013,7 +979,7 @@ async fn yolo_409_conflict_preserves_existing_keys_and_never_overwrites() {
 }
 
 #[tokio::test]
-async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rotation_emits_event() {
+async fn degraded_never_regresses_on_openfga_outage_or_invalid_edit_and_eso_rotation_emits_event() {
     let cluster = MockCluster::start().await;
     let ns = "prod";
     let name = "waddle";
@@ -1039,8 +1005,8 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
                     "postgres": { "mode": "CloudNativePg", "cnpg": { "clusterName": "pg" } }
                 },
                 "authz": {
-                    "backend": "SpiceDb",
-                    "spicedb": { "mode": "SpiceDbOperator", "operator": { "clusterName": "spicedb" } }
+                    "backend": "OpenFga",
+                    "openfga": { "serviceName": "openfga" }
                 },
                 "deployment": { "uuid": "cccccccc-dddd-4eee-8fff-333333333333" },
                 "secrets": {
@@ -1051,8 +1017,7 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
                             "secretStoreRef": { "kind": "ClusterSecretStore", "name": "vault-backend" },
                             "remoteRefs": {
                                 "sessionKey": { "key": "kv/waddle", "property": "session" },
-                                "occupantIdSecret": { "key": "kv/waddle", "property": "occupant" },
-                                "spicedbPresharedKey": { "key": "kv/waddle", "property": "spicedb" }
+                                "occupantIdSecret": { "key": "kv/waddle", "property": "occupant" }
                             }
                         }
                     }
@@ -1060,7 +1025,7 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
             }
         }),
     );
-    seed_healthy_cnpg_and_spicedb(&cluster, ns);
+    seed_healthy_cnpg_and_openfga(&cluster, ns);
 
     let ctx = make_ctx(
         &cluster,
@@ -1099,7 +1064,6 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
             "data": {
                 "WADDLE_SESSION_KEY": b64.encode("session-secret-key-at-least-32-bytes-long"),
                 "WADDLE_OCCUPANT_ID_SECRET": b64.encode("occupant-secret-key-at-least-32-bytes-long"),
-                "WADDLE_SPICEDB_PRESHARED_KEY": b64.encode("spicedb-preshared-key-value"),
             }
         }),
     );
@@ -1117,11 +1081,11 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
         WaddleServerPhase::Ready
     );
 
-    // Step 3: SpiceDB loses all ready endpoints -> Ready -> Degraded (never Pending!)
-    set_spicedb_endpoints(&cluster, ns, "spicedb", false);
+    // Step 3: OpenFGA loses all ready endpoints -> Ready -> Degraded (never Pending!)
+    set_openfga_endpoints(&cluster, ns, "openfga", false);
     reconcile_single(Arc::new(cluster.get_waddle(ns, name)), Arc::clone(&ctx))
         .await
-        .expect("degrade on spicedb outage");
+        .expect("degrade on openfga outage");
     let degraded_ws = cluster.get_waddle(ns, name);
     assert_eq!(
         degraded_ws.status.as_ref().expect("st").phase,
@@ -1131,8 +1095,8 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
         .get(&format!("/apis/apps/v1/namespaces/{ns}/deployments/{name}"))
         .is_some());
 
-    // Recover SpiceDB -> Degraded -> Ready
-    set_spicedb_endpoints(&cluster, ns, "spicedb", true);
+    // Recover OpenFGA -> Degraded -> Ready
+    set_openfga_endpoints(&cluster, ns, "openfga", true);
     reconcile_single(Arc::new(cluster.get_waddle(ns, name)), Arc::clone(&ctx))
         .await
         .expect("recover to Ready");
@@ -1158,7 +1122,6 @@ async fn degraded_never_regresses_on_spicedb_outage_or_invalid_edit_and_eso_rota
             "data": {
                 "WADDLE_SESSION_KEY": b64.encode("ROTATED-session-secret-key-at-least-32-bytes"),
                 "WADDLE_OCCUPANT_ID_SECRET": b64.encode("occupant-secret-key-at-least-32-bytes-long"),
-                "WADDLE_SPICEDB_PRESHARED_KEY": b64.encode("spicedb-preshared-key-value"),
             }
         }),
     );
@@ -1298,8 +1261,8 @@ async fn clustered_s2s_eso_lineage_and_defaults_tolerant_reconciliation() {
                     "postgres": { "mode": "CloudNativePg", "cnpg": { "clusterName": "pg" } }
                 },
                 "authz": {
-                    "backend": "SpiceDb",
-                    "spicedb": { "mode": "SpiceDbOperator", "operator": { "clusterName": "spicedb" } }
+                    "backend": "OpenFga",
+                    "openfga": { "serviceName": "openfga" }
                 },
                 "deployment": {
                     "uuid": "dddddddd-1111-4222-8333-444444444444",
@@ -1335,7 +1298,6 @@ async fn clustered_s2s_eso_lineage_and_defaults_tolerant_reconciliation() {
                             "remoteRefs": {
                                 "sessionKey": { "key": "kv/waddle", "property": "session" },
                                 "occupantIdSecret": { "key": "kv/waddle", "property": "occupant" },
-                                "spicedbPresharedKey": { "key": "kv/waddle", "property": "spicedb" },
                                 "s3AccessKeyId": { "key": "kv/waddle", "property": "s3_id" },
                                 "s3SecretAccessKey": { "key": "kv/waddle", "property": "s3_secret" },
                                 "clusteringKeypairPool": { "key": "kv/waddle", "property": "pool" }
@@ -1346,7 +1308,7 @@ async fn clustered_s2s_eso_lineage_and_defaults_tolerant_reconciliation() {
             }
         }),
     );
-    seed_healthy_cnpg_and_spicedb(&cluster, ns);
+    seed_healthy_cnpg_and_openfga(&cluster, ns);
 
     let ctx = make_ctx(
         &cluster,
@@ -1386,7 +1348,6 @@ async fn clustered_s2s_eso_lineage_and_defaults_tolerant_reconciliation() {
             "data": {
                 "WADDLE_SESSION_KEY": b64.encode("session-secret-key-at-least-32-bytes-long"),
                 "WADDLE_OCCUPANT_ID_SECRET": b64.encode("occupant-secret-key-at-least-32-bytes-long"),
-                "WADDLE_SPICEDB_PRESHARED_KEY": b64.encode("spicedb-psk"),
                 "WADDLE_S3_ACCESS_KEY_ID": b64.encode("minioadmin"),
                 "WADDLE_S3_SECRET_ACCESS_KEY": b64.encode("miniosecret"),
                 "WADDLE_CLUSTERING_KEYPAIR_POOL": b64.encode(keypool_csv),
@@ -1488,11 +1449,8 @@ async fn invalid_spec_skips_dependency_gets_and_stale_deadline_stays_reconciling
                     }
                 },
                 "authz": {
-                    "backend": "SpiceDb",
-                    "spicedb": {
-                        "mode": "External",
-                        "external": { "endpoint": "http://spicedb:50051", "insecure": true }
-                    }
+                    "backend": "OpenFga",
+                    "openfga": { "serviceName": "openfga" }
                 },
                 "secrets": { "mode": "Yolo" }
             }
@@ -1538,7 +1496,7 @@ async fn invalid_spec_skips_dependency_gets_and_stale_deadline_stays_reconciling
         }
     });
     cluster.put(&ws_stale_path, ws_stale);
-    seed_healthy_cnpg_and_spicedb(&cluster, ns);
+    seed_healthy_cnpg_and_openfga(&cluster, ns);
 
     reconcile_single(
         Arc::new(cluster.get_waddle(ns, name_stale)),
@@ -1587,41 +1545,23 @@ async fn invalid_spec_skips_dependency_gets_and_stale_deadline_stays_reconciling
 }
 
 #[tokio::test]
-async fn spicedb_generation_drift_service_pg_secret_rotation_ownership_and_lease_deadline() {
+async fn service_pg_secret_rotation_ownership_and_lease_deadline() {
     let cluster = MockCluster::start().await;
     let ns = "hardening";
     let name = "chat";
     let b64 = base64::engine::general_purpose::STANDARD;
 
-    // 1. Stale SpiceDBCluster metadata.generation (2) > observedGeneration (1) blocks Pending.
+    // 1. Bring a YOLO server to Ready.
     cluster.put(
         &format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddleservers/{name}"),
         yolo_waddle_json(ns, name),
     );
-    seed_healthy_cnpg_and_spicedb(&cluster, ns);
-    let sp_path = format!("/apis/authzed.com/v1alpha1/namespaces/{ns}/spicedbclusters/spicedb");
-    let mut sp = cluster.get(&sp_path).expect("spicedb exists");
-    sp["metadata"]["generation"] = json!(2);
-    sp["status"]["observedGeneration"] = json!(1);
-    cluster.put(&sp_path, sp);
-
+    seed_healthy_cnpg_and_openfga(&cluster, ns);
     let ctx = make_ctx(
         &cluster,
         true,
         discover_capabilities(&cluster.client()).await,
     );
-    reconcile_single(Arc::new(cluster.get_waddle(ns, name)), Arc::clone(&ctx))
-        .await
-        .expect("reconcile with stale SpiceDBCluster generation");
-    let st_stale = cluster.get_waddle(ns, name).status.expect("st");
-    assert_eq!(st_stale.phase, WaddleServerPhase::Pending);
-    assert_eq!(st_stale.dependencies.authz.reason, "GenerationPending");
-
-    // Advance SpiceDBCluster observedGeneration to 2 -> reach Ready.
-    let mut sp2 = cluster.get(&sp_path).expect("spicedb exists");
-    sp2["status"]["observedGeneration"] = json!(2);
-    cluster.put(&sp_path, sp2);
-
     reconcile_single(Arc::new(cluster.get_waddle(ns, name)), Arc::clone(&ctx))
         .await
         .expect("provision yolo secret");
@@ -1968,8 +1908,8 @@ async fn start_mock_openfga_server() -> (String, Arc<Mutex<MockOpenFgaServerStat
 async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cluster = MockCluster::start().await;
-    // Neither CNPG nor SpiceDB CRDs are installed — Turso + OpenFGA must work cleanly!
-    cluster.set_crds_installed(false, false, true);
+    // Neither CNPG CRDs are installed — Turso + OpenFGA must work cleanly!
+    cluster.set_crds_installed(false, true);
 
     let ns = "waddle-next";
     let server_name = "waddle";
@@ -2063,7 +2003,6 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
 
     let caps = discover_capabilities(&cluster.client()).await;
     assert!(!caps.has_cnpg);
-    assert!(!caps.has_spicedb);
     let server_ctx = make_ctx(&cluster, false, caps);
 
     // 1. OpenFGA Service missing -> WaddleServer stays Pending.
@@ -2090,7 +2029,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
             "metadata": { "name": "openfga", "namespace": ns }
         }),
     );
-    set_spicedb_endpoints(&cluster, ns, "openfga", true);
+    set_openfga_endpoints(&cluster, ns, "openfga", true);
     cluster.put(
         &format!("/api/v1/namespaces/{ns}/secrets/openfga-auth"),
         json!({

@@ -188,17 +188,17 @@ describe("roomLocation", () => {
   const spaces = [{ id: "eng", name: "Engineering" }];
   const remoteSpaces = [{ key: "k", name: "Club", node: "club", roomJids: ["meet@muc.example.net"] }];
 
-  test("a local room sits on the home server, in its space", () => {
-    expect(roomLocation({ id: "a", name: "a", jid: "a@muc.home.test", spaceId: "eng" }, spaces, [], "home.test")).toEqual({ server: "home.test", space: "Engineering", remote: false });
+  test("a local room has its space and no server", () => {
+    expect(roomLocation({ id: "a", name: "a", jid: "a@muc.home.test", spaceId: "eng" }, spaces, [])).toEqual({ space: "Engineering", remoteServer: null });
+    expect(roomLocation({ id: "b", name: "b", jid: "b@muc.home.test" }, spaces, [])).toEqual({ space: null, remoteServer: null });
   });
 
   test("a remote room names its server and the remote Space that lists it", () => {
-    expect(roomLocation({ id: "m", name: "meet", jid: "meet@muc.example.net", remoteHost: "muc.example.net" }, spaces, remoteSpaces, "home.test")).toEqual({ server: "example.net", space: "Club", remote: true });
-    expect(roomLocation({ id: "j", name: "jdev", jid: "jdev@conference.example.org", remoteHost: "conference.example.org" }, spaces, remoteSpaces, "home.test")).toEqual({ server: "example.org", space: null, remote: true });
+    expect(roomLocation({ id: "m", name: "meet", jid: "meet@muc.example.net", remoteHost: "muc.example.net" }, spaces, remoteSpaces)).toEqual({ space: "Club", remoteServer: "example.net" });
+    expect(roomLocation({ id: "j", name: "jdev", jid: "jdev@conference.example.org", remoteHost: "conference.example.org" }, spaces, remoteSpaces)).toEqual({ space: null, remoteServer: "example.org" });
   });
 
-  test("group DMs and an unknown home server have no location", () => {
-    expect(roomLocation({ id: "g", name: "g", jid: "g@muc.home.test", isGroupDm: true }, spaces, [], "home.test")).toBeNull();
-    expect(roomLocation({ id: "a", name: "a", jid: "a@muc.home.test" }, spaces, [], "")).toBeNull();
+  test("group DMs have no location", () => {
+    expect(roomLocation({ id: "g", name: "g", jid: "g@muc.home.test", isGroupDm: true }, spaces, [])).toBeNull();
   });
 });

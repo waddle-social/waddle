@@ -12,7 +12,7 @@ pub enum ConditionKind {
     SpecValid,
     /// Storage backend dependency readiness (`Turso` or `Postgres`).
     StorageReady,
-    /// Authorization backend dependency readiness (`OpenFga` or `SpiceDb`).
+    /// Authorization backend dependency readiness (`OpenFga`).
     AuthzReady,
     /// Runtime secrets readiness.
     SecretsReady,

@@ -9,6 +9,7 @@ import {
   type GifPickerFetchState,
   type GiphyGif,
 } from "@/lib/gif-picker-fetch";
+import { gifProxyUrl } from "@/lib/gif-proxy";
 import { composerPopover, pickerSearch, spin } from "./composer-classes";
 
 const props = defineProps<{
@@ -34,7 +35,8 @@ const notConfigured = ref(false);
 const errorMessage = ref<string | null>(null);
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Searches go through the same-origin `/api/giphy` proxy so the Giphy
+// Searches go through the `/api/giphy` proxy (same-origin, or the one the
+// tenant advertises, see `@/lib/gif-proxy`) so the Giphy
 // key never reaches the browser (see `@/lib/giphy-proxy`). Rating and
 // key handling live server-side; the client only sends `q` + `limit`.
 // Response classification (503 not-configured vs 429/502 error vs ok)
@@ -46,7 +48,7 @@ async function fetchGifs(searchQuery: string) {
     const params = new URLSearchParams({ limit: "24" });
     const q = searchQuery.trim();
     if (q) params.set("q", q);
-    const state = await fetch(`/api/giphy?${params}`).then(
+    const state = await fetch(gifProxyUrl(params)).then(
       resolveGifPickerResponse,
       (): GifPickerFetchState => ({
         notConfigured: false,

@@ -1,6 +1,6 @@
 use waddle_operator_crd::{ContentDigest, DependencyHealthPhase, DependencyStatusSummary};
 
-/// Observed health of an external dependency (Postgres or SpiceDB).
+/// Observed health of an external dependency (Postgres or OpenFGA).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DependencyHealth {
     /// Referenced cluster, service, or secret does not exist yet.
@@ -368,7 +368,7 @@ pub struct ObservedWorld {
     pub spec_validation: SpecValidationState,
     /// Observed storage backend health (`Turso` or `Postgres`).
     pub storage: DependencyHealth,
-    /// Observed authorization backend health (`OpenFga` or `SpiceDb`).
+    /// Observed authorization backend health (`OpenFga`).
     pub authz: DependencyHealth,
     /// Observed secret metadata (no raw secret values).
     pub secrets: SecretsObservation,

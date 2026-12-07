@@ -3,11 +3,12 @@
 use super::lineage;
 use super::scratch::{self, scratch_root};
 use super::{ConnectionGuard, Transaction};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
 use tracing::{debug, info, instrument};
-use waddle_tenancy::tenant_db::TxMode;
+use waddle_tenancy::tenant_db::{TxMode, TxSite};
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
@@ -297,20 +298,40 @@ impl Database {
     /// [`Transaction::commit`] (or rolled back on drop). Use this when an
     /// invariant, like XEP-0237's "ver identifies the roster state", must
     /// hold across multiple writes that commit together or not at all.
-    pub async fn begin(&self) -> Result<Transaction<'_>, DatabaseError> {
-        Transaction::begin(&self.db, TxMode::Write).await
+    ///
+    /// Not an `async fn`: `#[track_caller]` captures the caller's source
+    /// location as the writer-hold metric's `site` label. Wrappers that want
+    /// their own caller's label do the same and call
+    /// [`Database::begin_at`].
+    #[track_caller]
+    pub fn begin(&self) -> impl Future<Output = Result<Transaction<'_>, DatabaseError>> + '_ {
+        self.begin_at(TxSite::caller())
+    }
+
+    /// [`Database::begin`] for a call site captured by a wrapper.
+    pub async fn begin_at(&self, site: TxSite) -> Result<Transaction<'_>, DatabaseError> {
+        Transaction::begin(&self.db, TxMode::Write, site).await
     }
 
     /// Begin a read-only transaction: a snapshot on a read connection, where
     /// writes fail.
-    pub async fn begin_read(&self) -> Result<Transaction<'_>, DatabaseError> {
-        Transaction::begin(&self.db, TxMode::Read).await
+    #[track_caller]
+    pub fn begin_read(&self) -> impl Future<Output = Result<Transaction<'_>, DatabaseError>> + '_ {
+        self.begin_read_at(TxSite::caller())
+    }
+
+    /// [`Database::begin_read`] for a call site captured by a wrapper.
+    pub async fn begin_read_at(&self, site: TxSite) -> Result<Transaction<'_>, DatabaseError> {
+        Transaction::begin(&self.db, TxMode::Read, site).await
     }
 
     /// Begin a transaction that takes the write lock immediately. Use this
     /// for transactions that write after a read.
-    pub async fn begin_immediate(&self) -> Result<Transaction<'_>, DatabaseError> {
-        Transaction::begin(&self.db, TxMode::Write).await
+    #[track_caller]
+    pub fn begin_immediate(
+        &self,
+    ) -> impl Future<Output = Result<Transaction<'_>, DatabaseError>> + '_ {
+        self.begin_at(TxSite::caller())
     }
 
     pub fn name(&self) -> &str {

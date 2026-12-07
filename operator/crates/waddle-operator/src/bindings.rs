@@ -53,8 +53,6 @@ pub enum PostgresBinding {
 pub enum AuthzBinding {
     /// OpenFGA HTTP API binding.
     OpenFga(OpenFgaBinding),
-    /// SpiceDB gRPC binding.
-    SpiceDb(SpiceDbBinding),
 }
 
 /// Resolved non-secret OpenFGA endpoint and optional auth token reference.
@@ -68,19 +66,6 @@ pub struct OpenFgaBinding {
     pub auth_secret_ref: Option<(String, String)>,
 }
 
-/// Resolved non-secret SpiceDB endpoint and preshared-key reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpiceDbBinding {
-    /// SpiceDB gRPC endpoint URL (`http://...` or `https://...`).
-    pub endpoint: String,
-    /// Value for `WADDLE_SPICEDB_INSECURE`.
-    pub insecure: bool,
-    /// Same-namespace Secret holding `WADDLE_SPICEDB_PRESHARED_KEY`.
-    pub preshared_key_secret_name: String,
-    /// Key inside `preshared_key_secret_name`.
-    pub preshared_key_secret_key: String,
-}
-
 /// Non-secret cluster bindings passed from the observer to workload builders.
 ///
 /// This type holds only Kubernetes resource names, keys, endpoint strings, and SHA-256 digests;
@@ -89,7 +74,7 @@ pub struct SpiceDbBinding {
 pub struct ResolvedRuntimeBindings {
     /// Storage wiring (`Turso` or `Postgres`) for the `waddle-server` container.
     pub storage: StorageBinding,
-    /// Authorization wiring (`OpenFga` or `SpiceDb`) for the `waddle-server` container.
+    /// Authorization wiring (`OpenFga`) for the `waddle-server` container.
     pub authz: AuthzBinding,
     /// Same-namespace Secret providing `WADDLE_SESSION_KEY` and `WADDLE_OCCUPANT_ID_SECRET`.
     pub runtime_secret_name: String,

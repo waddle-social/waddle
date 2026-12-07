@@ -1,3 +1,4 @@
+import { brandName } from "@/lib/brand";
 import { sessionAccountKey } from "@/accounts/session-scope";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
@@ -987,7 +988,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     updateSpace(space, { following: false, subscription: null, subscriptionId: null, status: { state: "ready" } });
     let note: string | null = remoteFailure
       ? remoteFailure.kind === "outage"
-        ? "You no longer follow this Space here. Its server could not be told yet; Waddle tells it again at your next sign-in."
+        ? `You no longer follow this Space here. Its server could not be told yet; ${brandName()} tells it again at your next sign-in.`
         : "You no longer follow this Space here, but its server refused to end the subscription."
       : null;
     try {

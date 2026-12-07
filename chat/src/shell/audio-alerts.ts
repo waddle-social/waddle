@@ -1,3 +1,5 @@
+import { assetUrl } from "@/lib/asset-url";
+import { brandName } from "@/lib/brand";
 import type { CallMedia } from "@/lib/calls/types";
 
 export interface AudioAlertPlayer {
@@ -82,9 +84,9 @@ export function createBrowserIncomingCallNotifier(): IncomingCallNotifier {
       if (Notification.permission !== "granted") return null;
       const label = media.video ? "video" : "audio";
       const notification = new Notification(`Incoming ${label} call`, {
-        body: "Open Waddle to answer",
+        body: `Open ${brandName()} to answer`,
         tag: `call:${peerJid}`,
-        icon: "/android-chrome-192x192.png",
+        icon: assetUrl("android-chrome-192x192.png"),
       });
       notification.onclick = () => {
         window.focus();

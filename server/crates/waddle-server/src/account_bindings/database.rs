@@ -62,13 +62,21 @@ impl DatabaseAccountBindingStore {
     /// transaction proves the live protocol epoch before its first
     /// statement: a write this binary's epoch does not cover is refused
     /// here, and the epoch row lock precedes the claim and resource locks.
-    async fn begin_write(&self) -> Result<EnteredTransaction<'_>, AccountBindingStoreError> {
-        Ok(crate::ingress_substrate::begin_guarded_store_writer(
-            &self.db,
-            LOCK_TIMEOUT,
-            STATEMENT_TIMEOUT,
-        )
-        .await?)
+    #[track_caller]
+    fn begin_write(
+        &self,
+    ) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, AccountBindingStoreError>> + '_
+    {
+        let site = waddle_db::TxSite::caller();
+        async move {
+            Ok(crate::ingress_substrate::begin_guarded_store_writer_at(
+                site,
+                &self.db,
+                LOCK_TIMEOUT,
+                STATEMENT_TIMEOUT,
+            )
+            .await?)
+        }
     }
 
     /// Begin a write under `authority`, which must name the account's own

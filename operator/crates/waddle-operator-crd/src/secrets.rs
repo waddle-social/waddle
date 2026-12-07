@@ -80,9 +80,6 @@ pub struct EsoRemoteRefs {
     pub session_key: EsoRemoteKeyRef,
     /// Remote ref for `WADDLE_OCCUPANT_ID_SECRET` (>= 32 bytes).
     pub occupant_id_secret: EsoRemoteKeyRef,
-    /// Optional remote ref for `WADDLE_SPICEDB_PRESHARED_KEY`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spicedb_preshared_key: Option<EsoRemoteKeyRef>,
     /// Optional remote ref for `WADDLE_S3_ACCESS_KEY_ID`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub s3_access_key_id: Option<EsoRemoteKeyRef>,

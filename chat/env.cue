@@ -100,13 +100,13 @@ schema.#Project & {
 				packages:        "write"
 				"pull-requests": "none"
 			}
-			"tasks": [tasks.nativeTelemetryContract, tasks.deploy, tasks.publishDist]
+			"tasks": [tasks.nativeTelemetryContract, tasks.deploy, tasks.publishDist, tasks.publishLib]
 		}
 		queueChecks: {
 			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {contents: "read", "id-token": "write", packages: "none"}
-			"tasks": [tasks.wasmBuildContract, tasks.tokensCheck, tasks.tokensTest, tasks.nativeTelemetryContract, tasks.test, tasks.lint, tasks.build]
+			"tasks": [tasks.wasmBuildContract, tasks.tokensCheck, tasks.tokensTest, tasks.nativeTelemetryContract, tasks.test, tasks.lint, tasks.build, tasks.libSmoke, tasks.pkgSmoke]
 		}
 	}
 
@@ -230,6 +230,8 @@ schema.#Project & {
 					"scripts/check-native-remote-telemetry.sh",
 					"server/crates/waddle-xmpp-client-wasm/Cargo.toml",
 					"server/crates/waddle-xmpp-client-wasm/src/**",
+					// tests/giphy-allowed-origins.test.ts reads the tenant manifests.
+					"infrastructure/waddle.cloud/gitops/waddle-next/*.yaml",
 				]},
 				"src/**",
 				"tests/**",
@@ -263,6 +265,91 @@ schema.#Project & {
 			outputs: [
 				"dist/**",
 			]
+		}
+
+		// Library build of the chat (`mount()` for embedding hosts such as
+		// rawkode.chat), see vite.lib.config.mjs.
+		buildLib: schema.#Task & {
+			command: "bash"
+			args: ["-c", "bun run copy-background-assets && ./node_modules/.bin/vite build -c vite.lib.config.mjs"]
+			dependsOn: [buildWasm, pandaCodegen]
+			inputs: [
+				schema.#ModuleFiles & {paths: ["env.cue"]},
+				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				"package.json",
+				"panda.config.ts",
+				"tsconfig.json",
+				"vite.lib.config.mjs",
+				"scripts/vite-plugin-emit-assets.mjs",
+				"src/**",
+				"public/**",
+			]
+			outputs: [
+				"dist-lib/**",
+			]
+		}
+
+		// Loads the library build in headless Chromium under the embed CSP, calls
+		// mount() and instantiates the real WASM client.
+		libSmoke: schema.#Task & {
+			command: "bash"
+			args: ["-c", "CHROMIUM_PATH=\"$(command -v chromium)\" bun scripts/lib-smoke.mjs"]
+			dependsOn: [buildLib]
+			inputs: [
+				"package.json",
+				"scripts/lib-smoke.mjs",
+				"dist-lib/**",
+			]
+		}
+
+		// The publishable package: the library build, the Astro integration,
+		// typings and the service worker (scripts/package-lib.mjs).
+		buildPkg: schema.#Task & {
+			command: "bash"
+			args: ["-c", "bun run generate-service-worker && bun scripts/package-lib.mjs"]
+			dependsOn: [buildLib]
+			inputs: [
+				"package.json",
+				"scripts/generate-service-worker.mjs",
+				"scripts/resolve-commit-sha.mjs",
+				"scripts/package-lib.mjs",
+				"src/service-worker/**",
+				"integration/**",
+				"package/**",
+				"dist-lib/**",
+			]
+			outputs: [
+				"dist-pkg/**",
+			]
+		}
+
+		// Builds a minimal Astro host that uses the packaged integration and
+		// loads it in headless Chromium (scripts/pkg-smoke.mjs).
+		pkgSmoke: schema.#Task & {
+			command: "bash"
+			args: ["-c", "CHROMIUM_PATH=\"$(command -v chromium)\" bun run smoke:pkg"]
+			dependsOn: [buildPkg]
+			inputs: [
+				"package.json",
+				"scripts/pkg-smoke.mjs",
+				"fixtures/astro-host/**",
+				"dist-pkg/**",
+			]
+		}
+
+		// Publishes the package as the OCI artifact
+		// ghcr.io/waddle-social/waddle/chat-lib (sha-<short sha> and main) so
+		// embedding sites such as rawkode.chat can deploy this exact build.
+		publishLib: schema.#Task & {
+			ci: github: permissions: packages: "write"
+			hermetic: false
+			command:  "bash"
+			args: ["scripts/publish-lib.sh"]
+			env: {
+				CI_GITHUB_TOKEN: schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
+				CI_GITHUB_ACTOR: schema.#EnvPassthrough & {name: "GITHUB_ACTOR"}
+			}
+			dependsOn: [buildPkg]
 		}
 
 		stripSourcemaps: schema.#Task & {

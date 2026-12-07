@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clientRateKey, createGiphyRateLimiter, handleGiphyProxyRequest } from "../src/lib/giphy-proxy";
+import { clientRateKey, createGiphyRateLimiter, giphyCorsHeaders, handleGiphyProxyRequest } from "../src/lib/giphy-proxy";
 
 const KEY = "super-secret-giphy-key";
 
@@ -268,5 +268,19 @@ describe("rate limiter hardening", () => {
     );
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBe("60");
+  });
+});
+
+describe("giphyCorsHeaders", () => {
+  const allowed = new Set(["https://rawkode.chat"]);
+  test("lets an allowed origin read the response", () => {
+    expect(giphyCorsHeaders("https://rawkode.chat", allowed)).toEqual({
+      "Access-Control-Allow-Origin": "https://rawkode.chat",
+      Vary: "Origin",
+    });
+  });
+  test("grants nothing to other or missing origins", () => {
+    expect(giphyCorsHeaders("https://evil.example", allowed)).toEqual({ Vary: "Origin" });
+    expect(giphyCorsHeaders(null, allowed)).toEqual({ Vary: "Origin" });
   });
 });

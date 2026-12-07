@@ -4104,15 +4104,43 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Reconnect voice call");
   });
 
-  test("shows where the room lives above its name", async () => {
+  test("captions a room with its space and description, and marks a remote room's sigil", async () => {
     const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
       ...chatHeaderBaseProps(),
-      channel: { id: "jdev", name: "jdev" },
-      location: { server: "example.org", space: "Club", remote: true },
+      channel: { id: "jdev", name: "jdev", description: "XMPP development" },
+      location: { space: "Club", remoteServer: "example.org" },
     });
-    expect(html).toContain('aria-label="Room location"');
-    expect(html).toContain('title="Hosted on example.org"');
-    expect(html).toMatch(/example\.org<\/span>[\s\S]*Club<\/span>/);
+    expect(html).toContain('title="Club · XMPP development"');
+    expect(html).not.toContain("example.org");
+    expect(html).not.toContain("<nav");
+    expect(html).toContain("lucide-globe");
+  });
+
+  test("header faces are their own buttons beside the details button", async () => {
+    const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
+      ...chatHeaderBaseProps(),
+      channel: { id: "general", name: "General" },
+      canManageChannels: true,
+      memberCount: 1,
+      members: [{ nick: "ana", name: "Ana", jid: "ana@example.com", avatarJid: null, presence: "online" }],
+    });
+    expect(html).toMatch(/<header [^>]*class="wd-header/);
+    expect(html).toContain('role="group" aria-label="People here"');
+    expect(html).toMatch(/<button type="button"[^>]*aria-label="Ana · [^"]+"/);
+    expect(html).not.toContain("tabindex");
+    // No button nests inside another.
+    expect(html).not.toMatch(/<button\b(?:(?!<\/button>)[\s\S])*<button\b/);
+    expect(html).toContain('aria-label="Room settings"');
+  });
+
+  test("header says members are unavailable, not the user", async () => {
+    const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
+      ...chatHeaderBaseProps(),
+      channel: { id: "general", name: "General" },
+      memberCount: null,
+      memberState: "unavailable",
+    });
+    expect(html).toContain("Members unavailable</span>");
   });
 
   test("renders the group call header button when only ContentArea's room JID is known", async () => {

@@ -54,7 +54,7 @@ use super::restore::{
 };
 use super::witness::{PositionAcknowledgement, PositionWitness, PostgresPosition};
 use waddle_db::ingress_epoch::set_local_transaction_timeouts;
-use waddle_db::typed_entry::{begin_guarded_store_writer, EnteredTransaction};
+use waddle_db::typed_entry::{begin_guarded_store_writer_at, EnteredTransaction};
 use waddle_db::{db_params, Database, DatabaseError, Row, Transaction};
 
 mod deletion_jobs;
@@ -260,8 +260,18 @@ impl HostGrantStore {
         Err(HostGrantError::PostgresRequired)
     }
 
-    async fn begin_write(&self) -> Result<EnteredTransaction<'_>, HostGrantError> {
-        Ok(begin_guarded_store_writer(&self.db, LOCK_TIMEOUT, STATEMENT_TIMEOUT).await?)
+    #[track_caller]
+    fn begin_write(
+        &self,
+    ) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, HostGrantError>> + '_
+    {
+        let site = waddle_db::TxSite::caller();
+        async move {
+            Ok(
+                begin_guarded_store_writer_at(site, &self.db, LOCK_TIMEOUT, STATEMENT_TIMEOUT)
+                    .await?,
+            )
+        }
     }
 
     /// A read-only snapshot for a decision a request waits on: the same

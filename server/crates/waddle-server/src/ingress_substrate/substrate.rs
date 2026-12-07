@@ -15,9 +15,8 @@ use super::Uuid;
 #[cfg(test)]
 use super::FAIL_ORPHAN_SWEEP;
 use super::{
-    acquire_supported_epoch_lock_first, begin_unattested_raw_writer, discard_database_error,
-    open_unattested_gc_writer, set_local_transaction_timeouts, IngressEntryError,
-    IngressSubstrateError,
+    acquire_supported_epoch_lock_first, discard_database_error, open_unattested_gc_writer,
+    set_local_transaction_timeouts, IngressEntryError, IngressSubstrateError,
 };
 use super::{
     resolve_alias, AliasResolution, CanonicalSourceBinding, DeliveryKey, IngressOrdinal,
@@ -69,7 +68,7 @@ pub const INGRESS_GUARDED_TABLES: [&str; 19] = [
 ///
 /// They are not ingress tables: the runtime role writes them directly, in
 /// transactions their stores open through
-/// [`begin_guarded_store_writer`](super::begin_guarded_store_writer), and no
+/// [`begin_guarded_store_writer_at`](super::begin_guarded_store_writer_at), and no
 /// definer API covers them. Profiles that describe the ingress heaps alone
 /// use [`INGRESS_GUARDED_TABLES`].
 pub const AUTHORITY_GUARDED_TABLES: [&str; 4] = [
@@ -248,10 +247,17 @@ impl PostgresIngressSubstrate {
     /// Begin a substrate writer; SQLite takes its write reservation. The
     /// result is the handle the write methods require, so they cannot run on
     /// a transaction opened any other way.
-    pub async fn begin(&self) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-        begin_unattested_raw_writer(&self.db)
-            .await
-            .map_err(super::IngressEntryError::into_substrate_error)
+    #[track_caller]
+    pub fn begin(
+        &self,
+    ) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, IngressSubstrateError>> + '_
+    {
+        let site = waddle_db::TxSite::caller();
+        async move {
+            super::begin_unattested_raw_writer_at(site, &self.db)
+                .await
+                .map_err(super::IngressEntryError::into_substrate_error)
+        }
     }
 
     pub async fn record_message(

@@ -1,3 +1,4 @@
+import { assetUrl } from "@/lib/asset-url";
 /**
  * The `@livekit/track-processors` boundary: builds and switches the camera's
  * background `TrackProcessor`, pointed at our SELF-HOSTED MediaPipe assets so no
@@ -37,10 +38,10 @@ const DEFAULT_BLUR_RADIUS = 18;
  * the library fetches the MediaPipe wasm from jsdelivr and the segmenter model
  * from Google storage — the out-of-band fetch this PR exists to avoid.
  */
-const ASSET_PATHS = {
-  tasksVisionFileSet: "/mediapipe/tasks-vision",
-  modelAssetPath: "/mediapipe/models/selfie_segmenter.tflite",
-} as const;
+const assetPaths = () => ({
+  tasksVisionFileSet: assetUrl("mediapipe/tasks-vision"),
+  modelAssetPath: assetUrl("mediapipe/models/selfie_segmenter.tflite"),
+});
 
 /** Build a fresh processor for `effect`, named so the engine can verify it. */
 export async function createCameraBackgroundProcessor(
@@ -50,7 +51,7 @@ export async function createCameraBackgroundProcessor(
   const wrapper = BackgroundProcessor(
     {
       ...mode,
-      assetPaths: ASSET_PATHS,
+      assetPaths: assetPaths(),
       segmenterOptions: { delegate: "GPU" },
     },
     CAMERA_BACKGROUND_PROCESSOR_NAME,

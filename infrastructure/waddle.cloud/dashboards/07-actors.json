@@ -346,6 +346,110 @@
       ],
       "fieldConfig": { "defaults": { "unit": "ops" } },
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 60 }
+    },
+    {
+      "collapsed": false,
+      "description": "The writer thread of each tenant database file is held by one interactive transaction at a time; queued jobs, including the DB actor's, wait behind it (#3312). Series are labelled by the source line that began the transaction (crate-relative file:line), never by tenant.",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 68 },
+      "id": null,
+      "panels": [],
+      "title": "Tenant database writer",
+      "type": "row"
+    },
+    {
+      "type": "timeseries",
+      "title": "Writer hold time by call site (top 10 by total hold, per second)",
+      "description": "Seconds of writer thread occupancy per second, by call site. The top entries are the transactions whose hold time most delays everything queued behind them.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "topk(10, sum by (site) (rate(waddle_db_writer_hold_seconds_sum[$__rate_interval])))",
+          "legendFormat": "{{site}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 69 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Writer hold p99 by call site (top 10)",
+      "description": "High hold percentiles with a high max gap mean the call site awaits something other than the database while holding the writer.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "topk(10, histogram_quantile(0.99, sum by (le, site) (rate(waddle_db_writer_hold_seconds_bucket[$__rate_interval]))))",
+          "legendFormat": "{{site}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 69 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Writer wait p99 by call site (top 10)",
+      "description": "Time a write transaction queued for the single writer before BEGIN IMMEDIATE was acquired.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "topk(10, histogram_quantile(0.99, sum by (le, site) (rate(waddle_db_writer_wait_seconds_bucket[$__rate_interval]))))",
+          "legendFormat": "{{site}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 77 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Max gap between statements p99 by call site (top 10)",
+      "description": "The longest time the writer sat idle waiting for the caller within one transaction; non-database awaits inside a transaction show here.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "topk(10, histogram_quantile(0.99, sum by (le, site) (rate(waddle_db_tx_max_gap_seconds_bucket[$__rate_interval]))))",
+          "legendFormat": "{{site}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 77 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Transaction end by outcome",
+      "description": "Rollbacks, drops and idle timeouts are transactions abandoned without a commit; idle timeouts hold the writer for the full idle timeout.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(waddle_db_writer_hold_seconds_count[$__rate_interval]))",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 85 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Autocommit job wait and run p99 by call site (top 10)",
+      "description": "Autocommit statements and closure transactions on the owner thread: wait is time behind other work, run is time executing.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "topk(10, histogram_quantile(0.99, sum by (le, site) (rate(waddle_db_job_wait_seconds_bucket[$__rate_interval]))))",
+          "legendFormat": "wait {{site}}",
+          "refId": "A"
+        },
+        {
+          "expr": "topk(10, histogram_quantile(0.99, sum by (le, site) (rate(waddle_db_job_run_seconds_bucket[$__rate_interval]))))",
+          "legendFormat": "run {{site}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 85 }
     }
   ],
   "refresh": "30s",

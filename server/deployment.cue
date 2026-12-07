@@ -191,24 +191,6 @@ package cuenv
 	...
 }
 
-#SpiceDbExternalSecret: {
-	apiVersion: "external-secrets.io/v1beta1"
-	kind:       "ExternalSecret"
-	metadata: {
-		name: "spicedb-config"
-		...
-	}
-	spec: {
-		data: [
-			{secretKey: "postgres_username", remoteRef: {key: "spicedb", property: "postgres-username"}},
-			{secretKey: "postgres_password", remoteRef: {key: "spicedb", property: "postgres-password"}},
-			{secretKey: "preshared_key", remoteRef: {key: "server-runtime-production", property: "spicedb-preshared-key"}},
-		]
-		...
-	}
-	...
-}
-
 #ExternalSecretNoDefaultPassword: {
 	kind: "ExternalSecret"
 	spec: {

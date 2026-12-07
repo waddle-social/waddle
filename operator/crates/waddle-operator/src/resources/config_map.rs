@@ -227,14 +227,6 @@ fn insert_authz_env(data: &mut BTreeMap<String, String>, authz: &AuthzBinding) {
                 fga.consistency.clone(),
             );
         }
-        AuthzBinding::SpiceDb(sp) => {
-            data.insert("WADDLE_AUTHZ_BACKEND".to_owned(), "spicedb".to_owned());
-            data.insert("WADDLE_SPICEDB_ENDPOINT".to_owned(), sp.endpoint.clone());
-            data.insert(
-                "WADDLE_SPICEDB_INSECURE".to_owned(),
-                sp.insecure.to_string(),
-            );
-        }
     }
 }
 

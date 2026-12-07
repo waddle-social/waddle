@@ -28,8 +28,10 @@
 //! or an epoch manifest per transaction, and the pool type still exposes raw
 //! `begin`/`execute`/`query` to other subsystems.
 
+use std::future::Future;
 use std::time::Duration;
 
+use waddle_tenancy::TxSite;
 use waddle_xmpp::ingress::ProtocolEpoch;
 use waddle_xmpp::telemetry::attributes::{IngressEntryAuthorityKind, IngressEntryOutcome};
 use waddle_xmpp::telemetry::authority::record_ingress_entry;
@@ -134,13 +136,28 @@ impl<'a> IngressEntryTransaction<'a> {
 /// clamp, then the authority's epoch preparation. Under an attested authority
 /// that preparation takes the epoch relation prelock before the physical
 /// attestor runs, so no application lock or write can precede either.
-pub async fn begin_ingress_entry<'a>(
+///
+/// Not an `async fn`: `#[track_caller]` captures the caller's source location
+/// as the `site` label of the writer-hold metrics. A wrapper that wants its own
+/// caller's label captures a [`TxSite`] the same way and calls
+/// [`begin_ingress_entry_at`].
+#[track_caller]
+pub fn begin_ingress_entry<'a>(
+    db: &'a Database,
+    request: IngressEntryRequest,
+) -> impl Future<Output = Result<IngressEntryTransaction<'a>, IngressEntryError>> + 'a {
+    begin_ingress_entry_at(TxSite::caller(), db, request)
+}
+
+/// [`begin_ingress_entry`] for a call site captured by a wrapper.
+pub async fn begin_ingress_entry_at<'a>(
+    site: TxSite,
     db: &'a Database,
     request: IngressEntryRequest,
 ) -> Result<IngressEntryTransaction<'a>, IngressEntryError> {
     let authority = IngressEntryAuthorityKind::Unattested;
     let requested = std::time::Instant::now();
-    let entered = enter_ingress_transaction(db, request).await;
+    let entered = enter_ingress_transaction(site, db, request).await;
     let outcome = match &entered {
         Ok(_) => IngressEntryOutcome::Entered,
         Err(IngressEntryError::AcquisitionTimeout) => IngressEntryOutcome::AcquisitionTimeout,
@@ -227,10 +244,19 @@ impl std::ops::DerefMut for EnteredTransaction<'_> {
 /// installs the epoch proof, keeping the clamp; without it the session's
 /// own timeouts are restored and no epoch is read. SQLite only takes its
 /// write lock.
-pub async fn begin_unattested_raw_writer(
+#[track_caller]
+pub fn begin_unattested_raw_writer(
+    db: &Database,
+) -> impl Future<Output = Result<EnteredTransaction<'_>, IngressEntryError>> + '_ {
+    begin_unattested_raw_writer_at(TxSite::caller(), db)
+}
+
+/// [`begin_unattested_raw_writer`] for a call site captured by a wrapper.
+pub async fn begin_unattested_raw_writer_at(
+    site: TxSite,
     db: &Database,
 ) -> Result<EnteredTransaction<'_>, IngressEntryError> {
-    let tx = db.begin_immediate().await?;
+    let tx = db.begin_at(site).await?;
     Ok(EnteredTransaction { transaction: tx })
 }
 
@@ -260,13 +286,14 @@ impl From<IngressEntryError> for GuardedStoreWriterError {
 }
 
 async fn enter_ingress_transaction<'a>(
+    site: TxSite,
     db: &'a Database,
     request: IngressEntryRequest,
 ) -> Result<IngressEntryTransaction<'a>, IngressEntryError> {
     let acquisition = async {
         match request.acquisition {
-            IngressEntryAcquisition::WriterDefault => db.begin_immediate().await,
-            IngressEntryAcquisition::Deferred => db.begin_read().await,
+            IngressEntryAcquisition::WriterDefault => db.begin_at(site).await,
+            IngressEntryAcquisition::Deferred => db.begin_read_at(site).await,
         }
     };
     let mut transaction =
@@ -293,12 +320,23 @@ async fn enter_ingress_transaction<'a>(
 }
 
 /// Begin a store writer with the store's own lock and statement bounds.
-pub async fn begin_guarded_store_writer(
+#[track_caller]
+pub fn begin_guarded_store_writer(
+    db: &Database,
+    lock_timeout: Duration,
+    statement_timeout: Duration,
+) -> impl Future<Output = Result<EnteredTransaction<'_>, GuardedStoreWriterError>> + '_ {
+    begin_guarded_store_writer_at(TxSite::caller(), db, lock_timeout, statement_timeout)
+}
+
+/// [`begin_guarded_store_writer`] for a call site captured by a wrapper.
+pub async fn begin_guarded_store_writer_at(
+    site: TxSite,
     db: &Database,
     lock_timeout: Duration,
     statement_timeout: Duration,
 ) -> Result<EnteredTransaction<'_>, GuardedStoreWriterError> {
-    let mut entered = begin_unattested_raw_writer(db).await?;
+    let mut entered = begin_unattested_raw_writer_at(site, db).await?;
     if !set_local_transaction_timeouts(&mut entered.transaction, lock_timeout, statement_timeout)
         .await
         .map_err(GuardedStoreWriterError::Database)?
@@ -326,10 +364,19 @@ pub async fn acquire_within_deadline<'a>(
 /// Begin the pooled receipt writer's transaction on a handle without
 /// physical attestation: READ COMMITTED on PostgreSQL, the epoch row lock
 /// first, and the epoch proof.
-pub async fn begin_unattested_receipt_writer(
+#[track_caller]
+pub fn begin_unattested_receipt_writer(
+    db: &Database,
+) -> impl Future<Output = Result<EnteredTransaction<'_>, IngressSubstrateError>> + '_ {
+    begin_unattested_receipt_writer_at(TxSite::caller(), db)
+}
+
+/// [`begin_unattested_receipt_writer`] for a call site captured by a wrapper.
+pub async fn begin_unattested_receipt_writer_at(
+    site: TxSite,
     db: &Database,
 ) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-    let mut tx = db.begin_immediate().await.map_err(discard_database_error)?;
+    let mut tx = db.begin_at(site).await.map_err(discard_database_error)?;
     let epoch = acquire_epoch_lock_first(&mut tx).await?;
     if epoch > supported_protocol_epoch() {
         return Err(IngressSubstrateError::UnsupportedLiveEpoch);
@@ -347,12 +394,23 @@ pub struct UnprovenGcWriter<'a> {
 
 /// Open an alias GC writing transaction on a handle without physical
 /// attestation.
-pub async fn open_unattested_gc_writer<'a>(
+#[track_caller]
+pub fn open_unattested_gc_writer<'a>(
+    db: &'a Database,
+    lock_timeout: Duration,
+    statement_timeout: Duration,
+) -> impl Future<Output = Result<UnprovenGcWriter<'a>, IngressEntryError>> + 'a {
+    open_unattested_gc_writer_at(TxSite::caller(), db, lock_timeout, statement_timeout)
+}
+
+/// [`open_unattested_gc_writer`] for a call site captured by a wrapper.
+pub async fn open_unattested_gc_writer_at<'a>(
+    site: TxSite,
     db: &'a Database,
     lock_timeout: Duration,
     statement_timeout: Duration,
 ) -> Result<UnprovenGcWriter<'a>, IngressEntryError> {
-    let mut tx = db.begin_immediate().await?;
+    let mut tx = db.begin_at(site).await?;
     // First statement: PostgreSQL's READ COMMITTED mode is required so every
     // lock and recheck sees the latest committed rows, and so a scan starts
     // from a snapshot taken after the epoch lock.

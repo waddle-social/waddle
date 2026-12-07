@@ -29,6 +29,7 @@ pub use mam_storage::DatabaseMamStorage;
 pub use pool::{DatabasePool, PoolHealth};
 pub use schema::{i64_sql_type, null_safe_eq};
 pub use value::{row_value, DbDecode, IntoParams, Row, Rows, Value, ValueExt};
+pub use waddle_tenancy::TxSite;
 
 #[macro_export]
 macro_rules! db_params {
@@ -42,6 +43,8 @@ macro_rules! db_params {
 
 #[cfg(test)]
 mod cancelled_begin_tests;
+#[cfg(test)]
+mod writer_metrics_tests;
 
 #[cfg(test)]
 mod tenant_backend_tests;

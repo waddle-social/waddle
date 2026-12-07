@@ -96,6 +96,55 @@ counters, `waddle.auth.failures` / `waddle.auth.success` /
 remaining authority metrics. Brokered inference has no instrument yet to
 label; its attribute enums in `attributes.rs` are not recorded.
 
+## The `site` attribute (tenant database writer metrics)
+
+`waddle.db.writer.*`, `waddle.db.tx.*` and `waddle.db.job.*` answer one
+question: which call site holds a tenant file's single writer thread, and for
+how long (#3312). Each tenant file has one writer; an interactive transaction
+holds it from `BEGIN IMMEDIATE` until commit, rollback, drop or the idle
+timeout, and every other job queues behind it, including the DB actor's.
+
+`site` is the crate-relative source line of the code that began the
+transaction, for example `server/ingress/commit/implementation.rs:135`
+(`crates/waddle-<crate>/src/` is stripped to `<crate>/`). It is captured with
+`#[track_caller]`, so it is a compile-time constant per call site: the label
+space is the number of call sites (a few hundred), is never derived from a
+tenant, JID or SQL, and is hard-capped at 2048 values (`other` past that).
+Never add a tenant attribute to these instruments.
+
+`#[track_caller]` does not work on an `async fn`, so the begin entry points
+(`TenantDb::begin`, `Database::begin*`, the `typed_entry` begin functions,
+`IngressUnitOfWork::begin*`, `IngressSubstrate::begin`, the host-grant,
+account-binding and durable-SM `begin_write` helpers, `ConnectionGuard`
+`execute`/`query`/`execute_batch`) are ordinary functions that capture the
+caller and return a future. A wrapper that is still an `async fn` reports its
+own call line instead of its caller's; those labels are coarse (they name the
+helper, not the transaction's purpose). Known coarse helpers: `begin_bounded`
+in `auth/session_endings.rs` and `notification_outbox/legacy_ancestry`,
+`begin_queue_acceptance` and `begin_prune_transaction` in
+`notification_outbox`, `begin_for_account` in `db/s2s_accounts.rs`,
+`begin_for_subscription` in `permissions/s2s_spaces.rs`,
+`begin_exclusive_relation` in `permissions/tuple/store.rs`, `begin_fence` and
+`begin_read`/`begin_interactive_read` in `permissions/host_grant`, `begin` in
+`sm/pending_delivery/database/recovery_order.rs`,
+`account_bindings::begin_authorized`, and the `TenantDb::checkpoint` and
+`ensure_schema_version` jobs. Converting one is a local change: make it a
+`#[track_caller]` non-async function that captures `TxSite::caller()` and
+passes it to the `*_at` variant of the layer below.
+
+`outcome` is `commit`, `rollback`, `drop` (handle dropped), `idle_timeout`
+(rolled back after the idle timeout) or `failed` (commit failed or the engine
+ended the transaction). A `BEGIN` that never succeeded records only its wait.
+Read transactions on reader connections are not measured. Series count is
+sites that actually run times outcomes times buckets; `waddle.db.writer.hold`
+is the largest family (up to 5 outcomes by 15 bucket series per site).
+
+Rank call sites by writer occupancy:
+
+```promql
+topk(10, sum by (site) (rate(waddle_db_writer_hold_seconds_sum[15m])))
+```
+
 ## Authority, custody and progress metrics
 
 Declared in `waddle-xmpp/src/telemetry/authority.rs`, except the
@@ -298,6 +347,12 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.clustering.ingress_append.authorization_failed` | counter | `{obligation}` | `reason` | `waddle_clustering_ingress_append_authorization_failed_total` | Relayed ingress append authority failures -- indeterminate means this node could not read canonical state. |
 | `waddle.clustering.remote_resource_updates` | counter | `{update}` | `outcome` | `waddle_clustering_remote_resource_updates_total` | Sender-interpreted outcomes of remote-resource state updates |
 | `waddle.db.health_check.failed` | counter | `1` | — | `waddle_db_health_check_failed_total` | Database health-check failures (failed probe query, unavailable connection, or unreachable DB actor), across the readiness and detailed-health paths. |
+| `waddle.db.job.run` | histogram | `s` | `site` | `waddle_db_job_run_seconds_bucket / _sum / _count` | Time an autocommit job (single statement or closure transaction) ran on a tenant file's owner thread, by call site. |
+| `waddle.db.job.wait` | histogram | `s` | `site` | `waddle_db_job_wait_seconds_bucket / _sum / _count` | Time an autocommit job queued on a tenant file's owner thread behind other work, by call site. Plain `SELECT`s on read connections are not measured. |
+| `waddle.db.tx.max_gap` | histogram | `s` | `site` | `waddle_db_tx_max_gap_seconds_bucket / _sum / _count` | Longest time the writer thread sat idle waiting for the caller between commands of one write transaction (including before commit, and the idle timeout itself), by call site. |
+| `waddle.db.tx.statements` | histogram | `{statement}` | `site` | `waddle_db_tx_statements_bucket / _sum / _count` | Statements a write transaction ran before it ended, by call site. |
+| `waddle.db.writer.hold` | histogram | `s` | `site`, `outcome` | `waddle_db_writer_hold_seconds_bucket / _sum / _count` | Time a write transaction held its tenant file's single writer thread, from `BEGIN IMMEDIATE` acquired to end, by call site and `outcome` (`commit` \| `rollback` \| `drop` \| `idle_timeout` \| `failed`). |
+| `waddle.db.writer.wait` | histogram | `s` | `site` | `waddle_db_writer_wait_seconds_bucket / _sum / _count` | Time a write transaction queued for the single writer, from request to `BEGIN IMMEDIATE` acquired (including failed acquisitions), by call site. |
 | `waddle.extension.observation.invocation.duration` | histogram | `ms` | — | `waddle_extension_observation_invocation_duration_milliseconds_bucket / _sum / _count` | Wall time of a room extension invocation including its provider request. |
 | `waddle.extension.observation.publication.delay` | histogram | `ms` | — | `waddle_extension_observation_publication_delay_milliseconds_bucket / _sum / _count` | Time from committed room source to durable room result publication. |
 | `waddle.extension.observation.published` | counter | `1` | — | `waddle_extension_observation_published_total` | Saved room extension results admitted to the durable room broadcast path. |
@@ -364,6 +419,9 @@ Declarations for the table above are in
 - `waddle-server/src/clustering/route_bridge/registration/socket.rs`:
   `waddle.clustering.remote_resource_updates`.
 - `waddle-server/src/db/database.rs`: `waddle.db.health_check.failed`.
+- `waddle-xmpp/src/telemetry/db_writer.rs`: `waddle.db.job.run`, `waddle.db.job.wait`,
+  `waddle.db.tx.max_gap`, `waddle.db.tx.statements`, `waddle.db.writer.hold`,
+  `waddle.db.writer.wait`.
 - `waddle-server/src/ingress_substrate/substrate.rs`: `waddle.ingress.gc.orphan_sweep_failed`.
 - `waddle-server/src/ingress/append_authority/implementation.rs`:
   `waddle.clustering.ingress_append.authorization_failed`.

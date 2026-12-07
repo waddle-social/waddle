@@ -62,6 +62,7 @@ pub use repositories::{
 pub(crate) use retry::is_database_timeout;
 pub use retry::{run_with_retry, DatabaseCause, DbRetryClass, RetryExhausted};
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -69,13 +70,14 @@ use tokio::sync::Notify;
 use crate::config::LineageConfig;
 use crate::db::{lineage, Database};
 use crate::ingress_substrate::{
-    begin_ingress_entry, EnteredTransaction, IngressEntryAcquisition, IngressEntryRequest,
+    begin_ingress_entry_at, EnteredTransaction, IngressEntryAcquisition, IngressEntryRequest,
     IngressEntryTransaction,
 };
 use crate::notification_outbox::NotificationClass;
 pub(crate) use effect_descendants::begin_raw_ingress_writer;
 pub(crate) use error::display_chain;
 pub use error::IngressUowError;
+use waddle_db::TxSite;
 use waddle_xmpp::ingress::ProtocolEpoch;
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -136,25 +138,32 @@ impl IngressUnitOfWork {
     /// The epoch lock is deliberately the first locking statement. It remains
     /// held until commit or drop, making the installed GUC proof describe the
     /// exact live epoch observed by this transaction.
-    pub async fn begin(&self) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        self.begin_inner(None, IngressEntryAcquisition::WriterDefault)
-            .await
+    #[track_caller]
+    pub fn begin(
+        &self,
+    ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
+        self.begin_inner(
+            TxSite::caller(),
+            None,
+            IngressEntryAcquisition::WriterDefault,
+        )
     }
 
     /// Bound even the initial epoch lock wait before taking any row locks.
     /// Transaction acquisition, including pool checkout on both backends and
     /// SQLite's `BEGIN IMMEDIATE`, uses the lock bound. PostgreSQL's local
     /// timeouts apply only after checkout; acquisition expiry is also typed.
-    pub async fn begin_with_timeouts(
+    #[track_caller]
+    pub fn begin_with_timeouts(
         &self,
         lock: Duration,
         statement: Duration,
-    ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
+    ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
         self.begin_inner(
+            TxSite::caller(),
             Some((lock, statement)),
             IngressEntryAcquisition::WriterDefault,
         )
-        .await
     }
 
     /// A transaction that only reads, with the same bounds as
@@ -164,37 +173,45 @@ impl IngressUnitOfWork {
     /// short writers. In WAL mode the read sees every transaction committed
     /// before its first statement. On PostgreSQL it is the same plain begin
     /// as a writer's.
-    pub async fn begin_read_with_timeouts(
+    #[track_caller]
+    pub fn begin_read_with_timeouts(
         &self,
         lock: Duration,
         statement: Duration,
-    ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        self.begin_inner(Some((lock, statement)), IngressEntryAcquisition::Deferred)
-            .await
+    ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
+        self.begin_inner(
+            TxSite::caller(),
+            Some((lock, statement)),
+            IngressEntryAcquisition::Deferred,
+        )
     }
 
     /// Fresh source rediscovery must see parents committed after an earlier
     /// read, even when the pool/server defaults to repeatable-read isolation.
-    pub(crate) async fn begin_read_committed_with_timeouts(
+    #[track_caller]
+    pub(crate) fn begin_read_committed_with_timeouts(
         &self,
         lock: Duration,
         statement: Duration,
-    ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
+    ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
         self.begin_inner(
+            TxSite::caller(),
             Some((lock, statement)),
             IngressEntryAcquisition::WriterDefault,
         )
-        .await
     }
 
     /// `bounds` is `(lock, statement)`: the lock bound is also the deadline
-    /// for acquiring the transaction.
+    /// for acquiring the transaction. `site` is the outermost caller's
+    /// location, captured by the `#[track_caller]` entry points above.
     async fn begin_inner(
         &self,
+        site: TxSite,
         bounds: Option<(Duration, Duration)>,
         acquisition: IngressEntryAcquisition,
     ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        let mut entry = begin_ingress_entry(
+        let mut entry = begin_ingress_entry_at(
+            site,
             &self.db,
             IngressEntryRequest {
                 acquisition,
