@@ -104,18 +104,12 @@
           "Cargo.toml"
           ".config/nextest.toml"
           "wit"
-          "extensions"
           "crates/waddle-broker"
           "crates/waddle-broker-core"
-          "crates/waddle-client-session"
           "crates/waddle-ecdysis"
           "crates/waddle-extensions"
           "crates/waddle-sfu"
           "crates/waddle-tenancy"
-          "crates/waddle-ws-test-support"
-          "crates/waddle-xmpp-client"
-          "crates/waddle-xmpp-client-ffi"
-          "crates/waddle-xmpp-client-wasm"
           "crates/waddle-xmpp-core"
         ];
         xmpp = base ++ [ "crates/waddle-xmpp" ];
@@ -124,6 +118,14 @@
           "crates/waddle-permissions"
           "crates/waddle-s2s"
           "crates/waddle-sm"
+        ];
+        clients = domain ++ [
+          "extensions"
+          "crates/waddle-client-session"
+          "crates/waddle-ws-test-support"
+          "crates/waddle-xmpp-client"
+          "crates/waddle-xmpp-client-ffi"
+          "crates/waddle-xmpp-client-wasm"
         ];
       };
       # Exact non-dev Cargo path-dependency closure of waddle-server, used for
@@ -188,7 +190,7 @@
       memberLayerCoverage =
         lib:
         let
-          covered = memberLayerPaths.domain ++ [ "crates/waddle-server" ];
+          covered = memberLayerPaths.clients ++ [ "crates/waddle-server" ];
           isCovered = path: lib.any (prefix: path == prefix || lib.hasPrefix "${prefix}/" path) covered;
           normalize =
             path:
@@ -233,7 +235,7 @@
           missing = lib.filter (path: !(isCovered path)) required;
         in
         lib.assertMsg (missing == [ ])
-          "flake.nix memberLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to a member layer (base, xmpp, or domain).";
+          "flake.nix memberLayerPaths is missing ${lib.concatStringsSep ", " missing}; add each to a member layer (base, xmpp, domain, or clients).";
       releaseMemberLayerCoverage =
         lib:
         let
@@ -317,9 +319,11 @@
           basePaths ? memberLayerPaths.base,
           xmppPaths ? memberLayerPaths.xmpp,
           domainPaths ? memberLayerPaths.domain,
+          clientsPaths ? memberLayerPaths.clients,
           excludeTests ? false,
           includeXmppLayer ? true,
           includeDomainLayer ? includeXmppLayer,
+          includeClientsLayer ? includeDomainLayer,
           checkCoverage ? true,
           stripPostUnpack ? true,
         }:
@@ -356,9 +360,10 @@
             );
           base = mkLayer "members-base" basePaths cargoArtifacts;
           xmpp = if includeXmppLayer then mkLayer "members-xmpp" xmppPaths base else base;
+          domain = if includeDomainLayer then mkLayer "members-domain" domainPaths xmpp else xmpp;
         in
         assert !checkCoverage || memberLayerCoverage lib;
-        if includeDomainLayer then mkLayer "members-domain" domainPaths xmpp else xmpp;
+        if includeClientsLayer then mkLayer "members-clients" clientsPaths domain else domain;
       mkTestRustcWrapper =
         pkgs:
         pkgs.writeShellScript "waddle-test-archive-rustc" ''
@@ -935,12 +940,24 @@
               xmppPaths = serverReleaseLayerPaths.xmpp;
               domainPaths = serverReleaseLayerPaths.domain;
               excludeTests = true;
+              includeClientsLayer = false;
               checkCoverage = false;
               buildPhaseCargoCommand = "cargoWithProfile build ${baseArgs.cargoExtraArgs}";
             };
+          serverPackageCargoVendor = craneLib.vendorCargoDeps { src = serverPackageSrc; };
+          serverReleaseSrc = craneLib.mkDummySrc {
+            src = serverPackageSrc;
+            extraDummyScript =
+              patchedDependenciesDummyScript
+              + lib.concatMapStrings (realMemberPath lib { excludeTests = true; }) (
+                serverReleaseLayerPaths.domain ++ [ "crates/waddle-server" ]
+              );
+          };
           waddle-server = craneLib.buildPackage (
             baseArgs
             // {
+              src = serverReleaseSrc;
+              cargoVendorDir = serverPackageCargoVendor;
               cargoArtifacts = serverReleaseMemberArtifacts;
               doCheck = false;
             }
@@ -1303,25 +1320,19 @@
           '';
           clippyCargoArgs = "--locked --workspace --all-features";
           clippyExtraArgs = "--all-targets -- -D warnings";
-          doctestCargoArgs = "--locked --workspace --all-features --exclude waddle-server";
-          doctestExtraArgs = "--doc";
-          # Warm doctests for base members only; waddle-server edits do not
-          # invalidate either doctestBaseArtifacts or waddle-server-doctest.
-          doctestBaseArtifacts = mkMemberLayers {
+          clippyMemberArtifacts = mkMemberLayers {
             inherit craneLib lib;
-            pname = "waddle-server-doctest";
+            pname = "waddle-server-clippy";
             cargoArtifacts = workspaceAllFeaturesArtifacts;
-            includeXmppLayer = false;
-            includeDomainLayer = false;
-            args =
-              baseArgs
-              // testRuntimeEnv
-              // {
-                CARGO_PROFILE = "ci-test";
-                CARGO_BUILD_JOBS = "1";
-              };
-            buildPhaseCargoCommand = "cargoWithProfile test ${doctestCargoArgs} ${doctestExtraArgs}";
+            args = baseArgs // {
+              CARGO_PROFILE = "ci-test";
+              CARGO_BUILD_JOBS = "1";
+              nativeBuildInputs = baseArgs.nativeBuildInputs ++ [ craneLib.clippy ];
+            };
+            buildPhaseCargoCommand = "cargoWithProfile clippy ${clippyCargoArgs} ${clippyExtraArgs}";
           };
+          doctestCargoArgs = "--locked --workspace --all-features";
+          doctestExtraArgs = "--doc";
           mkXmppServerTests =
             { pname, args }:
             let
@@ -1379,6 +1390,18 @@
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
           };
+          defaultTestMemberArtifacts = mkMemberLayers {
+            inherit craneLib lib;
+            pname = "waddle-server-default-test";
+            cargoArtifacts = workspaceAllFeaturesArtifacts;
+            args = defaultTestArgs // {
+              nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
+            };
+            buildPhaseCargoCommand = ''
+              ${testLinkerSetup}
+              ${layerNextest} --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs}
+            '';
+          };
           # The production test archive's environment (packages
           # mkServerTestArchive): no self RPATH, mold.
           archiveMemberArtifacts = mkMemberLayers {
@@ -1417,9 +1440,9 @@
               CARGO_PROFILE = "ci-test";
               # The server library and its test build each need several GiB.
               CARGO_BUILD_JOBS = "1";
-              # No member layers: substituted layers fail to resolve the
-              # workspace crates (E0463), as in waddle-server-default-test.
-              cargoArtifacts = workspaceAllFeaturesArtifacts;
+              # warmServerDeps serializes workspaceAllFeaturesArtifacts before
+              # clippy and test member layers fan out, preventing E0463 mismatches.
+              cargoArtifacts = clippyMemberArtifacts;
               cargoExtraArgs = clippyCargoArgs;
               cargoClippyExtraArgs = clippyExtraArgs;
               preBuild = baseArgs.preBuild + ''
@@ -1459,15 +1482,14 @@
           );
           # Full `--all-features` workspace test suite (including test-support)
           # with workspace debug assertions and overflow checks enabled, reusing
-          # workspaceAllFeaturesArtifacts. It does not use member layers: with
-          # the layers substituted from the cache, every workspace member
-          # failed to resolve (E0463) in the main test build.
+          # workspaceAllFeaturesArtifacts and cached member layers serialized
+          # behind warmServerDeps.
           waddle-server-default-test = craneLib.cargoNextest (
             defaultTestArgs
             // {
               pname = "waddle-server-default-test";
               doInstallCargoArtifacts = false;
-              cargoArtifacts = workspaceAllFeaturesArtifacts;
+              cargoArtifacts = defaultTestMemberArtifacts;
               checkPhase = ''
                 runHook preCheck
                 ${testLinkerSetup}
@@ -1475,7 +1497,7 @@
                   --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
                 mkdir -p "$out"
                 ${pkgs.python3}/bin/python3 ${./server/scripts/check_member_layer_reuse.py} \
-                  "$TMPDIR/compile-messages.jsonl" --root "$PWD" --report-only --output "$out/member-reuse.json"
+                  "$TMPDIR/compile-messages.jsonl" --root "$PWD" --rebuild-allowed crates/waddle-server --output "$out/member-reuse.json"
                 cp "''${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml" "$out/junit.xml"
                 runHook postCheck
               '';
@@ -1486,13 +1508,14 @@
             // testRuntimeEnv
             // {
               pname = "waddle-server-doctest";
-              src = mkNarrowSrc memberLayerPaths.domain;
+              src = mkNarrowSrc memberLayerPaths.clients;
               cargoVendorDir = serverCargoVendor;
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
-              # Keep one rustc job on 16 GB runners to avoid OOM.
-              CARGO_BUILD_JOBS = "1";
-              cargoArtifacts = doctestBaseArtifacts;
+              # waddle-server is stubbed and `--doc` builds library targets only,
+              # so two parallel jobs stay well within the runner memory budget.
+              CARGO_BUILD_JOBS = "2";
+              cargoArtifacts = workspaceAllFeaturesArtifacts;
               cargoExtraArgs = doctestCargoArgs;
               cargoTestExtraArgs = doctestExtraArgs;
             }

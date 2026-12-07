@@ -44,7 +44,7 @@ def in_store(path):
 def layer_state():
     result = {}
     attribute = LANE
-    for name in ("lane", "domain", "xmpp", "base", "dependencies"):
+    for name in ("lane", "clients", "domain", "xmpp", "base", "dependencies"):
         path = volume.evaluate(attribute)
         result[name] = {"path": path, "present": in_store(path)}
         attribute += ".cargoArtifacts"
@@ -189,7 +189,7 @@ def validate(rows, transport="volume"):
         errors.append("the compared test derivations differ or the edit did not invalidate the seed")
     if any(r["unedited_lane"]["path"] != seed["start"]["lane"]["path"] for r in edited):
         errors.append("the unedited lane does not match the seed output path")
-    for layer in ("dependencies", "base", "xmpp", "domain"):
+    for layer in ("dependencies", "base", "xmpp", "domain", "clients"):
         if any(r["start"][layer]["path"] != seed["start"][layer]["path"] for r in edited):
             errors.append(f"{layer}: output identity differs across phases")
         if not rows[warm]["start"][layer]["present"]:
@@ -198,18 +198,18 @@ def validate(rows, transport="volume"):
         if phase in ("seed", "cold"):
             continue
         row = rows[phase]
-        if all(row["start"][layer]["present"] for layer in ("dependencies", "base", "xmpp", "domain")):
+        if all(row["start"][layer]["present"] for layer in ("dependencies", "base", "xmpp", "domain", "clients")):
             # When all required inputs are resident, only the final derivation may build.
             plan = row["plan"]["built"]
             if transport == "artifact":
                 # The payload contains the member layers' runtime closure.
                 # An empty runner may still build unrelated build-time tools.
                 names = {name: Path(entry["path"]).name[33:] + ".drv" for name, entry in row["start"].items()}
-                if names["lane"] not in plan or any(names[layer] in plan for layer in ("dependencies", "base", "xmpp", "domain")):
+                if names["lane"] not in plan or any(names[layer] in plan for layer in ("dependencies", "base", "xmpp", "domain", "clients")):
                     errors.append(f"{phase}: edited lane or member layers have an unexpected build plan: {plan}")
             elif len(plan) != 1 or "waddle-server-default-test-nextest-" not in plan[0]:
                 errors.append(f"{phase}: expected only the edited production test derivation to build, observed {plan}")
-            if any("members-base" in drv or "members-xmpp" in drv or "members-domain" in drv for drv in row["compiles_by_derivation"]):
+            if any("members-base" in drv or "members-xmpp" in drv or "members-domain" in drv or "members-clients" in drv for drv in row["compiles_by_derivation"]):
                 errors.append(f"{phase}: observed lower-layer compilation on a warm volume")
             if row["members"]["built"] != ["crates/waddle-server"]:
                 errors.append(f"{phase}: unexpected workspace builds: {row['members']['built']}")
@@ -229,7 +229,7 @@ def summary(args):
     lines = [
         "## Default-feature workspace test suite",
         "",
-        "| Phase | Unedited lane | Layer hits (deps / base / XMPP / domain) | Final crate builds / reuse | Ran / skipped / flaky | Nix build | Job wall |",
+        "| Phase | Unedited lane | Layer hits (deps / base / XMPP / domain / clients) | Final crate builds / reuse | Ran / skipped / flaky | Nix build | Job wall |",
         "|---|---|---|---|---|---:|---:|",
     ]
     wall_times = {}
@@ -242,7 +242,7 @@ def summary(args):
         if job.get("conclusion") != "success" or job.get("runner_name") != row.get("runner"):
             errors.append(f"{phase}: runner identity or successful job completion could not be confirmed")
         inputs = row.get("start", {})
-        hits = " / ".join(("hit" if inputs[k]["present"] else "miss") if k in inputs else "?" for k in ("dependencies", "base", "xmpp", "domain"))
+        hits = " / ".join(("hit" if inputs[k]["present"] else "miss") if k in inputs else "?" for k in ("dependencies", "base", "xmpp", "domain", "clients"))
         tests, members = row.get("tests"), row.get("members")
         crates = f"{len(members['built'])} / {len(members['fresh'])}" if members else "—"
         cases = f"{tests['ran']} / {tests['skipped']} / {len(tests['flaky'])}" if tests else "—"

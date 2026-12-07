@@ -199,6 +199,7 @@ schema.#Project & {
 			// cuenv setup, so the short checks share one job (mainChecks).
 			// The compile-heavy gates stay separate so that they overlap.
 			tasks: [
+				_t.warmServerDeps,
 				_t.mainChecks,
 				_t.mainClippy,
 				_t.mainTest,
@@ -681,7 +682,7 @@ schema.#Project & {
 		nixClippy: schema.#Task & {
 			hermetic: false
 			command:  "nix"
-			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-clippy"]
+			args: ["build", "--print-build-logs", "--option", "sandbox", "true", "--option", "sandbox-fallback", "false", "../#checks.x86_64-linux.waddle-server-clippy"]
 			inputs: _nixInputs
 		}
 
@@ -777,7 +778,7 @@ schema.#Project & {
 		nixDoctest: schema.#Task & {
 			hermetic: false
 			command:  "nix"
-			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-doctest"]
+			args: ["build", "--print-build-logs", "--option", "sandbox", "true", "--option", "sandbox-fallback", "false", "../#checks.x86_64-linux.waddle-server-doctest"]
 			inputs: _nixInputs
 		}
 
@@ -797,7 +798,7 @@ schema.#Project & {
 		nixBuildImageStream: schema.#Task & {
 			hermetic: false
 			command:  "nix"
-			args: ["build", "--print-build-logs", "../#waddle-server-image-stream"]
+			args: ["build", "--print-build-logs", "--option", "sandbox", "true", "--option", "sandbox-fallback", "false", "../#waddle-server-image-stream"]
 			inputs: _nixInputs
 		}
 
@@ -853,10 +854,23 @@ schema.#Project & {
 			inputs: _namespaceRustTaskInputs
 		}
 
+		// Ensure `workspaceAllFeaturesArtifacts` (`waddle-server-check-deps`) is
+		// in Cachix before `mainClippy`, `mainTest`, and `mainDoctest` fan out so
+		// parallel runners never push member layers compiled against distinct
+		// non-bit-reproducible dependency builds (the E0463 race).
+		warmServerDeps: schema.#Task & {
+			hermetic: false
+			ci: github: execution: "direct"
+			command: "bash"
+			args: ["scripts/warm-server-deps.sh"]
+			inputs: list.Concat([_nixInputs, ["scripts/warm-server-deps.sh"]])
+		}
+
 		// The main pipeline's short publish gates in one job.
 		mainChecks: schema.#Task & {
 			let _checks = list.Concat([_mainCheckNames, ["ciHelperContracts"]])
 			hermetic: false
+			ci: github: runner: "ubuntu-24.04"
 			command:  "bash"
 			args:     (_batchArgs & {#names: _checks}).out
 			inputs: list.Concat([for name in _checks {tasks[name].inputs}])
@@ -880,8 +894,8 @@ schema.#Project & {
 			])
 		}
 
-		// The main pipeline's compile-heavy publish gates run in parallel on the
-		// privileged profile runner.
+		// The main pipeline's compile-heavy publish gates fan out once
+		// `warmServerDeps` ensures `waddle-server-check-deps` is in Cachix.
 		//
 		// mainClippy builds the Nix Clippy check that merge groups build: the
 		// same workspace, features, lints and structure scripts, with
@@ -893,6 +907,7 @@ schema.#Project & {
 			command:  tasks.nixClippy.command
 			args:     tasks.nixClippy.args
 			inputs:   tasks.clippy.inputs
+			dependsOn: [tasks.warmServerDeps]
 		}
 
 		mainTest: schema.#Task & {
@@ -900,6 +915,7 @@ schema.#Project & {
 			command:  tasks.nixDefaultTest.command
 			args:     tasks.nixDefaultTest.args
 			inputs:   tasks.nixDefaultTest.inputs
+			dependsOn: [tasks.warmServerDeps]
 		}
 
 		// The Nix doctest check that pull requests build: the same workspace
@@ -908,9 +924,11 @@ schema.#Project & {
 		// already checked, the result comes from the cache.
 		mainDoctest: schema.#Task & {
 			hermetic: false
+			ci: github: runner: "ubuntu-24.04"
 			command:  tasks.nixDoctest.command
 			args:     tasks.nixDoctest.args
 			inputs:   tasks.nixDoctest.inputs
+			dependsOn: [tasks.warmServerDeps]
 		}
 
 		mainBuildImageStream: schema.#Task & {
@@ -922,6 +940,7 @@ schema.#Project & {
 
 		mainBuildExtensionModules: schema.#Task & {
 			hermetic: false
+			ci: github: runner: "ubuntu-24.04"
 			command:  tasks.nixBuildExtensionModules.command
 			args:     tasks.nixBuildExtensionModules.args
 			inputs:   tasks.nixBuildExtensionModules.inputs
