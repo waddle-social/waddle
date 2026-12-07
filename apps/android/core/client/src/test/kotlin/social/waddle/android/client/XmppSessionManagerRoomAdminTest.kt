@@ -227,6 +227,32 @@ class XmppSessionManagerRoomAdminTest {
     }
 
     @Test
+    fun `createRoom carries a password and drops an empty one`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+
+        harness.manager.createRoom(name = "Secret", nick = "icepuma", password = "hunter2")
+        harness.manager.createRoom(name = "Open", nick = "icepuma", password = "")
+
+        val calls = harness.client.createRoomCalls
+        assertEquals("hunter2", calls[0].third.password)
+        assertEquals(null, calls[1].third.password)
+    }
+
+    @Test
+    fun `adminUpdateChannel passes the password through unchanged`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+
+        harness.manager.adminUpdateChannel("rawkode.chat", "general@muc.rawkode.chat", null, null, null, null, "")
+        harness.manager.adminUpdateChannel("rawkode.chat", "general@muc.rawkode.chat", null, null, null, null)
+
+        val calls = harness.client.directory.adminChannelUpdateCalls
+        assertEquals("", calls[0].password)
+        assertEquals(null, calls[1].password)
+    }
+
+    @Test
     fun `createRoom rejects an empty slug without touching the wire`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)

@@ -725,7 +725,8 @@ class XmppSessionManager(
         forum: Boolean = false,
         isPublic: Boolean? = null,
         membersOnly: Boolean? = null,
-    ): CreateRoomResult = roomAdmin.createRoom(name, nick, description, forum, isPublic, membersOnly)
+        password: String? = null,
+    ): CreateRoomResult = roomAdmin.createRoom(name, nick, description, forum, isPublic, membersOnly, password)
 
     /** Admin-command channel create on a co-hosted tenant (`null` = home). */
     suspend fun adminCreateChannel(
@@ -735,8 +736,9 @@ class XmppSessionManager(
         forum: Boolean = false,
         isPublic: Boolean = true,
         membersOnly: Boolean = false,
+        password: String? = null,
     ): CreateRoomResult =
-        roomAdmin.adminCreateChannel(tenantDomain, name, description, forum, isPublic, membersOnly)
+        roomAdmin.adminCreateChannel(tenantDomain, name, description, forum, isPublic, membersOnly, password)
 
     /** Admin-command channel edit on a co-hosted tenant (`null` = home). */
     suspend fun adminUpdateChannel(
@@ -746,8 +748,9 @@ class XmppSessionManager(
         description: String? = null,
         isPublic: Boolean? = null,
         membersOnly: Boolean? = null,
+        password: String? = null,
     ): RoomAdminResult =
-        roomAdmin.adminUpdateChannel(tenantDomain, roomJid, name, description, isPublic, membersOnly)
+        roomAdmin.adminUpdateChannel(tenantDomain, roomJid, name, description, isPublic, membersOnly, password)
 
     /** One channel's admin-surface entry (prefill for remote-tenant settings). */
     suspend fun adminChannelEntry(tenantDomain: String?, roomJid: String): WaddleAdminChannelListEntry? =

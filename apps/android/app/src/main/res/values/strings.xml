@@ -363,6 +363,11 @@
     <string name="create_channel_tenant">Server</string>
     <string name="channel_setting_public">Public (listed)</string>
     <string name="channel_setting_members_only">Members only</string>
+    <string name="channel_setting_password_optional">Password (optional)</string>
+    <string name="channel_setting_password_protected">Password protected</string>
+    <string name="channel_setting_password_new">New password</string>
+    <string name="channel_setting_password_set">Password</string>
+    <string name="channel_setting_password_keep_hint">Leave empty to keep the current password</string>
     <string name="create_channel_type">Kind of room</string>
     <string name="create_channel_type_text">Text</string>
     <string name="create_channel_type_forum">Forum</string>

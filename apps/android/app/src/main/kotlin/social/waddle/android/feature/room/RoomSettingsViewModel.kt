@@ -38,6 +38,18 @@ data class RoomSettingsUiState(
     /** Members-only access; `null` when the server did not offer the field. */
     val membersOnly: Boolean? = null,
     /**
+     * Entry requires a password; `null` when the server did not offer the
+     * field. Edited by the switch; saved only with [password] or a removal.
+     */
+    val passwordProtected: Boolean? = null,
+    /** Whether the room was password protected when loaded. */
+    val wasPasswordProtected: Boolean = false,
+    /**
+     * A new entry password typed by the owner. Never prefilled: the server
+     * stores only a hash. Empty on a protected room keeps the current one.
+     */
+    val password: String = "",
+    /**
      * The room is on a co-hosted tenant the account administers: edited
      * through the admin command, which carries no pin policy and no destroy.
      */
@@ -50,6 +62,21 @@ data class RoomSettingsUiState(
      */
     val lastFailure: RoomAdminResult? = null,
 )
+
+/**
+ * The `password` of a save, in the wire's three-way form: `null` keeps the
+ * current password, `""` removes it, any other value sets it.
+ */
+val RoomSettingsUiState.passwordPatch: String?
+    get() = when {
+        passwordProtected == false && wasPasswordProtected -> ""
+        passwordProtected == true && password.isNotEmpty() -> password
+        else -> null
+    }
+
+/** Turning protection on needs the password to set; the name must not be blank. */
+val RoomSettingsUiState.canSave: Boolean
+    get() = name.isNotBlank() && !(passwordProtected == true && !wasPasswordProtected && password.isEmpty())
 
 /**
  * Owner room settings: XEP-0045 §10.2 GET (prefill) → edited patch →
@@ -94,6 +121,8 @@ class RoomSettingsViewModel(
                     pinPermission = config.pinPermission,
                     isPublic = config.publicRoom,
                     membersOnly = config.membersOnly,
+                    passwordProtected = config.passwordProtected,
+                    wasPasswordProtected = config.passwordProtected == true,
                 )
             }
         }
@@ -112,6 +141,8 @@ class RoomSettingsViewModel(
                     description = entry.topic.orEmpty(),
                     isPublic = entry.isPublic,
                     membersOnly = entry.membersOnly,
+                    passwordProtected = entry.passwordProtected,
+                    wasPasswordProtected = entry.passwordProtected,
                 )
             }
         }
@@ -120,6 +151,11 @@ class RoomSettingsViewModel(
     fun setPublic(value: Boolean) = _uiState.update { it.copy(isPublic = value) }
 
     fun setMembersOnly(value: Boolean) = _uiState.update { it.copy(membersOnly = value) }
+
+    fun setPasswordProtected(value: Boolean) =
+        _uiState.update { it.copy(passwordProtected = value, password = if (value) it.password else "") }
+
+    fun setPassword(value: String) = _uiState.update { it.copy(password = value) }
 
     fun setName(value: String) = _uiState.update { it.copy(name = value) }
 
@@ -137,7 +173,8 @@ class RoomSettingsViewModel(
     fun save() {
         val state = _uiState.value
         val name = state.name.trim()
-        if (name.isEmpty() || state.saving) return
+        if (name.isEmpty() || state.saving || !state.canSave) return
+        val password = state.passwordPatch
         _uiState.update { it.copy(saving = true, lastFailure = null) }
         viewModelScope.launch {
             val result = if (tenantDomain != null) {
@@ -148,6 +185,7 @@ class RoomSettingsViewModel(
                     description = state.description.trim(),
                     isPublic = state.isPublic,
                     membersOnly = state.membersOnly,
+                    password = password,
                 )
             } else {
                 sessionManager.submitRoomConfig(
@@ -160,6 +198,7 @@ class RoomSettingsViewModel(
                         membersOnly = state.membersOnly,
                         publicRoom = state.isPublic,
                         persistentRoom = null,
+                        password = password,
                     ),
                 )
             }

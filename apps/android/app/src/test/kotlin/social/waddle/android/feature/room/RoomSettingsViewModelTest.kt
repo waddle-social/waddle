@@ -145,4 +145,133 @@ class RoomSettingsViewModelTest {
         assertEquals(true, patch.publicRoom)
         assertTrue(harness.client.directory.adminChannelUpdateCalls.isEmpty())
     }
+
+    private fun protectedConfig(value: Boolean?) = WaddleRoomConfig(
+        name = "General",
+        description = null,
+        membersOnly = false,
+        publicRoom = true,
+        moderated = null,
+        forum = null,
+        pinPermission = null,
+        passwordProtected = value,
+    )
+
+    @Test
+    fun `a protected home room never prefills the password and keeps it when left empty`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.roomConfig = protectedConfig(true)
+        val viewModel = RoomSettingsViewModel(harness.manager, "general@muc.waddle.test")
+        runCurrent()
+
+        assertEquals(true, viewModel.uiState.value.passwordProtected)
+        assertEquals("", viewModel.uiState.value.password)
+
+        viewModel.save()
+        runCurrent()
+
+        assertEquals(null, harness.client.submitConfigCalls.single().second.password)
+    }
+
+    @Test
+    fun `a protected home room changes its password`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.roomConfig = protectedConfig(true)
+        val viewModel = RoomSettingsViewModel(harness.manager, "general@muc.waddle.test")
+        runCurrent()
+
+        viewModel.setPassword("new-secret")
+        viewModel.save()
+        runCurrent()
+
+        assertEquals("new-secret", harness.client.submitConfigCalls.single().second.password)
+    }
+
+    @Test
+    fun `turning protection off sends an empty password`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.roomConfig = protectedConfig(true)
+        val viewModel = RoomSettingsViewModel(harness.manager, "general@muc.waddle.test")
+        runCurrent()
+
+        viewModel.setPassword("typed-then-abandoned")
+        viewModel.setPasswordProtected(false)
+        viewModel.save()
+        runCurrent()
+
+        assertEquals("", harness.client.submitConfigCalls.single().second.password)
+    }
+
+    @Test
+    fun `enabling protection needs a password before it can save`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.roomConfig = protectedConfig(false)
+        val viewModel = RoomSettingsViewModel(harness.manager, "general@muc.waddle.test")
+        runCurrent()
+
+        viewModel.setPasswordProtected(true)
+        assertFalse(viewModel.uiState.value.canSave)
+        viewModel.save()
+        runCurrent()
+        assertTrue(harness.client.submitConfigCalls.isEmpty())
+
+        viewModel.setPassword("secret")
+        assertTrue(viewModel.uiState.value.canSave)
+        viewModel.save()
+        runCurrent()
+        assertEquals("secret", harness.client.submitConfigCalls.single().second.password)
+    }
+
+    @Test
+    fun `a server that does not offer the field hides the password state`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.roomConfig = protectedConfig(null)
+        val viewModel = RoomSettingsViewModel(harness.manager, "general@muc.waddle.test")
+        runCurrent()
+
+        assertEquals(null, viewModel.uiState.value.passwordProtected)
+        viewModel.save()
+        runCurrent()
+        assertEquals(null, harness.client.submitConfigCalls.single().second.password)
+    }
+
+    @Test
+    fun `a tenant room reads protection from the admin entry and removes it through the admin command`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.directory.adminChannelsPage = WaddleAdminChannelsListPage(
+            entries = listOf(
+                WaddleAdminChannelListEntry(
+                    channelJid = room,
+                    name = "General",
+                    topic = null,
+                    channelType = "text",
+                    isPublic = true,
+                    membersOnly = false,
+                    passwordProtected = true,
+                    occupantCount = 0u,
+                    ownerCount = 0u,
+                    adminCount = 0u,
+                    memberCount = 0u,
+                    outcastCount = 0u,
+                ),
+            ),
+            nextCursor = null,
+        )
+        val viewModel = RoomSettingsViewModel(harness.manager, room, tenantDomain = "rawkode.chat")
+        runCurrent()
+        assertEquals(true, viewModel.uiState.value.passwordProtected)
+
+        viewModel.setPasswordProtected(false)
+        viewModel.save()
+        runCurrent()
+
+        assertEquals("", harness.client.directory.adminChannelUpdateCalls.single().password)
+        assertTrue(harness.client.submitConfigCalls.isEmpty())
+    }
 }

@@ -76,6 +76,7 @@ class CreateChannelTenantTest {
         composeRule.onNodeWithTag("${CreateChannelDialogTestTags.TENANT_OPTION}-rawkode.chat").performClick()
         composeRule.onNodeWithTag(CreateChannelDialogTestTags.PUBLIC_SWITCH).performClick()
         composeRule.onNodeWithTag(CreateChannelDialogTestTags.MEMBERS_ONLY_SWITCH).performClick()
+        composeRule.onNodeWithTag(CreateChannelDialogTestTags.PASSWORD_FIELD).performTextInput("hunter2")
         composeRule.onNodeWithTag(CreateChannelDialogTestTags.CREATE_BUTTON).performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000) {
@@ -85,6 +86,7 @@ class CreateChannelTenantTest {
         assertEquals("rawkode.chat", args.tenantDomain)
         assertEquals(false, args.isPublic)
         assertEquals(true, args.membersOnly)
+        assertEquals("hunter2", args.password)
         assertTrue(harness.activeFakeClient().createRoomCalls.isEmpty())
 
         composeRule.waitUntil(timeoutMillis = 10_000) { openedChannels.isNotEmpty() }

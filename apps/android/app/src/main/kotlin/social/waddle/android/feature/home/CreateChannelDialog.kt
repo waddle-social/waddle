@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +32,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import social.waddle.android.R
 import social.waddle.android.client.CreateRoomResult
@@ -39,7 +43,8 @@ import social.waddle.android.theme.Waddle
 /**
  * Standalone-room create dialog (web `CreateChannelDialog` `muc`
  * intent parity): name, description, the text-vs-forum subtype, the
- * standard XEP-0045 public / members-only settings, and (when the
+ * standard XEP-0045 public / members-only settings, an optional entry
+ * password, and (when the
  * account administers other co-hosted tenants) a tenant picker.
  * Space intents (space / channel-in-space / space-with-channel) are a
  * deferred follow-up — they need the XEP-0060 spaces-node builders.
@@ -56,6 +61,7 @@ fun CreateChannelDialog(
     var forum by remember { mutableStateOf(false) }
     var isPublic by remember { mutableStateOf(true) }
     var membersOnly by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
     var tenant by remember(tenants) { mutableStateOf(tenants.firstOrNull()) }
 
     AlertDialog(
@@ -67,7 +73,10 @@ fun CreateChannelDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Waddle.space.sm)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Waddle.space.sm),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -113,6 +122,17 @@ fun CreateChannelDialog(
                     onCheckedChange = { membersOnly = it },
                     tag = CreateChannelDialogTestTags.MEMBERS_ONLY_SWITCH,
                 )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(text = stringResource(R.string.channel_setting_password_optional)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(CreateChannelDialogTestTags.PASSWORD_FIELD),
+                )
             }
         },
         confirmButton = {
@@ -125,6 +145,7 @@ fun CreateChannelDialog(
                             forum = forum,
                             isPublic = isPublic,
                             membersOnly = membersOnly,
+                            password = password,
                             tenantDomain = tenant?.tenantDomain,
                         ),
                     )
@@ -151,6 +172,8 @@ data class CreateChannelRequest(
     val isPublic: Boolean,
     val membersOnly: Boolean,
     val tenantDomain: String?,
+    /** Entry password; empty creates a room anyone may enter. */
+    val password: String = "",
 )
 
 @Composable
@@ -262,6 +285,7 @@ fun CreateRoomHost(
                     isPublic = request.isPublic,
                     membersOnly = request.membersOnly,
                     tenantDomain = request.tenantDomain,
+                    password = request.password,
                 )
             },
             creating = state.creating,
@@ -278,5 +302,6 @@ object CreateChannelDialogTestTags {
     const val FORUM_OPTION = "create-channel-type-forum"
     const val PUBLIC_SWITCH = "create-channel-public"
     const val MEMBERS_ONLY_SWITCH = "create-channel-members-only"
+    const val PASSWORD_FIELD = "create-channel-password"
     const val TENANT_OPTION = "create-channel-tenant"
 }

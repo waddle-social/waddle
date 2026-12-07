@@ -169,6 +169,7 @@ internal class RoomAdminVerbs(
         forum: Boolean,
         isPublic: Boolean? = null,
         membersOnly: Boolean? = null,
+        password: String? = null,
     ): CreateRoomResult {
         val lease = activeSession.captureOwnerLease() ?: return CreateRoomResult.NotConnected
         val localpart = channelLocalpartOf(name)
@@ -181,6 +182,7 @@ internal class RoomAdminVerbs(
             membersOnly = membersOnly,
             publicRoom = isPublic,
             persistentRoom = null,
+            password = password?.takeIf { it.isNotEmpty() },
         )
         val roomJid = try {
             when (val result = activeSession.invokeIfCurrent(lease) { it.createRoom(localpart, nick, patch) }) {
@@ -223,6 +225,7 @@ internal class RoomAdminVerbs(
         forum: Boolean = false,
         isPublic: Boolean = true,
         membersOnly: Boolean = false,
+        password: String? = null,
     ): CreateRoomResult {
         val lease = activeSession.captureOwnerLease() ?: return CreateRoomResult.NotConnected
         val trimmed = name.trim()
@@ -235,6 +238,7 @@ internal class RoomAdminVerbs(
             spaceNode = null,
             isPublic = isPublic,
             membersOnly = membersOnly,
+            password = password?.takeIf { it.isNotEmpty() },
             tenantDomain = tenantDomain,
         )
         val roomJid = try {
@@ -269,6 +273,8 @@ internal class RoomAdminVerbs(
     /**
      * `urn:waddle:admin:channels:update:0`: edit name, description (topic),
      * public and members-only of a channel on [tenantDomain] (`null` = home).
+     * [password] `null` keeps the entry password, `""` removes it, any other
+     * value sets it.
      */
     suspend fun adminUpdateChannel(
         tenantDomain: String?,
@@ -277,6 +283,7 @@ internal class RoomAdminVerbs(
         description: String? = null,
         isPublic: Boolean? = null,
         membersOnly: Boolean? = null,
+        password: String? = null,
     ): RoomAdminResult = adminCallForCurrent { client ->
         client.adminChannelsUpdate(
             WaddleAdminChannelsUpdateArgs(
@@ -286,6 +293,7 @@ internal class RoomAdminVerbs(
                 channelType = null,
                 isPublic = isPublic,
                 membersOnly = membersOnly,
+                password = password,
                 tenantDomain = tenantDomain,
             ),
         )
