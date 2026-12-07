@@ -1136,3 +1136,31 @@ fn orphan_recovery_sql_pins_recovery_codec_tags() {
             .expect("codec");
     }
 }
+
+/// The orphan sweep runs every few seconds; its lookup into the effect
+/// intents must go through the primary key, not scan the table per recovery
+/// row (a `CAST` on the key column did, costing 4s a sweep in prod, #3312).
+#[tokio::test]
+async fn orphan_recovery_sql_looks_intents_up_by_key() {
+    use super::implementation::completed_unreceipted_recoveries_sql;
+    let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
+        .await
+        .expect("sqlite inbox");
+    let sql = completed_unreceipted_recoveries_sql(crate::db::DatabaseDriver::Sqlite);
+    let mut rows = storage
+        .query(
+            &format!("EXPLAIN QUERY PLAN {sql}"),
+            crate::db_params![10_i64],
+        )
+        .await
+        .expect("query plan");
+    let mut plan = Vec::new();
+    while let Some(row) = rows.next().await.expect("plan row") {
+        plan.push(row.get::<String>(3).expect("plan detail"));
+    }
+    let plan = plan.join("\n");
+    assert!(
+        !plan.contains("SCAN i") && !plan.contains("SCAN ingress_effect_intents"),
+        "{plan}"
+    );
+}
