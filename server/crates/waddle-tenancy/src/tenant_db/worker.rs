@@ -525,9 +525,9 @@ impl Worker {
 
     /// The schema cookie, or `None` if it cannot be read.
     fn read_schema_cookie(&self) -> Option<i64> {
+        let cached = self.cookie_stmt.borrow_mut().take();
         let read = block_on(async {
-            let mut slot = self.cookie_stmt.borrow_mut();
-            let mut stmt = match slot.take() {
+            let mut stmt = match cached {
                 Some(stmt) => stmt,
                 None => self.conn.prepare("PRAGMA schema_version").await?,
             };
@@ -541,12 +541,13 @@ impl Worker {
                 }
                 value
             };
-            if stmt.reset().is_ok() {
-                *slot = Some(stmt);
-            }
-            Ok::<_, turso::Error>(value)
+            Ok::<_, turso::Error>((stmt, value))
         });
-        read.ok().flatten()
+        let (stmt, value) = read.ok()?;
+        if stmt.reset().is_ok() {
+            *self.cookie_stmt.borrow_mut() = Some(stmt);
+        }
+        value
     }
 
     /// Know the cookie before a statement that might change it.
