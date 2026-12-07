@@ -1,8 +1,9 @@
+import { assetUrl } from "@/lib/asset-url";
 import { getCurrentInstance, onUnmounted, watch, type Ref } from "vue";
 
 const BASE_TITLE = "Waddle";
 const UNREAD_TITLE = "* Waddle";
-const FAVICON_URL = "/favicon-32x32.png";
+const faviconUrl = () => assetUrl("favicon-32x32.png");
 const MESSAGE_TYPE = "waddle:unread-count";
 
 interface TabUnreadIndicatorOptions {
@@ -54,7 +55,7 @@ export function useChatTabUnreadIndicator(
     try {
       unreadFaviconHref ??= await drawUnreadFavicon();
     } catch {
-      unreadFaviconHref = FAVICON_URL;
+      unreadFaviconHref = faviconUrl();
     }
     if (disposed || generation !== faviconGeneration) return;
     for (const snapshot of faviconLinks) {
@@ -145,8 +146,8 @@ function ensureFaviconLinks(): FaviconSnapshot[] {
   link.rel = "icon";
   link.type = "image/png";
   link.setAttribute("sizes", "32x32");
-  link.href = FAVICON_URL;
-  link.setAttribute("href", FAVICON_URL);
+  link.href = faviconUrl();
+  link.setAttribute("href", faviconUrl());
   document.head.appendChild(link);
   return [snapshotFaviconLink(link)];
 }
@@ -154,7 +155,7 @@ function ensureFaviconLinks(): FaviconSnapshot[] {
 function snapshotFaviconLink(link: FaviconLink): FaviconSnapshot {
   return {
     link,
-    href: link.getAttribute("href") || link.href || FAVICON_URL,
+    href: link.getAttribute("href") || link.href || faviconUrl(),
     type: link.getAttribute("type"),
     sizes: link.getAttribute("sizes"),
   };
@@ -193,13 +194,13 @@ async function updateAppBadge(count: number) {
 }
 
 async function drawUnreadFavicon(): Promise<string> {
-  const image = await loadImage(FAVICON_URL);
+  const image = await loadImage(faviconUrl());
   const canvas = document.createElement("canvas");
   const size = 32;
   canvas.width = size;
   canvas.height = size;
   const context = canvas.getContext("2d");
-  if (!context) return FAVICON_URL;
+  if (!context) return faviconUrl();
 
   context.drawImage(image, 0, 0, size, size);
   context.fillStyle = "#dc2626";
