@@ -4104,15 +4104,16 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Reconnect voice call");
   });
 
-  test("shows where the room lives above its name", async () => {
+  test("captions a room with its space and description, and marks a remote room's sigil", async () => {
     const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
       ...chatHeaderBaseProps(),
-      channel: { id: "jdev", name: "jdev" },
-      location: { server: "example.org", space: "Club", remote: true },
+      channel: { id: "jdev", name: "jdev", description: "XMPP development" },
+      location: { space: "Club", remoteServer: "example.org" },
     });
-    expect(html).toContain('aria-label="Room location"');
-    expect(html).toContain('title="Hosted on example.org"');
-    expect(html).toMatch(/example\.org<\/span>[\s\S]*Club<\/span>/);
+    expect(html).toContain('title="Club · XMPP development"');
+    expect(html).not.toContain("example.org");
+    expect(html).not.toContain("<nav");
+    expect(html).toContain("lucide-globe");
   });
 
   test("header faces are their own buttons beside the details button", async () => {
