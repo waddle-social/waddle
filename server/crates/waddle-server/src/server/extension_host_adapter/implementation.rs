@@ -168,31 +168,29 @@ impl ExtensionHostAdapter {
         Ok(false)
     }
 
-    /// The tenant the invocation acts for, while this process still serves
-    /// it.
     /// The PubSub storage of the tenant that invoked the host.
     pub(in crate::server::extension_host_adapter) fn invocation_pubsub(
         &self,
         invocation: &ExtensionInvocation,
     ) -> Result<std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage>, ExtensionHostAdapterError>
     {
-        let runtime =
-            crate::server::tenant_sweeps::runtime_of_tenant(&self.state, &invocation.tenant_id)
-                .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
-        Ok(self.tenant_pubsub(&runtime))
+        self.tenant_pubsub(&invocation.tenant_id)
     }
 
-    /// `runtime`'s PubSub storage; a tenant still on the deployment's
-    /// objects answers with the deployment's.
+    /// The PubSub storage of `tenant_id`
+    /// ([`crate::server::tenant_background::pubsub_storage_for_tenant`]):
+    /// a tenant this process does not serve has none, and is refused.
     pub(in crate::server::extension_host_adapter) fn tenant_pubsub(
         &self,
-        runtime: &crate::server::tenant_runtime::TenantRuntime,
-    ) -> std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
+        tenant_id: &waddle_broker_core::identity::TenantId,
+    ) -> Result<std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage>, ExtensionHostAdapterError>
+    {
         crate::server::tenant_background::pubsub_storage_for_tenant(
             &self.state.deps.app_state,
-            runtime.tenant_id(),
+            tenant_id,
             &self.state.deps.protocol.pubsub_storage,
         )
+        .ok_or(ExtensionHostAdapterError::NotAuthorized)
     }
 
     pub(in crate::server) fn invocation_tenant(

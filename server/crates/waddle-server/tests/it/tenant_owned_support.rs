@@ -47,17 +47,7 @@ pub(crate) struct TenantOwned {
 impl TenantOwned {
     /// `server`, with each of `tenants` on a database of its own.
     pub(crate) async fn open(server: Server, tenants: &[&str]) -> Self {
-        let data = tempfile::tempdir().expect("data dir");
-        let factory = TenantServicesFactory::new(data.path());
-        for tenant in tenants {
-            server
-                .state
-                .deps
-                .app_state
-                .open_tenant_services(&factory, &TenantId::parse(tenant).expect("tenant id"))
-                .await
-                .expect("the tenant's own database opens");
-        }
+        let data = open_own_databases(&server.state, tenants).await;
         let owned = Self {
             server,
             _data: data,
@@ -95,6 +85,25 @@ impl TenantOwned {
         client.authenticate(domain, username, PASSWORD).await?;
         Ok(client)
     }
+}
+
+/// Open each of `tenants` of `state` on a database of its own, in the
+/// returned directory, which must outlive the databases.
+pub(crate) async fn open_own_databases(
+    state: &WebSocketState,
+    tenants: &[&str],
+) -> tempfile::TempDir {
+    let data = tempfile::tempdir().expect("data dir");
+    let factory = TenantServicesFactory::new(data.path());
+    for tenant in tenants {
+        state
+            .deps
+            .app_state
+            .open_tenant_services(&factory, &TenantId::parse(tenant).expect("tenant id"))
+            .await
+            .expect("the tenant's own database opens");
+    }
+    data
 }
 
 /// Register `username@domain` with [`PASSWORD`] on `db`.
