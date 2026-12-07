@@ -24,7 +24,7 @@ pub mod telemetry;
 pub mod time;
 pub mod typed_entry;
 
-pub use backend::{ConnectionGuard, Transaction};
+pub use backend::{ConnectionGuard, Transaction, WriteTransaction};
 pub use mam_storage::DatabaseMamStorage;
 pub use pool::{DatabasePool, PoolHealth};
 pub use schema::{i64_sql_type, null_safe_eq};
@@ -43,6 +43,8 @@ macro_rules! db_params {
 
 #[cfg(test)]
 mod cancelled_begin_tests;
+#[cfg(test)]
+mod write_tests;
 #[cfg(test)]
 mod writer_metrics_tests;
 

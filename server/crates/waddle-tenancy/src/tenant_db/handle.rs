@@ -370,8 +370,8 @@ impl TenantDb {
     /// rollback) regardless; the caller just no longer sees the result.
     /// `BEGIN`/`COMMIT` are retried on busy/conflict; `f` is never re-run.
     ///
-    /// Reported as a job (wait and run time) against the caller's site, since
-    /// the closure holds the writer for its whole run.
+    /// Reported as a write transaction (wait, hold, statements and how it
+    /// ended) against the caller's site, like an interactive transaction.
     #[track_caller]
     pub fn transaction<T, E, F>(&self, f: F) -> impl Future<Output = Result<T, E>> + '_
     where
@@ -389,7 +389,16 @@ impl TenantDb {
         E: From<TenantDbError> + Send + 'static,
         F: FnOnce(&mut Tx<'_>) -> Result<T, E> + Send + 'static,
     {
-        match self.call(site, move |w| w.run_tx(f)).await {
+        if let Err(e) = self.inner.writers.check() {
+            return Err(E::from(e));
+        }
+        let queued = Instant::now();
+        let ran = self
+            .call_on(&self.inner.tx, None, move |w| {
+                w.run_tx_reported(Some((site, queued)), f)
+            })
+            .await;
+        match ran {
             Ok(result) => result,
             Err(e) => Err(E::from(e)),
         }

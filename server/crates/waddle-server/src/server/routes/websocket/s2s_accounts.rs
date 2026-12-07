@@ -71,7 +71,6 @@ use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 use super::interpret_loop::build_interpret_deps;
 use super::WebSocketState;
-use crate::db::actor::GetDatabase;
 use crate::db::blocking::DatabaseBlockingStorage;
 use crate::db::roster::DatabaseRosterStorage;
 use crate::db::s2s_accounts::{
@@ -371,13 +370,7 @@ pub(crate) async fn blocks(state: &WebSocketState, account: &BareJid, sender: &J
 /// The database of the tenant `account` is at.
 pub(crate) async fn database_at(state: &WebSocketState, account: &BareJid) -> Option<Database> {
     let pool = super::handlers::tenant_stores::db(state, account);
-    match pool.global_actor().clone().ask(GetDatabase).await {
-        Ok(db) => Some(db),
-        Err(error) => {
-            warn!(%error, "the account database is unavailable for a profile read");
-            None
-        }
-    }
+    Some(pool.global().clone())
 }
 
 /// The answer to a profile read of `account` by `principal`, whose domain is
@@ -585,21 +578,7 @@ async fn stored_sender(archive: &Arc<dyn MamStorage>, payload: &PendingPayload) 
 
 #[cfg(test)]
 pub(crate) async fn database(state: &WebSocketState) -> Option<Database> {
-    match state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
-        .clone()
-        .ask(GetDatabase)
-        .await
-    {
-        Ok(db) => Some(db),
-        Err(error) => {
-            warn!(%error, "the account database is unavailable for s2s account traffic");
-            None
-        }
-    }
+    Some(state.deps.app_state.db_pool.global().clone())
 }
 
 /// `account`'s whole XEP-0191 list, read once to check many addresses

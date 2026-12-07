@@ -2,7 +2,7 @@
 
 use super::lineage;
 use super::scratch::{self, scratch_root};
-use super::{ConnectionGuard, Transaction};
+use super::{ConnectionGuard, Transaction, WriteTransaction};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,6 +29,19 @@ pub enum DatabaseError {
     /// A per-tenant Turso database failed (ADR-0022).
     #[error("Tenant database error: {0}")]
     Tenant(#[from] waddle_tenancy::TenantDbError),
+}
+
+/// Why a [`Database::write`] closure transaction failed: the caller's own
+/// error, or the database ending the transaction.
+enum WriteFailure<E> {
+    Closure(E),
+    Database(DatabaseError),
+}
+
+impl<E> From<waddle_tenancy::TenantDbError> for WriteFailure<E> {
+    fn from(error: waddle_tenancy::TenantDbError) -> Self {
+        Self::Database(DatabaseError::from(error))
+    }
 }
 
 /// Driver-independent classification of a [`DatabaseError`], so callers need
@@ -332,6 +345,48 @@ impl Database {
         &self,
     ) -> impl Future<Output = Result<Transaction<'_>, DatabaseError>> + '_ {
         self.begin_at(TxSite::caller())
+    }
+
+    /// Run `f` as one write transaction (`BEGIN IMMEDIATE` .. `COMMIT`)
+    /// entirely on the tenant's owner thread, so the writer is held only for
+    /// the closure's own run and never across an await.
+    ///
+    /// The transaction rolls back if `f` returns `Err` or panics (a panic
+    /// surfaces as a [`DatabaseError`] converted into `E`). `BEGIN` and
+    /// `COMMIT` are retried on contention; `f` is never re-run. Once the owner
+    /// thread has started the closure it runs to completion even if this
+    /// future is dropped.
+    ///
+    /// Reported like [`Database::begin`]: the `waddle_db_writer_*` metrics
+    /// carry the `site` of the code that called `write`. Not an `async fn`, for
+    /// the same `#[track_caller]` reason.
+    #[track_caller]
+    pub fn write<T, E, F>(&self, f: F) -> impl Future<Output = Result<T, E>> + '_
+    where
+        T: Send + 'static,
+        E: From<DatabaseError> + Send + 'static,
+        F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, E> + Send + 'static,
+    {
+        self.write_at(TxSite::caller(), f)
+    }
+
+    /// [`Database::write`] for a call site captured by a wrapper.
+    pub async fn write_at<T, E, F>(&self, site: TxSite, f: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<DatabaseError> + Send + 'static,
+        F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, E> + Send + 'static,
+    {
+        let outcome = self
+            .db
+            .transaction_at(site, move |tx| {
+                f(&mut WriteTransaction::new(tx)).map_err(WriteFailure::Closure)
+            })
+            .await;
+        outcome.map_err(|failure| match failure {
+            WriteFailure::Closure(error) => error,
+            WriteFailure::Database(error) => E::from(error),
+        })
     }
 
     pub fn name(&self) -> &str {
