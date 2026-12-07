@@ -4,7 +4,6 @@ import { dmPeerLabel } from "@/lib/display-names";
 import { computed, useId } from "vue";
 import {
   CalendarDays,
-  ChevronDown,
   ChevronRight,
   Compass,
   Globe,
@@ -144,6 +143,7 @@ const entries = computed(() =>
       ...hint,
       rooms,
       open,
+      containsCurrent: !open && rooms.some((row) => row.current),
       // A collapsed space reports what its rooms hold.
       unread: open ? 0 : rooms.reduce((sum, row) => sum + row.unread, 0),
       mentions: open ? 0 : rooms.reduce((sum, row) => sum + row.mentions, 0),
@@ -263,11 +263,26 @@ const jumpClass = css({
   "& kbd": { font: "600 12px/1 {fonts.mono}", padding: "{spacing.1} {spacing.1.5}", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted", _coarse: { display: "none" } },
 });
 const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 {spacing.2} {spacing.2}", display: "flex", flexDirection: "column", gap: "0.5" });
-const rowClass = cx(room(), css({ cursor: "pointer", border: 0, bg: "transparent", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" } }));
+const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" } }));
 const viewRowClass = cx(rowClass, css({ color: "fg" }));
 // Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
 const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5" }));
-const spaceToggleClass = cx(room(), css({ flex: 1, minWidth: 0, gap: "1.5", paddingInlineStart: "1.5", border: 0, bg: "transparent", color: "fg", fontWeight: 700, textAlign: "left", cursor: "pointer" }));
+const spaceToggleClass = cx(room(), css({
+  flex: 1,
+  minWidth: 0,
+  gap: "1.5",
+  paddingInlineStart: "1.5",
+  color: "fg",
+  fontWeight: 700,
+  textAlign: "left",
+  cursor: "pointer",
+  // A collapsed space holding the open room stands in for it.
+  "&[data-contains-current]": { bg: "state.selected" },
+}));
+// A room outside any space lines up with a space row: a chevron-wide gap, then its icon in an avatar-wide slot.
+const topRoomClass = cx(rowClass, css({ gap: "1.5", paddingInlineStart: "1.5" }));
+const chevronSlotClass = css({ width: "16px", flex: "none" });
+const iconSlotClass = css({ width: "28px", justifyContent: "center" });
 const chevronClass = css({
   width: "16px",
   height: "16px",
@@ -282,7 +297,7 @@ const addRoomClass = css({
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "8" } });
+const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "12" } });
 const markWrapClass = css({ position: "relative", display: "inline-flex", flex: "none" });
 // Federation marker on a remote space's or room's icon, like RemoteMark on people.
 const originMarkClass = css({
@@ -300,6 +315,8 @@ const originMarkClass = css({
 });
 const originTextClass = css({ flex: "none", maxWidth: "45%", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const srOnlyClass = css({ srOnly: true });
+const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "12", fontSize: "sm", color: "fg.muted" });
+const emptySpaceActionClass = css({ padding: 0, border: 0, bg: "transparent", color: "fg", font: "inherit", textDecoration: "underline", cursor: "pointer" });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
 const groupAvatarClass = cx(avatar({ size: "sm" }), css({ "& svg": { width: "16px", height: "16px", color: "inherit" } }));
 const sectionClass = css({
@@ -326,7 +343,6 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
       >
         <span :class="markClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
         <span :class="communityNameClass">{{ communityName }}</span>
-        <ChevronDown aria-hidden="true" />
       </button>
       <button type="button" :class="iconbtn()" aria-label="New message" @click="ui.showNewDm.value = true">
         <SquarePen aria-hidden="true" />
@@ -352,11 +368,11 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         :href="view.href"
         :class="viewRowClass"
         :aria-current="activeView === view.id ? 'page' : undefined"
-        @click.prevent="go(view.go)"
+        @click="follow($event, view.go)"
       >
         <component :is="view.icon" aria-hidden="true" />
         <span class="wd-room__name">{{ view.label }}</span>
-        <span v-if="view.id === 'inbox' && inboxUnreadCount > 0" :class="badge()" :aria-label="`${inboxUnreadCount} unread`">{{ inboxUnreadCount }}</span>
+        <template v-if="view.id === 'inbox' && inboxUnreadCount > 0"><span :class="badge()" aria-hidden="true">{{ inboxUnreadCount }}</span><span :class="srOnlyClass">, {{ `${inboxUnreadCount} unread` }}</span></template>
       </a>
 
       <slot name="live" />
@@ -368,7 +384,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           :class="iconbtn()"
           aria-label="Browse all rooms"
           :aria-current="ui.activePage.value === 'rooms' ? 'page' : undefined"
-          @click.prevent="go(openRooms)"
+          @click="follow($event, openRooms)"
         >
           <Compass aria-hidden="true" />
         </a>
@@ -381,19 +397,19 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             :class="spaceToggleClass"
             :aria-expanded="entry.open"
             :aria-controls="panelId(entry.id)"
-            :title="entry.title"
             :data-unread="entry.unread > 0 || entry.mentions > 0 ? '' : undefined"
+            :data-contains-current="entry.containsCurrent ? '' : undefined"
             @click="toggleSpace(entry.id)"
           >
             <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
-            <span :class="markWrapClass" aria-hidden="true">
+            <span :class="markWrapClass" :title="entry.title" aria-hidden="true">
               <span :class="avatar({ size: 'sm', space: true })">{{ entry.name.slice(0, 1).toUpperCase() }}</span>
               <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
             </span>
-            <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}</span></span>
+            <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
             <span v-if="entry.origin && entry.ambiguous" :class="originTextClass" aria-hidden="true">{{ entry.origin }}</span>
-            <span v-if="entry.mentions > 0" :class="badge()" :aria-label="mentionLabel(entry.mentions)">@{{ entry.mentions }}</span>
-            <span v-else-if="entry.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${entry.unread} unread`">{{ entry.unread }}</span>
+            <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
+            <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>
           <button
             v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
@@ -406,6 +422,15 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           </button>
         </div>
         <div v-if="entry.kind === 'space'" v-show="entry.open" :id="panelId(entry.id)" :class="spaceRoomsClass">
+          <p v-if="entry.rooms.length === 0" :class="emptySpaceClass">
+            No rooms yet.
+            <button
+              v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
+              type="button"
+              :class="emptySpaceActionClass"
+              @click="go(() => openCreateChannelDialog(entry.spaceId))"
+            >Create one</button>
+          </p>
           <a
             v-for="row in entry.rooms"
             :key="row.channel.id"
@@ -417,27 +442,27 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           >
             <component :is="row.forum ? MessagesSquare : Hash" aria-hidden="true" />
             <span class="wd-room__name">{{ row.channel.name }}</span>
-            <span v-if="row.mentions > 0" :class="badge()" :aria-label="mentionLabel(row.mentions)">@{{ row.mentions }}</span>
-            <span v-else-if="row.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${row.unread} unread`">{{ row.unread }}</span>
+            <template v-if="row.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ row.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(row.mentions) }}</span></template>
+            <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
           </a>
         </div>
         <a
           v-if="entry.kind === 'room'"
           :href="entry.room.href"
-          :class="rowClass"
-          :title="entry.title"
+          :class="topRoomClass"
           :aria-current="entry.room.current ? 'page' : undefined"
           :data-unread="entry.room.unread > 0 || entry.room.mentions > 0 ? '' : undefined"
           @click="follow($event, () => selectChannel(entry.room.channel.id))"
         >
-          <span :class="markWrapClass" aria-hidden="true">
+          <span :class="chevronSlotClass" aria-hidden="true" />
+          <span :class="cx(markWrapClass, iconSlotClass)" :title="entry.title" aria-hidden="true">
             <component :is="entry.room.forum ? MessagesSquare : Hash" />
             <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
           </span>
           <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}</span></span>
           <span v-if="entry.origin && entry.ambiguous" :class="originTextClass" aria-hidden="true">{{ entry.origin }}</span>
-          <span v-if="entry.room.mentions > 0" :class="badge()" :aria-label="mentionLabel(entry.room.mentions)">@{{ entry.room.mentions }}</span>
-          <span v-else-if="entry.room.unread > 0" :class="badge({ variant: 'quiet' })" :aria-label="`${entry.room.unread} unread`">{{ entry.room.unread }}</span>
+          <template v-if="entry.room.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.room.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.room.mentions) }}</span></template>
+          <template v-else-if="entry.room.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.room.unread }}</span><span :class="srOnlyClass">, {{ `${entry.room.unread} unread` }}</span></template>
         </a>
       </template>
 
@@ -454,7 +479,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
       >
         <span :class="groupAvatarClass"><Users aria-hidden="true" /></span>
         <span class="wd-room__name">{{ entry.group.name }}</span>
-        <span v-if="entry.group.unreadCount > 0" :class="badge()" :aria-label="`${entry.group.unreadCount} unread`">{{ entry.group.unreadCount }}</span>
+        <template v-if="entry.group.unreadCount > 0"><span :class="badge()" aria-hidden="true">{{ entry.group.unreadCount }}</span><span :class="srOnlyClass">, {{ `${entry.group.unreadCount} unread` }}</span></template>
       </button>
       <button
         v-for="entry in dms"
@@ -472,7 +497,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           size="sm"
         />
         <span class="wd-room__name">{{ dmPeerLabel(entry.conversation) }}</span>
-        <span v-if="entry.conversation.unreadCount > 0" :class="badge()" :aria-label="`${entry.conversation.unreadCount} unread`">{{ entry.conversation.unreadCount }}</span>
+        <template v-if="entry.conversation.unreadCount > 0"><span :class="badge()" aria-hidden="true">{{ entry.conversation.unreadCount }}</span><span :class="srOnlyClass">, {{ `${entry.conversation.unreadCount} unread` }}</span></template>
       </button>
     </div>
 
