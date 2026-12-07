@@ -1753,7 +1753,7 @@ export class BrowserXmppClient {
     if (xmpp?.leave_room) {
       for (const roomJid of joinedRooms) {
         try {
-          await xmpp.leave_room(roomJid, this.session.username);
+          await xmpp.leave_room(roomJid, this.ownOccupantNicks.get(this.roomJoinKey(roomJid)) ?? this.session.username);
         } catch {}
       }
     }
@@ -4350,7 +4350,14 @@ export class BrowserXmppClient {
       this.events.emit("dmChatState", { peerJid: occupant?.occupantJid ?? barePeerJid(message.from ?? message.to ?? ""), state: message.chat_state as ChatStateType });
     }
     if (message.chat_state && !message.body) {
-      if (message.is_muc) { const roomJid = barePeerJid(message.from ?? message.to ?? ""); const nick = (message.from ?? "").includes("/") ? resourceOf(message.from ?? "") : "unknown"; if (roomJid === this.currentRoom && nick !== this.session.username) this.events.emit("chatState", { roomJid, nick, state: message.chat_state as ChatStateType, ...(message.thread ? { threadId: message.thread } : {}) }); }
+      if (message.is_muc) {
+        const roomJid = barePeerJid(message.from ?? message.to ?? "");
+        const nick = (message.from ?? "").includes("/") ? resourceOf(message.from ?? "") : "unknown";
+        // XEP-0045 §7.2.9: a room on another server may seat us under a nick
+        // it assigned (Waddle uses the bare JID), so the room's reflection
+        // of our own chat state comes from that nick, not our username.
+        const ownNick = this.ownOccupantNicks.get(this.roomJoinKey(roomJid)) ?? this.session.username;
+        if (roomJid === this.currentRoom && nick !== ownNick) this.events.emit("chatState", { roomJid, nick, state: message.chat_state as ChatStateType, ...(message.thread ? { threadId: message.thread } : {}) }); }
       else {
         // XEP-0045 §7.5 (#1256): a chat state from a MUC
         // occupant JID belongs to that occupant's PM conversation, not

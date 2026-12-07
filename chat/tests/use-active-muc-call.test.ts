@@ -7,7 +7,8 @@ import {
   clearMucCallParticipants,
 } from "../src/lib/calls/muc-call-presence";
 import { connectionStore } from "../src/lib/connection-store";
-import { readActiveMucCall, readRoomHasActiveCall } from "../src/lib/calls/use-active-muc-call";
+import { readActiveMucCall, readRoomHasActiveCall, useRoomHasActiveCall } from "../src/lib/calls/use-active-muc-call";
+import { effectScope } from "vue";
 import {
   $mucCallLeavingRooms,
   clearAllLiveCallParticipants,
@@ -21,6 +22,7 @@ import {
 } from "../src/lib/calls/muc-call-session-cache";
 import type { CallMedia, LiveKitJoin } from "../src/lib/calls/types";
 import type { WaddleSession } from "../src/lib/server-auth";
+import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
 
 /**
  * Imperative readActiveMucCall is the testable surface — the
@@ -55,6 +57,7 @@ describe("readActiveMucCall selector", () => {
     $callState.set({ phase: "idle" });
     clearMucCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -62,6 +65,7 @@ describe("readActiveMucCall selector", () => {
     $callState.set({ phase: "idle" });
     clearMucCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -111,6 +115,26 @@ describe("readActiveMucCall selector", () => {
       participantCount: 2,
       media: { audio: true, video: true },
     });
+  });
+
+  test("finds us in the call under the nick the room assigned", () => {
+    setSession("alice");
+    occupantJidDirectory.recordOwnNick(ROOM, "alice@remote.test");
+    try {
+      $callState.set({
+        phase: "active",
+        kind: "muc",
+        peer: ROOM,
+        sid: "c1",
+        media: audioVideo,
+        join,
+        selfNick: "alice@remote.test",
+      });
+      $mucCallParticipants.set({ [ROOM]: ["alice@remote.test", "bob"] });
+      expect(readActiveMucCall().selfInCall).toBe(true);
+    } finally {
+      occupantJidDirectory.clear();
+    }
   });
 
   test("returns selfInCall=false when the local nick is not yet in the participants list", () => {
@@ -170,6 +194,7 @@ describe("readRoomHasActiveCall selector", () => {
     clearMucCallParticipants();
     clearAllLiveCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -178,6 +203,7 @@ describe("readRoomHasActiveCall selector", () => {
     clearMucCallParticipants();
     clearAllLiveCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -207,6 +233,19 @@ describe("readRoomHasActiveCall selector", () => {
       participantCount: 2,
       media: { audio: true, video: false },
     });
+  });
+
+  test("same-nick presence under the nick the room assigned is ours, not a namesake's", () => {
+    setSession("alice");
+    occupantJidDirectory.recordOwnNick(ROOM, "alice@remote.test");
+    try {
+      $mucCallParticipants.set({ [ROOM]: ["alice@remote.test", "alice"] });
+      expect(readRoomHasActiveCall(ROOM).selfInCall).toBe(true);
+      $mucCallParticipants.set({ [ROOM]: ["alice"] });
+      expect(readRoomHasActiveCall(ROOM).selfInCall).toBe(false);
+    } finally {
+      occupantJidDirectory.clear();
+    }
   });
 
   test("reports localResourceInCall when this browser owns the active MUC call", () => {
@@ -268,6 +307,8 @@ describe("readRoomHasActiveCall selector", () => {
 
   test("treats ownerless self Muji presence as a retained local resource after refresh", () => {
     setSession("alice");
+    // The rejoin's self-presence confirmed our nick.
+    occupantJidDirectory.recordOwnNick(ROOM, "alice");
     connectionStore.client = { fullJid: "alice@waddle.test/web" } as unknown as typeof connectionStore.client;
     $callState.set({ phase: "idle" });
     applyMucCallPresence({
@@ -283,6 +324,42 @@ describe("readRoomHasActiveCall selector", () => {
       participantCount: 1,
       media: { audio: true, video: false },
     });
+  });
+
+  test("an ownerless broadcast under our username is not this browser before self-presence confirms the nick", () => {
+    // A semi-anonymous room on another server whose local member holds "alice".
+    setSession("alice");
+    connectionStore.client = { fullJid: "alice@waddle.test/web" } as unknown as typeof connectionStore.client;
+    applyMucCallPresence({
+      from: `${ROOM}/alice`,
+      presence_type: "available",
+      muji: { preparing: false, active: true },
+    });
+
+    expect(readRoomHasActiveCall(ROOM).localResourceInCall).toBe(false);
+  });
+
+  test("the composable takes an ownerless broadcast as ours only once self-presence confirms the nick", () => {
+    // A semi-anonymous room on another server whose local member holds "alice".
+    setSession("alice");
+    connectionStore.client = { fullJid: "alice@waddle.test/web" } as unknown as typeof connectionStore.client;
+    applyMucCallPresence({
+      from: `${ROOM}/alice`,
+      presence_type: "available",
+      muji: { preparing: false, active: true },
+    });
+    const scope = effectScope();
+    const call = scope.run(() => useRoomHasActiveCall(() => ROOM))!;
+    try {
+      expect(call.hasActiveCall.value).toBe(true);
+      expect(call.localResourceInCall.value).toBe(false);
+
+      // Our own self-presence seats us under that nick: the broadcast is ours.
+      occupantJidDirectory.recordOwnNick(ROOM, "alice");
+      expect(call.localResourceInCall.value).toBe(true);
+    } finally {
+      scope.stop();
+    }
   });
 
   test("preserves resourcepart case when matching Muji ownership to this browser", () => {
@@ -433,6 +510,7 @@ describe("local-leave ghost-count suppression", () => {
     clearMucCallParticipants();
     clearAllLiveCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 

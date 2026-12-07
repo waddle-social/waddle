@@ -5,6 +5,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { ref } from "vue";
 import { useChannelMessageActions } from "../src/channels/message-actions";
+import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
 import type { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { ExtensionAnnotationAction, TimelineMessage } from "../src/lib/chat-ui";
@@ -88,6 +89,31 @@ describe("toggleReaction (XEP-0444)", () => {
     const sendReaction = h.xmppClient.value!.sendReaction as unknown as ReturnType<typeof mock>;
     const sentEmojis = sendReaction.mock.calls[0]![3] as string[];
     expect(sentEmojis).toEqual(["❤️"]);
+  });
+
+  test("reacts as the nick the room assigned us, so a second toggle removes it", async () => {
+    occupantJidDirectory.recordOwnNick("general@muc.example.com", "alice@example.com");
+    try {
+      const h = harness();
+      h.messages.value = [
+        {
+          id: "msg-1",
+          reactionTargetId: "stanza-1",
+          reactions: { "👍": ["alice@example.com"] },
+          body: "", nick: "", timestamp: 0,
+        } as TimelineMessage,
+      ];
+      await h.actions.toggleReaction("msg-1", "👍");
+
+      const applyCall = (h.applyReaction as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+      expect(applyCall[1]).toBe("alice@example.com");
+      expect(applyCall[2]).toEqual([]);
+      expect(applyCall[3]).toBe("general@muc.example.com/alice@example.com");
+      const sendReaction = h.xmppClient.value!.sendReaction as unknown as ReturnType<typeof mock>;
+      expect(sendReaction.mock.calls[0]![3]).toEqual([]);
+    } finally {
+      occupantJidDirectory.clear();
+    }
   });
 
   test("rolls back the optimistic update if the send fails", async () => {

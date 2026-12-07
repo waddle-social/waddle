@@ -70,6 +70,7 @@ import { buildHomeDashboardProps } from "@/home/dashboard-props";
 import type { MessageThreadEntry } from "@/channels/threads";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
+import { selfRoomNick } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
@@ -253,16 +254,20 @@ const managedMucDomain = computed(() =>
   normalizeMucServiceDomain(waddles.mucServiceJid.value) || (selfDomain.value ? `muc.${selfDomain.value}` : ""),
 );
 const selfFullJid = computed(() => getSelfFullJid() ?? null);
+function selfNickIn(roomJid: string | null | undefined): string | undefined {
+  return selfRoomNick(roomJid, connectionStore.session?.username);
+}
 const retainedMucCallParticipantsStore = computed<Record<string, string[]>>(() => {
   const next: Record<string, string[]> = {};
   for (const [roomJid, nicks] of Object.entries(mucCallParticipantsStore.value)) {
     next[roomJid] = [...nicks];
   }
   const self = selfFullJid.value;
-  const nick = connectionStore.session?.username;
-  if (!self || !nick) return next;
+  if (!self) return next;
   for (const session of Object.values(mucCallTerminatePendingStore.value)) {
     if (!session.terminatePending || session.selfFullJid !== self) continue;
+    const nick = selfNickIn(session.roomJid);
+    if (!nick) continue;
     const current = next[session.roomJid] ?? [];
     if (!current.includes(nick)) {
       next[session.roomJid] = [...current, nick];
@@ -592,7 +597,7 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
       activityGroupCallStarting.value = next;
     },
     getSender: getMucCallSender,
-    getSelfNick: () => connectionStore.session?.username ?? undefined,
+    getSelfNick: () => selfNickIn(roomJid),
     getSelfFullJid,
     ensureJoined: async () => {
       await getClientJoiner()?.(roomJid);
@@ -617,7 +622,7 @@ function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
         activityGroupCallStarting.value = next;
       },
       getSender: getMucCallSender,
-      getSelfNick: () => connectionStore.session?.username ?? undefined,
+      getSelfNick: () => selfNickIn(roomJid),
       getSelfFullJid,
       ensureJoined: async () => {
         await getClientJoiner()?.(roomJid);
@@ -631,7 +636,6 @@ function leaveRetainedChannelCall(roomJid: string): void {
   void leaveRetainedMucCallAction({
     roomJid,
     getSender: getMucCallSender,
-    getSelfNick: () => connectionStore.session?.username ?? undefined,
     getSelfFullJid,
   });
 }
@@ -1059,7 +1063,7 @@ async function recoverSupersededFromShell() {
               :member-count="displayedMemberCount"
               :member-state="displayedMemberState"
               :typing-users="activeTypingUsers"
-              :current-user="connectionStore.session?.username"
+              :current-user="selfNickIn(activeRoomChannel ? activeChannelRoomJid : null)"
               :current-user-jid="connectionStore.session?.jid"
               :self-full-jid="selfFullJid"
               :author-jid-by-nick="authorJidByNick"
@@ -1189,7 +1193,7 @@ async function recoverSupersededFromShell() {
               :thread-stack="activeThreadStack.slice(0, -1)"
               :thread-index="threads.index.value"
               :resolve-entry="threads.resolveEntry"
-              :current-user="connectionStore.session?.username"
+              :current-user="selfNickIn(threadPanelIsDm ? null : activeChannelRoomJid)"
               :current-user-jid="connectionStore.session?.jid"
               :author-jid-by-nick="authorJidByNick"
               :room-hats="authorHatsByNick"
@@ -1233,7 +1237,7 @@ async function recoverSupersededFromShell() {
               :thread-stack="activeThreadStack"
               :thread-index="threads.index.value"
               :resolve-entry="threads.resolveEntry"
-              :current-user="connectionStore.session?.username"
+              :current-user="selfNickIn(threadPanelIsDm ? null : activeChannelRoomJid)"
               :current-user-jid="connectionStore.session?.jid"
               :author-jid-by-nick="authorJidByNick"
               :room-hats="authorHatsByNick"

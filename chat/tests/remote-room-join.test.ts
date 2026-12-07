@@ -84,6 +84,7 @@ function connectedClient(options: { homeMucService?: string | null; federation?:
   state.homeMucService = options.homeMucService === undefined ? "muc.example.com" : options.homeMucService;
   state.federationAdvertised = options.federation === undefined ? true : options.federation;
   let onPresence: ((presence: Presence) => void) | null = null;
+  let onMessage: ((message: Record<string, unknown>) => void) | null = null;
   const joinRoom = mock(async () => undefined);
   const leaveRoom = mock(async () => undefined);
   const xmpp = {
@@ -91,6 +92,9 @@ function connectedClient(options: { homeMucService?: string | null; federation?:
     leave_room: leaveRoom,
     set_on_presence(cb: (presence: Presence) => void) {
       onPresence = cb;
+    },
+    set_on_message(cb: (message: Record<string, unknown>) => void) {
+      onMessage = cb;
     },
   };
   state.xmpp = xmpp;
@@ -102,6 +106,7 @@ function connectedClient(options: { homeMucService?: string | null; federation?:
     joinRoom,
     leaveRoom,
     deliver: (presence: Presence) => onPresence?.(presence),
+    deliverMessage: (message: Record<string, unknown>) => onMessage?.(message),
   };
 }
 
@@ -208,6 +213,32 @@ describe("rooms on other servers", () => {
     await client.leaveRoom(REMOTE_ROOM);
     expect(leaveRoom).toHaveBeenCalledWith(REMOTE_ROOM, "alice-2");
     expect(state.retainedJoinedRoomJids.has(REMOTE_ROOM)).toBe(false);
+  });
+
+  test("the room's reflection of our own chat state under an assigned nick is not a typist", async () => {
+    const { client, state, deliver, deliverMessage } = connectedClient();
+    const join = client.ensureJoined(REMOTE_ROOM);
+    await Promise.resolve();
+    deliver({ from: `${REMOTE_ROOM}/alice@example.com`, presence_type: "available", muc_status_codes: [110, 210] });
+    await join;
+    (state as unknown as { currentRoom: string }).currentRoom = REMOTE_ROOM;
+    const typists: string[] = [];
+    client.setChatStateHandler((event) => typists.push(event.nick));
+
+    deliverMessage({ from: `${REMOTE_ROOM}/alice@example.com`, is_muc: true, chat_state: "composing" });
+    deliverMessage({ from: `${REMOTE_ROOM}/bob@remote.test`, is_muc: true, chat_state: "composing" });
+    expect(typists).toEqual(["bob@remote.test"]);
+  });
+
+  test("signing out leaves with the nick the room assigned", async () => {
+    const { client, leaveRoom, deliver } = connectedClient();
+    const join = client.ensureJoined(REMOTE_ROOM);
+    await Promise.resolve();
+    deliver({ from: `${REMOTE_ROOM}/alice@example.com`, presence_type: "available", muc_status_codes: [110, 210] });
+    await join;
+
+    await client.disconnect();
+    expect(leaveRoom).toHaveBeenCalledWith(REMOTE_ROOM, "alice@example.com");
   });
 
   test("a ban ends rejoining in this session and after reconnects", async () => {

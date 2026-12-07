@@ -19,6 +19,7 @@ import {
 } from "./muc-call-session-cache";
 import type { CallMedia } from "./types";
 import { connectionStore } from "@/lib/connection-store";
+import { occupantJidDirectory, selfRoomNick } from "@/lib/avatars/author-jid";
 import { fullJidIdentityKey, jidLocalpart } from "@/lib/xmpp/jid";
 
 /**
@@ -60,7 +61,7 @@ export function useActiveMucCall(): {
   const selfInCall = computed<boolean>(() => {
     const roomJid = activeRoomJid.value;
     if (!roomJid) return false;
-    const nick = connectionStore.session?.username;
+    const nick = selfRoomNick(roomJid, connectionStore.session?.username);
     if (!nick) return false;
     const nicks = participants.value[roomJid] ?? [];
     return nicks.includes(nick);
@@ -141,7 +142,7 @@ export function useRoomHasActiveCall(
   const hasActiveCall = computed<boolean>(() => participantList.value.length > 0 || pendingTerminate.value);
 
   const selfInCall = computed<boolean>(() => {
-    const nick = connectionStore.session?.username;
+    const nick = selfRoomNick(normalizedRoomJid.value, connectionStore.session?.username);
     return !!nick && (participantList.value.includes(nick) || pendingTerminate.value);
   });
 
@@ -155,7 +156,7 @@ export function useRoomHasActiveCall(
     const fullJid = currentClientFullJid();
     const owners = participantOwners.value[room] ?? [];
     return hasOwnerFullJid(owners, fullJid) ||
-      hasUnownedSelfNick(owners, connectionStore.session?.username ?? null, participantList.value) ||
+      hasUnownedSelfNick(owners, occupantJidDirectory.ownNick(room), participantList.value) ||
       !!pendingMucCallTerminateSession(pendingTerminates.value, room, fullJid);
   });
 
@@ -200,7 +201,7 @@ export function readRoomHasActiveCall(roomJid: string): {
     $mucCallLeavingRooms.get(),
   );
   const pendingTerminates = $mucCallTerminatePendingSessions.get();
-  const nick = connectionStore.session?.username ?? null;
+  const nick = selfRoomNick(normalized, connectionStore.session?.username) ?? null;
   const fullJid = currentClientFullJid();
   const s = $callState.get();
   const pendingTerminateSession = pendingMucCallTerminateSession(pendingTerminates, normalized, fullJid);
@@ -215,7 +216,7 @@ export function readRoomHasActiveCall(roomJid: string): {
         normalizeMucCallRoomJid(s.peer) === normalized
       ) ||
       hasOwnerFullJid(participantOwners, fullJid) ||
-      hasUnownedSelfNick(participantOwners, nick, participantList) ||
+      hasUnownedSelfNick(participantOwners, occupantJidDirectory.ownNick(normalized), participantList) ||
       pendingTerminate,
     participantCount: Math.max(participantList.length, pendingTerminate ? 1 : 0),
     media: mediaForRoomWithPendingFallback(
@@ -242,6 +243,11 @@ function hasOwnerFullJid(
   return owners.some((owner) => fullJidIdentityKey(owner.realJid) === fullJid);
 }
 
+/**
+ * A Muji broadcast that discloses no real JID (a semi-anonymous room) is
+ * ours only under the nick our own self-presence confirmed; a username
+ * guess may be a namesake's.
+ */
 function hasUnownedSelfNick(
   owners: ReadonlyArray<{ nick: string; realJid?: string }>,
   nick: string | null | undefined,
@@ -343,7 +349,7 @@ export function readActiveMucCall(): {
     return { activeRoomJid: null, selfInCall: false, participantCount: 0, media: mucCallMediaForRoom("") };
   }
   const nicks = $mucCallParticipants.get()[roomJid] ?? [];
-  const nick = connectionStore.session?.username ?? null;
+  const nick = selfRoomNick(roomJid, connectionStore.session?.username) ?? null;
   return {
     activeRoomJid: roomJid,
     selfInCall: nick !== null && nicks.includes(nick),
