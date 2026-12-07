@@ -2048,11 +2048,21 @@ async fn an_account_reads_the_avatar_nodes_of_an_account_of_another_tenant() {
                 .publish_item(&account, node, &item, Some(&account), true)
                 .await
                 .expect("a published item");
-            let items = Element::builder("items", "http://jabber.org/protocol/pubsub")
-                .attr(attr!("node"), node)
-                .build();
+            // The requests a client makes: the newest metadata item, and the
+            // data item the metadata named.
+            let mut items = Element::builder("items", "http://jabber.org/protocol/pubsub")
+                .attr(attr!("node"), node);
+            items = if node == "urn:xmpp:avatar:data" {
+                items.append(
+                    Element::builder("item", "http://jabber.org/protocol/pubsub")
+                        .attr(attr!("id"), "abc")
+                        .build(),
+                )
+            } else {
+                items.attr(attr!("max_items"), "1")
+            };
             let pubsub = Element::builder("pubsub", "http://jabber.org/protocol/pubsub")
-                .append(items)
+                .append(items.build())
                 .build();
             let answer = gus.get(&stefan_jid, "avatar", pubsub).await;
             let from = (host.domain, reader_home.domain, node);
