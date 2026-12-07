@@ -640,6 +640,9 @@ async fn template_clones_are_isolated_and_versioned() {
     t.close().await.expect("close");
 }
 
+/// A schema version no migration leads to.
+const UNREACHABLE_VERSION: i64 = i64::MAX;
+
 #[tokio::test]
 async fn schema_version_mismatch_and_missing_fail_open() {
     let dir = TempDir::new().expect("tmp");
@@ -649,14 +652,14 @@ async fn schema_version_mismatch_and_missing_fail_open() {
         .expect("template");
     let wrong = TenantDb::open(
         &template,
-        TenantDbOptions::default().with_expected_schema_version(5),
+        TenantDbOptions::default().with_expected_schema_version(UNREACHABLE_VERSION),
     )
     .await;
     assert!(
         matches!(
             wrong,
             Err(TenantDbError::SchemaVersion {
-                expected: 5,
+                expected: UNREACHABLE_VERSION,
                 found: Some(2),
                 ..
             })

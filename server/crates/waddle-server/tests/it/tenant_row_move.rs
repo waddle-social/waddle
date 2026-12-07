@@ -682,6 +682,376 @@ async fn an_inbox_merge_interrupted_before_its_delete_counts_once() {
     assert_eq!(strings(&fixture.owned, UNREAD, vec![]).await, merged_once);
 }
 
+/// A PubSub node of `owner` with the `access` model and `max_items`.
+async fn pubsub_node(db: &Database, owner: &str, node: &str, access: &str, max_items: i64) {
+    exec(
+        db,
+        "INSERT INTO pubsub_nodes (owner_jid, node_name, access_model, publish_model, max_items, persist_items, deliver_payloads, notify_retract, notify_delete, send_last_published_item, created_at_ms) VALUES (?, ?, ?, 'publishers', ?, 1, 1, 1, 1, 'on_sub_and_presence', 1)",
+        vec![text(owner), text(node), text(access), Value::Integer(max_items)],
+    )
+    .await;
+}
+
+/// The item `item` of `owner`'s `node`, published at `published` with
+/// `payload`, numbered after every item `db` holds, as a publish leaves it.
+async fn pubsub_item(
+    db: &Database,
+    owner: &str,
+    node: &str,
+    item: &str,
+    published: i64,
+    payload: &str,
+) {
+    exec(
+        db,
+        "INSERT INTO pubsub_items (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
+        vec![
+            text(owner),
+            text(node),
+            text(item),
+            text(payload),
+            text(owner),
+            Value::Integer(published),
+        ],
+    )
+    .await;
+}
+
+async fn pubsub_subscription(db: &Database, owner: &str, subid: &str, subscriber: &str) {
+    exec(
+        db,
+        "INSERT INTO pubsub_subscriptions (owner_jid, node_name, subid, subscriber_jid, state, created_at_ms) VALUES (?, 'feed', ?, ?, 'subscribed', 1)",
+        vec![text(owner), text(subid), text(subscriber)],
+    )
+    .await;
+}
+
+async fn pubsub_affiliation(db: &Database, owner: &str, entity: &str, affiliation: &str) {
+    exec(
+        db,
+        "INSERT INTO pubsub_affiliations (owner_jid, node_name, entity_jid, affiliation, updated_at_ms) VALUES (?, 'feed', ?, ?, 1)",
+        vec![text(owner), text(entity), text(affiliation)],
+    )
+    .await;
+}
+
+async fn bot_room(db: &Database, tenant_id: &str, room: &str) {
+    exec(
+        db,
+        "INSERT INTO extension_bot_rooms (tenant_id, room_jid, plugin_id) VALUES (?, ?, 'polls')",
+        vec![text(tenant_id), text(room)],
+    )
+    .await;
+}
+
+/// `dm@b.example`'s `feed` items in XEP-0060 order (`seq`, as the item
+/// store reads them), each with its payload.
+const FEED: &str = "SELECT item_id || ':' || payload_xml FROM pubsub_items WHERE owner_jid = 'dm@b.example' AND node_name = 'feed' ORDER BY seq";
+
+/// The PubSub items a tenant records as taken from the deployment's database.
+const ITEM_MOVES: &str = "SELECT item_id FROM pubsub_item_moves ORDER BY item_id";
+
+/// Every PubSub and bot-room row of `owner` on `db`, one string per row.
+async fn pubsub_rows(db: &Database, owner: &str) -> Vec<String> {
+    strings(
+        db,
+        "SELECT 'node:' || node_name || ':' || access_model || ':' || max_items FROM pubsub_nodes WHERE owner_jid = ?1 \
+         UNION ALL SELECT 'configured:' || node_name FROM pubsub_owner_configured WHERE owner_jid = ?1 \
+         UNION ALL SELECT 'affiliation:' || entity_jid || ':' || affiliation FROM pubsub_affiliations WHERE owner_jid = ?1 \
+         UNION ALL SELECT 'subscription:' || subid || ':' || subscriber_jid FROM pubsub_subscriptions WHERE owner_jid = ?1 \
+         UNION ALL SELECT 'item:' || item_id FROM pubsub_items WHERE owner_jid = ?1 \
+         UNION ALL SELECT 'push:' || node_name || ':' || revision FROM pubsub_push_publications WHERE service_jid = ?1 \
+         UNION ALL SELECT 'bot:' || tenant_id || ':' || plugin_id FROM extension_bot_rooms WHERE room_jid = ?1 \
+         ORDER BY 1",
+        vec![text(owner)],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn bot_rooms_and_pubsub_services_move_to_their_tenant_once() {
+    let fixture = Fixture::new().await;
+    let deployment = &fixture.deployment;
+    // A tenant's PEP node with everything naming it, a push service's
+    // publication and a room a bot posts in.
+    pubsub_node(deployment, "dm@b.example", "feed", "presence", 10).await;
+    exec(
+        deployment,
+        "INSERT INTO pubsub_owner_configured (owner_jid, node_name) VALUES ('dm@b.example', 'feed')",
+        vec![],
+    )
+    .await;
+    pubsub_affiliation(deployment, "dm@b.example", "dm@b.example", "owner").await;
+    pubsub_subscription(deployment, "dm@b.example", "sub-1", "peer@b.example").await;
+    pubsub_item(deployment, "dm@b.example", "feed", "first", 100, "one").await;
+    pubsub_item(deployment, "dm@b.example", "feed", "second", 200, "two").await;
+    exec(
+        deployment,
+        "INSERT INTO pubsub_push_publications (service_jid, node_name, revision, job_token, payload_hash) VALUES ('b.example', 'push-node', 3, 'job', 'hash')",
+        vec![],
+    )
+    .await;
+    bot_room(deployment, OWNED, "lobby@muc.b.example").await;
+    // The default tenant's, an unserved domain's and a tenant's whose
+    // database is not open.
+    for owner in ["alice@default.example", "ghost@unserved.example"] {
+        pubsub_node(deployment, owner, "feed", "presence", 10).await;
+        pubsub_item(deployment, owner, "feed", "only", 1, "x").await;
+    }
+    bot_room(deployment, DEFAULT, "lobby@muc.default.example").await;
+    bot_room(deployment, NO_DATABASE, "room@c.example").await;
+
+    let report = fixture.run().await;
+    assert_eq!(
+        report,
+        RowMoveReport {
+            moved: 8,
+            already_present: 0,
+            left_in_place: 3,
+            ..RowMoveReport::default()
+        }
+    );
+    let feed = [
+        "affiliation:dm@b.example:owner",
+        "configured:feed",
+        "item:first",
+        "item:second",
+        "node:feed:presence:10",
+        "subscription:sub-1:peer@b.example",
+    ];
+    assert_eq!(pubsub_rows(&fixture.owned, "dm@b.example").await, feed);
+    assert_eq!(
+        strings(&fixture.owned, FEED, vec![]).await,
+        ["first:one", "second:two"]
+    );
+    assert_eq!(
+        pubsub_rows(&fixture.owned, "b.example").await,
+        ["push:push-node:3"]
+    );
+    assert_eq!(
+        pubsub_rows(&fixture.owned, "lobby@muc.b.example").await,
+        ["bot:b.example:polls"]
+    );
+    for owner in ["dm@b.example", "b.example", "lobby@muc.b.example"] {
+        assert!(pubsub_rows(deployment, owner).await.is_empty(), "{owner}");
+    }
+    assert!(strings(&fixture.owned, ITEM_MOVES, vec![]).await.is_empty());
+    // Everything else stays where it is.
+    for (owner, rows) in [
+        (
+            "alice@default.example",
+            vec!["item:only", "node:feed:presence:10"],
+        ),
+        (
+            "ghost@unserved.example",
+            vec!["item:only", "node:feed:presence:10"],
+        ),
+        (
+            "lobby@muc.default.example",
+            vec!["bot:default.example:polls"],
+        ),
+        ("room@c.example", vec!["bot:c.example:polls"]),
+    ] {
+        assert_eq!(pubsub_rows(deployment, owner).await, rows, "{owner}");
+        assert!(
+            pubsub_rows(&fixture.owned, owner).await.is_empty(),
+            "{owner}"
+        );
+    }
+
+    // A second start moves nothing.
+    assert_eq!(
+        fixture.run().await,
+        RowMoveReport {
+            left_in_place: 3,
+            ..RowMoveReport::default()
+        }
+    );
+    assert_eq!(pubsub_rows(&fixture.owned, "dm@b.example").await, feed);
+}
+
+#[tokio::test]
+async fn an_owner_with_more_nodes_than_a_batch_moves_every_node_with_its_items() {
+    let fixture = Fixture::new().await;
+    for node in 0..250 {
+        let node = format!("node-{node:03}");
+        pubsub_node(&fixture.deployment, "dm@b.example", &node, "open", 10).await;
+        pubsub_item(&fixture.deployment, "dm@b.example", &node, "item", 1, "x").await;
+    }
+
+    let report = fixture.run().await;
+    assert_eq!((report.moved, report.unmoved.len()), (500, 0));
+    let count =
+        "SELECT (SELECT COUNT(*) FROM pubsub_nodes) || ':' || (SELECT COUNT(*) FROM pubsub_items)";
+    assert_eq!(strings(&fixture.owned, count, vec![]).await, ["250:250"]);
+    assert_eq!(strings(&fixture.deployment, count, vec![]).await, ["0:0"]);
+}
+
+#[tokio::test]
+async fn a_stranded_pubsub_node_merges_into_the_one_the_tenant_recreated() {
+    let fixture = Fixture::new().await;
+    let (owned, deployment) = (&fixture.owned, &fixture.deployment);
+    // The tenant re-created the node since, with its own configuration,
+    // items, owner and subscriber, and its bot already joined the room.
+    pubsub_node(owned, "dm@b.example", "feed", "open", 3).await;
+    pubsub_item(owned, "dm@b.example", "feed", "win", 150, "tenant-old").await;
+    pubsub_item(owned, "dm@b.example", "feed", "kept", 250, "tenant").await;
+    pubsub_item(owned, "dm@b.example", "feed", "shared", 300, "tenant-new").await;
+    pubsub_affiliation(owned, "dm@b.example", "dm@b.example", "owner").await;
+    pubsub_subscription(owned, "dm@b.example", "sub-t", "peer@b.example").await;
+    bot_room(owned, OWNED, "lobby@muc.b.example").await;
+    pubsub_node(deployment, "dm@b.example", "feed", "presence", 10).await;
+    pubsub_item(
+        deployment,
+        "dm@b.example",
+        "feed",
+        "old",
+        50,
+        "stranded-oldest",
+    )
+    .await;
+    pubsub_item(
+        deployment,
+        "dm@b.example",
+        "feed",
+        "shared",
+        100,
+        "stranded-old",
+    )
+    .await;
+    pubsub_item(
+        deployment,
+        "dm@b.example",
+        "feed",
+        "win",
+        350,
+        "stranded-new",
+    )
+    .await;
+    pubsub_item(
+        deployment,
+        "dm@b.example",
+        "feed",
+        "newest",
+        400,
+        "stranded",
+    )
+    .await;
+    pubsub_affiliation(deployment, "dm@b.example", "dm@b.example", "member").await;
+    pubsub_affiliation(deployment, "dm@b.example", "pub@b.example", "publisher").await;
+    pubsub_subscription(deployment, "dm@b.example", "sub-d", "peer@b.example").await;
+    pubsub_subscription(deployment, "dm@b.example", "sub-e", "friend@b.example").await;
+    bot_room(deployment, OWNED, "lobby@muc.b.example").await;
+
+    let report = fixture.run().await;
+    // Written: the publisher, friend's subscription, and the items `old`
+    // (then trimmed), `win` and `newest`. Already held: the node, the bot
+    // room, the owner's affiliation, peer's subscription and the older
+    // `shared`.
+    assert_eq!(
+        report,
+        RowMoveReport {
+            moved: 5,
+            already_present: 5,
+            ..RowMoveReport::default()
+        }
+    );
+    // The tenant's node keeps its configuration, owner and subscriber; the
+    // newer of each item wins, all sorted by publication, and the node keeps
+    // its newest three items.
+    let merged = [
+        "affiliation:dm@b.example:owner",
+        "affiliation:pub@b.example:publisher",
+        "item:newest",
+        "item:shared",
+        "item:win",
+        "node:feed:open:3",
+        "subscription:sub-e:friend@b.example",
+        "subscription:sub-t:peer@b.example",
+    ];
+    assert_eq!(pubsub_rows(owned, "dm@b.example").await, merged);
+    let feed = ["shared:tenant-new", "win:stranded-new", "newest:stranded"];
+    assert_eq!(strings(owned, FEED, vec![]).await, feed);
+    assert_eq!(
+        pubsub_rows(owned, "lobby@muc.b.example").await,
+        ["bot:b.example:polls"]
+    );
+    for owner in ["dm@b.example", "lobby@muc.b.example"] {
+        assert!(pubsub_rows(deployment, owner).await.is_empty(), "{owner}");
+    }
+
+    assert_eq!(fixture.run().await, RowMoveReport::default());
+    assert_eq!(strings(owned, FEED, vec![]).await, feed);
+}
+
+#[tokio::test]
+async fn a_pubsub_merge_interrupted_before_its_delete_merges_once() {
+    let fixture = Fixture::new().await;
+    let (owned, deployment) = (&fixture.owned, &fixture.deployment);
+    pubsub_node(owned, "dm@b.example", "feed", "open", 2).await;
+    pubsub_item(owned, "dm@b.example", "feed", "mine", 300, "tenant").await;
+    pubsub_node(deployment, "dm@b.example", "feed", "open", 10).await;
+    pubsub_item(
+        deployment,
+        "dm@b.example",
+        "feed",
+        "old",
+        100,
+        "stranded-old",
+    )
+    .await;
+    pubsub_item(deployment, "dm@b.example", "feed", "mine", 200, "stranded").await;
+    pubsub_item(
+        deployment,
+        "dm@b.example",
+        "feed",
+        "newer",
+        400,
+        "stranded-new",
+    )
+    .await;
+    // The run stops after the tenant's copy commits and before the
+    // deployment's delete, as a crash between the two would.
+    exec(
+        deployment,
+        "CREATE TRIGGER refuse_item_deletes BEFORE DELETE ON pubsub_items BEGIN SELECT RAISE(ABORT, 'item deletes refused'); END",
+        vec![],
+    )
+    .await;
+    let interrupted = fixture.run().await;
+    assert_eq!(
+        interrupted.unmoved.into_iter().collect::<Vec<_>>(),
+        [tenant(OWNED)]
+    );
+    let merged_once = ["mine:tenant", "newer:stranded-new"];
+    assert_eq!(strings(owned, FEED, vec![]).await, merged_once);
+    assert_eq!(strings(owned, ITEM_MOVES, vec![]).await, ["newer", "old"]);
+    // The node stays with its items on the deployment's database.
+    assert_eq!(
+        pubsub_rows(deployment, "dm@b.example").await,
+        ["item:mine", "item:newer", "item:old", "node:feed:open:10"]
+    );
+
+    // The next start finds the items taken: it only deletes them, then the
+    // node.
+    exec(deployment, "DROP TRIGGER refuse_item_deletes", vec![]).await;
+    let recovered = fixture.run().await;
+    assert_eq!(
+        (
+            recovered.moved,
+            recovered.already_present,
+            recovered.unmoved.len()
+        ),
+        (0, 4, 0)
+    );
+    assert_eq!(strings(owned, FEED, vec![]).await, merged_once);
+    assert!(pubsub_rows(deployment, "dm@b.example").await.is_empty());
+    assert!(strings(owned, ITEM_MOVES, vec![]).await.is_empty());
+
+    assert_eq!(fixture.run().await, RowMoveReport::default());
+    assert_eq!(strings(owned, FEED, vec![]).await, merged_once);
+}
+
 async fn query_file(path: &std::path::Path, sql: &str) -> Vec<String> {
     let db = TenantDb::open(path, TenantDbOptions::default())
         .await

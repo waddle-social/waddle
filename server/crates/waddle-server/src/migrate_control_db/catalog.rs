@@ -384,6 +384,10 @@ pub const CATALOG: &[TableSpec] = &[
     copy("pubsub_nodes", &[jid(&["owner_jid"])]),
     copy("pubsub_affiliations", &[jid(&["owner_jid"])]),
     copy("pubsub_items", &[jid(&["owner_jid"])]),
+    dropped(
+        "pubsub_item_moves",
+        "bookkeeping of a tenant database taking stranded PubSub items from the deployment's; a migrated tenant has none to take",
+    ),
     copy("pubsub_owner_configured", &[jid(&["owner_jid"])]),
     copy("pubsub_subscriptions", &[jid(&["owner_jid"])]),
     copy("pubsub_push_publications", &[jid(&["service_jid"])]),
