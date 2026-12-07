@@ -2775,7 +2775,14 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 ) {
                     recent_tombstones = records;
                 }
-                let tenant = websocket_state.tenant_of(&session.jid.to_bare());
+                let Some(tenant) = websocket_state.tenant_of(&session.jid.to_bare()) else {
+                    warn!(
+                        jid = %session.jid,
+                        "Graceful shutdown: the session's tenant is not served; SKIPPING \
+                         promotion. Durable SM row will be retried on next startup."
+                    );
+                    return;
+                };
                 let summary = crate::sm_promotion::promote_session_with_custody(
                     &session,
                     TerminalOverflowPromotionDeps {

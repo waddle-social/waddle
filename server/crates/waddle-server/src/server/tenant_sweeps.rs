@@ -6,7 +6,9 @@
 //! its [`TenantRuntime`]. A sweep over every tenant's rows walks
 //! [`served_pending_storages`]. Until the storage switch a tenant without
 //! services of its own answers with the deployment's objects, so a caller
-//! converted to these accessors behaves as before for it.
+//! converted to these accessors behaves as before for it. An address at no
+//! served tenant is handed the closed runtime's stores, which refuse
+//! ([`WebSocketState::runtime_of`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;

@@ -116,7 +116,7 @@ impl ExtensionHostAdapter {
             .map_err(|_| ExtensionHostAdapterError::NotAuthorized)?;
         let tenant = self
             .state
-            .tenant_for_address(&account)
+            .tenant_of(&account)
             .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
         tenant
             .services()
@@ -342,7 +342,7 @@ impl ExtensionHostAdapter {
         if self
             .state
             .tenant_of(&invocation.actor_jid.to_bare())
-            .is_muc(archive.domain())
+            .is_some_and(|tenant| tenant.is_muc(archive.domain()))
         {
             return self
                 .authorize_room(invocation, archive, Permission::View)
@@ -362,12 +362,11 @@ impl ExtensionHostAdapter {
         invocation: &ExtensionInvocation,
         archive: &BareJid,
     ) -> Result<(), ExtensionHostAdapterError> {
-        if archive == &invocation.actor_jid.to_bare()
-            || !self
-                .state
-                .tenant_of(&invocation.actor_jid.to_bare())
-                .is_muc(archive.domain())
-        {
+        // An invoking account at no served tenant reads nothing.
+        let Some(tenant) = self.state.tenant_of(&invocation.actor_jid.to_bare()) else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
+        if archive == &invocation.actor_jid.to_bare() || !tenant.is_muc(archive.domain()) {
             return Ok(());
         }
         if waddle_xmpp::parse_managed_room_jid(archive).is_none() {

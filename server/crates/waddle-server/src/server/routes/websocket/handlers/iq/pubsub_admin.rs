@@ -22,6 +22,10 @@ fn is_pubsub_attachment_or_summary_node(node: &str) -> bool {
     ))
 }
 
+/// The stores read and written are those of the tenant of `target_jid`,
+/// the service or PEP owner whose nodes the request acts on: the requester
+/// may be another server's account (an owner of a Space, over S2S), which
+/// is no tenant's here.
 pub(super) async fn handle_pubsub_admin_request(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
@@ -53,7 +57,7 @@ pub(super) async fn handle_pubsub_admin_request(
                         return vec![build_pubsub_error(iq, PubSubError::BadRequest)];
                     }
                     match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                        state, user_jid,
+                        state, target_jid,
                     )
                     .get_or_create_node(&spaces_jid, &node)
                     .await
@@ -61,7 +65,7 @@ pub(super) async fn handle_pubsub_admin_request(
                         Ok((_, true)) => {
                             if let Err(error) =
                                 crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                                    state, user_jid,
+                                    state, target_jid,
                                 )
                                 .update_node_config(
                                     &spaces_jid,
@@ -109,10 +113,11 @@ pub(super) async fn handle_pubsub_admin_request(
                 return vec![error];
             }
 
-            let result =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                    .get_or_create_node(target_jid, &node)
-                    .await;
+            let result = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .get_or_create_node(target_jid, &node)
+            .await;
 
             match result {
                 Ok((_, created)) => {
@@ -135,7 +140,9 @@ pub(super) async fn handle_pubsub_admin_request(
         PubSubRequest::ConfigureNode { node } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -147,11 +154,13 @@ pub(super) async fn handle_pubsub_admin_request(
                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
             }
             let Some(node_meta) =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                    .get_node(target_jid, &node)
-                    .await
-                    .ok()
-                    .flatten()
+                crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                )
+                .get_node(target_jid, &node)
+                .await
+                .ok()
+                .flatten()
             else {
                 return vec![build_pubsub_error(iq, PubSubError::NodeNotFound)];
             };
@@ -174,7 +183,9 @@ pub(super) async fn handle_pubsub_admin_request(
         PubSubRequest::DeleteNode { node } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -199,7 +210,9 @@ pub(super) async fn handle_pubsub_admin_request(
             ) {
                 use crate::admin::spaces::SpaceDeletion;
                 // The Space's own tenant's MUC service and accounts.
-                let tenant = state.tenant_of(target_jid);
+                let Some(tenant) = state.tenant_of(target_jid) else {
+                    return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)];
+                };
                 let storage = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
                     state, target_jid,
                 );
@@ -227,7 +240,7 @@ pub(super) async fn handle_pubsub_admin_request(
             // XEP-0060 §8.4.2: subscribers are told of the deletion. The node's
             // configuration and subscriptions decide who, so the notice goes
             // out before they are removed.
-            if crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
+            if crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, target_jid)
                 .get_node(target_jid, &node)
                 .await
                 .ok()
@@ -237,10 +250,11 @@ pub(super) async fn handle_pubsub_admin_request(
                 pubsub_fanout::fan_out_delete(state, target_jid, &node, is_pep).await;
             }
 
-            let result =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                    .delete_node(target_jid, &node)
-                    .await;
+            let result = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .delete_node(target_jid, &node)
+            .await;
 
             match result {
                 Ok(deleted) => {
@@ -289,11 +303,11 @@ pub(super) async fn handle_pubsub_admin_request(
             let decision = if is_pep {
                 crate::pubsub_authz::pep_read_decision(
                     &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                        state, user_jid,
+                        state, target_jid,
                     ),
                     &crate::pubsub_authz::ContactDirectory::new(
                         &crate::server::routes::websocket::handlers::tenant_stores::db(
-                            state, user_jid,
+                            state, target_jid,
                         ),
                     ),
                     target_jid,
@@ -304,7 +318,7 @@ pub(super) async fn handle_pubsub_admin_request(
             } else {
                 crate::pubsub_authz::can_subscribe(
                     &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                        state, user_jid,
+                        state, target_jid,
                     ),
                     target_jid,
                     &node,
@@ -336,7 +350,7 @@ pub(super) async fn handle_pubsub_admin_request(
                     // access denial (forbidden).
                     let node_exists =
                         crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                            state, user_jid,
+                            state, target_jid,
                         )
                         .get_node(target_jid, &node)
                         .await
@@ -357,9 +371,11 @@ pub(super) async fn handle_pubsub_admin_request(
                 }
             }
 
-            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                .subscribe(target_jid, &node, &jid)
-                .await
+            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .subscribe(target_jid, &node, &jid)
+            .await
             {
                 Ok(sub) => {
                     let response = build_pubsub_subscribe_result(iq, &node, &jid, &sub.subid);
@@ -393,9 +409,11 @@ pub(super) async fn handle_pubsub_admin_request(
                 return vec![error];
             }
             let typed_subid = subid.as_deref().map(SubId::from_raw);
-            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                .unsubscribe(target_jid, &node, &jid, typed_subid.as_ref())
-                .await
+            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .unsubscribe(target_jid, &node, &jid, typed_subid.as_ref())
+            .await
             {
                 Ok(true) => {
                     let response = build_pubsub_success(iq);
@@ -426,7 +444,9 @@ pub(super) async fn handle_pubsub_admin_request(
         PubSubRequest::PurgeNode { node } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
             match crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -455,7 +475,9 @@ pub(super) async fn handle_pubsub_admin_request(
                 Ok(spaces_jid) if target_jid == &spaces_jid
             ) {
                 use crate::admin::spaces::SpaceUnlink;
-                let tenant = state.tenant_of(target_jid);
+                let Some(tenant) = state.tenant_of(target_jid) else {
+                    return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)];
+                };
                 let storage = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
                     state, target_jid,
                 );
@@ -475,9 +497,11 @@ pub(super) async fn handle_pubsub_admin_request(
                     }
                 }
             }
-            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                .purge_node(target_jid, &node)
-                .await
+            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .purge_node(target_jid, &node)
+            .await
             {
                 Ok(_) => {
                     // XEP-0060 §8.5.2: one `<purge/>` per subscriber.
@@ -497,7 +521,9 @@ pub(super) async fn handle_pubsub_admin_request(
         } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -521,7 +547,7 @@ pub(super) async fn handle_pubsub_admin_request(
             {
                 if let Err(error) =
                     crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                        state, user_jid,
+                        state, target_jid,
                     )
                     .repair_legacy_avatar_node(target_jid, &node)
                     .await
@@ -534,7 +560,7 @@ pub(super) async fn handle_pubsub_admin_request(
             }
             let existing_node =
                 match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                    state, user_jid,
+                    state, target_jid,
                 )
                 .get_node(target_jid, &node)
                 .await
@@ -576,16 +602,18 @@ pub(super) async fn handle_pubsub_admin_request(
             // concurrent legacy-avatar repair (a conditional write that
             // skips marked nodes) can never land after it.
             if let Err(error) =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
+                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, target_jid)
                     .mark_owner_configured(target_jid, &node)
                     .await
             {
                 warn!(node = %node, error = %error, "Failed to record owner-configured PubSub node");
                 return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
             }
-            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                .update_node_config(target_jid, &node, &config)
-                .await
+            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .update_node_config(target_jid, &node, &config)
+            .await
             {
                 Ok(_) => {
                     // XEP-0503 `pubsub#notify_config`: a Space's subscribers
@@ -604,7 +632,9 @@ pub(super) async fn handle_pubsub_admin_request(
         PubSubRequest::AffiliationsGet { node } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -615,11 +645,12 @@ pub(super) async fn handle_pubsub_admin_request(
             {
                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
             }
-            let rows =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                    .list_node_affiliations(target_jid, &node)
-                    .await
-                    .unwrap_or_default();
+            let rows = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .list_node_affiliations(target_jid, &node)
+            .await
+            .unwrap_or_default();
             let response = build_pubsub_affiliations_result(iq, &node, &rows);
             vec![response]
         }
@@ -627,7 +658,9 @@ pub(super) async fn handle_pubsub_admin_request(
         PubSubRequest::AffiliationsSet { node, changes } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -666,7 +699,7 @@ pub(super) async fn handle_pubsub_admin_request(
                     // is the effective one.
                     match crate::pubsub_authz::effective_affiliation(
                         &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                            state, user_jid,
+                            state, target_jid,
                         ),
                         target_jid,
                         &node,
@@ -713,7 +746,7 @@ pub(super) async fn handle_pubsub_admin_request(
             }
             for (entity, aff) in &changes {
                 if let Err(e) = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                    state, user_jid,
+                    state, target_jid,
                 )
                 .set_affiliation(target_jid, &node, entity, *aff)
                 .await
@@ -741,7 +774,7 @@ pub(super) async fn handle_pubsub_admin_request(
 
         PubSubRequest::OwnerSubscriptionsGet { node } => {
             let is_pep = is_pep_self_or_to(iq, target_jid, user_jid);
-            if crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
+            if crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, target_jid)
                 .get_node(target_jid, &node)
                 .await
                 .ok()
@@ -751,7 +784,9 @@ pub(super) async fn handle_pubsub_admin_request(
                 return vec![build_pubsub_error(iq, PubSubError::NodeNotFound)];
             }
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -762,11 +797,12 @@ pub(super) async fn handle_pubsub_admin_request(
             {
                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
             }
-            let rows =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
-                    .list_node_subscriptions(target_jid, &node)
-                    .await
-                    .unwrap_or_default();
+            let rows = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            )
+            .list_node_subscriptions(target_jid, &node)
+            .await
+            .unwrap_or_default();
             let response = build_pubsub_owner_subscriptions_result(iq, &node, &rows);
             vec![response]
         }
@@ -777,7 +813,7 @@ pub(super) async fn handle_pubsub_admin_request(
                 spaces_service_bare_jid(spaces_domain),
                 Ok(spaces_jid) if target_jid == &spaces_jid
             );
-            if crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid)
+            if crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, target_jid)
                 .get_node(target_jid, &node)
                 .await
                 .ok()
@@ -787,7 +823,9 @@ pub(super) async fn handle_pubsub_admin_request(
                 return vec![build_pubsub_error(iq, PubSubError::NodeNotFound)];
             }
             if !crate::pubsub_authz::can_administer(
-                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, user_jid),
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, target_jid,
+                ),
                 target_jid,
                 &node,
                 user_jid,
@@ -803,7 +841,7 @@ pub(super) async fn handle_pubsub_admin_request(
                     SubscriptionState::Subscribed => {
                         let already_subscribed =
                             crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                                state, user_jid,
+                                state, target_jid,
                             )
                             .list_node_subscriptions(target_jid, &node)
                             .await
@@ -816,7 +854,7 @@ pub(super) async fn handle_pubsub_admin_request(
                             continue;
                         }
                         match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                            state, user_jid,
+                            state, target_jid,
                         )
                         .subscribe(target_jid, &node, &subscriber)
                         .await
@@ -865,7 +903,7 @@ pub(super) async fn handle_pubsub_admin_request(
                         let typed_subid = subid.as_deref().map(SubId::from_raw);
                         if let Some(typed_subid) = typed_subid.as_ref() {
                             match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                                state, user_jid,
+                                state, target_jid,
                             )
                             .unsubscribe(target_jid, &node, &subscriber, Some(typed_subid))
                             .await
@@ -902,7 +940,7 @@ pub(super) async fn handle_pubsub_admin_request(
 
                         let rows =
                             match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                                state, user_jid,
+                                state, target_jid,
                             )
                             .list_node_subscriptions(target_jid, &node)
                             .await
@@ -928,7 +966,7 @@ pub(super) async fn handle_pubsub_admin_request(
                         for matching_subid in matching_subids {
                             if let Err(error) =
                                 crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                                    state, user_jid,
+                                    state, target_jid,
                                 )
                                 .unsubscribe(target_jid, &node, &subscriber, Some(&matching_subid))
                                 .await

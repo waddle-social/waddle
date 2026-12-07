@@ -4,8 +4,9 @@
 //! session's: pass the session's bare JID (or an address the handler acts
 //! for, such as a node owner or a managed room), never an address read from
 //! the request. The tenant is found from that address's domain
-//! ([`WebSocketState::runtime_of`]); an address at no served tenant is the
-//! default tenant's.
+//! ([`WebSocketState::runtime_of`]); an address at no served tenant (another
+//! server's, or a tenant a reload removed) is no tenant's and is handed the
+//! closed runtime's stores, which refuse every read and write.
 //!
 //! A tenant opened with its own services is served from them. A tenant still
 //! on the deployment's objects (the default tenant, until the storage
@@ -181,7 +182,8 @@ mod tests {
     #[tokio::test]
     async fn a_tenant_on_the_shared_objects_reads_the_deployments_stores() {
         let state = create_test_websocket_state().await;
-        let account: BareJid = "alice@localhost".parse().expect("jid");
+        let account =
+            BareJid::new(&format!("alice@{}", state.default_tenant().domain())).expect("jid");
 
         assert!(Arc::ptr_eq(
             &db(&state, &account),
@@ -204,7 +206,8 @@ mod tests {
     #[tokio::test]
     async fn a_tenant_with_its_own_services_is_served_from_its_own_database() {
         let state = create_test_websocket_state().await;
-        let account: BareJid = "alice@localhost".parse().expect("jid");
+        let account =
+            BareJid::new(&format!("alice@{}", state.default_tenant().domain())).expect("jid");
         let tenant_id = state.default_tenant().tenant_id().clone();
         let dir = tempfile::tempdir().expect("tempdir");
         let factory = TenantServicesFactory::new(dir.path());

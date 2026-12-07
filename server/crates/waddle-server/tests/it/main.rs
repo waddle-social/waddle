@@ -136,6 +136,7 @@ pub mod tenant_push_credentials;
 pub mod tenant_push_identity;
 pub mod tenant_quotas;
 pub mod tenant_registry_scoping;
+pub mod tenant_removal_fail_closed;
 pub mod tenant_resource_semaphores;
 pub mod tenant_room_observer_reload;
 pub mod tenant_room_observer_storage;

@@ -1744,9 +1744,11 @@ async fn dispatch_authoritative_message(
                 Err(bare) => NormalizedTarget::Bare(bare.clone()),
             },
         };
-        // The sender's own tenant's MUC service.
+        // The sender's own tenant's MUC service. A sender whose tenant is no
+        // longer served has no principal here.
         let muc: jid::BareJid = state
             .tenant_of(principal.bare_jid())
+            .ok_or(IngressDecisionClass::PrincipalMissing)?
             .services()
             .muc
             .parse()

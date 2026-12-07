@@ -322,42 +322,83 @@ impl WebSocketState {
         self.tenants.index(self).by_domain.get(domain).cloned()
     }
 
-    /// The tenant of this process `address` is at.
-    pub(crate) fn tenant_for_address(&self, address: &BareJid) -> Option<TenantContext> {
+    /// The tenant of this process `address` is at: the tenant whose account
+    /// domain, or the domain of one of whose services, is the address's.
+    ///
+    /// `None` for an address at no tenant this process serves now: an
+    /// address at another server, or at a tenant a reload removed. Such an
+    /// address is no tenant's, and nothing falls back to the default
+    /// tenant: a path acting for it refuses, or acts for the local party it
+    /// serves (the session's or the room's tenant) instead.
+    pub(crate) fn tenant_of(&self, address: &BareJid) -> Option<TenantContext> {
         self.tenant_for_domain(address.domain().as_str())
     }
 
-    /// The tenant `address` is at, or the default tenant for an address at
-    /// no tenant of this process: for a path with no connection of its own
-    /// that acts on `address`.
-    pub(crate) fn tenant_of(&self, address: &BareJid) -> TenantContext {
-        self.tenant_for_address(address)
-            .unwrap_or_else(|| self.default_tenant())
+    /// Whether the routing table serves `tenant` now. A connection's pinned
+    /// tenant stops being served when a reload removes it.
+    pub(crate) fn is_served(&self, tenant: &TenantContext) -> bool {
+        self.tenant_by_id(tenant.tenant_id()).is_some()
     }
 
-    /// The runtime of `tenant`: its storage handles and services. The tenant
-    /// comes from the authenticated session or an address's domain, never
-    /// from request data. A tenant with no runtime (none is served for it)
-    /// has none; nothing falls back to another tenant's.
+    /// The runtime of `tenant` while the routing table serves it; `None`
+    /// for a tenant no longer served or with no runtime (yet). Never the
+    /// closed runtime.
+    fn served_runtime(
+        &self,
+        tenant: &TenantContext,
+    ) -> Option<Arc<crate::server::tenant_runtime::TenantRuntime>> {
+        if !self.is_served(tenant) {
+            return None;
+        }
+        self.deps.app_state.tenant_runtime(tenant.tenant_id())
+    }
+
+    /// The runtime whose stores hold `tenant`'s data. The tenant comes from
+    /// the authenticated session (its pinned tenant) or an address's
+    /// domain, never from request data.
+    ///
+    /// A served tenant answers with its runtime. The default tenant with no
+    /// runtime bound yet answers `None`: its data is the deployment's
+    /// objects, which the callers then use. Any other tenant with no served
+    /// runtime (one a reload removed, whose pinned connections are being
+    /// closed, or one added before its runtime is reconciled) answers with
+    /// the closed runtime, whose every store refuses: nothing falls back to
+    /// another tenant's.
     pub(crate) fn runtime_for(
         &self,
         tenant: &TenantContext,
     ) -> Option<Arc<crate::server::tenant_runtime::TenantRuntime>> {
-        self.deps.app_state.tenant_runtime(tenant.tenant_id())
+        match self.served_runtime(tenant) {
+            Some(runtime) => Some(runtime),
+            None if tenant.tenant_id() == self.default_tenant().tenant_id() => None,
+            None => Some(Arc::clone(&self.deps.protocol.closed_tenant)),
+        }
     }
 
-    /// The runtime of the tenant `address` is at (the default tenant's for
-    /// an address at none, like [`Self::tenant_of`]).
+    /// The runtime whose stores hold the data of the tenant `address` is at
+    /// ([`Self::runtime_for`]). An address at no served tenant is no
+    /// tenant's: it answers with the closed runtime, whose every store
+    /// refuses, never the default tenant's.
+    ///
+    /// Every store accessor below, and those of `tenant_stores` and
+    /// `tenant_sweeps`, reads through this, so each of them refuses for
+    /// such an address: a read or a write through what it hands out fails
+    /// with a closed-database error, which the caller turns into its stanza
+    /// error or drops.
     pub(crate) fn runtime_of(
         &self,
         address: &BareJid,
     ) -> Option<Arc<crate::server::tenant_runtime::TenantRuntime>> {
-        self.runtime_for(&self.tenant_of(address))
+        match self.tenant_of(address) {
+            Some(tenant) => self.runtime_for(&tenant),
+            None => Some(Arc::clone(&self.deps.protocol.closed_tenant)),
+        }
     }
 
     /// The archive of the tenant `account` is at. Until the storage switch a
-    /// tenant without its own services answers with the deployment's archive,
-    /// so a caller converted to this accessor behaves as before.
+    /// tenant without its own services answers with the deployment's archive;
+    /// an address at no served tenant has the closed runtime's, which
+    /// refuses ([`Self::runtime_of`]).
     pub(crate) fn mam_storage_of(
         &self,
         account: &BareJid,
@@ -368,7 +409,9 @@ impl WebSocketState {
     }
 
     /// The database of the tenant `account` is at. Until the storage switch
-    /// a tenant without its own services answers with the deployment's pool.
+    /// a tenant without its own services answers with the deployment's pool;
+    /// an address at no served tenant has the closed runtime's, which
+    /// refuses ([`Self::runtime_of`]).
     pub(crate) fn db_of(&self, account: &BareJid) -> Arc<crate::db::DatabasePool> {
         self.runtime_of(account).map_or_else(
             || Arc::clone(&self.deps.app_state.db_pool),
@@ -384,7 +427,7 @@ impl WebSocketState {
         &self,
         tenant: &TenantContext,
     ) -> Option<Arc<crate::db::DatabasePool>> {
-        match self.runtime_for(tenant) {
+        match self.served_runtime(tenant) {
             Some(runtime) => Some(Arc::clone(&runtime.db)),
             None if tenant.tenant_id() == self.default_tenant().tenant_id() => {
                 Some(Arc::clone(&self.deps.app_state.db_pool))
@@ -436,8 +479,10 @@ impl WebSocketState {
     /// its stanzas are archived in (ADR-0022). The default tenant and a
     /// tenant on the deployment's services have the deployment's; a tenant
     /// with services of its own has its own, on its database; a served
-    /// tenant with no runtime has one that admits nothing, so its stanzas
-    /// fail closed rather than reach another tenant's database.
+    /// tenant with no runtime, and a tenant the routing table no longer
+    /// serves (a removed tenant's still-pinned connection), have one that
+    /// admits nothing, so their stanzas fail closed rather than reach another
+    /// tenant's database.
     pub(crate) fn ingress_for(&self, tenant: &TenantContext) -> Arc<IngressAuthority> {
         self.tenant_ingress(tenant)
             .unwrap_or_else(|| Arc::clone(&self.deps.protocol.closed_ingress))
@@ -449,7 +494,7 @@ impl WebSocketState {
         if tenant.tenant_id() == self.default_tenant().tenant_id() {
             return Some(Arc::clone(deployment));
         }
-        let runtime = self.runtime_for(tenant)?;
+        let runtime = self.served_runtime(tenant)?;
         let Some(services) = runtime.own_services() else {
             return Some(Arc::clone(deployment));
         };
@@ -506,10 +551,13 @@ impl WebSocketState {
         }
     }
 
-    /// The ingress authority of the tenant `address` is at (the default
-    /// tenant's for an address at none, like [`Self::tenant_of`]).
+    /// The ingress authority of the tenant `address` is at; for an address
+    /// at no served tenant, the closed one, which admits nothing.
     pub(crate) fn ingress_of(&self, address: &BareJid) -> Arc<IngressAuthority> {
-        self.ingress_for(&self.tenant_of(address))
+        match self.tenant_of(address) {
+            Some(tenant) => self.ingress_for(&tenant),
+            None => Arc::clone(&self.deps.protocol.closed_ingress),
+        }
     }
 
     /// Each served tenant's ingress authority, one entry per distinct
@@ -540,12 +588,30 @@ impl WebSocketState {
     }
 
     /// The tenant of the session bound as `session`, or the default tenant
-    /// for a request no session made.
-    pub(crate) fn session_tenant(&self, session: Option<&jid::FullJid>) -> TenantContext {
+    /// for a request no session made (an in-process fixture's). `None` for a
+    /// session whose tenant is no longer served: its connection is being
+    /// closed (`<host-gone/>`), and nothing it asks for is answered by
+    /// another tenant.
+    pub(crate) fn session_tenant(&self, session: Option<&jid::FullJid>) -> Option<TenantContext> {
         match session {
             Some(session) => self.tenant_of(&session.to_bare()),
-            None => self.default_tenant(),
+            None => Some(self.default_tenant()),
         }
+    }
+
+    /// The tenant that answers a request from `requester` to `to`: the
+    /// requester's own tenant for a session of this process; for a
+    /// principal at no tenant served here (another server's account,
+    /// reaching a service here over S2S), the tenant whose service `to`
+    /// addresses, which then decides for it as for any remote principal.
+    /// `None` when neither is served.
+    pub(crate) fn requester_tenant(
+        &self,
+        requester: Option<&jid::FullJid>,
+        to: Option<&jid::Jid>,
+    ) -> Option<TenantContext> {
+        self.session_tenant(requester)
+            .or_else(|| self.tenant_of(&to?.to_bare()))
     }
 
     /// Where a stanza of a session of `tenant` addressed to `to` goes. The
@@ -584,7 +650,7 @@ impl WebSocketState {
     /// remote principals, never in-process: a roster row naming one is not
     /// a local contact to deliver to (see `co_hosted`).
     pub(crate) fn at_different_tenants(&self, a: &BareJid, b: &BareJid) -> bool {
-        match (self.tenant_for_address(a), self.tenant_for_address(b)) {
+        match (self.tenant_of(a), self.tenant_of(b)) {
             (Some(a), Some(b)) => a.tenant_id() != b.tenant_id(),
             _ => false,
         }
@@ -603,7 +669,7 @@ impl WebSocketState {
     /// bot. Any other address is an entity at another server: it holds no
     /// account, inbox or device here.
     pub(crate) fn serves(&self, address: &BareJid) -> bool {
-        self.tenant_for_address(address).is_some()
+        self.tenant_of(address).is_some()
     }
 
     /// The tenant of this process whose id is `tenant_id`.
@@ -663,7 +729,7 @@ impl WebSocketState {
         requester: &BareJid,
         bot: &jid::Jid,
     ) -> Option<crate::server::extension_bot::InstalledBot> {
-        let tenant = self.tenant_for_address(requester)?;
+        let tenant = self.tenant_of(requester)?;
         if !tenant.services().is_extensions_address(bot) {
             return None;
         }
@@ -773,9 +839,14 @@ mod own_services_tests {
             &state.pending_delivery_storage_of(&account),
             &state.deps.protocol.pending_delivery_storage
         ));
-        // An address at no tenant is the default tenant's, explicitly.
+        // An address at no tenant is no tenant's: it reaches the closed
+        // runtime's database, never the default tenant's.
         let stranger = BareJid::new("bob@elsewhere.example").expect("stranger");
-        assert!(Arc::ptr_eq(&state.db_of(&stranger), &own.db));
+        assert!(state.tenant_of(&stranger).is_none());
+        let closed = &state.deps.protocol.closed_tenant;
+        assert!(Arc::ptr_eq(&state.db_of(&stranger), &closed.db));
+        assert!(!Arc::ptr_eq(&state.db_of(&stranger), &own.db));
+        assert!(!Arc::ptr_eq(&state.db_of(&stranger), &shared_db));
     }
 
     /// The default tenant resolves the deployment's ingress authority, which
@@ -810,7 +881,10 @@ mod live_served_tests {
     };
     use crate::server::routes::websocket::WebSocketState;
     use crate::server::tenancy_bootstrap::TenantManifestSpec;
+    use crate::server::tenant_services::TenantServicesFactory;
     use crate::server::topology::tenant_tests::multi_tenant_state;
+    use jid::BareJid;
+    use waddle_broker_core::identity::TenantId;
 
     const NS_SID: &str = "urn:xmpp:sid:0";
 
@@ -947,5 +1021,144 @@ mod live_served_tests {
         assert!(!b.serves_domain(&domain("tenant-c.test")));
         assert!(!b.serves_domain(&domain("muc.tenant-c.test")));
         assert!(!c.serves_domain(&domain("tenant-b.test")));
+    }
+
+    fn same<T: ?Sized, U: ?Sized>(a: &Arc<T>, b: &Arc<U>) -> bool {
+        std::ptr::eq(Arc::as_ptr(a).cast::<()>(), Arc::as_ptr(b).cast::<()>())
+    }
+
+    /// Every accessor hands an address at no served tenant the closed
+    /// runtime's stores (or the closed ingress authority), and a write
+    /// through them is refused: never the default tenant's.
+    fn assert_refused(state: &WebSocketState, address: &BareJid) {
+        let closed = &state.deps.protocol.closed_tenant;
+        let shared = &state.deps.app_state.db_pool;
+        assert!(state.tenant_of(address).is_none(), "{address}");
+        assert!(Arc::ptr_eq(&state.db_of(address), &closed.db), "{address}");
+        assert!(!Arc::ptr_eq(&state.db_of(address), shared), "{address}");
+        assert!(same(
+            &state.mam_storage_of(address),
+            &closed.mam_storage().expect("closed archive")
+        ));
+        assert!(same(
+            &state.inbox_storage_of(address),
+            &closed.inbox_storage
+        ));
+        assert!(same(
+            &state.pending_delivery_storage_of(address),
+            &closed
+                .pending_delivery_storage()
+                .expect("closed pending storage")
+        ));
+        assert!(Arc::ptr_eq(
+            &state.ingress_of(address),
+            &state.deps.protocol.closed_ingress
+        ));
+        assert!(Arc::ptr_eq(
+            &crate::server::routes::websocket::handlers::tenant_stores::db(state, address),
+            &closed.db
+        ));
+        assert!(Arc::ptr_eq(
+            &crate::server::tenant_sweeps::db_of(state, address),
+            &closed.db
+        ));
+        assert!(same(
+            &crate::server::tenant_sweeps::pending_storage_of(state, address),
+            &closed
+                .pending_delivery_storage()
+                .expect("closed pending storage")
+        ));
+    }
+
+    /// A reload that removes a tenant leaves its runtime until the runtimes
+    /// are reconciled, and its connections pinned until they are closed. In
+    /// that window, and after, its addresses reach no tenant's stores:
+    /// neither its own nor the default tenant's.
+    #[tokio::test]
+    async fn a_removed_tenants_addresses_reach_no_tenants_stores() {
+        let state = state(&[manifest("tenant-b.test")]).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let factory = TenantServicesFactory::new(dir.path());
+        let tenant_b = TenantId::parse("tenant-b.test").expect("tenant id");
+        state
+            .deps
+            .app_state
+            .open_tenant_services(&factory, &tenant_b)
+            .await
+            .expect("open services");
+        let alice = BareJid::new("alice@tenant-b.test").expect("account");
+        let room = BareJid::new("room@muc.tenant-b.test").expect("room");
+        let pinned = state.tenant_of(&alice).expect("tenant b is served");
+        let own = state.runtime_of(&alice).expect("runtime");
+        assert!(own.has_own_services());
+        assert!(Arc::ptr_eq(&state.db_of(&alice), &own.db));
+        assert!(state.account_db_for(&pinned).is_some());
+
+        reload(&state, &[]);
+        // The window: the runtime is still there until reconciled.
+        assert!(state.deps.app_state.tenant_runtime(&tenant_b).is_some());
+        assert!(!state.is_served(&pinned));
+        assert_refused(&state, &alice);
+        assert_refused(&state, &room);
+        // The connection's pinned tenant fails closed too.
+        assert!(state.account_db_for(&pinned).is_none());
+        assert!(Arc::ptr_eq(
+            &state.ingress_for(&pinned),
+            &state.deps.protocol.closed_ingress
+        ));
+        assert!(Arc::ptr_eq(
+            &state.runtime_for(&pinned).expect("closed runtime").db,
+            &state.deps.protocol.closed_tenant.db
+        ));
+        assert!(state
+            .session_tenant(Some(&alice.with_resource_str("web").expect("full")))
+            .is_none());
+
+        // A write through what the accessors handed out is refused.
+        let blocked: jid::Jid = "spammer@example.com".parse().expect("jid");
+        assert!(state
+            .db_of(&alice)
+            .blocking_storage()
+            .add_blocks(&alice, std::slice::from_ref(&blocked))
+            .await
+            .is_err());
+        assert!(
+            crate::server::routes::websocket::handlers::tenant_stores::roster(&state, &alice)
+                .get_roster(&alice)
+                .await
+                .is_err()
+        );
+
+        // Once reconciled, nothing changes for its addresses.
+        state.deps.app_state.reconcile_tenant_runtimes();
+        assert!(state.deps.app_state.tenant_runtime(&tenant_b).is_none());
+        assert_refused(&state, &alice);
+    }
+
+    /// An address at another server is no tenant's on a multi-tenant
+    /// server either, while the default tenant's accounts keep its stores.
+    #[tokio::test]
+    async fn a_remote_address_is_no_tenants_and_the_default_tenant_keeps_its_own() {
+        let state = state(&[manifest("tenant-b.test")]).await;
+        assert_refused(
+            &state,
+            &BareJid::new("bob@elsewhere.example").expect("remote"),
+        );
+        let default = state.default_tenant();
+        let account = BareJid::new(&format!("alice@{}", default.domain())).expect("account");
+        assert_eq!(
+            state
+                .tenant_of(&account)
+                .map(|tenant| tenant.tenant_id().clone()),
+            Some(default.tenant_id().clone())
+        );
+        assert!(!Arc::ptr_eq(
+            &state.db_of(&account),
+            &state.deps.protocol.closed_tenant.db
+        ));
+        assert!(Arc::ptr_eq(
+            &state.ingress_of(&account),
+            &state.deps.protocol.ingress
+        ));
     }
 }

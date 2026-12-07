@@ -1252,10 +1252,10 @@ async fn only_accounts_of_another_tenant_are_offered_to_the_remote_route() {
     }
 }
 
-/// A session of a tenant a reload removed keeps classifying its stanzas
-/// for that tenant: it never acts for the default tenant, so an account of
-/// another tenant is not reached in-process; it is offered to the remote
-/// route as a remote account is.
+/// A session of a tenant a reload removed is never served as the default
+/// tenant: its stream is ended with `<host-gone/>` (RFC 6120 §4.9.3.6), so
+/// nothing it sends reaches an account of another tenant in-process or is
+/// offered to the remote route.
 #[tokio::test]
 async fn a_removed_tenants_session_is_not_served_as_the_default_tenant() {
     let route = Arc::new(RecordingRoute::default());
@@ -1273,23 +1273,31 @@ async fn a_removed_tenants_session_is_not_served_as_the_default_tenant() {
         ],
     );
 
-    bob.message("alice@example.com", "chat", "gone-dm", "still there?")
-        .await;
-    let refused = bob
+    // Sent after the reload; the stream may already be closing.
+    let dm = Element::builder("message", "jabber:client")
+        .attr(attr!("to"), "alice@example.com")
+        .attr(attr!("type"), "chat")
+        .attr(attr!("id"), "gone-dm")
+        .append(
+            Element::builder("body", "jabber:client")
+                .append("still there?")
+                .build(),
+        )
+        .build();
+    let _ = bob.0.send(&String::from(&dm)).await;
+    let ended = bob
         .receives(ARRIVES, |stanza| {
-            stanza.name() == "message" && stanza.attr("id") == Some("gone-dm")
+            stanza.is("error", "http://etherx.jabber.org/streams")
         })
         .await
-        .expect("the message is refused");
-    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
-    assert_eq!(
-        error_condition(&refused).as_deref(),
-        Some("remote-server-not-found"),
-        "{refused:?}"
+        .expect("the removed tenant's stream is ended");
+    assert!(
+        ended.has_child("host-gone", "urn:ietf:params:xml:ns:xmpp-streams"),
+        "{ended:?}"
     );
     let leaked = alice.receives(QUIET, |stanza| body(stanza).is_some()).await;
     assert!(leaked.is_none(), "nothing reaches alice: {leaked:?}");
-    assert_eq!(route.offered(), vec!["example.com".to_owned()]);
+    assert!(route.offered().is_empty(), "{:?}", route.offered());
 }
 
 /// A roster row that names an account of another tenant of the process

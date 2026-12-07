@@ -316,10 +316,13 @@ impl<'a> Deps<'a> {
     /// Whether `address` is an account of the tenant of `room`: a guest of
     /// another tenant of this process is a remote principal in `room`, as
     /// an occupant at another server is. Fixtures without a WebSocket state
-    /// serve every address.
+    /// serve every address. A room at no served tenant serves no one.
     pub(crate) fn room_tenant_serves(&self, room: &jid::BareJid, address: &jid::BareJid) -> bool {
-        self.web_socket_state
-            .is_none_or(|state| state.tenant_of(room).serves(address))
+        self.web_socket_state.is_none_or(|state| {
+            state
+                .tenant_of(room)
+                .is_some_and(|tenant| tenant.serves(address))
+        })
     }
 
     /// Whether `domain` is the account domain of a tenant this process

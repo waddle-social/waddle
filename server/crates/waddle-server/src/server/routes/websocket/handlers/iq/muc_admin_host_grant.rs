@@ -600,7 +600,10 @@ pub(super) fn privilege_honoured_for_named(
     // room's own checks give an account of the room's own tenant is
     // unchanged. An account of another tenant of this process is a remote
     // principal to the room.
-    if state.tenant_of(room_jid).serves(account) {
+    if state
+        .tenant_of(room_jid)
+        .is_some_and(|tenant| tenant.serves(account))
+    {
         return true;
     }
     state
@@ -635,7 +638,10 @@ pub(crate) fn seats_honour_privilege(
     room_jid: &BareJid,
     account: &BareJid,
 ) -> bool {
-    if state.tenant_of(room_jid).serves(account) {
+    if state
+        .tenant_of(room_jid)
+        .is_some_and(|tenant| tenant.serves(account))
+    {
         return true;
     }
     state
@@ -665,7 +671,10 @@ pub(crate) async fn seats_honour_privilege_anywhere(
     room_jid: &BareJid,
     account: &BareJid,
 ) -> Option<bool> {
-    if state.tenant_of(room_jid).serves(account) {
+    if state
+        .tenant_of(room_jid)
+        .is_some_and(|tenant| tenant.serves(account))
+    {
         return Some(true);
     }
     let seats = crate::s2s::route::SqlSeatStore::new(global.clone())
@@ -697,7 +706,10 @@ pub(crate) fn privileged_standing_may_be_issued(
     // The trusted-home rule is about principals of other servers; what the
     // scope's own checks give an account of the scope's own tenant (the
     // tenant of the room or Spaces service `scope`) is unchanged.
-    let tenant = state.tenant_of(scope);
+    // A scope at no served tenant issues nothing.
+    let Some(tenant) = state.tenant_of(scope) else {
+        return false;
+    };
     if tenant.serves(account) {
         return true;
     }

@@ -49,6 +49,10 @@ use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::push::PushSubscriptionStore;
 use waddle_xmpp::xep::xep0191::BlockingStorage;
 
+/// The tenant id of [`TenantRuntimes::closed`]: in `.invalid` (RFC 2606),
+/// so no manifest can name it.
+const CLOSED_TENANT_ID: &str = "closed.invalid";
+
 /// One tenant's storage handles, room registry and service addresses.
 pub struct TenantRuntime {
     tenant_id: TenantId,
@@ -343,6 +347,33 @@ impl TenantRuntimes {
             services: input.services.clone(),
             shared_ingress: Arc::clone(&self.shared_ingress),
         })
+    }
+
+    /// A runtime whose every store refuses: its services are built on a
+    /// throwaway database that is closed before the runtime is handed out,
+    /// so every read and write through it fails with a closed-database error
+    /// (as a purged tenant's do). It is what the tenant accessors of
+    /// [`WebSocketState`](crate::server::routes::websocket::WebSocketState)
+    /// answer for an address at no served tenant, and for a tenant the
+    /// routing table no longer serves, so such a path fails closed rather
+    /// than reach another tenant's (the default tenant's) database. Its
+    /// tenant id and service addresses are in `.invalid` (RFC 2606) and name
+    /// no tenant.
+    pub(crate) async fn closed(&self) -> anyhow::Result<Arc<TenantRuntime>> {
+        let database = crate::db::Database::in_memory("closed-tenant").await?;
+        let services = TenantServices::from_database(
+            database.clone(),
+            waddle_xmpp::ownership::SharedNodeIdentity::new(
+                waddle_xmpp::ownership::NodeIdentity::local(),
+            ),
+        )?;
+        database.close().await?;
+        Ok(self.build(&TenantRuntimeInput {
+            tenant_id: TenantId::parse(CLOSED_TENANT_ID)?,
+            spaces_jid: BareJid::new(&["spaces.", CLOSED_TENANT_ID].concat())?,
+            muc_domain: ["muc.", CLOSED_TENANT_ID].concat().parse()?,
+            services: Some(Arc::new(services)),
+        }))
     }
 
     /// Publish the deployment's ingress-side stores for the tenants that share

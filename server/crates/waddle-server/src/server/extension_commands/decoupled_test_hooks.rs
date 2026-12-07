@@ -336,6 +336,11 @@ pub async fn build_websocket_state_for_test(
     };
     let inference_stream_tasks = tokio_util::task::TaskTracker::new();
 
+    let closed_tenant = app_state
+        .tenant_runtimes
+        .closed()
+        .await
+        .expect("closed tenant runtime");
     let websocket_state = Arc::new(WebSocketState {
         #[cfg(feature = "test-support")]
         sasl2_test_capability: false,
@@ -390,6 +395,7 @@ pub async fn build_websocket_state_for_test(
                         .await
                         .expect("closed ingress authority"),
                 ),
+                closed_tenant,
                 link_preview_resolves: default_link_preview_resolve_permits(),
                 caps_resolver: Arc::new(CapsResolver::default()),
                 profile_locks: Arc::new(ProfileLockMap::new()),

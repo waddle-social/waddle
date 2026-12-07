@@ -619,6 +619,11 @@ where
                             .await
                             .expect("closed ingress authority"),
                     ),
+                    closed_tenant: app_state
+                        .tenant_runtimes
+                        .closed()
+                        .await
+                        .expect("closed tenant runtime"),
                     link_preview_resolves:
                         crate::server::routes::websocket::default_link_preview_resolve_permits(),
                     caps_resolver: Arc::new(

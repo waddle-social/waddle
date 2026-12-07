@@ -110,6 +110,21 @@ pub(super) async fn dispatch_to_room(
 
     deps.effects.observe_sender(&sender_full);
 
+    // A room at no served tenant (one a reload removed) is no room here:
+    // nothing of it is read or written, and the sender is told the room is
+    // not found, as for any room that does not exist (XEP-0045 §7.4).
+    let Some(room_tenant) = state.tenant_of(&room_jid) else {
+        push_sender_error_reply(
+            deps,
+            &mut outcome,
+            &incoming,
+            &room_jid,
+            &sender_full,
+            item_not_found_error("Requested room not found."),
+        );
+        return outcome;
+    };
+
     // 1. Prepare the prototype the room gate sees. Enrichment is delayed
     //    until after occupancy / voice validation so unauthorized
     //    senders receive the XEP-0045 room error before any Waddle-specific
@@ -339,7 +354,6 @@ pub(super) async fn dispatch_to_room(
     // no extension is handed it as its requester: an extension decides for
     // the accounts it knows, and its hooks have not been reviewed to act for
     // a principal that holds none here.
-    let room_tenant = state.tenant_of(&room_jid);
     if room_tenant.serves(&sender_full.to_bare()) {
         if let Some(runtime) = state.extension_runtime(&room_tenant) {
             let _extension_outcome = runtime
@@ -395,7 +409,6 @@ pub(super) async fn dispatch_to_room(
     //    carry the result; recovery replays those recorded effects and
     //    never re-resolves the audience.
     // The room's own tenant's accounts are its audience.
-    let room_tenant = state.tenant_of(&room_jid);
     let audience_scope = super::mention_audience::AudienceScope {
         state,
         local_domain: room_tenant.domain(),

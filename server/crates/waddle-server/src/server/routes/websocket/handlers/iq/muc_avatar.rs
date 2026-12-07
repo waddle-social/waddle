@@ -22,7 +22,7 @@ pub(super) fn vcard_room_target(
 ) -> Option<BareJid> {
     let to = iq.to()?;
     let at_muc = state
-        .tenant_for_address(&to.to_bare())
+        .tenant_of(&to.to_bare())
         .is_some_and(|tenant| tenant.is_muc(to.domain()));
     if to.resource().is_some() || !at_muc {
         return None;

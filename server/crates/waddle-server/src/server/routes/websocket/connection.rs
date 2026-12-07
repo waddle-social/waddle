@@ -19,7 +19,7 @@ use super::state::{InboundFrameTerminal, WsConnState, TERMINAL_RECOVERY_QUEUE_CA
 use super::stream_management::SmRegistrationFinalization;
 use super::timers::TransportTimers;
 use super::transport_xml::{
-    build_conflict_stream_error, build_not_authorized_stream_error,
+    build_conflict_stream_error, build_host_gone_stream_error, build_not_authorized_stream_error,
     build_system_shutdown_stream_error, websocket_stream_close_element, websocket_stream_close_xml,
 };
 use super::{
@@ -499,6 +499,11 @@ struct LiveSocketState {
     // The connection's once-only retirement latch, shared with the write sink
     // and with the task that hosts the actor.
     retirement: Arc<RetirementFence>,
+    // Notified each time a reload replaces the tenant routing table, so a
+    // connection whose pinned tenant was removed is closed with
+    // `<host-gone/>`. `None` on a single-tenant server, which has no reloads,
+    // and once the table can no longer change.
+    tenant_updates: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 /// The gates one turn of the live loop computes before it waits. They are a
@@ -589,6 +594,12 @@ enum LoopEvent {
     /// A durable stream-management operation whose commit outcome is unknown
     /// is due another settlement attempt.
     DurableSmSettlement,
+    /// The tenant routing table was replaced: the connection's pinned tenant
+    /// may no longer be served. `final_table` when the table can no longer
+    /// change, which stops the source.
+    TenantTableChanged {
+        final_table: bool,
+    },
 }
 
 impl LoopEvent {
@@ -601,7 +612,8 @@ impl LoopEvent {
             | Self::PermitRevoked
             | Self::ForceDetach(_)
             | Self::CallerGone
-            | Self::LiveResumeServiced => ActorTurnEvent::Control,
+            | Self::LiveResumeServiced
+            | Self::TenantTableChanged { .. } => ActorTurnEvent::Control,
             Self::Shutdown => ActorTurnEvent::Shutdown,
             Self::DeferredInbound | Self::Inbound(_) | Self::OrderedRelayHandoff(_) => {
                 ActorTurnEvent::InboundFrame
@@ -955,6 +967,7 @@ impl LiveWebSocketConnection {
             turn: TurnGates::default(),
             pump_stop,
             retirement,
+            tenant_updates: tenant_table_updates(&self.state),
         });
         // The actor is run on this task and dropped before `host` returns, so
         // the connection's resources are released before the admission it
@@ -1158,6 +1171,13 @@ impl LiveSocketState {
             // starts after the node has begun draining or failed critically.
             _ = ctx.shutdown_token.cancelled() => LoopEvent::Shutdown,
 
+            // A reload that removed the connection's tenant ends it ahead of
+            // every stanza source: nothing more is read or written for a
+            // tenant this process no longer serves.
+            changed = tenant_table_changed(&mut self.tenant_updates) => {
+                LoopEvent::TenantTableChanged { final_table: changed.is_err() }
+            }
+
             // A force-detach request for this connection's own stream —
             // deliberately ahead of every inbound/deferred/outbound source in
             // this biased select: a continuously busy client must not starve
@@ -1258,6 +1278,7 @@ impl LiveSocketState {
             force_detach_rx,
             pending_tx,
             pump_stop,
+            tenant_updates,
             ..
         } = self;
         let handler_exit = |conn: &WsConnState, exit| {
@@ -1382,6 +1403,22 @@ impl LiveSocketState {
                         // this source for the remainder of the loop.
                         *force_detach_rx = None;
                     }
+                }
+            }
+
+            LoopEvent::TenantTableChanged { final_table } => {
+                if final_table {
+                    *tenant_updates = None;
+                }
+                if !state.is_served(&conn.tenant_context(state)) {
+                    info!(
+                        jid = ?conn.phase.bound_jid(),
+                        "The connection's tenant is no longer served: closing with host-gone"
+                    );
+                    return ControlFlow::Break(Retire::owing(
+                        RetirementCause::TenantRemoved,
+                        OwedClose::HostGone,
+                    ));
                 }
             }
 
@@ -1546,10 +1583,12 @@ impl LiveSocketState {
                             }
                             SocketOutboundFrame::Ordinary(_) => unreachable!(),
                         };
+                        let Some(recipient_tenant) = conn.served_tenant(state) else {
+                            return ControlFlow::Continue(());
+                        };
                         let Some(recipient) = conn.phase.bound_jid() else {
                             return ControlFlow::Continue(());
                         };
-                        let recipient_tenant = state.tenant_of(&recipient.to_bare());
                         if !payload.protected_space_reply().is_some_and(|descriptor| {
                             descriptor.service().as_str()
                                 == recipient_tenant.services().spaces.as_str()
@@ -1937,7 +1976,7 @@ impl LiveSocketState {
                 )
                 .await;
             }
-            close @ (OwedClose::Conflict | OwedClose::NotAuthorized) => {
+            close @ (OwedClose::Conflict | OwedClose::NotAuthorized | OwedClose::HostGone) => {
                 close_live_session_for_force_detach(
                     ws_sender.uninterrupted(),
                     &self.conn,
@@ -2380,6 +2419,32 @@ fn fail_unjoined_transfer(state: &WebSocketState, conn: &WsConnState) {
     );
 }
 
+/// The tenant routing table's update notifications, for a connection of a
+/// multi-tenant server. The receiver starts marked changed, so the first
+/// turn checks the connection's tenant against the table read after the
+/// subscription: a reload between the upgrade's `Host` resolution and this
+/// subscription is not missed.
+fn tenant_table_updates(state: &WebSocketState) -> Option<tokio::sync::watch::Receiver<u64>> {
+    let resolver = &state.deps.app_state.tenant_resolver;
+    if !resolver.is_multi_tenant() {
+        return None;
+    }
+    let mut updates = resolver.subscribe_table_updates();
+    updates.mark_changed();
+    Some(updates)
+}
+
+/// The next replacement of the tenant routing table; never, without a
+/// receiver. An error means the table can no longer change.
+async fn tenant_table_changed(
+    updates: &mut Option<tokio::sync::watch::Receiver<u64>>,
+) -> Result<(), tokio::sync::watch::error::RecvError> {
+    match updates {
+        Some(updates) => updates.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The retirement cause of a force-detach the request with `origin` began:
 /// a displacement hands the full JID to its requester, and the account's
 /// retirement hands it to nobody.
@@ -2417,6 +2482,7 @@ fn force_detach_close(
 fn force_detach_stream_error(close: OwedClose) -> String {
     match close {
         OwedClose::NotAuthorized => build_not_authorized_stream_error(),
+        OwedClose::HostGone => build_host_gone_stream_error(),
         OwedClose::Conflict
         | OwedClose::None
         | OwedClose::NodeUnavailable
@@ -3032,18 +3098,24 @@ where
         tokio::time::Instant::now() + super::registration::BIND_RETIREMENT_TIMEOUT;
     if conn.durable_sm.is_hydrating() {
         if let (Some(h), Some(jid)) = (conn.pending_resume_h, conn.phase.bound_jid().cloned()) {
-            let tenant = state.tenant_of(&jid.to_bare());
-            let authorized = tokio::time::timeout_at(
-                replay_deadline,
-                super::resume_replay::protected_replay_is_authorized(
-                    &conn.sm_state,
-                    h,
-                    &jid,
-                    tenant.services().spaces.as_str(),
-                    &state.deps.app_state.host_grants,
-                ),
-            )
-            .await;
+            // A resume on a connection whose tenant is no longer served is
+            // never authorized to replay.
+            let authorized = match conn.served_tenant(state) {
+                Some(tenant) => {
+                    tokio::time::timeout_at(
+                        replay_deadline,
+                        super::resume_replay::protected_replay_is_authorized(
+                            &conn.sm_state,
+                            h,
+                            &jid,
+                            tenant.services().spaces.as_str(),
+                            &state.deps.app_state.host_grants,
+                        ),
+                    )
+                    .await
+                }
+                None => Ok(false),
+            };
             if !matches!(authorized, Ok(true)) {
                 if let SmRegistrationFinalization::ReplaceWithFailed(failed) =
                     super::stream_management::reject_unregistered_resume(state.as_ref(), conn, &jid)
@@ -3206,7 +3278,17 @@ where
                     replay_after_h,
                 } => {
                     // The resumed session's own tenant stamps its replay.
-                    let tenant = state.session_tenant(conn.phase.bound_jid());
+                    let Some(tenant) = conn.served_tenant(state) else {
+                        // The connection's tenant is no longer served: its
+                        // replay is not written, and the batch stays in
+                        // durable custody.
+                        let _ = close_ws_connection(
+                            ws_sender,
+                            "Failed to close WebSocket after its tenant stopped being served",
+                        )
+                        .await;
+                        return false;
+                    };
                     let Ok(Some(replay)) = tokio::time::timeout_at(
                         replay_deadline,
                         super::resume_replay::authorized_replay_frames(

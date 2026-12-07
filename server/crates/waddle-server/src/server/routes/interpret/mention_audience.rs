@@ -269,7 +269,10 @@ pub(crate) async fn project_moderation_to_mentioned_non_members(
         }
     };
     // The room's own tenant's accounts are its audience.
-    let room_tenant = state.tenant_of(room);
+    let Some(room_tenant) = state.tenant_of(room) else {
+        warn!(room = %room, "Mention audience: the room's tenant is not served; nothing is moderated");
+        return;
+    };
     let mut deps = Deps::new(
         &state.deps.protocol.connection_registry,
         room_tenant.domain(),
@@ -346,6 +349,10 @@ impl TargetChecks<'_> {
     }
 
     async fn is_local_account(&self, target: &BareJid) -> Result<bool, ()> {
+        // An address at no served tenant is no local account.
+        if self.scope.state.tenant_of(target).is_none() {
+            return Ok(false);
+        }
         crate::auth::local_account_jid_exists(
             self.scope.state.db_of(target).global_actor(),
             target,

@@ -340,6 +340,11 @@ fn spawn_session_recovery_delivery(
         return;
     }
     let recipient = resource.to_bare();
+    // The recipient's own tenant stamps the messages it is handed; a
+    // recipient whose tenant is no longer served is handed nothing.
+    let Some(recipient_tenant) = state.tenant_of(&recipient) else {
+        return;
+    };
     let storage = crate::server::routes::websocket::handlers::tenant_stores::pending_delivery(
         state, &recipient,
     );
@@ -349,8 +354,7 @@ fn spawn_session_recovery_delivery(
         crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(state, &recipient);
     let mam_storage =
         crate::server::routes::websocket::handlers::tenant_stores::mam(state, &recipient);
-    // The recipient's own tenant stamps the messages it is handed.
-    let server_domain = state.tenant_of(&recipient).domain().to_owned();
+    let server_domain = recipient_tenant.domain().to_owned();
     let app_state = std::sync::Arc::clone(&state.deps.app_state);
     let hosted = state.hosted();
     let resource = resource.clone();
@@ -914,9 +918,12 @@ async fn resolve_caps_for_presence(
     }
     // XEP-0115 §6.2: the query comes from the client's own server, the
     // domain of its tenant, which its answer is addressed back to.
-    let Ok(server_domain) = crate::server::caps_resolution::ServerDomainJid::parse(
-        state.tenant_of(&sender_jid.to_bare()).domain(),
-    ) else {
+    let Some(sender_tenant) = state.tenant_of(&sender_jid.to_bare()) else {
+        return;
+    };
+    let Ok(server_domain) =
+        crate::server::caps_resolution::ServerDomainJid::parse(sender_tenant.domain())
+    else {
         return;
     };
     let iq_id = format!("waddle-caps-disco-{}", uuid::Uuid::new_v4());

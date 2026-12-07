@@ -149,6 +149,11 @@ pub(crate) async fn complete_bind_retirements(
 ) -> bool {
     let registry = &state.deps.protocol.connection_registry;
     if !resumed {
+        // The account's own tenant stamps what its sessions held. An account
+        // whose tenant is no longer served binds nothing.
+        let Some(tenant) = state.tenant_of(&jid.to_bare()) else {
+            return false;
+        };
         for displaced in guard.pending_retirements() {
             let removed = state
                 .deps
@@ -162,8 +167,6 @@ pub(crate) async fn complete_bind_retirements(
             // Enter promotion's cancellation-safe custody guard before any
             // other await. Never accumulate handed-off batches across another
             // generation's storage operation.
-            // The account's own tenant stamps what its sessions held.
-            let tenant = state.tenant_of(&jid.to_bare());
             let pending_storage = state.pending_delivery_storage_of(&jid.to_bare());
             let blocking_storage = state.blocking_storage_of(&jid.to_bare());
             crate::sm_promotion::promote_displaced_sessions(
@@ -985,7 +988,7 @@ pub(super) fn record_session_init_failure(
     // id or `unknown`, never the account.
     let tenant = TenantLabel::of_optional(
         state
-            .tenant_for_address(&jid.to_bare())
+            .tenant_of(&jid.to_bare())
             .as_ref()
             .map(|tenant| tenant.tenant_id()),
     );

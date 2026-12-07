@@ -99,7 +99,7 @@ enum RouteOwner {
 
 fn route_owner(state: &WebSocketState, owner: &BareJid) -> RouteOwner {
     let Some(tenant) = state
-        .tenant_for_address(owner)
+        .tenant_of(owner)
         .filter(|tenant| tenant.services().extensions == owner.as_str())
     else {
         return RouteOwner::NotExtensions;

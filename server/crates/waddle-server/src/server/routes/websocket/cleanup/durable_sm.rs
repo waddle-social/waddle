@@ -421,7 +421,10 @@ pub(super) async fn settle_terminal_session(
         ) else {
             return false;
         };
-        let tenant = state.tenant_of(&recipient);
+        let Some(tenant) = state.tenant_of(&recipient) else {
+            warn!(%stream_id, "terminal durable SM transfer deferred: the recipient's tenant is not served");
+            return false;
+        };
         // The frames go to the offline store of the recipient's tenant, where
         // its offline flush reads them (ADR-0022).
         let pending = state.pending_delivery_storage_of(&recipient);

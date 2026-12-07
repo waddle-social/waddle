@@ -1837,6 +1837,7 @@ async fn create_websocket_state(
     let provider_dispatch_tasks = ProviderDispatchTracker::new();
     let ingress = open_ingress_authority(server_config, &state).await?;
     let closed_ingress = Arc::new(IngressAuthority::closed().await?);
+    let closed_tenant = state.tenant_runtimes.closed().await?;
     let websocket_state = Arc::new(WebSocketState {
         #[cfg(feature = "test-support")]
         sasl2_test_capability: false,
@@ -1891,6 +1892,7 @@ async fn create_websocket_state(
                 sm_session_registry,
                 ingress,
                 closed_ingress,
+                closed_tenant,
                 link_preview_resolves:
                     crate::server::routes::websocket::default_link_preview_resolve_permits(),
                 caps_resolver,

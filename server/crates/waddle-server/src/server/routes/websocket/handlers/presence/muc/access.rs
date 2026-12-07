@@ -12,9 +12,9 @@ use crate::server::routes::websocket::ResolvedPrincipal;
 /// What `account` is to a decision its request reaches with `evidence`,
 /// under the account domain of the tenant that hosts `host` (a room or a
 /// Space service of it) and the S2S snapshot the replica runs (ADR-0020 D1
-/// and D8, ADR-0021). An address at no tenant of this process is the default
-/// tenant's. `None` when that account domain is not canonical, which decides
-/// nothing: callers fail closed.
+/// and D8, ADR-0021). `None` for a host at no tenant this process serves,
+/// and when that account domain is not canonical, which decides nothing:
+/// callers fail closed.
 pub(crate) fn principal_witness(
     state: &WebSocketState,
     host: &BareJid,
@@ -22,7 +22,7 @@ pub(crate) fn principal_witness(
     evidence: &PrincipalEvidence,
 ) -> Option<PrincipalWitness> {
     let domain = waddle_xmpp::identity::CanonicalDomain::parse_canonical(
-        state.tenant_of(host).account_domain().as_str(),
+        state.tenant_of(host)?.account_domain().as_str(),
     )
     .ok()?;
     Some(

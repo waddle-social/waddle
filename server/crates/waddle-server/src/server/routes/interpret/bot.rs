@@ -395,6 +395,14 @@ pub(crate) async fn plan_extension_bot_groupchat(
         );
         return Err(ExtensionBotDispatchError::MissingWebSocketState);
     };
+    // A room at no served tenant (a removed tenant's) is not joined.
+    let Some(room_tenant) = state.tenant_of(&room_jid) else {
+        warn!(
+            room = %room_jid,
+            "Extension bot groupchat dispatch for a room at no served tenant; dropping"
+        );
+        return Err(ExtensionBotDispatchError::RoomNotRegistered);
+    };
     let Some(room_registry) = deps.rooms_of(&room_jid) else {
         warn!(
             room = %room_jid,
@@ -554,7 +562,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
                 sender_jid: bot_full.clone(),
                 nick: bot_nick.clone(),
                 affiliation_grant: JoinAffiliationGrant::HostOwned,
-                local_domain: state.tenant_of(&room_jid).domain().into(),
+                local_domain: room_tenant.domain().into(),
                 admission_revision: initial_snapshot.admission_revision,
                 session,
             })
@@ -581,7 +589,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // listing on the hatted join must find this bot.
         if let Err(error) = crate::server::extension_bot_rooms::record(
             state.db_of(&room_jid).global(),
-            state.tenant_of(&room_jid).domain(),
+            room_tenant.domain(),
             &room_jid,
             &plugin,
         )

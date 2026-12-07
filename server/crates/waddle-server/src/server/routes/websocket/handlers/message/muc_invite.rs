@@ -240,7 +240,7 @@ pub(super) async fn handle_muc_mediated_invite(
     let room_jid = incoming.to.as_ref()?.to_bare();
     if !state
         .tenant_of(&bound_jid.to_bare())
-        .is_muc(room_jid.domain())
+        .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
     {
         return None;
     }
