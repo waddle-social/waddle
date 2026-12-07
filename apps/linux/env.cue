@@ -122,8 +122,11 @@ schema.#Project & {
 				printf '%s\\n' "$out"
 				# PRs never write the Cachix token, so its presence marks a push run.
 				config="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/cachix/cachix.dhall"
-				echo "cachix: config=$config present=$([ -s "$config" ] && echo yes || echo no) event=${GITHUB_EVENT_NAME:-unset} ref=${GITHUB_REF:-unset}"
+				echo "cachix: config=$config present=$([ -s "$config" ] && echo yes || echo no)"
 				if [ -s "$config" ]; then
+				  # The setup action installs the CLI into the runner's Nix profile,
+				  # which the task's environment does not put on PATH.
+				  PATH="${HOME:-/home/runner}/.nix-profile/bin:$PATH"
 				  printf '%s\\n' "$out" | cachix push waddle-social
 				fi
 				"""]
