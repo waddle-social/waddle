@@ -8,7 +8,7 @@ pub(crate) mod call_candidate_effects;
 #[cfg(feature = "test-support")]
 pub mod iq_forward;
 #[cfg(feature = "test-support")]
-pub mod spicedb_wire;
+pub use waddle_permissions::test_support::{activate_host_grant_marker, spicedb_wire};
 #[cfg(feature = "test-support")]
 pub mod supervised_io;
 
@@ -89,31 +89,6 @@ pub async fn apply_link_preview_media_ref(
         connection.execute(&query.sql, query.params).await?;
     }
     Ok(())
-}
-
-/// Activate the operation `marker` names as a verified projection would,
-/// without a projection behind it. Activation otherwise accepts only the
-/// witness that verification of a SpiceDB projection produces; suites that
-/// exercise the canonical store and SQL admission without SpiceDB, and
-/// cases that replay a delayed activation, use this instead.
-///
-/// # Errors
-/// Returns the store's refusal or failure, as `HostGrantStore::activate`.
-#[cfg(feature = "test-support")]
-pub async fn activate_host_grant_marker(
-    store: &crate::permissions::host_grant::HostGrantStore,
-    marker: &crate::permissions::host_grant::ProjectionMarker,
-) -> Result<
-    crate::permissions::host_grant::Activation,
-    crate::permissions::host_grant::HostGrantError,
-> {
-    store
-        .activate(
-            &crate::permissions::host_grant::VerifiedProjection::without_projection_for_test(
-                marker.clone(),
-            ),
-        )
-        .await
 }
 
 /// The production source a room actor hydrates its durable audience from:

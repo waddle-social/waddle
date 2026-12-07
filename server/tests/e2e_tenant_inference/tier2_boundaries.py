@@ -267,6 +267,7 @@ def _t2_m4_01_spicedb_765_766_byte_limit(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "permission_spicedb_id_limit",
         "M4 BVA: SpiceDB object ID 765B accepted; 766B rejected before RPC",
+        crate_name="waddle-permissions",
     )
 
 
@@ -274,6 +275,7 @@ def _t2_m4_02_openfga_contextual_tuples_rejected(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "permission_openfga_contextual_tuples",
         "M4 BVA: OpenFGA rejects any non-empty contextual_tuples and prohibits MINIMIZE_LATENCY",
+        crate_name="waddle-permissions",
     )
 
 

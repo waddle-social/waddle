@@ -373,13 +373,13 @@ def _t1_f13_05(ctx: RunContext) -> None:
 
 def _t1_f14_01(ctx: RunContext) -> None:
     actor_rs = strip_comments(
-        ctx.read_text("server/crates/waddle-server/src/permissions/actor.rs"),
+        ctx.read_text("server/crates/waddle-permissions/src/actor.rs"),
         "rust",
     )
     assert_contains_regex(
         r"\bpub\s+enum\s+Permission\b",
         actor_rs,
-        "M4: permissions/actor.rs must retain pub enum Permission",
+        "M4: waddle-permissions/src/actor.rs must retain pub enum Permission",
     )
     assert_not_contains_regex(
         r"\benum\s+PermissionActorBackend\b",
@@ -389,7 +389,7 @@ def _t1_f14_01(ctx: RunContext) -> None:
     assert_contains_regex(
         r"\bPermissionBackend\b",
         actor_rs,
-        "M4: permissions/actor.rs must use PermissionBackend trait",
+        "M4: waddle-permissions/src/actor.rs must use PermissionBackend trait",
     )
 
 
@@ -397,6 +397,7 @@ def _t1_f14_02(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "permission_openfga_modular_models",
         "M4: OpenFGA per-tenant store_id, pinned model ID, Modular Models chat vs inference",
+        crate_name="waddle-permissions",
     )
 
 
@@ -404,6 +405,7 @@ def _t1_f14_03(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "permission_openfga_consistency",
         "M4: OpenFGA HIGHER_CONSISTENCY and rejection of contextual_tuples",
+        crate_name="waddle-permissions",
     )
 
 
@@ -411,6 +413,7 @@ def _t1_f14_04(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "permission_spicedb_tenant_scoping",
         "M4: SpiceDB tenant-scoped IDs (<=765B), FullyConsistent, AUTHZ_SCHEMA_VERSION=3",
+        crate_name="waddle-permissions",
     )
 
 
@@ -418,6 +421,7 @@ def _t1_f14_05(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "permission_backend_parity",
         "M4: shared PermissionBackend behavioral parity suite (Local, OpenFGA, SpiceDB)",
+        crate_name="waddle-permissions",
     )
 
 

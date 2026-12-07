@@ -7550,6 +7550,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "waddle-permissions"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "hex",
+ "jid",
+ "kameo",
+ "lru 0.18.5",
+ "minidom",
+ "prescience",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+ "waddle-broker",
+ "waddle-broker-core",
+ "waddle-db",
+ "waddle-permissions",
+ "waddle-s2s",
+ "waddle-xmpp",
+ "waddle-xmpp-core",
+ "xmpp-parsers",
+ "zeroize",
+]
+
+[[package]]
 name = "waddle-s2s"
 version = "0.1.0"
 dependencies = [
@@ -7631,7 +7664,6 @@ dependencies = [
  "opentelemetry_sdk",
  "p256",
  "pbkdf2",
- "prescience",
  "quick-xml",
  "rand 0.10.4",
  "rcgen",
@@ -7665,6 +7697,7 @@ dependencies = [
  "waddle-db",
  "waddle-ecdysis",
  "waddle-extensions",
+ "waddle-permissions",
  "waddle-s2s",
  "waddle-sfu",
  "waddle-sm",

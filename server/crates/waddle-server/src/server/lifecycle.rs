@@ -227,9 +227,13 @@ pub async fn start_with_config(
         if server_config.resolved_authz_backend().is_none() && fixed_test_account_enabled() {
             (PermissionActor::new_for_tests(Arc::clone(&global_db)), None)
         } else {
-            PermissionActor::from_server_config_with_broker_backend(
-                &server_config,
-                &xmpp_config.domain,
+            PermissionActor::from_authz_config_with_broker_backend(
+                &server_config.authz_config(),
+                || {
+                    server_config
+                        .tenancy
+                        .resolved_default_tenant_id(&xmpp_config.domain)
+                },
                 &extra_openfga_stores,
             )
             .await?

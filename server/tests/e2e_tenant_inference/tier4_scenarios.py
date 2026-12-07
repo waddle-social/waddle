@@ -121,6 +121,7 @@ def _t4_s02_identity_collision_isolation_drill(ctx: RunContext) -> None:
     ctx.require_server_integration_test(
         "e2e_gate1_identity_collision_drill",
         "Gate 1 (M4): acme.example & globex.example with identical alice & bob@remote.example",
+        crate_name="waddle-permissions",
     )
 
 

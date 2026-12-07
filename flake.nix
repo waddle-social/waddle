@@ -87,11 +87,11 @@
       # layers compile with exactly these, so Cargo finds their units fresh.
       # Cargo tracks the per-package overrides explicitly for the two largest
       # workspace crates; third-party dependency profiles stay unchanged.
-      archiveNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --workspace --all-features --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-s2s.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0'';
+      archiveNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --workspace --all-features --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-permissions.opt-level=0 --config profile.ci-test.package.waddle-s2s.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0'';
       # The default-feature XMPP server lane: `test-support` adds no
       # dependencies; it exposes test fixtures and in-server test seams, so
       # the public suites gated on it run here too (#1777).
-      xmppServerNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --package waddle-server --features test-support --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-s2s.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0'';
+      xmppServerNextestArgs = ''--cargo-profile "$CARGO_PROFILE" --locked --package waddle-server --features test-support --profile ci --lib --tests --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-permissions.opt-level=0 --config profile.ci-test.package.waddle-s2s.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0'';
       # Compile-only layers have stubbed integration targets. The production
       # CI profile's execution filters refer to the real test binaries.
       layerNextest = "cargo nextest run --no-run --config-file ${builtins.toFile "layer-nextest.toml" "[profile.ci]\n"}";
@@ -121,6 +121,7 @@
         xmpp = base ++ [ "crates/waddle-xmpp" ];
         domain = xmpp ++ [
           "crates/waddle-db"
+          "crates/waddle-permissions"
           "crates/waddle-s2s"
           "crates/waddle-sm"
         ];
@@ -143,6 +144,7 @@
         xmpp = base ++ [ "crates/waddle-xmpp" ];
         domain = xmpp ++ [
           "crates/waddle-db"
+          "crates/waddle-permissions"
           "crates/waddle-s2s"
           "crates/waddle-sm"
         ];
@@ -823,6 +825,7 @@
               let
                 testFiles = lib.fileset.unions [
                   ./server/crates/waddle-server/tests
+                  ./server/crates/waddle-permissions/tests
                   ./server/crates/waddle-s2s/tests
                   ./server/crates/waddle-sm/tests
                   ./server/crates/waddle-xmpp/tests
@@ -1369,7 +1372,7 @@
           # behind (`mainTest`), reusing workspaceAllFeaturesArtifacts and
           # ci-test (with workspace debug assertions & overflow checks on).
           defaultTestCargoArgs = "--locked --workspace --all-features";
-          defaultTestNextestArgs = "--profile ci --all-targets --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-s2s.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0";
+          defaultTestNextestArgs = "--profile ci --all-targets --config profile.ci-test.package.waddle-server.opt-level=0 --config profile.ci-test.package.waddle-xmpp.opt-level=0 --config profile.ci-test.package.waddle-db.opt-level=0 --config profile.ci-test.package.waddle-permissions.opt-level=0 --config profile.ci-test.package.waddle-s2s.opt-level=0 --config profile.ci-test.package.waddle-sm.opt-level=0";
           defaultTestArgs = serverTestArgs // {
             CARGO_PROFILE = "ci-test";
             # The main profile runner has 16 GB; one waddle-server test

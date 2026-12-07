@@ -54,8 +54,9 @@ fn spicedb_runtime_and_chart_stay_free_of_removed_bootstrap_knobs() {
 
     for relative in [
         "src/config.rs",
-        "src/permissions/mod.rs",
-        "src/permissions/spicedb.rs",
+        "../waddle-permissions/src/lib.rs",
+        "../waddle-permissions/src/config.rs",
+        "../waddle-permissions/src/spicedb.rs",
         "../../charts/waddle-server/templates/configmap.yaml",
         "../../charts/waddle-server/templates/validations.yaml",
         "../../charts/waddle-server/values.yaml",
@@ -79,7 +80,7 @@ fn spicedb_runtime_and_chart_stay_free_of_removed_bootstrap_knobs() {
 
 #[test]
 fn spicedb_schema_writes_are_decided_by_the_version_marker() {
-    let contents = read("src/permissions/spicedb.rs");
+    let contents = read("../waddle-permissions/src/spicedb.rs");
     assert!(
         contents.contains("pub async fn ensure_schema(&self, schema: &str)"),
         "SpiceDB backend should own schema reconciliation",

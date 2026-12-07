@@ -96,6 +96,7 @@ def _t3_03_same_localpart_remote_barejid_mam_cred_isolation(ctx: RunContext) -> 
     ctx.require_server_integration_test(
         "pairwise_cross_tenant_identity_mam_cred",
         "M4 Pairwise (F6+F7+F8+F11+F14): same-localpart + same-remote-BareJid + MAM + credential isolation",
+        crate_name="waddle-permissions",
     )
 
 
