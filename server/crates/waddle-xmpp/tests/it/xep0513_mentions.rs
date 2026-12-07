@@ -530,7 +530,6 @@ fn channel_mention_flags(decision: Option<bool>) -> Vec<bool> {
         occupants: &occupants,
         durable_recipient_bare_jids: &durable,
         mention_recipients: waddle_xmpp::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: false,
         room_occupants_may_change_subject: false,
         room_members_only: true,

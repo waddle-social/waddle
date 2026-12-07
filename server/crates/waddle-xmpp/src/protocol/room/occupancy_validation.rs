@@ -9,11 +9,9 @@
 //!
 //! [XEP-0045 §7.4]: https://xmpp.org/extensions/xep-0045.html#message
 //!
-//! This handler also enforces the Waddle-specific managed-room policy
-//! for the `announcements` room: only server owners may post. The
-//! [`super::context::RoomContext`] field `managed_room_forbidden` is
-//! pre-derived by the interpreter (so the handler stays sync) — when
-//! true the handler emits `<forbidden type='auth'/>` and halts.
+//! It also enforces XEP-0045 §7.5: a visitor has no voice in a moderated
+//! room. Announcement rooms rely on this alone, so who may post is who the
+//! room reports as having voice.
 //!
 //! Closes the gap PR16 documented: the legacy
 //! `deliver_groupchat_via_room_actor` bridge silently dropped on
@@ -21,14 +19,12 @@
 //! reply. This handler emits the typed reply directly.
 //!
 //! Typed-error construction is centralized in
-//! [`super::errors`] — this handler only decides *which* of the three
-//! XEP-0045 §7.4 / §7.5 / managed-room constructors to invoke.
+//! [`super::errors`] — this handler only decides *which* of the two
+//! XEP-0045 §7.4 / §7.5 constructors to invoke.
 
 use super::super::handlers::errors::send_message_error;
 use super::context::RoomContext;
-use super::errors::{
-    managed_room_forbidden_reply, xep_0045_not_acceptable_reply, xep_0045_visitor_forbidden_reply,
-};
+use super::errors::{xep_0045_not_acceptable_reply, xep_0045_visitor_forbidden_reply};
 use super::traits::{RoomHandler, RoomHandlerOutcome};
 use crate::types::Moderation;
 use xmpp_parsers::message::Message;
@@ -43,15 +39,6 @@ impl RoomHandler for OccupancyValidationHandler {
     }
 
     fn handle(&self, message: &mut Message, ctx: &RoomContext<'_>) -> RoomHandlerOutcome {
-        // Managed-room owner check (Waddle-specific). The interpreter
-        // resolves this against the authenticated session and the
-        // `announcements` localpart marker before constructing the
-        // context, so the handler stays sync.
-        if ctx.managed_room_forbidden {
-            let reply = managed_room_forbidden_reply(message, ctx.room, ctx.sender_full);
-            return RoomHandlerOutcome::Halt(vec![send_message_error(reply)]);
-        }
-
         // XEP-0045 §7.4: non-occupants cannot send to the room.
         let Some(sender) = ctx.sender_snapshot() else {
             let reply = xep_0045_not_acceptable_reply(message, ctx.room, ctx.sender_full);
@@ -112,17 +99,15 @@ mod tests {
         room: &BareJid,
         sender: &FullJid,
         occupants: Vec<OccupantSnapshot>,
-        managed_forbidden: bool,
         msg: &mut Message,
     ) -> RoomHandlerOutcome {
-        run_with_moderation(room, sender, occupants, managed_forbidden, false, msg)
+        run_with_moderation(room, sender, occupants, false, msg)
     }
 
     fn run_with_moderation(
         room: &BareJid,
         sender: &FullJid,
         occupants: Vec<OccupantSnapshot>,
-        managed_forbidden: bool,
         moderated: bool,
         msg: &mut Message,
     ) -> RoomHandlerOutcome {
@@ -134,7 +119,6 @@ mod tests {
             occupants: &occupants,
             durable_recipient_bare_jids: &[],
             mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-            managed_room_forbidden: managed_forbidden,
             room_moderated: moderated,
             room_occupants_may_change_subject: false,
             room_members_only: false,
@@ -171,7 +155,7 @@ mod tests {
         let sender = full("alice@example.com/web");
         // Empty occupant list — alice is not a member.
         let mut msg = groupchat_to(&room, &sender, "hi");
-        let outcome = run_with(&room, &sender, Vec::new(), false, &mut msg);
+        let outcome = run_with(&room, &sender, Vec::new(), &mut msg);
         let reply = extract_error(&outcome);
         assert_eq!(reply.type_, MessageType::Error);
         assert_eq!(
@@ -205,7 +189,7 @@ mod tests {
             role: Role::Participant,
         }];
         let mut msg = groupchat_to(&room, &sender, "hi");
-        let outcome = run_with(&room, &sender, occupants, false, &mut msg);
+        let outcome = run_with(&room, &sender, occupants, &mut msg);
         match outcome {
             RoomHandlerOutcome::Continue(events) => assert!(events.is_empty()),
             RoomHandlerOutcome::Halt(_) => panic!("occupant must pass through"),
@@ -226,7 +210,7 @@ mod tests {
             role: Role::Visitor,
         }];
         let mut msg = groupchat_to(&room, &sender, "hi (as visitor)");
-        let outcome = run_with_moderation(&room, &sender, occupants, false, true, &mut msg);
+        let outcome = run_with_moderation(&room, &sender, occupants, true, &mut msg);
         let reply = extract_error(&outcome);
         let err_elem = reply
             .payloads
@@ -251,7 +235,7 @@ mod tests {
             role: Role::Participant,
         }];
         let mut msg = groupchat_to(&room, &sender, "hi");
-        let outcome = run_with_moderation(&room, &sender, occupants, false, true, &mut msg);
+        let outcome = run_with_moderation(&room, &sender, occupants, true, &mut msg);
         match outcome {
             RoomHandlerOutcome::Continue(events) => assert!(events.is_empty()),
             RoomHandlerOutcome::Halt(_) => panic!("participant in moderated room must pass"),
@@ -270,33 +254,10 @@ mod tests {
             role: Role::Visitor,
         }];
         let mut msg = groupchat_to(&room, &sender, "hi");
-        let outcome = run_with_moderation(&room, &sender, occupants, false, false, &mut msg);
+        let outcome = run_with_moderation(&room, &sender, occupants, false, &mut msg);
         match outcome {
             RoomHandlerOutcome::Continue(events) => assert!(events.is_empty()),
             RoomHandlerOutcome::Halt(_) => panic!("visitor in unmoderated room must pass"),
         }
-    }
-
-    #[test]
-    fn managed_room_forbidden_emits_typed_forbidden_error() {
-        let room = bare("announcements@conf.example.com");
-        let sender = full("alice@example.com/web");
-        let occupants = vec![OccupantSnapshot {
-            full_jid: sender.clone(),
-            nick: "alice".to_string(),
-            affiliation: Affiliation::Member,
-            role: Role::Participant,
-        }];
-        let mut msg = groupchat_to(&room, &sender, "important announcement");
-        let outcome = run_with(&room, &sender, occupants, true, &mut msg);
-        let reply = extract_error(&outcome);
-        let err_elem = reply
-            .payloads
-            .iter()
-            .find(|p| p.name() == "error")
-            .expect("error payload");
-        let parsed = StanzaError::try_from(err_elem.clone()).expect("typed StanzaError");
-        assert_eq!(parsed.type_, ErrorType::Auth);
-        assert_eq!(parsed.defined_condition, DefinedCondition::Forbidden);
     }
 }

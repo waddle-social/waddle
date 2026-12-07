@@ -33,7 +33,7 @@ pub enum RoomHandlerOutcome {
     Continue(Vec<OutboundEvent>),
     /// The handler emits zero or more events and the chain terminates.
     /// Used for the XEP-0045 §7.4 sender-occupancy `<not-acceptable/>`
-    /// reply and the managed-room `<forbidden/>` reply.
+    /// reply and the §7.5 `<forbidden/>` reply.
     Halt(Vec<OutboundEvent>),
 }
 

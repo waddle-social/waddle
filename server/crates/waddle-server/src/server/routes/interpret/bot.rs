@@ -214,7 +214,6 @@ pub(super) async fn plan_bot_groupchat_message(
         // Extension bot messages reach only the durable audience; the
         // mention audience is resolved for occupant sends only.
         mention_recipients: waddle_xmpp::protocol::room::MentionRecipients::Empty,
-        managed_room_forbidden: false,
         room_moderated: bot_ctx.room_moderated,
         room_occupants_may_change_subject: bot_ctx.room_occupants_may_change_subject,
         room_members_only: bot_ctx.room_members_only,

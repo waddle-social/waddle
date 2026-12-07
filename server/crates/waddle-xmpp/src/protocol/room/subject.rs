@@ -217,7 +217,6 @@ mod tests {
             occupants,
             durable_recipient_bare_jids: &[],
             mention_recipients: crate::protocol::room::MentionRecipients::Empty,
-            managed_room_forbidden: false,
             room_moderated,
             room_occupants_may_change_subject,
             room_members_only: false,
