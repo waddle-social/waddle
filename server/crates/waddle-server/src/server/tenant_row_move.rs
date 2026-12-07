@@ -51,9 +51,16 @@
 //! reply counts add up (they count disjoint messages, each archived on one
 //! database), and the tenant's read position stays: it is an ordinal of the
 //! tenant's archive, while the stranded one is of the deployment's
-//! numbering, which the move may have shifted. A crash between a merge and
-//! its delete counts the stranded unread messages again on the next start;
-//! reading the conversation clears them.
+//! numbering, which the move may have shifted.
+//!
+//! Each inbox row is merged once: the copy that writes it records the
+//! stranded row's key and content in `inbox_entry_moves` on the tenant's
+//! database, in the same transaction, and a row already recorded there is
+//! not written again. A crash between a merge and its delete therefore leaves
+//! the next run only the delete. The record is dropped once the row is
+//! deleted from the deployment's database; a crash before that leaves at
+//! most one record per conversation the move ever took, which matches no
+//! stranded row and is dropped when that conversation's row is next moved.
 //!
 //! Archive order: `archive_seq` orders an archive (XEP-0313) and is unique
 //! per archive; clients hold the archive's stanza ids (`id`, XEP-0359), never
@@ -96,14 +103,24 @@ struct MovedTable {
     archive_seq: Option<&'static str>,
     /// What the copy does with a row the tenant already holds.
     on_conflict: &'static str,
+    /// Where the tenant records the rows it took, when writing one twice is
+    /// not a no-op.
+    ledger: Option<Ledger>,
+}
+
+/// A table on the tenant's database recording, under a moved row's key, the
+/// content of the row it took, written in the copy's transaction.
+struct Ledger {
+    name: &'static str,
+    /// The columns, beyond the key, identifying the content taken.
+    fingerprint: &'static [&'static str],
 }
 
 /// A row the tenant already holds is the same row, copied before.
 const KEEP_TENANT_ROW: &str = "ON CONFLICT DO NOTHING";
 
 /// Merge a stranded inbox row into the tenant's row for the same
-/// conversation (see the module documentation). An identical row is one an
-/// interrupted run copied already, and is left alone.
+/// conversation (see the module documentation).
 const MERGE_INBOX_ROW: &str = "ON CONFLICT (user_jid, partner_jid, thread_id) DO UPDATE SET \
     kind = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.kind ELSE inbox_entries.kind END, \
     last_stanza_id = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.last_stanza_id ELSE inbox_entries.last_stanza_id END, \
@@ -116,11 +133,7 @@ const MERGE_INBOX_ROW: &str = "ON CONFLICT (user_jid, partner_jid, thread_id) DO
     call_thread_kind = COALESCE(inbox_entries.call_thread_kind, excluded.call_thread_kind), \
     call_thread_media = COALESCE(inbox_entries.call_thread_media, excluded.call_thread_media), \
     call_ended_at = COALESCE(inbox_entries.call_ended_at, excluded.call_ended_at), \
-    call_duration = COALESCE(inbox_entries.call_duration, excluded.call_duration) \
-    WHERE NOT (inbox_entries.last_stanza_id IS excluded.last_stanza_id \
-    AND inbox_entries.last_updated IS excluded.last_updated \
-    AND inbox_entries.unread IS excluded.unread \
-    AND inbox_entries.reply_count IS excluded.reply_count)";
+    call_duration = COALESCE(inbox_entries.call_duration, excluded.call_duration)";
 
 /// The moved tables, parents first: an offline row names an archived message.
 const MOVED_TABLES: &[MovedTable] = &[
@@ -132,6 +145,7 @@ const MOVED_TABLES: &[MovedTable] = &[
         reset: &[],
         archive_seq: Some("archive_seq"),
         on_conflict: KEEP_TENANT_ROW,
+        ledger: None,
     },
     MovedTable {
         name: "inbox_entries",
@@ -141,6 +155,10 @@ const MOVED_TABLES: &[MovedTable] = &[
         reset: &[],
         archive_seq: None,
         on_conflict: MERGE_INBOX_ROW,
+        ledger: Some(Ledger {
+            name: "inbox_entry_moves",
+            fingerprint: &["last_stanza_id", "last_updated", "unread", "reply_count"],
+        }),
     },
     MovedTable {
         name: "pending_delivery",
@@ -160,6 +178,7 @@ const MOVED_TABLES: &[MovedTable] = &[
         ],
         archive_seq: None,
         on_conflict: KEEP_TENANT_ROW,
+        ledger: None,
     },
 ];
 
@@ -220,6 +239,85 @@ struct TablePlan<'t> {
     width: usize,
     key_positions: Vec<usize>,
     seq_position: Option<usize>,
+    ledger: Option<LedgerPlan>,
+}
+
+/// The statements of a [`Ledger`].
+struct LedgerPlan {
+    /// Whether a row's key and fingerprint are recorded.
+    taken: String,
+    /// Record a row's key and fingerprint.
+    record: String,
+    /// Drop the record under a row's key.
+    forget: String,
+    /// The positions of the key and then the fingerprint in a row.
+    positions: Vec<usize>,
+}
+
+impl LedgerPlan {
+    fn new(
+        table: &MovedTable,
+        ledger: &Ledger,
+        position: impl Fn(&str) -> Result<usize, DatabaseError>,
+    ) -> Result<Self, DatabaseError> {
+        let columns: Vec<&str> = table
+            .key
+            .iter()
+            .chain(ledger.fingerprint)
+            .copied()
+            .collect();
+        let name = quote(ledger.name);
+        let set = ledger
+            .fingerprint
+            .iter()
+            .map(|column| format!("{0} = excluded.{0}", quote(column)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(Self {
+            taken: format!("SELECT 1 FROM {name} WHERE {}", matching(&columns)),
+            record: format!(
+                "{} ON CONFLICT ({}) DO UPDATE SET {set}",
+                insert_into(&name, &columns),
+                column_list(table.key),
+            ),
+            forget: format!("DELETE FROM {name} WHERE {}", matching(table.key)),
+            positions: columns
+                .iter()
+                .map(|column| position(column))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn values_of(&self, row: &[Value]) -> Vec<Value> {
+        self.positions.iter().map(|&i| row[i].clone()).collect()
+    }
+}
+
+/// The quoted `columns`, comma separated.
+fn column_list(columns: &[impl AsRef<str>]) -> String {
+    columns
+        .iter()
+        .map(|column| quote(column.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `INSERT INTO table (columns) VALUES (?, ...)`.
+fn insert_into(table: &str, columns: &[impl AsRef<str>]) -> String {
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        column_list(columns),
+        vec!["?"; columns.len()].join(", ")
+    )
+}
+
+/// `a = ? AND b = ? ...` over `columns`.
+fn matching(columns: &[&str]) -> String {
+    columns
+        .iter()
+        .map(|column| format!("{} = ?", quote(column)))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 impl<'t> TablePlan<'t> {
@@ -265,13 +363,13 @@ impl<'t> TablePlan<'t> {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let ledger = table
+            .ledger
+            .as_ref()
+            .map(|ledger| LedgerPlan::new(table, ledger, position))
+            .transpose()?;
         let name = quote(table.name);
-        let key_match = table
-            .key
-            .iter()
-            .map(|key| format!("{} = ?", quote(key)))
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        let key_match = matching(table.key);
         Ok(Self {
             table,
             select: format!(
@@ -279,21 +377,13 @@ impl<'t> TablePlan<'t> {
                 quote(table.owner),
                 table.order_by
             ),
-            insert: format!(
-                "INSERT INTO {name} ({}) VALUES ({}) {}",
-                columns
-                    .iter()
-                    .map(|c| quote(c))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                vec!["?"; columns.len()].join(", "),
-                table.on_conflict
-            ),
+            insert: format!("{} {}", insert_into(&name, &columns), table.on_conflict),
             exists: format!("SELECT 1 FROM {name} WHERE {key_match}"),
             delete: format!("DELETE FROM {name} WHERE {key_match}"),
             width: columns.len(),
             key_positions,
             seq_position,
+            ledger,
         })
     }
 
@@ -353,16 +443,36 @@ impl<'t> TablePlan<'t> {
                 tx.execute(&self.delete, self.key_of(row)).await?;
             }
             tx.commit().await?;
+            self.forget(target, &batch).await;
             let moved = inserted.len() as u64;
             report.moved += moved;
             report.already_present += batch.len() as u64 - moved;
         }
     }
 
+    /// Drop the ledger records of `batch`, deleted from the deployment's
+    /// database. A failure leaves records that match no stranded row.
+    async fn forget(&self, target: &Database, batch: &[Vec<Value>]) {
+        let Some(ledger) = &self.ledger else {
+            return;
+        };
+        let forgotten = async {
+            let mut tx = target.begin_immediate().await?;
+            for row in batch {
+                tx.execute(&ledger.forget, self.key_of(row)).await?;
+            }
+            tx.commit().await
+        };
+        if let Err(error) = forgotten.await {
+            warn!(table = self.table.name, %error, "cannot drop the record of moved rows; it is dropped when their key is next moved");
+        }
+    }
+
     /// Copy one batch in one transaction on the tenant's database, returning
     /// the keys of the rows it wrote. A row the tenant already holds (by any
     /// of its unique keys) is skipped, or merged into the tenant's
-    /// ([`MovedTable::on_conflict`]).
+    /// ([`MovedTable::on_conflict`]); a row its ledger records as taken is
+    /// skipped.
     async fn copy_batch(
         &self,
         target: &Database,
@@ -389,7 +499,16 @@ impl<'t> TablePlan<'t> {
                 values[position] = Value::Integer(assigned);
                 ordinal = Some(assigned);
             }
+            if let Some(ledger) = &self.ledger {
+                let taken = tx.query(&ledger.taken, ledger.values_of(row)).await?;
+                if !collect(taken, 1).await?.is_empty() {
+                    continue;
+                }
+            }
             if tx.execute(&self.insert, values).await? > 0 {
+                if let Some(ledger) = &self.ledger {
+                    tx.execute(&ledger.record, ledger.values_of(row)).await?;
+                }
                 inserted.push(self.key_of(row));
                 if let Some(assigned) = ordinal {
                     floor = assigned;

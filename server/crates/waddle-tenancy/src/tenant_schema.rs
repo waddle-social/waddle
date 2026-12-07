@@ -17,7 +17,7 @@
 pub const TENANT_BASELINE_SQL: &str = include_str!("../sql/tenant_baseline.sql");
 
 /// Version stamped into a template's `schema_version` row.
-pub const TENANT_SCHEMA_VERSION: i64 = 3;
+pub const TENANT_SCHEMA_VERSION: i64 = 4;
 
 /// One forward step of the tenant schema: the `;`-separated statements that
 /// turn a database at version `from` into one at version `to`.
@@ -40,6 +40,11 @@ pub const TENANT_MIGRATIONS: &[TenantMigration] = &[
         from: 2,
         to: 3,
         sql: include_str!("../sql/migrations/0002_to_0003.sql"),
+    },
+    TenantMigration {
+        from: 3,
+        to: 4,
+        sql: include_str!("../sql/migrations/0003_to_0004.sql"),
     },
 ];
 
