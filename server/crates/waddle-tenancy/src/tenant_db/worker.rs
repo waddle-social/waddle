@@ -97,6 +97,10 @@ fn path_str(path: &Path) -> Result<&str, TenantDbError> {
     })
 }
 
+/// A statement that holds a database thread this long delays everything
+/// queued behind it; it is logged (#3312).
+const SLOW_STATEMENT_WARN: Duration = Duration::from_millis(250);
+
 fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
@@ -345,16 +349,47 @@ impl Worker {
             .map_err(|e| TenantDbError::from_turso(&e))
     }
 
+    /// Warn when one statement holds this thread past the threshold. Bound
+    /// parameters are never logged, and the SQL is cut to its head.
+    fn warn_if_slow(&self, started: Instant, sql: &str) {
+        let took = started.elapsed();
+        if took >= SLOW_STATEMENT_WARN {
+            let head: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+            let head: String = head.chars().take(120).collect();
+            tracing::warn!(
+                path = %self.path.display(),
+                took_ms = millis(took),
+                threshold_ms = millis(SLOW_STATEMENT_WARN),
+                sql = %head,
+                "tenant db statement held its thread past the threshold"
+            );
+        }
+    }
+
     fn raw_execute(&self, sql: &str, params: &[Value]) -> Result<u64, TenantDbError> {
-        block_on(self.conn.execute(sql, to_turso_params(params)))
-            .map_err(|e| TenantDbError::from_turso(&e))
+        let started = Instant::now();
+        let result = block_on(self.conn.execute(sql, to_turso_params(params)))
+            .map_err(|e| TenantDbError::from_turso(&e));
+        self.warn_if_slow(started, sql);
+        result
     }
 
     fn raw_batch(&self, sql: &str) -> Result<(), TenantDbError> {
-        block_on(self.conn.execute_batch(sql)).map_err(|e| TenantDbError::from_turso(&e))
+        let started = Instant::now();
+        let result =
+            block_on(self.conn.execute_batch(sql)).map_err(|e| TenantDbError::from_turso(&e));
+        self.warn_if_slow(started, sql);
+        result
     }
 
     fn raw_query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, TenantDbError> {
+        let started = Instant::now();
+        let result = self.raw_query_inner(sql, params);
+        self.warn_if_slow(started, sql);
+        result
+    }
+
+    fn raw_query_inner(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, TenantDbError> {
         block_on(async {
             let mut rows = self
                 .conn
