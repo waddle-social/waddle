@@ -548,7 +548,7 @@ jobs:
     permissions:
       contents: read
     name: waddle-linux-queueChecks / waddle-linux-queueChecks
-    runs-on: namespace-profile-linux-x86
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -581,7 +581,7 @@ jobs:
     permissions:
       contents: read
     name: waddle-operator-queueChecks / waddle-operator-queueChecks
-    runs-on: namespace-profile-linux-x86
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

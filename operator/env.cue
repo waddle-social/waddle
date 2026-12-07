@@ -99,6 +99,9 @@ schema.#Project & {
 		}
 		queueChecks: {
 			when: manual: true
+			// GitHub-hosted: these checks run seconds to minutes, and the Namespace
+			// pool (64 vCPU) queued them behind main publish jobs for 10+ minutes.
+			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {contents: "read", "id-token": "write"}
 			"tasks": [tasks.checkCiDrift, tasks.fmt, tasks.structure, tasks.ciCheckCrdDrift, tasks.clippy, tasks.test, tasks.doctest]
 		}
