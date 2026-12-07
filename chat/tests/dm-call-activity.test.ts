@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import {
   $dmCallActivities,
   DM_CALL_ACTIVITY_ACTIVE_WINDOW_MS,
@@ -768,11 +768,15 @@ describe("DM call activity", () => {
       expect(scheduledDelay).toBe(1_000);
       expect(scheduledPrune).not.toBeNull();
 
-      await new Promise<void>((resolve) => originalSetTimeout(resolve, 5));
+      // Advance the clock past the stale boundary deterministically instead
+      // of sleeping: the prune callback reads the real clock, and a short
+      // real wait can land on the boundary millisecond under CI load.
+      setSystemTime(new Date(timerArmedAt.getTime() + scheduledDelay + 1));
       scheduledPrune?.();
 
       expect($dmCallActivities.get()).toEqual({});
     } finally {
+      setSystemTime();
       globalThis.setTimeout = originalSetTimeout;
       globalThis.clearTimeout = originalClearTimeout;
     }
