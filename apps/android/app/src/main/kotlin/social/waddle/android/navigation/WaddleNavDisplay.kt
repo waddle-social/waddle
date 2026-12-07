@@ -138,7 +138,12 @@ fun WaddleNavDisplay(sideEffects: @Composable (NavBackStack<NavKey>) -> Unit) {
             if (!sidebarPane && openConversationJidOf(backStack) == null) {
                 MainTabBar(
                     selected = tab,
-                    badges = TabBadges(dmUnread = homeState.dmUnreadCount, live = homeState.anyHuddleLive),
+                    badges = TabBadges(
+                        dmUnread = homeState.dmUnreadCount,
+                        live = homeState.anyHuddleLive,
+                        roomUnread = homeState.roomUnreadCount,
+                        roomMentions = homeState.roomMentionCount,
+                    ),
                     onSelect = ::select,
                 )
             }

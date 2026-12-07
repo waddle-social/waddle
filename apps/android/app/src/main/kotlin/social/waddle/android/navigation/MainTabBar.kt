@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import social.waddle.android.R
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.huddle.CountBadge
+import social.waddle.android.ui.huddle.CountTone
 import social.waddle.android.ui.huddle.HuddleMotion
 import social.waddle.android.ui.huddle.LiveDot
 
@@ -73,7 +74,12 @@ enum class MainTab(
 }
 
 /** What the tab bar marks: unread direct messages, and whether a huddle is live. */
-data class TabBadges(val dmUnread: Int = 0, val live: Boolean = false)
+data class TabBadges(
+    val dmUnread: Int = 0,
+    val live: Boolean = false,
+    val roomUnread: Int = 0,
+    val roomMentions: Int = 0,
+)
 
 /**
  * Huddle's bottom tabs (web phone shell): the rail colour with a 1dp
@@ -164,6 +170,26 @@ private fun TabBadge(tab: MainTab, badges: TabBadges, modifier: Modifier = Modif
             val description = pluralStringResource(R.plurals.tab_unread_badge, badges.dmUnread, badges.dmUnread)
             CountBadge(
                 count = badges.dmUnread,
+                modifier = modifier.clearAndSetSemantics { contentDescription = description },
+            )
+        }
+        tab == MainTab.HOME && badges.roomMentions > 0 -> {
+            val description = pluralStringResource(
+                R.plurals.tab_home_mentions_badge,
+                badges.roomMentions,
+                badges.roomMentions,
+            )
+            CountBadge(
+                count = badges.roomMentions,
+                tone = CountTone.MENTION,
+                prefix = "@",
+                modifier = modifier.clearAndSetSemantics { contentDescription = description },
+            )
+        }
+        tab == MainTab.HOME && badges.roomUnread > 0 -> {
+            val description = pluralStringResource(R.plurals.tab_unread_badge, badges.roomUnread, badges.roomUnread)
+            CountBadge(
+                count = badges.roomUnread,
                 modifier = modifier.clearAndSetSemantics { contentDescription = description },
             )
         }

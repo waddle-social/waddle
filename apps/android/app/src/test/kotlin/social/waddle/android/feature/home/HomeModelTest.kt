@@ -76,6 +76,14 @@ class HomeModelTest {
     }
 
     @Test
+    fun `home tab badge counts loud room unread and mentions, remote rooms included`() {
+        val remote = room("remote", mentions = 2, unread = 4).copy(server = "rawkode.chat")
+        val state = HomeUiState(rooms = listOf(room("a", unread = 3), room("b", unread = 9, muted = true), remote))
+        assertEquals(7, state.roomUnreadCount)
+        assertEquals(2, state.roomMentionCount)
+    }
+
+    @Test
     fun `happening now is live huddles then the busiest rooms, at most three, needs-you rooms apart`() {
         val sections = homeSectionsOf(
             listOf(

@@ -40,6 +40,12 @@ data class HomeUiState(
 ) {
     /** Something is live in a room: the ember dot on the Rooms tab. */
     val anyHuddleLive: Boolean get() = rooms.any { it.live }
+
+    /** Unread in rooms that are not muted, on this server and every remote one: the Home tab badge. */
+    val roomUnreadCount: Int get() = rooms.sumOf { it.loudUnread }
+
+    /** Unread mentions across rooms: they turn the Home badge ember. */
+    val roomMentionCount: Int get() = rooms.sumOf { it.mentions }
 }
 
 /**
