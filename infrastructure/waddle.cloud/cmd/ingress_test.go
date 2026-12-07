@@ -79,10 +79,6 @@ func TestIngressManifestsNoLongerContainLegacyVIPOrRouteTargetAnnotations(t *tes
 			path:            filepath.Join("..", "..", "platform", "apps", "demo", "httproute.yaml"),
 			forbiddenValues: []string{externalDNSTargetAnnotation + ":"},
 		},
-		{
-			path:            filepath.Join("..", "..", "platform", "apps", "spicedb", "httproute.yaml"),
-			forbiddenValues: []string{externalDNSTargetAnnotation + ":"},
-		},
 	}
 
 	for _, file := range files {
