@@ -574,9 +574,9 @@ mod tests {
         }
     }
 
-    fn ready_spicedb() -> DependencyHealth {
+    fn ready_authz() -> DependencyHealth {
         DependencyHealth::Ready {
-            endpoint_hint: "http://spicedb:50051".to_owned(),
+            endpoint_hint: "http://openfga:8080".to_owned(),
         }
     }
 
@@ -587,10 +587,10 @@ mod tests {
         }
     }
 
-    fn missing_spicedb() -> DependencyHealth {
+    fn missing_authz() -> DependencyHealth {
         DependencyHealth::Missing {
             reason: "ClusterNotFound".to_owned(),
-            detail: "SpiceDBCluster spicedb not found".to_owned(),
+            detail: "OpenFGA Service openfga has no ready endpoints".to_owned(),
         }
     }
 
@@ -621,7 +621,7 @@ mod tests {
             deleting: false,
             spec_validation: SpecValidationState::Valid,
             storage: ready_pg(),
-            authz: ready_spicedb(),
+            authz: ready_authz(),
             secrets: eso_secrets_ready(),
             workload: WorkloadObservation::NotCreated,
             existing_conditions: Vec::new(),
@@ -633,7 +633,7 @@ mod tests {
     fn enters_pending_until_both_storage_and_authz_exist_and_are_ready() {
         let mut world = base_world();
         world.storage = missing_pg();
-        world.authz = missing_spicedb();
+        world.authz = missing_authz();
 
         let out = evaluate(Phase::Initializing, &world);
         assert_eq!(out.to_phase, Phase::Pending);
@@ -654,7 +654,7 @@ mod tests {
         );
         assert!(out2.commands.is_empty());
 
-        world.authz = ready_spicedb();
+        world.authz = ready_authz();
         let out3 = evaluate(Phase::Pending, &world);
         assert_eq!(out3.to_phase, Phase::Reconciling);
         assert!(out3.commands.contains(&ReconcileCommand::ApplyWorkload));
@@ -726,7 +726,7 @@ mod tests {
             drift_detected: false,
         };
 
-        world.authz = missing_spicedb();
+        world.authz = missing_authz();
         let dep_lost = evaluate(Phase::Ready, &world);
         assert_eq!(dep_lost.to_phase, Phase::Degraded);
         assert!(
@@ -734,7 +734,7 @@ mod tests {
             "Must preserve last-known-good Deployment when dependency disappears"
         );
 
-        world.authz = ready_spicedb();
+        world.authz = ready_authz();
         world.spec_validation = SpecValidationState::Invalid {
             summary: "bad edit".to_owned(),
         };
@@ -898,7 +898,7 @@ mod tests {
             deleting in any::<bool>(),
             spec_valid in any::<bool>(),
             pg in arb_dep(),
-            spicedb in arb_dep(),
+            openfga in arb_dep(),
             source in arb_source(),
             yolo_allowed in any::<bool>(),
             store_allowed in any::<bool>(),
@@ -919,7 +919,7 @@ mod tests {
                     }
                 },
                 storage: pg,
-                authz: spicedb,
+                authz: openfga,
                 secrets: SecretsObservation {
                     source,
                     yolo_allowed_by_operator: yolo_allowed,

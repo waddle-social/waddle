@@ -13,7 +13,7 @@ pub mod controller;
 pub mod error;
 /// Imperative command execution and diff-gated status persistence.
 pub mod executor;
-/// Third-party CRD capability discovery and health projections (CNPG, SpiceDB, ESO).
+/// Third-party CRD capability discovery and health projections (CNPG, ESO).
 pub mod external_crds;
 /// HTTP `/healthz`, `/readyz`, and `/metrics` server.
 pub mod health;

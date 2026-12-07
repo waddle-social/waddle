@@ -2,8 +2,7 @@
 
 use serde_json::json;
 use waddle_operator::external_crds::{
-    evaluate_cnpg_health, evaluate_eso_status, evaluate_spicedb_health, CnpgClusterView,
-    ExternalSecretView, SpiceDbClusterView,
+    evaluate_cnpg_health, evaluate_eso_status, CnpgClusterView, ExternalSecretView,
 };
 use waddle_operator_fsm::DependencyHealth;
 
@@ -90,99 +89,6 @@ fn cnpg_custom_secret_and_unhealthy_branches() {
             endpoint_hint: "pg-rw".to_owned(),
         }
     );
-}
-
-#[test]
-fn spicedb_ready_paused_rolling_and_memory_fixtures() {
-    let ready_tls = json!({
-        "metadata": { "generation": 4 },
-        "spec": {
-            "secretName": "spicedb-preshared-key",
-            "config": {
-                "datastoreEngine": "postgres",
-                "tlsSecretName": "spicedb-grpc-tls"
-            }
-        },
-        "status": {
-            "observedGeneration": 4,
-            "currentMigrationHash": "abc123",
-            "targetMigrationHash": "abc123",
-            "conditions": [
-                {
-                    "type": "ConfigurationWarning",
-                    "status": "True",
-                    "reason": "DeprecatedFlag",
-                    "message": "non-blocking advisory warning"
-                }
-            ]
-        }
-    });
-
-    let view: SpiceDbClusterView = serde_json::from_value(ready_tls).expect("valid SpiceDBCluster");
-    assert!(view.has_tls());
-    assert_eq!(
-        evaluate_spicedb_health(&view, "https://spicedb:50051", 2, true),
-        DependencyHealth::Ready {
-            endpoint_hint: "https://spicedb:50051".to_owned(),
-        }
-    );
-    assert!(matches!(
-        evaluate_spicedb_health(&view, "https://spicedb:50051", 0, true),
-        DependencyHealth::NotReady { ref reason, .. } if reason == "NoReadyEndpoints"
-    ));
-
-    let rolling_with_paused = json!({
-        "metadata": { "generation": 4 },
-        "spec": {
-            "secretName": "spicedb-key",
-            "config": { "datastoreEngine": "postgres" }
-        },
-        "status": {
-            "observedGeneration": 4,
-            "currentMigrationHash": "abc123",
-            "targetMigrationHash": "abc123",
-            "conditions": [
-                {
-                    "type": "RollingDeployment",
-                    "status": "True",
-                    "message": "rolling out new replicas"
-                }
-            ]
-        }
-    });
-
-    let rolling_view: SpiceDbClusterView =
-        serde_json::from_value(rolling_with_paused).expect("rolling view");
-    assert!(!rolling_view.has_tls());
-    assert!(evaluate_spicedb_health(&rolling_view, "http://spicedb:50051", 1, true).is_ready());
-    assert!(matches!(
-        evaluate_spicedb_health(&rolling_view, "http://spicedb:50051", 0, true),
-        DependencyHealth::NotReady { ref reason, .. } if reason == "RollingDeployment"
-    ));
-
-    let paused = json!({
-        "metadata": { "generation": 1 },
-        "spec": { "config": { "datastoreEngine": "memory" } },
-        "status": {
-            "observedGeneration": 1,
-            "conditions": [
-                { "type": "Paused", "status": "True", "message": "operator paused" }
-            ]
-        }
-    });
-    let paused_view: SpiceDbClusterView = serde_json::from_value(paused).expect("paused view");
-    assert!(matches!(
-        evaluate_spicedb_health(&paused_view, "http://spicedb:50051", 1, true),
-        DependencyHealth::NotReady { ref reason, .. } if reason == "Paused"
-    ));
-
-    let healthy_memory = json!({
-        "metadata": { "generation": 1 },
-        "spec": { "config": { "datastoreEngine": "memory" } },
-        "status": { "observedGeneration": 1, "conditions": [] }
-    });
-    let mem_view: SpiceDbClusterView = serde_json::from_value(healthy_memory).expect("memory view");
-    assert!(evaluate_spicedb_health(&mem_view, "http://spicedb:50051", 1, true).is_ready());
 }
 
 #[test]

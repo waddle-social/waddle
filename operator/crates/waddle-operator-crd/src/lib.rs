@@ -18,11 +18,10 @@ pub use dependencies::{
     AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerKmsSpec, BrokerSpec,
     CloudNativePgSource, ExtensionCapabilityGrant, ExtensionModuleSpec,
     ExtensionObservationScopeKind, ExtensionObservationScopeSpec, ExtensionRoomObservationSpec,
-    ExtensionRuntimeLimitsSpec, ExtensionsSpec, ExternalPostgresSource, ExternalSpiceDbSource,
-    LocalObjectRef, OpenFgaDependencySpec, PostgresDependencySpec, PostgresSourceMode,
-    RestrictedRuntimeRolesSpec, RestrictedRuntimeSpec, ScalewayKmsSpec, SecretKeyRef,
-    SpiceDbDependencySpec, SpiceDbOperatorSource, SpiceDbSourceMode, StorageBackendKind,
-    StorageSpec, TursoStorageSpec, VaultKmsSpec,
+    ExtensionRuntimeLimitsSpec, ExtensionsSpec, ExternalPostgresSource, LocalObjectRef,
+    OpenFgaDependencySpec, PostgresDependencySpec, PostgresSourceMode, RestrictedRuntimeRolesSpec,
+    RestrictedRuntimeSpec, ScalewayKmsSpec, SecretKeyRef, StorageBackendKind, StorageSpec,
+    TursoStorageSpec, VaultKmsSpec,
 };
 pub use identifiers::{
     ContentDigest, DeploymentUuid, GitSha, IdentifierParseError, ImageDigest, PgIdentifier,

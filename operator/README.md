@@ -10,7 +10,6 @@ Kubernetes operator and `WaddleServer` / `WaddleTenant` (`waddle.social/v1alpha1
     - **`Postgres`**: CloudNativePG (`postgresql.cnpg.io/v1` `Cluster`) or `External` `Secret` (+ optional `Service`), including Waddle's `restrictedRuntime` (`sslmode=verify-full` + `handoff.json`).
   - **Authorization (`spec.authz`)**:
     - **`OpenFga`**: Observes a same-namespace OpenFGA `Service` + `EndpointSlice` and optional `authSecretRef` (`WADDLE_AUTHZ_BACKEND=openfga`).
-    - **`SpiceDb`**: AuthZed SpiceDB Operator (`authzed.com/v1alpha1` `SpiceDBCluster`) with automatic `WADDLE_SPICEDB_INSECURE` detection from `tlsSecretName` and `EndpointSlice` readiness verification, or `External` endpoint.
   - **Broker & Extensions (`spec.broker`, `spec.extensions`)**: Optional credential custody broker with Scaleway Key Manager / Vault / Local KMS and the server extensions runtime. `spec.extensions.modules` is the extension catalog: each module is a digest-pinned OCI artifact (`registry` + `sha256:` `digest`, as in the Helm chart's `extensions.modules`) with its namespace, `config`, `capabilityGrants`, `allowedHttpOrigins`, `providerRoomGrants`, `roomObservation` and `runtimeLimits`. The operator renders it into `WADDLE_EXTENSIONS_JSON` (with `cacheDir` defaulting to `<persistence.mountPath>/extensions`); the server pulls and verifies each artifact into the cache itself, so the pod gets no extra volumes or init containers. Tenants enable a module by its `name` in `spec.extensions.enabledPlugins`.
 - **`WaddleTenant` multi-tenancy**: Watches `WaddleTenant` (`wt`) resources alongside `WaddleServer`, waits for the referenced `WaddleServer` to reach `Ready`, idempotently provisions the tenant's OpenFGA store (`waddle-tenant-<tenantId>`) and canonical Waddle authorization model, reconciles `waddle-tenant-<cr-name>` + `<server>-tenants` ConfigMaps mounted at `/etc/waddle/tenants`, and cleans up via `waddle.social/tenant-cleanup` finalizer on deletion. See [Tenant lifecycle](#tenant-lifecycle).
 - **`Pending` gate**: Before creating any `Deployment`, `Service`, or `PVC`, `WaddleServer` enters and remains in `Pending` until required storage and authorization dependencies (and any required CRDs) exist and satisfy health readiness (missing CRDs surface cleanly as `CrdNotInstalled` without failing the controller).
@@ -32,8 +31,8 @@ stateDiagram-v2
     Initializing --> Pending: Spec/policy valid
     Initializing --> Failed: Invalid spec/policy (no Deployment)
 
-    Pending --> Provisioning: Postgres + SpiceDB ready, secrets missing/drifted
-    Pending --> Reconciling: Postgres + SpiceDB + Secrets ready
+    Pending --> Provisioning: storage + OpenFGA ready, secrets missing/drifted
+    Pending --> Reconciling: storage + OpenFGA + Secrets ready
     Pending --> Failed: Invalid spec/policy (no Deployment)
 
     Provisioning --> Reconciling: Secrets ready

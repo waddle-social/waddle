@@ -16,11 +16,9 @@ use kube::api::{Api, DynamicObject, ListParams};
 use kube::{Client, ResourceExt};
 use waddle_operator_crd::{
     AuthzBackendKind, BrokerKmsProviderKind, CloudNativePgSource, ContentDigest, EsoApiVersion,
-    ExternalPostgresSource, ExternalSecretsSpec, ExternalSpiceDbSource, OpenFgaDependencySpec,
-    PostgresDependencySpec, PostgresSourceMode, ResourceName, RestrictedRuntimeSpec,
-    SecretProviderMode, SecretStoreKind, SpiceDbDependencySpec, SpiceDbOperatorSource,
-    SpiceDbSourceMode, StorageBackendKind, UpdateStrategyKind, ValidatedSpec, WaddleServer,
-    WaddleServerSpec,
+    ExternalPostgresSource, ExternalSecretsSpec, OpenFgaDependencySpec, PostgresDependencySpec,
+    PostgresSourceMode, ResourceName, RestrictedRuntimeSpec, SecretProviderMode, SecretStoreKind,
+    StorageBackendKind, UpdateStrategyKind, ValidatedSpec, WaddleServer, WaddleServerSpec,
 };
 use waddle_operator_fsm::{
     ConditionKind, ConditionRecord, ConditionStatus, DependencyHealth, ObservedWorld,
@@ -29,18 +27,15 @@ use waddle_operator_fsm::{
 };
 
 use crate::bindings::{
-    AuthzBinding, OpenFgaBinding, PostgresBinding, ResolvedRuntimeBindings, SpiceDbBinding,
-    StorageBinding,
+    AuthzBinding, OpenFgaBinding, PostgresBinding, ResolvedRuntimeBindings, StorageBinding,
 };
 use crate::error::OperatorError;
 use crate::external_crds::{
     self, CnpgClusterView, DiscoveredCapabilities, DiscoveredEsoVersion, ExternalSecretView,
-    SpiceDbClusterView,
 };
 use crate::resources::{
     self, ANNOTATION_OCCUPANT_ID_FINGERPRINT, ANNOTATION_SESSION_KEY_FINGERPRINT,
     ANNOTATION_SPEC_HASH, KEY_DEPLOYMENT_UUID, KEY_OCCUPANT_ID_SECRET, KEY_SESSION_KEY,
-    KEY_SPICEDB_PRESHARED_KEY,
 };
 use crate::tenant_s2s_tls::{load_s2s_config_checksum, load_s2s_tls_mounts};
 use crate::tenant_secrets::load_tenant_secret_plan;
@@ -150,26 +145,9 @@ pub async fn observe_world(
     let (storage_health, storage_binding, storage_digest) =
         observe_storage(client, ns, ws, policy.capabilities.has_cnpg).await?;
 
-    let spicedb_key_in_runtime_secret = spicedb_expects_key_in_runtime_secret(ws);
+    let mut secret_obs = observe_secrets(client, ws, ns, policy, live_deployment.as_ref()).await?;
 
-    let mut secret_obs = observe_secrets(
-        client,
-        ws,
-        ns,
-        policy,
-        live_deployment.as_ref(),
-        spicedb_key_in_runtime_secret,
-    )
-    .await?;
-
-    let (authz_health, authz_binding, authz_digest) = observe_authz(
-        client,
-        ws,
-        ns,
-        policy.capabilities.has_spicedb,
-        &secret_obs.target_secret_name,
-    )
-    .await?;
+    let (authz_health, authz_binding, authz_digest) = observe_authz(client, ws, ns).await?;
 
     let mut digest_parts = secret_obs.component_digests;
     if let Some(digest) = storage_digest {
@@ -814,37 +792,14 @@ type AuthzObservation = (
     Option<ContentDigest>,
 );
 
-type SpiceDbObservation = (
-    DependencyHealth,
-    Option<SpiceDbBinding>,
-    Option<ContentDigest>,
-);
-
 async fn observe_authz(
     client: &Client,
     ws: &WaddleServer,
     ns: &str,
-    known_has_spicedb: bool,
-    runtime_secret_name: &str,
 ) -> Result<AuthzObservation, OperatorError> {
     match ws.spec.authz.backend {
         AuthzBackendKind::OpenFga => {
             observe_openfga(client, ns, ws.spec.authz.openfga.as_ref()).await
-        }
-        AuthzBackendKind::SpiceDb => {
-            let Some(sp) = &ws.spec.authz.spicedb else {
-                return Ok((
-                    DependencyHealth::NotReady {
-                        reason: "SpiceDbSpecMissing".to_owned(),
-                        detail: "authz.backend is SpiceDb without spec.authz.spicedb".to_owned(),
-                    },
-                    None,
-                    None,
-                ));
-            };
-            let (health, binding, digest) =
-                observe_spicedb(client, ws, ns, sp, known_has_spicedb, runtime_secret_name).await?;
-            Ok((health, binding.map(AuthzBinding::SpiceDb), digest))
         }
     }
 }
@@ -904,240 +859,6 @@ async fn observe_openfga(
     ))
 }
 
-async fn observe_spicedb(
-    client: &Client,
-    ws: &WaddleServer,
-    ns: &str,
-    sp: &SpiceDbDependencySpec,
-    known_has_spicedb: bool,
-    runtime_secret_name: &str,
-) -> Result<SpiceDbObservation, OperatorError> {
-    match sp.mode {
-        SpiceDbSourceMode::SpiceDbOperator => {
-            observe_spicedb_operator(
-                client,
-                ws,
-                ns,
-                sp.operator.as_ref(),
-                known_has_spicedb,
-                runtime_secret_name,
-            )
-            .await
-        }
-        SpiceDbSourceMode::External => {
-            observe_external_spicedb(client, ns, sp.external.as_ref(), runtime_secret_name).await
-        }
-    }
-}
-
-async fn observe_spicedb_operator(
-    client: &Client,
-    ws: &WaddleServer,
-    ns: &str,
-    op: Option<&SpiceDbOperatorSource>,
-    known_has_spicedb: bool,
-    runtime_secret_name: &str,
-) -> Result<SpiceDbObservation, OperatorError> {
-    let Some(op) = op else {
-        return Ok((
-            DependencyHealth::NotReady {
-                reason: "SpiceDbSpecMissing".to_owned(),
-                detail: "spicedb.mode is SpiceDbOperator without spec.spicedb.operator".to_owned(),
-            },
-            None,
-            None,
-        ));
-    };
-
-    let view = match fetch_spicedb_cluster(client, ns, &op.cluster_name, known_has_spicedb).await? {
-        Ok(view) => view,
-        Err(health) => return Ok((health, None, None)),
-    };
-
-    let svc_name = op.service_name.as_deref().unwrap_or(&op.cluster_name);
-    let ready_endpoints = count_ready_endpoints(client, ns, svc_name).await?;
-    let insecure = op.insecure.unwrap_or_else(|| !view.has_tls());
-    let scheme = if insecure { "http" } else { "https" };
-    let endpoint = format!("{scheme}://{svc_name}:{}", op.port);
-
-    let health =
-        external_crds::evaluate_spicedb_health(&view, &endpoint, ready_endpoints, op.require_ready);
-    if !health.is_ready() {
-        return Ok((health, None, None));
-    }
-
-    let (pk_secret_name, pk_secret_key, sp_digest) =
-        match resolve_spicedb_operator_key(client, ws, ns, op, &view, runtime_secret_name).await? {
-            Ok(resolved) => resolved,
-            Err(blocker) => return Ok((blocker, None, None)),
-        };
-
-    Ok((
-        health,
-        Some(SpiceDbBinding {
-            endpoint,
-            insecure,
-            preshared_key_secret_name: pk_secret_name,
-            preshared_key_secret_key: pk_secret_key,
-        }),
-        sp_digest,
-    ))
-}
-
-async fn fetch_spicedb_cluster(
-    client: &Client,
-    ns: &str,
-    cluster_name: &str,
-    known_has_spicedb: bool,
-) -> Result<Result<SpiceDbClusterView, DependencyHealth>, OperatorError> {
-    let ar = external_crds::api_resource_spicedb();
-    let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), ns, &ar);
-    let cluster_obj = match api.get(cluster_name).await {
-        Ok(obj) => obj,
-        Err(kube::Error::Api(status)) if status.code == 404 => {
-            if is_missing_crd_status(&status.message)
-                || (!known_has_spicedb
-                    && !has_group_version_live(client, "authzed.com", "v1alpha1").await)
-            {
-                return Ok(Err(DependencyHealth::CrdNotInstalled {
-                    api_group: "authzed.com".to_owned(),
-                }));
-            }
-            return Ok(Err(DependencyHealth::Missing {
-                reason: "SpiceDbClusterNotFound".to_owned(),
-                detail: format!("SpiceDBCluster {cluster_name} not found in namespace {ns}"),
-            }));
-        }
-        Err(source) => {
-            return Err(OperatorError::Kube {
-                context: "get SpiceDBCluster",
-                source,
-            });
-        }
-    };
-
-    let mut view: SpiceDbClusterView = serde_json::from_value(cluster_obj.data)
-        .map_err(|err| OperatorError::InvalidClusterState(err.to_string()))?;
-    // DynamicObject stores object metadata in `cluster_obj.metadata` rather than `data`.
-    if view.metadata.generation.is_none() {
-        view.metadata.generation = cluster_obj.metadata.generation;
-    }
-    Ok(Ok(view))
-}
-
-async fn resolve_spicedb_operator_key(
-    client: &Client,
-    ws: &WaddleServer,
-    ns: &str,
-    op: &SpiceDbOperatorSource,
-    view: &SpiceDbClusterView,
-    runtime_secret_name: &str,
-) -> Result<Result<(String, String, Option<ContentDigest>), DependencyHealth>, OperatorError> {
-    if let Some(explicit) = &op.preshared_key_secret_ref {
-        let (blocker, digest) =
-            verify_secret_key_present(client, ns, &explicit.name, &explicit.key, "SpiceDB").await?;
-        if let Some(b) = blocker {
-            return Ok(Err(b));
-        }
-        return Ok(Ok((explicit.name.clone(), explicit.key.clone(), digest)));
-    }
-    if ws.spec.secrets.mode != SecretProviderMode::Yolo {
-        return Ok(Ok((
-            runtime_secret_name.to_owned(),
-            KEY_SPICEDB_PRESHARED_KEY.to_owned(),
-            None,
-        )));
-    }
-
-    let Some(cluster_secret) = view
-        .spec
-        .secret_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok(Err(DependencyHealth::NotReady {
-            reason: "SpiceDbSecretNameMissing".to_owned(),
-            detail: format!(
-                "SpiceDBCluster {} has no spec.secretName; set presharedKeySecretRef",
-                op.cluster_name
-            ),
-        }));
-    };
-    if !is_safe_resource_name(cluster_secret) {
-        return Ok(Err(DependencyHealth::NotReady {
-            reason: "InvalidSpiceDbSecretName".to_owned(),
-            detail: format!(
-                "SpiceDBCluster.spec.secretName '{cluster_secret}' is not a valid Kubernetes resource name"
-            ),
-        }));
-    }
-    let (blocker, digest) =
-        verify_secret_key_present(client, ns, cluster_secret, "preshared_key", "SpiceDB").await?;
-    if let Some(b) = blocker {
-        return Ok(Err(b));
-    }
-    Ok(Ok((
-        cluster_secret.to_owned(),
-        "preshared_key".to_owned(),
-        digest,
-    )))
-}
-
-async fn observe_external_spicedb(
-    client: &Client,
-    ns: &str,
-    ext: Option<&ExternalSpiceDbSource>,
-    runtime_secret_name: &str,
-) -> Result<SpiceDbObservation, OperatorError> {
-    let Some(ext) = ext else {
-        return Ok((
-            DependencyHealth::NotReady {
-                reason: "ExternalSpiceDbSpecMissing".to_owned(),
-                detail: "spicedb.mode is External without spec.spicedb.external".to_owned(),
-            },
-            None,
-            None,
-        ));
-    };
-
-    if let Some(svc_name) = &ext.service_name {
-        if let Some(blocker) = check_service_endpoints(client, ns, svc_name, "SpiceDB").await? {
-            return Ok((blocker, None, None));
-        }
-    }
-
-    let (pk_secret_name, pk_secret_key, sp_digest) = if let Some(explicit) =
-        &ext.preshared_key_secret_ref
-    {
-        let (blocker, digest) =
-            verify_secret_key_present(client, ns, &explicit.name, &explicit.key, "SpiceDB").await?;
-        if let Some(b) = blocker {
-            return Ok((b, None, None));
-        }
-        (explicit.name.clone(), explicit.key.clone(), digest)
-    } else {
-        (
-            runtime_secret_name.to_owned(),
-            KEY_SPICEDB_PRESHARED_KEY.to_owned(),
-            None,
-        )
-    };
-
-    Ok((
-        DependencyHealth::Ready {
-            endpoint_hint: ext.endpoint.clone(),
-        },
-        Some(SpiceDbBinding {
-            endpoint: ext.endpoint.clone(),
-            insecure: ext.insecure,
-            preshared_key_secret_name: pk_secret_name,
-            preshared_key_secret_key: pk_secret_key,
-        }),
-        sp_digest,
-    ))
-}
-
 struct SecretObservationBundle {
     observation: SecretsObservation,
     target_secret_name: String,
@@ -1154,30 +875,13 @@ async fn observe_secrets(
     ns: &str,
     policy: &OperatorPolicy,
     live_deployment: Option<&Deployment>,
-    spicedb_key_in_runtime_secret: bool,
 ) -> Result<SecretObservationBundle, OperatorError> {
     let mut bundle = match ws.spec.secrets.mode {
         SecretProviderMode::Yolo => {
-            observe_yolo_secrets(
-                client,
-                ws,
-                ns,
-                policy,
-                live_deployment,
-                spicedb_key_in_runtime_secret,
-            )
-            .await?
+            observe_yolo_secrets(client, ws, ns, policy, live_deployment).await?
         }
         SecretProviderMode::ExternalSecrets => {
-            observe_eso_secrets(
-                client,
-                ws,
-                ns,
-                policy,
-                live_deployment,
-                spicedb_key_in_runtime_secret,
-            )
-            .await?
+            observe_eso_secrets(client, ws, ns, policy, live_deployment).await?
         }
     };
 
@@ -1198,7 +902,6 @@ async fn observe_yolo_secrets(
     ns: &str,
     policy: &OperatorPolicy,
     live_deployment: Option<&Deployment>,
-    spicedb_key_in_runtime_secret: bool,
 ) -> Result<SecretObservationBundle, OperatorError> {
     let target_secret_name = resources::yolo_secret_name(ws)?;
     let secret = Api::<Secret>::namespaced(client.clone(), ns)
@@ -1233,9 +936,6 @@ async fn observe_yolo_secrets(
             &mut invalid_keys,
         );
         check_nonempty_key(&raw_entries, KEY_DEPLOYMENT_UUID, &mut missing_keys);
-        if spicedb_key_in_runtime_secret {
-            check_nonempty_key(&raw_entries, KEY_SPICEDB_PRESHARED_KEY, &mut missing_keys);
-        }
         if ws.spec.s3.is_some() {
             check_nonempty_key(&raw_entries, "WADDLE_S3_ACCESS_KEY_ID", &mut missing_keys);
             check_nonempty_key(
@@ -1266,7 +966,6 @@ async fn observe_yolo_secrets(
                 KEY_SESSION_KEY,
                 KEY_OCCUPANT_ID_SECRET,
                 KEY_DEPLOYMENT_UUID,
-                KEY_SPICEDB_PRESHARED_KEY,
                 "WADDLE_S3_ACCESS_KEY_ID",
                 "WADDLE_S3_SECRET_ACCESS_KEY",
             ],
@@ -1324,7 +1023,6 @@ async fn observe_eso_secrets(
     ns: &str,
     policy: &OperatorPolicy,
     live_deployment: Option<&Deployment>,
-    spicedb_key_in_runtime_secret: bool,
 ) -> Result<SecretObservationBundle, OperatorError> {
     let Some(eso) = &ws.spec.secrets.external_secrets else {
         return missing_eso_spec_bundle(ws, policy);
@@ -1360,15 +1058,7 @@ async fn observe_eso_secrets(
         None
     };
 
-    let mut inspection = inspect_eso_target_secret(
-        client,
-        ws,
-        ns,
-        eso,
-        secret.as_ref(),
-        spicedb_key_in_runtime_secret,
-    )
-    .await?;
+    let mut inspection = inspect_eso_target_secret(client, ws, ns, eso, secret.as_ref()).await?;
     check_eso_apns_secret(client, ns, eso, &mut inspection.missing_keys).await?;
 
     let sensitive_key_rotated = detect_sensitive_key_rotation(
@@ -1534,7 +1224,6 @@ async fn inspect_eso_target_secret(
     ns: &str,
     eso: &ExternalSecretsSpec,
     secret: Option<&Secret>,
-    spicedb_key_in_runtime_secret: bool,
 ) -> Result<TargetSecretInspection, OperatorError> {
     let Some(sec) = secret else {
         return Ok(TargetSecretInspection {
@@ -1564,9 +1253,6 @@ async fn inspect_eso_target_secret(
         &mut missing_keys,
         &mut invalid_keys,
     );
-    if spicedb_key_in_runtime_secret {
-        check_nonempty_key(&raw_entries, KEY_SPICEDB_PRESHARED_KEY, &mut missing_keys);
-    }
     if ws.spec.s3.is_some() {
         check_nonempty_key(&raw_entries, "WADDLE_S3_ACCESS_KEY_ID", &mut missing_keys);
         check_nonempty_key(
@@ -1579,7 +1265,6 @@ async fn inspect_eso_target_secret(
     let mut digest_keys: Vec<String> = vec![
         KEY_SESSION_KEY.to_owned(),
         KEY_OCCUPANT_ID_SECRET.to_owned(),
-        KEY_SPICEDB_PRESHARED_KEY.to_owned(),
         "WADDLE_S3_ACCESS_KEY_ID".to_owned(),
         "WADDLE_S3_SECRET_ACCESS_KEY".to_owned(),
         "WADDLE_AUTH_PROVIDERS_JSON".to_owned(),
@@ -2942,29 +2627,6 @@ fn expected_runtime_secret_name(ws: &WaddleServer) -> Result<String, OperatorErr
             }
             resources::managed_target_secret_name(ws)
         }
-    }
-}
-
-fn spicedb_expects_key_in_runtime_secret(ws: &WaddleServer) -> bool {
-    if ws.spec.authz.backend != AuthzBackendKind::SpiceDb {
-        return false;
-    }
-    let Some(sp) = &ws.spec.authz.spicedb else {
-        return false;
-    };
-    match sp.mode {
-        SpiceDbSourceMode::SpiceDbOperator => {
-            if ws.spec.secrets.mode == SecretProviderMode::Yolo {
-                return false;
-            }
-            sp.operator
-                .as_ref()
-                .is_none_or(|op| op.preshared_key_secret_ref.is_none())
-        }
-        SpiceDbSourceMode::External => sp
-            .external
-            .as_ref()
-            .is_none_or(|ext| ext.preshared_key_secret_ref.is_none()),
     }
 }
 

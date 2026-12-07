@@ -38,9 +38,6 @@ pub fn build_managed_external_secret(
         ),
     ];
 
-    if let Some(ref_val) = &managed.remote_refs.spicedb_preshared_key {
-        data_entries.push(remote_entry("WADDLE_SPICEDB_PRESHARED_KEY", ref_val));
-    }
     if let Some(ref_val) = &managed.remote_refs.s3_access_key_id {
         data_entries.push(remote_entry("WADDLE_S3_ACCESS_KEY_ID", ref_val));
     }

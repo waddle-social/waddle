@@ -13,8 +13,6 @@ use crate::yolo;
 pub const KEY_SESSION_KEY: &str = "WADDLE_SESSION_KEY";
 /// Secret key holding the XEP-0421 HMAC occupant identifier secret.
 pub const KEY_OCCUPANT_ID_SECRET: &str = "WADDLE_OCCUPANT_ID_SECRET";
-/// Secret key holding the SpiceDB preshared authentication key.
-pub const KEY_SPICEDB_PRESHARED_KEY: &str = "WADDLE_SPICEDB_PRESHARED_KEY";
 /// Secret key persisting the generated `WADDLE_DEPLOYMENT_UUID` in YOLO mode.
 pub const KEY_DEPLOYMENT_UUID: &str = "WADDLE_DEPLOYMENT_UUID";
 

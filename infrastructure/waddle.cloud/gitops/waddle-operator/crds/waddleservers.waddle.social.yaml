@@ -46,14 +46,13 @@ spec:
             description: Declarative specification for a `WaddleServer` deployment.
             properties:
               authz:
-                description: Pluggable authorization backend (`OpenFga` or `SpiceDb`).
+                description: Pluggable authorization backend (`OpenFga`).
                 properties:
                   backend:
                     default: OpenFga
-                    description: Authorization backend driver (`OpenFga` or `SpiceDb`).
+                    description: Authorization backend driver (`OpenFga`).
                     enum:
                     - OpenFga
-                    - SpiceDb
                     type: string
                   openfga:
                     description: OpenFGA dependency when `backend` is `OpenFga`.
@@ -104,115 +103,9 @@ spec:
                     type: object
                     x-kubernetes-validations:
                     - rule: '!has(self.consistency) || self.consistency == ''higher_consistency'' || self.consistency == ''minimize_latency'''
-                  spicedb:
-                    description: SpiceDB dependency when `backend` is `SpiceDb`.
-                    nullable: true
-                    properties:
-                      external:
-                        description: Explicit endpoint configuration when `mode` is `External`.
-                        nullable: true
-                        properties:
-                          endpoint:
-                            description: Full gRPC URI for SpiceDB (e.g. `http://spicedb:50051` or `https://spicedb.internal:50051`).
-                            type: string
-                            x-kubernetes-validations:
-                            - rule: size(self) > 0
-                          insecure:
-                            default: false
-                            description: Controls `WADDLE_SPICEDB_INSECURE`.
-                            type: boolean
-                          presharedKeySecretRef:
-                            description: Optional explicit Secret key reference for `WADDLE_SPICEDB_PRESHARED_KEY`.
-                            nullable: true
-                            properties:
-                              key:
-                                description: Key inside the `Secret` data map.
-                                type: string
-                                x-kubernetes-validations:
-                                - rule: size(self) > 0
-                              name:
-                                description: Name of the Kubernetes `Secret` in the same namespace.
-                                type: string
-                                x-kubernetes-validations:
-                                - rule: size(self) > 0
-                            required:
-                            - key
-                            - name
-                            type: object
-                          serviceName:
-                            description: Optional same-namespace Kubernetes `Service` whose ready endpoints are verified.
-                            nullable: true
-                            type: string
-                        required:
-                        - endpoint
-                        type: object
-                      mode:
-                        default: SpiceDbOperator
-                        description: Selects how the SpiceDB endpoint and readiness are discovered.
-                        enum:
-                        - SpiceDbOperator
-                        - External
-                        type: string
-                      operator:
-                        description: '`SpiceDBCluster` reference when `mode` is `SpiceDbOperator`.'
-                        nullable: true
-                        properties:
-                          clusterName:
-                            description: Name of the `authzed.com/v1alpha1` `SpiceDBCluster` resource in this namespace.
-                            type: string
-                            x-kubernetes-validations:
-                            - rule: size(self) > 0
-                          insecure:
-                            description: |-
-                              Override `WADDLE_SPICEDB_INSECURE`. When unset, derived automatically from
-                              `SpiceDBCluster.spec.config.tlsSecretName` (`true` when absent, `false` when set).
-                            nullable: true
-                            type: boolean
-                          port:
-                            default: 50051
-                            description: gRPC port exposed by the SpiceDB Service (default `50051`).
-                            format: uint16
-                            maximum: 65535.0
-                            minimum: 0.0
-                            type: integer
-                          presharedKeySecretRef:
-                            description: |-
-                              Optional explicit Secret key override for `WADDLE_SPICEDB_PRESHARED_KEY`.
-                              In ESO mode, defaults to the ESO target secret (`WADDLE_SPICEDB_PRESHARED_KEY`).
-                              In YOLO mode, defaults to `SpiceDBCluster.spec.secretName` (`preshared_key`).
-                            nullable: true
-                            properties:
-                              key:
-                                description: Key inside the `Secret` data map.
-                                type: string
-                                x-kubernetes-validations:
-                                - rule: size(self) > 0
-                              name:
-                                description: Name of the Kubernetes `Secret` in the same namespace.
-                                type: string
-                                x-kubernetes-validations:
-                                - rule: size(self) > 0
-                            required:
-                            - key
-                            - name
-                            type: object
-                          requireReady:
-                            default: true
-                            description: Require `SpiceDBCluster` healthy status and >= 1 ready endpoint before leaving `Pending`.
-                            type: boolean
-                          serviceName:
-                            description: Optional Service name override (defaults to `clusterName`).
-                            nullable: true
-                            type: string
-                        required:
-                        - clusterName
-                        type: object
-                    type: object
-                    x-kubernetes-validations:
-                    - rule: (self.mode == 'SpiceDbOperator' && has(self.operator) && !has(self.external)) || (self.mode == 'External' && has(self.external) && !has(self.operator))
                 type: object
                 x-kubernetes-validations:
-                - rule: (self.backend == 'OpenFga' && has(self.openfga) && !has(self.spicedb)) || (self.backend == 'SpiceDb' && has(self.spicedb) && !has(self.openfga))
+                - rule: self.backend == 'OpenFga' && has(self.openfga)
               baseUrl:
                 description: Public base HTTP URL (`WADDLE_BASE_URL`).
                 type: string
@@ -1300,26 +1193,6 @@ spec:
                                 required:
                                 - key
                                 type: object
-                              spicedbPresharedKey:
-                                description: Optional remote ref for `WADDLE_SPICEDB_PRESHARED_KEY`.
-                                nullable: true
-                                properties:
-                                  key:
-                                    description: Remote secret key/path in the backing secret manager.
-                                    type: string
-                                    x-kubernetes-validations:
-                                    - rule: size(self) > 0
-                                  property:
-                                    description: Optional property/field inside a structured secret item.
-                                    nullable: true
-                                    type: string
-                                  version:
-                                    description: Optional version pin in the backing store.
-                                    nullable: true
-                                    type: string
-                                required:
-                                - key
-                                type: object
                             required:
                             - occupantIdSecret
                             - sessionKey
@@ -1760,7 +1633,7 @@ spec:
                 description: Summary of dependency and secret health.
                 properties:
                   authz:
-                    description: Observed authorization backend readiness (`OpenFga` or `SpiceDb`).
+                    description: Observed authorization backend readiness (`OpenFga`).
                     properties:
                       message:
                         description: Optional human-readable diagnostic message (never contains secret values).
