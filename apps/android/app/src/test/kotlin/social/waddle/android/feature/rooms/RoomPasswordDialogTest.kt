@@ -61,4 +61,3 @@ class RoomPasswordDialogTest {
         compose.onNodeWithText("That password was not accepted.").assertDoesNotExist()
     }
 }
-
