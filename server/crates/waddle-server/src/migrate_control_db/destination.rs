@@ -167,7 +167,9 @@ pub async fn prepare(
     force: bool,
     lineage: &LineageConfig,
 ) -> Result<Vec<Destination>, MigrateError> {
-    std::fs::create_dir_all(data_dir).map_err(|error| MigrateError::io(data_dir, error))?;
+    tokio::fs::create_dir_all(data_dir)
+        .await
+        .map_err(|error| MigrateError::io(data_dir, error))?;
     let probed: Vec<&'static TableSpec> = copied
         .iter()
         .copied()
@@ -269,9 +271,11 @@ pub async fn prepare(
         .chain(legacy_empty.iter());
     for path in displaced {
         let aside = sidecar(path, &format!(".replaced-{stamp}"));
-        std::fs::rename(path, &aside).map_err(|error| MigrateError::io(path, error))?;
+        tokio::fs::rename(path, &aside)
+            .await
+            .map_err(|error| MigrateError::io(path, error))?;
         for suffix in ["-wal", "-shm"] {
-            let _ = std::fs::remove_file(sidecar(path, suffix));
+            let _ = tokio::fs::remove_file(sidecar(path, suffix)).await;
         }
     }
     let template = data_dir.join("template.db");

@@ -503,20 +503,26 @@ impl FailedResumeSeam {
 
     /// Wait for an exact event line written by the server process.
     pub async fn wait_for_event(&self, expected: &str) -> Result<(), String> {
-        timeout(Duration::from_secs(20), async {
+        let waited = timeout(Duration::from_secs(20), async {
             loop {
-                let events = std::fs::read_to_string(&self.events_file).unwrap_or_default();
+                let events = tokio::fs::read_to_string(&self.events_file)
+                    .await
+                    .unwrap_or_default();
                 if events.lines().any(|event| event == expected) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
-        .await
-        .map_err(|_| {
-            let events = std::fs::read_to_string(&self.events_file).unwrap_or_default();
-            format!("timed out waiting for {expected:?}; events: {events:?}")
-        })?;
+        .await;
+        if waited.is_err() {
+            let events = tokio::fs::read_to_string(&self.events_file)
+                .await
+                .unwrap_or_default();
+            return Err(format!(
+                "timed out waiting for {expected:?}; events: {events:?}"
+            ));
+        }
         Ok(())
     }
 
