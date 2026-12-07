@@ -199,7 +199,14 @@ impl LocalAccounts for WebSocketLocalAccounts {
         request: ProfileRequest,
     ) -> Option<Iq> {
         let state = self.state.upgrade()?;
-        answer_profile_read(&state, principal, to, iq, request).await
+        let answer = answer_profile_read(&state, principal, to, iq, request).await;
+        tracing::debug!(
+            account = %to,
+            request = ?request,
+            answered = answer.is_some(),
+            "a profile read of an account by a remote principal"
+        );
+        answer
     }
 
     async fn may_send(&self, account: &BareJid) -> bool {
