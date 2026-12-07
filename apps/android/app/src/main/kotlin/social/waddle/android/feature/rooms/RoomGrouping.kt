@@ -105,9 +105,14 @@ sealed interface RoomListItem {
     }
 }
 
-/** [grouped] flattened for a lazy list: the account's rooms as one card under its own server's heading, then each server and group. */
+/**
+ * [grouped] flattened for a lazy list: the account's rooms as one card under its own server's heading,
+ * then each server and group.
+ */
 fun roomListItemsOf(grouped: GroupedRooms, homeDomain: String? = null): List<RoomListItem> = buildList {
-    if (grouped.home.isNotEmpty() && !homeDomain.isNullOrBlank()) add(RoomListItem.ServerHeading(homeDomain, own = true))
+    if (grouped.home.isNotEmpty() && !homeDomain.isNullOrBlank()) {
+        add(RoomListItem.ServerHeading(homeDomain, own = true))
+    }
     addCard(grouped.home)
     for (server in grouped.servers) {
         add(RoomListItem.ServerHeading(server.domain))
