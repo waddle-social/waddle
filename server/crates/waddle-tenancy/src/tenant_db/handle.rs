@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::channel as std_channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -66,6 +66,7 @@ fn spawn_readers(
         let thread_shared = WorkerShared {
             stats: Arc::clone(&shared.stats),
             faults: Arc::clone(&shared.faults),
+            schema_epoch: Arc::clone(&shared.schema_epoch),
         };
         let name = format!(
             "tenant-db-r{i}:{}",
@@ -135,6 +136,7 @@ impl TenantDb {
         let shared = WorkerShared {
             stats: Arc::clone(&stats),
             faults: Arc::clone(&faults),
+            schema_epoch: Arc::new(AtomicU64::new(0)),
         };
         let name = format!(
             "tenant-db:{}",

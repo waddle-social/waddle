@@ -1,9 +1,9 @@
 //! The owner thread: the only code that touches a `turso::Connection`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
@@ -16,6 +16,7 @@ use crate::tenant_db::blocking::block_on;
 use crate::tenant_db::error::TenantDbError;
 use crate::tenant_db::observe::{report_tx, TxEnd, TxReport, TxSite};
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
+use crate::tenant_db::stmt_cache::{self, StmtAdmission};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
 use crate::tenant_db::value::{Row, Value};
 use crate::tenant_schema::{migration_chain, TenantMigration};
@@ -47,12 +48,20 @@ pub(crate) struct Worker {
     gap_warn: Duration,
     stats: Arc<Stats>,
     faults: Arc<Faults>,
+    /// Which SQL reaches turso's prepared-statement cache for this connection.
+    admission: RefCell<StmtAdmission>,
+    schema_epoch: Arc<AtomicU64>,
+    /// Schema-changing SQL ran since the last transaction end.
+    schema_dirty: Cell<bool>,
 }
 
 /// Shared inputs for building any worker of one tenant.
 pub(crate) struct WorkerShared {
     pub(crate) stats: Arc<Stats>,
     pub(crate) faults: Arc<Faults>,
+    /// Bumped whenever a connection of this tenant changes the schema; keys
+    /// the statement caches (see `stmt_cache`).
+    pub(crate) schema_epoch: Arc<AtomicU64>,
 }
 
 /// Synchronous statement access inside a transaction closure. It runs on the
@@ -92,6 +101,18 @@ impl Tx<'_> {
 
 fn to_turso_params(params: &[Value]) -> Vec<turso::Value> {
     params.iter().map(Value::to_turso).collect()
+}
+
+/// Whether `sql` may change the schema: anything that is not row DML,
+/// transaction control or a plain query, except `PRAGMA`.
+fn changes_schema(sql: &str) -> bool {
+    !stmt_cache::cacheable_head(sql) && !stmt_cache::head_is(sql, "PRAGMA")
+}
+
+fn ends_transaction(sql: &str) -> bool {
+    ["COMMIT", "END", "ROLLBACK"]
+        .iter()
+        .any(|kw| stmt_cache::head_is(sql, kw))
 }
 
 fn path_str(path: &Path) -> Result<&str, TenantDbError> {
@@ -188,6 +209,9 @@ impl Worker {
             gap_warn: opts.tx_gap_warn,
             stats: Arc::clone(&shared.stats),
             faults: Arc::clone(&shared.faults),
+            admission: RefCell::new(StmtAdmission::default()),
+            schema_epoch: Arc::clone(&shared.schema_epoch),
+            schema_dirty: Cell::new(false),
         })
     }
 
@@ -196,7 +220,9 @@ impl Worker {
         if matches!(self.conn.is_autocommit(), Ok(true)) {
             return;
         }
-        if let Err(e) = block_on(self.conn.execute("ROLLBACK", ())) {
+        let rolled_back = block_on(self.conn.execute("ROLLBACK", ()));
+        self.flush_schema_epoch();
+        if let Err(e) = rolled_back {
             self.poison(format!("rollback failed: {e}"));
             return;
         }
@@ -414,34 +440,89 @@ impl Worker {
         }
     }
 
+    /// Prepare `sql`, reusing the connection's compiled program when the
+    /// admission policy allows. The returned statement is always fresh.
+    async fn prepare(&self, sql: &str) -> Result<turso::Statement, turso::Error> {
+        let epoch = self.schema_epoch.load(Ordering::Acquire);
+        let key = self.admission.borrow_mut().admit(sql, epoch);
+        match key {
+            Some(key) => self.conn.prepare_cached(key.as_ref()).await,
+            None => self.conn.prepare(sql).await,
+        }
+    }
+
+    /// Note SQL that may change the schema. turso reuses a cached program
+    /// across DDL on the same connection (`SELECT *` keeps its old column
+    /// list) and can fail the first run on another connection, so the cache
+    /// key epoch moves for every connection of the tenant: before the
+    /// statement, after it, and again when the enclosing transaction ends
+    /// (readers only see the change at commit).
+    fn schema_may_change(&self) {
+        self.schema_dirty.set(true);
+        self.schema_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Publish a schema change made earlier in the transaction that just ended.
+    fn flush_schema_epoch(&self) {
+        if self.schema_dirty.replace(false) {
+            self.schema_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn raw_execute(&self, sql: &str, params: &[Value]) -> Result<u64, TenantDbError> {
+        let ddl = changes_schema(sql);
+        if ddl {
+            self.schema_may_change();
+        }
         let started = Instant::now();
-        let result = block_on(self.conn.execute(sql, to_turso_params(params)))
-            .map_err(|e| TenantDbError::from_turso(&e));
+        let result = block_on(async {
+            let mut stmt = self.prepare(sql).await?;
+            stmt.execute(to_turso_params(params)).await
+        })
+        .map_err(|e| TenantDbError::from_turso(&e));
+        if ddl {
+            self.schema_may_change();
+        }
+        if ends_transaction(sql) {
+            self.flush_schema_epoch();
+        }
         self.warn_if_slow(started, sql);
         result
     }
 
     fn raw_batch(&self, sql: &str) -> Result<(), TenantDbError> {
+        // Batches are never cached and are used for DDL (migrations).
+        self.schema_may_change();
         let started = Instant::now();
         let result =
             block_on(self.conn.execute_batch(sql)).map_err(|e| TenantDbError::from_turso(&e));
+        self.schema_may_change();
         self.warn_if_slow(started, sql);
         result
     }
 
     fn raw_query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, TenantDbError> {
+        let ddl = changes_schema(sql);
+        if ddl {
+            self.schema_may_change();
+        }
         let started = Instant::now();
         let result = self.raw_query_inner(sql, params);
+        if ddl {
+            self.schema_may_change();
+        }
         self.warn_if_slow(started, sql);
         result
     }
 
     fn raw_query_inner(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, TenantDbError> {
         block_on(async {
-            let mut rows = self
-                .conn
-                .query(sql, to_turso_params(params))
+            let mut stmt = self
+                .prepare(sql)
+                .await
+                .map_err(|e| TenantDbError::from_turso(&e))?;
+            let mut rows = stmt
+                .query(to_turso_params(params))
                 .await
                 .map_err(|e| TenantDbError::from_turso(&e))?;
             let columns: Arc<[String]> = rows.column_names().into();
@@ -486,7 +567,9 @@ impl Worker {
             Err(e) => return Err(self.poison(format!("autocommit probe failed: {e}"))),
         }
         tracing::warn!(path = %self.path.display(), "tenant db connection left in a transaction; rolling back");
-        if let Err(e) = block_on(self.conn.execute("ROLLBACK", ())) {
+        let rolled_back = block_on(self.conn.execute("ROLLBACK", ()));
+        self.flush_schema_epoch();
+        if let Err(e) = rolled_back {
             return Err(self.poison(format!("rollback failed: {e}")));
         }
         match self.conn.is_autocommit() {
@@ -533,6 +616,7 @@ impl Worker {
         self.ensure_autocommit()?;
         let result = self.raw_execute(sql, params);
         self.ensure_autocommit()?;
+        self.flush_schema_epoch();
         result
     }
 
@@ -541,6 +625,7 @@ impl Worker {
         self.ensure_autocommit()?;
         let result = self.raw_query(sql, params);
         self.ensure_autocommit()?;
+        self.flush_schema_epoch();
         result
     }
 
@@ -622,6 +707,7 @@ impl Worker {
                 (Err(error.into()), TxEnd::Rollback)
             }
         };
+        self.flush_schema_epoch();
         if let Some(mut report) = report {
             report.hold = acquired.elapsed();
             report.statements = statements.get();

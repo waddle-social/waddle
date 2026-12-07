@@ -18,6 +18,7 @@ mod error;
 mod handle;
 mod observe;
 mod options;
+mod stmt_cache;
 mod template;
 mod tx;
 mod value;
