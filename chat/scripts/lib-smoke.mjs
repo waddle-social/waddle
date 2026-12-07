@@ -30,8 +30,7 @@ window.__mounted = mount(document.getElementById("app"), { serverUrl: "https://c
   .then(() => "ok", (e) => "error: " + e);`;
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url, "http://x");
-  const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
+  const path = normalize(decodeURIComponent((req.url ?? "/").split(/[?#]/)[0])).replace(/^(\.\.[/\\])+/, "");
   res.setHeader("Content-Security-Policy", CSP);
   if (path === "/" || path === "/index.html") {
     res.setHeader("Content-Type", "text/html");
@@ -98,8 +97,7 @@ try {
     if (result.error) failures.push(`WASM client failed to initialise: ${result.error}`);
   }
 
-  const wasm = requests.find((r) => /waddle_xmpp_client_wasm_bg-.*\.wasm$/.test(r.url));
-  if (!wasm) failures.push("the WASM client binary was never requested");
+  if (!requests.some((r) => /waddle_xmpp_client_wasm_bg-.*\.wasm$/.test(r.url))) failures.push("the WASM client binary was never requested");
   for (const r of requests.filter((r) => r.status >= 400)) failures.push(`${r.status} ${r.url}`);
 
   // Files the runtime reaches only during a call: every one must exist.
@@ -107,9 +105,8 @@ try {
   for (const need of ["audio-worklet-processor.js", "litert_wasm_internal.js", "litert_wasm_internal.wasm", "model_quant_1.tflite"]) {
     if (!noise.includes(need)) failures.push(`missing _waddle/noise-suppression/${need}`);
   }
-  for (const file of ["static/waddle-logo.svg", "static/favicon-32x32.png", "static/mediapipe", "static/backgrounds"]) {
-    await stat(join(root, file)).catch(() => failures.push(`missing ${file}`));
-  }
+  const statics = ["static/waddle-logo.svg", "static/favicon-32x32.png", "static/mediapipe", "static/backgrounds"];
+  await Promise.all(statics.map((file) => stat(join(root, file)).catch(() => failures.push(`missing ${file}`))));
 } finally {
   await browser.close();
   server.close();
