@@ -36,9 +36,15 @@ crates/waddle-server/src/ingress_uow/archive_dispatch.rs autocommit 1
 # These re-read the epoch row on a transaction that already carries the
 # typed handle; they cannot be reached with a bare transaction.
 
-# `record_receipt` takes `EnteredTransaction` and re-locks the epoch before
-# its insert.
-crates/waddle-server/src/ingress_substrate/authority.rs epoch-lock 1
+# `record_receipt` and the prepared writers `record_room_envelope_*`,
+# `advance_frontier_*` and `flush_checkpoint_*` take `EnteredTransaction`
+# and re-lock the epoch before their writes.
+crates/waddle-server/src/ingress_substrate/authority.rs epoch-lock 4
+
+# The prepared writers `record_message_*`, `resolve_alias_*`,
+# `insert_sm_ref_*`, `record_delivery_*` and `terminalize_message_*` take
+# `EnteredTransaction` and re-lock the epoch before their writes.
+crates/waddle-server/src/ingress_substrate/substrate.rs epoch-lock 5
 
 # The descendant repository's implementations take `EnteredTransaction` and
 # reinstall the proof (`install_epoch_proof`) before each canonical lock.
@@ -48,14 +54,22 @@ crates/waddle-server/src/ingress_uow/effect_descendants.rs epoch-lock 4
 # epoch lock and writes nothing.
 crates/waddle-server/src/ingress_substrate/substrate.rs begin 1
 
+# --- The epoch lock primitives ---------------------------------------------
+# The epoch primitives themselves: `acquire_epoch_lock_first` reads the row
+# through `read_live_epoch_for_share`, and
+# `acquire_supported_epoch_lock_first` adds the supported-epoch check on top
+# of `acquire_epoch_lock_first`. Each is the definition the entry and the
+# writers above call, composed in the module that owns the lock.
+crates/waddle-db/src/ingress_epoch.rs epoch-lock 2
+
 # --- Functions that take a bare transaction ---------------------------------
 # Writers of epoch-guarded relations take `EnteredTransaction` or an ingress
 # unit-of-work transaction. What remains is listed here.
 
-# Epoch prelock readers (six) and local timeout setters (two) in
+# Epoch prelock readers (three) and local timeout setters (two) in
 # `waddle-db`, which `typed_entry.rs` calls while opening a transaction before
 # `EnteredTransaction` exists.
-crates/waddle-db/src/ingress_epoch.rs bare-transaction 8
+crates/waddle-db/src/ingress_epoch.rs bare-transaction 5
 
 # Helpers remaining in `substrate.rs`: `install_gc_timeouts` and
 # `gc_retained_child_sql`, a catalog probe shared between the read-only
