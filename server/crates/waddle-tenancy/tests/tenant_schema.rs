@@ -19,6 +19,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "account_session_ending_replicas",
     "account_session_ending_requests",
     "attachments",
+    "audit_records",
     "auth_identities",
     "blocking_list",
     "call_sfu_bindings",
@@ -398,6 +399,107 @@ async fn raise_abort_triggers_reject_writes() {
     assert!(mutate.is_err(), "ordinal change must abort");
 }
 
+async fn assert_append_only_audit_records(db: &TenantDb) {
+    db.execute(
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, call_id, payload_json, correlation_id, trace_id) \
+         VALUES ('r1', 10, 'call', 'participant_joined', 'room@muc.a.example', 'room@muc.a.example', '{}', 'correlation', NULL)",
+        tenant_params![],
+    )
+    .await
+    .expect("append");
+
+    let changed = db
+        .execute(
+            "UPDATE audit_records SET occurred_at_ms = 20 WHERE record_id = 'r1'",
+            tenant_params![],
+        )
+        .await;
+    assert!(changed.is_err(), "audit records are immutable");
+
+    let replaced = db
+        .execute(
+            "INSERT OR REPLACE INTO audit_records (record_id, occurred_at_ms, kind, event_type, space_jid, payload_json, correlation_id) \
+             VALUES ('r1', 20, 'moderation', 'test', 'space@spaces.a.example', '{}', 'other')",
+            tenant_params![],
+        )
+        .await;
+    assert!(
+        replaced.is_err(),
+        "replacement must not bypass immutability"
+    );
+
+    let invalid_kind = db
+        .execute(
+            "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+             VALUES ('r2', 20, 'other', 'test', '{}', 'correlation')",
+            tenant_params![],
+        )
+        .await;
+    assert!(invalid_kind.is_err(), "only known kinds may be persisted");
+
+    let rows = db
+        .query(
+            "SELECT occurred_at_ms, kind, correlation_id FROM audit_records WHERE record_id = 'r1'",
+            tenant_params![],
+        )
+        .await
+        .expect("read original");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].i64(0).expect("time"), 10);
+    assert_eq!(rows[0].text(1).expect("kind"), "call");
+    assert_eq!(rows[0].text(2).expect("correlation"), "correlation");
+}
+
+#[tokio::test]
+async fn audit_records_are_immutable_and_per_tenant() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, b) = two_tenants(&dir).await;
+    assert_append_only_audit_records(&a).await;
+    assert_eq!(count(&a, "audit_records").await, 1);
+    assert_eq!(count(&b, "audit_records").await, 0);
+}
+
+#[tokio::test]
+async fn audit_records_are_scoped_to_calls_or_moderated_spaces() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _b) = two_tenants(&dir).await;
+    let space = "space@spaces.a.example";
+    let call = "call@muc.a.example";
+    // A DM report pertains to its reviewing space, with no room.
+    let insert = "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, space_jid, call_id, payload_json, correlation_id) \
+                  VALUES (?1, 10, ?2, 'test', ?3, ?4, '{}', 'correlation')";
+    db.execute(
+        insert,
+        tenant_params!["r1", "moderation", Some(space), None::<&str>],
+    )
+    .await
+    .expect("moderation without a room");
+    db.execute(
+        insert,
+        tenant_params!["r2", "call", None::<&str>, Some(call)],
+    )
+    .await
+    .expect("call without a room");
+
+    for (kind, space_jid, call_id) in [
+        ("call", None, None),
+        ("call", Some(space), Some(call)),
+        ("call", Some(space), None),
+        ("moderation", None, None),
+        ("moderation", Some(space), Some(call)),
+        ("moderation", None, Some(call)),
+    ] {
+        let result = db
+            .execute(insert, tenant_params!["r3", kind, space_jid, call_id])
+            .await;
+        assert!(
+            result.is_err(),
+            "invalid scope accepted: {kind}, {space_jid:?}, {call_id:?}"
+        );
+    }
+    assert_eq!(count(&db, "audit_records").await, 2);
+}
+
 /// The baseline as stamped version 1, before the federated room setting was
 /// removed (`git show a57f65485^:server/crates/waddle-tenancy/sql/tenant_baseline.sql`).
 const TENANT_BASELINE_V1_SQL: &str = include_str!("fixtures/tenant_baseline_v1.sql");
@@ -416,6 +518,9 @@ const TENANT_BASELINE_V4_SQL: &str = include_str!("fixtures/tenant_baseline_v4.s
 
 /// The baseline as stamped version 5, before durable call bindings.
 const TENANT_BASELINE_V5_SQL: &str = include_str!("fixtures/tenant_baseline_v5.sql");
+
+/// The baseline as stamped version 6, before the audit trail.
+const TENANT_BASELINE_V6_SQL: &str = include_str!("fixtures/tenant_baseline_v6.sql");
 
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
@@ -874,4 +979,81 @@ async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
     assert_eq!(count(&db, "call_sfu_bindings").await, 2);
     assert_eq!(count(&other, "call_sfu_providers").await, 0);
     assert_eq!(count(&other, "call_sfu_bindings").await, 0);
+}
+
+#[tokio::test]
+async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v6.db");
+    build_template(&old, TENANT_BASELINE_V6_SQL, 6)
+        .await
+        .expect("v6 template");
+    let v6 = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(6),
+    )
+    .await
+    .expect("open v6");
+    v6.execute(
+        "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
+        tenant_params![],
+    )
+    .await
+    .expect("existing room");
+    v6.close().await.expect("close v6");
+
+    let migrated = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate v6");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
+    assert_eq!(count(&migrated, "channels").await, 1);
+    assert_eq!(count(&migrated, "audit_records").await, 0);
+    assert_append_only_audit_records(&migrated).await;
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn failed_audit_migration_leaves_version_six_unchanged() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v6.db");
+    build_template(&old, TENANT_BASELINE_V6_SQL, 6)
+        .await
+        .expect("v6 template");
+    let v6 = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(6),
+    )
+    .await
+    .expect("open v6");
+    // A conflicting index causes the migration to fail after creating its table.
+    v6.execute(
+        "CREATE INDEX idx_audit_records_kind_time ON channels(id)",
+        tenant_params![],
+    )
+    .await
+    .expect("conflicting index");
+    let before = schema_shape(&v6).await;
+    v6.close().await.expect("close v6");
+
+    let failed = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await;
+    assert!(failed.is_err());
+    let reopened = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(6),
+    )
+    .await
+    .expect("rollback preserved v6");
+    assert_eq!(schema_shape(&reopened).await, before);
+    assert!(!table_names(&reopened)
+        .await
+        .contains(&"audit_records".to_owned()));
+    reopened.close().await.expect("close");
 }

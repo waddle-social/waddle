@@ -14,6 +14,37 @@ Records are immutable and only retention or tenant purge removes them. Record
 kind distinguishes call and moderation records so the read authorization layers
 in #3343 and #2036 can be implemented separately.
 
+The current `SfuService` mutates a synchronous, process-local registry. A
+post-transition audit callback cannot roll that mutation back on database
+failure, and registration does not necessarily mean that a participant joined
+the media provider. Moreover, #3302 owns the durable call-to-SFU binding
+required for recording the SFU on call start and attributing replacement/drain
+ends. The storage foundation deliberately does not attach an unaudited or
+best-effort lifecycle hook. Once the durable binding and transition boundary
+exist, append records in the same transaction that accepts each transition.
+`CallId` and its correlation key identify the reusable room name for a MUC
+call, not an individual incarnation. The durable binding must additionally
+provide the incarnation and stable event identities needed for crash replay;
+the storage API does not itself infer those identities from the room name.
+
+## Storage contract
+
+Schema version 7 introduces `audit_records`; ordinary producers have only an
+append operation taking their existing write transaction. The database rejects
+updates and replacement of existing IDs. Call queries select only the call
+kind; moderation queries select only the moderation kind and an exact space
+JID (the room JID is optional, e.g. for a DM report). These are storage
+operations, not permission checks. The owning runtime must already be resolved
+before a producer opens its transaction. The hourly retention pass visits only
+tenants with their own databases and deletes records strictly older than the
+365-day cutoff, in bounded batches.
+
+Like the other tenant migrations, the v6→v7 step and schema version stamp
+commit in one transaction. A failed migration leaves v6 intact. This is a
+forward-only migration: rolling back a deployed binary that expects schema v6
+requires restoring its pre-migration database snapshot, not deleting audit
+records or editing the version stamp.
+
 ## Implementation sequence
 
 1. Introduce the versioned tenant schema, typed audit records, transactional write

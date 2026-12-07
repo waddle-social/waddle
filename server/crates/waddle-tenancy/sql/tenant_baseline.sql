@@ -402,6 +402,21 @@ CREATE TABLE attachments (
 
 CREATE TABLE call_teardown_outbox (intent_id TEXT PRIMARY KEY, call_id TEXT NOT NULL, identity TEXT NULL CHECK (identity IS NULL OR identity <> ''), room_jid TEXT NULL CHECK (room_jid IS NULL OR room_jid <> ''), action TEXT NOT NULL CHECK (action IN ('remove_participant','retire_displaced_participant','delete_room','muji_presence_clear','muji_presence_clear_only','recheck_muc_authorization','muji_room_sweep','call_thread_end_retry')), generation INTEGER NULL CHECK (generation IS NULL OR generation > 0), occupant TEXT NULL CHECK (occupant IS NULL OR occupant <> ''), unbound_occupant TEXT NULL CHECK (unbound_occupant IS NULL OR unbound_occupant <> ''), room_sid TEXT NULL, participant_sid TEXT NULL, session_binding TEXT NULL CHECK (session_binding IS NULL OR session_binding <> ''), thread_id TEXT NULL CHECK (thread_id IS NULL OR thread_id <> ''), anchor_origin_id TEXT NULL CHECK (anchor_origin_id IS NULL OR anchor_origin_id <> ''), thread_started_at_ms INTEGER NULL, thread_ended_at_ms INTEGER NULL, producing_node TEXT NULL CHECK (producing_node IS NULL OR producing_node <> ''), status TEXT NOT NULL CHECK (status IN ('queued','in-progress','done','failed')), attempt_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NULL, next_attempt_at_ms INTEGER NULL, claimed_at_ms INTEGER NULL, claim_token TEXT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, binding_id TEXT NULL CHECK (binding_id IS NULL OR length(binding_id) > 0), expected_admission_ms INTEGER NULL CHECK (expected_admission_ms IS NULL OR expected_admission_ms >= 0), CHECK ((action = 'remove_participant' AND identity IS NOT NULL AND room_jid IS NULL) OR (action = 'retire_displaced_participant' AND identity IS NOT NULL AND room_jid IS NULL AND (participant_sid IS NULL OR participant_sid <> '') AND (participant_sid IS NOT NULL OR occupant IS NOT NULL)) OR (action = 'delete_room' AND identity IS NULL AND room_jid IS NULL AND participant_sid IS NULL) OR (action = 'muji_presence_clear' AND identity IS NOT NULL AND room_jid IS NOT NULL) OR (action = 'muji_presence_clear_only' AND identity IS NOT NULL AND room_jid IS NOT NULL AND participant_sid IS NULL) OR (action = 'recheck_muc_authorization' AND identity IS NOT NULL AND room_jid IS NOT NULL AND participant_sid IS NULL) OR (action = 'muji_room_sweep' AND identity IS NULL AND room_jid IS NOT NULL AND participant_sid IS NULL AND (room_sid IS NOT NULL OR (binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL))) OR (action = 'call_thread_end_retry' AND identity IS NULL AND room_jid IS NOT NULL AND participant_sid IS NULL AND thread_id IS NOT NULL AND anchor_origin_id IS NOT NULL AND thread_started_at_ms IS NOT NULL AND thread_ended_at_ms IS NOT NULL)), CHECK ((thread_id IS NULL AND anchor_origin_id IS NULL AND thread_started_at_ms IS NULL AND thread_ended_at_ms IS NULL) OR action = 'call_thread_end_retry'));
 
+CREATE TABLE audit_records (
+    record_id TEXT PRIMARY KEY NOT NULL CHECK (record_id <> ''),
+    occurred_at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('call', 'moderation')),
+    event_type TEXT NOT NULL CHECK (event_type <> ''),
+    room_jid TEXT NULL,
+    space_jid TEXT NULL,
+    call_id TEXT NULL,
+    payload_json TEXT NOT NULL CHECK (payload_json <> ''),
+    correlation_id TEXT NOT NULL CHECK (correlation_id <> ''),
+    trace_id TEXT NULL,
+    CHECK ((kind = 'call' AND call_id IS NOT NULL AND space_jid IS NULL)
+        OR (kind = 'moderation' AND call_id IS NULL AND space_jid IS NOT NULL))
+);
+
 CREATE TABLE channel_space_links (
             channel_jid TEXT PRIMARY KEY,
             space_jid TEXT NOT NULL,
@@ -1548,6 +1563,12 @@ CREATE INDEX account_session_ending_requests_requested ON account_session_ending
 
 CREATE INDEX idx_attachments_message_id ON attachments(message_id);
 
+CREATE INDEX idx_audit_records_kind_time ON audit_records (kind, occurred_at_ms, record_id);
+
+CREATE INDEX idx_audit_records_kind_space_time ON audit_records (kind, space_jid, occurred_at_ms, record_id);
+
+CREATE INDEX idx_audit_records_time ON audit_records (occurred_at_ms, record_id);
+
 CREATE INDEX idx_auth_identities_tenant_issuer_subject
     ON auth_identities (tenant_id, issuer, subject);
 
@@ -1960,6 +1981,21 @@ WHEN NOT EXISTS (
 )
 BEGIN
     SELECT RAISE(ABORT, 'waddle: owner rejection requires an undecided bound source');
+END;
+
+CREATE TRIGGER audit_records_insert_guard
+BEFORE INSERT ON audit_records
+WHEN EXISTS (
+    SELECT 1 FROM audit_records WHERE record_id = NEW.record_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'waddle: audit record cannot be replaced');
+END;
+
+CREATE TRIGGER audit_records_update_guard
+BEFORE UPDATE ON audit_records
+BEGIN
+    SELECT RAISE(ABORT, 'waddle: audit record is immutable');
 END;
 
 CREATE TRIGGER ingress_owner_rejections_update_guard
