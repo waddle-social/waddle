@@ -1074,7 +1074,7 @@ describe("the directory's home services", () => {
         mucService: directory.homeMucService.value,
         components: directory.homeComponents.value,
       });
-      expect(remoteMediaSource(message, home())).toBe("muc.example.com");
+      expect(remoteMediaSource(message, home())).toBeNull();
 
       report!({ mucService: null, components: ["muc.example.com", "calls.example.com"] });
       expect(directory.homeComponents.value).toEqual(["muc.example.com", "calls.example.com"]);
