@@ -20,8 +20,8 @@ use kube::runtime::{watcher, WatchStreamExt};
 use kube::Client;
 use tokio::sync::watch;
 use waddle_operator_crd::{
-    AuthzBackendKind, PostgresSourceMode, SecretProviderMode, SpiceDbSourceMode,
-    StorageBackendKind, WaddleServer, WaddleServerPhase, WaddleTenant,
+    AuthzBackendKind, PostgresSourceMode, SecretProviderMode, StorageBackendKind, WaddleServer,
+    WaddleServerPhase, WaddleTenant,
 };
 use waddle_operator_fsm::{Phase, RequeuePolicy};
 
@@ -156,7 +156,6 @@ pub async fn run_controller(
     let capabilities = external_crds::discover_capabilities(&client).await;
     tracing::info!(
         has_cnpg = capabilities.has_cnpg,
-        has_spicedb = capabilities.has_spicedb,
         eso_version = ?capabilities.eso_version,
         yolo_enabled = args.enable_yolo_mode,
         namespace = args.namespace.as_deref().unwrap_or("<all>"),
@@ -243,15 +242,6 @@ pub async fn run_controller(
         let cnpg_store = store.clone();
         controller = controller.watches_with(api, ar, watcher::Config::default(), move |obj| {
             map_cnpg(&obj, &cnpg_store)
-        });
-    }
-
-    if capabilities.has_spicedb {
-        let ar = external_crds::api_resource_spicedb();
-        let api = scoped_dynamic_api(&client, ns, &ar);
-        let sp_store = store.clone();
-        controller = controller.watches_with(api, ar, watcher::Config::default(), move |obj| {
-            map_spicedb(&obj, &sp_store)
         });
     }
 
@@ -562,28 +552,14 @@ fn ws_references_service(ws: &WaddleServer, svc_name: &str) -> bool {
                 && pg.external.as_ref().and_then(|e| e.service_name.as_deref()) == Some(svc_name)
         });
 
-    let authz_matches =
-        match ws.spec.authz.backend {
-            AuthzBackendKind::OpenFga => ws
-                .spec
-                .authz
-                .openfga
-                .as_ref()
-                .is_some_and(|fga| fga.service_name == svc_name),
-            AuthzBackendKind::SpiceDb => ws.spec.authz.spicedb.as_ref().is_some_and(|sp| match sp
-                .mode
-            {
-                SpiceDbSourceMode::SpiceDbOperator => sp.operator.as_ref().is_some_and(|op| {
-                    op.service_name.as_deref().unwrap_or(&op.cluster_name) == svc_name
-                }),
-                SpiceDbSourceMode::External => {
-                    sp.external
-                        .as_ref()
-                        .and_then(|ext| ext.service_name.as_deref())
-                        == Some(svc_name)
-                }
-            }),
-        };
+    let authz_matches = match ws.spec.authz.backend {
+        AuthzBackendKind::OpenFga => ws
+            .spec
+            .authz
+            .openfga
+            .as_ref()
+            .is_some_and(|fga| fga.service_name == svc_name),
+    };
 
     storage_matches || authz_matches
 }
@@ -608,35 +584,6 @@ fn map_cnpg(cluster: &DynamicObject, store: &Store<WaddleServer>) -> Vec<ObjectR
                             .cnpg
                             .as_ref()
                             .is_some_and(|c| c.cluster_name == cluster_name)
-                })
-        })
-        .map(|ws| ObjectRef::from_obj(ws.as_ref()))
-        .collect()
-}
-
-fn map_spicedb(
-    cluster: &DynamicObject,
-    store: &Store<WaddleServer>,
-) -> Vec<ObjectRef<WaddleServer>> {
-    let (Some(ns), Some(cluster_name)) = (
-        cluster.metadata.namespace.as_deref(),
-        cluster.metadata.name.as_deref(),
-    ) else {
-        return Vec::new();
-    };
-
-    store
-        .state()
-        .into_iter()
-        .filter(|ws| ws.metadata.namespace.as_deref() == Some(ns))
-        .filter(|ws| {
-            ws.spec.authz.backend == AuthzBackendKind::SpiceDb
-                && ws.spec.authz.spicedb.as_ref().is_some_and(|sp| {
-                    sp.mode == SpiceDbSourceMode::SpiceDbOperator
-                        && sp
-                            .operator
-                            .as_ref()
-                            .is_some_and(|op| op.cluster_name == cluster_name)
                 })
         })
         .map(|ws| ObjectRef::from_obj(ws.as_ref()))

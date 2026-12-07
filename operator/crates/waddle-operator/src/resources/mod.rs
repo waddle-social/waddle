@@ -32,7 +32,7 @@ pub use pdb::build_pdb;
 pub use pvc::build_pvc;
 pub use secret::{
     build_yolo_secret, fill_missing_yolo_keys, KEY_DEPLOYMENT_UUID, KEY_OCCUPANT_ID_SECRET,
-    KEY_SESSION_KEY, KEY_SPICEDB_PRESHARED_KEY,
+    KEY_SESSION_KEY,
 };
 pub use service::{build_headless_service, build_http_service, build_s2s_service};
 pub use service_account::build_service_account;

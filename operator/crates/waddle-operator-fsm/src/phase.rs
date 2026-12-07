@@ -7,7 +7,7 @@ use waddle_operator_crd::WaddleServerPhase;
 pub enum Phase {
     /// Initial state before the first observation pass.
     Initializing,
-    /// Waiting for external Postgres and/or SpiceDB dependencies before creating workloads.
+    /// Waiting for external Postgres and/or OpenFGA dependencies before creating workloads.
     Pending,
     /// Provisioning YOLO secrets or managed `ExternalSecret` before workload creation.
     Provisioning,
@@ -89,7 +89,7 @@ pub trait PhaseState: private::Sealed {
 /// Initial state marker before dependency inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Initializing;
-/// Pre-deployment waiting state marker until Postgres and SpiceDB are ready.
+/// Pre-deployment waiting state marker until Postgres and OpenFGA are ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pending;
 /// Secret provisioning state marker (YOLO generation or managed ESO sync).

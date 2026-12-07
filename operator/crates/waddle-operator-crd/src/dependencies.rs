@@ -88,8 +88,6 @@ pub enum AuthzBackendKind {
     /// OpenFGA HTTP API (`WADDLE_AUTHZ_BACKEND=openfga`).
     #[default]
     OpenFga,
-    /// SpiceDB gRPC API (`WADDLE_AUTHZ_BACKEND=spicedb`).
-    SpiceDb,
 }
 
 impl AuthzBackendKind {
@@ -98,7 +96,6 @@ impl AuthzBackendKind {
     pub const fn as_env_value(self) -> &'static str {
         match self {
             Self::OpenFga => "openfga",
-            Self::SpiceDb => "spicedb",
         }
     }
 }
@@ -132,20 +129,14 @@ pub struct OpenFgaDependencySpec {
 /// Pluggable authorization backend configuration for `WaddleServer`.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[x_kube(
-    cel,
-    validation = "(self.backend == 'OpenFga' && has(self.openfga) && !has(self.spicedb)) || (self.backend == 'SpiceDb' && has(self.spicedb) && !has(self.openfga))"
-)]
+#[x_kube(cel, validation = "self.backend == 'OpenFga' && has(self.openfga)")]
 pub struct AuthzSpec {
-    /// Authorization backend driver (`OpenFga` or `SpiceDb`).
+    /// Authorization backend driver (`OpenFga`).
     #[serde(default)]
     pub backend: AuthzBackendKind,
     /// OpenFGA dependency when `backend` is `OpenFga`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openfga: Option<OpenFgaDependencySpec>,
-    /// SpiceDB dependency when `backend` is `SpiceDb`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spicedb: Option<SpiceDbDependencySpec>,
 }
 
 /// KMS provider kind for the Waddle credential custody broker.
@@ -663,90 +654,6 @@ pub struct RestrictedRuntimeRolesSpec {
     pub attestor_schema: String,
 }
 
-/// Source mode for SpiceDB connectivity.
-#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SpiceDbSourceMode {
-    /// Observe an external `SpiceDBCluster` (`authzed.com/v1alpha1`).
-    #[default]
-    SpiceDbOperator,
-    /// Connect to a pre-existing SpiceDB endpoint and optional `Service`.
-    External,
-}
-
-/// SpiceDB dependency configuration (`WaddleServer` observes, never creates, SpiceDB).
-#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[x_kube(
-    cel,
-    validation = "(self.mode == 'SpiceDbOperator' && has(self.operator) && !has(self.external)) || (self.mode == 'External' && has(self.external) && !has(self.operator))"
-)]
-pub struct SpiceDbDependencySpec {
-    /// Selects how the SpiceDB endpoint and readiness are discovered.
-    #[serde(default)]
-    pub mode: SpiceDbSourceMode,
-
-    /// `SpiceDBCluster` reference when `mode` is `SpiceDbOperator`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator: Option<SpiceDbOperatorSource>,
-
-    /// Explicit endpoint configuration when `mode` is `External`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external: Option<ExternalSpiceDbSource>,
-}
-
-/// Reference to an AuthZed `SpiceDBCluster` in the same namespace.
-#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SpiceDbOperatorSource {
-    /// Name of the `authzed.com/v1alpha1` `SpiceDBCluster` resource in this namespace.
-    #[x_kube(validation = "size(self) > 0")]
-    pub cluster_name: String,
-
-    /// Optional Service name override (defaults to `clusterName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_name: Option<String>,
-
-    /// gRPC port exposed by the SpiceDB Service (default `50051`).
-    #[serde(default = "default_spicedb_port")]
-    pub port: u16,
-
-    /// Override `WADDLE_SPICEDB_INSECURE`. When unset, derived automatically from
-    /// `SpiceDBCluster.spec.config.tlsSecretName` (`true` when absent, `false` when set).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub insecure: Option<bool>,
-
-    /// Optional explicit Secret key override for `WADDLE_SPICEDB_PRESHARED_KEY`.
-    /// In ESO mode, defaults to the ESO target secret (`WADDLE_SPICEDB_PRESHARED_KEY`).
-    /// In YOLO mode, defaults to `SpiceDBCluster.spec.secretName` (`preshared_key`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preshared_key_secret_ref: Option<SecretKeyRef>,
-
-    /// Require `SpiceDBCluster` healthy status and >= 1 ready endpoint before leaving `Pending`.
-    #[serde(default = "default_true")]
-    pub require_ready: bool,
-}
-
-/// External SpiceDB endpoint specification in the same namespace.
-#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalSpiceDbSource {
-    /// Full gRPC URI for SpiceDB (e.g. `http://spicedb:50051` or `https://spicedb.internal:50051`).
-    #[x_kube(validation = "size(self) > 0")]
-    pub endpoint: String,
-
-    /// Controls `WADDLE_SPICEDB_INSECURE`.
-    #[serde(default)]
-    pub insecure: bool,
-
-    /// Optional same-namespace Kubernetes `Service` whose ready endpoints are verified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_name: Option<String>,
-
-    /// Optional explicit Secret key reference for `WADDLE_SPICEDB_PRESHARED_KEY`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preshared_key_secret_ref: Option<SecretKeyRef>,
-}
-
 fn default_turso_data_dir() -> String {
     "/var/lib/waddle/tenants".to_owned()
 }
@@ -797,10 +704,6 @@ const fn default_pg_port() -> u16 {
 
 fn default_ca_key() -> String {
     "ca.crt".to_owned()
-}
-
-const fn default_spicedb_port() -> u16 {
-    50051
 }
 
 const fn default_true() -> bool {

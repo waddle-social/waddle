@@ -6,8 +6,8 @@ use url::Url;
 use crate::dependencies::{
     AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerSpec, ExtensionCapabilityGrant,
     ExtensionModuleSpec, ExtensionObservationScopeKind, ExtensionsSpec, OpenFgaDependencySpec,
-    PostgresDependencySpec, PostgresSourceMode, RestrictedRuntimeSpec, SpiceDbDependencySpec,
-    SpiceDbSourceMode, StorageBackendKind, StorageSpec,
+    PostgresDependencySpec, PostgresSourceMode, RestrictedRuntimeSpec, StorageBackendKind,
+    StorageSpec,
 };
 use crate::identifiers::{
     DeploymentUuid, GitSha, ImageDigest, PgIdentifier, ResourceName, XmppDomain,
@@ -27,7 +27,6 @@ const RESERVED_OPERATOR_ENV_KEYS: &[&str] = &[
     "WADDLE_SESSION_KEY",
     "WADDLE_OCCUPANT_ID_SECRET",
     "WADDLE_DATABASE_URL",
-    "WADDLE_SPICEDB_PRESHARED_KEY",
     "WADDLE_OPENFGA_API_TOKEN",
     "WADDLE_SCW_KMS_AUTH_TOKEN",
     "WADDLE_VAULT_TOKEN",
@@ -701,17 +700,14 @@ fn validate_restricted_runtime(
 }
 
 fn validate_authz(authz: &AuthzSpec, violations: &mut Vec<ValidationViolation>) {
-    match (authz.backend, &authz.openfga, &authz.spicedb) {
-        (AuthzBackendKind::OpenFga, Some(openfga), None) => {
-            validate_openfga(openfga, violations);
+    match (authz.backend, &authz.openfga) {
+        (AuthzBackendKind::OpenFga, Some(openfga)) => validate_openfga(openfga, violations),
+        (AuthzBackendKind::OpenFga, None) => {
+            violations.push(ValidationViolation::InconsistentDiscriminatedSpec {
+                section: "spec.authz",
+                detail: "the openfga block is required",
+            });
         }
-        (AuthzBackendKind::SpiceDb, None, Some(spicedb)) => {
-            validate_spicedb(spicedb, violations);
-        }
-        _ => violations.push(ValidationViolation::InconsistentDiscriminatedSpec {
-            section: "spec.authz",
-            detail: "backend must match the populated openfga or spicedb block exclusively",
-        }),
     }
 }
 
@@ -755,50 +751,6 @@ fn validate_openfga(openfga: &OpenFgaDependencySpec, violations: &mut Vec<Valida
                 detail: "consistency must be 'higher_consistency' or 'minimize_latency'",
             });
         }
-    }
-}
-
-fn validate_spicedb(spicedb: &SpiceDbDependencySpec, violations: &mut Vec<ValidationViolation>) {
-    match (spicedb.mode, &spicedb.operator, &spicedb.external) {
-        (SpiceDbSourceMode::SpiceDbOperator, Some(op), None) => {
-            validate_resource_name(
-                &op.cluster_name,
-                "spec.authz.spicedb.operator.clusterName",
-                violations,
-            );
-            if let Some(svc) = op.service_name.as_deref() {
-                validate_resource_name(svc, "spec.authz.spicedb.operator.serviceName", violations);
-            }
-            if let Some(secret_ref) = &op.preshared_key_secret_ref {
-                validate_resource_name(
-                    &secret_ref.name,
-                    "spec.authz.spicedb.operator.presharedKeySecretRef.name",
-                    violations,
-                );
-            }
-        }
-        (SpiceDbSourceMode::External, None, Some(ext)) => {
-            if Url::parse(ext.endpoint.trim()).is_err() {
-                violations.push(ValidationViolation::InconsistentDiscriminatedSpec {
-                    section: "spec.authz.spicedb.external.endpoint",
-                    detail: "endpoint must be a valid URL",
-                });
-            }
-            if let Some(svc) = ext.service_name.as_deref() {
-                validate_resource_name(svc, "spec.authz.spicedb.external.serviceName", violations);
-            }
-            if let Some(secret_ref) = &ext.preshared_key_secret_ref {
-                validate_resource_name(
-                    &secret_ref.name,
-                    "spec.authz.spicedb.external.presharedKeySecretRef.name",
-                    violations,
-                );
-            }
-        }
-        _ => violations.push(ValidationViolation::InconsistentDiscriminatedSpec {
-            section: "spec.authz.spicedb",
-            detail: "mode must match the populated operator or external block exclusively",
-        }),
     }
 }
 
@@ -1324,11 +1276,10 @@ mod tests {
 
     use crate::dependencies::{
         AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerKmsSpec, BrokerSpec,
-        CloudNativePgSource, ExtensionsSpec, ExternalPostgresSource, ExternalSpiceDbSource,
-        OpenFgaDependencySpec, PostgresDependencySpec, PostgresSourceMode,
-        RestrictedRuntimeRolesSpec, RestrictedRuntimeSpec, ScalewayKmsSpec, SecretKeyRef,
-        SpiceDbDependencySpec, SpiceDbOperatorSource, SpiceDbSourceMode, StorageBackendKind,
-        StorageSpec, TursoStorageSpec,
+        CloudNativePgSource, ExtensionsSpec, ExternalPostgresSource, OpenFgaDependencySpec,
+        PostgresDependencySpec, PostgresSourceMode, RestrictedRuntimeRolesSpec,
+        RestrictedRuntimeSpec, ScalewayKmsSpec, SecretKeyRef, StorageBackendKind, StorageSpec,
+        TursoStorageSpec,
     };
     use crate::secrets::{
         EsoApiVersion, ExternalSecretsSpec, SecretProviderMode, SecretsSpec, YoloSecretsSpec,
@@ -1375,19 +1326,13 @@ mod tests {
                 }),
             },
             authz: AuthzSpec {
-                backend: AuthzBackendKind::SpiceDb,
-                openfga: None,
-                spicedb: Some(SpiceDbDependencySpec {
-                    mode: SpiceDbSourceMode::SpiceDbOperator,
-                    operator: Some(SpiceDbOperatorSource {
-                        cluster_name: "spicedb".to_owned(),
-                        service_name: None,
-                        port: 50051,
-                        insecure: None,
-                        preshared_key_secret_ref: None,
-                        require_ready: true,
-                    }),
-                    external: None,
+                backend: AuthzBackendKind::OpenFga,
+                openfga: Some(OpenFgaDependencySpec {
+                    service_name: "openfga".to_owned(),
+                    port: 8080,
+                    scheme: "http".to_owned(),
+                    auth_secret_ref: None,
+                    consistency: None,
                 }),
             },
             broker: None,
@@ -1453,7 +1398,6 @@ mod tests {
                 }),
                 consistency: Some("higher_consistency".to_owned()),
             }),
-            spicedb: None,
         };
         spec.broker = Some(BrokerSpec {
             enabled: true,
@@ -1567,13 +1511,13 @@ mod tests {
             "Postgres backend without postgres block must be rejected by CEL"
         );
 
-        let mut mismatched_authz = valid_turso_openfga_broker_spec();
-        mismatched_authz.authz.backend = AuthzBackendKind::SpiceDb;
+        let mut missing_openfga = valid_turso_openfga_broker_spec();
+        missing_openfga.authz.openfga = None;
         assert!(
-            WaddleServer::new("bad-authz", mismatched_authz)
+            WaddleServer::new("bad-authz", missing_openfga)
                 .validate_cel()
                 .is_err(),
-            "SpiceDb backend with openfga block must be rejected by CEL"
+            "OpenFga backend without openfga block must be rejected by CEL"
         );
     }
 
@@ -1794,22 +1738,18 @@ mod tests {
             }),
         };
         spec.authz = AuthzSpec {
-            backend: AuthzBackendKind::SpiceDb,
-            openfga: None,
-            spicedb: Some(SpiceDbDependencySpec {
-                mode: SpiceDbSourceMode::External,
-                operator: None,
-                external: Some(ExternalSpiceDbSource {
-                    endpoint: "http://spicedb:50051".to_owned(),
-                    insecure: true,
-                    service_name: Some("spicedb".to_owned()),
-                    preshared_key_secret_ref: None,
-                }),
+            backend: AuthzBackendKind::OpenFga,
+            openfga: Some(OpenFgaDependencySpec {
+                service_name: "openfga".to_owned(),
+                port: 8080,
+                scheme: "http".to_owned(),
+                auth_secret_ref: None,
+                consistency: None,
             }),
         };
         assert!(
             validate_spec(&spec).is_ok(),
-            "YOLO single node with external postgres/spicedb should validate"
+            "YOLO single node with external postgres/openfga should validate"
         );
     }
 }

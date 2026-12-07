@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use k8s_openapi::ByteString;
 use serde_json::json;
 use waddle_operator::bindings::{
-    AuthzBinding, OpenFgaBinding, PostgresBinding, ResolvedRuntimeBindings, SpiceDbBinding,
-    StorageBinding,
+    AuthzBinding, OpenFgaBinding, PostgresBinding, ResolvedRuntimeBindings, StorageBinding,
 };
 use waddle_operator::external_crds::DiscoveredEsoVersion;
 use waddle_operator::resources::{
@@ -71,11 +70,8 @@ fn sample_eso_clustered_server() -> WaddleServer {
                 }
             },
             "authz": {
-                "backend": "SpiceDb",
-                "spicedb": {
-                    "mode": "SpiceDbOperator",
-                    "operator": { "clusterName": "spicedb" }
-                }
+                "backend": "OpenFga",
+                "openfga": { "serviceName": "openfga" }
             },
             "secrets": {
                 "mode": "ExternalSecrets",
@@ -88,8 +84,7 @@ fn sample_eso_clustered_server() -> WaddleServer {
                         "refreshInterval": "30m",
                         "remoteRefs": {
                             "sessionKey": { "key": "waddle/prod", "property": "session_key" },
-                            "occupantIdSecret": { "key": "waddle/prod", "property": "occupant_id" },
-                            "spicedbPresharedKey": { "key": "waddle/prod", "property": "spicedb_psk" }
+                            "occupantIdSecret": { "key": "waddle/prod", "property": "occupant_id" }
                         }
                     },
                     "apnsSecretRef": {
@@ -143,11 +138,10 @@ fn deployment_and_companion_manifests_match_waddle_server_contracts() {
         storage: StorageBinding::Postgres(PostgresBinding::RestrictedRuntime {
             spec: Box::new(rr),
         }),
-        authz: AuthzBinding::SpiceDb(SpiceDbBinding {
-            endpoint: "http://spicedb:50051".to_owned(),
-            insecure: true,
-            preshared_key_secret_name: "waddle-prod-runtime-secrets".to_owned(),
-            preshared_key_secret_key: "WADDLE_SPICEDB_PRESHARED_KEY".to_owned(),
+        authz: AuthzBinding::OpenFga(OpenFgaBinding {
+            endpoint: "http://openfga:8080".to_owned(),
+            consistency: "higher_consistency".to_owned(),
+            auth_secret_ref: None,
         }),
         runtime_secret_name: "waddle-prod-runtime-secrets".to_owned(),
         extra_secret_refs: vec!["waddle-extra-env".to_owned()],
@@ -185,8 +179,8 @@ fn deployment_and_companion_manifests_match_waddle_server_contracts() {
     );
     assert!(!cm_data.contains_key("WADDLE_DB_DRIVER"));
     assert_eq!(
-        cm_data.get("WADDLE_SPICEDB_INSECURE").map(String::as_str),
-        Some("true")
+        cm_data.get("WADDLE_AUTHZ_BACKEND").map(String::as_str),
+        Some("openfga")
     );
     assert_eq!(
         cm_data.get("WADDLE_S2S_CONFIG_FILE").map(String::as_str),
@@ -432,11 +426,8 @@ fn managed_external_secret_and_yolo_secret_preserve_keys_and_redact() {
                 }
             },
             "authz": {
-                "backend": "SpiceDb",
-                "spicedb": {
-                    "mode": "SpiceDbOperator",
-                    "operator": { "clusterName": "spicedb" }
-                }
+                "backend": "OpenFga",
+                "openfga": { "serviceName": "openfga" }
             },
             "secrets": { "mode": "Yolo" }
         }
@@ -682,10 +673,6 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
         data.get("WADDLE_TENANTS_DIR").map(String::as_str),
         Some(TENANTS_MOUNT_PATH)
     );
-    assert!(
-        !data.contains_key("WADDLE_SPICEDB_ENDPOINT"),
-        "OpenFGA mode must not emit SpiceDB endpoint"
-    );
 
     let tenants_cm = build_tenants_config_map(&ws).expect("tenants cm");
     assert_eq!(tenants_cm.metadata.name.as_deref(), Some("waddle-tenants"));
@@ -705,10 +692,6 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
     assert!(
         !env_map.contains_key("WADDLE_DATABASE_URL"),
         "Turso mode emits no WADDLE_DATABASE_URL"
-    );
-    assert!(
-        !env_map.contains_key("WADDLE_SPICEDB_PRESHARED_KEY"),
-        "OpenFGA mode must not emit WADDLE_SPICEDB_PRESHARED_KEY"
     );
     assert_eq!(
         env_map["WADDLE_OPENFGA_API_TOKEN"]

@@ -87,7 +87,7 @@ pub struct WaddleServerSpec {
     /// Pluggable storage backend (`Turso` local per-tenant DBs or external `Postgres`).
     pub storage: StorageSpec,
 
-    /// Pluggable authorization backend (`OpenFga` or `SpiceDb`).
+    /// Pluggable authorization backend (`OpenFga`).
     pub authz: AuthzSpec,
 
     /// Optional credential custody and inference egress broker configuration.
@@ -249,7 +249,7 @@ pub struct DependencyStatusSummary {
 pub struct DependenciesStatus {
     /// Observed storage backend readiness (`Turso` local storage or external `Postgres`).
     pub storage: DependencyStatusSummary,
-    /// Observed authorization backend readiness (`OpenFga` or `SpiceDb`).
+    /// Observed authorization backend readiness (`OpenFga`).
     pub authz: DependencyStatusSummary,
     /// Observed runtime secrets readiness.
     pub secrets: DependencyStatusSummary,

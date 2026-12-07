@@ -350,13 +350,6 @@ fn build_env(
     ];
 
     match &bindings.authz {
-        AuthzBinding::SpiceDb(sp) => {
-            env.push(secret_env_var(
-                secret::KEY_SPICEDB_PRESHARED_KEY,
-                &sp.preshared_key_secret_name,
-                &sp.preshared_key_secret_key,
-            ));
-        }
         AuthzBinding::OpenFga(fga) => {
             if let Some((sec_name, sec_key)) = &fga.auth_secret_ref {
                 env.push(secret_env_var(
