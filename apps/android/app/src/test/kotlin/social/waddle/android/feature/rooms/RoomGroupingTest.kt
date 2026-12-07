@@ -108,6 +108,19 @@ class RoomGroupingTest {
     }
 
     @Test
+    fun `the account's own rooms sit under its server's heading`() {
+        val grouped = groupRooms(listOf(home("random"), remote("chat")), emptyList())
+
+        val keys = roomListItemsOf(grouped, homeDomain = "rawkode.chat").map { it.key }
+
+        assertEquals(
+            listOf("server:rawkode.chat", "room:random@muc.rawkode.chat", "server:waddle.social"),
+            keys.take(3),
+        )
+        assertEquals(listOf("room:random@muc.rawkode.chat"), roomListItemsOf(grouped).map { it.key }.take(1))
+    }
+
+    @Test
     fun `groups flatten to a heading per server and Space, with each card's ends marked`() {
         val general = space("general", "General", "chat@muc.waddle.social", "lounge@muc.waddle.social")
         val grouped = groupRooms(
