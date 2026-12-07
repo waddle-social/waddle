@@ -38,6 +38,15 @@ export function waddleEmitAssets() {
       );
       return imports.length ? { code: `${imports.join("\n")}\n${out}`, map: null } : null;
     },
+    // Rolldown writes `new URL("./x", import.meta.url)` as
+    // `new URL("./x", "" + import.meta.url)`, which a consuming Vite build no
+    // longer recognises as an asset reference: the file is never re-emitted and
+    // the URL points at nothing. Restore the plain form.
+    renderChunk(code) {
+      return code.includes('"" + import.meta.url')
+        ? { code: code.replaceAll('"" + import.meta.url', "import.meta.url"), map: null }
+        : null;
+    },
     load(id) {
       if (!id.startsWith("\0waddle-asset:")) return null;
       const file = id.slice("\0waddle-asset:".length);
