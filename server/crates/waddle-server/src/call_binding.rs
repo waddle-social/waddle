@@ -10,6 +10,7 @@ use waddle_sfu::{ApiKey, CallId, WebsocketUrl};
 
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
+use crate::server::tenant_sfu::{validate_dedicated_sfu_spec, validate_sfu_endpoint};
 
 /// Tenant-local, non-secret identity of a physical SFU endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,20 +71,9 @@ impl ProviderDescriptor {
     }
 
     pub fn dedicated(spec: &TenantSfuSpec) -> Result<Self, CallBindingError> {
-        let endpoint = validated_endpoint(&spec.ws_url, ProviderKind::Dedicated)?;
-        let api_key = nonempty_key(&spec.api_key)?;
-        if spec.turn_host.trim().is_empty()
-            || !plain_file_name(&spec.api_secret_file)
-            || !plain_file_name(&spec.turn_shared_secret_file)
-            || spec
-                .webhook_secret_file
-                .as_ref()
-                .is_some_and(|name| !plain_file_name(name))
-            || spec.turn_tls_port == Some(0)
-            || spec.turn_udp_port == Some(0)
-        {
-            return Err(CallBindingError::InvalidDescriptor);
-        }
+        let endpoint =
+            validate_dedicated_sfu_spec(spec).map_err(|_| CallBindingError::InvalidDescriptor)?;
+        let api_key = spec.api_key.trim().to_owned();
         let mut spec = spec.clone();
         spec.ws_url = endpoint.as_str().to_owned();
         spec.api_key = api_key.clone();
@@ -117,21 +107,8 @@ impl ProviderDescriptor {
 }
 
 fn validated_endpoint(raw: &str, kind: ProviderKind) -> Result<WebsocketUrl, CallBindingError> {
-    let url: url::Url = raw
-        .parse()
-        .map_err(|_| CallBindingError::InvalidDescriptor)?;
-    // Never persist userinfo, query parameters or a fragment: they may carry
-    // credentials, and none is part of a LiveKit service endpoint's identity.
-    if url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || (kind == ProviderKind::Dedicated && url.scheme() != "wss")
-    {
-        return Err(CallBindingError::InvalidDescriptor);
-    }
-    WebsocketUrl::try_new(url).map_err(|_| CallBindingError::InvalidDescriptor)
+    validate_sfu_endpoint(raw, kind == ProviderKind::Dedicated)
+        .map_err(|_| CallBindingError::InvalidDescriptor)
 }
 
 fn nonempty_key(key: &str) -> Result<String, CallBindingError> {
@@ -139,10 +116,6 @@ fn nonempty_key(key: &str) -> Result<String, CallBindingError> {
         return Err(CallBindingError::InvalidDescriptor);
     }
     Ok(key.trim().to_owned())
-}
-
-fn plain_file_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

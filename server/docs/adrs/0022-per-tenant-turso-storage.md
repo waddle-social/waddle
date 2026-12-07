@@ -133,6 +133,7 @@ update the fixture to the previous baseline with each bump.
 | 1 | consolidated baseline |
 | 2 | drops `channels.federated` and `s2s_federated_spaces` (federated room setting removed, #3284) |
 | 3 | adds `channels.room_secret_hash` (password-protected rooms, XEP-0045 §7.2.1) |
+| 4 | adds `call_sfu_providers` and `call_sfu_bindings` (durable SFU identity and call incarnations, #3302) |
 
 ## Gate results (turso 0.8.4, `waddle-tenancy/tests/turso_gate.rs`)
 

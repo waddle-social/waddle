@@ -570,17 +570,37 @@ fn an_unchanged_or_rotated_sfu_block_keeps_its_registry_until_endpoint_replaceme
 }
 
 #[tokio::test]
-async fn a_secret_only_rotation_is_loaded_on_a_full_scan_without_losing_calls() {
+async fn a_secret_only_rotation_keeps_other_tenants_serving_during_a_secret_outage() {
     let secrets = tempfile::tempdir().expect("secrets");
     let manifests_dir = tempfile::tempdir().expect("manifests");
     secrets_for_a(secrets.path());
+    const B_SECRET: &str = "tenant-b-api-secret-0123456789-abcd";
+    write_secret(secrets.path(), "b.example", "api-secret", B_SECRET);
+    write_secret(
+        secrets.path(),
+        "b.example",
+        "turn-secret",
+        "tenant-b-turn-secret",
+    );
     let manifest = json!({"tenantId":"a.example", "admins":[], "hostnames":["chat.a.example"], "calls":{"sfu":sfu_block()}});
     std::fs::write(
         manifests_dir.path().join("a.example.json"),
         manifest.to_string(),
     )
     .expect("manifest");
-    let specs = [serde_json::from_value(manifest).expect("spec")];
+    let mut b_sfu = sfu_block();
+    b_sfu["wsUrl"] = json!("wss://livekit.b.example");
+    b_sfu["apiKey"] = json!("APItenantB");
+    let b_manifest = json!({"tenantId":"b.example", "admins":[], "hostnames":["chat.b.example"], "calls":{"sfu":b_sfu}});
+    std::fs::write(
+        manifests_dir.path().join("b.example.json"),
+        b_manifest.to_string(),
+    )
+    .expect("manifest b");
+    let specs = [
+        serde_json::from_value(manifest).expect("spec"),
+        serde_json::from_value(b_manifest).expect("spec b"),
+    ];
     let (resolver, rejected) = resolver(secrets.path(), &specs);
     assert!(rejected.is_empty());
     let mut reloader = TenantsReloader::new(manifests_dir.path().to_path_buf(), None);
@@ -592,9 +612,18 @@ async fn a_secret_only_rotation_is_loaded_on_a_full_scan_without_losing_calls() 
     let router = router(&shared, &resolver);
     let room = call("room@muc.a.example");
     let alice = identity("alice@a.example/web");
+    let b_room = call("room@muc.b.example");
+    let bob = identity("bob@b.example/web");
     router.register_call_participant(&room, &alice);
+    router.register_call_participant(&b_room, &bob);
+    let b_provider = resolver
+        .for_room(CallRoomOwner::parse(b_room.as_str()).as_ref())
+        .expect("b provider");
     let rotated = "tenant-a-rotated-secret-0123456789-";
     write_secret(secrets.path(), "a.example", "api-secret", rotated);
+    // A kubelet secret symlink swap may leave another tenant's file
+    // temporarily unreadable. Secret refresh must not evict that tenant.
+    std::fs::remove_file(secrets.path().join("b.example/api-secret")).expect("temporary outage");
     assert!(matches!(
         reloader
             .reconcile(true, &resolver, None, None)
@@ -608,6 +637,41 @@ async fn a_secret_only_rotation_is_loaded_on_a_full_scan_without_losing_calls() 
         .expect("rotated token");
     assert!(claims(token.jwt.as_str(), rotated).is_some());
     assert!(claims(token.jwt.as_str(), A_SECRET).is_none());
+    assert!(resolver.tenant_for_account_domain("b.example").is_some());
+    assert!(router.has_call_participant(&b_room, &bob));
+    let token = router
+        .issue_join_token(&b_room, &bob, MediaCapabilities::direct_call_peer())
+        .expect("b still uses its accepted credentials");
+    assert!(claims(token.jwt.as_str(), B_SECRET).is_some());
+    let still_b = resolver
+        .for_room(CallRoomOwner::parse(b_room.as_str()).as_ref())
+        .expect("b retained");
+    assert!(Arc::ptr_eq(&b_provider, &still_b));
+
+    // A later valid scan applies B's own rotation, without replacing the
+    // SFU or re-publishing A's previous credentials.
+    const B_ROTATED: &str = "tenant-b-rotated-secret-0123456789-";
+    write_secret(secrets.path(), "b.example", "api-secret", B_ROTATED);
+    assert!(matches!(
+        reloader
+            .reconcile(true, &resolver, None, None)
+            .await
+            .expect("b recovers"),
+        TenantsReloadOutcome::Reloaded { .. }
+    ));
+    assert!(router.has_call_participant(&b_room, &bob));
+    let recovered_b = resolver
+        .for_room(CallRoomOwner::parse(b_room.as_str()).as_ref())
+        .expect("b recovered");
+    assert!(Arc::ptr_eq(&b_provider, &recovered_b));
+    let token = router
+        .issue_join_token(&b_room, &bob, MediaCapabilities::direct_call_peer())
+        .expect("b rotated token");
+    assert!(claims(token.jwt.as_str(), B_ROTATED).is_some());
+    let token = router
+        .issue_join_token(&room, &alice, MediaCapabilities::direct_call_peer())
+        .expect("a unchanged token");
+    assert!(claims(token.jwt.as_str(), rotated).is_some());
     assert_eq!(
         reloader
             .reconcile(true, &resolver, None, None)
@@ -615,4 +679,83 @@ async fn a_secret_only_rotation_is_loaded_on_a_full_scan_without_losing_calls() 
             .expect("unchanged"),
         TenantsReloadOutcome::Unchanged
     );
+}
+
+#[test]
+fn nonsecret_sfu_fields_are_validated_identically_before_loading_or_persisting_credentials() {
+    use waddle_server::call_binding::ProviderDescriptor;
+    use waddle_server::server::tenant_sfu::sfu_config_from_spec;
+
+    let secrets = tempfile::tempdir().expect("secrets");
+    secrets_for_a(secrets.path());
+    let tenant = TenantId::parse("a.example").expect("tenant");
+    let environment = TenantSfuEnvironment::new(Some(secrets.path().to_path_buf()));
+    for (field, value, expected) in [
+        (
+            "wsUrl",
+            json!("wss://user:password@livekit.a.example"),
+            InvalidTenantSfu::WsUrl,
+        ),
+        (
+            "wsUrl",
+            json!("wss://livekit.a.example?key=secret"),
+            InvalidTenantSfu::WsUrl,
+        ),
+        (
+            "wsUrl",
+            json!("wss://livekit.a.example#fragment"),
+            InvalidTenantSfu::WsUrl,
+        ),
+        (
+            "turnTlsPort",
+            json!(0),
+            InvalidTenantSfu::TurnPort {
+                field: "turnTlsPort",
+            },
+        ),
+        (
+            "turnUdpPort",
+            json!(0),
+            InvalidTenantSfu::TurnPort {
+                field: "turnUdpPort",
+            },
+        ),
+        (
+            "apiSecretFile",
+            json!("../outside"),
+            InvalidTenantSfu::SecretFileName {
+                field: "apiSecretFile",
+            },
+        ),
+        (
+            "webhookSecretFile",
+            json!(".."),
+            InvalidTenantSfu::SecretFileName {
+                field: "webhookSecretFile",
+            },
+        ),
+        (
+            "turnSharedSecretFile",
+            json!("x/y"),
+            InvalidTenantSfu::SecretFileName {
+                field: "turnSharedSecretFile",
+            },
+        ),
+    ] {
+        let mut block = sfu_block();
+        block[field] = value;
+        let spec = serde_json::from_value(block).expect("spec");
+        assert_eq!(
+            sfu_config_from_spec(&environment, &tenant, &spec).expect_err("invalid manifest"),
+            expected
+        );
+        assert!(
+            ProviderDescriptor::dedicated(&spec).is_err(),
+            "{field} must not persist"
+        );
+    }
+    let spec = serde_json::from_value(sfu_block()).expect("valid spec");
+    let config = sfu_config_from_spec(&environment, &tenant, &spec).expect("valid config");
+    let descriptor = ProviderDescriptor::dedicated(&spec).expect("valid descriptor");
+    assert_eq!(&config.ws_url, descriptor.endpoint());
 }

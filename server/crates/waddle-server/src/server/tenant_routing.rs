@@ -718,7 +718,21 @@ impl TenantHostResolver {
 
     /// Atomically replace the active routing table.
     pub fn replace_table(&self, next: TenantRoutingTable) {
+        self.publish_table(next, None);
+    }
+
+    /// Publish a candidate derived from an accepted snapshot only if that
+    /// snapshot still serves. In particular a credential-only scan cannot
+    /// restore a tenant removed by a concurrent manifest publication.
+    fn publish_table(
+        &self,
+        next: TenantRoutingTable,
+        expected: Option<&Arc<TenantRoutingTable>>,
+    ) -> bool {
         if let Ok(mut guard) = self.table.write() {
+            if expected.is_some_and(|expected| !Arc::ptr_eq(&guard, expected)) {
+                return false;
+            }
             // SFU key rotation is prepared while candidates are validated,
             // but the serving provider is changed only once this table is
             // actually accepted for publication.
@@ -728,11 +742,12 @@ impl TenantHostResolver {
             *guard = Arc::new(next);
         } else {
             error!("TenantHostResolver lock poisoned; refusing to recover poisoned state");
-            return;
+            return false;
         }
         self.publish_served_tenants();
         self.table_generation
             .send_modify(|generation| *generation = generation.wrapping_add(1));
+        true
     }
 
     /// The rooms `tenant_id` declares in the active routing table, or the
@@ -1579,36 +1594,55 @@ impl TenantHostResolver {
         }
     }
 
-    /// Secrets can rotate without changing the manifest bytes. A full scan
-    /// re-reads the files of currently serving SFUs and stages valid changes
-    /// through the same routing-table publication as a manifest update.
-    fn has_rotated_sfu_credentials(&self, set: &ManifestSet) -> bool {
-        if self
-            .reload_retry
-            .lock()
-            .map_or(true, |retry| retry.is_some())
-        {
-            return false;
-        }
-        let Ok(table) = self.snapshot() else {
-            return false;
+    /// Secrets can rotate without changing manifest bytes. Read the secret
+    /// references of the already accepted manifests, stage valid rotations
+    /// for the same endpoint, and preserve every other tenant unchanged.
+    /// A transient secret-file failure is not an instruction to remove a
+    /// serving tenant or select a different provider.
+    fn refresh_sfu_credentials(&self) -> TenantsReloadOutcome {
+        let Ok(previous) = self.snapshot() else {
+            return TenantsReloadOutcome::Unchanged;
         };
-        set.manifests.iter().any(|manifest| {
-            let Ok(tenant) = TenantId::parse(&manifest.tenant_id) else {
-                return false;
+        let mut next = (*previous).clone();
+        let mut changed = false;
+        for (tenant_id, serving) in &previous.sfus {
+            let Some(spec) = previous
+                .spec_of(tenant_id)
+                .and_then(|manifest| manifest.calls.as_ref())
+                .and_then(|calls| calls.sfu.as_ref())
+            else {
+                continue;
             };
-            let Some(previous) = table.sfus.get(&tenant) else {
-                return false;
+            let config = match sfu_config_from_spec(&self.sfu_environment, tenant_id, spec) {
+                Ok(config) => config,
+                Err(error) => {
+                    warn!(%tenant_id, %error, "SFU credential refresh failed; keeping the accepted credentials");
+                    continue;
+                }
             };
-            let Some(spec) = manifest.calls.as_ref().and_then(|calls| calls.sfu.as_ref()) else {
-                return false;
-            };
-            // An invalid or temporarily absent file is not a successful
-            // rotation. An explicit manifest update still follows the existing
-            // validation/rejection path; a periodic scan retries valid files.
-            sfu_config_from_spec(&self.sfu_environment, &tenant, spec)
-                .is_ok_and(|config| !previous.runs(&config))
-        })
+            // The already accepted manifest cannot request a provider change.
+            if &config.ws_url != serving.sfu.service.ws_url() || serving.runs(&config) {
+                continue;
+            }
+            match build_dedicated_sfu(&self.sfu_environment, config, Some(serving)) {
+                Ok(rotated) => {
+                    next.sfus.insert(tenant_id.clone(), rotated);
+                    changed = true;
+                }
+                Err(error) => {
+                    warn!(%tenant_id, %error, "SFU credential rotation could not be prepared; keeping the accepted credentials");
+                }
+            }
+        }
+        let outcome = TenantsReloadOutcome::Reloaded {
+            host_count: next.host_count(),
+            tenant_count: next.tenant_ids().len(),
+        };
+        if changed && self.publish_table(next, Some(&previous)) {
+            outcome
+        } else {
+            TenantsReloadOutcome::Unchanged
+        }
     }
 
     /// Treat the directory whose digest is `digest` as not yet applied:
@@ -1886,9 +1920,6 @@ impl TenantsReloader {
         tenant_storage: Option<&dyn TenantStorageProvisioner>,
         permission_backend: Option<&Arc<dyn PermissionBackend>>,
     ) -> anyhow::Result<TenantsReloadOutcome> {
-        if full {
-            self.provisioned.clear();
-        }
         let scan = self.scanner.scan(&self.dir, full).await?;
         let current_digest = scan.as_ref().map(|scan| scan.digest);
         let not_due = resolver.reload_not_due(current_digest, self.last_digest);
@@ -1901,10 +1932,15 @@ impl TenantsReloader {
             resolver.clear_reload_retry();
             return Ok(TenantsReloadOutcome::Unchanged);
         };
-        let set = scan.into_set();
-        if not_due && !resolver.has_rotated_sfu_credentials(&set) {
-            return Ok(TenantsReloadOutcome::Unchanged);
+        if not_due {
+            // The bytes are unchanged and no manifest retry is due: publish
+            // credential updates in isolation, never re-provision tenants.
+            return Ok(resolver.refresh_sfu_credentials());
         }
+        if full {
+            self.provisioned.clear();
+        }
+        let set = scan.into_set();
         let digest = set.digest;
         match reload_manifest_set(
             &set,

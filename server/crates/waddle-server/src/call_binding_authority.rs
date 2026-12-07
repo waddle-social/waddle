@@ -4,7 +4,7 @@
 //! No provider is inferred from a participant's home or from an unverified
 //! provider observation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use jid::DomainPart;
@@ -12,8 +12,8 @@ use tokio::sync::Mutex;
 use waddle_sfu::{BindingRouteConflict, CallId, CallRoomOwner, SfuRouter, TenantSfu};
 
 use crate::call_binding::{
-    BindingEndReason, CallBinding, CallBindingError, CallBindingStore, ProviderDescriptor,
-    ProviderId, ProviderRecord, ProviderState,
+    BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
+    ProviderDescriptor, ProviderId, ProviderRecord, ProviderState,
 };
 use crate::db::{Database, DatabaseError};
 
@@ -45,7 +45,15 @@ pub struct CallBindingAuthority {
     muc_domain: Option<DomainPart>,
     // A single local authority serializes projection writes with transaction
     // acceptance. The database uniqueness constraints arbitrate replicas.
-    providers: Mutex<HashMap<ProviderId, Arc<TenantSfu>>>,
+    projection: Mutex<Projection>,
+}
+
+#[derive(Default)]
+struct Projection {
+    providers: HashMap<ProviderId, Arc<TenantSfu>>,
+    // Remember the names this tenant has projected so recovery can also
+    // reconcile calls absent from the current durable active-binding list.
+    calls: HashSet<CallId>,
 }
 
 impl CallBindingAuthority {
@@ -61,7 +69,7 @@ impl CallBindingAuthority {
             router,
             account_domain,
             muc_domain,
-            providers: Mutex::new(HashMap::new()),
+            projection: Mutex::new(Projection::default()),
         }
     }
 
@@ -106,7 +114,7 @@ impl CallBindingAuthority {
         if let Some((descriptor, handle)) = &selected {
             Self::check_provider(descriptor, handle)?;
         }
-        let mut providers = self.providers.lock().await;
+        let mut projection = self.projection.lock().await;
         let mut tx = self.db.begin_immediate().await?;
         let record = CallBindingStore::select_provider(
             &mut tx,
@@ -116,7 +124,8 @@ impl CallBindingAuthority {
         )
         .await?;
         if let (Some(record), Some((_, handle))) = (&record, &selected) {
-            if providers
+            if projection
+                .providers
                 .get(&record.id)
                 .is_some_and(|existing| !Arc::ptr_eq(&existing.service, &handle.service))
             {
@@ -127,7 +136,7 @@ impl CallBindingAuthority {
         }
         tx.commit().await?;
         if let (Some(record), Some((_, handle))) = (&record, selected) {
-            providers.insert(record.id, handle);
+            projection.providers.insert(record.id, handle);
         }
         Ok(record)
     }
@@ -139,43 +148,115 @@ impl CallBindingAuthority {
         &self,
         mut load: impl FnMut(&ProviderRecord) -> Option<Arc<TenantSfu>>,
     ) -> Result<(), CallBindingAuthorityError> {
-        let mut providers = self.providers.lock().await;
+        let mut projection = self.projection.lock().await;
         let bindings = self.store.active_bindings().await?;
+        let active_calls: HashSet<_> = bindings.iter().map(|binding| &binding.call_id).collect();
+        let stale_calls: Vec<_> = projection
+            .calls
+            .iter()
+            .filter(|call_id| !active_calls.contains(call_id))
+            .cloned()
+            .collect();
+        for call_id in stale_calls {
+            self.clear_cached(&call_id).await?;
+            projection.calls.remove(&call_id);
+        }
         // Reserve every incumbent first. Even a malformed/unavailable
         // retained credential cannot expose current-manifest fallback.
         for binding in &bindings {
             self.check_owner(&binding.call_id)?;
-            self.router
-                .install_unavailable_binding(binding.call_id.clone(), binding.id)?;
+            self.project_route(binding, None, &mut projection).await?;
         }
         for record in self.store.providers().await? {
-            if record.state == ProviderState::Retired || providers.contains_key(&record.id) {
+            if record.state == ProviderState::Retired
+                || projection.providers.contains_key(&record.id)
+            {
                 continue;
             }
             if let Some(handle) = load(&record) {
                 Self::check_provider(&record.descriptor, &handle)?;
-                providers.insert(record.id, handle);
+                projection.providers.insert(record.id, handle);
             }
         }
         for binding in bindings {
-            self.project(&binding, &providers)?;
+            self.project(&binding, &mut projection).await?;
         }
         Ok(())
     }
 
-    fn project(
+    async fn prove_terminal(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+    ) -> Result<(), CallBindingAuthorityError> {
+        if self
+            .store
+            .binding(id)
+            .await?
+            .is_some_and(|persisted| persisted.call_id == *call_id && persisted.end.is_some())
+        {
+            Ok(())
+        } else {
+            // An absent active row is not evidence that a projected
+            // incarnation ended; a missing or still-active terminal lookup
+            // fails closed instead of exposing a current-manifest route.
+            Err(CallBindingError::InvalidRecord.into())
+        }
+    }
+
+    async fn clear_cached(&self, call_id: &CallId) -> Result<(), CallBindingAuthorityError> {
+        let Some(cached) = self.router.binding_id(call_id) else {
+            return Ok(());
+        };
+        self.prove_terminal(call_id, cached).await?;
+        // Exact-ID release cannot remove a concurrently installed different
+        // incarnation. Refrain from accepting an unexpected concurrent route.
+        self.router.release_binding(call_id, cached);
+        if self.router.binding_id(call_id).is_some() {
+            return Err(CallBindingError::InvalidRecord.into());
+        }
+        Ok(())
+    }
+
+    async fn project_route(
         &self,
         binding: &CallBinding,
-        providers: &HashMap<ProviderId, Arc<TenantSfu>>,
+        handle: Option<Arc<TenantSfu>>,
+        projection: &mut Projection,
     ) -> Result<(), CallBindingAuthorityError> {
-        if let Some(handle) = providers.get(&binding.provider_id) {
+        if let Some(cached) = self
+            .router
+            .binding_id(&binding.call_id)
+            .filter(|id| *id != binding.id)
+        {
+            self.prove_terminal(&binding.call_id, cached).await?;
+            // Replacing a stale cached route must be atomic: releasing it
+            // before installing the new incumbent would momentarily expose
+            // the current-manifest fallback to synchronous router callers.
+            self.router.replace_ended_binding(
+                binding.call_id.clone(),
+                cached,
+                binding.id,
+                handle,
+            )?;
+        } else if let Some(handle) = handle {
             self.router
-                .install_binding(binding.call_id.clone(), binding.id, Arc::clone(handle))?;
+                .install_binding(binding.call_id.clone(), binding.id, handle)?;
         } else {
             self.router
                 .install_unavailable_binding(binding.call_id.clone(), binding.id)?;
         }
+        projection.calls.insert(binding.call_id.clone());
         Ok(())
+    }
+
+    async fn project(
+        &self,
+        binding: &CallBinding,
+        projection: &mut Projection,
+    ) -> Result<(), CallBindingAuthorityError> {
+        let handle = projection.providers.get(&binding.provider_id).cloned();
+        self.project_route(binding, handle, projection).await
     }
 
     /// Called only after the caller's signaling authorization is complete.
@@ -188,20 +269,23 @@ impl CallBindingAuthority {
         now_ms: i64,
     ) -> Result<CallBinding, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
-        let providers = self.providers.lock().await;
+        let mut projection = self.projection.lock().await;
         let mut tx = self.db.begin_immediate().await?;
         let binding = CallBindingStore::bind(&mut tx, call_id, now_ms).await?;
-        if !providers.contains_key(&binding.provider_id) {
+        if !projection.providers.contains_key(&binding.provider_id) {
             tx.rollback().await?;
             // Only an incumbent that survived rollback gets projected. A
             // failed fresh admission never reserves the call name.
             if let Some(incumbent) = self.store.active_binding(call_id).await? {
-                self.project(&incumbent, &providers)?;
+                self.project(&incumbent, &mut projection).await?;
+            } else {
+                self.clear_cached(call_id).await?;
+                projection.calls.remove(call_id);
             }
             return Err(CallBindingAuthorityError::ProviderUnavailable);
         }
         tx.commit().await?;
-        self.project(&binding, &providers)?;
+        self.project(&binding, &mut projection).await?;
         Ok(binding)
     }
 
@@ -212,12 +296,14 @@ impl CallBindingAuthority {
         call_id: &CallId,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
-        let providers = self.providers.lock().await;
+        let mut projection = self.projection.lock().await;
         let Some(binding) = self.store.active_binding(call_id).await? else {
+            self.clear_cached(call_id).await?;
+            projection.calls.remove(call_id);
             return Ok(None);
         };
-        self.project(&binding, &providers)?;
-        if !providers.contains_key(&binding.provider_id) {
+        self.project(&binding, &mut projection).await?;
+        if !projection.providers.contains_key(&binding.provider_id) {
             return Err(CallBindingAuthorityError::ProviderUnavailable);
         }
         Ok(Some(binding))
@@ -240,7 +326,7 @@ impl CallBindingAuthority {
         reason: BindingEndReason,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(&binding.call_id)?;
-        let _providers = self.providers.lock().await;
+        let mut projection = self.projection.lock().await;
         // The identity is immutable in SQL, so comparing the persisted row
         // before the CAS prevents a mismatched handle from ending another
         // call. The end CAS itself still decides concurrent termination.
@@ -257,8 +343,15 @@ impl CallBindingAuthority {
         let mut tx = self.db.begin_immediate().await?;
         let ended = CallBindingStore::end(&mut tx, binding.id, now_ms, reason).await?;
         tx.commit().await?;
-        if ended {
-            self.router.release_binding(&binding.call_id, binding.id);
+        if !ended {
+            self.prove_terminal(&binding.call_id, binding.id).await?;
+        }
+        // A remote authority may already have won the terminal CAS. The
+        // immutable persisted terminal row proves we can still release this
+        // exact stale local projection, never a newer incarnation.
+        self.router.release_binding(&binding.call_id, binding.id);
+        if self.router.binding_id(&binding.call_id).is_none() {
+            projection.calls.remove(&binding.call_id);
         }
         Ok(ended)
     }

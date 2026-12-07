@@ -1,9 +1,11 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration as StdDuration;
 
 use chrono::Duration;
 use jid::BareJid;
+use tokio::sync::Notify;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, DedicatedSfus, Identity, ListedRoom,
     ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant, MediaCapabilities, ObservedCallSids,
@@ -42,11 +44,23 @@ type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Sen
 struct ListingAdmin {
     rooms: Vec<(CallId, Identity)>,
     probed: Mutex<Vec<CallId>>,
+    list_gate: Mutex<Option<Arc<ListGate>>>,
+}
+
+#[derive(Default)]
+struct ListGate {
+    entered: Notify,
+    release: Notify,
 }
 
 impl LiveKitAdmin for ListingAdmin {
     fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
+            let gate = self.list_gate.lock().expect("listing fixture lock").take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
             Ok(self
                 .rooms
                 .iter()
@@ -97,6 +111,132 @@ impl LiveKitAdmin for ListingAdmin {
             })
         })
     }
+}
+
+#[tokio::test]
+async fn reconcile_skips_bindings_created_or_replaced_during_provider_listing() {
+    let reused = call("reused-during-list");
+    let fresh = call("bound-during-list");
+    let legacy = call("unbound-during-list");
+    let alice = identity("alice");
+    let bob = identity("bob");
+    let carol = identity("carol");
+    let gate = Arc::new(ListGate::default());
+    let admin = Arc::new(ListingAdmin {
+        rooms: vec![
+            (reused.clone(), alice.clone()),
+            (fresh.clone(), bob.clone()),
+            (legacy.clone(), carol.clone()),
+        ],
+        list_gate: Mutex::new(Some(gate.clone())),
+        ..ListingAdmin::default()
+    });
+    let sfu = provider("same-provider.test", admin.clone());
+    let dedicated = Arc::new(MutableDedicated::default());
+    dedicated.set(Some(sfu.clone()));
+    let router = Arc::new(SfuRouter::new((*sfu).clone(), dedicated));
+    let first = binding();
+    router
+        .install_binding(reused.clone(), first, sfu.clone())
+        .expect("old binding");
+    let pass_router = router.clone();
+    let pass =
+        tokio::spawn(async move { pass_router.reconcile_active_calls(Duration::zero()).await });
+    tokio::time::timeout(StdDuration::from_secs(5), gate.entered.notified())
+        .await
+        .expect("provider listing started");
+
+    // Even if the selected provider is unchanged, the previous listing
+    // did not observe the new call incarnations.
+    assert!(router.release_binding(&reused, first));
+    router
+        .install_binding(reused.clone(), binding(), sfu.clone())
+        .expect("successor on same provider");
+    router
+        .install_binding(fresh.clone(), binding(), sfu)
+        .expect("fresh binding");
+    gate.release.notify_one();
+    let summary = tokio::time::timeout(StdDuration::from_secs(5), pass)
+        .await
+        .expect("provider pass completed")
+        .expect("reconcile task");
+    assert_eq!(
+        summary.rooms_adopted, 1,
+        "only the unchanged legacy room is eligible"
+    );
+    assert!(!router.has_call_participant(&reused, &alice));
+    assert!(!router.has_call_participant(&fresh, &bob));
+    assert!(router.has_call_participant(&legacy, &carol));
+    let probes = admin.probed.lock().expect("probe fixture lock");
+    assert!(!probes.contains(&reused));
+    assert!(!probes.contains(&fresh));
+    assert!(probes.contains(&legacy));
+}
+
+#[test]
+fn authoritative_route_repair_compares_the_exact_ended_binding() {
+    let room = call("route-repair");
+    let stale = binding();
+    let ended = binding();
+    let successor = binding();
+    let shared = provider("shared.test", Arc::new(ListingAdmin::default()));
+    let old = provider("old.test", Arc::new(ListingAdmin::default()));
+    let new = provider("new.test", Arc::new(ListingAdmin::default()));
+    let router = SfuRouter::new((*shared).clone(), Arc::new(MutableDedicated::default()));
+    router
+        .install_binding(room.clone(), ended, old.clone())
+        .expect("cached ended binding");
+    assert!(router
+        .replace_ended_binding(room.clone(), stale, successor, Some(new.clone()))
+        .is_err());
+    assert_eq!(router.binding_id(&room), Some(ended));
+    router
+        .replace_ended_binding(room.clone(), ended, successor, None)
+        .expect("successor reservation replaces old route");
+    assert!(
+        router.webhook_secret_for_call(&room).is_none(),
+        "an unavailable successor never falls back"
+    );
+    router
+        .replace_ended_binding(room.clone(), ended, successor, Some(new.clone()))
+        .expect("idempotent repair resolves unavailable successor");
+    assert!(
+        router
+            .replace_ended_binding(room.clone(), ended, successor, Some(old.clone()))
+            .is_err(),
+        "same successor ID cannot change selected provider"
+    );
+    assert!(
+        router
+            .replace_ended_binding(room.clone(), ended, binding(), Some(old))
+            .is_err(),
+        "a late repair must not replace a different successor"
+    );
+    router
+        .replace_ended_binding(room.clone(), ended, successor, None)
+        .expect("idempotent unavailable observation does not demote live provider");
+    assert!(Arc::ptr_eq(
+        &router.bound_sfu(&room, successor).expect("exact successor"),
+        &new
+    ));
+    assert!(!router.release_binding(&room, ended));
+
+    let absent = call("not-cached");
+    let absent_successor = binding();
+    router
+        .replace_ended_binding(
+            absent.clone(),
+            binding(),
+            absent_successor,
+            Some(new.clone()),
+        )
+        .expect("uncached projection can accept the proven successor");
+    assert!(Arc::ptr_eq(
+        &router
+            .bound_sfu(&absent, absent_successor)
+            .expect("installed successor"),
+        &new
+    ));
 }
 
 fn call(room: &str) -> CallId {

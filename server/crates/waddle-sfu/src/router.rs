@@ -7,7 +7,7 @@
 //! bound provider never silently falls back to a replacement. Callers hold
 //! the router as their one `SfuService`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -102,6 +102,16 @@ impl BoundCallRoutes {
         binding_id: CallBindingId,
         sfu: Option<Arc<TenantSfu>>,
     ) -> Result<(), BindingRouteConflict> {
+        self.install_or_replace(call_id, binding_id, sfu, None)
+    }
+
+    fn install_or_replace(
+        &self,
+        call_id: CallId,
+        binding_id: CallBindingId,
+        sfu: Option<Arc<TenantSfu>>,
+        ended_id: Option<CallBindingId>,
+    ) -> Result<(), BindingRouteConflict> {
         match self.0.entry(call_id) {
             Entry::Vacant(entry) => {
                 entry.insert(BoundCallRoute {
@@ -112,6 +122,13 @@ impl BoundCallRoutes {
             }
             Entry::Occupied(mut entry) => {
                 let existing = entry.get();
+                if Some(existing.id) == ended_id {
+                    entry.insert(BoundCallRoute {
+                        id: binding_id,
+                        sfu,
+                    });
+                    return Ok(());
+                }
                 let provider_changed = match (&existing.sfu, &sfu) {
                     (Some(a), Some(b)) => !Arc::ptr_eq(&a.service, &b.service),
                     _ => false,
@@ -143,6 +160,23 @@ impl BoundCallRoutes {
         self.0
             .remove_if(call_id, |_, route| route.id == id)
             .is_some()
+    }
+
+    fn replace_ended(
+        &self,
+        call_id: CallId,
+        ended_id: CallBindingId,
+        new_id: CallBindingId,
+        sfu: Option<Arc<TenantSfu>>,
+    ) -> Result<(), BindingRouteConflict> {
+        if ended_id == new_id {
+            return Err(BindingRouteConflict {
+                call_id,
+                installed: ended_id,
+                proposed: new_id,
+            });
+        }
+        self.install_or_replace(call_id, new_id, sfu, Some(ended_id))
     }
 }
 
@@ -231,6 +265,19 @@ impl SfuRouter {
     /// Only remove the projection of the exact ended incarnation.
     pub fn release_binding(&self, call_id: &CallId, id: CallBindingId) -> bool {
         self.routes.release(call_id, id)
+    }
+
+    /// Replace a projection after the durable authority has proved the old
+    /// incarnation ended. Compare-and-set the route rather than releasing it
+    /// first, which would briefly expose the current-manifest fallback.
+    pub fn replace_ended_binding(
+        &self,
+        call_id: CallId,
+        ended_id: CallBindingId,
+        new_id: CallBindingId,
+        sfu: Option<Arc<TenantSfu>>,
+    ) -> Result<(), BindingRouteConflict> {
+        self.routes.replace_ended(call_id, ended_id, new_id, sfu)
     }
 
     /// A delayed event with a durable binding must not consult the secret
@@ -759,6 +806,16 @@ impl SfuReconciler for SfuRouter {
         grace: Duration,
         includes: Arc<dyn Fn(&CallId) -> bool + Send + Sync>,
     ) -> ReconcileFuture<'a> {
+        // The provider's async listings may outlive an incarnation. Capture
+        // exact IDs before any provider I/O and require each inclusion to
+        // still name the same incarnation, even when the SFU did not change.
+        let bindings_at_start: Arc<HashMap<_, _>> = Arc::new(
+            self.routes
+                .0
+                .iter()
+                .map(|route| (route.key().clone(), route.id))
+                .collect(),
+        );
         let providers = self.every_sfu();
         Box::pin(async move {
             let mut total = ReconcilePassSummary::default();
@@ -772,10 +829,19 @@ impl SfuReconciler for SfuRouter {
                 let routes = Arc::clone(&self.routes);
                 let service = Arc::clone(&provider.service);
                 let includes = Arc::clone(&includes);
+                let bindings_at_start = Arc::clone(&bindings_at_start);
                 let selected: Arc<dyn Fn(&CallId) -> bool + Send + Sync> = Arc::new(move |id| {
-                    includes(id)
-                        && selected_sfu(&shared, dedicated.as_ref(), &routes, id)
-                            .is_some_and(|sfu| Arc::ptr_eq(&sfu.service, &service))
+                    if !includes(id) {
+                        return false;
+                    }
+                    let selected = match routes.get(id) {
+                        Some(route) if bindings_at_start.get(id) == Some(&route.id) => route.sfu,
+                        None if !bindings_at_start.contains_key(id) => {
+                            Some(current_sfu(&shared, dedicated.as_ref(), id))
+                        }
+                        _ => None,
+                    };
+                    selected.is_some_and(|sfu| Arc::ptr_eq(&sfu.service, &service))
                 });
                 let pass = provider
                     .reconciler

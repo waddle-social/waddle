@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use jid::BareJid;
-use waddle_server::call_binding::{BindingEndReason, ProviderDescriptor};
-use waddle_server::call_binding_authority::CallBindingAuthority;
+use waddle_server::call_binding::{BindingEndReason, CallBindingError, ProviderDescriptor};
+use waddle_server::call_binding_authority::{CallBindingAuthority, CallBindingAuthorityError};
 use waddle_server::db::Database;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallId, CallRoomOwner, DedicatedSfus, Identity, LiveKitSfu,
@@ -192,4 +192,242 @@ async fn rehydration_never_routes_an_unavailable_old_provider_to_the_new_one() {
             .as_str(),
         "wss://old.example.test/"
     );
+}
+
+#[tokio::test]
+async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended() {
+    let db = Database::in_memory("binding-replicas").await.expect("db");
+    let (old_descriptor, old_a) = provider("wss://old.example.test/");
+    let (new_descriptor, new_a) = provider("wss://new.example.test/");
+    let (_, old_b) = provider("wss://old.example.test/");
+    let (_, new_b) = provider("wss://new.example.test/");
+    let router_a = Arc::new(SfuRouter::new((*new_a).clone(), Arc::new(NoDedicated)));
+    let router_b = Arc::new(SfuRouter::new((*new_b).clone(), Arc::new(NoDedicated)));
+    let authority_a = authority(db.clone(), Arc::clone(&router_a));
+    let authority_b = authority(db, Arc::clone(&router_b));
+    let room = call("room@muc.example.test");
+    authority_a
+        .select_current(Some((&old_descriptor, Arc::clone(&old_a))), 10, 50)
+        .await
+        .expect("select old");
+    let first = authority_a
+        .bind_authorized(&room, 11)
+        .await
+        .expect("initial binding");
+    authority_a
+        .select_current(Some((&new_descriptor, Arc::clone(&new_a))), 12, 50)
+        .await
+        .expect("replace");
+    authority_b
+        .recover(|record| {
+            if record.descriptor.endpoint() == old_b.service.ws_url() {
+                Some(Arc::clone(&old_b))
+            } else if record.descriptor.endpoint() == new_b.service.ws_url() {
+                Some(Arc::clone(&new_b))
+            } else {
+                None
+            }
+        })
+        .await
+        .expect("recover on second authority");
+
+    // A different process ends the old room and reuses its name on the
+    // replacement provider. This process still has the old projection.
+    assert!(authority_b
+        .end_confirmed(&first, 20, BindingEndReason::Completed)
+        .await
+        .expect("remote end"));
+    let second = authority_b
+        .bind_authorized(&room, 21)
+        .await
+        .expect("remote reuse");
+    assert_eq!(router_a.binding_id(&room), Some(first.id));
+    assert_ne!(first.id, second.id);
+    assert_eq!(
+        authority_a
+            .bind_authorized(&room, 22)
+            .await
+            .expect("incumbent on replica A"),
+        second
+    );
+    assert_eq!(router_a.binding_id(&room), Some(second.id));
+    let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
+    assert_eq!(
+        router_a
+            .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+            .expect("join")
+            .url
+            .as_str(),
+        "wss://new.example.test/"
+    );
+    assert!(!authority_a
+        .end_confirmed(&first, 23, BindingEndReason::Completed)
+        .await
+        .expect("stale end"));
+    assert_eq!(router_a.binding_id(&room), Some(second.id));
+
+    // A delayed end for this exact cached incarnation releases it even
+    // when another process has already won the durable terminal CAS.
+    assert!(authority_b
+        .end_confirmed(&second, 24, BindingEndReason::Completed)
+        .await
+        .expect("remote end"));
+    assert!(!authority_a
+        .end_confirmed(&second, 25, BindingEndReason::Completed)
+        .await
+        .expect("duplicate end"));
+    assert_eq!(router_a.binding_id(&room), None);
+
+    // Resolve also replaces a stale incumbent and clears it when the
+    // durable store proves that exact incarnation is terminal.
+    let third = authority_b
+        .bind_authorized(&room, 26)
+        .await
+        .expect("third call");
+    assert_eq!(
+        authority_a.resolve_existing(&room).await.expect("resolve"),
+        Some(third.clone())
+    );
+    assert!(authority_b
+        .end_confirmed(&third, 27, BindingEndReason::Completed)
+        .await
+        .expect("remote end"));
+    let fourth = authority_b
+        .bind_authorized(&room, 28)
+        .await
+        .expect("fourth call");
+    assert_eq!(router_a.binding_id(&room), Some(third.id));
+    assert_eq!(
+        authority_a
+            .resolve_existing(&room)
+            .await
+            .expect("resolve replacement"),
+        Some(fourth.clone())
+    );
+    assert_eq!(router_a.binding_id(&room), Some(fourth.id));
+    assert!(authority_b
+        .end_confirmed(&fourth, 29, BindingEndReason::Completed)
+        .await
+        .expect("remote end"));
+    assert_eq!(
+        authority_a
+            .resolve_existing(&room)
+            .await
+            .expect("resolve ended"),
+        None
+    );
+    assert_eq!(router_a.binding_id(&room), None);
+
+    // Recovery on an already-live replica must reconcile the same stale
+    // route, both when a new incumbent exists and when none exists.
+    let fifth = authority_b
+        .bind_authorized(&room, 30)
+        .await
+        .expect("fifth call");
+    authority_a.recover(|_| None).await.expect("project fifth");
+    assert_eq!(router_a.binding_id(&room), Some(fifth.id));
+    assert!(authority_b
+        .end_confirmed(&fifth, 31, BindingEndReason::Completed)
+        .await
+        .expect("remote end"));
+    let sixth = authority_b
+        .bind_authorized(&room, 32)
+        .await
+        .expect("sixth call");
+    authority_a
+        .recover(|_| None)
+        .await
+        .expect("replace stale during recovery");
+    assert_eq!(router_a.binding_id(&room), Some(sixth.id));
+    assert!(authority_b
+        .end_confirmed(&sixth, 33, BindingEndReason::Completed)
+        .await
+        .expect("remote end"));
+    authority_a
+        .recover(|_| None)
+        .await
+        .expect("clear stale during recovery");
+    assert_eq!(router_a.binding_id(&room), None);
+}
+
+#[tokio::test]
+async fn absent_durable_evidence_does_not_release_a_projected_call() {
+    let db = Database::in_memory("binding-no-terminal-proof")
+        .await
+        .expect("db");
+    let (_, provider) = provider("wss://provider.example.test/");
+    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let authority = authority(db, Arc::clone(&router));
+    let room = call("room@muc.example.test");
+    let unknown = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    router
+        .install_unavailable_binding(room.clone(), unknown)
+        .expect("install reservation");
+    assert!(authority.resolve_existing(&room).await.is_err());
+    assert_eq!(router.binding_id(&room), Some(unknown));
+}
+
+#[tokio::test]
+async fn disabling_a_provider_retains_only_incumbents_until_the_drain_cutoff() {
+    let db = Database::in_memory("binding-disabled").await.expect("db");
+    let (descriptor, old) = provider("wss://old.example.test/");
+    let (_, fallback) = provider("wss://fallback.example.test/");
+    let router = Arc::new(SfuRouter::new((*fallback).clone(), Arc::new(NoDedicated)));
+    let authority = authority(db, Arc::clone(&router));
+    authority
+        .select_current(Some((&descriptor, Arc::clone(&old))), 10, 50)
+        .await
+        .expect("select");
+    let room = call("room@muc.example.test");
+    let incumbent = authority.bind_authorized(&room, 11).await.expect("bind");
+    assert!(authority
+        .select_current(None, 20, 50)
+        .await
+        .expect("disable")
+        .is_none());
+    let fresh = call("fresh@muc.example.test");
+    assert!(matches!(
+        authority.bind_authorized(&fresh, 21).await,
+        Err(CallBindingAuthorityError::Store(
+            CallBindingError::NoAcceptingProvider
+        ))
+    ));
+    assert!(router.binding_id(&fresh).is_none());
+    assert_eq!(
+        authority
+            .bind_authorized(&room, 49)
+            .await
+            .expect("incumbent"),
+        incumbent
+    );
+    let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
+    assert_eq!(
+        router
+            .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+            .expect("join")
+            .url
+            .as_str(),
+        "wss://old.example.test/"
+    );
+    assert!(matches!(
+        authority.bind_authorized(&room, 50).await,
+        Err(CallBindingAuthorityError::Store(
+            CallBindingError::DrainDeadlineReached
+        ))
+    ));
+    assert_eq!(
+        authority.due_bindings(50).await.expect("due"),
+        vec![incumbent.clone()]
+    );
+    assert_eq!(router.binding_id(&room), Some(incumbent.id));
+    assert!(authority
+        .end_confirmed(&incumbent, 51, BindingEndReason::SfuDrained)
+        .await
+        .expect("end"));
+    assert!(authority
+        .due_bindings(51)
+        .await
+        .expect("due after end")
+        .is_empty());
+    assert!(router.binding_id(&room).is_none());
 }

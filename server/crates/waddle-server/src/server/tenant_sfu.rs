@@ -30,12 +30,16 @@ const TURN_TTL_SECONDS: i64 = 3600;
 /// Why a manifest's `calls.sfu` block is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidTenantSfu {
-    #[error("calls.sfu.wsUrl must be a wss:// URL with a host")]
+    #[error(
+        "calls.sfu.wsUrl must be a wss:// URL with a host and without userinfo, query or fragment"
+    )]
     WsUrl,
     #[error("calls.sfu.apiKey must not be empty")]
     ApiKey,
     #[error("calls.sfu.turnHost must not be empty")]
     TurnHost,
+    #[error("calls.sfu.{field} must be a port in 1..=65535")]
+    TurnPort { field: &'static str },
     #[error("calls.sfu.{field}: {source}")]
     SecretFile {
         field: &'static str,
@@ -139,6 +143,62 @@ fn same_config(a: &SfuConfig, b: &SfuConfig) -> bool {
         && a.turn_ttl == b.turn_ttl
 }
 
+/// Validate the nonsecret endpoint that is also retained in the durable
+/// descriptor. Userinfo, query and fragment are not provider identity and
+/// must never be persisted, since they can contain credential material.
+pub(crate) fn validate_sfu_endpoint(
+    raw: &str,
+    require_tls: bool,
+) -> Result<WebsocketUrl, InvalidTenantSfu> {
+    let url: url::Url = raw.parse().map_err(|_| InvalidTenantSfu::WsUrl)?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || (require_tls && url.scheme() != "wss")
+    {
+        return Err(InvalidTenantSfu::WsUrl);
+    }
+    WebsocketUrl::try_new(url).map_err(|_| InvalidTenantSfu::WsUrl)
+}
+
+fn validate_secret_file_name(field: &'static str, name: &str) -> Result<(), InvalidTenantSfu> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        Err(InvalidTenantSfu::SecretFileName { field })
+    } else {
+        Ok(())
+    }
+}
+
+/// One validation boundary for both accepting a manifest's SFU and storing
+/// its credential references for recovery. Do not open secret files here.
+pub(crate) fn validate_dedicated_sfu_spec(
+    spec: &TenantSfuSpec,
+) -> Result<WebsocketUrl, InvalidTenantSfu> {
+    let endpoint = validate_sfu_endpoint(&spec.ws_url, true)?;
+    if spec.api_key.trim().is_empty() {
+        return Err(InvalidTenantSfu::ApiKey);
+    }
+    if spec.turn_host.trim().is_empty() {
+        return Err(InvalidTenantSfu::TurnHost);
+    }
+    for (field, port) in [
+        ("turnTlsPort", spec.turn_tls_port),
+        ("turnUdpPort", spec.turn_udp_port),
+    ] {
+        if port == Some(0) {
+            return Err(InvalidTenantSfu::TurnPort { field });
+        }
+    }
+    validate_secret_file_name("apiSecretFile", &spec.api_secret_file)?;
+    if let Some(name) = &spec.webhook_secret_file {
+        validate_secret_file_name("webhookSecretFile", name)?;
+    }
+    validate_secret_file_name("turnSharedSecretFile", &spec.turn_shared_secret_file)?;
+    Ok(endpoint)
+}
+
 /// The SFU configuration a manifest's `calls.sfu` block describes, with its
 /// secrets read from the tenant's files.
 pub fn sfu_config_from_spec(
@@ -146,17 +206,7 @@ pub fn sfu_config_from_spec(
     tenant_id: &TenantId,
     spec: &TenantSfuSpec,
 ) -> Result<SfuConfig, InvalidTenantSfu> {
-    let ws_url: url::Url = spec.ws_url.parse().map_err(|_| InvalidTenantSfu::WsUrl)?;
-    if ws_url.scheme() != "wss" || ws_url.host_str().is_none() {
-        return Err(InvalidTenantSfu::WsUrl);
-    }
-    let ws_url = WebsocketUrl::try_new(ws_url).map_err(|_| InvalidTenantSfu::WsUrl)?;
-    if spec.api_key.trim().is_empty() {
-        return Err(InvalidTenantSfu::ApiKey);
-    }
-    if spec.turn_host.trim().is_empty() {
-        return Err(InvalidTenantSfu::TurnHost);
-    }
+    let ws_url = validate_dedicated_sfu_spec(spec)?;
     let read = |field: &'static str, name: &str| {
         secret_file(environment.secrets_dir.as_deref(), tenant_id, field, name)
     };
@@ -203,11 +253,7 @@ fn secret_file(
     field: &'static str,
     name: &str,
 ) -> Result<String, InvalidTenantSfu> {
-    let plain =
-        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']);
-    if !plain {
-        return Err(InvalidTenantSfu::SecretFileName { field });
-    }
+    validate_secret_file_name(field, name)?;
     let root = secrets_dir.ok_or(InvalidTenantSfu::SecretFile {
         field,
         source: TenantSecretFileError::NoSecretsDir,
