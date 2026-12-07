@@ -13,6 +13,16 @@ use waddle_tenancy::tenant_db::{
 use waddle_tenancy::tenant_params;
 use waddle_tenancy::tenant_schema::TenantMigration;
 
+/// Intentionally blocks the calling thread for `duration`. Used inside
+/// `db.transaction(..)` closures, which run on the tenant DB's dedicated owner
+/// thread, to hold that thread busy and exercise timeout/cancellation paths.
+/// The sender is kept alive so the wait lasts the full duration rather than
+/// returning early on disconnect.
+fn block_owner_thread(duration: Duration) {
+    let (_keep_open, rx) = std::sync::mpsc::channel::<()>();
+    let _ = rx.recv_timeout(duration);
+}
+
 const SCHEMA: &str = "\
 CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL);\
 CREATE TABLE log (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, n INTEGER NOT NULL);\
@@ -357,7 +367,7 @@ async fn dropping_a_running_transaction_future_never_leaves_a_transaction_open()
     let slow = db.transaction(move |tx| {
         started_in.store(true, Ordering::SeqCst);
         tx.execute("INSERT INTO t (v) VALUES ('first')", tenant_params![])?;
-        std::thread::sleep(Duration::from_millis(300));
+        block_owner_thread(Duration::from_millis(300));
         tx.execute("INSERT INTO t (v) VALUES ('second')", tenant_params![])?;
         Ok::<_, TenantDbError>(())
     });
@@ -398,7 +408,7 @@ async fn dropping_a_queued_request_before_it_starts_skips_it() {
         tokio::spawn(async move {
             db.transaction(|tx| {
                 tx.execute("INSERT INTO t (v) VALUES ('blocker')", tenant_params![])?;
-                std::thread::sleep(Duration::from_millis(300));
+                block_owner_thread(Duration::from_millis(300));
                 Ok::<_, TenantDbError>(())
             })
             .await
