@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -27,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -334,32 +337,37 @@ private fun ConversationScaffold(
             val slashCommands = slashCommandHost
                 ?.let { host -> host.controller.commands.collectAsStateWithLifecycle().value }
                 .orEmpty()
+            val cannotPost by viewModel.cannotPost.collectAsStateWithLifecycle()
             val composer: @Composable () -> Unit = {
-                MessageComposer(
-                    onSend = viewModel::send,
-                    mentionCandidates = mentionCandidates,
-                    mentionDirectoryHits = mentionDirectoryHits,
-                    onMentionQuery = viewModel::onMentionQueryChanged,
-                    onDraftChanged = viewModel::onDraftChanged,
-                    editing = composerMode as? ComposerMode.Editing,
-                    onCancelEdit = viewModel::cancelEdit,
-                    replying = composerMode as? ComposerMode.Replying,
-                    onCancelReply = viewModel::cancelReply,
-                    onAttach = { attachmentPicker.launch("*/*") },
-                    onGif = { gifPickerOpen = true },
-                    onSticker = { stickerPickerOpen = true },
-                    uploadState = uploadState,
-                    onClearUpload = viewModel::clearUploadState,
-                    slashCommands = slashCommands,
-                    inMuc = viewModel.isGroupchat,
-                    onSlashArmed = { slashCommandHost?.controller?.ensureDiscovered() },
-                    slashDispatch = slashCommandHost?.let { host ->
-                        slashDispatchOf(host)
-                    },
-                    placeholder = composerPlaceholderOf(kind),
-                    onImage = viewModel::sendAttachment,
-                    pinnedTop = state.newestFirst,
-                )
+                if (cannotPost) {
+                    ReadOnlyNotice()
+                } else {
+                    MessageComposer(
+                        onSend = viewModel::send,
+                        mentionCandidates = mentionCandidates,
+                        mentionDirectoryHits = mentionDirectoryHits,
+                        onMentionQuery = viewModel::onMentionQueryChanged,
+                        onDraftChanged = viewModel::onDraftChanged,
+                        editing = composerMode as? ComposerMode.Editing,
+                        onCancelEdit = viewModel::cancelEdit,
+                        replying = composerMode as? ComposerMode.Replying,
+                        onCancelReply = viewModel::cancelReply,
+                        onAttach = { attachmentPicker.launch("*/*") },
+                        onGif = { gifPickerOpen = true },
+                        onSticker = { stickerPickerOpen = true },
+                        uploadState = uploadState,
+                        onClearUpload = viewModel::clearUploadState,
+                        slashCommands = slashCommands,
+                        inMuc = viewModel.isGroupchat,
+                        onSlashArmed = { slashCommandHost?.controller?.ensureDiscovered() },
+                        slashDispatch = slashCommandHost?.let { host ->
+                            slashDispatchOf(host)
+                        },
+                        placeholder = composerPlaceholderOf(kind),
+                        onImage = viewModel::sendAttachment,
+                        pinnedTop = state.newestFirst,
+                    )
+                }
             }
             // Social (web "Newest at top"): the composer and who is typing
             // lead, the newest posts follow. Chat: they close the column.
@@ -626,4 +634,18 @@ object ConversationTopBarTestTags {
 object ConversationCallTestTags {
     const val AUDIO_CALL_BUTTON = "conversation-call-audio"
     const val VIDEO_CALL_BUTTON = "conversation-call-video"
+}
+
+/** Stands in for the composer where the user has no voice (XEP-0045 §7.5). */
+@Composable
+private fun ReadOnlyNotice() {
+    Text(
+        text = stringResource(R.string.composer_read_only),
+        style = MaterialTheme.typography.bodyMedium,
+        color = Waddle.colors.fgMuted,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(Waddle.space.md),
+    )
 }

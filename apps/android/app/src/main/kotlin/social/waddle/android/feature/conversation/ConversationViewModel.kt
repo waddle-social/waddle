@@ -102,6 +102,12 @@ open class ConversationViewModel(
      */
     canModerate: Flow<Boolean> = flowOf(false),
     /**
+     * XEP-0045 §7.5: the own occupant is a visitor and cannot post (a
+     * moderated room such as an announcement room). Rooms feed this from
+     * the self-presence role; DMs never emit true.
+     */
+    noVoice: Flow<Boolean> = flowOf(false),
+    /**
      * Chat or social layout (web `waddle:scroll-direction`). A StateFlow:
      * the first state already carries the layout, so it never flips.
      */
@@ -179,6 +185,10 @@ open class ConversationViewModel(
     /** Occupant presence by nick (hats + authority badges on rows). */
     val authorPresence: StateFlow<Map<String, WaddlePresence>> =
         occupantPresence.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** The composer is replaced by a read-only notice. */
+    val cannotPost: StateFlow<Boolean> =
+        noVoice.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Declared bots of this room (normalized bare JIDs); badges their rows. */
     val declaredBotJids: StateFlow<Set<String>> =
