@@ -45,6 +45,12 @@ type RetainedMucCallLeaveActionOptions = {
   getSender: () => RawIqSender | null;
   getSelfNick: () => string | undefined;
   getSelfFullJid?: () => string | null | undefined;
+  /**
+   * Settles once we are an occupant again. A fresh session knows our nick
+   * in a room only from the rejoin's self-presence, so leaving before it
+   * would address our Muji presence to a guessed nick.
+   */
+  ensureJoined?: () => Promise<void>;
 };
 
 /**
@@ -115,18 +121,26 @@ export async function leaveRetainedMucCallAction({
   getSender,
   getSelfNick,
   getSelfFullJid,
+  ensureJoined,
 }: RetainedMucCallLeaveActionOptions): Promise<boolean> {
   const sender = getSender();
+  if (!sender?.update_muji_presence) return false;
+  // Not an occupant (the rejoin failed): we hold no Muji presence there,
+  // and presence to the room would be a join, so only the Jingle
+  // session is ended.
+  const joined = await (ensureJoined?.() ?? Promise.resolve()).then(() => true, () => false);
   const selfNick = getSelfNick();
-  if (!sender?.update_muji_presence || !selfNick) return false;
+  if (!selfNick) return false;
   const selfFullJid = getSelfFullJid?.() ?? null;
   const cachedSession = readMucCallSession({ roomJid, selfFullJid });
   let terminated = !cachedSession;
   try {
-    await sender.update_muji_presence(roomJid, selfNick, false, false, false, {
-      handRaised: false,
-      muted: false, // leaving the call clears all in-call state
-    });
+    if (joined) {
+      await sender.update_muji_presence(roomJid, selfNick, false, false, false, {
+        handRaised: false,
+        muted: false, // leaving the call clears all in-call state
+      });
+    }
     clearMucCallParticipant(roomJid, selfNick, selfFullJid, {
       includeAggregate: true,
     });

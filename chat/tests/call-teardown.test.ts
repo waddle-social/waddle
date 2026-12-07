@@ -1326,6 +1326,57 @@ describe("leaveRetainedMucCallAction", () => {
     });
   });
 
+  test("addresses presence to the nick the rejoin records, not one read before it", async () => {
+    applyMucCallPresence({
+      from: "chan@muc.test/alice@waddle.test",
+      muc_jid: "alice@waddle.test/web",
+      muji: { preparing: false, active: true },
+    });
+    const sender: RawIqSender = {
+      update_muji_presence: mock(async () => undefined),
+    };
+    let nick = "alice";
+
+    await leaveRetainedMucCallAction({
+      roomJid: "chan@muc.test",
+      getSender: () => sender,
+      getSelfNick: () => nick,
+      getSelfFullJid: () => "alice@waddle.test/web",
+      ensureJoined: async () => { nick = "alice@waddle.test"; },
+    });
+
+    expect(sender.update_muji_presence).toHaveBeenCalledWith(
+      "chan@muc.test", "alice@waddle.test", false, false, false, { handRaised: false, muted: false },
+    );
+    expect($mucCallParticipants.get()).toEqual({});
+  });
+
+  test("a failed rejoin sends no room presence but still ends the Jingle session", async () => {
+    const now = new Date();
+    rememberMucCallSession({
+      roomJid: "chan@muc.test",
+      sid: "muc-unjoined",
+      selfFullJid: "alice@waddle.test/web",
+      now,
+    });
+    const sender: RawIqSender = {
+      update_muji_presence: mock(async () => undefined),
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_terminate: mock(async () => undefined),
+    };
+
+    await expect(leaveRetainedMucCallAction({
+      roomJid: "chan@muc.test",
+      getSender: () => sender,
+      getSelfNick: () => "alice",
+      getSelfFullJid: () => "alice@waddle.test/web",
+      ensureJoined: async () => { throw new Error("forbidden"); },
+    })).resolves.toBe(true);
+
+    expect(sender.update_muji_presence).not.toHaveBeenCalled();
+    expect(sender.send_muji_session_terminate).toHaveBeenCalledTimes(1);
+  });
+
   test("clears ownerless retained Muji presence after hard reload", async () => {
     applyMucCallPresence({
       from: "chan@muc.test/alice",

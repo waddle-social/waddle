@@ -638,6 +638,9 @@ function leaveRetainedChannelCall(roomJid: string): void {
     getSender: getMucCallSender,
     getSelfNick: () => selfNickIn(roomJid),
     getSelfFullJid,
+    ensureJoined: async () => {
+      await getClientJoiner()?.(roomJid);
+    },
   });
 }
 
