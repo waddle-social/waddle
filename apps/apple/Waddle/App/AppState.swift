@@ -191,6 +191,16 @@ final class AppState {
         }
         userInput.start()
         notifications.accounts = { [weak self] in self?.accounts ?? AccountRegistry() }
+        notifications.mayPresentForAccount = { [weak self] target in
+            guard let self else { return false }
+            if let account = self.accounts.resolve(target) {
+                return !self.signingOutAccounts.contains(account.key)
+            }
+            // A first launch after the account upgrade may still have
+            // only a legacy credential, but a removed account must not ring.
+            return self.accounts.isEmpty && self.signingOutAccounts.isEmpty
+                && CredentialStore.readLegacySessionID(for: self.server) != .missing
+        }
         notifications.onAuthorizationResult = { [weak self] permission in
             self?.notificationPermission = permission
         }

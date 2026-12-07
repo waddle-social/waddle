@@ -19,6 +19,7 @@ final class NotificationController: NSObject {
     var showsPreviews = true
     /// The device's accounts, including those that are paused or need sign-in.
     var accounts: () -> AccountRegistry = { AccountRegistry() }
+    var mayPresentForAccount: (AccountTarget) -> Bool = { _ in true }
     var isDoNotDisturb: (AccountTarget?) -> Bool = { _ in false }
 
     /// Whether the app is frontmost. Set by the scene phase.
@@ -368,6 +369,7 @@ extension NotificationController: UNUserNotificationCenterDelegate {
             content.categoryIdentifier == Identifier.callCategory ? .incomingCall : .message
         }
         return await MainActor.run {
+            if let account, !self.mayPresentForAccount(account) { return [] }
             // A matching live session posts a richer local message alert.
             if self.isAppActive, let target, self.hasLiveSession?(target.route) == true {
                 return []
