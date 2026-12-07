@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import pandacss from "@pandacss/vite";
+import { resolveCommitSha } from "./scripts/resolve-commit-sha.mjs";
 import { waddleEmitAssets, waddleEmitPublic } from "./scripts/vite-plugin-emit-assets.mjs";
 
 // Library build of the chat client: `mount()` from src/embed. Output is one
@@ -11,7 +12,7 @@ export default {
     // Library mode leaves `process.env.NODE_ENV` in dependencies (Vue, ...); a
     // browser has no `process`.
     "process.env.NODE_ENV": JSON.stringify("production"),
-    "import.meta.env.PUBLIC_COMMIT_SHA": JSON.stringify(process.env.GITHUB_SHA ?? "dev"),
+    "import.meta.env.PUBLIC_COMMIT_SHA": JSON.stringify(resolveCommitSha()),
     "import.meta.env.PUBLIC_FARO_APP_VERSION": JSON.stringify("1.0.0"),
   },
   resolve: {
