@@ -344,8 +344,10 @@ async fn wipe_destroyed_room_durable_state(
             warn!(room = %room_jid, "The destroyed room's tenant is not served; its bot rows are kept");
             return Err(());
         };
+        // The rows are on the room's tenant's database, where its bots'
+        // joins recorded them.
         if let Err(error) = crate::server::extension_bot_rooms::delete_room(
-            state.deps.app_state.db_pool.global(),
+            state.db_of(room_jid).global(),
             room_tenant.domain(),
             room_jid,
         )

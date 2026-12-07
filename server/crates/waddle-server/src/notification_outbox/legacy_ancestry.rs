@@ -4,7 +4,7 @@ use super::{
     NotificationClass, NotificationOutboxError, NotificationOutboxStore, NotificationThreadId, Row,
     StanzaId, SuppressedReason, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED, STATUS_QUEUED,
 };
-use crate::db::{DatabaseDriver, Transaction};
+use crate::db::Transaction;
 use crate::ingress_uow::{run_with_retry, EffectDescendantRepository, IngressUowError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

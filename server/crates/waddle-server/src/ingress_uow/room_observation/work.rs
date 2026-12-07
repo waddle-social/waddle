@@ -101,10 +101,7 @@ pub(super) async fn claim(
             Uuid::parse_str(&source_key).map_err(|_| ObservationError::Codec)?,
         );
         let source = load_source(tx, source_key).await?;
-        let sql = locked(
-            "SELECT id, message_key, source_json, body, attempt, revision, status, due_at_ms, lease_until_ms, terminal_category FROM extension_room_observation_work WHERE id = ?",
-            tx.transaction_mut().driver(),
-        );
+        let sql = locked("SELECT id, message_key, source_json, body, attempt, revision, status, due_at_ms, lease_until_ms, terminal_category FROM extension_room_observation_work WHERE id = ?");
         let mut work_rows = tx
             .transaction_mut()
             .query(&sql, crate::db_params![&id])
@@ -276,10 +273,7 @@ async fn current_work(
     if source.retracted || source.source != work.source {
         return Ok(None);
     }
-    let sql = locked(
-        "SELECT lease_id, status, source_json, attempt, message_key, generation, identity, room_jid, plugin_id, lease_until_ms, lease_node_id, lease_node_incarnation, terminal_category FROM extension_room_observation_work WHERE id = ?",
-        tx.transaction_mut().driver(),
-    );
+    let sql = locked("SELECT lease_id, status, source_json, attempt, message_key, generation, identity, room_jid, plugin_id, lease_until_ms, lease_node_id, lease_node_incarnation, terminal_category FROM extension_room_observation_work WHERE id = ?");
     let mut rows = tx
         .transaction_mut()
         .query(&sql, crate::db_params![work.id.to_string()])

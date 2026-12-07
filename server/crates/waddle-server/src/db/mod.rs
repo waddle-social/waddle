@@ -6,8 +6,8 @@ pub use waddle_permissions::{local_space_subscriptions, s2s_spaces};
 
 pub use waddle_db::{
     actor, blocking, bootstrap, entity_caps, i64_sql_type, lineage, mam_storage, null_safe_eq,
-    roster, row_value, s2s_accounts, ConnectionGuard, Database, DatabaseConfig, DatabaseDriver,
-    DatabaseError, DatabaseErrorKind, DatabaseMamStorage, DatabasePool, IntoParams, PoolHealth,
-    Row, Rows, Transaction, Value, ValueExt,
+    roster, row_value, s2s_accounts, ConnectionGuard, Database, DatabaseConfig, DatabaseError,
+    DatabaseErrorKind, DatabaseMamStorage, DatabasePool, IntoParams, PoolHealth, Row, Rows,
+    Transaction, Value, ValueExt,
 };
 pub(crate) use waddle_db::{last_activity, private_xml};

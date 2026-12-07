@@ -83,9 +83,7 @@ fn offline_submission(mut submission: IngressSubmission) -> (IngressSubmission, 
     (submission, id)
 }
 async fn recover(f: &IngressFixture, authority: &IngressAuthority, terminal_count: i64) {
-    let sql = match f.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     f.execute(
         sql,
         waddle_server::db_params![

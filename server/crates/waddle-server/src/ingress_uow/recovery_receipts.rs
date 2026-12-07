@@ -1,5 +1,4 @@
 //! Atomic notification candidate and recovery writes beneath the canonical lock.
-use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::MessageEnvelope;
 use std::collections::BTreeSet;
 use waddle_xmpp::inbox::storage::GroupchatNotificationRecoveryKey;
@@ -28,7 +27,7 @@ async fn pending_notification_sources(
     };
     let (routes, route_seed) = pending_route_notification_sources(tx, row).await?;
     let mut sources = Vec::new();
-    let (transaction, _prepared) = tx.prepared_parts();
+    let transaction = tx.transaction_mut();
     {
         let mut rows = transaction
             .query(
@@ -118,7 +117,7 @@ async fn pending_route_notification_sources(
     let archive_receipt = crate::ingress::receipt_key(&archive_lookup)?;
     let mut sources = Vec::new();
     let mut seeded = false;
-    let (transaction, _prepared) = tx.prepared_parts();
+    let transaction = tx.transaction_mut();
     {
         let mut rows = transaction
             .query(
@@ -182,9 +181,7 @@ async fn lock_pending_notification_row(
     tx: &mut IngressUowTransaction<'_>,
     expected: &waddle_xmpp::pending_delivery::PendingRow,
 ) -> Result<bool, IngressUowError> {
-    let query = {
-        "SELECT recipient_jid, original_receipt_at, payload_kind, archive_stanza_by, archive_stanza_id, flushed_in_session, notification_outboxed_at_ms FROM pending_delivery WHERE row_id = ?"
-    };
+    let query = "SELECT recipient_jid, original_receipt_at, payload_kind, archive_stanza_by, archive_stanza_id, flushed_in_session, notification_outboxed_at_ms FROM pending_delivery WHERE row_id = ?";
     let mut rows = tx
         .transaction_mut()
         .query(query, crate::db_params![expected.id.as_str()])
@@ -275,17 +272,9 @@ impl RecoveryReceiptRepository {
         candidate: &NotificationCandidate,
         legacy_body: Option<&str>,
     ) -> Result<bool, IngressUowError> {
-        let (transaction, prepared) = tx.prepared_parts();
-        let api =
-            match prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-                Some(prepared) => Some(DefinerApiCandidateContext::from_prepared(prepared).ok_or(
-                    crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult,
-                )?),
-                None => None,
-            };
-        NotificationOutboxStore::attach_existing_candidate_lineage_with_api(
+        let transaction = tx.transaction_mut();
+        NotificationOutboxStore::attach_existing_candidate_lineage(
             transaction,
-            api.as_ref(),
             message,
             effect,
             candidate,
@@ -300,22 +289,9 @@ impl RecoveryReceiptRepository {
         effect: &waddle_xmpp::ingress::IngressEffectKey,
         candidate: &NotificationCandidate,
     ) -> Result<(), IngressUowError> {
-        let (transaction, prepared) = tx.prepared_parts();
-        let api =
-            match prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-                Some(prepared) => Some(DefinerApiCandidateContext::from_prepared(prepared).ok_or(
-                    crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult,
-                )?),
-                None => None,
-            };
-        NotificationOutboxStore::attach_candidate_lineage_with_api(
-            transaction,
-            api.as_ref(),
-            message,
-            effect,
-            candidate,
-        )
-        .await
+        let transaction = tx.transaction_mut();
+        NotificationOutboxStore::attach_candidate_lineage(transaction, message, effect, candidate)
+            .await
     }
 
     pub(crate) async fn attach_existing_pending_notification(

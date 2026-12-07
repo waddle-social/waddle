@@ -5,7 +5,8 @@
 //! rows walks [`served_inbox_storages`], and a command that names its tenant
 //! reads that tenant's PubSub store through [`pubsub_storage_for_tenant`].
 //! Until the storage switch a tenant without services of its own answers
-//! with the deployment's objects.
+//! with the deployment's objects; a tenant that is not served has no PubSub
+//! store.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -41,19 +42,24 @@ pub(crate) fn served_inbox_storages(state: &WebSocketState) -> Vec<Arc<dyn Inbox
 }
 
 /// The PubSub storage of the tenant `tenant_id`, which a command or runtime
-/// names; `fallback` (the deployment's) for a tenant on the deployment's
-/// objects or with no runtime bound yet.
+/// names: its own while it has services of its own, `deployment` (the
+/// deployment's) while it is served on the deployment's objects, and
+/// `deployment` for the default tenant with no runtime bound yet (its data is
+/// the deployment's). `None` for any other tenant with no runtime: one a
+/// reload removed, or never served. Nothing falls back to another tenant's
+/// storage.
 pub(crate) fn pubsub_storage_for_tenant(
     app_state: &AppState,
     tenant_id: &TenantId,
-    fallback: &Arc<dyn PubSubStorage>,
-) -> Arc<dyn PubSubStorage> {
-    match app_state
-        .tenant_runtime(tenant_id)
-        .filter(|runtime| runtime.has_own_services())
-    {
-        Some(runtime) => Arc::clone(&runtime.pubsub_storage),
-        None => Arc::clone(fallback),
+    deployment: &Arc<dyn PubSubStorage>,
+) -> Option<Arc<dyn PubSubStorage>> {
+    match app_state.tenant_runtime(tenant_id) {
+        Some(runtime) if runtime.has_own_services() => Some(Arc::clone(&runtime.pubsub_storage)),
+        Some(_) => Some(Arc::clone(deployment)),
+        None if *tenant_id == app_state.tenant_resolver.fallback_tenant().tenant_id => {
+            Some(Arc::clone(deployment))
+        }
+        None => None,
     }
 }
 
@@ -117,7 +123,8 @@ mod tests {
                 &state.deps.app_state,
                 tenant.tenant_id(),
                 &state.deps.protocol.pubsub_storage
-            ),
+            )
+            .expect("the default tenant's storage"),
             &state.deps.protocol.pubsub_storage
         ));
 
@@ -138,7 +145,8 @@ mod tests {
                 &state.deps.app_state,
                 tenant.tenant_id(),
                 &state.deps.protocol.pubsub_storage
-            ),
+            )
+            .expect("the default tenant's own storage"),
             &state.deps.protocol.pubsub_storage
         ));
         let stores = TenantInterpretStores::of_tenant(&state, &tenant);

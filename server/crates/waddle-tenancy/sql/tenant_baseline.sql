@@ -655,6 +655,20 @@ CREATE TABLE inbox_entries (
                 PRIMARY KEY (user_jid, partner_jid, thread_id)
             );
 
+-- The stranded deployment inbox rows a tenant took (ADR-0022, the move of
+-- stranded rows): written with the copy or merge, so a row whose delete from
+-- the deployment's database was interrupted is not counted again.
+CREATE TABLE inbox_entry_moves (
+    user_jid TEXT NOT NULL,
+    partner_jid TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    last_stanza_id TEXT NOT NULL,
+    last_updated INTEGER NOT NULL,
+    unread INTEGER NOT NULL,
+    reply_count INTEGER NOT NULL,
+    PRIMARY KEY (user_jid, partner_jid, thread_id)
+);
+
 
 -- ---------------------------------------------------------------------------
 -- Ingress unit of work
@@ -1241,6 +1255,17 @@ CREATE TABLE pubsub_subscriptions (
                         REFERENCES pubsub_nodes(owner_jid, node_name)
                         ON DELETE CASCADE
                 );
+
+-- The stranded deployment PubSub items a tenant took (ADR-0022, the move of
+-- stranded rows): written with the copy or merge, so an item whose delete
+-- from the deployment's database was interrupted is not merged again.
+CREATE TABLE pubsub_item_moves (
+    owner_jid TEXT NOT NULL,
+    node_name TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    published_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (owner_jid, node_name, item_id)
+);
 
 
 -- ---------------------------------------------------------------------------

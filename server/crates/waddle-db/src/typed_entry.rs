@@ -103,28 +103,13 @@ impl IngressEntryError {
     }
 }
 
-/// Witness that a transaction was prepared by a non-default entry. SQLite has
-/// no such entry, so the type is uninhabited and the witness is always absent.
-pub enum PreparedAttestedReceiptWriter {}
-
-impl PreparedAttestedReceiptWriter {
-    pub fn schema(&self) -> &str {
-        match *self {}
-    }
-
-    pub fn uses_definer_api_candidate(&self) -> bool {
-        match *self {}
-    }
-}
-
 /// A transaction that came through [`begin_ingress_entry`], with the epoch
-/// it proved and, on an attested pool, the prepared-writer witness.
+/// it proved.
 ///
 /// Dropping the value without [`Self::commit`] rolls the transaction back.
 pub struct IngressEntryTransaction<'a> {
     transaction: EnteredTransaction<'a>,
     protocol_epoch: ProtocolEpoch,
-    prepared: Option<PreparedAttestedReceiptWriter>,
 }
 
 impl<'a> IngressEntryTransaction<'a> {
@@ -133,23 +118,8 @@ impl<'a> IngressEntryTransaction<'a> {
         self.protocol_epoch
     }
 
-    pub fn prepared(&self) -> Option<&PreparedAttestedReceiptWriter> {
-        self.prepared.as_ref()
-    }
-
     pub fn transaction_mut(&mut self) -> &mut EnteredTransaction<'a> {
         &mut self.transaction
-    }
-
-    /// The transaction together with its witness, for repositories that
-    /// choose schema-qualified statements from the prepared identity.
-    pub fn parts_mut(
-        &mut self,
-    ) -> (
-        &mut EnteredTransaction<'a>,
-        Option<&PreparedAttestedReceiptWriter>,
-    ) {
-        (&mut self.transaction, self.prepared.as_ref())
     }
 
     /// Commit. An error here does not establish that the transaction rolled
@@ -222,11 +192,6 @@ impl<'a> EnteredTransaction<'a> {
 
     pub async fn rollback(self) -> Result<(), DatabaseError> {
         self.transaction.rollback().await
-    }
-
-    /// SQL dialect of the connection held by this transaction.
-    pub fn driver(&self) -> crate::DatabaseDriver {
-        self.transaction.driver()
     }
 
     /// Execute a statement on this transaction.
@@ -351,7 +316,6 @@ async fn enter_ingress_transaction<'a>(
     Ok(IngressEntryTransaction {
         transaction: EnteredTransaction { transaction },
         protocol_epoch,
-        prepared: None,
     })
 }
 

@@ -692,9 +692,7 @@ pub async fn seated_ghost_occupant_is_never_evicted(fixture: IngressFixture) {
 }
 
 async fn age_pending_rows(fixture: &IngressFixture) {
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     fixture
         .execute(
             sql,

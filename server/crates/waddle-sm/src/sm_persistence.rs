@@ -25,7 +25,7 @@ use waddle_xmpp::stream_management::persistence::{
 use waddle_xmpp::Stanza;
 use xmpp_parsers::presence::Show;
 
-use waddle_db::{Database, DatabaseDriver, IntoParams};
+use waddle_db::{Database, IntoParams};
 
 mod atomic_store;
 /// `pub(crate)` (rather than private, the norm for this module's

@@ -260,6 +260,7 @@ pub async fn start_with_config(
             })
             .await;
     }
+    let accepted_tenants = tenant_manifests.len();
     tenant_manifests.retain(|manifest| {
         let Ok(tenant_id) = waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id)
         else {
@@ -270,6 +271,7 @@ pub async fn start_with_config(
                 .iter()
                 .any(|(opened, _, _)| *opened == tenant_id)
     });
+    let tenant_disabled_at_boot = tenant_manifests.len() < accepted_tenants;
     // No host-grant scope is enrolled, so nothing is managed.
     let host_grants = crate::permissions::host_grant::HostGrantGate::default();
     // The resolver is built before the permission actor so the actor holds it
@@ -316,6 +318,11 @@ pub async fn start_with_config(
                 fallback_tenant.canonical_host,
                 fallback_tenant.tenant_id
             ));
+        }
+        // A tenant disabled above is provisioned again by the reloader, with
+        // its backoff, rather than only when the directory changes.
+        if tenant_disabled_at_boot {
+            resolver.note_reload_failure(initial_tenants_digest);
         }
         Arc::new(resolver)
     } else {

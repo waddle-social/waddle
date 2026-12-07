@@ -501,7 +501,7 @@ mod readiness_generation_tests {
         enroll, ensure_table, AttestedLineage, DatabaseLineageAttestor, DeploymentUuid,
         DurableStore, LineageAttestor, LineageRegistryBuilder,
     };
-    use crate::db::{Database, DatabaseConfig, DatabaseDriver, DatabasePool};
+    use crate::db::{Database, DatabaseConfig, DatabasePool};
     use crate::permissions::PermissionActor;
     use crate::server::{AppState, AppStateDeps};
     use waddle_xmpp::pubsub::InMemoryPubSubStorage;
@@ -528,10 +528,7 @@ mod readiness_generation_tests {
     }
 
     async fn sqlite_pool(name: &str) -> Arc<DatabasePool> {
-        let config = DatabaseConfig::new(
-            DatabaseDriver::Sqlite,
-            format!("sqlite:file:{name}?mode=memory&cache=shared"),
-        );
+        let config = DatabaseConfig::new(format!("sqlite:file:{name}?mode=memory&cache=shared"));
         Arc::new(DatabasePool::try_new(config).await.expect("sqlite pool"))
     }
 
@@ -618,10 +615,6 @@ mod readiness_generation_tests {
                 let _ = release_rx.await;
             }
             Ok(self.result.clone())
-        }
-
-        fn driver(&self) -> DatabaseDriver {
-            DatabaseDriver::Sqlite
         }
     }
 

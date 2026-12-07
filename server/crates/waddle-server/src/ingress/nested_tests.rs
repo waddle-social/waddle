@@ -71,12 +71,10 @@ async fn state(
     f: &IngressFixture,
     authority: Arc<IngressAuthority>,
 ) -> Arc<crate::server::routes::websocket::WebSocketState> {
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        f.db.driver(),
-        f.db.database_url(),
-    ))
-    .await
-    .expect("database pool");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(f.db.database_url()))
+            .await
+            .expect("database pool");
     crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(
         Arc::new(pool),
         authority,
@@ -203,9 +201,7 @@ async fn nested_drain_and_caller_cancellation_sqlite() {
 async fn persistence_failure(f: IngressFixture) {
     let authority = Arc::new(f.authority().await);
     let offered = submission(&f, "failed-frame").await;
-    match f.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_nested_receipt BEFORE INSERT ON ingress_effect_receipts BEGIN SELECT RAISE(FAIL, 'injected frame receipt failure'); END", ()).await,
-    }
+    f.execute("CREATE TRIGGER fail_nested_receipt BEFORE INSERT ON ingress_effect_receipts BEGIN SELECT RAISE(FAIL, 'injected frame receipt failure'); END", ()).await;
     let context = state(&f, Arc::clone(&authority)).await;
     let operation = authority.try_begin_nested().expect("admit failure case");
     let started = tokio::time::Instant::now();
@@ -228,9 +224,7 @@ async fn persistence_failure(f: IngressFixture) {
         1
     );
     assert_eq!(f.count("ingress_effect_receipts").await, 0);
-    let drop_trigger = match f.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => "DROP TRIGGER fail_nested_receipt",
-    };
+    let drop_trigger = "DROP TRIGGER fail_nested_receipt";
     f.execute(drop_trigger, ()).await;
     let continuation = NestedContinuation::new(Arc::clone(&context), None, offered.sender.clone());
     let outcome = authority

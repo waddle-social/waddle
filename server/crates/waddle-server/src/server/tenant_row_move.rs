@@ -11,10 +11,16 @@
 //!
 //! What moves, and why ([`MOVED_TABLES`]): the rows the tenant now reads on
 //! its own database and nothing else ever reads or drains on the
-//! deployment's: `mam_messages`, `inbox_entries` and `pending_delivery`.
+//! deployment's: `mam_messages`, `inbox_entries` and `pending_delivery`;
+//! the rooms extension bots post in (`extension_bot_rooms`, read for a
+//! room's XEP-0030 bot listing and its destruction); and the tenant's
+//! XEP-0060 services, PEP included (`pubsub_nodes` and, after them, the
+//! `pubsub_owner_configured`, `pubsub_affiliations`, `pubsub_subscriptions`
+//! and `pubsub_items` that name a node, and `pubsub_push_publications`).
 //! A row belongs to the tenant at the domain of its owning address (archive,
-//! inbox owner, recipient), resolved like every other address. A row at no
-//! served tenant stays where it is and is logged; nothing is dropped.
+//! inbox owner, recipient, room, node owner or service), resolved like every
+//! other address. A row at no served tenant stays where it is and is logged;
+//! nothing is dropped.
 //!
 //! What stays: the ingress journal (`ingress_*`, `sm_ingress_appends`,
 //! `p21_receipt_operation_results`) belongs to the authority that admitted
@@ -51,9 +57,45 @@
 //! reply counts add up (they count disjoint messages, each archived on one
 //! database), and the tenant's read position stays: it is an ordinal of the
 //! tenant's archive, while the stranded one is of the deployment's
-//! numbering, which the move may have shifted. A crash between a merge and
-//! its delete counts the stranded unread messages again on the next start;
-//! reading the conversation clears them.
+//! numbering, which the move may have shifted.
+//!
+//! Each inbox row is merged once: the copy that writes it records the
+//! stranded row's key and content in `inbox_entry_moves` on the tenant's
+//! database, in the same transaction, and a row already recorded there is
+//! not written again. A crash between a merge and its delete therefore leaves
+//! the next run only the delete. The record is dropped once the row is
+//! deleted from the deployment's database; a crash before that leaves at
+//! most one record per conversation the move ever took, which matches no
+//! stranded row and is dropped when that conversation's row is next moved.
+//!
+//! PubSub conflicts: a tenant may have created the same node since, as a PEP
+//! node is on first publish. The tenant's node keeps its configuration and
+//! the affiliations it holds; a stranded affiliation of another entity is
+//! added, and so is a stranded owner-configured mark (it only stops the
+//! server loosening a legacy avatar node's access model, so keeping it is
+//! the stricter outcome). A stranded subscription is dropped when the
+//! tenant holds one for the same subscriber, as subscribing again keeps the
+//! existing one. Items merge by item id, which moves unchanged (XEP-0060
+//! clients hold it): an item the tenant lacks is added, and of an item on
+//! both the more recently published (`published_at_ms`) wins, the tenant's on a tie.
+//! A push service's publication revision keeps the higher of the two, as
+//! its writer does, so an older publication cannot replace a newer one;
+//! taking the higher twice is taking it once.
+//!
+//! PubSub order: `seq` orders a node's items, and an owner's publishes
+//! across its nodes; it is unique across the database and never shown to a
+//! client. A moved item takes a fresh number, and once a batch is written
+//! the owner's items are numbered in publication order (`published_at_ms`,
+//! then their previous order): those already in order keep their numbers,
+//! and from the first that is not, the rest take numbers above every one in
+//! use. A stranded item thus sorts among the tenant's by when it was
+//! published. Each node an item went to is then trimmed to its `max_items`
+//! by the publish path's own trim, dropping its oldest items, the tenant's
+//! included. Each item is merged once, as an inbox row is: the copy records
+//! it in `pubsub_item_moves`.
+//!
+//! A node leaves the deployment's database only after the rows naming it
+//! moved ([`Pass`]): its delete there cascades to them.
 //!
 //! Archive order: `archive_seq` orders an archive (XEP-0313) and is unique
 //! per archive; clients hold the archive's stanza ids (`id`, XEP-0359), never
@@ -96,14 +138,80 @@ struct MovedTable {
     archive_seq: Option<&'static str>,
     /// What the copy does with a row the tenant already holds.
     on_conflict: &'static str,
+    /// Where the tenant records the rows it took, when writing one twice is
+    /// not a no-op.
+    ledger: Option<Ledger>,
+    /// Columns on which a row the tenant holds stands for a stranded one: a
+    /// stranded row matching one of the tenant's on all of them is not
+    /// copied. Empty when only the key identifies a row.
+    held_by: &'static [&'static str],
+    /// What the tenant's database does once a batch is written, in the
+    /// batch's transaction.
+    settle: Option<Settle>,
+    /// What this pass over the table does.
+    pass: Pass,
+}
+
+/// What a pass over a moved table does with its stranded rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Copy each row, then delete it from the deployment's database.
+    Move,
+    /// Copy each row and leave it on the deployment's database, paging by
+    /// `order_by` (one column, unique per owner). Rows of later tables name
+    /// it, and deleting it would delete them with it (`ON DELETE CASCADE`)
+    /// before they moved; a [`Pass::Delete`] after them deletes it.
+    Copy,
+    /// Delete the rows a [`Pass::Copy`] copied once the tenant's database
+    /// holds them.
+    Delete,
+}
+
+/// Work on the tenant's database after a batch of an owner's rows is
+/// written.
+#[derive(Clone, Copy)]
+enum Settle {
+    /// Number the owner's PubSub items in publication order and trim each
+    /// node the batch wrote to to its `max_items` ([`settle_pubsub_items`]).
+    PubSubItems,
+}
+
+/// A table moved with no more than its key: a row the tenant already holds
+/// is the same row, copied before.
+const fn moved(
+    name: &'static str,
+    owner: &'static str,
+    key: &'static [&'static str],
+    order_by: &'static str,
+) -> MovedTable {
+    MovedTable {
+        name,
+        owner,
+        key,
+        order_by,
+        reset: &[],
+        archive_seq: None,
+        on_conflict: KEEP_TENANT_ROW,
+        ledger: None,
+        held_by: &[],
+        settle: None,
+        pass: Pass::Move,
+    }
+}
+
+/// A table on the tenant's database recording, under a moved row's key, the
+/// content of the row it took, written in the copy's transaction.
+struct Ledger {
+    name: &'static str,
+    /// The columns, beyond the key, identifying the content taken.
+    fingerprint: &'static [&'static str],
 }
 
 /// A row the tenant already holds is the same row, copied before.
 const KEEP_TENANT_ROW: &str = "ON CONFLICT DO NOTHING";
 
 /// Merge a stranded inbox row into the tenant's row for the same
-/// conversation (see the module documentation). An identical row is one an
-/// interrupted run copied already, and is left alone.
+/// conversation (see the module documentation).
 const MERGE_INBOX_ROW: &str = "ON CONFLICT (user_jid, partner_jid, thread_id) DO UPDATE SET \
     kind = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.kind ELSE inbox_entries.kind END, \
     last_stanza_id = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.last_stanza_id ELSE inbox_entries.last_stanza_id END, \
@@ -116,37 +224,57 @@ const MERGE_INBOX_ROW: &str = "ON CONFLICT (user_jid, partner_jid, thread_id) DO
     call_thread_kind = COALESCE(inbox_entries.call_thread_kind, excluded.call_thread_kind), \
     call_thread_media = COALESCE(inbox_entries.call_thread_media, excluded.call_thread_media), \
     call_ended_at = COALESCE(inbox_entries.call_ended_at, excluded.call_ended_at), \
-    call_duration = COALESCE(inbox_entries.call_duration, excluded.call_duration) \
-    WHERE NOT (inbox_entries.last_stanza_id IS excluded.last_stanza_id \
-    AND inbox_entries.last_updated IS excluded.last_updated \
-    AND inbox_entries.unread IS excluded.unread \
-    AND inbox_entries.reply_count IS excluded.reply_count)";
+    call_duration = COALESCE(inbox_entries.call_duration, excluded.call_duration)";
 
-/// The moved tables, parents first: an offline row names an archived message.
+/// Merge a stranded PubSub item into the tenant's item of the same id: the
+/// more recently published wins, the tenant's on a tie. `seq` is the
+/// tenant's ([`Settle::PubSubItems`]).
+const MERGE_PUBSUB_ITEM: &str = "ON CONFLICT (owner_jid, node_name, item_id) DO UPDATE SET \
+    payload_xml = excluded.payload_xml, \
+    publisher_jid = excluded.publisher_jid, \
+    published_at_ms = excluded.published_at_ms \
+    WHERE excluded.published_at_ms > pubsub_items.published_at_ms";
+
+/// Keep the higher publication revision of a push service's node, as its
+/// writer does: an older publication never replaces a newer one.
+const KEEP_LATEST_PUSH_REVISION: &str = "ON CONFLICT (service_jid, node_name) DO UPDATE SET \
+    revision = excluded.revision, \
+    job_token = excluded.job_token, \
+    payload_hash = excluded.payload_hash \
+    WHERE excluded.revision > pubsub_push_publications.revision";
+
+/// The key of a PubSub node and of the rows naming one.
+const PUBSUB_NODE: &[&str] = &["owner_jid", "node_name"];
+
+/// PubSub nodes, a node the tenant holds keeping its configuration.
+const PUBSUB_NODES: MovedTable = moved("pubsub_nodes", "owner_jid", PUBSUB_NODE, "node_name");
+
+/// The key of a PubSub item: its id is stable, its `seq`
+/// is not.
+const PUBSUB_ITEM: &[&str] = &["owner_jid", "node_name", "item_id"];
+
+/// The moved tables, parents first: an offline row names an archived
+/// message, and a PubSub affiliation, subscription or item names a node,
+/// which therefore leaves the deployment's database only after them.
 const MOVED_TABLES: &[MovedTable] = &[
     MovedTable {
-        name: "mam_messages",
-        owner: "room_jid",
-        key: &["id"],
-        order_by: "archive_seq",
-        reset: &[],
         archive_seq: Some("archive_seq"),
-        on_conflict: KEEP_TENANT_ROW,
+        ..moved("mam_messages", "room_jid", &["id"], "archive_seq")
     },
     MovedTable {
-        name: "inbox_entries",
-        owner: "user_jid",
-        key: &["user_jid", "partner_jid", "thread_id"],
-        order_by: "partner_jid, thread_id",
-        reset: &[],
-        archive_seq: None,
         on_conflict: MERGE_INBOX_ROW,
+        ledger: Some(Ledger {
+            name: "inbox_entry_moves",
+            fingerprint: &["last_stanza_id", "last_updated", "unread", "reply_count"],
+        }),
+        ..moved(
+            "inbox_entries",
+            "user_jid",
+            &["user_jid", "partner_jid", "thread_id"],
+            "partner_jid, thread_id",
+        )
     },
     MovedTable {
-        name: "pending_delivery",
-        owner: "recipient_jid",
-        key: &["row_id"],
-        order_by: "notification_recovery_ordinal IS NULL, notification_recovery_ordinal, row_id",
         // The tenant's insert trigger allocates the recovery ordinal, and a
         // claim or flush names a session of the deployment's: the row is
         // offered again as an offline stanza on the tenant.
@@ -158,8 +286,67 @@ const MOVED_TABLES: &[MovedTable] = &[
             ("claim_token", "NULL"),
             ("claim_offered", "0"),
         ],
-        archive_seq: None,
-        on_conflict: KEEP_TENANT_ROW,
+        ..moved(
+            "pending_delivery",
+            "recipient_jid",
+            &["row_id"],
+            "notification_recovery_ordinal IS NULL, notification_recovery_ordinal, row_id",
+        )
+    },
+    moved(
+        "extension_bot_rooms",
+        "room_jid",
+        &["tenant_id", "room_jid", "plugin_id"],
+        "tenant_id, plugin_id",
+    ),
+    MovedTable {
+        pass: Pass::Copy,
+        ..PUBSUB_NODES
+    },
+    moved(
+        "pubsub_owner_configured",
+        "owner_jid",
+        PUBSUB_NODE,
+        "node_name",
+    ),
+    moved(
+        "pubsub_affiliations",
+        "owner_jid",
+        &["owner_jid", "node_name", "entity_jid"],
+        "node_name, entity_jid",
+    ),
+    MovedTable {
+        held_by: &["owner_jid", "node_name", "subscriber_jid"],
+        ..moved(
+            "pubsub_subscriptions",
+            "owner_jid",
+            &["owner_jid", "node_name", "subid"],
+            "node_name, subid",
+        )
+    },
+    MovedTable {
+        // The tenant's database numbers the item ([`Settle::PubSubItems`]).
+        reset: &[("seq", "NULL")],
+        on_conflict: MERGE_PUBSUB_ITEM,
+        ledger: Some(Ledger {
+            name: "pubsub_item_moves",
+            fingerprint: &["published_at_ms"],
+        }),
+        settle: Some(Settle::PubSubItems),
+        ..moved("pubsub_items", "owner_jid", PUBSUB_ITEM, "seq")
+    },
+    MovedTable {
+        pass: Pass::Delete,
+        ..PUBSUB_NODES
+    },
+    MovedTable {
+        on_conflict: KEEP_LATEST_PUSH_REVISION,
+        ..moved(
+            "pubsub_push_publications",
+            "service_jid",
+            &["service_jid", "node_name"],
+            "node_name",
+        )
     },
 ];
 
@@ -214,12 +401,132 @@ async fn collect(
 struct TablePlan<'t> {
     table: &'t MovedTable,
     select: String,
+    /// The next page of a [`Pass::Copy`], after the last row's `order_by`.
+    select_after: String,
+    page_position: Option<usize>,
     insert: String,
     exists: String,
     delete: String,
     width: usize,
     key_positions: Vec<usize>,
     seq_position: Option<usize>,
+    ledger: Option<LedgerPlan>,
+    held: Option<Probe>,
+}
+
+/// A lookup on the tenant's database of a table's rows matching some of a
+/// moved row's columns.
+struct Probe {
+    sql: String,
+    /// The positions of the matched columns in a moved row.
+    positions: Vec<usize>,
+}
+
+impl Probe {
+    fn new(
+        table: &str,
+        columns: &[&str],
+        position: impl Fn(&str) -> Result<usize, DatabaseError>,
+    ) -> Result<Self, DatabaseError> {
+        Ok(Self {
+            sql: format!("SELECT 1 FROM {} WHERE {}", quote(table), matching(columns)),
+            positions: columns
+                .iter()
+                .map(|column| position(column))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn values_of(&self, row: &[Value]) -> Vec<Value> {
+        self.positions.iter().map(|&i| row[i].clone()).collect()
+    }
+
+    /// Whether the tenant holds a row matching `row`.
+    async fn finds(
+        &self,
+        tx: &mut crate::db::Transaction<'_>,
+        row: &[Value],
+    ) -> Result<bool, DatabaseError> {
+        let rows = tx.query(&self.sql, self.values_of(row)).await?;
+        Ok(!collect(rows, 1).await?.is_empty())
+    }
+}
+
+/// The statements of a [`Ledger`].
+struct LedgerPlan {
+    /// Whether a row's key and fingerprint are recorded.
+    taken: Probe,
+    /// Record a row's key and fingerprint.
+    record: String,
+    /// Drop the record under a row's key.
+    forget: String,
+}
+
+impl LedgerPlan {
+    fn new(
+        table: &MovedTable,
+        ledger: &Ledger,
+        position: impl Fn(&str) -> Result<usize, DatabaseError>,
+    ) -> Result<Self, DatabaseError> {
+        let columns: Vec<&str> = table
+            .key
+            .iter()
+            .chain(ledger.fingerprint)
+            .copied()
+            .collect();
+        let name = quote(ledger.name);
+        let set = ledger
+            .fingerprint
+            .iter()
+            .map(|column| format!("{0} = excluded.{0}", quote(column)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(Self {
+            taken: Probe::new(ledger.name, &columns, position)?,
+            record: format!(
+                "{} ON CONFLICT ({}) DO UPDATE SET {set}",
+                insert_into(&name, &columns),
+                column_list(table.key),
+            ),
+            forget: format!("DELETE FROM {name} WHERE {}", matching(table.key)),
+        })
+    }
+}
+
+/// What copying one batch wrote.
+struct Copied {
+    /// Rows written: inserted, or merged into the tenant's.
+    written: u64,
+    /// The keys of the written rows the tenant's database still holds (a
+    /// trimmed PubSub node no longer holds its oldest).
+    kept: Vec<Vec<Value>>,
+}
+
+/// The quoted `columns`, comma separated.
+fn column_list(columns: &[impl AsRef<str>]) -> String {
+    columns
+        .iter()
+        .map(|column| quote(column.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `INSERT INTO table (columns) VALUES (?, ...)`.
+fn insert_into(table: &str, columns: &[impl AsRef<str>]) -> String {
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        column_list(columns),
+        vec!["?"; columns.len()].join(", ")
+    )
+}
+
+/// `a = ? AND b = ? ...` over `columns`.
+fn matching(columns: &[&str]) -> String {
+    columns
+        .iter()
+        .map(|column| format!("{} = ?", quote(column)))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 impl<'t> TablePlan<'t> {
@@ -265,35 +572,39 @@ impl<'t> TablePlan<'t> {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let ledger = table
+            .ledger
+            .as_ref()
+            .map(|ledger| LedgerPlan::new(table, ledger, position))
+            .transpose()?;
+        let held = (!table.held_by.is_empty())
+            .then(|| Probe::new(table.name, table.held_by, position))
+            .transpose()?;
+        let page_position = (table.pass == Pass::Copy)
+            .then(|| position(table.order_by))
+            .transpose()?;
         let name = quote(table.name);
-        let key_match = table
-            .key
-            .iter()
-            .map(|key| format!("{} = ?", quote(key)))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        Ok(Self {
-            table,
-            select: format!(
-                "SELECT {selected} FROM {name} WHERE {} = ? ORDER BY {} LIMIT {BATCH}",
+        let key_match = matching(table.key);
+        let select = |after: &str| {
+            format!(
+                "SELECT {selected} FROM {name} WHERE {} = ?{after} ORDER BY {} LIMIT {BATCH}",
                 quote(table.owner),
                 table.order_by
-            ),
-            insert: format!(
-                "INSERT INTO {name} ({}) VALUES ({}) {}",
-                columns
-                    .iter()
-                    .map(|c| quote(c))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                vec!["?"; columns.len()].join(", "),
-                table.on_conflict
-            ),
+            )
+        };
+        Ok(Self {
+            table,
+            select: select(""),
+            select_after: select(&format!(" AND {} > ?", quote(table.order_by))),
+            page_position,
+            insert: format!("{} {}", insert_into(&name, &columns), table.on_conflict),
             exists: format!("SELECT 1 FROM {name} WHERE {key_match}"),
             delete: format!("DELETE FROM {name} WHERE {key_match}"),
             width: columns.len(),
             key_positions,
             seq_position,
+            ledger,
+            held,
         })
     }
 
@@ -328,7 +639,8 @@ impl<'t> TablePlan<'t> {
         }))
     }
 
-    /// Move every row of `owner` from `source` to `target`, batch by batch.
+    /// Move every row of `owner` from `source` to `target`, batch by batch,
+    /// as the table's [`Pass`] says.
     async fn move_owner(
         &self,
         source: &Database,
@@ -336,39 +648,90 @@ impl<'t> TablePlan<'t> {
         owner: &str,
         report: &mut RowMoveReport,
     ) -> Result<(), DatabaseError> {
+        let mut page: Option<Value> = None;
         loop {
-            let rows = source
-                .guard()
-                .await?
-                .query(&self.select, vec![Value::Text(owner.to_owned())])
-                .await?;
+            let mut params = vec![Value::Text(owner.to_owned())];
+            params.extend(page.take());
+            let select = if params.len() > 1 {
+                &self.select_after
+            } else {
+                &self.select
+            };
+            let rows = source.guard().await?.query(select, params).await?;
             let batch = collect(rows, self.width).await?;
-            if batch.is_empty() {
+            let Some(last) = batch.last() else {
                 return Ok(());
+            };
+            if self.table.pass == Pass::Delete {
+                let keys: Vec<_> = batch.iter().map(|row| self.key_of(row)).collect();
+                self.verify(target, &keys).await?;
+            } else {
+                let copied = self.copy_batch(target, owner, &batch).await?;
+                self.verify(target, &copied.kept).await?;
+                report.moved += copied.written;
+                report.already_present += batch.len() as u64 - copied.written;
             }
-            let inserted = self.copy_batch(target, owner, &batch).await?;
-            self.verify(target, &inserted).await?;
+            if let Some(position) = self.page_position {
+                page = Some(last[position].clone());
+                continue;
+            }
             let mut tx = source.begin().await?;
             for row in &batch {
                 tx.execute(&self.delete, self.key_of(row)).await?;
             }
             tx.commit().await?;
-            let moved = inserted.len() as u64;
-            report.moved += moved;
-            report.already_present += batch.len() as u64 - moved;
+            self.forget(target, &batch).await;
         }
     }
 
-    /// Copy one batch in one transaction on the tenant's database, returning
-    /// the keys of the rows it wrote. A row the tenant already holds (by any
-    /// of its unique keys) is skipped, or merged into the tenant's
-    /// ([`MovedTable::on_conflict`]).
+    /// Drop the ledger records of `batch`, deleted from the deployment's
+    /// database. A failure leaves records that match no stranded row.
+    async fn forget(&self, target: &Database, batch: &[Vec<Value>]) {
+        let Some(ledger) = &self.ledger else {
+            return;
+        };
+        let forgotten = async {
+            let mut tx = target.begin_immediate().await?;
+            for row in batch {
+                tx.execute(&ledger.forget, self.key_of(row)).await?;
+            }
+            tx.commit().await
+        };
+        if let Err(error) = forgotten.await {
+            warn!(table = self.table.name, %error, "cannot drop the record of moved rows; it is dropped when their key is next moved");
+        }
+    }
+
+    /// Whether the tenant took `row` before ([`MovedTable::ledger`]) or holds
+    /// one standing for it ([`MovedTable::held_by`]).
+    async fn skips(
+        &self,
+        tx: &mut crate::db::Transaction<'_>,
+        row: &[Value],
+    ) -> Result<bool, DatabaseError> {
+        for probe in self
+            .ledger
+            .iter()
+            .map(|ledger| &ledger.taken)
+            .chain(&self.held)
+        {
+            if probe.finds(tx, row).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Copy one batch in one transaction on the tenant's database. A row the
+    /// tenant already holds (by any of its unique keys) is skipped, or merged
+    /// into the tenant's ([`MovedTable::on_conflict`]); a row [`Self::skips`]
+    /// names is skipped.
     async fn copy_batch(
         &self,
         target: &Database,
         owner: &str,
         batch: &[Vec<Value>],
-    ) -> Result<Vec<Vec<Value>>, DatabaseError> {
+    ) -> Result<Copied, DatabaseError> {
         let mut tx = target.begin_immediate().await?;
         let mut floor = match self.seq_position {
             Some(_) => archive_floor(&mut tx, owner).await?,
@@ -389,7 +752,14 @@ impl<'t> TablePlan<'t> {
                 values[position] = Value::Integer(assigned);
                 ordinal = Some(assigned);
             }
+            if self.skips(&mut tx, row).await? {
+                continue;
+            }
             if tx.execute(&self.insert, values).await? > 0 {
+                if let Some(ledger) = &self.ledger {
+                    tx.execute(&ledger.record, ledger.taken.values_of(row))
+                        .await?;
+                }
                 inserted.push(self.key_of(row));
                 if let Some(assigned) = ordinal {
                     floor = assigned;
@@ -403,8 +773,16 @@ impl<'t> TablePlan<'t> {
             )
             .await?;
         }
+        let written = inserted.len() as u64;
+        if let (Some(Settle::PubSubItems), false) = (self.table.settle, inserted.is_empty()) {
+            let trimmed = settle_pubsub_items(&mut tx, owner, &inserted).await?;
+            inserted.retain(|key| !trimmed.contains(key));
+        }
         tx.commit().await?;
-        Ok(inserted)
+        Ok(Copied {
+            written,
+            kept: inserted,
+        })
     }
 
     /// Every inserted row is on the tenant's database after the commit.
@@ -437,15 +815,94 @@ async fn archive_floor(
             ],
         )
         .await?;
-    match collect(rows, 1)
-        .await?
-        .into_iter()
-        .next()
-        .and_then(|row| row.into_iter().next())
-    {
-        Some(Value::Integer(floor)) => Ok(floor),
-        _ => Ok(0),
+    Ok(first_integer(rows).await?.unwrap_or(0))
+}
+
+/// The integer in the first column of the first of `rows`, if any.
+async fn first_integer(rows: crate::db::Rows) -> Result<Option<i64>, DatabaseError> {
+    Ok(
+        match collect(rows, 1)
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next())
+        {
+            Some(Value::Integer(value)) => Some(value),
+            _ => None,
+        },
+    )
+}
+
+/// Number `owner`'s PubSub items in publication order and trim each node
+/// one of `written` ([`PUBSUB_ITEM`] keys) went to to its `max_items` (see
+/// the module documentation), returning the keys of the items trimmed.
+///
+/// Items already in order keep their numbers: from the first one numbered
+/// below an item published before it, the rest take numbers above every
+/// `seq` in use, so no new number collides with another. The trim is the
+/// publish path's own; like a publish, it leaves an unbounded node
+/// (`max_items` 0 or `u32::MAX`) whole.
+async fn settle_pubsub_items(
+    tx: &mut crate::db::Transaction<'_>,
+    owner: &str,
+    written: &[Vec<Value>],
+) -> Result<Vec<Vec<Value>>, DatabaseError> {
+    let order = tx
+        .query(
+            "SELECT seq FROM pubsub_items WHERE owner_jid = ? ORDER BY published_at_ms, seq",
+            vec![Value::Text(owner.to_owned())],
+        )
+        .await?;
+    let order: Vec<Value> = collect(order, 1).await?.into_iter().flatten().collect();
+    let out_of_order = order.windows(2).position(|pair| match pair {
+        [Value::Integer(before), Value::Integer(after)] => after < before,
+        _ => false,
+    });
+    if let Some(first) = out_of_order {
+        let top = tx.query("SELECT MAX(seq) FROM pubsub_items", ()).await?;
+        let top = first_integer(top).await?.unwrap_or(0);
+        for (seq, old) in (top + 1..).zip(&order[first + 1..]) {
+            tx.execute(
+                "UPDATE pubsub_items SET seq = ? WHERE seq = ?",
+                vec![Value::Integer(seq), old.clone()],
+            )
+            .await?;
+        }
     }
+    let address = BareJid::new(owner)
+        .map_err(|error| DatabaseError::QueryFailed(format!("PubSub owner {owner}: {error}")))?;
+    let nodes: BTreeSet<&str> = written
+        .iter()
+        .filter_map(|key| match key.get(1) {
+            Some(Value::Text(node)) => Some(node.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut trimmed = Vec::new();
+    for node in nodes {
+        let max_items = tx
+            .query(
+                "SELECT max_items FROM pubsub_nodes WHERE owner_jid = ? AND node_name = ?",
+                vec![Value::Text(owner.to_owned()), Value::Text(node.to_owned())],
+            )
+            .await?;
+        let Some(max_items) = first_integer(max_items)
+            .await?
+            .and_then(|max_items| u32::try_from(max_items).ok())
+        else {
+            continue;
+        };
+        for item in
+            waddle_db::pubsub_items::enforce_max_items_tx(tx, &address, node, max_items).await?
+        {
+            trimmed.push(vec![
+                Value::Text(owner.to_owned()),
+                Value::Text(node.to_owned()),
+                Value::Text(item),
+            ]);
+        }
+    }
+    Ok(trimmed)
 }
 
 /// Move the rows on `deployment` (the default tenant's database) that belong
@@ -498,6 +955,10 @@ pub async fn move_stranded_rows(
                 .as_ref()
                 .and_then(|tenant| targets.iter().find(|target| target.tenant_id == *tenant))
             else {
+                if table.pass == Pass::Delete {
+                    // Counted by the table's copy.
+                    continue;
+                }
                 let rows = count_owner(deployment, table, &owner).await.unwrap_or(0);
                 report.left_in_place += rows;
                 let domain = address.map_or_else(|| owner.clone(), |jid| jid.domain().to_string());
@@ -548,15 +1009,8 @@ async fn count_owner(
             vec![Value::Text(owner.to_owned())],
         )
         .await?;
-    Ok(
-        match collect(rows, 1)
-            .await?
-            .into_iter()
-            .next()
-            .and_then(|row| row.into_iter().next())
-        {
-            Some(Value::Integer(count)) => u64::try_from(count).unwrap_or(0),
-            _ => 0,
-        },
-    )
+    Ok(first_integer(rows)
+        .await?
+        .and_then(|count| u64::try_from(count).ok())
+        .unwrap_or(0))
 }

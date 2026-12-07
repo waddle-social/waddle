@@ -331,12 +331,9 @@ async fn rejoin_and_nickname_reuse(fixture: IngressFixture) {
     use waddle_xmpp::muc::room_registry_actor::CreateRoom;
     let room: BareJid = "room@muc.example.com".parse().expect("room");
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared database pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database pool"),
     );
     let authority = Arc::new(fixture.authority().await);
     let state = websocket_state_with_ingress(pool, authority.clone()).await;
@@ -713,9 +710,7 @@ async fn recover_stanza_id_pass(
     authority: &waddle_server::ingress::IngressAuthority,
     terminals: i64,
 ) {
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     fixture
         .execute(
             sql,

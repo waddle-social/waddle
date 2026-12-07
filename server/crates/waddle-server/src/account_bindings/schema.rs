@@ -1,6 +1,6 @@
 //! Owner-side DDL for the account resource relations.
 
-use crate::db::{Database, DatabaseDriver, DatabaseError};
+use crate::db::{Database, DatabaseError};
 use crate::sm_authority::bootstrap_durable_sm_owner_schema;
 
 /// Create the account resource relations if they are absent. This runs in
@@ -15,7 +15,7 @@ use crate::sm_authority::bootstrap_durable_sm_owner_schema;
 /// session store.
 pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), DatabaseError> {
     bootstrap_durable_sm_owner_schema(db).await?;
-    let bigint = crate::db::i64_sql_type(db.driver());
+    let bigint = crate::db::i64_sql_type();
     let statements = [
         format!(
             "CREATE TABLE IF NOT EXISTS account_resource_bindings (
@@ -85,27 +85,25 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), DatabaseError> 
     // A relation created before `presence_payloads` existed gains the
     // column here. SQLite has no conditional column addition, so its
     // column list is read first.
-    match db.driver() {
-        DatabaseDriver::Sqlite => {
-            let present = {
-                let mut rows = connection
-                    .query(
-                        "SELECT 1 FROM pragma_table_info('account_resource_bindings') \
+    {
+        let present = {
+            let mut rows = connection
+                .query(
+                    "SELECT 1 FROM pragma_table_info('account_resource_bindings') \
                          WHERE name = 'presence_payloads'",
-                        (),
-                    )
-                    .await?;
-                rows.next().await?.is_some()
-            };
-            if !present {
-                connection
-                    .execute(
-                        "ALTER TABLE account_resource_bindings \
+                    (),
+                )
+                .await?;
+            rows.next().await?.is_some()
+        };
+        if !present {
+            connection
+                .execute(
+                    "ALTER TABLE account_resource_bindings \
                          ADD COLUMN presence_payloads TEXT",
-                        (),
-                    )
-                    .await?;
-            }
+                    (),
+                )
+                .await?;
         }
     }
     Ok(())

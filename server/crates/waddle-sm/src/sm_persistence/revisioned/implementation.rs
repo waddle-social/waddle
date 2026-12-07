@@ -125,8 +125,7 @@ impl RevisionedSmStorage {
                 let current = check_revision(&mut tx, revision).await?;
                 let frontier = current.frontier.acknowledge(*h)?;
                 reserve_acknowledgement_window(&mut tx, &current, *h).await?;
-                let driver = tx.driver();
-                promotion_inventory::acknowledge(&mut tx, &revision.stream, *h, driver, *mode)
+                promotion_inventory::acknowledge(&mut tx, &revision.stream, *h, *mode)
                     .await
                     .map_err(storage)?;
                 clear_acknowledged_gap(&mut tx, &current.session, *h).await?;
@@ -145,8 +144,7 @@ impl RevisionedSmStorage {
                 {
                     return Err(RevisionError::OutstandingCustody);
                 }
-                let driver = tx.driver();
-                promotion_inventory::require_settled(&mut tx, &revision.stream, driver)
+                promotion_inventory::require_settled(&mut tx, &revision.stream)
                     .await
                     .map_err(storage)?;
                 let mut rows = tx.query(
@@ -422,7 +420,7 @@ async fn capture_locked(
         return Err(RevisionError::GenerationChanged);
     }
     drop(rows);
-    let projection = codec::bounded_provenance_projection(tx.driver(), "provenance");
+    let projection = codec::bounded_provenance_projection("provenance");
     let sql = format!("SELECT stream_id, sequence, stanza_xml, original_receipt_at_ms, ingress_receipts, {projection} FROM sm_unacked WHERE stream_id = ? ORDER BY sequence");
     let mut rows = tx
         .query(&sql, waddle_db::db_params![stream.as_str()])

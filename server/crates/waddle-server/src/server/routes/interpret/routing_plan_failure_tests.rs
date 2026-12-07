@@ -181,12 +181,10 @@ async fn nonexistent_rejection(fixture: IngressFixture) {
     use crate::ingress::execute::{execute_effects, terminalize_if_complete};
     use std::time::Duration;
     let registry = ConnectionRegistry::new();
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        fixture.db.driver(),
-        fixture.db.database_url(),
-    ))
-    .await
-    .expect("database pool");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("database pool");
     // Reuse a standalone authority so the shared pool is not re-enrolled with a
     // second deployment lineage over the fixture's own attestation.
     let standalone = crate::server::routes::websocket::tests::create_test_websocket_state().await;

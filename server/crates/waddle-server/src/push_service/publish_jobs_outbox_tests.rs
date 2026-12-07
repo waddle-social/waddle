@@ -125,7 +125,7 @@ async fn live_outbox_keeps_collected_parent_acceptance(
     .expect("provider completion");
     tx.commit().await.expect("settled custody");
     let old = chrono::Utc::now() - chrono::Duration::days(20);
-    let sql = match fixture.db.driver() {  crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET retention_eligible_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?" };
+    let sql = "UPDATE ingress_messages SET retention_eligible_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
     fixture
         .execute(
             sql,
@@ -217,10 +217,8 @@ async fn live_outbox_keeps_collected_parent_acceptance(
         .await
         .expect("aged completed owner before ack");
         if scenario == ProofScenario::Rollback {
-            match fixture.db.driver() {
-                crate::db::DatabaseDriver::Sqlite => {
-                    push.execute("CREATE TRIGGER reject_owner_delete BEFORE DELETE ON notification_outbox BEGIN SELECT RAISE(ABORT, 'owner delete fault'); END", ()).await.expect("delete fault");
-                }
+            {
+                push.execute("CREATE TRIGGER reject_owner_delete BEFORE DELETE ON notification_outbox BEGIN SELECT RAISE(ABORT, 'owner delete fault'); END", ()).await.expect("delete fault");
             }
             assert!(outbox
                 .prune_completed_before(crate::time::now_ms(), 16)
@@ -237,9 +235,7 @@ async fn live_outbox_keeps_collected_parent_acceptance(
                 "ACK rolls back with failed owner deletion"
             );
             assert_eq!(fixture.count("notification_outbox").await, 1);
-            let drop_trigger = match fixture.db.driver() {
-                crate::db::DatabaseDriver::Sqlite => "DROP TRIGGER reject_owner_delete",
-            };
+            let drop_trigger = "DROP TRIGGER reject_owner_delete";
             push.execute(drop_trigger, ())
                 .await
                 .expect("remove delete fault");

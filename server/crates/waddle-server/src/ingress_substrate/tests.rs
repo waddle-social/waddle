@@ -2,9 +2,9 @@ use super::substrate::{
     gc_orphan_proof_batch, should_sweep_orphans, OrphanSweepStep, GC_BATCH_LIMIT,
 };
 use super::{
-    authority_tests, dialect_sql, gc_expired_aliases, record_message, AliasGcBudget,
-    AliasGcOutcome, AliasGcProgress, BareJid, Database, DateTime, DeliveryKey, Digest, Duration,
-    EffectReceiptKind, IngressOrdinal, Instant, MessageKey, NormalizedTarget, Ordering, OriginId,
+    authority_tests, gc_expired_aliases, record_message, AliasGcBudget, AliasGcOutcome,
+    AliasGcProgress, BareJid, Database, DateTime, DeliveryKey, Digest, Duration, EffectReceiptKind,
+    IngressOrdinal, Instant, MessageKey, NormalizedTarget, Ordering, OriginId,
     PostgresIngressSubstrate, SemanticDigest, Sha256, SmIngressAppendKey, SmIngressId,
     SmIngressReceiptKind, StdDuration, Uuid, WireHandledCount, ALIAS_RETENTION, FAIL_ORPHAN_SWEEP,
 };
@@ -716,11 +716,7 @@ async fn legacy_terminal_rows_start_the_tail_at_adoption_without_fake_proof(db: 
     let mut tx = store.begin().await.expect("legacy fixture mutation");
     // Simulate a pre-V1025 row: terminal means receipts, never retention.
     tx.execute(
-        dialect_sql(
-            db.driver(),
-            "UPDATE ingress_messages SET terminal_at = ?::timestamptz WHERE message_key = ?::uuid",
-            "UPDATE ingress_messages SET terminal_at = ? WHERE message_key = ?",
-        ),
+        "UPDATE ingress_messages SET terminal_at = ? WHERE message_key = ?",
         crate::db_params![
             (now - Duration::days(20)).to_rfc3339(),
             key.to_storage().to_string()

@@ -76,11 +76,7 @@ async fn commit_route(
 }
 
 async fn backdate_pending(fixture: &IngressFixture) {
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => {
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL"
-        }
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     fixture
         .execute(
             sql,
@@ -233,10 +229,7 @@ async fn blocklist_storage_failure_defers_recovery_fail_closed(fixture: IngressF
     backdate_pending(&fixture).await;
     // Recovery orders canonical rows by receipt time. Keep the failed route
     // ahead of the witness, even when both commits share a SQLite millisecond.
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite =>
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
     fixture
         .execute(
             sql,

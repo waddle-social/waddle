@@ -1,6 +1,5 @@
 //! Freeze preview-reference writes from read-only database and plan snapshots.
 use crate::db::actor::DbExecute;
-use crate::db::DatabaseDriver;
 use std::collections::BTreeMap;
 
 use jid::BareJid;
@@ -218,7 +217,7 @@ pub(super) async fn execute(
     for mutation in mutations {
         // The archive's own tenant holds its preview references.
         let tenant_db = state.db_of(&mutation.archive);
-        for query in mutation_write(&mutation, chrono::Utc::now(), tenant_db.global().driver()) {
+        for query in mutation_write(&mutation, chrono::Utc::now()) {
             if tenant_db.global_actor().ask(query).await.is_err() {
                 warn!("planned preview reference write failed");
                 return super::effects::EffectOutcome::Unavailable;
@@ -240,7 +239,6 @@ pub(super) async fn execute(
 pub(crate) fn mutation_write(
     mutation: &LinkPreviewMediaRefMutation,
     now: chrono::DateTime<chrono::Utc>,
-    driver: DatabaseDriver,
 ) -> Vec<DbExecute> {
     let now = now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     let queries = match mutation.state {
@@ -334,20 +332,18 @@ pub(crate) fn mutation_write(
             ],
         }],
     };
-    match driver {
-        DatabaseDriver::Sqlite => queries
-            .into_iter()
-            .map(|mut query| {
-                // Timestamps are RFC 3339 text of varying precision, so
-                // compare them as instants.
-                query.sql = query
-                    .sql
-                    .replace("updated_at <= ?", "julianday(updated_at) <= julianday(?)")
-                    .replace("updated_at < ?", "julianday(updated_at) < julianday(?)");
-                query
-            })
-            .collect(),
-    }
+    queries
+        .into_iter()
+        .map(|mut query| {
+            // Timestamps are RFC 3339 text of varying precision, so
+            // compare them as instants.
+            query.sql = query
+                .sql
+                .replace("updated_at <= ?", "julianday(updated_at) <= julianday(?)")
+                .replace("updated_at < ?", "julianday(updated_at) < julianday(?)");
+            query
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -371,12 +367,9 @@ mod tests {
         use std::sync::Arc;
 
         let pool = Arc::new(
-            DatabasePool::try_new(DatabaseConfig::new(
-                fixture.db.driver(),
-                fixture.db.database_url(),
-            ))
-            .await
-            .expect("database pool"),
+            DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+                .await
+                .expect("database pool"),
         );
         let standalone = create_test_websocket_state().await;
         let state = create_test_websocket_state_with_db_pool_and_ingress(

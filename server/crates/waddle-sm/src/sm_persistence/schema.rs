@@ -1,4 +1,4 @@
-use super::{debug, Database, DatabaseDriver, IntoParams, Rows, SmPersistenceError};
+use super::{debug, Database, IntoParams, Rows, SmPersistenceError};
 
 /// Owner-side schema access retains the portable store's per-statement pool
 /// acquisition without constructing a live SM persistence object.
@@ -35,9 +35,7 @@ async fn add_column_if_missing(
     table: &str,
     column_def: &str,
 ) -> Result<(), SmPersistenceError> {
-    let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Sqlite => format!("ALTER TABLE {table} ADD COLUMN {column_def}"),
-    };
+    let alter_sql = format!("ALTER TABLE {table} ADD COLUMN {column_def}");
     if let Err(error) = storage.execute(&alter_sql, ()).await {
         let msg = error.to_string().to_lowercase();
         if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -54,10 +52,8 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), SmPersistenceEr
     // Driver-aware bigint type: Postgres INTEGER is i32 (overflows
     // for `timestamp_millis()` after Jan 2038); BIGINT is i64.
     // SQLite INTEGER is dynamically sized so the same DDL works.
-    let bigint = waddle_db::i64_sql_type(storage.db.driver());
-    let receipts_type = match storage.db.driver() {
-        DatabaseDriver::Sqlite => "BLOB",
-    };
+    let bigint = waddle_db::i64_sql_type();
+    let receipts_type = "BLOB";
     storage
         .execute(
             &format!(

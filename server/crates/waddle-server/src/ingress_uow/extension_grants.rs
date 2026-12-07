@@ -9,7 +9,7 @@ use waddle_extensions::PluginId;
 use waddle_xmpp::auth::{ExtensionGrantId, ExtensionGrantRef, ExtensionGrantScope};
 
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::{DatabaseDriver, Row};
+use crate::db::Row;
 
 /// Complete send capability and provider-room configuration for one plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,9 +130,7 @@ impl ExtensionGrantRepository {
         tx: &mut IngressUowTransaction<'_>,
         grant: &ExtensionGrantRef,
     ) -> Result<GrantAssertion, IngressUowError> {
-        let sql = dialect_sql(tx,
-            "SELECT grant_id, plugin_id, scope, room_jid, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END FROM extension_grants WHERE grant_id = ? FOR SHARE",
-            "SELECT grant_id, plugin_id, scope, room_jid, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END FROM extension_grants WHERE grant_id = ?");
+        let sql = "SELECT grant_id, plugin_id, scope, room_jid, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END FROM extension_grants WHERE grant_id = ?";
         let mut rows = tx
             .transaction_mut()
             .query(sql, crate::db_params![grant.grant_id.as_uuid().to_string()])
@@ -161,11 +159,7 @@ impl ExtensionGrantRepository {
         tx: &mut IngressUowTransaction<'_>,
         requester: &BareJid,
     ) -> Result<GrantAssertion, IngressUowError> {
-        let sql = dialect_sql(
-            tx,
-            "SELECT jid FROM users WHERE jid = ? FOR SHARE",
-            "SELECT jid FROM users WHERE jid = ?",
-        );
+        let sql = "SELECT jid FROM users WHERE jid = ?";
         let mut rows = tx
             .transaction_mut()
             .query(sql, crate::db_params![requester.to_string()])
@@ -176,11 +170,7 @@ impl ExtensionGrantRepository {
         drop(rows);
         // A native account is keyed by its canonical bare JID, which is the
         // form a parsed `BareJid` already has.
-        let sql = dialect_sql(
-            tx,
-            "SELECT 1 FROM native_users WHERE jid_key = ? FOR SHARE",
-            "SELECT 1 FROM native_users WHERE jid_key = ?",
-        );
+        let sql = "SELECT 1 FROM native_users WHERE jid_key = ?";
         let mut rows = tx
             .transaction_mut()
             .query(sql, crate::db_params![requester.as_str()])
@@ -197,9 +187,8 @@ impl ExtensionGrantRepository {
         tx: &mut IngressUowTransaction<'_>,
         id: ExtensionGrantId,
     ) -> Result<u64, IngressUowError> {
-        let sql = dialect_sql(tx,
-            "UPDATE extension_grants SET revoked_at = ?::timestamptz WHERE grant_id = ? AND revoked_at IS NULL",
-            "UPDATE extension_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL");
+        let sql =
+            "UPDATE extension_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL";
         Ok(tx
             .transaction_mut()
             .execute(
@@ -219,9 +208,7 @@ impl ExtensionGrantRepository {
             ExtensionGrantScope::Send => (0_i64, None),
             ExtensionGrantScope::ProviderRoom(room) => (1_i64, Some(room.to_string())),
         };
-        let sql = dialect_sql(tx,
-            "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?::timestamptz)",
-            "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?)");
+        let sql = "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?)";
         tx.transaction_mut()
             .execute(
                 sql,
@@ -236,16 +223,6 @@ impl ExtensionGrantRepository {
             )
             .await?;
         Ok(())
-    }
-}
-
-fn dialect_sql(
-    tx: &mut IngressUowTransaction<'_>,
-    _postgres: &'static str,
-    sqlite: &'static str,
-) -> &'static str {
-    match tx.transaction_mut().driver() {
-        DatabaseDriver::Sqlite => sqlite,
     }
 }
 

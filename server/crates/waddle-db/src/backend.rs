@@ -6,15 +6,6 @@ use waddle_tenancy::TenantDb;
 
 use super::{DatabaseError, IntoParams, Row, Rows, Value};
 
-/// The SQL dialect of a database handle.
-///
-/// Every database is a per-tenant Turso file (ADR-0022), which speaks the
-/// SQLite dialect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatabaseDriver {
-    Sqlite,
-}
-
 fn tenant_params(params: Vec<Value>) -> Vec<waddle_tenancy::tenant_db::Value> {
     use waddle_tenancy::tenant_db::Value as T;
     params
@@ -122,11 +113,6 @@ pub struct Transaction<'a> {
 }
 
 impl<'a> Transaction<'a> {
-    /// SQL dialect of the connection held by this transaction.
-    pub fn driver(&self) -> DatabaseDriver {
-        DatabaseDriver::Sqlite
-    }
-
     /// Begin a tenant transaction in `mode`.
     pub(super) async fn begin(
         db: &'a TenantDb,

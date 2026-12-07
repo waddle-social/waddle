@@ -42,22 +42,7 @@ impl PendingReceiptRepository {
         recipient: &jid::BareJid,
         stanza_id: &waddle_xmpp_core::xep0359::StanzaId,
     ) -> Result<Option<ArchivedPendingCustody>, super::IngressUowError> {
-        let postgres = false;
-        if postgres {
-            // Same recipient lock as insert_in_transaction, including the
-            // absent-row case and competing canonical message transactions.
-            tx.transaction_mut()
-                .execute(
-                    "SELECT pg_advisory_xact_lock(hashtext(?))",
-                    crate::db_params![recipient.to_string()],
-                )
-                .await?;
-        }
-        let sql = if postgres {
-            "SELECT row_id, notification_outboxed_at_ms FROM pending_delivery WHERE recipient_jid = ? AND payload_kind = 'archived' AND archive_stanza_by = ? AND archive_stanza_id = ? FOR UPDATE"
-        } else {
-            "SELECT row_id, notification_outboxed_at_ms FROM pending_delivery WHERE recipient_jid = ? AND payload_kind = 'archived' AND archive_stanza_by = ? AND archive_stanza_id = ?"
-        };
+        let sql = "SELECT row_id, notification_outboxed_at_ms FROM pending_delivery WHERE recipient_jid = ? AND payload_kind = 'archived' AND archive_stanza_by = ? AND archive_stanza_id = ?";
         let mut rows = tx
             .transaction_mut()
             .query(

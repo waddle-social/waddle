@@ -2,7 +2,6 @@ use super::{
     requeue_failed_accounting, run_maintenance_pass, run_maintenance_pass_with_cursor,
     MaintenanceBudget, MaintenanceCursor, MaintenanceOutcome, RECOVERY_ACCOUNTING_QUEUE_BOUND,
 };
-use crate::db::DatabaseDriver;
 use crate::ingress::commit::commit_submission;
 use crate::ingress::effects::delivery::{ExternalDeliveryEffect, PeerDeliveryKind};
 use crate::ingress::effects::Effect;
@@ -117,11 +116,7 @@ async fn terminal_count(fixture: &IngressFixture) -> i64 {
 }
 
 async fn backdate_created(fixture: &IngressFixture, key: MessageKey, seconds: i64) {
-    let sql = match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?"
-        }
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?";
     fixture
         .execute(
             sql,
@@ -301,11 +296,7 @@ async fn backlog_and_retention(fixture: IngressFixture) {
         1,
         "missing receipts remain unresolved"
     );
-    let sql = match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE terminal_at IS NOT NULL AND retention_eligible_at IS NOT NULL"
-        }
-    };
+    let sql = "UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE terminal_at IS NOT NULL AND retention_eligible_at IS NOT NULL";
     // The backlog test simulates elapsed retention only for rows whose
     // Foundation eligibility has already been proven after references settled.
     let elapsed_tail = (chrono::Utc::now() - chrono::Duration::days(9)).to_rfc3339();
@@ -326,11 +317,7 @@ async fn backlog_and_retention(fixture: IngressFixture) {
 }
 
 async fn epoch_one_repair(fixture: IngressFixture) {
-    let sql = match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1"
-        }
-    };
+    let sql = "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1";
     fixture
         .execute(
             sql,
@@ -516,12 +503,10 @@ async fn recovery_phase_completes_a_lost_detached_route(fixture: IngressFixture)
     );
     let sm = Arc::new(InMemorySmSessionRegistry::new().with_persistence(persistence));
     let resource: jid::FullJid = "juliet@example.com/phone".parse().expect("resource");
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        fixture.db.driver(),
-        fixture.db.database_url(),
-    ))
-    .await
-    .expect("shared pool");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared pool");
     let state = crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(
         Arc::new(pool), Arc::new(fixture.authority().await),
     ).await;
@@ -1188,7 +1173,7 @@ async fn sqlite_replica_progress_rearms_parked_row_and_counts_a_new_episode() {
 async fn accounting_timeout_resets_streak_and_is_requeued_as_inconclusive() {
     let fixture = IngressFixture::sqlite().await;
     let key = stalled_route(&fixture).await;
-    let config = crate::db::DatabaseConfig::new(DatabaseDriver::Sqlite, fixture.db.database_url());
+    let config = crate::db::DatabaseConfig::new(fixture.db.database_url());
     let accounting_db = crate::db::Database::from_config("accounting-timeout", &config)
         .await
         .expect("one-connection accounting pool");

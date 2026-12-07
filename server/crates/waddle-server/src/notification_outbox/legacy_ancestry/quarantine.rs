@@ -4,7 +4,6 @@ use super::{
     NotificationOutboxError, NotificationOutboxStore, Recorded, Sha256, SuppressedReason, Uuid,
 };
 use crate::db::Row;
-use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::EnteredTransaction;
 
 pub(super) fn is_candidate_data_error(error: &NotificationOutboxError) -> bool {
@@ -23,45 +22,15 @@ pub(super) fn is_candidate_data_error(error: &NotificationOutboxError) -> bool {
     )
 }
 
-/// Only a vanished scanned intent can accompany a legally collected parent.
 pub(super) async fn lock_scanned_parent(
     tx: &mut EnteredTransaction<'_>,
     recorded: &Recorded,
 ) -> Result<bool, IngressUowError> {
-    lock_scanned_parent_with_api(tx, None, recorded).await
-}
-
-pub(super) async fn lock_scanned_parent_with_api(
-    tx: &mut EnteredTransaction<'_>,
-    api: Option<&DefinerApiCandidateContext<'_>>,
-    recorded: &Recorded,
-) -> Result<bool, IngressUowError> {
-    let lock = if let Some(api) = api {
-        EffectDescendantRepository::lock_message_with_candidate_api(tx, api, recorded.message).await
-    } else {
-        EffectDescendantRepository::lock_raw(tx, recorded.message).await
-    };
+    let lock = { EffectDescendantRepository::lock_raw(tx, recorded.message).await };
     match lock {
         Ok(()) => Ok(true),
         Err(IngressUowError::EffectIntentMessageMissing) => {
-            if let Some(api) = api {
-                let effect = recorded.intent.semantic_key();
-                return if EffectDescendantRepository::intent_exists_with_candidate_api(
-                    tx,
-                    api,
-                    recorded.message,
-                    &effect,
-                )
-                .await?
-                {
-                    Err(IngressUowError::EffectIntentMessageMissing)
-                } else {
-                    Ok(false)
-                };
-            }
-            let query = {
-                "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?"
-            };
+            let query = "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?";
             let mut rows = tx
                 .query(
                     query,
@@ -101,9 +70,7 @@ impl NotificationOutboxStore {
             tx.commit().await?;
             return Ok(());
         }
-        let query = {
-            "SELECT suppressed_reason,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id_by = ? AND stanza_id = ? AND class = ?"
-        };
+        let query = "SELECT suppressed_reason,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id_by = ? AND stanza_id = ? AND class = ?";
         let mut rows = tx
             .query(
                 query,

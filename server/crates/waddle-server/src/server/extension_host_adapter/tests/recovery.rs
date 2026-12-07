@@ -1,7 +1,6 @@
 //! Adapter-produced frozen notification work remains recoverable after Phase C fails.
 use super::super::ExtensionHostAdapter;
 use super::direct_ingress::{adapter, invocation, request};
-use crate::db::DatabaseDriver;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress::RecoveryEnvironment;
 use crate::ingress_uow::EffectIntentRepository;
@@ -16,19 +15,11 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp::xep::NotificationLevel;
 
 async fn candidate_failure(f: &IngressFixture) {
-    match f.db.driver() {
-        DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_extension_candidate BEFORE INSERT ON notification_candidates BEGIN SELECT RAISE(FAIL, 'injected candidate failure'); END", ()).await,
-    }
+    f.execute("CREATE TRIGGER fail_extension_candidate BEFORE INSERT ON notification_candidates BEGIN SELECT RAISE(FAIL, 'injected candidate failure'); END", ()).await
 }
 
 async fn restore_candidates(f: &IngressFixture) {
-    f.execute(
-        match f.db.driver() {
-            DatabaseDriver::Sqlite => "DROP TRIGGER fail_extension_candidate",
-        },
-        (),
-    )
-    .await;
+    f.execute("DROP TRIGGER fail_extension_candidate", ()).await;
 }
 
 async fn policy(adapter: &ExtensionHostAdapter, mode: NotificationLevel) {
@@ -91,9 +82,7 @@ async fn assert_frozen_inserted(f: &IngressFixture) {
 }
 
 async fn recover(f: &IngressFixture, adapter: &ExtensionHostAdapter, expected: i64) {
-    let sql = match f.db.driver() {
-        DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
+    let sql = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     f.execute(
         sql,
         crate::db_params![(chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339()],

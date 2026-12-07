@@ -1,7 +1,6 @@
 //! Real plugin host boundary: committed work survives both response deadlines.
 use super::super::ExtensionHostAdapter;
 use super::direct_ingress::{adapter, invocation, plugin, request};
-use crate::db::DatabaseDriver;
 use crate::ingress::test_support::IngressFixture;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,15 +47,11 @@ async fn blocked_adapter(f: &IngressFixture) -> ExtensionHostAdapter {
 }
 
 pub(super) async fn fail_receipts(f: &IngressFixture) {
-    match f.db.driver() {
-        DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_host_receipt BEFORE INSERT ON ingress_effect_receipts WHEN NEW.kind = 11 BEGIN SELECT RAISE(FAIL, 'injected host receipt failure'); END", ()).await,
-    }
+    f.execute("CREATE TRIGGER fail_host_receipt BEFORE INSERT ON ingress_effect_receipts WHEN NEW.kind = 11 BEGIN SELECT RAISE(FAIL, 'injected host receipt failure'); END", ()).await
 }
 
 pub(super) async fn restore_receipts(f: &IngressFixture) {
-    let sql = match f.db.driver() {
-        DatabaseDriver::Sqlite => "DROP TRIGGER fail_host_receipt",
-    };
+    let sql = "DROP TRIGGER fail_host_receipt";
     f.execute(sql, ()).await;
 }
 

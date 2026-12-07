@@ -365,9 +365,7 @@ async fn relayed_alias_guard(fixture: IngressFixture) {
         ("origin_id", "other-origin"),
     ] {
         let mut tx = fixture.uow.begin().await.expect("poison transaction");
-        let predicate = match fixture.db.driver() {
-            crate::db::DatabaseDriver::Sqlite => "message_key = ?",
-        };
+        let predicate = "message_key = ?";
         tx.transaction_mut()
             .execute(
                 &format!("UPDATE ingress_origin_aliases SET {column} = ? WHERE {predicate}"),

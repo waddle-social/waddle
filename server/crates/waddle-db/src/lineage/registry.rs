@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use futures::future::join_all;
 
 use crate::lineage::LineageConfig;
-use crate::{Database, DatabaseDriver, DatabaseError};
+use crate::{Database, DatabaseError};
 
 use super::{verify, AttestedLineage};
 
@@ -80,7 +80,6 @@ impl LineageStatus {
 #[async_trait]
 pub trait LineageAttestor: Send + Sync {
     async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError>;
-    fn driver(&self) -> DatabaseDriver;
 }
 
 #[derive(Clone)]
@@ -98,10 +97,6 @@ impl DatabaseLineageAttestor {
 impl LineageAttestor for DatabaseLineageAttestor {
     async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError> {
         verify(&self.database, config).await
-    }
-
-    fn driver(&self) -> DatabaseDriver {
-        self.database.driver()
     }
 }
 

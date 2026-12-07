@@ -1,11 +1,9 @@
 use super::RoomEffectOutboxError;
 use crate::db::ConnectionGuard;
-use crate::db::{Database, DatabaseDriver};
+use crate::db::Database;
 
 pub(super) async fn initialize(db: &Database) -> Result<(), RoomEffectOutboxError> {
-    match db.driver() {
-        DatabaseDriver::Sqlite => sqlite(db).await,
-    }
+    sqlite(db).await
 }
 
 async fn sqlite(db: &Database) -> Result<(), RoomEffectOutboxError> {

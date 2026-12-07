@@ -14,6 +14,7 @@ use crate::permissions::host_grant::{
     Enrollment, HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomGate,
 };
 use crate::permissions::ListSubjects;
+use crate::server::routes::websocket::handlers::tenant_stores;
 use crate::server::tenant_scope::TenantKey;
 use crate::server::xmpp_channels::list_public_xmpp_channels;
 use futures::StreamExt;
@@ -149,13 +150,12 @@ async fn room_bot_items(
     let Some(tenant) = state.tenant_of(room) else {
         return Ok(Vec::new());
     };
-    let plugins = crate::server::extension_bot_rooms::list(
-        state.deps.app_state.db_pool.global(),
-        tenant.domain(),
-        room,
-    )
-    .await
-    .map_err(|error| warn!(%room, %error, "Failed to list room bots"))?;
+    // The rows are on the room's tenant's database, where the bot's join
+    // recorded them.
+    let plugins =
+        crate::server::extension_bot_rooms::list(state.db_of(room).global(), tenant.domain(), room)
+            .await
+            .map_err(|error| warn!(%room, %error, "Failed to list room bots"))?;
     if plugins.is_empty() {
         return Ok(Vec::new());
     }
@@ -592,86 +592,80 @@ pub(super) async fn handle_disco_items_iq(
             }
             // A node on the query was answered above with that Space's rooms.
             let items: Vec<DiscoItem> = match spaces_service_bare_jid(spaces_domain) {
-                Ok(spaces_jid) => match state
-                    .deps
-                    .protocol
-                    .pubsub_storage
-                    .list_nodes(&spaces_jid)
-                    .await
-                {
-                    Ok(nodes) => {
-                        let requester = phase.bound_jid().map(|jid| jid.to_bare());
-                        let mut items = Vec::new();
-                        for node in nodes {
-                            let Ok(Some(space_node)) = state
-                                .deps
-                                .protocol
-                                .pubsub_storage
-                                .get_node(&spaces_jid, &node)
-                                .await
-                            else {
-                                continue;
-                            };
-                            let Some(space) = space_details_from_node(&space_node) else {
-                                continue;
-                            };
-                            // The Space node of an enrolled host-grant
-                            // scope is not served through PubSub, so it
-                            // is not listed either.
-                            if state
-                                .deps
-                                .app_state
-                                .host_grants
-                                .space_enrolled_at(&spaces_jid, &node)
-                                .await
-                                != Ok(false)
-                            {
-                                continue;
-                            }
-                            let visible = match requester.as_ref() {
-                                Some(requester) => {
-                                    match crate::pubsub_authz::effective_affiliation(
-                                        &state.deps.protocol.pubsub_storage,
-                                        &spaces_jid,
-                                        &node,
-                                        requester,
-                                        false,
-                                    )
+                Ok(spaces_jid) => {
+                    // The Spaces service's tenant holds its nodes.
+                    let storage = tenant_stores::pubsub(state, &spaces_jid);
+                    match storage.list_nodes(&spaces_jid).await {
+                        Ok(nodes) => {
+                            let requester = phase.bound_jid().map(|jid| jid.to_bare());
+                            let mut items = Vec::new();
+                            for node in nodes {
+                                let Ok(Some(space_node)) =
+                                    storage.get_node(&spaces_jid, &node).await
+                                else {
+                                    continue;
+                                };
+                                let Some(space) = space_details_from_node(&space_node) else {
+                                    continue;
+                                };
+                                // The Space node of an enrolled host-grant
+                                // scope is not served through PubSub, so it
+                                // is not listed either.
+                                if state
+                                    .deps
+                                    .app_state
+                                    .host_grants
+                                    .space_enrolled_at(&spaces_jid, &node)
                                     .await
-                                    {
-                                        Ok(affiliation) => {
-                                            crate::pubsub_authz::can_subscribe_with_config(
-                                                &space_node.config,
-                                                affiliation,
-                                                &spaces_jid,
-                                                &node,
-                                                requester,
-                                                false,
-                                            )
-                                        }
-                                        Err(_) => false,
-                                    }
+                                    != Ok(false)
+                                {
+                                    continue;
                                 }
-                                None => matches!(
-                                    space_node.config.access_model,
-                                    waddle_xmpp::pubsub::AccessModel::Open
-                                ),
-                            };
-                            if visible {
-                                items.push(DiscoItem::spaces_node(
-                                    spaces_domain,
-                                    &node,
-                                    Some(&space.name),
-                                ));
+                                let visible = match requester.as_ref() {
+                                    Some(requester) => {
+                                        match crate::pubsub_authz::effective_affiliation(
+                                            &storage,
+                                            &spaces_jid,
+                                            &node,
+                                            requester,
+                                            false,
+                                        )
+                                        .await
+                                        {
+                                            Ok(affiliation) => {
+                                                crate::pubsub_authz::can_subscribe_with_config(
+                                                    &space_node.config,
+                                                    affiliation,
+                                                    &spaces_jid,
+                                                    &node,
+                                                    requester,
+                                                    false,
+                                                )
+                                            }
+                                            Err(_) => false,
+                                        }
+                                    }
+                                    None => matches!(
+                                        space_node.config.access_model,
+                                        waddle_xmpp::pubsub::AccessModel::Open
+                                    ),
+                                };
+                                if visible {
+                                    items.push(DiscoItem::spaces_node(
+                                        spaces_domain,
+                                        &node,
+                                        Some(&space.name),
+                                    ));
+                                }
                             }
+                            items
                         }
-                        items
+                        Err(error) => {
+                            warn!(error = %error, "Failed to list Spaces nodes");
+                            vec![]
+                        }
                     }
-                    Err(error) => {
-                        warn!(error = %error, "Failed to list Spaces nodes");
-                        vec![]
-                    }
-                },
+                }
                 Err(error) => {
                     warn!(error = %error, "Invalid Spaces service JID");
                     vec![]
@@ -817,22 +811,18 @@ pub(super) async fn handle_disco_items_iq(
                         // and return as items only those the requester is
                         // allowed to read.
                         let requester = phase.bound_jid().map(|jid| jid.to_bare());
-                        let items = match state
-                            .deps
-                            .protocol
-                            .pubsub_storage
-                            .list_nodes(&target_bare)
-                            .await
-                        {
+                        // The account's tenant holds its PEP nodes and roster.
+                        let pep = tenant_stores::pubsub(state, &target_bare);
+                        let items = match pep.list_nodes(&target_bare).await {
                             Ok(nodes) => {
-                                let contacts = crate::pubsub_authz::ContactDirectory::new(
-                                    &state.deps.app_state.db_pool,
-                                );
+                                let roster_db = tenant_stores::db(state, &target_bare);
+                                let contacts =
+                                    crate::pubsub_authz::ContactDirectory::new(&roster_db);
                                 let mut readable = Vec::new();
                                 if let Some(requester) = requester {
                                     for node in nodes {
                                         let decision = crate::pubsub_authz::pep_read_decision(
-                                            &state.deps.protocol.pubsub_storage,
+                                            &pep,
                                             &contacts,
                                             &target_bare,
                                             &node,
@@ -1897,7 +1887,7 @@ async fn space_children_for_session(
         Ok(true) => return Err(SpaceListingRefusal::NotFound),
         Err(_) => return Err(SpaceListingRefusal::Unavailable),
     }
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &tenant_stores::pubsub(state, &spaces_jid);
     match crate::pubsub_authz::can_subscribe(storage, &spaces_jid, node, requester, false).await {
         Ok(true) => {}
         Ok(false) => return Err(SpaceListingRefusal::NotFound),

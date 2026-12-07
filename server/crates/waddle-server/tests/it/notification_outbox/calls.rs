@@ -277,12 +277,9 @@ async fn offline_call_signals_preserve_pending_delivery_without_generic_alerts()
 
     let fixture = crate::notification_outbox::ingress_support::IngressFixture::sqlite().await;
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared database pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database pool"),
     );
     let state = websocket_state_with_ingress(pool, Arc::new(fixture.authority().await)).await;
     seed_local_account(&state, "romeo").await;

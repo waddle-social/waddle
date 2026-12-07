@@ -5,7 +5,7 @@ use crate::notification_outbox::support::{
     bare, candidate, enqueue_jobs_for_test, inbox_with_unread, register_push_target,
     FailingBlockingStorage, TestStore,
 };
-use waddle_server::db::{Database, DatabaseDriver};
+use waddle_server::db::Database;
 use waddle_server::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
 use waddle_server::notification_outbox::{
     DrainBatch, DrainScope, NotificationCandidate, NotificationOutboxJob,
@@ -196,21 +196,17 @@ async fn stale_claim_cannot_publish(fixture: IngressFixture) {
 }
 
 async fn install_settlement_failure(fixture: &IngressFixture) {
-    match fixture.db.driver() {
-        DatabaseDriver::Sqlite => fixture.execute(
+    fixture.execute(
             "CREATE TRIGGER fail_publisher_settlement BEFORE UPDATE OF settled_at_ms ON notification_outbox_lineage BEGIN SELECT RAISE(FAIL, 'publisher settlement failed'); END",
             (),
-        ).await,
-    }
+        ).await
 }
 
 async fn remove_settlement_failure(fixture: &IngressFixture) {
-    match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            fixture
-                .execute("DROP TRIGGER fail_publisher_settlement", ())
-                .await
-        }
+    {
+        fixture
+            .execute("DROP TRIGGER fail_publisher_settlement", ())
+            .await
     }
 }
 
@@ -471,18 +467,14 @@ async fn assert_custody(fixture: &IngressFixture, unsettled: i64) {
 }
 
 async fn install_ack_failure(fixture: &IngressFixture) {
-    match fixture.db.driver() {
-        DatabaseDriver::Sqlite => fixture.execute(
+    fixture.execute(
             "CREATE TRIGGER fail_publisher_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs BEGIN SELECT RAISE(FAIL, 'publisher acknowledgement failed'); END",
             (),
-        ).await,
-    }
+        ).await
 }
 
 async fn remove_ack_failure(fixture: &IngressFixture) {
-    match fixture.db.driver() {
-        DatabaseDriver::Sqlite => fixture.execute("DROP TRIGGER fail_publisher_ack", ()).await,
-    }
+    fixture.execute("DROP TRIGGER fail_publisher_ack", ()).await
 }
 
 async fn run_rollback_operation(

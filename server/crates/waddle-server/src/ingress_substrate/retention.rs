@@ -1,6 +1,5 @@
 use super::{
-    dialect_sql, discard_database_error, gc_retained_child_sql, DateTime, IngressSubstrateError,
-    MessageKey, PreparedAttestedReceiptWriter, Utc,
+    discard_database_error, gc_retained_child_sql, DateTime, IngressSubstrateError, MessageKey, Utc,
 };
 use crate::ingress_substrate::EnteredTransaction;
 
@@ -10,30 +9,17 @@ pub(crate) async fn invalidate_retention(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
 ) -> Result<(), IngressSubstrateError> {
-    invalidate_retention_in_prepared_transaction(tx, None, message_key).await
+    invalidate_retention_in_prepared_transaction(tx, message_key).await
 }
 
 pub(crate) async fn invalidate_retention_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
 ) -> Result<(), IngressSubstrateError> {
-    let sql = super::substrate::prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        super::substrate::PreparedIngressRelation::Messages,
-        (
-            "UPDATE ",
-            " SET retention_eligible_at = NULL WHERE message_key = ?::uuid",
-        ),
-        "UPDATE ingress_messages SET retention_eligible_at = NULL WHERE message_key = ?",
-    );
-    tx.execute(
-        &sql,
-        crate::db_params![message_key.to_storage().to_string()],
-    )
-    .await
-    .map_err(discard_database_error)?;
+    let sql = "UPDATE ingress_messages SET retention_eligible_at = NULL WHERE message_key = ?";
+    tx.execute(sql, crate::db_params![message_key.to_storage().to_string()])
+        .await
+        .map_err(discard_database_error)?;
     Ok(())
 }
 
@@ -44,22 +30,6 @@ pub(crate) async fn refresh_retention(
     message_key: MessageKey,
     now: DateTime<Utc>,
 ) -> Result<(), IngressSubstrateError> {
-    const POSTGRES: &str = r#"
-        UPDATE ingress_messages AS m
-        SET retention_eligible_at = CASE WHEN m.terminal_at IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM ingress_sm_refs r WHERE r.message_key = m.message_key)
-          AND NOT EXISTS (SELECT 1 FROM ingress_owner_rejections owner_child WHERE owner_child.source_message_key = m.message_key
-              AND (m.owner_decision IS NULL OR m.owner_decision <> 2))
-          AND (m.owner_decision IS NULL OR m.owner_decision <> 2 OR EXISTS
-              (SELECT 1 FROM ingress_owner_rejections owner_child WHERE owner_child.source_message_key = m.message_key))
-          AND NOT (m.source_binding_version IS NOT NULL AND (m.owner_decision IS NULL OR m.owner_decision = 0)
-            AND EXISTS (SELECT 1 FROM ingress_effect_intents owner_intent WHERE owner_intent.message_key = m.message_key AND owner_intent.kind = 12))
-          AND NOT EXISTS (SELECT 1 FROM ingress_effect_descendants d WHERE d.message_key = m.message_key AND d.settled_at IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM ingress_effect_intents i WHERE i.message_key = m.message_key AND NOT EXISTS (
-              SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))
-          THEN COALESCE(m.retention_eligible_at, ?::timestamptz) ELSE NULL END
-        WHERE m.message_key = ?::uuid
-    "#;
     const SQLITE: &str = r#"
         UPDATE ingress_messages AS m
         SET retention_eligible_at = CASE WHEN m.terminal_at IS NOT NULL
@@ -76,7 +46,7 @@ pub(crate) async fn refresh_retention(
           THEN COALESCE(m.retention_eligible_at, ?) ELSE NULL END
         WHERE m.message_key = ?
     "#;
-    let query = gc_retained_child_sql(tx, POSTGRES, SQLITE)
+    let query = gc_retained_child_sql(tx, SQLITE)
         .await
         .map_err(discard_database_error)?;
     tx.execute(
@@ -91,11 +61,9 @@ pub(crate) async fn refresh_retention(
 /// Refresh the same retention proof against the schema attested for this UOW.
 pub(crate) async fn refresh_retention_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     now: DateTime<Utc>,
 ) -> Result<(), IngressSubstrateError> {
-    let _ = prepared;
     refresh_retention(tx, message_key, now).await
 }
 
@@ -103,19 +71,14 @@ pub(crate) async fn refresh_retention_with_db_clock(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
 ) -> Result<(), IngressSubstrateError> {
-    refresh_retention_in_prepared_transaction_with_db_clock(tx, None, message_key).await
+    refresh_retention_in_prepared_transaction_with_db_clock(tx, message_key).await
 }
 
 pub(crate) async fn refresh_retention_in_prepared_transaction_with_db_clock(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
 ) -> Result<(), IngressSubstrateError> {
-    let query = dialect_sql(
-        tx.driver(),
-        "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
-        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-    );
+    let query = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
     let mut rows = tx.query(query, ()).await.map_err(discard_database_error)?;
     let row = rows
         .next()
@@ -127,5 +90,5 @@ pub(crate) async fn refresh_retention_in_prepared_transaction_with_db_clock(
         .map_err(|_| IngressSubstrateError::InvalidStoredTimestamp)?
         .with_timezone(&Utc);
     drop(rows);
-    refresh_retention_in_prepared_transaction(tx, prepared, message_key, now).await
+    refresh_retention_in_prepared_transaction(tx, message_key, now).await
 }

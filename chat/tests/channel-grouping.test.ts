@@ -5,6 +5,8 @@ import {
   firstChannelIdForSpace,
   firstStandaloneChannelId,
   groupChannelsBySpace,
+  humanizeServerName,
+  remoteSpaceName,
   STANDALONE_CHANNEL_GROUP_ID,
   STANDALONE_CHANNEL_GROUP_NAME,
 } from "../src/lib/channel-grouping";
@@ -181,6 +183,29 @@ describe("buildSidebarEntries", () => {
 
   test("a remote Space with no joined room is left out", () => {
     expect(buildSidebarEntries([], [], [{ key: "s", name: "Eng", node: "eng", roomJids: ["a@muc.example.org"] }])).toEqual([]);
+  });
+});
+
+describe("remote space names", () => {
+  test("humanizes a server's domain without its top-level domain", () => {
+    expect(humanizeServerName("rawkode.chat")).toBe("Rawkode");
+    expect(humanizeServerName("my-club.example.org")).toBe("My Club Example");
+    expect(humanizeServerName("localhost")).toBe("Localhost");
+  });
+
+  test("a title that is missing or repeats the node key takes the server's name", () => {
+    expect(remoteSpaceName("general", "general", "rawkode.chat")).toBe("Rawkode");
+    expect(remoteSpaceName(" general ", "general", "rawkode.chat")).toBe("Rawkode");
+    expect(remoteSpaceName("General", "general", "rawkode.chat")).toBe("General");
+    expect(remoteSpaceName(null, "general", "waddle.social")).toBe("Waddle");
+    expect(remoteSpaceName("Engineering", "eng", "waddle.social")).toBe("Engineering");
+  });
+
+  test("a followed Space named after its node shows the server's name in the sidebar", () => {
+    const entries = buildSidebarEntries([], [{ id: "a", name: "Chat", jid: "chat@muc.rawkode.chat", remoteHost: "muc.rawkode.chat" }], [
+      { key: "k", name: "general", node: "general", serviceJid: "pubsub.rawkode.chat", roomJids: ["chat@muc.rawkode.chat"] },
+    ]);
+    expect(entries.map((entry) => entry.name)).toEqual(["Rawkode"]);
   });
 });
 

@@ -2,7 +2,7 @@
 
 use super::lineage;
 use super::scratch::{self, scratch_root};
-use super::{ConnectionGuard, DatabaseDriver, Transaction};
+use super::{ConnectionGuard, Transaction};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -61,7 +61,6 @@ impl DatabaseError {
 /// Configuration for opening a database handle.
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
-    pub driver: DatabaseDriver,
     /// `sqlite::memory:` for a private throwaway tenant database, or a
     /// `sqlite://<path>` / filesystem path for a tenant database file.
     pub database_url: String,
@@ -70,16 +69,14 @@ pub struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            driver: DatabaseDriver::Sqlite,
             database_url: "sqlite::memory:".to_string(),
         }
     }
 }
 
 impl DatabaseConfig {
-    pub fn new(driver: DatabaseDriver, database_url: impl Into<String>) -> Self {
+    pub fn new(database_url: impl Into<String>) -> Self {
         Self {
-            driver,
             database_url: database_url.into(),
         }
     }
@@ -90,7 +87,6 @@ impl DatabaseConfig {
 pub struct Database {
     pub(crate) db: TenantDb,
     pub(crate) name: String,
-    pub(crate) driver: DatabaseDriver,
     pub(crate) database_url: String,
     /// Keeps a provisioned throwaway database's directory alive for as long
     /// as any clone of this handle is.
@@ -174,7 +170,6 @@ impl Database {
             database_url: format!("tenant:{}", db.path().display()),
             db,
             name: name.to_string(),
-            driver: DatabaseDriver::Sqlite,
             _scratch: None,
         }
     }
@@ -226,17 +221,14 @@ impl Database {
         let path = path.as_ref();
         Self::from_config(
             name,
-            &DatabaseConfig::new(
-                DatabaseDriver::Sqlite,
-                format!("sqlite://{}", path.to_string_lossy()),
-            ),
+            &DatabaseConfig::new(format!("sqlite://{}", path.to_string_lossy())),
         )
         .await
     }
 
     #[instrument(skip_all, fields(name = %name), err)]
     pub async fn from_config(name: &str, config: &DatabaseConfig) -> Result<Self, DatabaseError> {
-        debug!(driver = ?config.driver, "Opening database");
+        debug!("Opening database");
         let (db, scratch) = if sqlite_url_is_in_memory(&config.database_url) {
             let template = baseline_template().await?;
             let process_root =
@@ -256,12 +248,11 @@ impl Database {
             )
         };
 
-        info!(name = %name, driver = ?config.driver, "Opened database");
+        info!(name = %name, "Opened database");
 
         Ok(Self {
             db,
             name: name.to_string(),
-            driver: config.driver,
             database_url: config.database_url.clone(),
             _scratch: scratch,
         })
@@ -347,16 +338,12 @@ impl Database {
         &self.name
     }
 
-    pub fn driver(&self) -> DatabaseDriver {
-        self.driver
-    }
-
     /// Whether this handle is backed by SQLite's process-local in-memory
     /// database. This is deliberately derived from the opened handle rather
     /// than configuration-source presence: an XMPP-specific URL may be unset
     /// while still resolving to a durable `WADDLE_DATABASE_URL` database.
     pub fn is_in_memory_sqlite(&self) -> bool {
-        self.driver == DatabaseDriver::Sqlite && sqlite_url_is_in_memory(&self.database_url)
+        sqlite_url_is_in_memory(&self.database_url)
     }
 
     /// The configured DSN for URL-backed handles; handles wrapping an

@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use jid::BareJid;
 
-use super::{DatabaseDriver, PendingStorageError, Transaction};
+use super::{PendingStorageError, Transaction};
 use waddle_db::retirement::retirement_key_of;
 
 fn storage_error(error: waddle_db::DatabaseError) -> PendingStorageError {
@@ -65,11 +65,7 @@ impl RetiredLedger {
 /// Whether the transaction's database holds the ledger of retired account
 /// JIDs.
 async fn ledger_present(tx: &mut Transaction<'_>) -> Result<bool, PendingStorageError> {
-    let sql = match tx.driver() {
-        DatabaseDriver::Sqlite => {
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_account_jids'"
-        }
-    };
+    let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_account_jids'";
     let mut rows = tx.query(sql, ()).await.map_err(storage_error)?;
     Ok(rows.next().await.map_err(storage_error)?.is_some())
 }

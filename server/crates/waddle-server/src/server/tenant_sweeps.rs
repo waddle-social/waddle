@@ -3,12 +3,12 @@
 //! A janitor, a recovery pass or a host adapter has no connection of its own,
 //! so it finds the tenant from the account or room it handles, or from the
 //! extension runtime that invoked it, and reads that tenant's stores through
-//! its [`TenantRuntime`]. A sweep over every tenant's rows walks
-//! [`served_pending_storages`]. Until the storage switch a tenant without
-//! services of its own answers with the deployment's objects, so a caller
-//! converted to these accessors behaves as before for it. An address at no
-//! served tenant is handed the closed runtime's stores, which refuse
-//! ([`WebSocketState::runtime_of`]).
+//! its [`TenantRuntime`](crate::server::tenant_runtime::TenantRuntime). A
+//! sweep over every tenant's rows walks [`served_pending_storages`]. Until
+//! the storage switch a tenant without services of its own answers with the
+//! deployment's objects, so a caller converted to these accessors behaves as
+//! before for it. An address at no served tenant is handed the closed
+//! runtime's stores, which refuse ([`WebSocketState::runtime_of`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -21,7 +21,6 @@ use waddle_xmpp::xep::xep0191::BlockingStorage;
 
 use crate::db::DatabasePool;
 use crate::server::routes::websocket::WebSocketState;
-use crate::server::tenant_runtime::TenantRuntime;
 
 /// The XEP-0160 pending-delivery storage of the tenant `account` is at.
 pub(crate) fn pending_storage_of(
@@ -68,14 +67,6 @@ pub(crate) fn db_of(state: &WebSocketState, account: &BareJid) -> Arc<DatabasePo
         || Arc::clone(&state.deps.app_state.db_pool),
         |runtime| Arc::clone(&runtime.db),
     )
-}
-
-/// The runtime of the tenant `tenant_id`, which an extension runtime names.
-pub(crate) fn runtime_of_tenant(
-    state: &WebSocketState,
-    tenant_id: &TenantId,
-) -> Option<Arc<TenantRuntime>> {
-    state.deps.app_state.tenant_runtime(tenant_id)
 }
 
 /// Each served tenant's pending-delivery storage, one entry per distinct

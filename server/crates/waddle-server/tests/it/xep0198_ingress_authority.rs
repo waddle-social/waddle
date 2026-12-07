@@ -346,11 +346,7 @@ async fn maintenance_recovery_appends_lost_detached_delivery_once(fixture: Ingre
             .len(),
         0
     );
-    let backdate_pending = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Sqlite => {
-            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL"
-        }
-    };
+    let backdate_pending = "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL";
     fixture
         .execute(
             backdate_pending,

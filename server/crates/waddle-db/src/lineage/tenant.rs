@@ -17,7 +17,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::lineage::LineageConfig;
-use crate::{Database, DatabaseDriver, DatabaseError, Transaction};
+use crate::{Database, DatabaseError, Transaction};
 
 use super::engine::{
     ensure_single_row, ensure_table_in_transaction, read_record, required_deployment_uuid,
@@ -205,10 +205,6 @@ impl TenantLineageAttestor {
 impl LineageAttestor for TenantLineageAttestor {
     async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError> {
         verify_tenant(&self.database, config).await
-    }
-
-    fn driver(&self) -> DatabaseDriver {
-        self.database.driver()
     }
 }
 

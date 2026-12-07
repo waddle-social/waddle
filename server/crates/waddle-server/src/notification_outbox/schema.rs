@@ -1,5 +1,4 @@
 use super::{DatabaseError, NotificationOutboxError, NotificationOutboxStore, SuppressedReason};
-use crate::db::DatabaseDriver;
 use crate::db::Transaction;
 
 impl NotificationOutboxStore {
@@ -34,7 +33,7 @@ impl NotificationOutboxStore {
     }
 
     async fn initialize_schema(&self) -> Result<(), NotificationOutboxError> {
-        let i64_type = crate::db::i64_sql_type(self.db.driver());
+        let i64_type = crate::db::i64_sql_type();
         self.execute(&format!("CREATE TABLE IF NOT EXISTS notification_outbox_lineage (candidate_delivery_id TEXT NOT NULL, job_id TEXT NOT NULL, settled_at_ms {i64_type}, PRIMARY KEY (candidate_delivery_id, job_id))"), ()).await?;
         self.execute("CREATE INDEX IF NOT EXISTS idx_notification_outbox_lineage_job ON notification_outbox_lineage (job_id)", ()).await?;
         self.execute(&notification_candidates_table_sql(i64_type, true), ())
@@ -205,11 +204,9 @@ impl NotificationOutboxStore {
     /// Scheduling identities confer neither canonical nor provider authority.
     /// Assign them in bounded batches without changing frozen candidate data.
     async fn adopt_legacy_candidate_ids(&self) -> Result<(), NotificationOutboxError> {
-        let sql = match self.db.driver() {
-            DatabaseDriver::Sqlite => {
-                // Each row receives an independent UUIDv4 scheduler identity.
-                "UPDATE notification_candidates SET delivery_id = lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2, 3) || '-8' || substr(lower(hex(randomblob(2))), 2, 3) || '-' || lower(hex(randomblob(6))) WHERE rowid IN (SELECT rowid FROM notification_candidates WHERE delivery_id IS NULL AND quarantined_at_ms IS NULL LIMIT 128) AND delivery_id IS NULL AND quarantined_at_ms IS NULL"
-            }
+        let sql = {
+            // Each row receives an independent UUIDv4 scheduler identity.
+            "UPDATE notification_candidates SET delivery_id = lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2, 3) || '-8' || substr(lower(hex(randomblob(2))), 2, 3) || '-' || lower(hex(randomblob(6))) WHERE rowid IN (SELECT rowid FROM notification_candidates WHERE delivery_id IS NULL AND quarantined_at_ms IS NULL LIMIT 128) AND delivery_id IS NULL AND quarantined_at_ms IS NULL"
         };
         loop {
             let mut tx = self.db.begin_immediate().await?;
@@ -225,11 +222,9 @@ impl NotificationOutboxStore {
         &self,
         i64_type: &str,
     ) -> Result<(), NotificationOutboxError> {
-        match self.db.driver() {
-            DatabaseDriver::Sqlite => {
-                self.migrate_sqlite_notification_candidates_reason_constraint(i64_type)
-                    .await
-            }
+        {
+            self.migrate_sqlite_notification_candidates_reason_constraint(i64_type)
+                .await
         }
     }
 
@@ -289,11 +284,9 @@ impl NotificationOutboxStore {
         &self,
         i64_type: &str,
     ) -> Result<(), NotificationOutboxError> {
-        match self.db.driver() {
-            DatabaseDriver::Sqlite => {
-                self.migrate_sqlite_notification_candidates_class_constraint(i64_type)
-                    .await
-            }
+        {
+            self.migrate_sqlite_notification_candidates_class_constraint(i64_type)
+                .await
         }
     }
 
@@ -353,11 +346,9 @@ impl NotificationOutboxStore {
         &self,
         i64_type: &str,
     ) -> Result<(), NotificationOutboxError> {
-        match self.db.driver() {
-            DatabaseDriver::Sqlite => {
-                self.migrate_sqlite_notification_candidates_suppressed_reason_constraint(i64_type)
-                    .await
-            }
+        {
+            self.migrate_sqlite_notification_candidates_suppressed_reason_constraint(i64_type)
+                .await
         }
     }
 
@@ -432,11 +423,9 @@ impl NotificationOutboxStore {
         &self,
         i64_type: &str,
     ) -> Result<(), NotificationOutboxError> {
-        match self.db.driver() {
-            DatabaseDriver::Sqlite => {
-                self.migrate_sqlite_notification_outbox_class_constraint(i64_type)
-                    .await
-            }
+        {
+            self.migrate_sqlite_notification_outbox_class_constraint(i64_type)
+                .await
         }
     }
 
@@ -554,11 +543,7 @@ impl NotificationOutboxStore {
         table: &str,
         column_def: &str,
     ) -> Result<(), NotificationOutboxError> {
-        let alter_sql = match self.db.driver() {
-            DatabaseDriver::Sqlite => {
-                format!("ALTER TABLE {table} ADD COLUMN {column_def}")
-            }
-        };
+        let alter_sql = { format!("ALTER TABLE {table} ADD COLUMN {column_def}") };
         if let Err(error) = self.execute(&alter_sql, ()).await {
             let msg = error.to_string().to_lowercase();
             if msg.contains("duplicate column") || msg.contains("already exists") {

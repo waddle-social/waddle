@@ -721,9 +721,7 @@ async fn explicit_revocation_retires_accepted_outbox_after_crash_gap(
         );
     }
     if control == RevocationControl::AckFailure {
-        match fixture.push_db.db.driver() {
-            waddle_server::db::DatabaseDriver::Sqlite => fixture.push_db.execute("CREATE TRIGGER reject_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs BEGIN SELECT RAISE(ABORT, 'ACK failure'); END", ()).await,
-        }
+        fixture.push_db.execute("CREATE TRIGGER reject_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs BEGIN SELECT RAISE(ABORT, 'ACK failure'); END", ()).await
     }
     let mut held = if control == RevocationControl::AckTimeout {
         let mut tx = fixture

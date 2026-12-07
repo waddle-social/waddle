@@ -1171,7 +1171,7 @@ async fn file_sqlite_sm_owner_schema_bootstraps_before_live_storage() {
         "sqlite://{}?mode=rwc",
         directory.path().join("sm-owner.db").display()
     );
-    let config = waddle_db::DatabaseConfig::new(waddle_db::DatabaseDriver::Sqlite, url);
+    let config = waddle_db::DatabaseConfig::new(url);
     let db = waddle_db::Database::from_config("sm-owner", &config)
         .await
         .expect("opened SQLite database");

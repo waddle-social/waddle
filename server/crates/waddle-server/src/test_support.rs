@@ -81,11 +81,7 @@ pub async fn apply_link_preview_media_ref(
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), crate::db::DatabaseError> {
     let connection = database.guard().await?;
-    for query in crate::server::routes::interpret::preview_plan::mutation_write(
-        mutation,
-        at,
-        database.driver(),
-    ) {
+    for query in crate::server::routes::interpret::preview_plan::mutation_write(mutation, at) {
         connection.execute(&query.sql, query.params).await?;
     }
     Ok(())
@@ -603,6 +599,20 @@ pub async fn websocket_state_with_tenant_extension_managers(
     multi_tenant_websocket_state(manifests, None, None, Some(default_manager), tenants).await
 }
 
+/// The PubSub storage an extension command or host call of the tenant
+/// `tenant_id` acts on, `None` for a tenant this process does not serve.
+#[must_use]
+pub fn extension_pubsub_storage(
+    state: &WebSocketState,
+    tenant_id: &waddle_broker_core::identity::TenantId,
+) -> Option<Arc<dyn waddle_xmpp::pubsub::PubSubStorage>> {
+    crate::server::tenant_background::pubsub_storage_for_tenant(
+        &state.deps.app_state,
+        tenant_id,
+        &state.deps.protocol.pubsub_storage,
+    )
+}
+
 /// The room observers the dispatcher hands a message of `room` to: those of
 /// the extension manager that select the room and belong to the tenant that
 /// hosts it.
@@ -1021,9 +1031,8 @@ pub async fn attach_notification_candidate_lineage_for_test(
     candidate: &crate::notification_outbox::NotificationCandidate,
 ) -> Result<(), IngressUowError> {
     let mut transaction = uow.begin().await?;
-    NotificationOutboxStore::attach_candidate_lineage_with_api(
+    NotificationOutboxStore::attach_candidate_lineage(
         transaction.transaction_mut(),
-        None,
         message,
         effect,
         candidate,

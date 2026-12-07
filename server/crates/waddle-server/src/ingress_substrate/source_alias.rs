@@ -23,12 +23,10 @@ use super::substrate::{
 };
 use super::{
     authority, discard_database_error, CanonicalSourceBinding, IngressSubstrateError,
-    MessageEnvelope, PreparedAttestedReceiptWriter,
+    MessageEnvelope,
 };
-use crate::db::{DatabaseDriver, Row};
-use crate::ingress_uow::{
-    IngressUowError, IngressUowTransaction, PrincipalAssertion, PrincipalRepository,
-};
+use crate::db::Row;
+use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
 
 pub(crate) struct SourceAliasOffer<'a> {
     pub sender: &'a FullJid,
@@ -62,8 +60,6 @@ pub(crate) enum SourceAliasError {
     Uow(#[from] IngressUowError),
     #[error(transparent)]
     Substrate(#[from] IngressSubstrateError),
-    #[error("source-alias laboratory requires a prepared PostgreSQL transaction")]
-    Unprepared,
     #[error("locked alias disappeared, changed identity, or rebound during classification")]
     AliasChanged,
     #[error("stored first source binding is malformed")]
@@ -117,7 +113,6 @@ const INSERT_ALIAS_MAIN_SQLITE: &str = "INSERT INTO main.ingress_origin_aliases 
 
 async fn probe_alias(
     tx: &mut EnteredTransaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     alias: &AliasStorageKey<'_>,
 ) -> Result<Option<MessageKey>, IngressSubstrateError> {
     const SQLITE: &str = "SELECT message_key, sender_bare_jid, target_kind, target_jid, origin_id FROM main.ingress_origin_aliases WHERE alias_key_hash = ?";
@@ -138,7 +133,6 @@ async fn probe_alias(
 
 async fn lock_probed_message(
     tx: &mut EnteredTransaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
     let mut rows = tx
@@ -153,7 +147,6 @@ async fn lock_probed_message(
 
 async fn insert_source_candidate(
     tx: &mut EnteredTransaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
@@ -182,30 +175,28 @@ async fn insert_source_candidate(
 /// principal and owns the complete UOW; every error must drop that UOW.
 async fn classify_after_assertion(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     sender: &BareJid,
     offer: SourceAliasOffer<'_>,
     mint: impl FnOnce() -> MessageKey,
 ) -> Result<SourceAliasClassification, SourceAliasError> {
     let alias = AliasStorageKey::new(sender, offer.target, offer.origin);
-    Ok(match probe_alias(tx, prepared, &alias).await? {
+    Ok(match probe_alias(tx, &alias).await? {
         Some(key) => {
             if STALL_AFTER_PROBE.try_with(|_| ()).is_ok() && false {
                 tx.execute("SELECT pg_catalog.pg_sleep(3)", ())
                     .await
                     .map_err(discard_database_error)?;
             }
-            if !lock_probed_message(tx, prepared, key).await? {
+            if !lock_probed_message(tx, key).await? {
                 return Err(SourceAliasError::AliasChanged);
             }
-            classify_locked(tx, prepared, &alias, key, offer.digest).await?
+            classify_locked(tx, &alias, key, offer.digest).await?
         }
         None => {
             let candidate = mint();
             savepoint_command(tx, SavepointPhase::Begin).await?;
             if !insert_source_candidate(
                 tx,
-                prepared,
                 candidate,
                 offer.digest,
                 Some(offer.envelope),
@@ -235,13 +226,13 @@ async fn classify_after_assertion(
             } else {
                 savepoint_command(tx, SavepointPhase::Rollback).await?;
                 savepoint_command(tx, SavepointPhase::Release).await?;
-                let key = probe_alias(tx, prepared, &alias)
+                let key = probe_alias(tx, &alias)
                     .await?
                     .ok_or(SourceAliasError::AliasChanged)?;
-                if !lock_probed_message(tx, prepared, key).await? {
+                if !lock_probed_message(tx, key).await? {
                     return Err(SourceAliasError::AliasChanged);
                 }
-                classify_locked(tx, prepared, &alias, key, offer.digest).await?
+                classify_locked(tx, &alias, key, offer.digest).await?
             }
         }
     })
@@ -249,7 +240,6 @@ async fn classify_after_assertion(
 
 async fn classify_locked(
     tx: &mut EnteredTransaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     alias: &AliasStorageKey<'_>,
     locked_key: MessageKey,
     offered_digest: &SemanticDigest,
@@ -374,18 +364,7 @@ pub(crate) async fn classify_source_alias<'a>(
     offer: SourceAliasOffer<'_>,
     mint: impl FnOnce() -> MessageKey,
 ) -> Result<(IngressUowTransaction<'a>, SourceAliasClassification), SourceAliasError> {
-    let driver = transaction.transaction_mut().driver();
-    if false && transaction.receipt_schema().is_none() {
-        return Err(SourceAliasError::Unprepared);
-    }
-    if driver == DatabaseDriver::Sqlite {
-        assert_sqlite_main_principal(&mut transaction, offer.source.principal()).await?;
-    } else if PrincipalRepository::assert_principal(&mut transaction, offer.source.principal())
-        .await?
-        != PrincipalAssertion::Asserted
-    {
-        return Err(IngressUowError::PrincipalAssertionFailed.into());
-    }
+    assert_sqlite_main_principal(&mut transaction, offer.source.principal()).await?;
     if offer.source.principal().auth_context_version().get() == 0
         || offer.source.principal().auth_epoch().get() == 0
     {
@@ -395,10 +374,8 @@ pub(crate) async fn classify_source_alias<'a>(
     if &sender != offer.source.principal().bare_jid() {
         return Ok((transaction, SourceAliasClassification::Conflict));
     }
-    let result = {
-        let (tx, prepared) = transaction.source_alias_parts_for_fixture();
-        classify_after_assertion(tx, prepared, &sender, offer, mint).await?
-    };
+    let result =
+        { classify_after_assertion(transaction.transaction_mut(), &sender, offer, mint).await? };
     Ok((transaction, result))
 }
 

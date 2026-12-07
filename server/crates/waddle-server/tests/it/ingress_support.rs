@@ -1,7 +1,7 @@
 use jid::{BareJid, Jid};
 use uuid::Uuid;
 use waddle_server::config::LineageConfig;
-use waddle_server::db::{lineage, Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use waddle_server::db::{lineage, Database, DatabaseConfig, IntoParams};
 use waddle_server::ingress::{IngressStreamIdentity, IngressSubmission};
 use waddle_server::ingress_uow::IngressUnitOfWork;
 use waddle_xmpp::auth::{
@@ -59,7 +59,7 @@ impl IngressFixture {
             "sqlite://{}?mode=rwc",
             directory.path().join("ingress.db").display()
         );
-        let config = DatabaseConfig::new(DatabaseDriver::Sqlite, database_url);
+        let config = DatabaseConfig::new(database_url);
         let db = Database::from_config("ingress-test", &config)
             .await
             .expect("SQLite fixture database");

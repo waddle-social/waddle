@@ -444,9 +444,7 @@ async fn preview_atomicity(fixture: IngressFixture) {
     );
     // Canonical archive order resolves equal timestamp precision on SQLite.
     // A newer correction must survive an old outstanding Current mutation.
-    let seed_archive = match fixture.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    };
+    let seed_archive = "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) VALUES (?, ?, ?, ?, ?, ?, ?)";
     for (id, ordinal) in [("original-archive", 1_i64), ("newer", 2_i64)] {
         fixture
             .execute(

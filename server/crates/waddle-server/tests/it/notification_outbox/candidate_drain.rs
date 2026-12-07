@@ -5,7 +5,6 @@ use crate::notification_outbox::support::{
     bare, candidate, drain_deps_with_noop_activity, noop_activity_reader, register_push_target,
     settings_projection, target_named, StubRoomPolicy,
 };
-use waddle_server::db::DatabaseDriver;
 use waddle_server::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
 use waddle_server::notification_outbox::{
     DrainBatch, DrainScope, NoopDndReader, NotificationCandidate, NotificationOutboxError,
@@ -100,26 +99,22 @@ async fn attach_parent(fixture: &IngressFixture, candidate: &NotificationCandida
 }
 
 async fn install_second_target_failure(fixture: &IngressFixture) {
-    match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            fixture
-                .execute(
-                    "CREATE TRIGGER fail_second_t1_target BEFORE INSERT ON notification_outbox \
+    {
+        fixture
+            .execute(
+                "CREATE TRIGGER fail_second_t1_target BEFORE INSERT ON notification_outbox \
                  WHEN NEW.node = 'node-two' BEGIN SELECT RAISE(FAIL, 'fail second target'); END",
-                    (),
-                )
-                .await;
-        }
+                (),
+            )
+            .await;
     }
 }
 
 async fn remove_second_target_failure(fixture: &IngressFixture) {
-    match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            fixture
-                .execute("DROP TRIGGER fail_second_t1_target", ())
-                .await
-        }
+    {
+        fixture
+            .execute("DROP TRIGGER fail_second_t1_target", ())
+            .await
     }
 }
 

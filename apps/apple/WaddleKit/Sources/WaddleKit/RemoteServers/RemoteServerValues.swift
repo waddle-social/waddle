@@ -151,6 +151,27 @@ public struct FollowedRemoteSpace: Hashable, Sendable, Identifiable {
 
     public var id: String { address.key }
     public var displayName: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? address.node }
+
+    /// What the Space is called in navigation lists. A name that is missing or
+    /// only repeats the node key ("general") names nothing, so the Space takes
+    /// its server's name.
+    public func listName(onServer server: String) -> String {
+        let named = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !named.isEmpty, named != address.node.trimmingCharacters(in: .whitespacesAndNewlines) { return named }
+        let humanized = Self.humanizedServerName(server)
+        return humanized.isEmpty ? address.node : humanized
+    }
+
+    /// A server's domain as a name: its labels without the top-level domain,
+    /// title-cased (`rawkode.chat` is `Rawkode`, `my-club.example.org` is `My Club Example`).
+    public static func humanizedServerName(_ domain: String) -> String {
+        let labels = domain.lowercased().split(separator: ".").map(String.init)
+        let kept = labels.count > 1 ? Array(labels.dropLast()) : labels
+        return kept
+            .flatMap { $0.split(whereSeparator: { $0 == "-" || $0 == "_" }) }
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+    }
 }
 
 /// A change a followed Space made to its rooms.

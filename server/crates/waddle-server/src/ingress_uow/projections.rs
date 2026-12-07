@@ -23,7 +23,6 @@ impl ProjectionRepository {
                 crate::server::routes::interpret::preview_plan::mutation_write(
                     mutation,
                     accepted_at,
-                    tx.transaction_mut().driver(),
                 )
             }
             _ => return Err(IngressUowError::EffectIntentConflict),

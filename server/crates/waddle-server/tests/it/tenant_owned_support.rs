@@ -11,13 +11,16 @@ macro_rules! attr {
 }
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use minidom::Element;
 use waddle_broker_core::identity::TenantId;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::db::actor::{DbActor, DbQueryOne};
 use waddle_server::db::{DatabasePool, Value};
+use waddle_server::server::account_session_endings::{ReplicaLease, RequestedEndings};
 use waddle_server::server::tenant_services::TenantServicesFactory;
+use waddle_server::test_support::WebSocketState;
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult};
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
@@ -44,17 +47,7 @@ pub(crate) struct TenantOwned {
 impl TenantOwned {
     /// `server`, with each of `tenants` on a database of its own.
     pub(crate) async fn open(server: Server, tenants: &[&str]) -> Self {
-        let data = tempfile::tempdir().expect("data dir");
-        let factory = TenantServicesFactory::new(data.path());
-        for tenant in tenants {
-            server
-                .state
-                .deps
-                .app_state
-                .open_tenant_services(&factory, &TenantId::parse(tenant).expect("tenant id"))
-                .await
-                .expect("the tenant's own database opens");
-        }
+        let data = open_own_databases(&server.state, tenants).await;
         let owned = Self {
             server,
             _data: data,
@@ -92,6 +85,25 @@ impl TenantOwned {
         client.authenticate(domain, username, PASSWORD).await?;
         Ok(client)
     }
+}
+
+/// Open each of `tenants` of `state` on a database of its own, in the
+/// returned directory, which must outlive the databases.
+pub(crate) async fn open_own_databases(
+    state: &WebSocketState,
+    tenants: &[&str],
+) -> tempfile::TempDir {
+    let data = tempfile::tempdir().expect("data dir");
+    let factory = TenantServicesFactory::new(data.path());
+    for tenant in tenants {
+        state
+            .deps
+            .app_state
+            .open_tenant_services(&factory, &TenantId::parse(tenant).expect("tenant id"))
+            .await
+            .expect("the tenant's own database opens");
+    }
+    data
 }
 
 /// Register `username@domain` with [`PASSWORD`] on `db`.
@@ -176,6 +188,22 @@ pub(crate) async fn delete_user(
             chunk_tx: None,
         })
         .await
+}
+
+/// A serving replica of `state`: its lease on, and its polls of, every
+/// served account database, as production's timers run them, until the
+/// handle is aborted.
+pub(crate) fn serve_session_endings(state: &Arc<WebSocketState>) -> tokio::task::JoinHandle<()> {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let mut lease = ReplicaLease::new();
+        let mut endings = RequestedEndings::new(lease.replica());
+        loop {
+            let _ = lease.keep(&state.deps.app_state).await;
+            let _ = endings.run(&state).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
 }
 
 /// `client`, after it sends its initial available presence.

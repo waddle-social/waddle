@@ -14,7 +14,7 @@ use jid::BareJid;
 use minidom::Element;
 use p256::elliptic_curve::sec1::ToSec1Point;
 use tempfile::tempdir;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver, IntoParams, Rows};
+use waddle_server::db::{Database, DatabaseConfig, IntoParams, Rows};
 use waddle_server::db_params;
 use waddle_server::push_service::{
     DatabasePushServiceStore, PushDevicePlatform, PushDeviceRegistration,
@@ -96,12 +96,9 @@ fn fcm_device(device_id: &str, node: &str) -> PushDeviceRegistration {
 /// to integration tests.
 async fn open_local(name: &str, path: &Path) -> Database {
     let database_url = format!("sqlite://{}", path.to_string_lossy());
-    Database::from_config(
-        name,
-        &DatabaseConfig::new(DatabaseDriver::Sqlite, database_url),
-    )
-    .await
-    .expect("open local database")
+    Database::from_config(name, &DatabaseConfig::new(database_url))
+        .await
+        .expect("open local database")
 }
 
 fn owner() -> BareJid {

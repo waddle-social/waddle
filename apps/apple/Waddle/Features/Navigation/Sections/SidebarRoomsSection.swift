@@ -43,7 +43,6 @@ struct SidebarRoomsSection: View {
             SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: creation(in: group))
         }
         ForEach(grouped.servers) { server in
-            SidebarServerHeading(domain: server.domain)
             ForEach(server.groups) { group in
                 SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: nil)
             }
@@ -76,29 +75,6 @@ struct SidebarRoomsSection: View {
             return { navigation.sheet = .newChannelInSpace(space) }
         }
         return { navigation.sheet = .newChannel }
-    }
-}
-
-/// The heading over the Spaces and rooms of another server.
-struct SidebarServerHeading: View {
-    let domain: String
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            Image(systemName: "globe")
-                .font(.caption.weight(.semibold))
-                .accessibilityHidden(true)
-            Text(domain)
-                .huddleText(Theme.Typography.sidebarSection)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(Theme.Colors.fgSoft)
-        .padding(.leading, Theme.Spacing.m)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Server \(domain)"))
-        .accessibilityAddTraits(.isHeader)
-        .navigationListRow(top: Theme.Spacing.m)
     }
 }
 

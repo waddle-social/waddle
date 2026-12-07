@@ -20,13 +20,10 @@ struct ChannelListSection: View {
             ChannelNavigationRow(channel: channel, style: .phone)
         }
         ForEach(servers) { server in
-            SidebarServerHeading(domain: server.domain)
             ForEach(server.groups) { group in
-                Text(group.title)
-                    .huddleText(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Colors.fgMuted)
-                    .padding(.leading, Theme.Spacing.l)
-                    .navigationListRow(top: Theme.Spacing.xs)
+                SpaceGroupTitle(name: group.title, host: server.domain)
+                    .padding(.leading, Theme.Spacing.m)
+                    .navigationListRow(top: Theme.Spacing.l)
                 ForEach(group.rooms) { room in
                     ChannelNavigationRow(channel: room.channel, style: .phone)
                 }

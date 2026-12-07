@@ -6,9 +6,7 @@ use tracing::{debug, instrument};
 use super::super::PermissionError;
 use super::types::{Object, ObjectType, Relation, Subject, SubjectType, Tuple};
 use waddle_db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne, GetDatabase, RowValues};
-use waddle_db::{
-    db_params, row_value, Database, DatabaseDriver, DatabaseError, Transaction, Value, ValueExt,
-};
+use waddle_db::{db_params, row_value, Database, DatabaseError, Transaction, Value, ValueExt};
 
 /// Storage layer for permission tuples.
 ///
@@ -305,9 +303,7 @@ impl TupleStore {
         _object: &Object,
         _subject: &Subject,
     ) -> Result<Transaction<'a>, PermissionError> {
-        let tx = match db.driver() {
-            DatabaseDriver::Sqlite => db.begin_immediate().await?,
-        };
+        let tx = db.begin_immediate().await?;
         Ok(tx)
     }
 

@@ -8,7 +8,7 @@ use crate::db::Value;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::db::{DatabaseConfig, DatabaseDriver, IntoParams};
+use crate::db::{DatabaseConfig, IntoParams};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use jid::BareJid;

@@ -1804,12 +1804,9 @@ async fn notification_wake_state(
     use waddle_server::test_support::{seed_local_account, websocket_state_with_ingress};
 
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared database pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database pool"),
     );
     let mut state = websocket_state_with_ingress(pool, Arc::new(fixture.authority().await)).await;
     seed_local_account(&state, "juliet").await;

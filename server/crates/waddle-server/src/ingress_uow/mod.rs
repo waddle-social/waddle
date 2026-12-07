@@ -62,36 +62,16 @@ pub use repositories::{
 pub(crate) use retry::is_database_timeout;
 pub use retry::{run_with_retry, DatabaseCause, DbRetryClass, RetryExhausted};
 
-pub(crate) async fn candidate_boolean(
-    transaction: &mut EnteredTransaction<'_>,
-    query: &str,
-    params: impl crate::db::IntoParams,
-) -> Result<bool, IngressUowError> {
-    let mut rows = transaction.query(query, params).await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or(crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult)?;
-    let result: bool = row.get(0)?;
-    if rows.next().await?.is_some() {
-        return Err(
-            crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult.into(),
-        );
-    }
-    Ok(result)
-}
-
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::config::LineageConfig;
-use crate::db::{lineage, Database, DatabaseDriver};
+use crate::db::{lineage, Database};
 use crate::ingress_substrate::{
-    begin_ingress_entry_at, set_local_transaction_timeouts, EnteredTransaction,
-    IngressEntryAcquisition, IngressEntryRequest, IngressEntryTransaction,
-    PreparedAttestedReceiptWriter,
+    begin_ingress_entry_at, EnteredTransaction, IngressEntryAcquisition, IngressEntryRequest,
+    IngressEntryTransaction,
 };
 use crate::notification_outbox::NotificationClass;
 pub(crate) use effect_descendants::begin_raw_ingress_writer;
@@ -369,34 +349,6 @@ impl<'a> IngressUowTransaction<'a> {
         self.host_grant_gate.current()
     }
 
-    pub(crate) fn receipt_schema(&self) -> Option<&str> {
-        self.entry
-            .prepared()
-            .map(PreparedAttestedReceiptWriter::schema)
-    }
-
-    /// Test-only source-alias fixture access; not a runtime repository API.
-    #[cfg(test)]
-    pub(crate) fn source_alias_parts_for_fixture(
-        &mut self,
-    ) -> (
-        &mut EnteredTransaction<'a>,
-        Option<&PreparedAttestedReceiptWriter>,
-    ) {
-        self.prepared_parts()
-    }
-
-    /// Keep the prepared identity and its transaction together when ingress
-    /// repositories choose their schema-qualified PostgreSQL statements.
-    fn prepared_parts(
-        &mut self,
-    ) -> (
-        &mut EnteredTransaction<'a>,
-        Option<&PreparedAttestedReceiptWriter>,
-    ) {
-        self.entry.parts_mut()
-    }
-
     pub(crate) fn room_observers_enabled(&self) -> bool {
         self.observations
     }
@@ -421,29 +373,6 @@ impl<'a> IngressUowTransaction<'a> {
     /// bypass the epoch, lineage, and claim-fencing invariants.
     pub(crate) fn transaction_mut(&mut self) -> &mut EnteredTransaction<'a> {
         self.entry.transaction_mut()
-    }
-
-    /// Install per-transaction PostgreSQL timeout bounds without exposing raw
-    /// SQL to ingress callers.
-    pub async fn set_local_timeouts(
-        &mut self,
-        lock_timeout_ms: u64,
-        statement_timeout_ms: u64,
-    ) -> Result<(), IngressUowError> {
-        if self.entry.transaction_mut().driver() == DatabaseDriver::Sqlite {
-            return Ok(());
-        }
-        if set_local_transaction_timeouts(
-            self.entry.transaction_mut(),
-            Duration::from_millis(lock_timeout_ms),
-            Duration::from_millis(statement_timeout_ms),
-        )
-        .await?
-        {
-            Ok(())
-        } else {
-            Err(IngressUowError::EpochProofMissing)
-        }
     }
 }
 

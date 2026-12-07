@@ -16,12 +16,10 @@ async fn socket_state(
     fixture: &IngressFixture,
 ) -> Arc<crate::server::routes::websocket::WebSocketState> {
     let standalone = socket_tests::create_test_websocket_state().await;
-    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
-        fixture.db.driver(),
-        fixture.db.database_url(),
-    ))
-    .await
-    .expect("shared database");
+    let pool =
+        crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database");
     socket_tests::create_test_websocket_state_with_db_pool_and_ingress(
         Arc::new(pool),
         Arc::clone(&standalone.deps.protocol.ingress),

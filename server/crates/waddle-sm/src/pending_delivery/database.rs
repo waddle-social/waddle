@@ -1,7 +1,7 @@
 use super::{
-    async_trait, debug, info, instrument, BareJid, Database, DatabaseDriver, InsertOutcome,
-    IntoParams, PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId,
-    PendingStorageError, QuotaPolicy, SmSessionId,
+    async_trait, debug, info, instrument, BareJid, Database, InsertOutcome, IntoParams,
+    PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId, PendingStorageError,
+    QuotaPolicy, SmSessionId,
 };
 use std::collections::HashSet;
 use waddle_db::Rows;

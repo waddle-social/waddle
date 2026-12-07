@@ -2,7 +2,6 @@
 //! Web Push provider wiring, capability snapshot, and shared DB plumbing
 //! (raw execute/query plus per-owner and per-node advisory locks).
 
-use crate::db::DatabaseDriver;
 use crate::db::Rows;
 use crate::db::Transaction;
 use std::sync::Arc;
@@ -337,11 +336,8 @@ impl DatabasePushServiceStore {
         ))
     }
 
-    pub(super) async fn initialize_schema_tx(
-        driver: DatabaseDriver,
-        tx: &mut Transaction<'_>,
-    ) -> Result<(), XmppError> {
-        let i64_type = crate::db::i64_sql_type(driver);
+    pub(super) async fn initialize_schema_tx(tx: &mut Transaction<'_>) -> Result<(), XmppError> {
+        let i64_type = crate::db::i64_sql_type();
         tx.execute(
             &format!(
                 r#"
@@ -621,11 +617,7 @@ impl DatabasePushServiceStore {
         table: &str,
         column_def: &str,
     ) -> Result<(), XmppError> {
-        let alter_sql = match tx.driver() {
-            DatabaseDriver::Sqlite => {
-                format!("ALTER TABLE {table} ADD COLUMN {column_def}")
-            }
-        };
+        let alter_sql = { format!("ALTER TABLE {table} ADD COLUMN {column_def}") };
         if let Err(error) = tx.execute(&alter_sql, ()).await {
             let msg = error.to_string().to_lowercase();
             if msg.contains("duplicate column") || msg.contains("already exists") {
@@ -701,13 +693,12 @@ impl DatabasePushServiceStore {
     }
 
     async fn initialize(&self) -> Result<(), XmppError> {
-        let driver = self.db.driver();
         let mut tx = self
             .db
             .begin_immediate()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
-        Self::initialize_schema_tx(driver, &mut tx).await?;
+        Self::initialize_schema_tx(&mut tx).await?;
         tx.commit()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
@@ -958,7 +949,7 @@ mod tests {
             .execute("DROP TABLE push_publish_jobs", ())
             .await
             .expect("pre-upgrade table");
-        let i64_type = crate::db::i64_sql_type(fixture.db.driver());
+        let i64_type = crate::db::i64_sql_type();
         let mut schema = push_publish_jobs_table_sql(i64_type, "push_publish_jobs", false);
         if rebuild {
             schema = schema.replace(

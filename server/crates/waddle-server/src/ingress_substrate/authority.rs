@@ -1,9 +1,8 @@
 use super::substrate::lock_message_for_child_in_prepared_transaction;
 use super::{
-    acquire_supported_epoch_in_prepared_transaction, acquire_supported_epoch_lock_first,
-    decode_stored_alias, discard_database_error, Database, IngressOrdinal, IngressSubstrateError,
-    MessageKey, PreparedAttestedReceiptWriter, SemanticDigest, SmIngressId, Transaction, Uuid,
-    WireHandledCount,
+    acquire_supported_epoch_lock_first, decode_stored_alias, discard_database_error, Database,
+    IngressOrdinal, IngressSubstrateError, MessageKey, SemanticDigest, SmIngressId, Transaction,
+    Uuid, WireHandledCount,
 };
 use crate::ingress::room_manifest::{FrozenRoomManifest, StoredRoomManifest};
 use crate::ingress_substrate::EnteredTransaction;
@@ -284,20 +283,19 @@ pub async fn record_room_canonical_envelope(
     key: MessageKey,
     envelope: &MessageEnvelope,
 ) -> Result<(), IngressSubstrateError> {
-    record_room_envelope_in_prepared_transaction(tx, None, key, envelope).await
+    record_room_envelope_in_prepared_transaction(tx, key, envelope).await
 }
 
 pub(crate) async fn record_room_envelope_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
     envelope: &MessageEnvelope,
 ) -> Result<(), IngressSubstrateError> {
-    acquire_supported_epoch_in_prepared_transaction(tx, prepared).await?;
-    if !lock_message_for_child_in_prepared_transaction(tx, prepared, key).await? {
+    acquire_supported_epoch_lock_first(tx).await?;
+    if !lock_message_for_child_in_prepared_transaction(tx, key).await? {
         return Err(IngressSubstrateError::MessageContentConflict);
     }
-    let stored = load_envelope_in_prepared_transaction(tx, prepared, key)
+    let stored = load_envelope_in_prepared_transaction(tx, key)
         .await?
         .ok_or(IngressSubstrateError::MessageContentConflict)?;
     if stored.room_manifest().is_some() && envelope.message() != stored.message() {
@@ -514,12 +512,11 @@ pub async fn load_envelope(
     tx: &mut Transaction<'_>,
     key: MessageKey,
 ) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
-    load_envelope_in_prepared_transaction(tx, None, key).await
+    load_envelope_in_prepared_transaction(tx, key).await
 }
 
 pub(crate) async fn load_envelope_in_prepared_transaction(
     tx: &mut Transaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
 ) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
     const SQLITE: &str =
@@ -562,7 +559,6 @@ fn decode_envelope(
 /// keeps the checkpoint behind; replays can likewise belong to the prior wrap.
 pub(super) async fn wire_generation(
     tx: &mut EnteredTransaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<i64, IngressSubstrateError> {
@@ -605,17 +601,16 @@ pub async fn lookup_wire_binding(
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressSubstrateError> {
-    lookup_wire_binding_in_prepared_transaction(tx, None, id, h).await
+    lookup_wire_binding_in_prepared_transaction(tx, id, h).await
 }
 
 pub(crate) async fn lookup_wire_binding_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressSubstrateError> {
     const SQLITE: &str = "SELECT message_key, ingress_ordinal FROM ingress_sm_refs WHERE sm_ingress_id = ? AND wire_generation = ? AND wire_h = ?";
-    let generation = wire_generation(tx, prepared, id, h).await?;
+    let generation = wire_generation(tx, id, h).await?;
     let sql = SQLITE;
     let mut rows = tx
         .query(
@@ -651,19 +646,18 @@ pub async fn advance_frontier(
     offered: IngressOrdinal,
     checkpoint_h: WireHandledCount,
 ) -> Result<FrontierOutcome, IngressSubstrateError> {
-    advance_frontier_in_prepared_transaction(tx, None, id, offered, checkpoint_h).await
+    advance_frontier_in_prepared_transaction(tx, id, offered, checkpoint_h).await
 }
 
 pub(crate) async fn advance_frontier_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
     offered: IngressOrdinal,
     checkpoint_h: WireHandledCount,
 ) -> Result<FrontierOutcome, IngressSubstrateError> {
     const READ_SQLITE: &str =
         "SELECT handled_ordinal FROM ingress_sm_streams WHERE sm_ingress_id = ?";
-    acquire_supported_epoch_in_prepared_transaction(tx, prepared).await?;
+    acquire_supported_epoch_lock_first(tx).await?;
     let read = READ_SQLITE;
     let mut rows = {
         tx.query(read, crate::db_params![id.to_storage().to_string()])
@@ -706,7 +700,7 @@ pub(crate) async fn advance_frontier_in_prepared_transaction(
         .map_err(discard_database_error)?
     };
     Ok(if changed == 1 {
-        flush_checkpoint_in_prepared_transaction(tx, prepared, id, checkpoint_h).await?;
+        flush_checkpoint_in_prepared_transaction(tx, id, checkpoint_h).await?;
         FrontierOutcome::Advanced
     } else {
         FrontierOutcome::Stale { stored }
@@ -718,17 +712,16 @@ pub async fn flush_checkpoint(
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<(), IngressSubstrateError> {
-    flush_checkpoint_in_prepared_transaction(tx, None, id, h).await
+    flush_checkpoint_in_prepared_transaction(tx, id, h).await
 }
 
 pub(crate) async fn flush_checkpoint_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<(), IngressSubstrateError> {
     const READ_SQLITE: &str = "SELECT checkpoint_h FROM ingress_sm_streams WHERE sm_ingress_id = ?";
-    acquire_supported_epoch_in_prepared_transaction(tx, prepared).await?;
+    acquire_supported_epoch_lock_first(tx).await?;
     let read = READ_SQLITE;
     let mut rows = {
         tx.query(read, crate::db_params![id.to_storage().to_string()])
@@ -773,12 +766,11 @@ pub async fn load_stream_checkpoint(
     tx: &mut EnteredTransaction<'_>,
     id: SmIngressId,
 ) -> Result<Option<WireHandledCount>, IngressSubstrateError> {
-    load_stream_checkpoint_in_prepared_transaction(tx, None, id).await
+    load_stream_checkpoint_in_prepared_transaction(tx, id).await
 }
 
 pub(crate) async fn load_stream_checkpoint_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    _prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
 ) -> Result<Option<WireHandledCount>, IngressSubstrateError> {
     const SQLITE: &str = "SELECT checkpoint_h FROM ingress_sm_streams WHERE sm_ingress_id = ?";
@@ -816,20 +808,6 @@ pub async fn record_receipt(
     hash: &[u8; 32],
 ) -> Result<(), IngressSubstrateError> {
     acquire_supported_epoch_lock_first(tx).await?;
-    record_receipt_in_prepared_transaction(tx, key, kind, hash, None).await
-}
-
-/// Insert a receipt after the caller has already acquired the epoch lock.
-/// UoW receipts use this so a receipt written after application row locks
-/// never issues another epoch prelock. A schema is supplied only from the
-/// opaque attested preparation carried by the same UoW transaction.
-pub(crate) async fn record_receipt_in_prepared_transaction(
-    tx: &mut EnteredTransaction<'_>,
-    key: MessageKey,
-    kind: EffectReceiptKind,
-    hash: &[u8; 32],
-    _attested_schema: Option<&str>,
-) -> Result<(), IngressSubstrateError> {
     const SQLITE: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
     let sql = { SQLITE };
     tx.execute(
@@ -851,14 +829,6 @@ pub async fn receipts_complete(
     tx: &mut EnteredTransaction<'_>,
     key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
-    receipts_complete_in_schema(tx, key, None).await
-}
-
-pub(crate) async fn receipts_complete_in_schema(
-    tx: &mut EnteredTransaction<'_>,
-    key: MessageKey,
-    _attested_schema: Option<&str>,
-) -> Result<bool, IngressSubstrateError> {
     const SQLITE: &str = "SELECT NOT EXISTS (SELECT 1 FROM ingress_effect_intents i WHERE i.message_key = ? AND NOT EXISTS (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))";
     let sql = { SQLITE };
     let mut rows = tx
@@ -876,7 +846,6 @@ pub(crate) async fn receipts_complete_in_schema(
 /// The canonical lock makes envelope completion and concurrent retries atomic.
 pub(super) async fn complete_message_envelope(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
@@ -899,7 +868,7 @@ pub(super) async fn complete_message_envelope(
     let Some(envelope) = envelope else {
         return Ok(());
     };
-    if let Some(stored) = load_envelope_in_prepared_transaction(tx, prepared, key).await? {
+    if let Some(stored) = load_envelope_in_prepared_transaction(tx, key).await? {
         return if stored.version() == envelope.version()
             && serialize_envelope(&stored)? == serialize_envelope(envelope)?
         {

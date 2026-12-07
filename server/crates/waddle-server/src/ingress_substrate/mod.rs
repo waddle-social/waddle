@@ -33,7 +33,6 @@ pub(crate) use authority::{
     load_envelope_in_prepared_transaction, load_stream_checkpoint_in_prepared_transaction,
     lookup_wire_binding_in_prepared_transaction, record_room_envelope_in_prepared_transaction,
 };
-pub(crate) use authority::{receipts_complete_in_schema, record_receipt_in_prepared_transaction};
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -53,7 +52,7 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp::stream_management::{SmIngressAppendKey, SmIngressReceiptKind};
 use waddle_xmpp_core::xep0359::OriginId;
 
-use crate::db::{Database, DatabaseDriver, DatabaseError, Row, Transaction};
+use crate::db::{Database, DatabaseError, Row, Transaction};
 use crate::ingress_uow::DbRetryClass;
 
 /// Immutable authenticated origin identity stamped with a newly-created
@@ -96,7 +95,6 @@ mod tests;
 
 mod substrate;
 use substrate::decode_stored_alias;
-use substrate::dialect_sql;
 pub use substrate::gc_expired_aliases;
 use substrate::gc_retained_child_sql;
 pub use substrate::insert_sm_ref;
@@ -112,7 +110,6 @@ pub use substrate::AliasGcFailure;
 pub use substrate::AliasGcOutcome;
 pub use substrate::AliasGcProgress;
 pub use substrate::DatabaseTimeoutKind;
-pub(crate) use substrate::DefinerApiCandidateContext;
 pub use substrate::MessageWriteOutcome;
 pub use substrate::PostgresIngressSubstrate;
 pub use substrate::TerminalizeOutcome;
@@ -122,17 +119,15 @@ pub use substrate::EPOCH_GUARDED_TABLES;
 pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
     assert_relayed_alias_in_prepared_transaction, insert_sm_ref_in_prepared_transaction,
-    lock_message_for_child_in_prepared_transaction, prepared_ingress_relation,
-    prepared_ingress_sql, record_delivery_in_prepared_transaction,
+    lock_message_for_child_in_prepared_transaction, record_delivery_in_prepared_transaction,
     record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
-    terminalize_message_in_prepared_transaction, PreparedIngressRelation,
+    terminalize_message_in_prepared_transaction,
 };
 pub use waddle_db::ingress_epoch::discard_database_error;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
 pub use waddle_db::ingress_epoch::IngressSubstrateError;
 pub(crate) use waddle_db::ingress_epoch::{
-    acquire_epoch_lock_first, acquire_supported_epoch_in_prepared_transaction,
-    acquire_supported_epoch_lock_first, set_local_transaction_timeouts,
+    acquire_epoch_lock_first, acquire_supported_epoch_lock_first, set_local_transaction_timeouts,
     tighten_local_transaction_timeouts,
 };
 #[cfg(test)]
@@ -142,5 +137,5 @@ pub(crate) use waddle_db::typed_entry::{
     begin_guarded_store_writer_at, begin_ingress_entry_at, begin_unattested_raw_writer,
     begin_unattested_raw_writer_at, begin_unattested_receipt_writer, open_unattested_gc_writer,
     GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError, IngressEntryRequest,
-    IngressEntryTransaction, PreparedAttestedReceiptWriter,
+    IngressEntryTransaction,
 };

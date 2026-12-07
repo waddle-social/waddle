@@ -543,12 +543,9 @@ async fn reconcile_completed_groupchat_candidate(fixture: IngressFixture, retrac
     };
 
     let pool = Arc::new(
-        DatabasePool::try_new(DatabaseConfig::new(
-            fixture.db.driver(),
-            fixture.db.database_url(),
-        ))
-        .await
-        .expect("shared database pool"),
+        DatabasePool::try_new(DatabaseConfig::new(fixture.db.database_url()))
+            .await
+            .expect("shared database pool"),
     );
     let authority = Arc::new(fixture.authority().await);
     let state = websocket_state_with_ingress(pool, Arc::clone(&authority)).await;

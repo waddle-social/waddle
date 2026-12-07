@@ -1,19 +1,17 @@
 use super::CallTeardownOutboxError;
 use crate::db::ConnectionGuard;
 use crate::db::Database;
-use crate::db::DatabaseDriver;
 
 pub(super) async fn initialize(db: &Database) -> Result<(), CallTeardownOutboxError> {
-    let timestamp_type = crate::db::i64_sql_type(db.driver());
-    let driver = db.driver();
+    let timestamp_type = crate::db::i64_sql_type();
     let connection = db.guard().await?;
     connection
         .execute(&table_sql("call_teardown_outbox", timestamp_type), ())
         .await?;
-    add_non_blank_text_column_if_missing(&connection, driver, "producing_node").await?;
-    add_non_blank_text_column_if_missing(&connection, driver, "session_binding").await?;
-    add_non_blank_text_column_if_missing(&connection, driver, "occupant").await?;
-    add_non_blank_text_column_if_missing(&connection, driver, "unbound_occupant").await?;
+    add_non_blank_text_column_if_missing(&connection, "producing_node").await?;
+    add_non_blank_text_column_if_missing(&connection, "session_binding").await?;
+    add_non_blank_text_column_if_missing(&connection, "occupant").await?;
+    add_non_blank_text_column_if_missing(&connection, "unbound_occupant").await?;
     drop(connection);
     upgrade_retirement_action(db).await?;
     let connection = db.guard().await?;
@@ -49,24 +47,21 @@ pub(super) async fn initialize(db: &Database) -> Result<(), CallTeardownOutboxEr
 /// parameters, so it is interpolated into the statement.
 async fn add_non_blank_text_column_if_missing(
     connection: &ConnectionGuard,
-    driver: DatabaseDriver,
     column: &'static str,
 ) -> Result<(), CallTeardownOutboxError> {
-    match driver {
-        DatabaseDriver::Sqlite => {
-            if sqlite_column_present(connection, column).await? {
-                return Ok(());
-            }
-            connection
-                .execute(
-                    &format!(
-                        "ALTER TABLE call_teardown_outbox ADD COLUMN \
-                         {column} TEXT NULL CHECK ({column} IS NULL OR {column} <> '')"
-                    ),
-                    (),
-                )
-                .await?;
+    {
+        if sqlite_column_present(connection, column).await? {
+            return Ok(());
         }
+        connection
+            .execute(
+                &format!(
+                    "ALTER TABLE call_teardown_outbox ADD COLUMN \
+                         {column} TEXT NULL CHECK ({column} IS NULL OR {column} <> '')"
+                ),
+                (),
+            )
+            .await?;
     }
     Ok(())
 }
@@ -138,39 +133,38 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
 /// like its existing column upgrades, its schema is initialized by the store.
 async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutboxError> {
     let mut transaction = db.begin_immediate().await?;
-    match db.driver() {
-        DatabaseDriver::Sqlite => {
-            let mut rows = transaction.query(
+    {
+        let mut rows = transaction.query(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'call_teardown_outbox'",
                 (),
             ).await?;
-            let Some(row) = rows.next().await? else {
-                return Err(crate::db::DatabaseError::QueryFailed(
-                    "call_teardown_outbox table is missing".into(),
-                )
-                .into());
-            };
-            let current: String = row.get(0)?;
-            drop(rows);
-            if !current.contains("participant_sid IS NOT NULL OR occupant IS NOT NULL")
-                || !current.contains("'muji_presence_clear_only'")
-            {
-                let mut rows = transaction
-                    .query(
-                        "SELECT sql FROM sqlite_master WHERE tbl_name = 'call_teardown_outbox' \
+        let Some(row) = rows.next().await? else {
+            return Err(crate::db::DatabaseError::QueryFailed(
+                "call_teardown_outbox table is missing".into(),
+            )
+            .into());
+        };
+        let current: String = row.get(0)?;
+        drop(rows);
+        if !current.contains("participant_sid IS NOT NULL OR occupant IS NOT NULL")
+            || !current.contains("'muji_presence_clear_only'")
+        {
+            let mut rows = transaction
+                .query(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name = 'call_teardown_outbox' \
                      AND type IN ('index', 'trigger') AND sql IS NOT NULL",
-                        (),
-                    )
-                    .await?;
-                let mut dependent_schema = Vec::new();
-                while let Some(row) = rows.next().await? {
-                    dependent_schema.push(row.get::<String>(0)?);
-                }
-                drop(rows);
-                transaction
-                    .execute(&table_sql("call_teardown_outbox_retirement", "INTEGER"), ())
-                    .await?;
-                transaction.execute(
+                    (),
+                )
+                .await?;
+            let mut dependent_schema = Vec::new();
+            while let Some(row) = rows.next().await? {
+                dependent_schema.push(row.get::<String>(0)?);
+            }
+            drop(rows);
+            transaction
+                .execute(&table_sql("call_teardown_outbox_retirement", "INTEGER"), ())
+                .await?;
+            transaction.execute(
                     "INSERT INTO call_teardown_outbox_retirement (\
                         intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
@@ -185,13 +179,17 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                      FROM call_teardown_outbox",
                     (),
                 ).await?;
-                transaction
-                    .execute("DROP TABLE call_teardown_outbox", ())
-                    .await?;
-                transaction.execute("ALTER TABLE call_teardown_outbox_retirement RENAME TO call_teardown_outbox", ()).await?;
-                for statement in dependent_schema {
-                    transaction.execute(&statement, ()).await?;
-                }
+            transaction
+                .execute("DROP TABLE call_teardown_outbox", ())
+                .await?;
+            transaction
+                .execute(
+                    "ALTER TABLE call_teardown_outbox_retirement RENAME TO call_teardown_outbox",
+                    (),
+                )
+                .await?;
+            for statement in dependent_schema {
+                transaction.execute(&statement, ()).await?;
             }
         }
     }

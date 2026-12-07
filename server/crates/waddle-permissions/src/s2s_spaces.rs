@@ -46,7 +46,7 @@ use crate::host_grant::{
     AuthorityIncarnation, GrantGeneration, ScopeLifecycleId, StreamEvidence,
     HOST_GRANT_POLICY_VERSION,
 };
-use waddle_db::{db_params, Database, DatabaseDriver, DatabaseError, Rows, Transaction, Value};
+use waddle_db::{db_params, Database, DatabaseError, Rows, Transaction, Value};
 use waddle_s2s::s2s::conn::AuthenticationStrength;
 use waddle_s2s::s2s::verify::TrustProfileKind;
 
@@ -458,14 +458,13 @@ async fn delete_rows(
 /// immediate transactions run one at a time.
 async fn sweep_rows(
     tx: &mut Transaction<'_>,
-    _driver: DatabaseDriver,
     filter: &str,
     mut params: Vec<Value>,
     order: &str,
     most: usize,
     removed: &mut Vec<RemovedSubscription>,
 ) -> Result<usize, SpaceStoreError> {
-    let skip_locked = { "" };
+    let skip_locked = "";
     let sql = [
         "DELETE FROM s2s_space_subscriptions \
          WHERE (service_jid, node_name, subscriber_jid) IN \
@@ -513,7 +512,6 @@ async fn sweep_unadmitted(
 /// last domain whose rows were all read.
 async fn sweep_store(
     tx: &mut Transaction<'_>,
-    driver: DatabaseDriver,
     lapsed_before: i64,
     admitted: &(dyn Fn(&str) -> bool + Send + Sync),
     removed: &mut Vec<RemovedSubscription>,
@@ -521,7 +519,6 @@ async fn sweep_store(
     let mut budget = MAX_SWEPT_ROWS;
     budget -= sweep_rows(
         tx,
-        driver,
         "WHERE subscribed_at_ms < ?",
         db_params![lapsed_before],
         " ORDER BY subscribed_at_ms",
@@ -556,7 +553,6 @@ async fn sweep_store(
         if !admitted(domain) {
             let swept = sweep_rows(
                 tx,
-                driver,
                 "WHERE subscriber_domain = ?",
                 db_params![domain.as_str()],
                 "",
@@ -900,7 +896,7 @@ impl SpaceSubscriptions {
         .await?
             >= MAX_REMOTE_SUBSCRIPTIONS
         {
-            sweep_store(tx, self.db.driver(), lapsed_before, admitted, removed).await?;
+            sweep_store(tx, lapsed_before, admitted, removed).await?;
             if count_in(
                 tx,
                 live,

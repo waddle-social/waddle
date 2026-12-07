@@ -1,6 +1,6 @@
 use super::NotificationOutboxStore;
 use crate::db::Database;
-use crate::db::{DatabaseConfig, DatabaseDriver};
+use crate::db::DatabaseConfig;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::{
     CanonicalMessageRepository, EffectDescendantRepository, EffectIntentRepository,
@@ -24,7 +24,7 @@ async fn scalar(db: &Database, sql: &str) -> i64 {
 }
 
 async fn independent_database(fixture: &IngressFixture) -> Database {
-    let config = DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url());
+    let config = DatabaseConfig::new(fixture.db.database_url());
     Database::from_config("independent-outbox-boot", &config)
         .await
         .expect("independent pool")
@@ -143,11 +143,8 @@ async fn stable_current_boot(fixture: IngressFixture) {
         .expect("initial schema");
     retain_unknown_work(&fixture).await;
     let before = snapshot(&fixture.db).await;
-    let sql = match fixture.db.driver() {
-        DatabaseDriver::Sqlite => {
-            "SELECT rowid FROM sqlite_schema WHERE name='idx_notification_outbox_queued_coalesce'"
-        }
-    };
+    let sql =
+        "SELECT rowid FROM sqlite_schema WHERE name='idx_notification_outbox_queued_coalesce'";
     let original = scalar(&fixture.db, sql).await;
     let restarted = NotificationOutboxStore::try_new(independent_database(&fixture).await)
         .await
@@ -222,7 +219,7 @@ async fn index_upgrade_controls(fixture: IngressFixture, scenario: IndexScenario
                 .migrate_coalescing_index()
                 .await
                 .expect("repair case-sensitive predicate");
-            let sql=match fixture.db.driver() {DatabaseDriver::Sqlite=>"SELECT sql FROM sqlite_master WHERE name='idx_notification_outbox_queued_coalesce'"};
+            let sql="SELECT sql FROM sqlite_master WHERE name='idx_notification_outbox_queued_coalesce'";
             let mut rows = conn.query(sql, ()).await.expect("corrected predicate");
             let definition: String = rows
                 .next()
@@ -251,7 +248,7 @@ async fn index_upgrade_controls(fixture: IngressFixture, scenario: IndexScenario
             .expect("remove only collation fixture rows");
         }
         IndexScenario::Rollback => {
-            let oid_sql=match fixture.db.driver() { DatabaseDriver::Sqlite=>"SELECT rowid FROM sqlite_master WHERE name='idx_notification_outbox_queued_coalesce'"};
+            let oid_sql="SELECT rowid FROM sqlite_master WHERE name='idx_notification_outbox_queued_coalesce'";
             let original = scalar(&fixture.db, oid_sql).await;
             let context = Element::builder("context", WADDLE_PUSH_CONTEXT_NS).build();
             for _ in 0..2 {

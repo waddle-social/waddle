@@ -3,7 +3,7 @@ use super::{
     ExternalOutcome, ImmediateSink, IngressDecision, IngressUnitOfWork, Stanza,
 };
 use crate::config::LineageConfig;
-use crate::db::{DatabaseConfig, DatabaseDriver};
+use crate::db::DatabaseConfig;
 use crate::ingress::decision::{AliasOutcomeClass, IngressDecisionClass};
 use crate::server::routes::interpret::effects::early::RoomMembershipMutation;
 use crate::server::routes::interpret::effects::invite::InviteDeliveryFailure;
@@ -18,12 +18,9 @@ use waddle_xmpp::muc::{MucRoom, RoomConfig};
 use waddle_xmpp::xep::xep0421::OccupantIdSecret;
 
 async fn database() -> (Database, IngressUnitOfWork) {
-    let db = Database::from_config(
-        "phase-c-dependencies",
-        &DatabaseConfig::new(DatabaseDriver::Sqlite, ":memory:"),
-    )
-    .await
-    .expect("database");
+    let db = Database::from_config("phase-c-dependencies", &DatabaseConfig::new(":memory:"))
+        .await
+        .expect("database");
     let uow = IngressUnitOfWork::open(
         db.clone(),
         LineageConfig {

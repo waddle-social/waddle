@@ -198,16 +198,3 @@ pub(super) fn child_receipts(
     }
     receipts
 }
-
-pub(super) type RoomProof<'a> = std::marker::PhantomData<&'a ()>;
-
-pub(super) async fn assert_room<'a>(
-    tx: &mut IngressUowTransaction<'a>,
-    submission: &IngressSubmission,
-    validate_local: bool,
-) -> Result<RoomProof<'a>, IngressUowError> {
-    {
-        let _ = (tx, submission, validate_local);
-        Ok(std::marker::PhantomData)
-    }
-}

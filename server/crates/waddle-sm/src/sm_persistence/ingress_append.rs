@@ -61,7 +61,7 @@ pub(crate) async fn authorize_new_delivery(
         return Ok(NewDeliveryAuthorization::AlreadyResolved);
     }
     drop(rows);
-    let blocks = waddle_db::ingress_retry::send_attempt_blocks_delivery(tx.driver());
+    let blocks = waddle_db::ingress_retry::send_attempt_blocks_delivery();
     let sql = format!("SELECT 1 FROM ingress_send_attempts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ? AND {blocks}");
     let mut rows = tx
         .query(
