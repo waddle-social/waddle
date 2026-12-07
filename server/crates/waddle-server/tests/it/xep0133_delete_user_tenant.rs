@@ -1,31 +1,28 @@
 //! XEP-0133 "Delete User" for a tenant that has a database of its own
 //! (`TenantStorage` opens one for every tenant but the default).
 //!
-//! The tenant's database holds its accounts and its ledger of retired JIDs.
-//! The serving replicas register their leases and poll for requests in the
-//! deployment database only, so the command has to record its request, and
-//! wait, there. A command that used the tenant's database would report
-//! success while no replica ever saw the request.
+//! The tenant's database holds its accounts, its ledger of retired JIDs and
+//! the requests to end a retired account's sessions (ADR-0022). The serving
+//! replicas keep their leases on, and poll, every served account database,
+//! so the command records its request, and waits, on the tenant's database;
+//! the deployment database holds nothing of the retirement.
 #![cfg(feature = "test-support")]
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
 use waddle_server::admin::delete_user::register;
 use waddle_server::auth::retirement::jid_is_retired;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::db::actor::{DbActor, DbQueryOne};
 use waddle_server::db::{Database, Value};
-use waddle_server::server::account_session_endings::{ReplicaLease, RequestedEndings};
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::server::tenant_services::TenantServicesFactory;
 use waddle_server::test_support::{websocket_state_with_tenants, WebSocketState};
 use waddle_xmpp::commands::{CommandRegistry, CommandResult};
 use waddle_xmpp::xep::xep0050::NoteType;
 
-use crate::tenant_owned_support::delete_user;
+use crate::tenant_owned_support::{delete_user, serve_session_endings};
 
 const TENANT: &str = "rawkode.chat";
 const PASSWORD: &str = "correct horse battery staple";
@@ -113,10 +110,6 @@ impl Fixture {
             .clone()
     }
 
-    fn deployment_db(&self) -> Database {
-        self.state.deps.app_state.db_pool.global().clone()
-    }
-
     async fn delete(&self, caller: &str, accounts: &[&str]) -> CommandResult {
         self.delete_to(caller, None, accounts).await
     }
@@ -160,10 +153,10 @@ fn warns(result: &CommandResult) -> usize {
 async fn a_tenant_with_its_own_database_is_retired_there_and_replicas_see_the_request() {
     let fixture = Fixture::start().await;
     let tenant_db = fixture.tenant_db();
-    let deployment_db = fixture.deployment_db();
+    let deployment = fixture.state.deps.app_state.db_pool.global_actor();
 
-    // No replica holds a lease in the deployment database: the command
-    // retires the account, and warns that nobody confirmed ending sessions.
+    // No replica holds a lease: the command retires the account, and warns
+    // that nobody confirmed ending sessions.
     let unserved = fixture
         .delete("rawkode@rawkode.chat", &["alice@rawkode.chat"])
         .await;
@@ -175,37 +168,10 @@ async fn a_tenant_with_its_own_database_is_retired_there_and_replicas_see_the_re
     assert!(jid_is_retired(&tenant_db, &jid("alice@rawkode.chat"))
         .await
         .expect("ledger readable"));
-    // The request is where the replicas poll, not in the tenant's database.
-    assert_eq!(
-        count(
-            fixture.state.deps.app_state.db_pool.global_actor(),
-            "account_session_ending_requests"
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(&fixture.tenant_actor(), "account_session_ending_requests").await,
-        0
-    );
 
-    // A serving replica polls the deployment database, as production does.
-    let mut lease = ReplicaLease::new();
-    lease
-        .keep(&deployment_db)
-        .await
-        .expect("the lease registers");
-    let replica: Uuid = lease.replica();
-    let mut endings = RequestedEndings::new(replica);
-    let state = Arc::clone(&fixture.state);
-    let serving = tokio::spawn(async move {
-        loop {
-            let _ = lease.keep(state.deps.app_state.db_pool.global()).await;
-            let _ = endings.run(&state).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    });
-
+    // A serving replica polls every served account database, as production
+    // does, and so finds the request on the tenant's.
+    let serving = serve_session_endings(&fixture.state);
     let served = fixture
         .delete("rawkode@rawkode.chat", &["bob@rawkode.chat"])
         .await;
@@ -218,6 +184,12 @@ async fn a_tenant_with_its_own_database_is_retired_there_and_replicas_see_the_re
     assert!(jid_is_retired(&tenant_db, &jid("bob@rawkode.chat"))
         .await
         .expect("ledger readable"));
+
+    // Both retirements and their requests are the tenant's only.
+    for table in ["retired_account_jids", "account_session_ending_requests"] {
+        assert_eq!(count(&fixture.tenant_actor(), table).await, 2, "{table}");
+        assert_eq!(count(deployment, table).await, 0, "{table}");
+    }
 }
 
 /// An administrator that is an account of another tenant the server hosts

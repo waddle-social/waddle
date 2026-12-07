@@ -22,13 +22,12 @@
 //!
 //! ## Where the rows live
 //!
-//! The account rows and the ledger of retired JIDs live in the database of
-//! the tenant the command is addressed to. The serving replicas, though, register their
-//! leases and poll for requests only in the deployment database, and read a
-//! request together with the ledger row it names. The command therefore
-//! records the request, and a ledger row for the JID, in the deployment
-//! database as well when the tenant has a database of its own, and waits
-//! there.
+//! The account rows, the ledger of retired JIDs and the session-ending
+//! request all live in the database of the tenant the command is addressed
+//! to (ADR-0022). Every serving replica keeps its lease on, and polls, each
+//! served account database ([`crate::server::account_session_endings`]), so
+//! the command records the request and waits for the replicas there; the
+//! deployment database holds nothing of another tenant's retirement.
 //!
 //! ## Authority
 //!
@@ -183,15 +182,10 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
             "no runtime for the tenant the command is addressed to".to_owned(),
         )));
     };
-    // The tenant's database holds the accounts and the ledger. The replicas
-    // read requests in the deployment database, which for a tenant with a
-    // database of its own is another one.
-    let databases = Databases {
-        tenant: runtime.db.global(),
-        deployment: state.db_pool.global(),
-        separate: !Arc::ptr_eq(&runtime.db, &state.db_pool),
-    };
-    match all_known(&databases, &runtime, &accounts, scope.tenant.as_str()).await {
+    // The tenant's database holds the accounts, the ledger and the
+    // requests the replicas poll for.
+    let db = runtime.db.global();
+    match all_known(db, &runtime, &accounts, scope.tenant.as_str()).await {
         Ok(None) => {}
         Ok(Some(error)) => return CommandResult::Error(error),
         Err(error) => {
@@ -199,7 +193,7 @@ async fn handle(ctx: CommandContext, state: &AppState) -> CommandResult {
             return CommandResult::Error(retire_error(&error));
         }
     }
-    let notes = match delete_users(&databases, &accounts).await {
+    let notes = match delete_users(db, &accounts).await {
         Ok(notes) => notes,
         Err(error) => {
             tracing::warn!(actor = %caller, %error, "operator account retirement failed");
@@ -223,19 +217,10 @@ fn names_account(a: &BareJid, b: &BareJid) -> bool {
     }
 }
 
-/// The databases a retirement writes: the tenant's, and the deployment's,
-/// where the replicas look for requests.
-struct Databases<'a> {
-    tenant: &'a Database,
-    deployment: &'a Database,
-    /// Whether the tenant has a database of its own.
-    separate: bool,
-}
-
 /// `Some(item-not-found)` when an account of `accounts` is neither a local
 /// account of the tenant nor retired. Nothing has been retired then.
 async fn all_known(
-    databases: &Databases<'_>,
+    db: &Database,
     runtime: &crate::server::tenant_runtime::TenantRuntime,
     accounts: &[BareJid],
     tenant_domain: &str,
@@ -245,7 +230,7 @@ async fn all_known(
             local_account_jid_exists(runtime.db.global_actor(), account, tenant_domain).await?;
         // A retired account is known: submitting the form again finishes a
         // retirement that stopped after its commit.
-        if !exists && !jid_is_retired(databases.tenant, account).await? {
+        if !exists && !jid_is_retired(db, account).await? {
             return Ok(Some(XmppError::item_not_found(Some(
                 "accountjids names no account of this server".to_owned(),
             ))));
@@ -318,28 +303,19 @@ fn retire_error(error: &DeleteError) -> XmppError {
 /// Retire `accounts` in the tenant's database, ask every serving replica to
 /// end their sessions, and sweep their offline stores. The notes report what
 /// the retirement could not confirm; the retirement stands regardless.
-async fn delete_users(
-    databases: &Databases<'_>,
-    accounts: &[BareJid],
-) -> Result<Vec<Note>, DeleteError> {
-    let session_db = databases.deployment;
-    if let Err(error) = prune_session_endings(session_db).await {
+async fn delete_users(db: &Database, accounts: &[BareJid]) -> Result<Vec<Note>, DeleteError> {
+    if let Err(error) = prune_session_endings(db).await {
         tracing::debug!(%error, "old session-ending rows were not removed");
     }
     let mut requests: Vec<SessionEndingRequest> = Vec::with_capacity(accounts.len());
     for account in accounts {
-        retire_account(databases.tenant, account).await?;
-        if databases.separate {
-            // The replicas read a request together with the ledger row in
-            // the database they poll.
-            retire_account(session_db, account).await?;
-        }
-        requests.push(request_session_ending(session_db, account).await?);
+        retire_account(db, account).await?;
+        requests.push(request_session_ending(db, account).await?);
     }
     // Every account waits on its own, and they wait together.
     let waits = requests
         .iter()
-        .map(|request| await_session_endings(session_db, request, SESSION_WAIT));
+        .map(|request| await_session_endings(db, request, SESSION_WAIT));
     let mut unconfirmed = 0usize;
     let mut unreadable = 0usize;
     for outcome in futures::future::join_all(waits).await {
@@ -351,10 +327,7 @@ async fn delete_users(
     }
     let mut unswept = 0usize;
     for account in accounts {
-        if sweep_offline_spellings(databases.tenant, account)
-            .await
-            .is_err()
-        {
+        if sweep_offline_spellings(db, account).await.is_err() {
             unswept += 1;
         }
     }
