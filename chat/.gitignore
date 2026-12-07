@@ -1,5 +1,6 @@
 # build output
 dist/
+dist-lib/
 # generated Panda CSS output (bun run panda:codegen)
 styled-system/
 # generated types
