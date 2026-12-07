@@ -23,6 +23,7 @@ use crate::db::DatabaseError;
 use crate::server::state::AppState;
 use crate::server::tenant_purge::{TenantDataPurger, TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_routing::TenantStorageProvisioner;
+use crate::server::tenant_row_move::{move_stranded_rows, RowMoveReport, RowMoveTarget};
 use crate::server::tenant_services::{TenantServices, TenantServicesFactory};
 
 /// Open `tenant_id`'s services and bring its lineage under the operator's
@@ -194,6 +195,34 @@ impl TenantStorage {
             }
         }
         opened
+    }
+
+    /// Move the rows the deployment's database holds for the tenants of
+    /// `opened` (each verified by [`Self::open_tenants`]) to their own
+    /// databases ([`crate::server::tenant_row_move`]). `tenant_of` names the
+    /// served tenant an address is at. Nothing moves out of a deployment
+    /// database whose lineage does not verify as this deployment's.
+    pub async fn move_stranded_rows(
+        &self,
+        opened: &[(TenantId, Arc<TenantServices>, Option<LineageUuid>)],
+        tenant_of: &(dyn Fn(&jid::BareJid) -> Option<TenantId> + Sync),
+    ) -> RowMoveReport {
+        if opened.is_empty() {
+            return RowMoveReport::default();
+        }
+        let deployment = self.default_services.db.global();
+        if let Err(error) = lineage::verify_tenant(deployment, &self.lineage_config).await {
+            warn!(%error, "the deployment's database lineage is not verified; stranded tenant rows are not moved");
+            return RowMoveReport::default();
+        }
+        let targets: Vec<RowMoveTarget> = opened
+            .iter()
+            .map(|(tenant_id, services, _)| RowMoveTarget {
+                tenant_id: tenant_id.clone(),
+                db: services.db.global().clone(),
+            })
+            .collect();
+        move_stranded_rows(deployment, &self.default_tenant, &targets, tenant_of).await
     }
 
     /// The provisioner the tenants-directory reloader uses to open a tenant

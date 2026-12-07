@@ -139,6 +139,7 @@ pub mod tenant_registry_scoping;
 pub mod tenant_resource_semaphores;
 pub mod tenant_room_observer_reload;
 pub mod tenant_room_observer_storage;
+pub mod tenant_row_move;
 pub mod tenant_runtime_context;
 pub mod tenant_scoped_accounts;
 pub mod tenant_scoped_room_listings;

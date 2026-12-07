@@ -314,6 +314,15 @@ pub async fn start_with_config(
             ),
         )
     };
+    // Rows the deployment's database holds for a tenant with its own
+    // database move there once, before anything serves (ADR-0022).
+    storage
+        .move_stranded_rows(&opened_tenants, &|address| {
+            tenant_resolver
+                .tenant_for_jid(address)
+                .map(|tenant| tenant.tenant_id)
+        })
+        .await;
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
     let served_tenants =
