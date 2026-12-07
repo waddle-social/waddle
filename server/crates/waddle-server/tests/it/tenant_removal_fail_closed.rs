@@ -1,15 +1,19 @@
 //! A tenant a routing-table reload removes is no longer served: its
-//! connections are closed and nothing of theirs reaches another tenant's
-//! database (ADR-0021 tenant isolation, ADR-0022; RFC 6120 §4.9.3.6).
+//! connections are closed before anything more of theirs is handled
+//! (ADR-0021 tenant isolation, ADR-0022; RFC 6120 §4.9.3.6).
 //!
 //! The server hosts `example.com` (the default tenant, on the deployment
 //! database), `rawkode.chat` (on a database of its own) and
 //! `stranger.test`. A reload drops `rawkode.chat` while one of its accounts
 //! is connected. The connection is told `<host-gone/>` (its stream's domain
-//! "is no longer serviced") and closed, and what it sent after the reload
-//! (a vCard, a roster item, a message) leaves no row of that account on the
-//! default tenant's database. A connection of a tenant still served keeps
-//! working.
+//! "is no longer serviced") and closed without answering what it sent after
+//! the reload (a vCard, a roster item, a message), so none of it reaches
+//! the default tenant's database. Connections of tenants still served, the
+//! default tenant's among them, stay open and keep working.
+//!
+//! That a storage accessor refuses an address of no served tenant, rather
+//! than falling back to the default tenant's database, is covered by the
+//! unit tests of `routes::websocket::tenancy`.
 #![cfg(feature = "test-support")]
 
 use std::time::Duration;
@@ -69,6 +73,9 @@ async fn removing_a_tenant_closes_its_connections_with_host_gone_and_writes_noth
     let mut kept = server
         .client("stranger.test", "stranger.test", "visitor", "web")
         .await;
+    let mut default = server
+        .client("example.com", "example.com", "keeper", "web")
+        .await;
     assert!(
         none_of(&deployment_rows(&owned).await),
         "the account starts with no row on the deployment database"
@@ -119,16 +126,29 @@ async fn removing_a_tenant_closes_its_connections_with_host_gone_and_writes_noth
         let _ = removed.0.send(&frame).await;
     }
 
-    let error = removed
-        .0
-        .recv_matching_within(ARRIVES, |frame| {
-            frame
-                .parse::<Element>()
-                .is_ok_and(|element| element.is("error", "http://etherx.jabber.org/streams"))
-        })
-        .await
-        .expect("the removed tenant's stream is ended with a stream error");
-    let error: Element = error.parse().expect("the stream error parses");
+    // The connection follows the table change before it handles another
+    // frame: nothing it sent after the reload is answered.
+    let mut answered = Vec::new();
+    let error = loop {
+        let frame = removed
+            .0
+            .recv_timeout(ARRIVES)
+            .await
+            .expect("the removed tenant's stream is ended with a stream error");
+        let Ok(element) = frame.parse::<Element>() else {
+            continue;
+        };
+        if element.is("error", "http://etherx.jabber.org/streams") {
+            break element;
+        }
+        if element.name() == "iq" {
+            answered.push(element);
+        }
+    };
+    assert!(
+        answered.is_empty(),
+        "nothing the removed tenant's connection sent after the reload is handled: {answered:?}"
+    );
     assert!(
         error.has_child("host-gone", "urn:ietf:params:xml:ns:xmpp-streams"),
         "RFC 6120 §4.9.3.6 host-gone: {error:?}"
@@ -152,12 +172,15 @@ async fn removing_a_tenant_closes_its_connections_with_host_gone_and_writes_noth
     let rows = deployment_rows(&owned).await;
     assert!(
         none_of(&rows),
-        "nothing of the removed tenant's account reached the deployment database \
+        "the closed connection left no row of its account on the deployment database \
          (vcard, roster, archive, inbox, sessions): {rows:?}"
     );
 
-    // A connection of a tenant still served keeps working.
-    let ping = Element::builder("ping", "urn:xmpp:ping").build();
-    let answer = kept.iq("get", "stranger.test", "still-here", ping).await;
-    assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
+    // The connections of tenants still served, the default tenant's among
+    // them, stayed open across the reload and keep working.
+    for (client, domain) in [(&mut kept, "stranger.test"), (&mut default, "example.com")] {
+        let ping = Element::builder("ping", "urn:xmpp:ping").build();
+        let answer = client.iq("get", domain, "still-here", ping).await;
+        assert_eq!(answer.attr("type"), Some("result"), "{domain}: {answer:?}");
+    }
 }

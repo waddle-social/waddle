@@ -1,7 +1,10 @@
 //! The one-off move of rows the deployment's database holds for a tenant
 //! with its own database (ADR-0022): archive, inbox and offline rows move to
 //! the owning tenant's database once, keep their XEP-0359 stanza ids and
-//! XEP-0313 archive order, and survive an interrupted run.
+//! XEP-0313 archive order, and survive an interrupted run. A tenant is
+//! served only once its rows have all moved, whether it is opened at
+//! startup or by a running server, so its live writes never get ahead of
+//! its stranded archive ("Order within the archive MUST be preserved").
 #![cfg(feature = "test-support")]
 
 use std::time::Duration;
@@ -97,13 +100,42 @@ async fn archive(db: &Database, archive: &str, id: &str, seq: i64) {
 }
 
 async fn inbox(db: &Database, user: &str, partner: &str, stanza: &str) {
+    inbox_at(db, user, partner, stanza, 1, 1, None).await;
+}
+
+/// An inbox row last updated at `updated` with `unread` messages, read
+/// through `read_ordinal`.
+async fn inbox_at(
+    db: &Database,
+    user: &str,
+    partner: &str,
+    stanza: &str,
+    updated: i64,
+    unread: i64,
+    read_ordinal: Option<i64>,
+) {
     exec(
         db,
-        "INSERT INTO inbox_entries (user_jid, partner_jid, thread_id, kind, last_stanza_id, last_updated, unread) VALUES (?, ?, '', 'chat', ?, 1, 1)",
-        vec![text(user), text(partner), text(stanza)],
+        "INSERT INTO inbox_entries (user_jid, partner_jid, thread_id, kind, last_stanza_id, last_updated, unread, preview, read_ordinal) VALUES (?, ?, '', 'chat', ?, ?, ?, ?, ?)",
+        vec![
+            text(user),
+            text(partner),
+            text(stanza),
+            Value::Integer(updated),
+            Value::Integer(unread),
+            text(stanza),
+            read_ordinal.map_or(Value::NullInteger, Value::Integer),
+        ],
     )
     .await;
 }
+
+/// Make every archive write on `db` fail, as a database that rejects writes.
+async fn refuse_archive_writes(db: &Database) {
+    exec(db, REFUSE_ARCHIVE_WRITES, vec![]).await;
+}
+
+const REFUSE_ARCHIVE_WRITES: &str = "CREATE TRIGGER refuse_archive_writes BEFORE INSERT ON mam_messages BEGIN SELECT RAISE(ABORT, 'archive writes refused'); END";
 
 async fn pending(db: &Database, row_id: &str, recipient: &str, stanza: &str) {
     exec(
@@ -203,7 +235,7 @@ async fn stranded_rows_move_to_their_tenant_once_and_keep_archive_order() {
             moved: 7,
             already_present: 0,
             left_in_place: 3,
-            failed_owners: 0,
+            ..RowMoveReport::default()
         }
     );
 
@@ -429,6 +461,140 @@ async fn an_archive_larger_than_a_batch_moves_in_order() {
     );
 }
 
+#[tokio::test]
+async fn a_failed_move_leaves_its_tenant_unmoved_and_its_rows_in_place() {
+    let fixture = Fixture::new().await;
+    archive(&fixture.deployment, "dm@b.example", "old-1", 1).await;
+    inbox(
+        &fixture.deployment,
+        "dm@b.example",
+        "peer@b.example",
+        "old-1",
+    )
+    .await;
+    pending(&fixture.deployment, "p-old-1", "dm@b.example", "old-1").await;
+    refuse_archive_writes(&fixture.owned).await;
+
+    let report = fixture.run().await;
+    assert_eq!(report.failed_owners, 1);
+    assert_eq!(
+        report.unmoved.into_iter().collect::<Vec<_>>(),
+        [tenant(OWNED)]
+    );
+    // The owner's archive did not move, and neither did the rows that
+    // follow it.
+    assert_eq!(
+        ids_of(
+            &fixture.deployment,
+            "mam_messages",
+            "room_jid",
+            "dm@b.example"
+        )
+        .await,
+        ["old-1"]
+    );
+    assert_eq!(
+        ids_of(
+            &fixture.deployment,
+            "pending_delivery",
+            "recipient_jid",
+            "dm@b.example"
+        )
+        .await,
+        ["p-old-1"]
+    );
+    assert!(ids_of(
+        &fixture.owned,
+        "pending_delivery",
+        "recipient_jid",
+        "dm@b.example"
+    )
+    .await
+    .is_empty());
+}
+
+#[tokio::test]
+async fn a_stranded_inbox_row_merges_into_the_tenants_row_for_the_conversation() {
+    let fixture = Fixture::new().await;
+    // The tenant's row is the newer for `peer`; the stranded row is the
+    // newer for `friend`.
+    inbox_at(
+        &fixture.owned,
+        "dm@b.example",
+        "peer@b.example",
+        "post-1",
+        20,
+        2,
+        Some(7),
+    )
+    .await;
+    inbox_at(
+        &fixture.deployment,
+        "dm@b.example",
+        "peer@b.example",
+        "old-1",
+        10,
+        3,
+        Some(4),
+    )
+    .await;
+    inbox_at(
+        &fixture.owned,
+        "dm@b.example",
+        "friend@b.example",
+        "post-2",
+        10,
+        1,
+        None,
+    )
+    .await;
+    inbox_at(
+        &fixture.deployment,
+        "dm@b.example",
+        "friend@b.example",
+        "old-2",
+        30,
+        4,
+        Some(9),
+    )
+    .await;
+
+    let report = fixture.run().await;
+    assert_eq!(report.moved, 2);
+    assert!(report.unmoved.is_empty());
+    // The newer row's last message, unread counts added up, and the
+    // tenant's own read position.
+    let merged = "SELECT partner_jid || ':' || last_stanza_id || ':' || preview || ':' || last_updated || ':' || unread || ':' || COALESCE(read_ordinal, 'none') FROM inbox_entries WHERE user_jid = 'dm@b.example' ORDER BY partner_jid";
+    let expected = [
+        "friend@b.example:old-2:old-2:30:5:none",
+        "peer@b.example:post-1:post-1:20:5:7",
+    ];
+    assert_eq!(strings(&fixture.owned, merged, vec![]).await, expected);
+    assert!(strings(
+        &fixture.deployment,
+        "SELECT user_jid FROM inbox_entries",
+        vec![]
+    )
+    .await
+    .is_empty());
+
+    // A row identical to the tenant's is one an interrupted run copied
+    // already: it is deleted, and nothing is counted twice.
+    inbox_at(
+        &fixture.deployment,
+        "dm@b.example",
+        "peer@b.example",
+        "post-1",
+        20,
+        5,
+        Some(7),
+    )
+    .await;
+    let again = fixture.run().await;
+    assert_eq!((again.moved, again.already_present), (0, 1));
+    assert_eq!(strings(&fixture.owned, merged, vec![]).await, expected);
+}
+
 async fn query_file(path: &std::path::Path, sql: &str) -> Vec<String> {
     let db = TenantDb::open(path, TenantDbOptions::default())
         .await
@@ -450,59 +616,172 @@ async fn execute_file(path: &std::path::Path, sql: &str) {
     db.close().await.expect("close");
 }
 
-fn start(data_dir: &str, tenants_dir: &str) -> TestServer {
-    TestServer::start_with_extra_envs(
-        &[],
-        &[
-            ("WADDLE_TURSO_DATA_DIR", data_dir),
-            ("WADDLE_TENANTS_DIR", tenants_dir),
-        ],
-    )
+const STRANDED: &str = "SELECT id FROM mam_messages WHERE room_jid = 'bob@second.test'";
+
+/// The data and tenants directories of a server whose deployment database
+/// holds a stranded archived message of `bob@second.test`, after a first
+/// start provisioned and attested both tenants' databases.
+struct Stranded {
+    data: tempfile::TempDir,
+    tenants: tempfile::TempDir,
+}
+
+impl Stranded {
+    async fn new() -> Self {
+        let data = tempfile::tempdir().expect("data dir");
+        let tenants = tempfile::tempdir().expect("tenants dir");
+        crate::tenant_storage_startup::write_manifests(tenants.path());
+        let stranded = Self { data, tenants };
+        let server = stranded.start();
+        let mut client = WsXmppClient::connect_and_auth(
+            &server.ws_url(),
+            "localhost",
+            "admin",
+            server.fixed_account_password(),
+            "desk",
+        )
+        .await
+        .expect("sign in");
+        drop(client.recv_timeout(Duration::from_millis(200)).await);
+        drop(client);
+        drop(server);
+        execute_file(
+            &stranded.deployment(),
+            "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) VALUES ('stranded-1', 'bob@second.test', '2026-12-01T10:00:00Z', 'eve@second.test', 'bob@second.test', 'hi', 1)",
+        )
+        .await;
+        stranded
+    }
+
+    fn start(&self) -> TestServer {
+        let data_dir = self.data.path().to_string_lossy().into_owned();
+        let tenants_dir = self.tenants.path().to_string_lossy().into_owned();
+        TestServer::start_with_extra_envs(
+            &[],
+            &[
+                ("WADDLE_TURSO_DATA_DIR", data_dir.as_str()),
+                ("WADDLE_TENANTS_DIR", tenants_dir.as_str()),
+            ],
+        )
+    }
+
+    fn deployment(&self) -> std::path::PathBuf {
+        self.data.path().join("localhost.db")
+    }
+
+    fn second(&self) -> std::path::PathBuf {
+        self.data.path().join("second.test.db")
+    }
+
+    fn second_manifest(&self) -> std::path::PathBuf {
+        self.tenants.path().join("second.test.json")
+    }
+
+    /// Take `second.test` out of the tenants directory, keeping its manifest.
+    fn withhold_second(&self) -> Vec<u8> {
+        let manifest = std::fs::read(self.second_manifest()).expect("read manifest");
+        std::fs::remove_file(self.second_manifest()).expect("remove manifest");
+        manifest
+    }
+
+    /// Where the stranded message is: on the deployment's database and on
+    /// `second.test`'s.
+    async fn stranded_on(&self) -> (Vec<String>, Vec<String>) {
+        (
+            query_file(&self.deployment(), STRANDED).await,
+            query_file(&self.second(), STRANDED).await,
+        )
+    }
+}
+
+/// Whether `server` serves the tenant at `host`: a WebSocket upgrade for an
+/// unknown host is refused.
+async fn serves(server: &TestServer, host: &str) -> bool {
+    WsXmppClient::connect_with_host(&server.ws_url(), host)
+        .await
+        .is_ok()
+}
+
+async fn serves_within(server: &TestServer, host: &str, budget: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + budget;
+    while tokio::time::Instant::now() < deadline {
+        if serves(server, host).await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
+}
+
+fn moved() -> (Vec<String>, Vec<String>) {
+    (Vec::new(), vec!["stranded-1".to_owned()])
+}
+
+fn left_in_place() -> (Vec<String>, Vec<String>) {
+    (vec!["stranded-1".to_owned()], Vec::new())
 }
 
 #[tokio::test]
 async fn the_server_moves_stranded_rows_at_startup() {
-    let data = tempfile::tempdir().expect("data dir");
-    let tenants = tempfile::tempdir().expect("tenants dir");
-    crate::tenant_storage_startup::write_manifests(tenants.path());
-    let data_dir = data.path().to_string_lossy().into_owned();
-    let tenants_dir = tenants.path().to_string_lossy().into_owned();
-    // A first start provisions and attests both databases.
-    let server = start(&data_dir, &tenants_dir);
-    let mut client = WsXmppClient::connect_and_auth(
-        &server.ws_url(),
-        "localhost",
-        "admin",
-        server.fixed_account_password(),
-        "desk",
-    )
-    .await
-    .expect("sign in");
-    drop(client.recv_timeout(Duration::from_millis(200)).await);
-    drop(client);
+    let stranded = Stranded::new().await;
+    let server = stranded.start();
+    assert!(serves(&server, "second.test").await);
     drop(server);
+    assert_eq!(stranded.stranded_on().await, moved());
+}
 
-    let deployment = data.path().join("localhost.db");
-    let second = data.path().join("second.test.db");
-    execute_file(
-        &deployment,
-        "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) VALUES ('stranded-1', 'bob@second.test', '2026-12-01T10:00:00Z', 'eve@second.test', 'bob@second.test', 'hi', 1)",
-    )
-    .await;
+#[tokio::test]
+async fn a_tenant_whose_rows_did_not_move_is_not_served_at_startup() {
+    let stranded = Stranded::new().await;
+    execute_file(&stranded.second(), REFUSE_ARCHIVE_WRITES).await;
 
-    drop(start(&data_dir, &tenants_dir));
-    assert_eq!(
-        query_file(
-            &second,
-            "SELECT id FROM mam_messages WHERE room_jid = 'bob@second.test'"
-        )
-        .await,
-        ["stranded-1"]
+    let server = stranded.start();
+    assert!(
+        !serves(&server, "second.test").await,
+        "a tenant whose stranded rows did not move is disabled"
     );
-    assert!(query_file(
-        &deployment,
-        "SELECT id FROM mam_messages WHERE room_jid = 'bob@second.test'"
-    )
-    .await
-    .is_empty());
+    assert!(
+        serves(&server, "localhost").await,
+        "the default tenant serves"
+    );
+    drop(server);
+    assert_eq!(stranded.stranded_on().await, left_in_place());
+
+    // Once its database takes the rows, the next start moves them and
+    // serves it.
+    execute_file(&stranded.second(), "DROP TRIGGER refuse_archive_writes").await;
+    let server = stranded.start();
+    assert!(serves(&server, "second.test").await);
+    drop(server);
+    assert_eq!(stranded.stranded_on().await, moved());
+}
+
+#[tokio::test]
+async fn a_tenant_a_running_server_opens_has_its_rows_moved_before_it_serves() {
+    let stranded = Stranded::new().await;
+    // The tenant is opened by the running server, not at its start, and
+    // its database first refuses the rows.
+    let manifest = stranded.withhold_second();
+    execute_file(&stranded.second(), REFUSE_ARCHIVE_WRITES).await;
+    let server = stranded.start();
+    assert!(!serves(&server, "second.test").await);
+    std::fs::write(stranded.second_manifest(), &manifest).expect("restore manifest");
+    assert!(
+        !serves_within(&server, "second.test", Duration::from_secs(3)).await,
+        "a tenant whose stranded rows did not move is not served"
+    );
+    drop(server);
+    assert_eq!(stranded.stranded_on().await, left_in_place());
+
+    execute_file(&stranded.second(), "DROP TRIGGER refuse_archive_writes").await;
+    let manifest = stranded.withhold_second();
+    let server = stranded.start();
+    assert!(!serves(&server, "second.test").await);
+    std::fs::write(stranded.second_manifest(), &manifest).expect("restore manifest");
+    assert!(
+        serves_within(&server, "second.test", Duration::from_secs(15)).await,
+        "the tenant is served once its rows moved"
+    );
+    drop(server);
+    assert_eq!(stranded.stranded_on().await, moved());
 }

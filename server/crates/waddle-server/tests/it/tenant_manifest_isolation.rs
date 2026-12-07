@@ -537,8 +537,8 @@ struct FactoryProvisioner {
 
 #[async_trait::async_trait]
 impl TenantStorageProvisioner for FactoryProvisioner {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
-        self.factory.open(tenant_id).await?;
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        self.factory.open(&tenant.tenant_id).await?;
         Ok(())
     }
 
@@ -633,12 +633,16 @@ async fn reload_keeps_a_serving_tenant_on_its_previous_state_when_provisioning_f
     let registry = FactoryProvisioner {
         factory: TenantServicesFactory::new(&turso_dir),
     };
-    registry
-        .ensure_tenant(&TenantId::parse("serving.example").expect("tid"))
-        .await
-        .expect("provision the serving tenant");
     let resolver =
         TenantHostResolver::multi_tenant(default_tenant(), &set.manifests).expect("resolver");
+    registry
+        .ensure_tenant(
+            &resolver
+                .active_tenant(&TenantId::parse("serving.example").expect("tid"))
+                .expect("the serving tenant is routed"),
+        )
+        .await
+        .expect("provision the serving tenant");
     let mut last_digest = Some(set.digest);
 
     // The serving tenant's manifest changes, and a brand-new tenant and a

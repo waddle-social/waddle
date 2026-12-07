@@ -506,10 +506,11 @@ impl AppState {
 
     /// Open `tenant_id`'s own database-backed services through `factory`,
     /// enrolled (if it never served) and verified under this state's lineage
-    /// as at startup, and give them to its runtime. The tenant must be served
-    /// (the default tenant or one of the routing table); the runtime is
-    /// rebuilt on the new services, so a consumer holding the old `Arc`
-    /// keeps the shared ones.
+    /// as at startup, and give them to its runtime
+    /// ([`Self::serve_tenant_services`]). The tenant must be served (the
+    /// default tenant or one of the routing table); the runtime is rebuilt on
+    /// the new services, so a consumer holding the old `Arc` keeps the
+    /// shared ones.
     pub async fn open_tenant_services(
         &self,
         factory: &crate::server::tenant_services::TenantServicesFactory,
@@ -518,11 +519,49 @@ impl AppState {
         let (services, _) =
             crate::server::tenant_storage::open_verified(factory, &self.lineage_config, tenant_id)
                 .await?;
+        self.serve_tenant_services(tenant_id, services, &|address| {
+            self.served_tenant_of(address)
+        })
+        .await
+    }
+
+    /// The served tenant `address` is at.
+    pub(crate) fn served_tenant_of(&self, address: &BareJid) -> Option<TenantId> {
+        self.tenant_resolver
+            .tenant_for_jid(address)
+            .map(|tenant| tenant.tenant_id)
+    }
+
+    /// Move the rows the deployment's database holds for `tenant_id` to the
+    /// database of its opened `services`, then give them to its runtime
+    /// (ADR-0022). `tenant_of` names the tenant an address is at. When its
+    /// rows did not all move, the tenant is not given them and stays
+    /// unserved: its live writes would otherwise take archive ordinals and
+    /// inbox rows its older stranded rows then arrive behind.
+    pub(crate) async fn serve_tenant_services(
+        &self,
+        tenant_id: &TenantId,
+        services: TenantServices,
+        tenant_of: &(dyn Fn(&BareJid) -> Option<TenantId> + Sync),
+    ) -> anyhow::Result<TenantRuntimeChanges> {
+        let report = crate::server::tenant_storage::move_stranded_rows_into(
+            self.db_pool.global(),
+            &self.lineage_config,
+            &self.tenant_resolver.fallback_tenant().tenant_id,
+            &[(tenant_id.clone(), &services)],
+            tenant_of,
+        )
+        .await;
+        if report.unmoved.contains(tenant_id) {
+            anyhow::bail!(
+                "the rows the deployment's database holds for tenant '{tenant_id}' did not all move to its own database; the tenant is not served"
+            );
+        }
         Ok(self.install_tenant_services(tenant_id, Arc::new(services)))
     }
 
     /// Give `tenant_id`'s runtime the already opened `services`.
-    pub(crate) fn install_tenant_services(
+    fn install_tenant_services(
         &self,
         tenant_id: &TenantId,
         services: Arc<TenantServices>,
@@ -636,13 +675,16 @@ impl AppState {
     }
 
     /// The database holding the accounts of the tenant whose account domain
-    /// is `domain`: its runtime's, or the deployment database for a domain
-    /// no served tenant has a runtime for (the deployment's own default).
-    pub(crate) fn account_db_for_domain(&self, domain: &str) -> Arc<DatabasePool> {
-        self.tenant_runtime_for_account_domain(domain).map_or_else(
-            || Arc::clone(&self.db_pool),
-            |runtime| Arc::clone(&runtime.db),
-        )
+    /// is `domain`: its runtime's, or, before its runtime is bound, the
+    /// deployment database for the default tenant. `None` for any other
+    /// domain without a runtime: no other tenant's accounts are on the
+    /// deployment database.
+    pub(crate) fn account_db_for_domain(&self, domain: &str) -> Option<Arc<DatabasePool>> {
+        if let Some(runtime) = self.tenant_runtime_for_account_domain(domain) {
+            return Some(Arc::clone(&runtime.db));
+        }
+        (self.tenant_resolver.fallback_tenant().xmpp_domain.as_str() == domain)
+            .then(|| Arc::clone(&self.db_pool))
     }
 
     /// Each served tenant's database, one entry per distinct database:

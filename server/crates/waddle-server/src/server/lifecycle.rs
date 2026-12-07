@@ -192,7 +192,7 @@ pub async fn start_with_config(
     // storage provisioning: a rejected manifest never registers an OpenFGA
     // store reference or creates a tenant store. The default tenant's own
     // manifest is the one the server cannot run without.
-    let mut tenant_manifests = match &manifest_set {
+    let (mut tenant_manifests, accepting) = match &manifest_set {
         Some(set) => {
             let (accepting, rejected) =
                 super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
@@ -217,9 +217,9 @@ pub async fn start_with_config(
             for rejection in &rejected {
                 rejection.record();
             }
-            accepting.snapshot()?.accepted_manifests()
+            (accepting.snapshot()?.accepted_manifests(), Some(accepting))
         }
-        None => Vec::new(),
+        None => (Vec::new(), None),
     };
     let extra_openfga_stores =
         super::tenancy_bootstrap::extract_openfga_store_refs(&tenant_manifests)?;
@@ -246,7 +246,20 @@ pub async fn start_with_config(
             waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id).ok()
         })
         .collect();
-    let opened_tenants = storage.open_tenants(wanted_tenants).await;
+    let mut opened_tenants = storage.open_tenants(wanted_tenants).await;
+    // Rows the deployment's database holds for a tenant with its own
+    // database move there once, before anything serves (ADR-0022). A tenant
+    // whose rows did not all move is disabled, as one whose database did
+    // not open is.
+    if let Some(accepting) = &accepting {
+        storage
+            .move_stranded_rows(&mut opened_tenants, &|address| {
+                accepting
+                    .tenant_for_jid(address)
+                    .map(|tenant| tenant.tenant_id)
+            })
+            .await;
+    }
     tenant_manifests.retain(|manifest| {
         let Ok(tenant_id) = waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id)
         else {
@@ -314,15 +327,6 @@ pub async fn start_with_config(
             ),
         )
     };
-    // Rows the deployment's database holds for a tenant with its own
-    // database move there once, before anything serves (ADR-0022).
-    storage
-        .move_stranded_rows(&opened_tenants, &|address| {
-            tenant_resolver
-                .tenant_for_jid(address)
-                .map(|tenant| tenant.tenant_id)
-        })
-        .await;
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
     let served_tenants =

@@ -28,14 +28,32 @@
 //! store. Accounts and sign-in state are re-established on the tenant by
 //! signing in again.
 //!
+//! Serving: a tenant is served only once every one of its stranded rows has
+//! moved. A tenant whose move fails is not served, like one whose database
+//! does not open ([`RowMoveReport::unmoved`]); otherwise its live writes
+//! would take archive ordinals and inbox rows its older stranded rows then
+//! arrive behind. The move runs before a tenant is first served, at startup
+//! and when a running server opens a tenant.
+//!
 //! Crash safety: there is no transaction across two databases. Each batch is
-//! copied in one transaction on the tenant's database with
-//! `INSERT .. ON CONFLICT DO NOTHING` keyed by the row's own identity, checked
-//! there, and only then deleted from the deployment's database in a second
-//! transaction. A crash between the two leaves the rows on both; the next
-//! start copies nothing new for them (they conflict) and deletes them. A
+//! copied in one transaction on the tenant's database keyed by the row's own
+//! identity, checked there, and only then deleted from the deployment's
+//! database in a second transaction. A crash between the two leaves the rows
+//! on both; the next start copies nothing new for them (an archive or
+//! offline row conflicts, an inbox row is identical) and deletes them. A
 //! table's rows are read in their order, so a batch never runs ahead of one
 //! that is not yet deleted.
+//!
+//! Inbox conflicts: a tenant that served on its own database before this
+//! move existed may hold a live row for a conversation that also has a
+//! stranded one. The two are merged rather than one dropped: the more
+//! recently updated row's last message, preview and kind win, unread and
+//! reply counts add up (they count disjoint messages, each archived on one
+//! database), and the tenant's read position stays: it is an ordinal of the
+//! tenant's archive, while the stranded one is of the deployment's
+//! numbering, which the move may have shifted. A crash between a merge and
+//! its delete counts the stranded unread messages again on the next start;
+//! reading the conversation clears them.
 //!
 //! Archive order: `archive_seq` orders an archive (XEP-0313) and is unique
 //! per archive; clients hold the archive's stanza ids (`id`, XEP-0359), never
@@ -76,7 +94,33 @@ struct MovedTable {
     reset: &'static [(&'static str, &'static str)],
     /// The archive ordinal column, renumbered after the tenant's ordinals.
     archive_seq: Option<&'static str>,
+    /// What the copy does with a row the tenant already holds.
+    on_conflict: &'static str,
 }
+
+/// A row the tenant already holds is the same row, copied before.
+const KEEP_TENANT_ROW: &str = "ON CONFLICT DO NOTHING";
+
+/// Merge a stranded inbox row into the tenant's row for the same
+/// conversation (see the module documentation). An identical row is one an
+/// interrupted run copied already, and is left alone.
+const MERGE_INBOX_ROW: &str = "ON CONFLICT (user_jid, partner_jid, thread_id) DO UPDATE SET \
+    kind = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.kind ELSE inbox_entries.kind END, \
+    last_stanza_id = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.last_stanza_id ELSE inbox_entries.last_stanza_id END, \
+    preview = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN excluded.preview ELSE inbox_entries.preview END, \
+    author = CASE WHEN excluded.last_updated > inbox_entries.last_updated THEN COALESCE(excluded.author, inbox_entries.author) ELSE COALESCE(inbox_entries.author, excluded.author) END, \
+    last_updated = MAX(excluded.last_updated, inbox_entries.last_updated), \
+    unread = inbox_entries.unread + excluded.unread, \
+    reply_count = inbox_entries.reply_count + excluded.reply_count, \
+    thread_title = COALESCE(inbox_entries.thread_title, excluded.thread_title), \
+    call_thread_kind = COALESCE(inbox_entries.call_thread_kind, excluded.call_thread_kind), \
+    call_thread_media = COALESCE(inbox_entries.call_thread_media, excluded.call_thread_media), \
+    call_ended_at = COALESCE(inbox_entries.call_ended_at, excluded.call_ended_at), \
+    call_duration = COALESCE(inbox_entries.call_duration, excluded.call_duration) \
+    WHERE NOT (inbox_entries.last_stanza_id IS excluded.last_stanza_id \
+    AND inbox_entries.last_updated IS excluded.last_updated \
+    AND inbox_entries.unread IS excluded.unread \
+    AND inbox_entries.reply_count IS excluded.reply_count)";
 
 /// The moved tables, parents first: an offline row names an archived message.
 const MOVED_TABLES: &[MovedTable] = &[
@@ -87,6 +131,7 @@ const MOVED_TABLES: &[MovedTable] = &[
         order_by: "archive_seq",
         reset: &[],
         archive_seq: Some("archive_seq"),
+        on_conflict: KEEP_TENANT_ROW,
     },
     MovedTable {
         name: "inbox_entries",
@@ -95,6 +140,7 @@ const MOVED_TABLES: &[MovedTable] = &[
         order_by: "partner_jid, thread_id",
         reset: &[],
         archive_seq: None,
+        on_conflict: MERGE_INBOX_ROW,
     },
     MovedTable {
         name: "pending_delivery",
@@ -113,6 +159,7 @@ const MOVED_TABLES: &[MovedTable] = &[
             ("claim_offered", "0"),
         ],
         archive_seq: None,
+        on_conflict: KEEP_TENANT_ROW,
     },
 ];
 
@@ -125,7 +172,8 @@ pub struct RowMoveTarget {
 /// What one run did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RowMoveReport {
-    /// Rows written to a tenant's database and deleted from the deployment's.
+    /// Rows written to a tenant's database (inserted, or merged into the
+    /// tenant's inbox row) and deleted from the deployment's.
     pub moved: u64,
     /// Rows the tenant already held (an earlier interrupted run, or the same
     /// row written since), deleted from the deployment's database.
@@ -134,6 +182,17 @@ pub struct RowMoveReport {
     pub left_in_place: u64,
     /// Owners whose move failed; their remaining rows are left in place.
     pub failed_owners: u64,
+    /// Targets some of whose rows did not move. None of them may be served.
+    pub unmoved: BTreeSet<TenantId>,
+}
+
+impl RowMoveReport {
+    /// Every target is left unmoved: the move could not run at all.
+    fn fail_all(&mut self, targets: &[RowMoveTarget]) {
+        self.failed_owners += 1;
+        self.unmoved
+            .extend(targets.iter().map(|target| target.tenant_id.clone()));
+    }
 }
 
 fn quote(identifier: &str) -> String {
@@ -221,13 +280,14 @@ impl<'t> TablePlan<'t> {
                 table.order_by
             ),
             insert: format!(
-                "INSERT INTO {name} ({}) VALUES ({}) ON CONFLICT DO NOTHING",
+                "INSERT INTO {name} ({}) VALUES ({}) {}",
                 columns
                     .iter()
                     .map(|c| quote(c))
                     .collect::<Vec<_>>()
                     .join(", "),
-                vec!["?"; columns.len()].join(", ")
+                vec!["?"; columns.len()].join(", "),
+                table.on_conflict
             ),
             exists: format!("SELECT 1 FROM {name} WHERE {key_match}"),
             delete: format!("DELETE FROM {name} WHERE {key_match}"),
@@ -300,8 +360,9 @@ impl<'t> TablePlan<'t> {
     }
 
     /// Copy one batch in one transaction on the tenant's database, returning
-    /// the keys of the rows it inserted. A row the tenant already holds (by
-    /// any of its unique keys) is skipped.
+    /// the keys of the rows it wrote. A row the tenant already holds (by any
+    /// of its unique keys) is skipped, or merged into the tenant's
+    /// ([`MovedTable::on_conflict`]).
     async fn copy_batch(
         &self,
         target: &Database,
@@ -410,7 +471,7 @@ pub async fn move_stranded_rows(
             Ok(plan) => plan,
             Err(error) => {
                 warn!(table = table.name, %error, "cannot plan the move of stranded tenant rows; it and the tables after it are left in place");
-                report.failed_owners += 1;
+                report.fail_all(targets);
                 return report;
             }
         };
@@ -423,7 +484,7 @@ pub async fn move_stranded_rows(
                 Ok(None) => break,
                 Err(error) => {
                     warn!(table = table.name, %error, "cannot list the owners of stranded tenant rows; it and the tables after it are left in place");
-                    report.failed_owners += 1;
+                    report.fail_all(targets);
                     return report;
                 }
             };
@@ -447,8 +508,9 @@ pub async fn move_stranded_rows(
                 .move_owner(deployment, &target.db, &owner, &mut report)
                 .await
             {
-                warn!(table = table.name, tenant_id = %target.tenant_id, %error, "moving a tenant's stranded rows failed; the rest are left on the deployment's database for the next start");
+                warn!(table = table.name, tenant_id = %target.tenant_id, %error, "moving a tenant's stranded rows failed; the rest are left on the deployment's database and the tenant is not served");
                 report.failed_owners += 1;
+                report.unmoved.insert(target.tenant_id.clone());
                 failed.insert(owner);
             }
         }

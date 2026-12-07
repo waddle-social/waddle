@@ -299,7 +299,6 @@ impl IngressUnitOfWork {
     pub(crate) fn delivery_stop(&self) -> Option<tokio_util::sync::CancellationToken> {
         self.delivery_stop.clone()
     }
-
 }
 
 /// The lineage attestation an ingress transaction runs under.

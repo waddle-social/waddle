@@ -13,16 +13,16 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use async_trait::async_trait;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 
 use crate::config::{LineageConfig, StorageConfig};
 use crate::db::lineage::{self, LineageError, LineageUuid};
-use crate::db::DatabaseError;
+use crate::db::{Database, DatabaseError};
 use crate::server::state::AppState;
 use crate::server::tenant_purge::{TenantDataPurger, TenantPurgeRequest, TenantPurgeResult};
-use crate::server::tenant_routing::TenantStorageProvisioner;
+use crate::server::tenant_routing::{ResolvedTenant, TenantStorageProvisioner};
 use crate::server::tenant_row_move::{move_stranded_rows, RowMoveReport, RowMoveTarget};
 use crate::server::tenant_services::{TenantServices, TenantServicesFactory};
 
@@ -91,6 +91,37 @@ pub(crate) async fn open_verified(
             format!("detach the sessions a previous process left owned on tenant '{tenant_id}'")
         })?;
     Ok((services, matched))
+}
+
+/// Move the rows `deployment` (the default tenant's database) holds for each
+/// tenant of `targets` to that tenant's database
+/// ([`crate::server::tenant_row_move`]), before any of them is served.
+/// `tenant_of` names the tenant an address is at. Nothing moves out of a
+/// deployment database whose lineage does not verify as this deployment's.
+/// No tenant of [`RowMoveReport::unmoved`] may be served.
+pub(crate) async fn move_stranded_rows_into(
+    deployment: &Database,
+    lineage_config: &LineageConfig,
+    default_tenant: &TenantId,
+    targets: &[(TenantId, &TenantServices)],
+    tenant_of: &(dyn Fn(&jid::BareJid) -> Option<TenantId> + Sync),
+) -> RowMoveReport {
+    let targets: Vec<RowMoveTarget> = targets
+        .iter()
+        .filter(|(tenant_id, _)| tenant_id != default_tenant)
+        .map(|(tenant_id, services)| RowMoveTarget {
+            tenant_id: tenant_id.clone(),
+            db: services.db.global().clone(),
+        })
+        .collect();
+    if targets.is_empty() {
+        return RowMoveReport::default();
+    }
+    if let Err(error) = lineage::verify_tenant(deployment, lineage_config).await {
+        warn!(%error, "the deployment's database lineage is not verified; stranded tenant rows are not moved");
+        return RowMoveReport::default();
+    }
+    move_stranded_rows(deployment, default_tenant, &targets, tenant_of).await
 }
 
 /// The opened storage of a starting server: the default tenant's services and
@@ -199,30 +230,34 @@ impl TenantStorage {
 
     /// Move the rows the deployment's database holds for the tenants of
     /// `opened` (each verified by [`Self::open_tenants`]) to their own
-    /// databases ([`crate::server::tenant_row_move`]). `tenant_of` names the
-    /// served tenant an address is at. Nothing moves out of a deployment
-    /// database whose lineage does not verify as this deployment's.
+    /// databases ([`move_stranded_rows_into`]), and leave out of `opened`
+    /// every tenant whose rows did not all move: like one whose database did
+    /// not open, it is disabled alone. `tenant_of` names the tenant an
+    /// address is at.
     pub async fn move_stranded_rows(
         &self,
-        opened: &[(TenantId, Arc<TenantServices>, Option<LineageUuid>)],
+        opened: &mut Vec<(TenantId, Arc<TenantServices>, Option<LineageUuid>)>,
         tenant_of: &(dyn Fn(&jid::BareJid) -> Option<TenantId> + Sync),
-    ) -> RowMoveReport {
-        if opened.is_empty() {
-            return RowMoveReport::default();
-        }
-        let deployment = self.default_services.db.global();
-        if let Err(error) = lineage::verify_tenant(deployment, &self.lineage_config).await {
-            warn!(%error, "the deployment's database lineage is not verified; stranded tenant rows are not moved");
-            return RowMoveReport::default();
-        }
-        let targets: Vec<RowMoveTarget> = opened
+    ) {
+        let targets: Vec<(TenantId, &TenantServices)> = opened
             .iter()
-            .map(|(tenant_id, services, _)| RowMoveTarget {
-                tenant_id: tenant_id.clone(),
-                db: services.db.global().clone(),
-            })
+            .map(|(tenant_id, services, _)| (tenant_id.clone(), services.as_ref()))
             .collect();
-        move_stranded_rows(deployment, &self.default_tenant, &targets, tenant_of).await
+        let report = move_stranded_rows_into(
+            self.default_services.db.global(),
+            &self.lineage_config,
+            &self.default_tenant,
+            &targets,
+            tenant_of,
+        )
+        .await;
+        for tenant_id in &report.unmoved {
+            error!(tenant_id = %tenant_id, "the tenant's rows on the deployment's database did not all move to its own database; its tenant is disabled");
+            waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected(
+                waddle_xmpp::telemetry::attributes::TenantManifestRejection::ProvisioningFailed,
+            );
+        }
+        opened.retain(|(tenant_id, _, _)| !report.unmoved.contains(tenant_id));
     }
 
     /// The provisioner the tenants-directory reloader uses to open a tenant
@@ -268,7 +303,8 @@ struct TenantServicesProvisioner {
 
 #[async_trait]
 impl TenantStorageProvisioner for TenantServicesProvisioner {
-    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+    async fn ensure_tenant(&self, tenant: &ResolvedTenant) -> anyhow::Result<()> {
+        let tenant_id = &tenant.tenant_id;
         if self.state.has_tenant_services(tenant_id) {
             return Ok(());
         }
@@ -277,8 +313,17 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
         if let Some(matched) = matched {
             self.state.note_lineage_adopt_match(matched);
         }
+        // The tenant is not in the routing table until it is provisioned, so
+        // its own addresses are named by the manifest it is provisioned for.
         self.state
-            .install_tenant_services(tenant_id, Arc::new(services));
+            .serve_tenant_services(tenant_id, services, &|address| {
+                if tenant.serves_address(address) {
+                    Some(tenant_id.clone())
+                } else {
+                    self.state.served_tenant_of(address)
+                }
+            })
+            .await?;
         Ok(())
     }
 

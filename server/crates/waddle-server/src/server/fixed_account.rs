@@ -3,7 +3,7 @@ use crate::db::actor::DbActor;
 use crate::server::{AppState, XmppConfig};
 use anyhow::Result;
 use kameo::actor::ActorRef;
-use tracing::info;
+use tracing::{info, warn};
 
 /// A native account the server resets and provisions at startup.
 #[derive(Debug, Clone)]
@@ -69,7 +69,13 @@ pub(crate) async fn ensure_fixed_test_account(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
 
-    let db_pool = state.account_db_for_domain(&domain);
+    let Some(db_pool) = state.account_db_for_domain(&domain) else {
+        warn!(
+            %domain,
+            "no served tenant has a runtime for the fixed test account's domain; the fixed accounts are not seeded"
+        );
+        return Ok(());
+    };
     seed_fixed_test_account(
         db_pool.global_actor(),
         &FixedTestAccountConfig {
