@@ -451,7 +451,7 @@ cannot take all of a replica's capacity.
 | Bound | Default |
 | --- | --- |
 | Stanzas queued per directional pair | 64 |
-| Directional pairs with a queue (`[limits] max_pair_queues` of the S2S snapshot, up to 256) | 64 |
+| Directional pairs with a queue (`[limits] max_pair_queues` of the S2S snapshot, up to 32,768) | 1,024 |
 | Pairs a reply to a remote sender, or a remote occupant's join, may open a queue for | half of them: 32 |
 | Requests pending on one replica | 4,096 |
 | Requests pending to one remote domain on one replica | 1,024 |
@@ -1714,11 +1714,12 @@ the pair queues: 32 by default), and a pair keeps its queue while the
 replica seats an occupant of its remote domain, so a seat's traffic never
 finds every queue taken by pairs that were only idle. One replica
 therefore seats occupants of at most 32 remote domains at once with the
-default of 64 pair queues, and of at most half of `[limits]
-max_pair_queues` otherwise (ceiling 256). A join for a further domain is
+router's own default of 64 pair queues, and of at most half of
+`[limits] max_pair_queues` otherwise (1,024 by default, so 512; ceiling
+32,768). A join for a further domain is
 refused with `resource-constraint`. The other half stays for what local
-entities send. The connection manager's own bounds are lower today: 12
-remote domains with an established stream and 16 outbound sockets on a
+entities send. The connection manager's own bounds are lower by default: 256
+remote domains with an established stream and 1,024 outbound sockets on a
 replica ([connection manager](s2s-connection-manager-2047.md)), so those
 decide first until they are raised. Before D1's default moves to `open`,
 G20's evidence must cover this share: the first domains to join hold the
@@ -3154,7 +3155,7 @@ behaviour of the chat app, for the same runbook):
   `allowlist` mode only listed peers reach the router. Before the default
   moves to `open`, G20's evidence must cover the shares: any admitted
   domain can make the router open a reply queue, so replies are limited
-  to 32 of the 64 pair queues, and a pair holds its queue until it has
+  to half of the pair queues (32 of 64 in the router's own default), and a pair holds its queue until it has
   been idle for 60 s, or for as long as a replica seats an occupant of
   its remote domain ([how many remote domains a replica
   seats](#inbound-muc-w6a)); a local response that completes nothing still
