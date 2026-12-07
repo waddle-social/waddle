@@ -9,6 +9,7 @@ import { selfCallMuted } from "./call-mic-state";
 import { LIVEKIT_JOIN_EXPIRY_SKEW_MS, liveKitJoinTokenExpiresAt } from "./dm-call-activity";
 import { $mucCallParticipantOwners, clearMucCallParticipant, normalizeMucCallRoomJid } from "./muc-call-presence";
 import { fullJidIdentityKey } from "@/lib/xmpp/jid";
+import { occupantJidDirectory } from "@/lib/avatars/author-jid";
 import { selfRaisedHandFor, setSelfRaisedHand } from "./call-raised-hand";
 import {
   forgetMucCallSession,
@@ -44,7 +45,6 @@ type MucCallStartActionOptions = {
 type RetainedMucCallLeaveActionOptions = {
   roomJid: string;
   getSender: () => RawIqSender | null;
-  getSelfNick: () => string | undefined;
   getSelfFullJid?: () => string | null | undefined;
 };
 
@@ -128,32 +128,29 @@ const leavesInFlight = new Map<string, Promise<boolean>>();
  * The occupant nick our retained Muji presence is advertised under. The
  * room's broadcast pairs it with our full JID, which holds where the room
  * assigned us a nick (XEP-0045 §7.2.9) this page never learned, as after
- * a reload. A broadcast that discloses no real JID matches only by nick.
- * Undefined when we advertise nothing there.
+ * a reload. A broadcast that discloses no real JID (a semi-anonymous room)
+ * is ours only under the nick our own self-presence confirmed: a username
+ * guess may be a namesake's. Undefined when we advertise nothing there.
  */
-function retainedSelfNick(
-  roomJid: string,
-  selfFullJid: string | null,
-  ownNick: string | undefined,
-): string | undefined {
+function retainedSelfNick(roomJid: string, selfFullJid: string | null): string | undefined {
   const owners = $mucCallParticipantOwners.get()[normalizeMucCallRoomJid(roomJid)] ?? [];
   const self = fullJidIdentityKey(selfFullJid);
   const owned = self ? owners.find((owner) => fullJidIdentityKey(owner.realJid) === self) : undefined;
   if (owned) return owned.nick;
-  const unowned = owners.some((owner) => owner.nick === ownNick && !fullJidIdentityKey(owner.realJid));
-  return unowned ? ownNick : undefined;
+  const ownNick = occupantJidDirectory.ownNick(roomJid);
+  if (!ownNick) return undefined;
+  return owners.some((owner) => owner.nick === ownNick && !fullJidIdentityKey(owner.realJid)) ? ownNick : undefined;
 }
 
 async function leaveRetainedMucCall({
   roomJid,
   getSender,
-  getSelfNick,
   getSelfFullJid,
 }: RetainedMucCallLeaveActionOptions): Promise<boolean> {
   const sender = getSender();
   if (!sender?.update_muji_presence) return false;
   const selfFullJid = getSelfFullJid?.() ?? null;
-  const selfNick = retainedSelfNick(roomJid, selfFullJid, getSelfNick());
+  const selfNick = retainedSelfNick(roomJid, selfFullJid);
   const cachedSession = readMucCallSession({ roomJid, selfFullJid });
   if (!selfNick && !cachedSession) return false;
   let terminated = !cachedSession;

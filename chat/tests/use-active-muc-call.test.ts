@@ -56,6 +56,7 @@ describe("readActiveMucCall selector", () => {
     $callState.set({ phase: "idle" });
     clearMucCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -63,6 +64,7 @@ describe("readActiveMucCall selector", () => {
     $callState.set({ phase: "idle" });
     clearMucCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -191,6 +193,7 @@ describe("readRoomHasActiveCall selector", () => {
     clearMucCallParticipants();
     clearAllLiveCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -199,6 +202,7 @@ describe("readRoomHasActiveCall selector", () => {
     clearMucCallParticipants();
     clearAllLiveCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 
@@ -302,6 +306,8 @@ describe("readRoomHasActiveCall selector", () => {
 
   test("treats ownerless self Muji presence as a retained local resource after refresh", () => {
     setSession("alice");
+    // The rejoin's self-presence confirmed our nick.
+    occupantJidDirectory.recordOwnNick(ROOM, "alice");
     connectionStore.client = { fullJid: "alice@waddle.test/web" } as unknown as typeof connectionStore.client;
     $callState.set({ phase: "idle" });
     applyMucCallPresence({
@@ -317,6 +323,19 @@ describe("readRoomHasActiveCall selector", () => {
       participantCount: 1,
       media: { audio: true, video: false },
     });
+  });
+
+  test("an ownerless broadcast under our username is not this browser before self-presence confirms the nick", () => {
+    // A semi-anonymous room on another server whose local member holds "alice".
+    setSession("alice");
+    connectionStore.client = { fullJid: "alice@waddle.test/web" } as unknown as typeof connectionStore.client;
+    applyMucCallPresence({
+      from: `${ROOM}/alice`,
+      presence_type: "available",
+      muji: { preparing: false, active: true },
+    });
+
+    expect(readRoomHasActiveCall(ROOM).localResourceInCall).toBe(false);
   });
 
   test("preserves resourcepart case when matching Muji ownership to this browser", () => {
@@ -467,6 +486,7 @@ describe("local-leave ghost-count suppression", () => {
     clearMucCallParticipants();
     clearAllLiveCallParticipants();
     clearAllMucCallSessionCacheForTests();
+    occupantJidDirectory.clear();
     setSession(null);
   });
 

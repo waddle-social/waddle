@@ -636,7 +636,6 @@ function leaveRetainedChannelCall(roomJid: string): void {
   void leaveRetainedMucCallAction({
     roomJid,
     getSender: getMucCallSender,
-    getSelfNick: () => selfNickIn(roomJid),
     getSelfFullJid,
   });
 }

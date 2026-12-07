@@ -49,6 +49,7 @@ import { createIncomingCallAlertController } from "../src/shell/audio-alerts";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { connectionStore } from "../src/lib/connection-store";
+import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
 import { DisconnectReason } from "livekit-client";
 import type { WaddleSession } from "../src/lib/server-auth";
 import { __resetCallLifecycleTelemetryForTesting } from "../src/lib/calls/call-lifecycle-telemetry";
@@ -270,6 +271,7 @@ afterEach(() => {
   // keeps that state from leaking into other test files (e.g.
   // `muc-call-presence.test.ts`) that expect an empty store.
   clearMucCallParticipants();
+  occupantJidDirectory.clear();
   clearAllRaisedHands();
   clearAllMuted();
   clearAllLiveCallParticipants();
@@ -1306,7 +1308,6 @@ describe("leaveRetainedMucCallAction", () => {
     await leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     });
 
@@ -1341,7 +1342,6 @@ describe("leaveRetainedMucCallAction", () => {
     await leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     });
 
@@ -1349,6 +1349,25 @@ describe("leaveRetainedMucCallAction", () => {
       "chan@muc.test", "alice@waddle.test", false, false, false, { handRaised: false, muted: false },
     );
     expect($mucCallParticipants.get()).toEqual({});
+  });
+
+  test("an ownerless broadcast under our username is not ours until self-presence confirms the nick", async () => {
+    // A semi-anonymous room on another server: a local member holds the
+    // nick "alice", and this page has not seen our own self-presence.
+    applyMucCallPresence({
+      from: "chan@muc.test/alice",
+      muji: { preparing: false, active: true },
+    });
+    const sender: RawIqSender = {
+      update_muji_presence: mock(async () => undefined),
+    };
+
+    await expect(leaveRetainedMucCallAction({
+      roomJid: "chan@muc.test",
+      getSender: () => sender,
+      getSelfFullJid: () => "alice@waddle.test/web",
+    })).resolves.toBe(false);
+    expect(sender.update_muji_presence).not.toHaveBeenCalled();
   });
 
   test("without Muji presence of ours in the room it sends no room presence but still ends the Jingle session", async () => {
@@ -1369,7 +1388,6 @@ describe("leaveRetainedMucCallAction", () => {
     await expect(leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     })).resolves.toBe(true);
 
@@ -1398,7 +1416,6 @@ describe("leaveRetainedMucCallAction", () => {
     const leave = () => leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     });
 
@@ -1411,6 +1428,8 @@ describe("leaveRetainedMucCallAction", () => {
   });
 
   test("clears ownerless retained Muji presence after hard reload", async () => {
+    // The rejoin's self-presence confirmed our nick.
+    occupantJidDirectory.recordOwnNick("chan@muc.test", "alice");
     applyMucCallPresence({
       from: "chan@muc.test/alice",
       muji: { preparing: false, active: true },
@@ -1422,7 +1441,6 @@ describe("leaveRetainedMucCallAction", () => {
     await leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     });
 
@@ -1465,7 +1483,6 @@ describe("leaveRetainedMucCallAction", () => {
     await expect(leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     })).resolves.toBe(true);
 
@@ -1506,7 +1523,6 @@ describe("leaveRetainedMucCallAction", () => {
     const result = await leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     });
 
@@ -1559,7 +1575,6 @@ describe("leaveRetainedMucCallAction", () => {
     const result = await leaveRetainedMucCallAction({
       roomJid: "chan@muc.test",
       getSender: () => sender,
-      getSelfNick: () => "alice",
       getSelfFullJid: () => "alice@waddle.test/web",
     });
 

@@ -19,7 +19,7 @@ import {
 } from "./muc-call-session-cache";
 import type { CallMedia } from "./types";
 import { connectionStore } from "@/lib/connection-store";
-import { selfRoomNick } from "@/lib/avatars/author-jid";
+import { occupantJidDirectory, selfRoomNick } from "@/lib/avatars/author-jid";
 import { fullJidIdentityKey, jidLocalpart } from "@/lib/xmpp/jid";
 
 /**
@@ -156,7 +156,7 @@ export function useRoomHasActiveCall(
     const fullJid = currentClientFullJid();
     const owners = participantOwners.value[room] ?? [];
     return hasOwnerFullJid(owners, fullJid) ||
-      hasUnownedSelfNick(owners, selfRoomNick(room, connectionStore.session?.username) ?? null, participantList.value) ||
+      hasUnownedSelfNick(owners, occupantJidDirectory.ownNick(room), participantList.value) ||
       !!pendingMucCallTerminateSession(pendingTerminates.value, room, fullJid);
   });
 
@@ -216,7 +216,7 @@ export function readRoomHasActiveCall(roomJid: string): {
         normalizeMucCallRoomJid(s.peer) === normalized
       ) ||
       hasOwnerFullJid(participantOwners, fullJid) ||
-      hasUnownedSelfNick(participantOwners, nick, participantList) ||
+      hasUnownedSelfNick(participantOwners, occupantJidDirectory.ownNick(normalized), participantList) ||
       pendingTerminate,
     participantCount: Math.max(participantList.length, pendingTerminate ? 1 : 0),
     media: mediaForRoomWithPendingFallback(
@@ -243,6 +243,11 @@ function hasOwnerFullJid(
   return owners.some((owner) => fullJidIdentityKey(owner.realJid) === fullJid);
 }
 
+/**
+ * A Muji broadcast that discloses no real JID (a semi-anonymous room) is
+ * ours only under the nick our own self-presence confirmed; a username
+ * guess may be a namesake's.
+ */
 function hasUnownedSelfNick(
   owners: ReadonlyArray<{ nick: string; realJid?: string }>,
   nick: string | null | undefined,
