@@ -23,7 +23,7 @@ spec:
     - randax@waddle.social
     # An account of the rawkode.academy tenant hosted by the same server;
     # inert (AdminsResolved=False) while that tenant is not hosted.
-    - david@rawkode.academy
+    - rawkode@rawkode.academy
   # Web client origins besides this tenant's own hosts. Only this tenant
   # trusts them (CORS and sign-in return URLs); no other tenant does.
   corsOrigins:
