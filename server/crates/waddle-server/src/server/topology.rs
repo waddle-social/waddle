@@ -142,6 +142,8 @@ pub(crate) async fn bootstrap_tenant_xmpp_topology(
 /// Spaces of the tenant and stay; so does a room or Space of an enrolled
 /// host-grant scope. A failure is logged and does not fail the seed; the
 /// next seed tries again. Idempotent.
+const IDENTITY_ONLY_ROOM_REMOVAL_TIMEOUT: Duration = Duration::from_secs(30);
+
 async fn remove_identity_only_tenant_rooms(state: &Arc<AppState>, topology: &TenantTopology) {
     let scope = &topology.scope;
     let tenant_id = scope.tenant.tenant_id();
@@ -150,20 +152,26 @@ async fn remove_identity_only_tenant_rooms(state: &Arc<AppState>, topology: &Ten
         return;
     };
     let mut removed_rooms = 0_usize;
+    let mut found_rooms = 0_usize;
     let mut removed_spaces = 0_usize;
     let mut failures = 0_usize;
 
     match list_xmpp_channels(runtime.db.global_actor().clone(), &scope.tenant, 10_000, 0).await {
         Ok(channels) => {
+            found_rooms = channels.len();
             for channel in channels
                 .iter()
                 .filter(|channel| channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM)
             {
                 let removed =
                     match waddle_xmpp::managed_room_jid(&channel.id, scope.muc_domain.as_str()) {
-                        Ok(room) => crate::admin::channels::delete_tenant_room(state, scope, &room)
-                            .await
-                            .map_err(|error| error.to_string()),
+                        Ok(room) => tokio::time::timeout(
+                            IDENTITY_ONLY_ROOM_REMOVAL_TIMEOUT,
+                            crate::admin::channels::delete_tenant_room(state, scope, &room),
+                        )
+                        .await
+                        .map_err(|_| "the removal timed out".to_string())
+                        .and_then(|result| result.map_err(|error| error.to_string())),
                         Err(error) => Err(error.to_string()),
                     };
                 match removed {
@@ -217,16 +225,15 @@ async fn remove_identity_only_tenant_rooms(state: &Arc<AppState>, topology: &Ten
         remove_identity_only_tenant_bookmarks(state, topology, &runtime.pubsub_storage).await;
     failures += bookmark_failures;
 
-    if removed_rooms > 0 || removed_spaces > 0 || removed_bookmarks > 0 || failures > 0 {
-        info!(
-            %tenant_id,
-            removed_rooms,
-            removed_spaces,
-            removed_bookmarks,
-            failures,
-            "Removed the rooms, Spaces and room bookmarks of an identity-only tenant"
-        );
-    }
+    info!(
+        %tenant_id,
+        found_rooms,
+        removed_rooms,
+        removed_spaces,
+        removed_bookmarks,
+        failures,
+        "Removed the rooms, Spaces and room bookmarks of an identity-only tenant"
+    );
 }
 
 /// Retract, from the XEP-0402 bookmarks (`urn:xmpp:bookmarks:1`) of each
@@ -470,6 +477,13 @@ async fn seed_initial_xmpp_topology(
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let mut opened_rooms = 0_usize;
     for (channel_record, room_jid) in persisted_channels.iter().zip(persisted_rooms) {
+        // An identity-only tenant serves no rooms: a room left in its catalog
+        // is removed below, not brought to life first.
+        if declared.is_empty()
+            && channel_record.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM
+        {
+            continue;
+        }
         opened_rooms += 1;
         match room_registry
             .ask(GetOrCreateRoom {

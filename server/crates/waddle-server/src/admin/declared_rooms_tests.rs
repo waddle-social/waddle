@@ -500,3 +500,45 @@ async fn an_identity_only_tenants_bookmarks_of_its_own_rooms_are_retracted() {
         assert_eq!(bookmark_ids(&state, &guest).await, bookmarks);
     }
 }
+
+#[tokio::test]
+async fn an_identity_only_tenant_started_with_rooms_in_its_catalog_loses_them() {
+    let manifests: Vec<crate::server::tenancy_bootstrap::TenantManifestSpec> =
+        serde_json::from_value(serde_json::json!([
+            { "tenantId": "rawkode.chat", "admins": ["rawkode@rawkode.chat"], "rooms": [] }
+        ]))
+        .expect("manifests");
+    let state = multi_tenant_state(&manifests, vec![jid("owner@localhost")]).await;
+    let key = {
+        let tenant = state
+            .tenant_resolver
+            .tenant_for_account_domain("rawkode.chat")
+            .expect("active tenant");
+        state.tenant_resolver.tenant_key(&tenant)
+    };
+    for (position, id) in ["chat", "announcements"].into_iter().enumerate() {
+        crate::server::xmpp_state::upsert_xmpp_channel(
+            state.db_pool.global_actor().clone(),
+            &key,
+            &crate::server::xmpp_state::XmppChannelUpsert {
+                id: id.to_string(),
+                name: id.to_string(),
+                description: None,
+                channel_type: "text".to_string(),
+                position: position as i32,
+                is_default: position == 0,
+                pin_permission: Default::default(),
+                members_only: false,
+                public_room: true,
+            },
+        )
+        .await
+        .expect("catalog row");
+    }
+    assert_eq!(catalog(&state, &key).await.len(), 2);
+    seed_every_tenant(&state).await;
+    assert!(
+        catalog(&state, &key).await.is_empty(),
+        "the rooms a tenant held before it became identity only are removed at startup"
+    );
+}
