@@ -44,21 +44,16 @@ struct SidebarSpaceSection: View {
                             .font(.caption.weight(.semibold))
                             .frame(width: Theme.Spacing.m)
                             .accessibilityHidden(true)
-                        SpaceGroupTitle(name: group.title, host: group.remote?.server)
-                        Spacer(minLength: 0)
+                        SpaceCategoryTitle(name: group.title, count: group.rooms.count)
                         if !isExpanded {
                             activity
                         }
-                        Text(group.rooms.count.formatted())
-                            .huddleText(Theme.Typography.caption)
-                            .monospacedDigit()
-                            .fixedSize()
                     }
                     .foregroundStyle(Theme.Colors.fgMuted)
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text(group.remote.map { "\(group.title), on \($0.server)" } ?? group.title))
+            .accessibilityLabel(Text(group.title))
             .accessibilityValue(Text(accessibilityValue))
             .accessibilityAddTraits(.isHeader)
             if let createRoom {
@@ -69,7 +64,7 @@ struct SidebarSpaceSection: View {
                 .foregroundStyle(Theme.Colors.fgSoft)
             }
         }
-        .navigationListRow(top: Theme.Spacing.m)
+        .navigationListRow(top: Theme.Spacing.s)
     }
 
     @ViewBuilder
@@ -176,40 +171,69 @@ private struct SidebarDiscussionRow: View {
     }
 }
 
-/// A Space's name in a navigation list: a tinted initial tile, the name in
-/// the display weight, and the server beneath it in a quiet mono line
-/// (`host` is nil for the account's own server).
-struct SpaceGroupTitle: View {
-    let name: String
-    let host: String?
+/// A server's title, the strongest in a navigation list: a tinted initial
+/// tile, the domain in the display weight, and a quiet mono line saying
+/// whose it is.
+struct ServerHeading: View {
+    let domain: String
+    let own: Bool
 
     var body: some View {
         HStack(spacing: Theme.Spacing.s) {
-            Text(String(name.prefix(1)).uppercased())
-                .font(.system(size: 14, weight: .bold))
+            Text(String(domain.prefix(1)).uppercased())
+                .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(tint)
-                .frame(width: 28, height: 28)
-                .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .frame(width: 40, height: 40)
+                .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(name)
-                    .huddleText(Theme.Typography.subtitle)
+                Text(domain)
+                    .huddleText(Theme.Typography.title)
+                    .fontWeight(.heavy)
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
-                if let host {
-                    Text(host)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(Theme.Colors.fgSoft)
-                        .lineLimit(1)
-                }
+                Text(own ? "your server" : "remote")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(Theme.Colors.fgMuted)
             }
+            Spacer(minLength: 0)
         }
+        .padding(Theme.Spacing.s)
+        .background(Theme.Colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.Colors.border))
+        .padding(.horizontal, Theme.Spacing.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("\(own ? "Your server" : "Server") \(domain)"))
+        .accessibilityAddTraits(.isHeader)
+        .navigationListRow(top: Theme.Spacing.l)
     }
 
-    /// A stable tint per name, so neighbouring Spaces are told apart at a glance.
+    /// A stable tint per name, so neighbouring servers are told apart at a glance.
     private var tint: Color {
         let tints = [Theme.Colors.actionText, Theme.Colors.gold, Theme.Colors.liveText, Theme.Colors.success]
-        let hash = name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
+        let hash = domain.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
         return tints[hash % tints.count]
+    }
+}
+
+/// A Space's title, the category over its channels: the name, a hairline
+/// rule, and how many channels sit under it.
+struct SpaceCategoryTitle: View {
+    let name: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            Text(name)
+                .huddleText(Theme.Typography.sidebarSection)
+                .foregroundStyle(Theme.Colors.fg)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Rectangle().fill(Theme.Colors.border).frame(height: 1)
+            Text(count.formatted())
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(Theme.Colors.fgMuted)
+                .monospacedDigit()
+        }
     }
 }

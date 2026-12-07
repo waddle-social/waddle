@@ -160,7 +160,7 @@ public struct SidebarRoomGroups: Sendable {
                 group = Self.remoteID(of: channel, server: server, followed: followed)
                 let space = followed.first { $0.address.key == (group.remoteSpaceKey ?? "") }
                 remoteGroups[group] = Group.Remote(
-                    server: server, spaceKey: space?.address.key, name: space?.listName(onServer: server) ?? "Channels")
+                    server: server, spaceKey: space?.address.key, name: space?.displayName ?? "Channels")
             } else {
                 group = Self.groupID(for: channel, hasSpace: spaceIDs.contains)
             }
