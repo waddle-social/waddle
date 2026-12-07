@@ -2200,3 +2200,72 @@ impl TenantsDirWatcher {
         while self.signals.try_recv().is_ok() {}
     }
 }
+
+/// The active tenants of the live routing table, rebuilt when the table is
+/// replaced.
+struct LiveServedTenants {
+    resolver: Arc<TenantHostResolver>,
+    cache: RwLock<Option<CachedServedTenants>>,
+}
+
+struct CachedServedTenants {
+    /// The table `tenants` was built from; `None` for a single-tenant
+    /// resolver, whose one tenant never changes.
+    table: Option<Arc<TenantRoutingTable>>,
+    tenants: Arc<[crate::destination::ServedDomains]>,
+}
+
+impl LiveServedTenants {
+    fn build(&self) -> Arc<[crate::destination::ServedDomains]> {
+        self.resolver
+            .active_tenants()
+            .iter()
+            // A tenant whose domains are not canonical serves none through
+            // S2S; startup refuses such a configuration.
+            .filter_map(|tenant| {
+                tenant
+                    .service_domains()
+                    .served_domains(tenant.xmpp_domain.as_str())
+            })
+            .collect()
+    }
+}
+
+impl crate::s2s::route::ServedSource for LiveServedTenants {
+    fn tenants(&self) -> Arc<[crate::destination::ServedDomains]> {
+        let table = if self.resolver.is_multi_tenant() {
+            self.resolver.snapshot().ok()
+        } else {
+            None
+        };
+        let current = |cached: &CachedServedTenants| match (&cached.table, &table) {
+            (Some(built), Some(table)) => Arc::ptr_eq(built, table),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Ok(guard) = self.cache.read() {
+            if let Some(cached) = guard.as_ref().filter(|cached| current(cached)) {
+                return Arc::clone(&cached.tenants);
+            }
+        }
+        let tenants = self.build();
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some(CachedServedTenants {
+                table,
+                tenants: Arc::clone(&tenants),
+            });
+        }
+        tenants
+    }
+}
+
+/// The active tenants of `resolver`, read at every use: a tenant its routing
+/// table gains or loses is served, or no longer served, from the next stanza.
+pub fn served_tenants_of_resolver(
+    resolver: Arc<TenantHostResolver>,
+) -> crate::s2s::route::ServedTenants {
+    crate::s2s::route::ServedTenants::from_source(Arc::new(LiveServedTenants {
+        resolver,
+        cache: RwLock::new(None),
+    }))
+}

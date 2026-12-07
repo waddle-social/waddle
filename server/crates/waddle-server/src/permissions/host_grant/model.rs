@@ -403,6 +403,30 @@ pub struct SpaceBookmarkVersion {
     pub present: bool,
 }
 
+impl From<SpaceBookmarkVersion> for crate::s2s::route::SpaceBookmarkVersionToken {
+    fn from(version: SpaceBookmarkVersion) -> Self {
+        Self {
+            lifecycle: version.lifecycle.as_uuid(),
+            incarnation: version.incarnation.as_uuid(),
+            room: version.room,
+            operation: version.operation.as_uuid(),
+            present: version.present,
+        }
+    }
+}
+
+impl From<&crate::s2s::route::SpaceBookmarkVersionToken> for SpaceBookmarkVersion {
+    fn from(token: &crate::s2s::route::SpaceBookmarkVersionToken) -> Self {
+        Self {
+            lifecycle: ScopeLifecycleId::from_uuid(token.lifecycle),
+            incarnation: AuthorityIncarnation::from_uuid(token.incarnation),
+            room: token.room.clone(),
+            operation: GrantOperationId::from_uuid(token.operation),
+            present: token.present,
+        }
+    }
+}
+
 /// The scope and effective affiliation era behind a protected preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpaceSubscriptionGrant {

@@ -811,7 +811,7 @@ async fn multi_tenant_websocket_state_with(
         let global = db_pool.global().clone();
         crate::s2s::route::S2sRouter::new(crate::s2s::route::RouterOptions {
             config,
-            served: crate::s2s::route::ServedTenants::of_resolver(Arc::clone(
+            served: crate::server::tenant_routing::served_tenants_of_resolver(Arc::clone(
                 &app_state.tenant_resolver,
             )),
             correlations: Arc::new(crate::s2s::route::SqlIqCorrelations::new(global.clone())),

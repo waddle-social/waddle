@@ -2133,3 +2133,70 @@ async fn a_space_owner_is_told_of_a_remote_accounts_subscription() {
         "{here:?}"
     );
 }
+
+#[tokio::test]
+async fn dialback_subscriptions_with_verified_tls_trust_profiles_round_trip() {
+    let pki = Pki::new();
+    let federated = hosting(&pki).await;
+    public_space(&federated, DEV).await;
+    let created_at = node_created_at(&federated, DEV).await;
+    let at = now_ms();
+    let store = subscriptions(&federated);
+    let admitted = |_: &str| true;
+
+    let alice = jid("alice@dialback-private.example").to_bare();
+    let bob = jid("bob@dialback-webpki.example").to_bare();
+
+    let alice_evidence = StreamEvidence::for_test(
+        AuthenticationStrength::Dialback,
+        Some(TrustProfileKind::PrivateCa),
+    );
+    let bob_evidence = StreamEvidence::for_test(
+        AuthenticationStrength::Dialback,
+        Some(TrustProfileKind::PublicWebPki),
+    );
+
+    let first = store
+        .record(
+            &spaces(),
+            DEV,
+            created_at,
+            SubscriptionRequest {
+                account: &alice,
+                evidence: alice_evidence,
+                snapshot: uuid::Uuid::new_v4(),
+                now_ms: at,
+            },
+            &admitted,
+        )
+        .await
+        .expect("dialback private-ca subscription records");
+    assert_eq!(first.outcome, SubscriptionRecord::Recorded);
+
+    let second = store
+        .record(
+            &spaces(),
+            DEV,
+            created_at,
+            SubscriptionRequest {
+                account: &bob,
+                evidence: bob_evidence,
+                snapshot: uuid::Uuid::new_v4(),
+                now_ms: at,
+            },
+            &admitted,
+        )
+        .await
+        .expect("dialback webpki subscription records");
+    assert_eq!(second.outcome, SubscriptionRecord::Recorded);
+
+    let loaded = store
+        .of_node(&spaces(), DEV, created_at, at)
+        .await
+        .expect("dialback subscriptions with TLS profiles decode cleanly");
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].account, alice);
+    assert_eq!(loaded[0].evidence, alice_evidence);
+    assert_eq!(loaded[1].account, bob);
+    assert_eq!(loaded[1].evidence, bob_evidence);
+}

@@ -214,6 +214,7 @@ SCAN_RULES = (
             Path("crates/waddle-extensions/src"),
             Path("crates/waddle-xmpp/src"),
             Path("crates/waddle-db/src"),
+            Path("crates/waddle-s2s/src"),
             Path("crates/waddle-sm/src"),
             Path("crates/waddle-server/src"),
         ),
@@ -232,6 +233,7 @@ SCAN_RULES = (
         find_global_barejid_statics,
         (
             Path("crates/waddle-db/src"),
+            Path("crates/waddle-s2s/src"),
             Path("crates/waddle-sm/src"),
             Path("crates/waddle-server/src"),
             Path("crates/waddle-xmpp/src"),

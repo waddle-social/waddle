@@ -1,0 +1,15 @@
+pub mod destination_classifier;
+pub mod s2s_account_router;
+pub mod s2s_connection_manager;
+pub mod s2s_d7_refusal;
+pub mod s2s_iq_correlation;
+pub mod s2s_reachability;
+pub mod s2s_routing;
+pub mod s2s_stream_end;
+pub mod s2s_verifier;
+pub mod xep0030_s2s_server_discovery;
+pub mod xep0045_s2s_outbound_muc;
+pub mod xep0199_s2s_ping;
+pub mod xep0220_s2s_dialback;
+pub mod xep0368_s2s_discovery;
+pub mod xep0410_s2s_self_ping;

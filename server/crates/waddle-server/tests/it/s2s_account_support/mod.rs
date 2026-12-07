@@ -16,8 +16,7 @@
 //! acceptance transaction requires. No PostgreSQL, SpiceDB or second
 //! process is involved.
 
-#[path = "../s2s_routing_support/mod.rs"]
-pub mod routing;
+pub use waddle_s2s::test_support::routing;
 #[path = "../ws_loopback_support/mod.rs"]
 pub mod ws;
 

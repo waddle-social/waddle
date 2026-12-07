@@ -10,10 +10,7 @@
 //! (a second tenant of the same process) behind one S2S snapshot, and a peer
 //! `home-b.test` that keeps what it receives.
 
-// Each suite uses a different part of the shared fixture.
-#[allow(dead_code, unused_imports)]
-#[path = "s2s_routing_support/mod.rs"]
-mod support;
+use waddle_s2s::test_support::routing as support;
 
 use std::sync::Arc;
 
@@ -332,7 +329,8 @@ async fn answered(
 async fn a_tenant_removed_at_runtime_stops_being_served_and_serves_again_when_added() {
     let pki = Pki::new();
     let resolver = Arc::new(resolver(&[manifest(HOME_A, &[]), manifest(TENANT_B, &[])]).unwrap());
-    let tenants = ServedTenants::of_resolver(Arc::clone(&resolver));
+    let tenants =
+        waddle_server::server::tenant_routing::served_tenants_of_resolver(Arc::clone(&resolver));
     let (a, b, captured) = deployment(&pki, &[HOME_A, TENANT_B], tenants.clone()).await;
 
     assert!(answered(&b, &captured, TENANT_B, "b-1", ARRIVES).await);
@@ -367,7 +365,8 @@ async fn a_tenant_removed_at_runtime_stops_being_served_and_serves_again_when_ad
 async fn a_tenant_added_at_runtime_is_served_when_the_snapshot_holds_its_credentials() {
     let pki = Pki::new();
     let resolver = Arc::new(resolver(&[manifest(HOME_A, &[])]).unwrap());
-    let tenants = ServedTenants::of_resolver(Arc::clone(&resolver));
+    let tenants =
+        waddle_server::server::tenant_routing::served_tenants_of_resolver(Arc::clone(&resolver));
     let (a, b, captured) = deployment(&pki, &[HOME_A, TENANT_B], tenants.clone()).await;
 
     // The snapshot lists the domain, but no active tenant serves it.
@@ -395,7 +394,8 @@ async fn a_tenant_added_at_runtime_is_served_when_the_snapshot_holds_its_credent
 #[tokio::test]
 async fn tenants_of_a_resolver_do_not_see_each_others_domains() {
     let resolver = Arc::new(resolver(&[manifest(HOME_A, &[]), manifest(TENANT_B, &[])]).unwrap());
-    let tenants = ServedTenants::of_resolver(Arc::clone(&resolver));
+    let tenants =
+        waddle_server::server::tenant_routing::served_tenants_of_resolver(Arc::clone(&resolver));
     let part = |text: &str| -> DomainPart { text.parse().expect("a domain") };
     // A tenant's services are listed beside its own domain only.
     let beside_a = tenants.services_beside(&part(HOME_A), ServedService::Muc);

@@ -63,6 +63,17 @@ mod deletion_jobs;
 // PostgreSQL advisory namespace for Space content writes and authority restore.
 pub(crate) const SPACE_BOOKMARK_RESTORE_LOCK: i64 = 0x5741_4444_4c45_5342;
 
+fn map_persisted_subscription_error(
+    error: crate::s2s::route::PersistedSpaceSubscriptionError,
+) -> HostGrantError {
+    match error {
+        crate::s2s::route::PersistedSpaceSubscriptionError::Database(error) => error.into(),
+        crate::s2s::route::PersistedSpaceSubscriptionError::Corrupt(_) => {
+            corrupt("Space deletion subscription")
+        }
+    }
+}
+
 /// Longest a store transaction waits for a row lock.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(3);
 /// Longest any one statement of a store transaction runs.
@@ -1506,7 +1517,7 @@ impl HostGrantStore {
         key: &super::ScopeKey,
         operation: GrantOperationId,
     ) -> Result<Option<super::SpaceDeletionAudience>, HostGrantError> {
-        use crate::db::s2s_spaces::{decode, MAX_REMOTE_SUBSCRIBERS_PER_SPACE};
+        use crate::db::s2s_spaces::{from_persisted, MAX_REMOTE_SUBSCRIBERS_PER_SPACE};
 
         let mut tx = self.begin_interactive_read().await?;
         let Some((record, recorded_at_ms, _)) =
@@ -1542,30 +1553,25 @@ impl HostGrantStore {
             });
         }
         drop(rows);
-        let mut rows = tx
-            .query(
-                "SELECT subject_jid, strength, trust_profile, snapshot_generation,
-                    lifecycle_id, ?::text, grant_generation
-               FROM host_grant_space_deletion_audience
-              WHERE lifecycle_id = ? AND delivery_kind = 'remote' ORDER BY subject_jid LIMIT ?",
-                crate::db_params![
-                    incarnation,
-                    lifecycle.as_str(),
-                    i64::try_from(MAX_REMOTE_SUBSCRIBERS_PER_SPACE + 1).expect("bounded audience")
-                ],
-            )
-            .await?;
-        let mut remote = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let subject = GrantSubject::from_storage(&row.get::<String>(0)?)
+        let remote_rows = crate::s2s::route::load_space_deletion_remote_audience(
+            &mut tx,
+            &incarnation,
+            lifecycle.as_str(),
+            i64::try_from(MAX_REMOTE_SUBSCRIBERS_PER_SPACE + 1).expect("bounded audience"),
+        )
+        .await
+        .map_err(map_persisted_subscription_error)?;
+        let mut remote = Vec::with_capacity(remote_rows.len());
+        for row in remote_rows {
+            let subject = GrantSubject::from_storage(&row.raw_account)
                 .ok_or(corrupt("Space deletion audience subject"))?;
-            let subscription = decode(&row).map_err(|_| corrupt("Space deletion subscription"))?;
+            let subscription =
+                from_persisted(row).map_err(|_| corrupt("Space deletion subscription"))?;
             if subject.jid() != &subscription.account {
                 return Err(corrupt("Space deletion audience subject"));
             }
             remote.push(subscription);
         }
-        drop(rows);
         tx.rollback().await?;
         if local.len() > HOST_GRANT_SCOPE_MAX_GRANT_ROWS
             || remote.len() > MAX_REMOTE_SUBSCRIBERS_PER_SPACE
@@ -1643,28 +1649,22 @@ impl HostGrantStore {
         else {
             return Ok(None);
         };
-        let mut rows = tx
-            .query(
-                "SELECT subject_jid, strength, trust_profile, snapshot_generation,
-                    lifecycle_id, ?::text, grant_generation
-               FROM host_grant_space_deletion_audience
-              WHERE lifecycle_id = ? AND delivery_kind = 'remote' AND subject_jid = ?",
-                crate::db_params![
-                    record.authority_incarnation.to_storage(),
-                    record.lifecycle.to_storage(),
-                    subject.as_str()
-                ],
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
+        let Some(row) = crate::s2s::route::load_space_deletion_remote_recipient(
+            &mut tx,
+            &record.authority_incarnation.to_storage(),
+            &record.lifecycle.to_storage(),
+            subject.as_str(),
+        )
+        .await
+        .map_err(map_persisted_subscription_error)?
+        else {
             return Ok(None);
         };
-        let subscription = crate::db::s2s_spaces::decode(&row)
+        let subscription = crate::db::s2s_spaces::from_persisted(row)
             .map_err(|_| corrupt("Space deletion subscription"))?;
         if &subscription.account != subject.jid() {
             return Err(corrupt("Space deletion audience subject"));
         }
-        drop(rows);
         tx.rollback().await?;
         Ok(Some((record, current_generation, subscription)))
     }
