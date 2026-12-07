@@ -8,7 +8,7 @@ data:
   s2s.toml: |
     generation = "ed36ca65-3638-49cc-bea4-85c4b83a6240"
     listen = "0.0.0.0:5269"
-    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat", "rawkode.academy", "muc.rawkode.academy", "spaces.rawkode.academy"]
+    local_domains = ["waddle.social", "muc.waddle.social", "spaces.waddle.social", "example.waddle.social", "muc.example.waddle.social", "spaces.example.waddle.social", "rawkode.chat", "muc.rawkode.chat", "spaces.rawkode.chat", "rawkode.academy"]
     peer_scope = "public"
 
     # `optional = true` leaves a tenant whose certificate is not issued yet
@@ -67,18 +67,6 @@ data:
 
     [[credentials]]
     domain = "rawkode.academy"
-    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
-    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
-    optional = true
-
-    [[credentials]]
-    domain = "muc.rawkode.academy"
-    certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
-    private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
-    optional = true
-
-    [[credentials]]
-    domain = "spaces.rawkode.academy"
     certificate_chain = "/etc/waddle/s2s-tls/rawkode.academy/tls.crt"
     private_key = "/etc/waddle/s2s-tls/rawkode.academy/tls.key"
     optional = true
