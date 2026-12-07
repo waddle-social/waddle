@@ -1085,12 +1085,6 @@ final class AppState {
         if let sessionID { try? await AuthClient(baseURL: account.origin).logout(sessionID) }
     }
 
-    /// Signs out the shown account.
-    func signOut() async {
-        guard let key = accounts.activeKey else { return }
-        await signOut(key)
-    }
-
     /// The server rejected the account's credential: forget it and ask
     /// again. Only if `expired` is still that account's session, checked
     /// here and not at the callback, so one installed in between survives.
