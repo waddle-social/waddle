@@ -90,12 +90,12 @@ class RoomGroupingTest {
     }
 
     @Test
-    fun `an unnamed Space takes its server's name`() {
+    fun `an unnamed Space shows its node`() {
         val unnamed = space("general", null, "chat@muc.waddle.social")
 
         val groups = groupRooms(listOf(remote("chat")), listOf(unnamed)).servers.single().groups
 
-        assertEquals("Waddle", groups.single().name)
+        assertEquals("general", groups.single().name)
     }
 
     @Test
@@ -108,7 +108,20 @@ class RoomGroupingTest {
     }
 
     @Test
-    fun `groups flatten to a heading per Space, with each card's ends marked`() {
+    fun `the account's own rooms sit under its server's heading`() {
+        val grouped = groupRooms(listOf(home("random"), remote("chat")), emptyList())
+
+        val keys = roomListItemsOf(grouped, homeDomain = "rawkode.chat").map { it.key }
+
+        assertEquals(
+            listOf("server:rawkode.chat", "room:random@muc.rawkode.chat", "server:waddle.social"),
+            keys.take(3),
+        )
+        assertEquals(listOf("room:random@muc.rawkode.chat"), roomListItemsOf(grouped).map { it.key }.take(1))
+    }
+
+    @Test
+    fun `groups flatten to a heading per server and Space, with each card's ends marked`() {
         val general = space("general", "General", "chat@muc.waddle.social", "lounge@muc.waddle.social")
         val grouped = groupRooms(
             listOf(home("random"), home("dev"), remote("chat"), remote("lounge"), remote("loose")),
@@ -121,6 +134,7 @@ class RoomGroupingTest {
             listOf(
                 "room:random@muc.rawkode.chat",
                 "room:dev@muc.rawkode.chat",
+                "server:waddle.social",
                 "group:waddle.social:remote-space:spaces.waddle.social:general",
                 "room:chat@muc.waddle.social",
                 "room:lounge@muc.waddle.social",

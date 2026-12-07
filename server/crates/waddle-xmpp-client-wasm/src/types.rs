@@ -1182,6 +1182,9 @@ pub struct WaddleRoomMember {
     pub jid: String,
     /// Persistent MUC affiliation expressed as its wire token.
     pub affiliation: String,
+    /// The room nick the service reports for the user (XEP-0045 §9.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nick: Option<String>,
 }
 
 /// Room bot identity with an optional display name.

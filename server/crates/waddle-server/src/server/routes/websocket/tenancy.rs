@@ -334,6 +334,24 @@ impl WebSocketState {
         self.tenant_for_domain(address.domain().as_str())
     }
 
+    /// Whether `account` is an account of the tenant whose MUC service
+    /// hosts `room`. It decides the nick the account sits under there: its
+    /// own, or its bare JID (XEP-0045 §7.2.9). A single-tenant deployment's
+    /// rooms are its account domain's, as are those of a service no tenant
+    /// runs.
+    pub(crate) fn is_room_tenant_account(&self, room: &DomainRef, account: &DomainRef) -> bool {
+        let deployment_domain = self.deps.auth_state.xmpp_domain.as_str();
+        let resolver = &self.deps.app_state.tenant_resolver;
+        if !resolver.is_multi_tenant() {
+            return account.as_str() == deployment_domain;
+        }
+        resolver
+            .tenant_for_muc_domain(room.as_str())
+            .map_or(account.as_str() == deployment_domain, |tenant| {
+                account.as_str() == tenant.xmpp_domain.as_str()
+            })
+    }
+
     /// Whether the routing table serves `tenant` now. A connection's pinned
     /// tenant stops being served when a reload removes it.
     pub(crate) fn is_served(&self, tenant: &TenantContext) -> bool {

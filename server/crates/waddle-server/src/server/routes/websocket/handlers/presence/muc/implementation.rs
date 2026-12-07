@@ -1626,21 +1626,9 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             return Vec::new();
         }
         // Whether the joiner is an account of the tenant whose MUC service
-        // hosts the room decides the nick it is seated under. A
-        // single-tenant deployment's rooms are its account domain's, as
-        // are those of a service no tenant runs.
-        let joiner_domain = sender_jid.domain().as_str();
-        let deployment_domain = state.deps.auth_state.xmpp_domain.as_str();
-        let resolver = &state.deps.app_state.tenant_resolver;
-        let room_tenant_joins = if resolver.is_multi_tenant() {
-            resolver
-                .tenant_for_muc_domain(room_jid.domain().as_str())
-                .map_or(joiner_domain == deployment_domain, |tenant| {
-                    joiner_domain == tenant.xmpp_domain.as_str()
-                })
-        } else {
-            joiner_domain == deployment_domain
-        };
+        // hosts the room decides the nick it is seated under.
+        let room_tenant_joins =
+            state.is_room_tenant_account(room_jid.domain(), sender_jid.domain());
         let join = JoinWithAffiliation {
             password: Box::new(waddle_xmpp::muc::room_actor::JoinPassword::Presented(
                 password.clone(),

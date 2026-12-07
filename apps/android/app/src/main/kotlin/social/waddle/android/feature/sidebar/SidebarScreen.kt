@@ -70,7 +70,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.client.FollowedSpaceView
-import social.waddle.android.feature.rooms.SpaceGroupHeader
 import social.waddle.android.feature.account.AccountSheet
 import social.waddle.android.feature.dm.DmListItem
 import social.waddle.android.feature.dm.DmListRow
@@ -79,6 +78,8 @@ import social.waddle.android.feature.home.HomeViewModel
 import social.waddle.android.feature.home.LiveHuddleCard
 import social.waddle.android.feature.home.homeSectionsOf
 import social.waddle.android.feature.rooms.RoomActivity
+import social.waddle.android.feature.rooms.ServerHeader
+import social.waddle.android.feature.rooms.SpaceTitle
 import social.waddle.android.feature.rooms.groupRooms
 import social.waddle.android.feature.rooms.rememberHuddleJoiner
 import social.waddle.android.feature.you.YouIdentity
@@ -251,7 +252,7 @@ internal fun SidebarContent(
                     )
                 }
             }
-            roomSection(state.rooms.filter { match(it.name) }, state.followed, open, actions)
+            roomSection(state.rooms.filter { match(it.name) }, state.followed, state.community, open, actions)
             dmSection(state.dms.filter { match(nameOf(it.row)) }, open, actions)
         }
         if (!tab) {
@@ -264,6 +265,7 @@ internal fun SidebarContent(
 private fun LazyListScope.roomSection(
     rooms: List<RoomActivity>,
     followed: List<FollowedSpaceView>,
+    homeDomain: String,
     open: String?,
     actions: SidebarActions,
 ) {
@@ -280,14 +282,30 @@ private fun LazyListScope.roomSection(
     }
     // The account's own rooms, then each other server and the Spaces that list its rooms.
     val grouped = groupRooms(rooms, followed)
+    if (grouped.home.isNotEmpty() && homeDomain.isNotBlank()) {
+        item(key = "server:own") {
+            ServerHeader(
+                domain = homeDomain,
+                own = true,
+                modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.xs),
+            )
+        }
+    }
     roomRows(grouped.home, open, actions)
     for (server in grouped.servers) {
+        item(key = "server:" + server.domain) {
+            ServerHeader(
+                domain = server.domain,
+                own = false,
+                modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.lg),
+            )
+        }
         for (group in server.groups) {
             item(key = "group:" + group.id) {
-                SpaceGroupHeader(
+                SpaceTitle(
                     name = group.name ?: stringResource(R.string.rooms_group_other),
-                    host = server.domain,
-                    modifier = Modifier.padding(start = Waddle.space.sm, top = Waddle.space.md, bottom = Waddle.space.xxs),
+                    count = group.rooms.size,
+                    modifier = Modifier.padding(start = Waddle.space.sm, end = Waddle.space.xs, top = Waddle.space.sm),
                 )
             }
             roomRows(group.rooms, open, actions)

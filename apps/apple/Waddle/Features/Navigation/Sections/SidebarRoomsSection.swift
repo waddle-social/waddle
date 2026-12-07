@@ -39,10 +39,14 @@ struct SidebarRoomsSection: View {
         } else if groups.isEmpty && grouped.servers.isEmpty {
             SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.m)
         }
+        if !groups.isEmpty {
+            ServerHeading(domain: session.account.jid.domain, own: true)
+        }
         ForEach(groups) { group in
             SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: creation(in: group))
         }
         ForEach(grouped.servers) { server in
+            ServerHeading(domain: server.domain, own: false)
             ForEach(server.groups) { group in
                 SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: nil)
             }

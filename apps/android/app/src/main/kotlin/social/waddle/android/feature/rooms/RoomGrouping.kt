@@ -86,11 +86,16 @@ private val ROOM_BY_NAME: Comparator<RoomActivity> =
 sealed interface RoomListItem {
     val key: String
 
+    /** The heading of a server's rooms: the strongest title in the list ([own] for the account's own server). */
+    data class ServerHeading(val domain: String, val own: Boolean = false) : RoomListItem {
+        override val key: String get() = "server:$domain"
+    }
+
     /**
-     * The heading of a Space's rooms, or of a server's other rooms ([name]
-     * `null`). [host] is the server the rooms are on.
+     * A Space's title, the category over its rooms ([name] `null` for a
+     * server's other rooms). [count] is how many rooms sit under it.
      */
-    data class GroupHeading(val groupId: String, val name: String?, val host: String) : RoomListItem {
+    data class GroupHeading(val groupId: String, val name: String?, val count: Int) : RoomListItem {
         override val key: String get() = "group:$groupId"
     }
 
@@ -100,12 +105,14 @@ sealed interface RoomListItem {
     }
 }
 
-/** [grouped] flattened for a lazy list: the account's rooms as one card, then each server and group. */
-fun roomListItemsOf(grouped: GroupedRooms): List<RoomListItem> = buildList {
+/** [grouped] flattened for a lazy list: the account's rooms as one card under its own server's heading, then each server and group. */
+fun roomListItemsOf(grouped: GroupedRooms, homeDomain: String? = null): List<RoomListItem> = buildList {
+    if (grouped.home.isNotEmpty() && !homeDomain.isNullOrBlank()) add(RoomListItem.ServerHeading(homeDomain, own = true))
     addCard(grouped.home)
     for (server in grouped.servers) {
+        add(RoomListItem.ServerHeading(server.domain))
         for (group in server.groups) {
-            add(RoomListItem.GroupHeading(group.id, group.name, server.domain))
+            add(RoomListItem.GroupHeading(group.id, group.name, group.rooms.size))
             addCard(group.rooms)
         }
     }

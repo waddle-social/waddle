@@ -469,6 +469,7 @@ impl WaddleClient {
                     Some(WaddleRoomMember {
                         jid: item.jid?,
                         affiliation: item.affiliation.map(muc_affiliation_to_string)?,
+                        nick: item.nick,
                     })
                 })
                 .collect::<Vec<_>>();

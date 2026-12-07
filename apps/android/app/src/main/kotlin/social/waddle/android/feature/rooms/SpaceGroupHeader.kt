@@ -1,13 +1,17 @@
 package social.waddle.android.feature.rooms
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -17,24 +21,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import social.waddle.android.theme.Waddle
 
 /**
- * Where a Space's rooms start: a tinted initial tile, the Space's name in the
- * display weight, and its server in a quiet mono line ([host] is `null` for
- * the account's own server).
+ * A server's title, the strongest in the list: a tinted initial tile, the
+ * server's domain in the display weight, and a quiet mono line saying whose
+ * it is ([own] for the account's own server).
  */
 @Composable
-fun SpaceGroupHeader(name: String, host: String?, modifier: Modifier = Modifier) {
-    val tint = spaceTint(name)
+fun ServerHeader(domain: String, own: Boolean, modifier: Modifier = Modifier) {
+    val tint = tintOf(domain)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Waddle.space.sm),
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(Waddle.radius.card))
+            .background(Waddle.colors.surface)
+            .border(BorderStroke(1.dp, Waddle.colors.border), RoundedCornerShape(Waddle.radius.card))
+            .padding(Waddle.space.sm)
             .semantics(mergeDescendants = true) { heading() },
     ) {
         Box(
@@ -44,37 +53,69 @@ fun SpaceGroupHeader(name: String, host: String?, modifier: Modifier = Modifier)
                 .clip(RoundedCornerShape(TILE_RADIUS))
                 .background(tint.copy(alpha = TILE_ALPHA)),
         ) {
-            Text(text = name.take(1).uppercase(), style = Waddle.type.control, color = tint)
+            Text(text = domain.take(1).uppercase(), style = Waddle.type.subtitle, color = tint)
         }
         Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
             Text(
-                text = name,
-                style = Waddle.type.subtitle,
+                text = domain,
+                style = Waddle.type.title.copy(fontWeight = FontWeight.ExtraBold),
                 color = Waddle.colors.fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (host != null) {
-                Text(
-                    text = host,
-                    style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace, fontSize = HOST_SIZE),
-                    color = Waddle.colors.fgMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = if (own) "your server" else "remote",
+                style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace, fontSize = META_SIZE),
+                color = Waddle.colors.fgMuted,
+            )
         }
     }
 }
 
-/** A stable tint per name, so neighbouring Spaces are told apart at a glance. */
+/**
+ * A Space's title, the category over its channels: the name, a hairline rule
+ * and how many channels sit under it.
+ */
 @Composable
-private fun spaceTint(name: String): Color {
-    val tints = listOf(Waddle.colors.actionText, Waddle.colors.goldText, Waddle.colors.liveText, Waddle.colors.successText)
+fun SpaceTitle(name: String, count: Int, modifier: Modifier = Modifier) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Waddle.space.xs),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { heading() },
+    ) {
+        Text(
+            text = name,
+            style = Waddle.type.control.copy(fontWeight = FontWeight.Bold),
+            color = Waddle.colors.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        HorizontalDivider(color = Waddle.colors.border, modifier = Modifier.weight(1f))
+        Text(
+            text = count.toString(),
+            style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace, fontSize = META_SIZE),
+            color = Waddle.colors.fgMuted,
+        )
+    }
+}
+
+/** A stable tint per name, so neighbouring servers are told apart at a glance. */
+@Composable
+private fun tintOf(name: String): Color {
+    val colors = Waddle.colors
+    val tints = listOf(
+        colors.actionText,
+        colors.goldText,
+        colors.liveText,
+        colors.successText,
+    )
     return tints[Math.floorMod(name.lowercase().hashCode(), tints.size)]
 }
 
-private val TILE = 32.dp
-private val TILE_RADIUS = 10.dp
+private val TILE = 40.dp
+private val TILE_RADIUS = 12.dp
 private const val TILE_ALPHA = 0.2f
-private val HOST_SIZE = 12.sp
+private val META_SIZE = 12.sp
