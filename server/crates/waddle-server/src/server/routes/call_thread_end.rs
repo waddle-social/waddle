@@ -233,6 +233,11 @@ async fn complete_thread(
                     let Some(provider) = manager.router().bound_sfu(&call_id, binding.id) else {
                         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
                     };
+                    // A locally registered participant may still be connecting:
+                    // provider visibility alone must not end that active thread.
+                    if !provider.service.participants_for_call(&call_id).is_empty() {
+                        return WebhookEffectOutcome::Completed;
+                    }
                     match provider.teardown_executor.live_room_occupancy(&call_id).await {
                         Ok(occupancy) if !occupancy.waddle.is_empty() => return WebhookEffectOutcome::Completed,
                         Ok(_) => {
@@ -240,6 +245,9 @@ async fn complete_thread(
                             // replacement call; do not finish that call's thread.
                             if manager.router().binding_id(&call_id) != Some(binding.id) {
                                 return WebhookEffectOutcome::Stale;
+                            }
+                            if !provider.service.participants_for_call(&call_id).is_empty() {
+                                return WebhookEffectOutcome::Completed;
                             }
                         }
                         Err(_) => return WebhookEffectOutcome::Retryable("provider_presence_unknown"),

@@ -709,6 +709,7 @@ fn livekit_webhook_auth(body: &[u8]) -> String {
 
 struct IssuedMujiMedia {
     attributes: waddle_sfu::ParticipantAttributes,
+    room_sid: waddle_sfu::RoomSid,
     participant_sid: waddle_sfu::ParticipantSid,
 }
 
@@ -721,7 +722,7 @@ async fn post_participant_joined_webhook(
     let body = serde_json::to_vec(&json!({
         "id": format!("EV_{}", uuid::Uuid::new_v4()),
         "event": "participant_joined",
-        "room": { "name": room },
+        "room": { "name": room, "sid": media.room_sid.as_str() },
         "participant": {
             "identity": identity,
             "sid": media.participant_sid.as_str(),
@@ -752,7 +753,7 @@ async fn post_participant_left_webhook(
     let body = serde_json::to_vec(&json!({
         "id": format!("EV_{}", uuid::Uuid::new_v4()),
         "event": "participant_left",
-        "room": { "name": room },
+        "room": { "name": room, "sid": media.room_sid.as_str() },
         "participant": {
             "identity": identity,
             "sid": media.participant_sid.as_str(),
@@ -819,7 +820,16 @@ async fn send_muji_session_initiate(
         .expect("Muji session-accept");
     let claims = decode_issued_claims(&accept);
     assert!(claims.attributes.media_generation.is_some());
+    let binding_id = claims
+        .attributes
+        .binding_id
+        .expect("issued durable call binding");
     IssuedMujiMedia {
+        // All participants and rejoins on this exact binding belong to the
+        // same simulated LiveKit room, while a replacement binding receives
+        // a different stable SID even if its room name is reused.
+        room_sid: waddle_sfu::RoomSid::try_new(format!("RM_fixture_{}", binding_id.as_uuid()))
+            .expect("provider fixture room SID"),
         attributes: claims.attributes,
         // The fixture simulates the provider's connection for this issued
         // credential. Preserve its SID across repeated leave deliveries.

@@ -394,14 +394,13 @@ async fn livekit_webhook_handler(
         },
         _ => true,
     };
-    let binding_id = bound.as_ref().map(|binding| binding.id);
     let effect_outcome = if !still_bound {
         WebhookEffectOutcome::Stale
     } else {
         match &event {
             LiveKitWebhookEvent::ParticipantLeft(env)
             | LiveKitWebhookEvent::ParticipantConnectionAborted(env) => {
-                process_participant_left(&state, env, binding_id).await
+                process_participant_left(&state, env, bound.as_ref()).await
             }
             LiveKitWebhookEvent::RoomFinished(env) if bound.is_some() => match bound.as_ref() {
                 Some(binding) => process_bound_room_finished(&state, env, binding).await,
@@ -948,17 +947,88 @@ async fn reconcile_once(
 async fn process_participant_left(
     state: &WebSocketState,
     env: &ParticipantEnvelope,
-    binding_id: Option<CallBindingId>,
+    binding: Option<&CallBinding>,
 ) -> WebhookEffectOutcome {
     let observed_sids = observed_sids_for_participant(env);
-    process_participant_left_for_identity_bound(
+    let outcome = process_participant_left_for_identity_bound(
         state,
         &env.room.name,
         &env.participant.identity,
         Some(&observed_sids),
-        binding_id,
+        binding.map(|binding| binding.id),
     )
-    .await
+    .await;
+    if outcome != WebhookEffectOutcome::Completed {
+        return outcome;
+    }
+    let (Some(binding), Some(manager), Some(room_sid)) = (
+        binding,
+        state.deps.app_state.call_binding_manager(),
+        env.room.sid.as_ref(),
+    ) else {
+        return outcome;
+    };
+    // A participant departure can also prove a natural end when the
+    // exact observed provider room has already disappeared. Never infer
+    // that from an empty local registry or a stale departure alone.
+    if binding.observed_room_sid.as_ref() != Some(room_sid)
+        || env
+            .created_at
+            .is_some_and(|seconds| binding.last_admitted_at_ms.div_euclid(1000) > seconds)
+    {
+        return outcome;
+    }
+    match manager.resolve_existing(&binding.call_id).await {
+        Ok(Some(current))
+            if current.id == binding.id
+                && current.last_admitted_at_ms == binding.last_admitted_at_ms => {}
+        Ok(_) => return outcome,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+    }
+    let Some(provider) = manager.router().bound_sfu(&binding.call_id, binding.id) else {
+        return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
+    };
+    if !provider
+        .service
+        .participants_for_call(&binding.call_id)
+        .is_empty()
+    {
+        return outcome;
+    }
+    match provider
+        .teardown_executor
+        .confirm_room_absent(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return outcome,
+        Err(error) => {
+            warn!(call_id = %binding.call_id, %error, "could not confirm bound SFU room absent after final departure");
+            return WebhookEffectOutcome::Retryable("provider_presence_unknown");
+        }
+    }
+    if !provider
+        .service
+        .participants_for_call(&binding.call_id)
+        .is_empty()
+    {
+        return outcome;
+    }
+    match manager
+        .end_observed_room(
+            &binding.call_id,
+            binding.id,
+            room_sid,
+            binding.last_admitted_at_ms,
+        )
+        .await
+    {
+        Ok(_) => outcome,
+        Err(error) => {
+            warn!(call_id = %binding.call_id, %error, "failed to end exact observed call after final departure");
+            WebhookEffectOutcome::Retryable("call_binding_end_failed")
+        }
+    }
 }
 
 /// Shared cleanup implementation used by both the
@@ -1145,6 +1215,7 @@ async fn process_participant_left_for_identity_bound(
         Some(TeardownDisposition::StaleSid)
     ) {
         increment_call_teardown_stale_dropped();
+        return WebhookEffectOutcome::Stale;
     }
     WebhookEffectOutcome::Completed
 }
