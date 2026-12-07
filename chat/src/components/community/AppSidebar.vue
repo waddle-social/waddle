@@ -151,6 +151,13 @@ const entries = computed(() =>
   }),
 );
 
+/** A stable tint per space, so neighbouring spaces are told apart at a glance. */
+function spaceTint(name: string): 1 | 2 | 3 | 4 | 5 | 6 {
+  let hash = 0;
+  for (const char of name.toLowerCase()) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return ((hash % 6) + 1) as 1 | 2 | 3 | 4 | 5 | 6;
+}
+
 function toggleSpace(id: string) {
   const next = new Set(ui.collapsedSpaceGroupIds.value);
   if (next.has(id)) next.delete(id);
@@ -266,16 +273,17 @@ const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 
 const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" } }));
 const viewRowClass = cx(rowClass, css({ color: "fg" }));
 // Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
-const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5" }));
+const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "2.5", _first: { marginTop: 0 } }));
 const spaceToggleClass = cx(room(), css({
   flex: 1,
   minWidth: 0,
   gap: "1.5",
   paddingInlineStart: "1.5",
   color: "fg",
-  fontWeight: 700,
+  minHeight: "44px",
   textAlign: "left",
   cursor: "pointer",
+  "& .wd-room__name": { display: "flex", flexDirection: "column", gap: "0", font: "800 15px/1.2 {fonts.display}", letterSpacing: "-0.01em" },
   // A collapsed space holding the open room stands in for it.
   "&[data-contains-current]": { bg: "state.selected" },
 }));
@@ -297,7 +305,17 @@ const addRoomClass = css({
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "12" } });
+// A space's rooms hang off a rule under its tile, so each space reads as one group.
+const spaceRoomsClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "0.5",
+  marginInlineStart: "{spacing.5}",
+  paddingInlineStart: "{spacing.2}",
+  borderInlineStart: "2px solid {colors.border}",
+  "& > a": { paddingInlineStart: "2" },
+});
+const spaceHostClass = css({ font: "400 11px/1.3 {fonts.mono}", letterSpacing: "0", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const markWrapClass = css({ position: "relative", display: "inline-flex", flex: "none" });
 // Federation marker on a remote space's or room's icon, like RemoteMark on people.
 const originMarkClass = css({
@@ -403,11 +421,10 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           >
             <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
             <span :class="markWrapClass" :title="entry.title" aria-hidden="true">
-              <span :class="avatar({ size: 'sm', space: true })">{{ entry.name.slice(0, 1).toUpperCase() }}</span>
+              <span :class="avatar({ space: true, tint: spaceTint(entry.name) })">{{ entry.name.slice(0, 1).toUpperCase() }}</span>
               <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
             </span>
-            <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
-            <span v-if="entry.origin && entry.ambiguous" :class="originTextClass" aria-hidden="true">{{ entry.origin }}</span>
+            <span class="wd-room__name">{{ entry.name }}<span v-if="entry.origin" :class="spaceHostClass" aria-hidden="true">{{ entry.origin }}</span><span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
             <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>

@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.People
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
@@ -71,6 +70,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.client.FollowedSpaceView
+import social.waddle.android.feature.rooms.SpaceGroupHeader
 import social.waddle.android.feature.account.AccountSheet
 import social.waddle.android.feature.dm.DmListItem
 import social.waddle.android.feature.dm.DmListRow
@@ -282,10 +282,13 @@ private fun LazyListScope.roomSection(
     val grouped = groupRooms(rooms, followed)
     roomRows(grouped.home, open, actions)
     for (server in grouped.servers) {
-        item(key = "server:" + server.domain) { SidebarGroupLabel(text = server.domain, server = true) }
         for (group in server.groups) {
             item(key = "group:" + group.id) {
-                SidebarGroupLabel(text = group.name ?: stringResource(R.string.rooms_group_other), server = false)
+                SpaceGroupHeader(
+                    name = group.name ?: stringResource(R.string.rooms_group_other),
+                    host = server.domain,
+                    modifier = Modifier.padding(start = Waddle.space.sm, top = Waddle.space.md, bottom = Waddle.space.xxs),
+                )
             }
             roomRows(group.rooms, open, actions)
         }
@@ -307,37 +310,6 @@ private fun LazyListScope.roomRows(rooms: List<RoomActivity>, open: String?, act
         }
     }
 }
-
-/** A server's heading (its domain) or a Space's (its name), over the rooms that follow. */
-@Composable
-private fun SidebarGroupLabel(text: String, server: Boolean) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Waddle.space.xxs),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = Waddle.space.sm, top = if (server) Waddle.space.sm else Waddle.space.xxs)
-            .semantics(mergeDescendants = true) { heading() },
-    ) {
-        if (server) {
-            Icon(
-                Icons.Outlined.Public,
-                contentDescription = null,
-                tint = Waddle.colors.fgMuted,
-                modifier = Modifier.size(GROUP_GLYPH),
-            )
-        }
-        Text(
-            text = text,
-            style = if (server) Waddle.type.eyebrow else Waddle.type.control,
-            color = Waddle.colors.fgMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-private val GROUP_GLYPH = 14.dp
 
 private fun LazyListScope.dmSection(dms: List<DmListItem>, open: String?, actions: SidebarActions) {
     item {
