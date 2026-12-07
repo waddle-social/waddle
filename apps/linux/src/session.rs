@@ -415,7 +415,7 @@ impl Session {
     pub fn join(&self, room: &Conversation) {
         let client = Arc::clone(&self.client);
         let (jid, nick) = (room.jid.clone(), self.me.nick.clone());
-        runtime::spawn(async move { client.join_room(jid, nick).await });
+        runtime::spawn(async move { client.join_room(jid, nick, None).await });
     }
 
     /// The newest page before `before` (or the newest page), oldest first.

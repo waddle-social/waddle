@@ -1222,7 +1222,7 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_room_his
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_room_thread_history(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`maxMessages`: Int,`beforeId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_join_room(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`nick`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_join_room(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`nick`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_leave_room(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`nick`: RustBuffer.ByValue,
 ): Long
@@ -1763,7 +1763,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_room_thread_history() != 61904) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_join_room() != 29937) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_join_room() != 56766) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_leave_room() != 15630) {
@@ -3061,7 +3061,11 @@ public interface WaddleClientInterface {
      */
     suspend fun `fetchRoomThreadHistory`(`roomJid`: kotlin.String, `threadId`: kotlin.String, `maxMessages`: kotlin.UInt, `beforeId`: kotlin.String?): WaddleMamPage
 
-    suspend fun `joinRoom`(`roomJid`: kotlin.String, `nick`: kotlin.String)
+    /**
+     * Join a room; `password` is the XEP-0045 §7.2.1 room password when
+     * the room requires one.
+     */
+    suspend fun `joinRoom`(`roomJid`: kotlin.String, `nick`: kotlin.String, `password`: kotlin.String? = null)
 
     suspend fun `leaveRoom`(`roomJid`: kotlin.String, `nick`: kotlin.String)
 
@@ -5500,13 +5504,17 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
     }
 
 
+    /**
+     * Join a room; `password` is the XEP-0045 §7.2.1 room password when
+     * the room requires one.
+     */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `joinRoom`(`roomJid`: kotlin.String, `nick`: kotlin.String) {
+    override suspend fun `joinRoom`(`roomJid`: kotlin.String, `nick`: kotlin.String, `password`: kotlin.String?) {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_join_room(
                 uniffiHandle,
-                FfiConverterString.lower(`roomJid`),FfiConverterString.lower(`nick`),
+                FfiConverterString.lower(`roomJid`),FfiConverterString.lower(`nick`),FfiConverterOptionalString.lower(`password`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },

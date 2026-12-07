@@ -78,6 +78,7 @@ internal class XmppEventRouter(
                 recordPresenceName(event.presence)
                 stores.presenceStore.onPresence(event.presence)
                 stores.occupantJidStore.onPresence(event.presence)
+                stores.roomPasswordStore.onPresence(event.presence)
                 // XEP-0272 Muji bookkeeping rides the same serialized
                 // presence stream (web `set_on_presence` wrapper parity).
                 callStore.onPresence(event.presence)

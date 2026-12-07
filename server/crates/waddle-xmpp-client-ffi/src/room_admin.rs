@@ -424,7 +424,7 @@ impl WaddleClient {
             .map_err(|e| client_error_to_waddle(&e))?;
         let room = BareJid::from_parts(Some(&node), services.muc.domain());
         handle
-            .join_room(room.as_str(), &nick)
+            .join_room(room.as_str(), &nick, None)
             .await
             .map_err(|e| client_error_to_waddle(&e))?;
         let configure = self.configure_room(&room, patch_from_ffi(patch)).await;

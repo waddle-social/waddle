@@ -226,12 +226,18 @@ impl WaddleClient {
         }
     }
 
-    pub async fn join_room(&self, room_jid: String, nick: String) {
+    /// Join a room; `password` is the XEP-0045 §7.2.1 room password when
+    /// the room requires one.
+    #[uniffi::method(default(password = None))]
+    pub async fn join_room(&self, room_jid: String, nick: String, password: Option<String>) {
         let Some(handle) = self.clone_handle().await else {
             return;
         };
 
-        if let Err(e) = handle.join_room(&room_jid, &nick).await {
+        if let Err(e) = handle
+            .join_room(&room_jid, &nick, password.as_deref())
+            .await
+        {
             self.emit_error(format!("join_room failed: {e}"));
         }
     }

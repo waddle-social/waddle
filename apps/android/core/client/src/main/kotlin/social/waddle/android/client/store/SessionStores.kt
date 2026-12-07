@@ -13,6 +13,7 @@ import java.time.OffsetDateTime
  */
 internal class SessionStores {
     val occupantJidStore = OccupantJidStore()
+    val roomPasswordStore = RoomPasswordStore()
     val timelineStore = TimelineStore(actualOwnNickIn = occupantJidStore::ownNickIn)
     val roomStore = RoomStore()
     val presenceStore = PresenceStore()
@@ -37,6 +38,7 @@ internal class SessionStores {
         roomStore.clear()
         presenceStore.clear()
         occupantJidStore.clear()
+        roomPasswordStore.clear()
         dmStore.clear()
         unreadStore.clearAll()
         inboxStore.clear()
