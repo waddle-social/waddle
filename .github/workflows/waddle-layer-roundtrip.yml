@@ -1,0 +1,41 @@
+# Throwaway: does substituting the member layers from a binary cache (NAR round trip) reproduce E0463?
+name: waddle-layer-roundtrip
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/layer-e0463-diag]
+permissions:
+  contents: read
+jobs:
+  roundtrip:
+    runs-on: nscloud-ubuntu-24.04-amd64-16x32
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
+        with:
+          extra-conf: accept-flake-config = true
+      - name: Build once (layers built in-job)
+        run: |
+          set -euxo pipefail
+          nix build .#checks.x86_64-linux.waddle-server-default-test --no-link --print-build-logs 2>&1 | tail -40
+      - name: Export layers to a file cache and delete them
+        run: |
+          set -euxo pipefail
+          drv=$(nix path-info --derivation .#checks.x86_64-linux.waddle-server-default-test)
+          layers=$(nix-store -qR "$drv" | grep 'default-test-members-.*\.drv$')
+          outs=$(for d in $layers; do nix-store -q --outputs "$d"; done)
+          consumer=$(nix-store -q --outputs "$drv")
+          echo "$outs" | tee /tmp/outs.txt
+          nix copy --no-check-sigs --to file:///tmp/c $outs
+          for o in $outs; do tar --zstd -tvf "$o/target.tar.zst" | grep -c 'waddle_xmpp' || true; done
+          nix store delete --ignore-liveness $consumer $outs
+          for o in $outs; do test ! -e "$o"; done
+      - name: Rebuild with layers substituted from the file cache
+        run: |
+          set -uxo pipefail
+          nix build .#checks.x86_64-linux.waddle-server-default-test --no-link --print-build-logs \
+            --option extra-substituters file:///tmp/c --option require-sigs false 2>&1 | tee /tmp/second.log | tail -60
+          grep -E "E0463|copying path.*members" /tmp/second.log | head -10
