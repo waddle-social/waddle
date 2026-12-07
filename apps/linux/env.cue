@@ -42,6 +42,7 @@ schema.#Project & {
 	ci: providers: ["github"]
 	ci: contributors: [
 		wc.#Nix,
+		wc.#Cachix,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
 	]
@@ -64,7 +65,7 @@ schema.#Project & {
 				manual:        true
 			}
 			provider: github: permissions: {contents: "read", "id-token": "write"}
-			"tasks": [tasks.fmt, tasks.clippy, tasks.test, tasks.validateData]
+			"tasks": [tasks.fmt, tasks.clippy, tasks.test, tasks.validateData, tasks.nixBuild]
 		}
 		pullRequest: {
 			when: manual: true
@@ -106,6 +107,16 @@ schema.#Project & {
 			command: "cargo"
 			args: ["test", "--locked"]
 			inputs: _rustInputs
+		}
+
+		// Builds the flake's `packages.<system>.linux`, the exact derivation
+		// `nix build .#linux` produces for consumers. Runs on main with Cachix
+		// active, so the post-build hook pushes its outputs to waddle-social.
+		nixBuild: schema.#Task & {
+			hermetic: false
+			command:  "nix"
+			args: ["build", "--print-build-logs", "--no-link", "../..#linux"]
+			inputs:   _rustInputs
 		}
 
 		// The desktop entry and AppStream metadata Flathub and software
