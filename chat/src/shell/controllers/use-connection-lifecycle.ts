@@ -240,9 +240,9 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
       messaging.onMessageAck(id);
       dmMessaging.onMessageAck(id);
     });
-    client.setMessageDeliveryFailureHandler((id, reason) => {
-      messaging.onMessageDeliveryFailure(id, reason);
-      dmMessaging.onMessageDeliveryFailure(id, reason);
+    client.setMessageDeliveryFailureHandler((id, reason, detail) => {
+      messaging.onMessageDeliveryFailure(id, reason, detail);
+      dmMessaging.onMessageDeliveryFailure(id, reason, detail);
     });
     client.setQueuedMessageStatusHandler((id, status) => {
       messaging.onMessageQueueStatus(id, status);

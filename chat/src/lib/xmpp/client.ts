@@ -1236,7 +1236,7 @@ export class BrowserXmppClient {
   setPresenceHandler(h: (presence: RoomPresence) => void) { this.events.set("presence", h); }
   setLastSeenHandler(h: (nick: string, timestamp: number) => void) { this.events.set("lastSeen", h); }
   setMessageAckHandler(h: (messageId: string) => void) { this.events.set("messageAck", h); }
-  setMessageDeliveryFailureHandler(h: (messageId: string, reason?: "rejected") => void) { this.events.set("messageDeliveryFailure", h); }
+  setMessageDeliveryFailureHandler(h: (messageId: string, reason?: "rejected", detail?: string) => void) { this.events.set("messageDeliveryFailure", h); }
   setQueuedMessageStatusHandler(h: (messageId: string, status: "queued" | "sending") => void) { this.events.set("queuedMessageStatus", h); }
   setSessionLifecycleHandler(h: (event: SessionLifecycleEvent) => void) { this.events.set("sessionLifecycle", h); }
   setCatchupFailureHandler(h: (failure: CatchupConversationFailure) => void) { this.events.set("catchupFailure", h); }

@@ -239,9 +239,9 @@ export function useChatSend(deps: UseChatSendDeps) {
     messages.value = applyDeliveryEventById(messages.value, messageId, status);
   }
 
-  function onMessageDeliveryFailure(messageId: string, reason?: "rejected") {
+  function onMessageDeliveryFailure(messageId: string, reason?: "rejected", detail?: string) {
     if (reason === "rejected") pendingEchoClientIds.delete(messageId);
-    messages.value = applyDeliveryEventById(messages.value, messageId, reason ?? "failed");
+    messages.value = applyDeliveryEventById(messages.value, messageId, reason ?? "failed", detail);
   }
 
   return {

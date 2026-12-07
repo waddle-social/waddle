@@ -531,6 +531,13 @@ const currentUserCanPin = computed(() => {
 const canShowComposer = computed(() =>
   !!(props.channel || props.dmPeer) && !props.channelAccessRequired,
 );
+/** XEP-0045 §7.5: a visitor in a moderated room has no voice, so the server refuses its messages. */
+const roomNoVoice = computed(() => {
+  const me = props.currentUser;
+  if (!me || props.dmPeer || !props.channel) return false;
+  if (!props.channel.features?.includes("muc_moderated")) return false;
+  return props.roomAuthority[me]?.role === "visitor";
+});
 const queuedMessageCount = computed(() =>
   props.messages.filter((message) =>
     message.isSelf && (message.deliveryStatus === "sending" || message.deliveryStatus === "failed")
@@ -988,7 +995,8 @@ const cls = {
       :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
-      :disabled="!canShowComposer"
+      :disabled="!canShowComposer || roomNoVoice"
+      :no-voice="roomNoVoice"
       :mention-candidates="mentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"
@@ -1188,7 +1196,8 @@ const cls = {
       :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
-      :disabled="!canShowComposer"
+      :disabled="!canShowComposer || roomNoVoice"
+      :no-voice="roomNoVoice"
       :mention-candidates="mentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"
@@ -1259,7 +1268,8 @@ const cls = {
       :call-chat-messages="callChatMessages"
       :avatar-jid-for="avatarJidFor"
       :is-sending="isSending"
-      :disabled="!canShowComposer"
+      :disabled="!canShowComposer || roomNoVoice"
+      :no-voice="roomNoVoice"
       :mention-candidates="mentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"

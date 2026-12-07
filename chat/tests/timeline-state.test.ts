@@ -128,3 +128,16 @@ describe("applyDeliveryEventById", () => {
     expect(updated).not.toBe(original);
   });
 });
+
+describe("applyDeliveryEventById delivery detail", () => {
+  test("records the server's reason on a rejected message", () => {
+    const next = applyDeliveryEventById([makeMessage("a")], "a", "rejected", "Only owners can post here");
+    expect(next[0]?.deliveryStatus).toBe("rejected");
+    expect(next[0]?.deliveryError).toBe("Only owners can post here");
+  });
+
+  test("does not attach a reason to a non-failure status", () => {
+    const next = applyDeliveryEventById([makeMessage("a")], "a", "sending", "ignored");
+    expect(next[0]?.deliveryError).toBeUndefined();
+  });
+});

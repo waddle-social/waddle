@@ -179,7 +179,7 @@ export type ClientEvents = {
   presence: [presence: RoomPresence];
   lastSeen: [nick: string, timestamp: number];
   messageAck: [messageId: string];
-  messageDeliveryFailure: [messageId: string, reason?: "rejected"];
+  messageDeliveryFailure: [messageId: string, reason?: "rejected", detail?: string];
   queuedMessageStatus: [messageId: string, status: "queued" | "sending"];
   sessionLifecycle: [event: SessionLifecycleEvent];
   catchupFailure: [failure: CatchupConversationFailure];
