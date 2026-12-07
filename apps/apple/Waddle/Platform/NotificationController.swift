@@ -3,7 +3,7 @@ import UserNotifications
 import WaddleKit
 
 /// Local notifications for incoming messages, with inline reply and
-/// mark-read actions, grouped per conversation; and for a call that rings
+/// mark-read actions, grouped per account and conversation; and for a call that rings
 /// while Waddle is not in front, with Accept and Decline.
 @MainActor
 final class NotificationController: NSObject {
@@ -17,6 +17,9 @@ final class NotificationController: NSObject {
     /// A tap on a call notification itself, for the account it rings on.
     var onShowCall: ((AccountTarget) async -> Void)?
     var showsPreviews = true
+    /// The device's accounts, including those that are paused or need sign-in.
+    var accounts: () -> AccountRegistry = { AccountRegistry() }
+    var mayPresentForAccount: (AccountTarget) -> Bool = { _ in true }
     var isDoNotDisturb: (AccountTarget?) -> Bool = { _ in false }
 
     /// Whether the app is frontmost. Set by the scene phase.
@@ -82,15 +85,17 @@ final class NotificationController: NSObject {
     /// neither, so its notification is `isAudible`.
     func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: Account, isAudible: Bool = false) {
         let content = Self.incomingCallContent(
-            sid: sid, callerName: callerName, isVideo: isVideo, account: account, isAudible: isAudible)
+            sid: sid, callerName: callerName, isVideo: isVideo, account: account, isAudible: isAudible, accounts: accounts())
         center.add(UNNotificationRequest(identifier: Self.callIdentifier(sid), content: content, trigger: nil))
     }
 
     nonisolated static func incomingCallContent(
-        sid: String, callerName: String, isVideo: Bool, account: Account, isAudible: Bool
+        sid: String, callerName: String, isVideo: Bool, account: Account, isAudible: Bool,
+        accounts: AccountRegistry = AccountRegistry()
     ) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = callerName
+        content.subtitle = accountLabel(for: account, in: accounts) ?? ""
         content.body = isVideo ? "Incoming video call" : "Incoming voice call"
         content.categoryIdentifier = Identifier.callCategory
         content.userInfo = [
@@ -165,6 +170,20 @@ final class NotificationController: NSObject {
         guard !isVisible else { return }
         let policy = policy(for: .message, account: .key(account.key))
         guard policy.showAlert else { return }
+        let content = Self.messageContent(
+            alert, for: account, accounts: accounts(), showsPreviews: showsPreviews, playSound: policy.playSound)
+        // The same identifier as the push for this message, so whichever
+        // arrives second replaces the first instead of adding a banner;
+        // per account where two accounts would otherwise replace each other.
+        let identifier = alert.requestIdentifier(for: account.key, sharedWithAnotherAccount: sharedWithAnotherAccount)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        center.add(request)
+    }
+
+    /// Content sent to the system for a local message notification.
+    nonisolated static func messageContent(
+        _ alert: IncomingAlert, for account: Account, accounts: AccountRegistry, showsPreviews: Bool, playSound: Bool
+    ) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         if alert.conversation.isRoom {
             content.title = "#\(alert.conversationTitle)"
@@ -172,9 +191,12 @@ final class NotificationController: NSObject {
         } else {
             content.title = alert.senderName
         }
-        content.body = showsPreviews ? alert.body : Self.hiddenPreview(mentionsMe: alert.mentionsMe)
-        content.sound = policy.playSound ? .default : nil
-        content.threadIdentifier = alert.conversation.description
+        if let label = accountLabel(for: account, in: accounts) {
+            content.subtitle = content.subtitle.isEmpty ? label : "\(content.subtitle) · \(label)"
+        }
+        content.body = showsPreviews ? alert.body : hiddenPreview(mentionsMe: alert.mentionsMe)
+        content.sound = playSound ? .default : nil
+        content.threadIdentifier = "\(account.key):\(alert.conversation)"
         content.categoryIdentifier = Identifier.category
         content.userInfo = [
             Identifier.conversationKey: alert.conversation.jid.description,
@@ -185,12 +207,18 @@ final class NotificationController: NSObject {
         if #available(iOS 15.0, macOS 12.0, *) {
             content.interruptionLevel = alert.mentionsMe ? .timeSensitive : .active
         }
-        // The same identifier as the push for this message, so whichever
-        // arrives second replaces the first instead of adding a banner;
-        // per account where two accounts would otherwise replace each other.
-        let identifier = alert.requestIdentifier(for: account.key, sharedWithAnotherAccount: sharedWithAnotherAccount)
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-        center.add(request)
+        return content
+    }
+
+    /// Name an account when a device holds more than one. An address
+    /// distinguishes two people on the same tenant; the server origin
+    /// distinguishes the same address on different servers.
+    nonisolated private static func accountLabel(for account: Account, in accounts: AccountRegistry) -> String? {
+        guard accounts.accounts.count > 1 else { return nil }
+        if accounts.accounts.contains(where: { $0.key != account.key && $0.jid == account.jid }) {
+            return "\(account.jid) (\(account.origin.absoluteString))"
+        }
+        return account.jid.description
     }
 
     /// Removes delivered notifications for a conversation read as the
@@ -200,35 +228,47 @@ final class NotificationController: NSObject {
     func clear(_ conversation: ConversationID, where belongs: @escaping @Sendable (AccountTarget) -> Bool) {
         center.getDeliveredNotifications { notifications in
             let identifiers = notifications
-                .filter { notification in
-                    let content = notification.request.content
-                    guard Self.threadIdentifiers(of: conversation).contains(content.threadIdentifier) else { return false }
-                    return Self.accountTarget(from: content.userInfo).map(belongs) ?? true
-                }
+                .filter { Self.shouldClear($0.request.content, conversation: conversation, where: belongs) }
                 .map(\.request.identifier)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
         }
     }
 
-    /// The thread identifiers a conversation's notifications carry: a
-    /// local alert's, and the bare JID the server puts on a push.
-    nonisolated static func threadIdentifiers(of conversation: ConversationID) -> Set<String> {
-        [conversation.description, conversation.jid.description]
+    /// Use the route rather than the presentation thread ID: APNs and
+    /// older builds may choose a different thread ID for the same room.
+    nonisolated static func shouldClear(
+        _ content: UNNotificationContent, conversation: ConversationID, where belongs: (AccountTarget) -> Bool
+    ) -> Bool {
+        if let target = target(from: content.userInfo) {
+            return target.conversation == conversation && belongs(target.route)
+        }
+        // Older local alerts with no account metadata can go too. Never
+        // clear a push whose owner is unknown or a malformed keyed alert.
+        guard content.userInfo[Identifier.pushRoutingKey] == nil,
+              content.userInfo[Identifier.accountIDKey] == nil,
+              content.userInfo[Identifier.accountKey] == nil
+        else { return false }
+        return content.threadIdentifier == conversation.description || content.threadIdentifier == conversation.jid.description
     }
 
-    /// Removes the delivered notifications of the account `belongs` picks:
+    /// Removes pending and delivered notifications of the account `belongs` picks:
     /// its local alerts and rings, and the pushes its registrations own.
     func clear(where belongs: @escaping (AccountTarget) -> Bool) async {
-        let delivered = await center.deliveredNotifications()
-        let identifiers = delivered.compactMap { notification -> String? in
-            let userInfo = notification.request.content.userInfo
-            guard let target = Self.accountTarget(from: userInfo), belongs(target) else { return nil }
-            return notification.request.identifier
+        func ids(of requests: [UNNotificationRequest]) -> [String] {
+            requests.compactMap { request -> String? in
+                let userInfo = request.content.userInfo
+                guard let target = Self.accountTarget(from: userInfo), belongs(target) else { return nil }
+                return request.identifier
+            }
         }
-        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        let pending = await center.pendingNotificationRequests()
+        center.removePendingNotificationRequests(withIdentifiers: ids(of: pending))
+        let delivered = await center.deliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: ids(of: delivered.map(\.request)))
     }
 
     func clearAll() {
+        center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
         setBadge(0)
     }
@@ -246,7 +286,7 @@ final class NotificationController: NSObject {
         )
     }
 
-    private static func hiddenPreview(mentionsMe: Bool) -> String {
+    nonisolated private static func hiddenPreview(mentionsMe: Bool) -> String {
         mentionsMe ? "Mentioned you" : "New message"
     }
 
@@ -318,6 +358,9 @@ extension NotificationController: UNUserNotificationCenterDelegate {
         let userInfo = content.userInfo
         let push = isPush ? Self.push(from: userInfo) : nil
         let target = isPush ? Self.target(from: userInfo, pushRoute: push?.route) : nil
+        // A valid message route without a locally owned push node cannot
+        // be acted on. It may be a late push for an account just removed.
+        if isPush, push?.route != nil, target == nil { return [] }
         let account = isPush ? target?.route : Self.localAccount(from: userInfo)
         let hasSound = content.sound != nil
         let kind: NotificationPolicy.Kind = if isPush {
@@ -326,6 +369,7 @@ extension NotificationController: UNUserNotificationCenterDelegate {
             content.categoryIdentifier == Identifier.callCategory ? .incomingCall : .message
         }
         return await MainActor.run {
+            if let account, !self.mayPresentForAccount(account) { return [] }
             // A matching live session posts a richer local message alert.
             if self.isAppActive, let target, self.hasLiveSession?(target.route) == true {
                 return []

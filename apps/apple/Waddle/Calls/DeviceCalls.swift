@@ -99,6 +99,14 @@ final class DeviceCalls {
         #endif
     }
 
+    /// An account was removed even if it never got a session. End a call
+    /// push still waiting for it instead of reserving the line until timeout.
+    func forget(_ key: AccountKey) {
+        #if os(iOS)
+        pushed.forget(key)
+        #endif
+    }
+
     /// Another account is on screen. The call stays where it is; on a
     /// phone its stage, which covered the account that was shown, goes
     /// back to the dock.

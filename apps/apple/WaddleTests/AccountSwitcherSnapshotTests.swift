@@ -30,20 +30,63 @@ final class AccountSwitcherSnapshotTests: XCTestCase {
         return AccountTile(account: account, connection: connection, isPaused: isPaused, unread: unread, isSelected: isSelected)
     }
 
-    #if os(macOS)
+    func testSignOutConfirmationIdentifiesTheAccount() {
+        let tile = Self.tiles[2]
+        let confirmation = AccountSignOutConfirmation(account: tile)
+        XCTAssertEqual(confirmation.title, "Sign out of glacier.example?")
+        XCTAssertTrue(confirmation.message.contains("ana@glacier.example"))
+        XCTAssertTrue(confirmation.message.contains("Your other accounts stay signed in."))
+    }
+
+    func testSignOutConfirmationDistinguishesTheSameJIDOnTwoServers() {
+        let account = Account(origin: URL(string: "https://another.example")!, jid: Self.tiles[0].jid)
+        let tile = AccountTile(account: account, connection: nil, isPaused: false, unread: 0,
+                               isSelected: false, server: account.serverName)
+        let confirmation = AccountSignOutConfirmation(account: tile)
+        XCTAssertTrue(confirmation.message.contains("ana@waddle.social"))
+        XCTAssertTrue(confirmation.message.contains("another.example"))
+    }
+
     /// The rail is part of the sidebar, which is Night in both themes.
+    /// On iPad the sign-out controls are visible even without a pointer.
     func testRail() {
-        let rail = AccountRailTiles(switcher: AccountSwitcher(tiles: Self.tiles), select: { _ in }, add: {})
+        let rail = AccountRailTiles(
+            switcher: AccountSwitcher(tiles: Self.tiles), select: { _ in }, add: {}, signOut: { _ in })
             .background(Theme.Colors.bgRail)
             .environment(\.colorScheme, .dark)
         assertHuddleSnapshot(of: rail, width: AccountRail.width + 2 * Theme.Spacing.l)
     }
+
+    #if os(macOS)
+    func testAccountsSettings() async throws {
+        let form = Form {
+            AccountsSection(tiles: Self.tiles, select: { _ in }, add: {}, signOut: { _ in })
+        }
+        .huddleForm()
+        try await assertScreenSnapshot(of: form, size: CGSize(width: 520, height: 400))
+    }
     #endif
+
+    func testOnlySavedAccountNeedsSignIn() async throws {
+        let bar = SignInAccountsBar(accounts: [], expiredAccounts: [Self.tiles[3]], isAddingAccount: false)
+        let signIn = SignInScreen(
+            server: URL(string: "https://fjord.example")!,
+            stage: .providers([AuthProvider(id: "github", kind: "oauth", displayName: "GitHub")]),
+            errorMessage: "Your session expired. Sign in again."
+        )
+        .safeAreaInset(edge: .bottom) { bar }
+        #if os(macOS)
+        let size = CGSize(width: 760, height: 720)
+        #else
+        let size = CGSize.phone
+        #endif
+        try await assertScreenSnapshot(of: SampleSession().host(signIn), size: size)
+    }
 
     #if os(iOS)
     func testAccountSheet() async throws {
         let sheet = AccountSheetContent {
-            AccountsSection(tiles: Self.tiles, showsHeader: false, select: { _ in }, add: {})
+            AccountsSection(tiles: Self.tiles, showsHeader: false, select: { _ in }, add: {}, signOut: { _ in })
         } close: {
         }
         try await assertScreenSnapshot(of: sheet, size: .phone)

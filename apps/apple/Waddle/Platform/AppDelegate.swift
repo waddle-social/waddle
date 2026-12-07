@@ -122,9 +122,9 @@ final class AppDelegate: NSObject {
 
 /// The push registration each account made from this install, so sign-out
 /// disables exactly the account's own device row. A registration is only
-/// forgotten once the push service confirmed the disable; one left behind
-/// (offline sign-out, expired session) is retried the next time that
-/// account signs out.
+/// moved to a retirement queue when an account signs out. If the push
+/// service could not confirm the disable (offline or expired session),
+/// the queue is retried the next time that account connects.
 enum PushRegistrationStore {
     struct Owner: Hashable, Sendable {
         let server: URL
@@ -192,14 +192,20 @@ enum PushRegistrationStore {
         return owners.count == 1 ? owners.first : nil
     }
 
+    /// Stops routing this owner's pushes locally and remembers any server
+    /// registration still needing retirement.
+    static func retire(_ owner: Owner, kind: PushTokenKind) {
+        if let registration = registration(for: owner, kind: kind) {
+            enqueueRetirement(registration, for: owner, kind: kind)
+        }
+        forget(owner, kind: kind)
+    }
+
     /// A token invalidation applies to every account that used this topic.
     static func retireAll(kind: PushTokenKind) {
-        for (key, data) in registrations {
-            guard let owner = owner(forKey: key), owner.key(for: kind) == key,
-                  let registration = try? JSONDecoder().decode(PushRegistration.self, from: data)
-            else { continue }
-            enqueueRetirement(registration, for: owner, kind: kind)
-            forget(owner, kind: kind)
+        for key in registrations.keys {
+            guard let owner = owner(forKey: key), owner.key(for: kind) == key else { continue }
+            retire(owner, kind: kind)
         }
     }
 

@@ -11,15 +11,21 @@ struct AccountsSection: View {
     var showsHeader = true
     let select: (AccountKey) async -> Void
     let add: () -> Void
+    let signOut: (AccountKey) async -> Void
+    var signingOutAccounts: Set<AccountKey> = []
     @State private var switching: AccountKey?
 
     var body: some View {
         Section {
             ForEach(tiles) { tile in
-                AccountTileRow(tile: tile, isSwitching: switching == tile.id) {
-                    switchTo(tile)
+                let isSigningOut = signingOutAccounts.contains(tile.id)
+                HStack(spacing: Theme.Spacing.s) {
+                    AccountTileRow(tile: tile, isSwitching: switching == tile.id || isSigningOut) {
+                        switchTo(tile)
+                    }
+                    AccountActionsMenu(tile: tile, signOut: signOut)
                 }
-                .disabled(switching != nil)
+                .disabled(switching != nil || isSigningOut)
             }
             FormActionButton(title: "Add account", symbol: "person.crop.circle.badge.plus", action: add)
                 .disabled(switching != nil)
@@ -44,7 +50,9 @@ extension AccountsSection {
         self.init(
             tiles: app.accountTiles, showsHeader: showsHeader,
             select: { await app.switchAccount(to: $0) },
-            add: { Task { await app.beginAddAccount() } })
+            add: { Task { await app.beginAddAccount() } },
+            signOut: { await app.signOut($0) },
+            signingOutAccounts: app.signingOutAccounts)
     }
 }
 
@@ -55,9 +63,17 @@ struct AccountTileRow: View {
     var isSwitching = false
     let select: () -> Void
 
+    private var spacing: CGFloat {
+        #if os(iOS)
+        Theme.Spacing.s
+        #else
+        Theme.Spacing.m
+        #endif
+    }
+
     var body: some View {
         Button(action: select) {
-            HStack(spacing: Theme.Spacing.m) {
+            HStack(spacing: spacing) {
                 AvatarView(name: tile.jid.localpart ?? tile.jid.domain, size: Theme.Size.memberAvatar)
                     .overlay(alignment: .bottomTrailing) {
                         Circle()
@@ -94,6 +110,36 @@ struct AccountTileRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(tile.isSelected ? .isSelected : [])
         .accessibilityHint(Text(tile.isSelected ? "" : "Shows this account"))
+    }
+}
+
+/// A separate control from the account-selection button, as in Android's
+/// account sheet. A signed-out or paused account has the same action.
+private struct AccountActionsMenu: View {
+    let tile: AccountTile
+    let signOut: (AccountKey) async -> Void
+    @State private var confirming: AccountSignOutConfirmation?
+
+    var body: some View {
+        Menu {
+            Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                confirming = AccountSignOutConfirmation(account: tile)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .huddleText(Theme.Typography.label)
+                .foregroundStyle(Theme.Colors.fgMuted)
+                #if os(iOS)
+                .frame(minWidth: Theme.Size.minHitTarget)
+                #endif
+                .huddleTouchTarget()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(Text("Actions for \(tile.identityLabel)"))
+        .confirmAccountSignOut($confirming, signOut: signOut)
     }
 }
 
