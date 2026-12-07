@@ -46,7 +46,7 @@ export interface ChannelHeaderMember {
 const props = withDefaults(defineProps<{
   waddle: SpaceSummary | null;
   channel: ChannelSummary | null;
-  /** Server and space of the open room, shown as a breadcrumb above its name. */
+  /** Space and, for a room on another server, that server; shown beside the room name. */
   location?: RoomLocation | null;
   dmPeer?: {
     peerJid?: string;
@@ -173,6 +173,12 @@ const dmPeerPresenceText = computed(() => {
 // Whether the peer is in a call elsewhere (their XEP-0108 overlay, ADR-010
 // Phase 3) — distinct from a call *with* us (`dmCallActivity`).
 const dmPeerInCall = useInCallOverlay(() => props.dmPeer?.peerJid);
+// "Space · description" for a room, whichever parts it has.
+const roomCaption = computed(() =>
+  [props.location ? props.location.space : props.channel ? props.waddle?.name : null, props.channel?.description]
+    .filter(Boolean)
+    .join(" · "),
+);
 const dmHeaderSecondaryText = computed(() =>
   showDmCallActivityStatus.value
     ? dmCallActivityLabel.value
@@ -245,23 +251,24 @@ const sigilClass = css({ display: "none", flex: "none", color: "fg.soft", "& svg
 const avatarSlotClass = css({ display: "none", flex: "none", md: { display: "inline-flex" } });
 // Same 36px tile as the 1:1 DM header avatar.
 const groupAvatarClass = cx(avatar(), css({ "& svg": { width: "20px", height: "20px" } }));
-const titleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3, md: { flexDirection: "row", alignItems: "baseline", gap: "3" } });
+const titleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3, md: { flex: 1, flexDirection: "row", alignItems: "baseline", gap: "3" } });
 const dmTitleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3 });
-// Where the room lives (server / space), inline after its name from md up;
-// narrow screens keep the space caption.
-const crumbClass = css({
-  display: "none",
+const markWrapClass = css({ position: "relative", display: "inline-flex" });
+// Federation marker on a remote room's sigil, as in the sidebar.
+const originMarkClass = css({
+  position: "absolute",
+  right: "-4px",
+  bottom: "-4px",
+  display: "flex",
   alignItems: "center",
-  gap: "1.5",
-  minWidth: 0,
-  textStyle: "caption",
-  color: "fg.muted",
-  "& svg": { width: "13px", height: "13px", flex: "none" },
-  md: { display: "flex" },
+  justifyContent: "center",
+  width: "14px",
+  height: "14px",
+  borderRadius: "pill",
+  bg: "bg",
+  "& svg": { width: "12px", height: "12px", color: "fg.muted" },
 });
-const crumbSepClass = css({ color: "fg.soft" });
-const crumbPartClass = css({ truncate: true, minWidth: 0 });
-const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
+const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0, md: { flexShrink: 0, maxWidth: "60%" } });
 const titleClass = css({ margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true, md: { fontSize: "18px" } });
 const captionClass = css({ textStyle: "caption", color: "fg.muted", truncate: true });
 const callStatusClass = css({
@@ -365,7 +372,10 @@ const memberButtonCopy = computed(() => {
         <span :class="groupAvatarClass"><Users :stroke-width="1.75" /></span>
       </span>
       <span v-else :class="sigilClass" aria-hidden="true">
-        <component :is="dmPeer ? MessageCircle : isForumChannel ? MessagesSquare : Hash" :stroke-width="1.75" />
+        <span :class="markWrapClass">
+          <component :is="dmPeer ? MessageCircle : isForumChannel ? MessagesSquare : Hash" :stroke-width="1.75" />
+          <span v-if="!dmPeer && location?.remoteServer" :class="originMarkClass"><Globe /></span>
+        </span>
       </span>
       <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
         <div :class="titleRowClass">
@@ -379,19 +389,10 @@ const memberButtonCopy = computed(() => {
             <span :class="css({ truncate: true })">{{ dmCallActivityLabel }}</span>
           </span>
         </div>
-        <nav v-if="!dmPeer && location" aria-label="Room location" :class="crumbClass" :title="location.remote ? `Hosted on ${location.server}` : undefined">
-          <Globe v-if="location.remote" aria-hidden="true" />
-          <span :class="crumbPartClass">{{ location.server }}</span>
-          <template v-if="location.space">
-            <span :class="crumbSepClass" aria-hidden="true">/</span>
-            <span :class="crumbPartClass">{{ location.space }}</span>
-          </template>
-        </nav>
         <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
-        <!-- The room's own description (its topic) when it has one,
-             otherwise the space name on narrow screens. -->
-        <span v-else-if="channel?.description" :class="captionClass">{{ channel.description }}</span>
-        <span v-else-if="channel && waddle" :class="cx(captionClass, css({ md: { display: 'none' } }))">{{ waddle.name }}</span>
+        <!-- The room's space and its description (topic). The server is left
+             to the remote-room notice below the header. -->
+        <span v-else-if="roomCaption" :class="captionClass" :title="roomCaption">{{ roomCaption }}</span>
       </div>
     </div>
     <div :class="actionsClass">
