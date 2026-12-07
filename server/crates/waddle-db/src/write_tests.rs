@@ -212,7 +212,11 @@ async fn write_is_measured_as_a_write_transaction_at_the_callers_site() {
     // `here()` and `write` share a line, so the label is the write call's.
     let commit_work = |tx: &mut crate::WriteTransaction<'_, '_>| {
         tx.execute("INSERT INTO w (id, name) VALUES (1, 'a')", ())?;
-        std::thread::sleep(Duration::from_millis(60));
+        // Hold the writer thread (not the async runtime) so the hold time is visible.
+        let held = std::time::Instant::now();
+        while held.elapsed() < Duration::from_millis(60) {
+            std::hint::spin_loop();
+        }
         tx.query("SELECT id FROM w", ())?;
         Ok::<_, DatabaseError>(())
     };
