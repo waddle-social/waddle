@@ -104,6 +104,30 @@ impl WaddleWindow {
         );
     }
 
+    /// Whether `key` holds an unread mention of this account. A room also
+    /// counts the mentions inside its threads, which its own list never shows.
+    pub(super) fn conversation_mentioned(&self, key: &str) -> bool {
+        let imp = self.imp();
+        let unread = imp.unread.borrow();
+        let state = imp.inbox.borrow();
+        let mentioned = |key: &str| {
+            state.mentions.contains(key) && unread.get(key).is_some_and(|count| *count > 0)
+        };
+        if mentioned(key) {
+            return true;
+        }
+        let conversations = imp.conversations.borrow();
+        let Some(room) = conversations
+            .iter()
+            .find(|known| known.key() == key && known.thread.is_none())
+        else {
+            return false;
+        };
+        conversations
+            .iter()
+            .any(|known| known.jid == room.jid && known.thread.is_some() && mentioned(&known.key()))
+    }
+
     /// A live message was counted unread in `key`.
     pub(super) fn inbox_arrival(&self, key: &str, mentions_me: bool) {
         let mut state = self.imp().inbox.borrow_mut();
@@ -284,12 +308,22 @@ impl WaddleWindow {
                     return;
                 }
                 let key = section.conversation.key();
-                window
-                    .imp()
-                    .inbox
-                    .borrow_mut()
-                    .sections
-                    .finish(&key, &section.signature(), loaded);
+                // Mentions that arrived while the app was closed are in no live
+                // counter; the unread rows fetched for the card show them.
+                let found_mention = matches!(
+                    &loaded,
+                    Loaded::Ready(rows) if rows.iter().any(|row| row.mentions_me)
+                );
+                {
+                    let mut state = window.imp().inbox.borrow_mut();
+                    if found_mention {
+                        state.mentions.insert(key.clone());
+                    }
+                    state.sections.finish(&key, &section.signature(), loaded);
+                }
+                if found_mention {
+                    window.render_conversations();
+                }
                 if window.inbox_open() {
                     window.refresh_inbox_view();
                 }

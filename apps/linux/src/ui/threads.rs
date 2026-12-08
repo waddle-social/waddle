@@ -1,6 +1,6 @@
 //! Thread navigation keeps the XMPP destination separate from UI cache keys.
 
-use adw::prelude::{BoxExt, WidgetExt};
+use adw::prelude::{BoxExt, ButtonExt, ObjectExt, WidgetExt};
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use waddle_client_session::{IncomingMessage, Timeline, TimelineItem};
 
@@ -138,7 +138,7 @@ impl WaddleWindow {
             return;
         };
         let Some(thread) = conversation.thread.as_ref() else {
-            container.set_visible(false);
+            self.show_thread_attention(&conversation);
             return;
         };
         container.set_visible(true);
@@ -182,6 +182,50 @@ impl WaddleWindow {
             super::judgments::bind(&badges, item);
             container.append(&badges);
         }
+    }
+
+    /// Above a room's messages, when its threads hold unread replies: thread
+    /// replies never show in the room's own list, so this says where they are.
+    /// It opens the thread that needs the reader most (a mention first).
+    fn show_thread_attention(&self, room: &Conversation) {
+        let imp = self.imp();
+        let container = &imp.thread_context;
+        let mut unread_threads: Vec<(String, bool)> = {
+            let unread = imp.unread.borrow();
+            imp.conversations
+                .borrow()
+                .iter()
+                .filter(|known| known.jid == room.jid && known.thread.is_some())
+                .map(|known| known.key())
+                .filter(|key| unread.get(key).is_some_and(|count| *count > 0))
+                .map(|key| {
+                    let mentioned = self.conversation_mentioned(&key);
+                    (key, mentioned)
+                })
+                .collect()
+        };
+        if room.kind != crate::session::Kind::Room || unread_threads.is_empty() {
+            container.set_visible(false);
+            return;
+        }
+        // Stable: threads keep the sidebar's order within each group.
+        unread_threads.sort_by_key(|(_, mentioned)| !*mentioned);
+        let mentioned = unread_threads.iter().filter(|(_, m)| *m).count();
+        let text = crate::inbox::thread_attention_line(unread_threads.len(), mentioned);
+        let button = gtk::Button::builder().label(&text).build();
+        button.add_css_class("flat");
+        if mentioned > 0 {
+            button.add_css_class("mention-badge");
+        }
+        button.set_tooltip_text(Some("Open the thread"));
+        let (window, target) = (self.downgrade(), unread_threads[0].0.clone());
+        button.connect_clicked(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.open_conversation(&target);
+            }
+        });
+        container.append(&button);
+        container.set_visible(true);
     }
 
     pub(super) fn open_message_thread(&self, item: &TimelineItem, nested: bool) {

@@ -180,6 +180,17 @@ pub fn total_unread(cards: &[CardPlan]) -> u32 {
         .fold(0u32, |sum, card| sum.saturating_add(card.unread()))
 }
 
+/// The line above a room's messages when its threads hold replies the reader
+/// has not seen: thread replies never show in the room's own message list.
+pub fn thread_attention_line(threads: usize, mentioned: usize) -> String {
+    match (threads, mentioned) {
+        (_, 1) => "1 thread mentions you".to_string(),
+        (_, mentioned) if mentioned > 1 => format!("{mentioned} threads mention you"),
+        (1, _) => "1 thread has new replies".to_string(),
+        (threads, _) => format!("{threads} threads have new replies"),
+    }
+}
+
 /// The badge text, capped like the conversation rows.
 pub fn badge_text(count: u32) -> String {
     if count > 99 {
@@ -425,6 +436,14 @@ fn mentions(message: &WaddleArchivedMessage, me: &Me) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thread_attention_line_prefers_mentions() {
+        assert_eq!(thread_attention_line(1, 0), "1 thread has new replies");
+        assert_eq!(thread_attention_line(3, 0), "3 threads have new replies");
+        assert_eq!(thread_attention_line(3, 1), "1 thread mentions you");
+        assert_eq!(thread_attention_line(3, 2), "2 threads mention you");
+    }
+
     use super::*;
 
     fn room(jid: &str) -> Conversation {
