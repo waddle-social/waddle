@@ -77,7 +77,7 @@ impl WaddleWindow {
 
     /// Ask each listed server (the own one and those followed) for the name
     /// it gives itself, once, and redraw the headings when one answers.
-    fn load_server_names(&self, session: Session, generation: u64) {
+    pub(super) fn load_server_names(&self, session: Session, generation: u64) {
         let window = self.clone();
         glib::spawn_future_local(async move {
             let mut domains = vec![session.me.bare.domain().to_string()];
@@ -166,6 +166,100 @@ impl WaddleWindow {
         remote::sort_by_section(&mut all, |conversation| {
             self.section_of(conversation, &home, &home_spaces, &followed)
         });
+    }
+
+    /// The servers a one-at-a-time sidebar offers.
+    fn listed_servers(&self) -> Vec<String> {
+        let rooms: Vec<String> = self
+            .imp()
+            .conversations
+            .borrow()
+            .iter()
+            .filter(|conversation| conversation.kind == Kind::Room)
+            .map(|conversation| conversation.jid.clone())
+            .collect();
+        remote::listed_servers(&self.home_domain(), &self.followed(), rooms)
+    }
+
+    /// The server the sidebar is limited to; `None` lists them together.
+    pub(super) fn shown_server(&self) -> Option<String> {
+        let current = crate::settings::get();
+        if current.servers_view != crate::settings::ServersView::Isolated {
+            return None;
+        }
+        let domains = self.listed_servers();
+        if domains.len() < 2 {
+            return None;
+        }
+        Some(remote::shown_server(
+            current.active_server.as_deref(),
+            &domains,
+            &self.home_domain(),
+        ))
+    }
+
+    /// Whether `conversation` is listed when only `shown` is.
+    pub(super) fn listed_on(&self, conversation: &Conversation, shown: Option<&str>) -> bool {
+        let Some(shown) = shown else {
+            return true;
+        };
+        let (home, home_spaces, followed) =
+            (self.home_domain(), self.home_spaces(), self.followed());
+        remote::visible_on(
+            &self.section_of(conversation, &home, &home_spaces, &followed),
+            shown,
+            &home,
+        )
+    }
+
+    /// The menu over the list that picks the server in the one-at-a-time
+    /// view; hidden when the list is together or only one server is listed.
+    pub(super) fn refresh_server_switcher(&self) {
+        let switcher = &self.imp().server_switcher;
+        while let Some(child) = switcher.first_child() {
+            switcher.remove(&child);
+        }
+        let Some(shown) = self.shown_server() else {
+            switcher.set_visible(false);
+            return;
+        };
+        let domains = self.listed_servers();
+        let names: Vec<String> = domains
+            .iter()
+            .map(|domain| self.server_name(domain).unwrap_or_else(|| domain.clone()))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let menu = gtk::DropDown::builder()
+            .model(&gtk::StringList::new(&names))
+            .selected(
+                domains
+                    .iter()
+                    .position(|domain| *domain == shown)
+                    .map_or(0, |at| at as u32),
+            )
+            .hexpand(true)
+            .build();
+        let window = self.downgrade();
+        menu.connect_selected_notify(move |menu| {
+            let (Some(window), Some(domain)) =
+                (window.upgrade(), domains.get(menu.selected() as usize))
+            else {
+                return;
+            };
+            if window.shown_server().as_deref() == Some(domain.as_str()) {
+                return;
+            }
+            let domain = domain.clone();
+            if let Err(error) =
+                crate::settings::update(|settings| settings.active_server = Some(domain))
+            {
+                tracing::warn!(%error, "could not save the chosen server");
+            }
+            // Redraw once the menu has closed: this rebuilds the menu itself.
+            glib::idle_add_local_once(move || window.render_conversations());
+        });
+        switcher.append(&menu);
+        switcher.set_visible(true);
     }
 
     /// The header above the sidebar row at `index`, if one starts there.

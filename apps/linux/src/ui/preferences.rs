@@ -12,7 +12,7 @@ use gtk::glib;
 use super::accounts::AccountSummary;
 use super::WaddleWindow;
 use crate::accounts::Status;
-use crate::settings::{self, Appearance, MessageOrder, Settings};
+use crate::settings::{self, Appearance, MessageOrder, ServersView, Settings};
 
 const APPEARANCES: [(Appearance, &str); 3] = [
     (Appearance::System, "Follow System"),
@@ -31,6 +31,11 @@ const ORDERS: [(MessageOrder, &str, &str); 2] = [
         "Social",
         "Newest first, composer on top, older messages load below",
     ),
+];
+
+const SERVERS_VIEWS: [(ServersView, &str); 2] = [
+    (ServersView::Together, "All servers together"),
+    (ServersView::Isolated, "One server at a time"),
 ];
 
 /// Apply the saved appearance to the whole app.
@@ -53,6 +58,7 @@ impl WaddleWindow {
 
         page.add(&self.appearance_group(&dialog, &current));
         page.add(&self.order_group(&dialog, &current));
+        page.add(&self.servers_group(&dialog, &current));
         page.add(&self.names_group(&dialog, &current));
         page.add(&self.notifications_group(&dialog, &current));
         page.add(&self.accounts_group(&dialog));
@@ -126,6 +132,44 @@ impl WaddleWindow {
             save(&dialog, |settings| settings.message_order = *order);
             if let Some(window) = window.upgrade() {
                 window.apply_message_order();
+            }
+        });
+        group.add(&row);
+        group
+    }
+
+    fn servers_group(
+        &self,
+        dialog: &adw::PreferencesDialog,
+        current: &Settings,
+    ) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder()
+            .title("Navigation")
+            .description("How the sidebar lists servers. This applies to this device only.")
+            .build();
+        let names: Vec<&str> = SERVERS_VIEWS.iter().map(|(_, name)| *name).collect();
+        let row = adw::ComboRow::builder()
+            .title("Servers")
+            .model(&gtk::StringList::new(&names))
+            .selected(
+                SERVERS_VIEWS
+                    .iter()
+                    .position(|(value, _)| *value == current.servers_view)
+                    .map_or(0, |at| at as u32),
+            )
+            .build();
+        let dialog = dialog.downgrade();
+        let window = self.downgrade();
+        row.connect_selected_notify(move |row| {
+            let Some((view, _)) = SERVERS_VIEWS.get(row.selected() as usize) else {
+                return;
+            };
+            if settings::get().servers_view == *view {
+                return;
+            }
+            save(&dialog, |settings| settings.servers_view = *view);
+            if let Some(window) = window.upgrade() {
+                window.render_conversations();
             }
         });
         group.add(&row);
