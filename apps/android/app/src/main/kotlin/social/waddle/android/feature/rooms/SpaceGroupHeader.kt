@@ -1,8 +1,6 @@
 package social.waddle.android.feature.rooms
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,30 +40,24 @@ import social.waddle.android.theme.Waddle
 fun ServerHeader(domain: String, own: Boolean, modifier: Modifier = Modifier, name: String? = null) {
     val title = name?.takeIf { it.isNotBlank() } ?: domain
     val tint = tintOf(domain)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Waddle.space.sm),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(Waddle.radius.card))
-            .background(Waddle.colors.surface)
-            .border(BorderStroke(1.dp, Waddle.colors.border), RoundedCornerShape(Waddle.radius.card))
-            .padding(Waddle.space.sm)
-            .semantics(mergeDescendants = true) { heading() },
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(TILE)
-                .clip(RoundedCornerShape(TILE_RADIUS))
-                .background(tint.copy(alpha = TILE_ALPHA)),
+    Column(modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Waddle.space.sm),
+            modifier = Modifier.padding(vertical = Waddle.space.xs),
         ) {
-            Text(text = title.take(1).uppercase(), style = Waddle.type.subtitle, color = tint)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(TILE)
+                    .clip(RoundedCornerShape(TILE_RADIUS))
+                    .background(tint.copy(alpha = TILE_ALPHA)),
+            ) {
+                Text(text = title.take(1).uppercase(), style = Waddle.type.time, color = tint)
+            }
             Text(
                 text = title,
-                style = Waddle.type.title.copy(fontWeight = FontWeight.ExtraBold),
+                style = Waddle.type.subtitle.copy(fontWeight = FontWeight.ExtraBold),
                 color = Waddle.colors.fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -74,8 +66,12 @@ fun ServerHeader(domain: String, own: Boolean, modifier: Modifier = Modifier, na
                 text = if (title != domain) domain else if (own) "your server" else "remote",
                 style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace, fontSize = META_SIZE),
                 color = Waddle.colors.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
+        HorizontalDivider(color = Waddle.colors.border)
     }
 }
 
@@ -181,12 +177,12 @@ private fun tintOf(name: String): Color {
     return tints[Math.floorMod(name.lowercase().hashCode(), tints.size)]
 }
 
-private val TILE = 40.dp
-private val TILE_RADIUS = 12.dp
+private val TILE = 22.dp
+private val TILE_RADIUS = 7.dp
 private val SPACE_TILE = 18.dp
 private val SPACE_TILE_RADIUS = 5.dp
 private val BANNER_RADIUS = 8.dp
 private const val BANNER_RATIO = 16f / 5f
 private val SPACE_TILE_TEXT = 11.sp
 private const val TILE_ALPHA = 0.2f
-private val META_SIZE = 12.sp
+private val META_SIZE = 11.sp
