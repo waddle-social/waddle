@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945436,
+    "build": 29945463,
     "version": "0.1.0",
-    "length": 55546564,
-    "edSignature": "i6Gz7Owt9wwd3qBI0tVoyylYIr1XeskEvrYE0WWNY2zSQjok7xdUelxOlixzkSQpqN8+VmCQwM4EGoBZXluRBg==",
+    "length": 55545629,
+    "edSignature": "A8rn6Oh/c9hbcxlWrYG1Yur+I+HuJ068VK/fwUaWkdyHmQ/OgS6d2WExFQQQ9GIgzgOSZ91c8UyqNyWZZLmSAA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945436-bc93f04/waddle-macos.dmg",
-    "notes": "fix(apps): drop the made-up Channels category from native sidebars",
-    "publishedAt": "2026-12-08T10:44:54.336Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945463-1089f82/waddle-macos.dmg",
+    "notes": "fix(apps): compact the server heading on Apple and Android",
+    "publishedAt": "2026-12-08T11:11:26.414Z"
   }
 }
