@@ -211,16 +211,19 @@ fun RoomsContent(
                         name = state.serverNames[item.domain],
                         modifier = Modifier.padding(top = Waddle.space.xl),
                     )
-                    is RoomListItem.GroupHeading -> SpaceTitle(
-                        name = item.name ?: stringResource(R.string.rooms_group_other),
-                        count = item.count,
-                        avatarUrl = item.avatarUrl,
-                        modifier = Modifier.padding(
-                            top = Waddle.space.md,
-                            bottom = Waddle.space.xs,
-                            start = Waddle.space.xs,
-                        ),
-                    )
+                    is RoomListItem.GroupHeading -> Column {
+                        SpaceTitle(
+                            name = item.name ?: stringResource(R.string.rooms_group_other),
+                            count = item.count,
+                            avatarUrl = item.avatarUrl,
+                            modifier = Modifier.padding(
+                                top = Waddle.space.md,
+                                bottom = Waddle.space.xs,
+                                start = Waddle.space.xs,
+                            ),
+                        )
+                        item.bannerUrl?.let { SpaceBanner(it, Modifier.padding(bottom = Waddle.space.xs)) }
+                    }
                     is RoomListItem.Row -> Column(
                         Modifier
                             .animateItem()

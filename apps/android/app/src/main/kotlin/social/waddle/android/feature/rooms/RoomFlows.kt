@@ -85,7 +85,7 @@ private const val STANDALONE_SPACE_ID = "standalone"
 
 private fun homeSpacesOf(spaces: List<WaddleSpace>): Map<String, HomeSpace> = spaces
     .filter { it.id != STANDALONE_SPACE_ID && it.name.isNotBlank() }
-    .associate { it.id to HomeSpace(it.id, it.name, it.avatarUrl) }
+    .associate { it.id to HomeSpace(it.id, it.name, it.avatarUrl, it.bannerUrl) }
 
 /**
  * Whether the account's server advertises a feature, asked again on each
