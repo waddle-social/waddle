@@ -152,6 +152,26 @@ pub struct Listing {
     pub loose_rooms: Vec<ListedRoom>,
 }
 
+/// The account's own server's Spaces, from browsing its domain, in the
+/// shape the sidebar groups by. A Space whose rooms could not be read
+/// lists none.
+pub fn spaces_of_listing(listing: &Listing) -> Vec<Followed> {
+    listing
+        .spaces
+        .iter()
+        .map(|space| Followed {
+            key: space.key.clone(),
+            name: space.title.clone(),
+            rooms: space
+                .rooms
+                .iter()
+                .flatten()
+                .map(|room| bare(&room.jid))
+                .collect(),
+        })
+        .collect()
+}
+
 /// What the account already has, so the listing can say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Known {
@@ -493,8 +513,15 @@ pub enum Tier {
 /// Where a conversation sits in the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Section {
-    /// This server's rooms and group chats.
+    /// This server's rooms no Space lists, and its group chats.
     Rooms,
+    /// This server's rooms under the Space that lists them (the account's
+    /// own server: the Server → Space → Channel hierarchy).
+    Home {
+        server: String,
+        space: SpaceKey,
+        label: String,
+    },
     /// Rooms hosted on another server: under the server, then the Space
     /// that lists them. `space` is `None` for rooms no followed Space
     /// lists.
@@ -524,12 +551,27 @@ pub fn is_remote(jid: &str, home: &str) -> bool {
     server_domain_for_host(jid_domain(jid)) != server_domain_for_host(home)
 }
 
-/// The section of a conversation. `home` is the account's own domain.
-pub fn section_of(tier: Tier, jid: &str, home: &str, followed: &[Followed]) -> Section {
+/// The section of a conversation. `home` is the account's own domain;
+/// `home_spaces` its own server's Spaces with their rooms, `followed` the
+/// Spaces followed on other servers.
+pub fn section_of(
+    tier: Tier,
+    jid: &str,
+    home: &str,
+    home_spaces: &[Followed],
+    followed: &[Followed],
+) -> Section {
     match tier {
         Tier::Direct => Section::Direct,
         Tier::GroupChat => Section::Rooms,
-        Tier::Room if !is_remote(jid, home) => Section::Rooms,
+        Tier::Room if !is_remote(jid, home) => match space_of(jid, home_spaces) {
+            Some(space) => Section::Home {
+                server: server_domain_for_host(home),
+                space: space.key.clone(),
+                label: space.title(),
+            },
+            None => Section::Rooms,
+        },
         Tier::Room => {
             let server = server_domain_for_host(jid_domain(jid));
             match space_of(jid, followed) {
@@ -552,7 +594,9 @@ type OrderKey = (u8, String, u8, String);
 
 fn order_key(section: &Section) -> OrderKey {
     match section {
-        Section::Rooms => (0, String::new(), 0, String::new()),
+        // The own server's Spaces (by title), then the rooms in none.
+        Section::Home { label, .. } => (0, String::new(), 0, label.to_lowercase()),
+        Section::Rooms => (0, String::new(), 1, String::new()),
         Section::Remote {
             server,
             space,
@@ -604,6 +648,17 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
             subheading: None,
             server: false,
         }),
+        Section::Home { server, label, .. } => {
+            let new_server = !matches!(
+                previous,
+                Some(Section::Home { server: before, .. }) if before == server
+            );
+            Some(Header {
+                heading: new_server.then(|| server.clone()),
+                subheading: Some(label.clone()),
+                server: new_server,
+            })
+        }
         Section::Remote { server, label, .. } => {
             let new_server = !matches!(
                 previous,
@@ -1008,7 +1063,7 @@ mod tests {
             &["chat@muc.waddle.social"],
         )];
         let home = "rawkode.chat";
-        let at = |tier, jid| section_of(tier, jid, home, &follows);
+        let at = |tier, jid| section_of(tier, jid, home, &[], &follows);
         assert_eq!(at(Tier::Room, "dev@muc.rawkode.chat"), Section::Rooms);
         assert_eq!(at(Tier::GroupChat, "g@muc.rawkode.chat"), Section::Rooms);
         assert_eq!(at(Tier::Direct, "bob@rawkode.chat"), Section::Direct);
@@ -1027,6 +1082,104 @@ mod tests {
                 space: None,
                 label: "Channels".into(),
             }
+        );
+    }
+
+    #[test]
+    fn a_browse_of_the_own_domain_becomes_its_spaces() {
+        let listing = Listing {
+            domain: "rawkode.chat".into(),
+            spaces: vec![
+                ListedSpace {
+                    key: key("spaces.rawkode.chat", "studio"),
+                    title: Some("Studio".into()),
+                    description: None,
+                    rooms: Some(vec![room("General@muc.rawkode.chat", None, true)]),
+                },
+                ListedSpace {
+                    key: key("spaces.rawkode.chat", "dark"),
+                    title: None,
+                    description: None,
+                    rooms: None,
+                },
+            ],
+            loose_rooms: vec![],
+        };
+        let spaces = spaces_of_listing(&listing);
+        assert_eq!(spaces[0].title(), "Studio");
+        assert_eq!(spaces[0].rooms, ["general@muc.rawkode.chat"]);
+        assert_eq!(spaces[1].title(), "dark");
+        assert!(spaces[1].rooms.is_empty());
+    }
+
+    #[test]
+    fn the_own_servers_rooms_group_under_its_spaces() {
+        let home_spaces = [
+            followed(
+                "spaces.rawkode.chat",
+                "studio",
+                Some("Studio"),
+                &["general@muc.rawkode.chat"],
+            ),
+            followed(
+                "spaces.rawkode.chat",
+                "ops",
+                Some("Ops"),
+                &["alerts@muc.rawkode.chat"],
+            ),
+        ];
+        let follows = [followed(
+            "spaces.waddle.social",
+            "general",
+            Some("General"),
+            &["chat@muc.waddle.social"],
+        )];
+        let home = "rawkode.chat";
+        let at = |tier, jid| section_of(tier, jid, home, &home_spaces, &follows);
+        let studio = Section::Home {
+            server: "rawkode.chat".into(),
+            space: key("spaces.rawkode.chat", "studio"),
+            label: "Studio".into(),
+        };
+        assert_eq!(at(Tier::Room, "GENERAL@muc.rawkode.chat"), studio);
+        // A room no Space lists, and a group chat, stay under "Rooms".
+        assert_eq!(at(Tier::Room, "misc@muc.rawkode.chat"), Section::Rooms);
+        assert_eq!(at(Tier::GroupChat, "g@muc.rawkode.chat"), Section::Rooms);
+
+        let mut items: Vec<(Tier, &str)> = vec![
+            (Tier::Direct, "bob@rawkode.chat"),
+            (Tier::Room, "chat@muc.waddle.social"),
+            (Tier::Room, "misc@muc.rawkode.chat"),
+            (Tier::Room, "general@muc.rawkode.chat"),
+            (Tier::Room, "alerts@muc.rawkode.chat"),
+        ];
+        sort_by_section(&mut items, |(tier, jid)| at(*tier, jid));
+        let order: Vec<&str> = items.iter().map(|(_, jid)| *jid).collect();
+        assert_eq!(
+            order,
+            [
+                "alerts@muc.rawkode.chat",
+                "general@muc.rawkode.chat",
+                "misc@muc.rawkode.chat",
+                "chat@muc.waddle.social",
+                "bob@rawkode.chat",
+            ]
+        );
+
+        let ops = at(Tier::Room, "alerts@muc.rawkode.chat");
+        let heading = |header: Option<Header>| header.map(|h| (h.heading, h.subheading, h.server));
+        // The own server's heading starts its first Space only.
+        assert_eq!(
+            heading(header_for(&ops, None)),
+            Some((Some("rawkode.chat".into()), Some("Ops".into()), true))
+        );
+        assert_eq!(
+            heading(header_for(&studio, Some(&ops))),
+            Some((None, Some("Studio".into()), false))
+        );
+        assert_eq!(
+            heading(header_for(&Section::Rooms, Some(&studio))),
+            Some((Some("Rooms".into()), None, false))
         );
     }
 
@@ -1054,7 +1207,7 @@ mod tests {
             (Tier::Room, "z@muc.b.example"),
         ];
         sort_by_section(&mut items, |(tier, jid)| {
-            section_of(*tier, jid, home, &follows)
+            section_of(*tier, jid, home, &[], &follows)
         });
         let order: Vec<&str> = items.iter().map(|(_, jid)| *jid).collect();
         assert_eq!(

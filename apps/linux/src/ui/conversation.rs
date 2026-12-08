@@ -21,6 +21,7 @@ use std::time::Instant;
 use super::images::{self, ImageState};
 use super::{avatar, WaddleWindow};
 use crate::attachments;
+use crate::remote_servers as remote;
 use crate::session::{self, Arrival, Conversation, Flavor, Kind, SessionEvent};
 use crate::settings::MessageOrder;
 
@@ -427,11 +428,13 @@ impl WaddleWindow {
         self.revalidate_avatars();
         let window = self.clone();
         glib::MainContext::default().spawn_local(async move {
-            let ((rooms, members_only), inbox, (bookmarks, directs), followed) = tokio::join!(
+            let home = session.me.bare.domain().to_string();
+            let ((rooms, members_only), inbox, (bookmarks, directs), followed, home_listing) = tokio::join!(
                 session.rooms(),
                 session.inbox(),
                 session.notify_bookmarks(),
-                session.followed_spaces()
+                session.followed_spaces(),
+                session.browse_server(&home)
             );
             let imp = window.imp();
             if imp.generation.get() != generation
@@ -442,6 +445,11 @@ impl WaddleWindow {
             }
             if let Ok(followed) = followed {
                 window.set_followed(followed);
+            }
+            // The own server's Spaces group its rooms; a server that lists
+            // none leaves them under "Rooms".
+            if let Ok(listing) = home_listing {
+                window.set_home_spaces(remote::spaces_of_listing(&listing));
             }
             for room in rooms.iter().filter(|room| room.autojoin) {
                 window.ensure_room_joined(room);
