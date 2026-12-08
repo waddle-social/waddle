@@ -52,7 +52,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jid::{BareJid, FullJid};
+use jid::BareJid;
 use kameo::actor::WeakActorRef;
 use tokio::sync::mpsc;
 use waddle_xmpp::muc::room_actor::{
@@ -105,6 +105,7 @@ pub(crate) fn install(state: &WebSocketState) {
         rooms: state.deps.protocol.room_registry.downgrade(),
         connections: Arc::clone(&state.deps.protocol.connection_registry),
         sfu: state.deps.protocol.sfu.clone(),
+        app_state: Arc::downgrade(&state.deps.app_state),
         effects: state.deps.protocol.room_effect_arm_supervisor.clone(),
     };
     runtime.spawn(run(sweep, pending));
@@ -119,6 +120,7 @@ pub(crate) async fn sweep_room_for_test(state: &WebSocketState, room: &BareJid) 
         rooms: state.deps.protocol.room_registry.downgrade(),
         connections: Arc::clone(&state.deps.protocol.connection_registry),
         sfu: state.deps.protocol.sfu.clone(),
+        app_state: Arc::downgrade(&state.deps.app_state),
         effects: state.deps.protocol.room_effect_arm_supervisor.clone(),
     }
     .room(room)
@@ -130,6 +132,7 @@ struct Sweep {
     rooms: WeakActorRef<RoomRegistryActor>,
     connections: Arc<ConnectionRegistry>,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
+    app_state: std::sync::Weak<crate::server::state::AppState>,
     effects: RoomEffectArmSupervisor,
 }
 
@@ -312,20 +315,33 @@ impl Sweep {
                 u64::try_from(removed_by_moderation.len()).unwrap_or(u64::MAX),
             );
         }
+        let app_state = self.app_state.upgrade();
+        let manager = app_state
+            .as_ref()
+            .and_then(|state| state.call_binding_manager());
         match outbox_reservation {
             // The actor committed the effects with the change; the outbox
             // delivers them, on whichever replica holds each session.
             Some(reservation) => {
-                end_media(self.sfu.as_ref(), room, &removed_by_moderation);
+                let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+                    manager,
+                    self.sfu.as_ref(),
+                    room,
+                    &removed_by_moderation,
+                    &[],
+                )
+                .await;
                 self.effects.spawn_reservation_drain(reservation);
             }
             None => {
-                crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
+                let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+                    manager,
                     self.sfu.as_ref(),
                     room,
                     &removed_by_moderation,
                     &voice_changes,
-                );
+                )
+                .await;
                 for (recipient, presence) in presence_updates {
                     let _ = self
                         .connections
@@ -448,15 +464,4 @@ async fn ask<T, E>(reply: impl std::future::IntoFuture<Output = Result<T, E>>) -
         .await
         .ok()
         .and_then(Result::ok)
-}
-
-fn end_media(sfu: Option<&Arc<dyn waddle_sfu::SfuService>>, room: &BareJid, removed: &[FullJid]) {
-    let Some(sfu) = sfu else {
-        return;
-    };
-    for session in removed {
-        crate::server::routes::websocket::muc_call_sfu::unregister_participant_via_sfu_ungated(
-            sfu, room, session,
-        );
-    }
 }

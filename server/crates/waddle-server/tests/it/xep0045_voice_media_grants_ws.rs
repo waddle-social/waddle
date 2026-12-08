@@ -296,8 +296,11 @@ async fn non_occupant_join_webhook_evicts_from_the_call() {
 
     // A full JID that is NOT an occupant of the room: the local actor
     // answers authoritatively, so this join must end in eviction.
+    // Establish the durable room binding first. An unrelated, unbound
+    // provider event must never select an SFU or create a binding.
+    let attributes = issued_media_attributes(&mut alice, &room).await;
     let ghost = format!("{ALICE}@{DOMAIN}/never-joined");
-    post_participant_joined(&server, &mock, &room, &ghost, None).await;
+    post_participant_joined(&server, &mock, &room, &ghost, Some(&attributes)).await;
 
     await_admin_call(
         &mock,

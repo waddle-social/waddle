@@ -21,6 +21,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "attachments",
     "auth_identities",
     "blocking_list",
+    "call_sfu_bindings",
+    "call_sfu_providers",
     "call_teardown_outbox",
     "channel_space_links",
     "channels",
@@ -412,6 +414,9 @@ const TENANT_BASELINE_V3_SQL: &str = include_str!("fixtures/tenant_baseline_v3.s
 /// recorded the PubSub items a tenant took (`pubsub_item_moves`).
 const TENANT_BASELINE_V4_SQL: &str = include_str!("fixtures/tenant_baseline_v4.sql");
 
+/// The baseline as stamped version 5, before durable call bindings.
+const TENANT_BASELINE_V5_SQL: &str = include_str!("fixtures/tenant_baseline_v5.sql");
+
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
 async fn schema_shape(db: &TenantDb) -> Vec<String> {
@@ -589,4 +594,284 @@ async fn a_version_four_database_migrates_to_the_current_baseline() {
         "the node's items survive and no move is recorded",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_version_five_database_migrates_to_durable_call_bindings() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v5.db");
+    build_template(&old, TENANT_BASELINE_V5_SQL, 5)
+        .await
+        .expect("v5 template");
+    let old_db = TenantDb::open(&old, TenantDbOptions::default())
+        .await
+        .expect("v5 database");
+    old_db
+        .execute(
+            "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
+            tenant_params![],
+        )
+        .await
+        .expect("existing v5 data");
+    // The v6 outbox target constraint requires a table rebuild: preserve
+    // all pre-existing work, including in-progress claim and retry state.
+    old_db.execute(
+        "INSERT INTO call_teardown_outbox (intent_id,call_id,room_jid,room_sid,action,status,attempt_count,last_error,next_attempt_at_ms,claimed_at_ms,claim_token,created_at_ms,updated_at_ms) VALUES ('legacy','room@muc.example','room@muc.example','room-sid','muji_room_sweep','in-progress',2,'retry',30,40,'claim',10,20)",
+        tenant_params![],
+    ).await.expect("v5 outbox row");
+    let old_values = old_db
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy'",
+            tenant_params![],
+        )
+        .await
+        .expect("read v5 row")
+        .remove(0)
+        .into_values();
+    old_db.close().await.expect("close v5");
+    let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let migrated = TenantDb::open(&old, opts).await.expect("migrate v5");
+    let (fresh, other) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
+    assert_eq!(count(&migrated, "channels").await, 1);
+    assert_eq!(count(&migrated, "call_sfu_providers").await, 0);
+    assert_eq!(count(&migrated, "call_sfu_bindings").await, 0);
+    let rebuilt = migrated
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy'",
+            tenant_params![],
+        )
+        .await
+        .expect("rebuilt outbox")
+        .remove(0);
+    assert_eq!(&rebuilt.values()[..old_values.len()], old_values.as_slice());
+    assert_eq!(rebuilt.len(), old_values.len() + 2);
+    assert_eq!(
+        rebuilt.opt_text(old_values.len()).expect("binding id"),
+        None
+    );
+    assert_eq!(
+        rebuilt
+            .opt_i64(old_values.len() + 1)
+            .expect("admission marker"),
+        None
+    );
+    migrated.close().await.expect("close migrated");
+    fresh.close().await.expect("close fresh");
+    other.close().await.expect("close other");
+}
+
+#[tokio::test]
+async fn room_sweep_without_sid_requires_both_durable_binding_and_admission_fence() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _) = two_tenants(&dir).await;
+    let insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,room_jid,room_sid,binding_id,expected_admission_ms,action,status,created_at_ms,updated_at_ms) VALUES (?1,'room@muc.example','room@muc.example',?2,?3,?4,'muji_room_sweep','queued',10,10)";
+    db.execute(
+        insert,
+        tenant_params!["legacy", Some("room-sid"), None::<&str>, None::<i64>],
+    )
+    .await
+    .expect("legacy SID sweep");
+    db.execute(
+        insert,
+        tenant_params!["terminal", None::<&str>, Some("binding"), Some(10_i64)],
+    )
+    .await
+    .expect("attributed terminal sweep without SID");
+    assert!(db
+        .execute(
+            insert,
+            tenant_params!["missing-binding", None::<&str>, None::<&str>, Some(10_i64)]
+        )
+        .await
+        .is_err());
+    assert!(db
+        .execute(
+            insert,
+            tenant_params![
+                "missing-admission",
+                None::<&str>,
+                Some("binding"),
+                None::<i64>
+            ]
+        )
+        .await
+        .is_err());
+    assert_eq!(count(&db, "call_teardown_outbox").await, 2);
+}
+
+#[tokio::test]
+async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, other) = two_tenants(&dir).await;
+    let provider = "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms, drain_deadline_ms) VALUES (?1, 'shared', ?2, 'key', ?3, 10, ?4)";
+    db.execute(
+        provider,
+        tenant_params!["a", "wss://a.example/", "accepting", None::<i64>],
+    )
+    .await
+    .expect("first active provider");
+    let replace_provider = provider.replacen("INSERT INTO", "INSERT OR REPLACE INTO", 1);
+    for (id, endpoint, state) in [
+        ("a", "wss://replacement.example/", "accepting"),
+        ("b", "wss://a.example/", "retired"),
+        ("b", "wss://replacement.example/", "accepting"),
+    ] {
+        assert!(
+            db.execute(
+                &replace_provider,
+                tenant_params![id, endpoint, state, None::<i64>]
+            )
+            .await
+            .is_err(),
+            "replacement must not erase a durable provider: {id}, {endpoint}, {state}"
+        );
+    }
+    assert_eq!(count(&db, "call_sfu_providers").await, 1);
+    assert!(
+        db.execute(
+            provider,
+            tenant_params!["b", "wss://b.example/", "accepting", None::<i64>]
+        )
+        .await
+        .is_err(),
+        "two accepting providers"
+    );
+    assert!(
+        db.execute(
+            provider,
+            tenant_params!["b", "wss://b.example/", "draining", None::<i64>]
+        )
+        .await
+        .is_err(),
+        "drain without deadline"
+    );
+    db.execute(
+        provider,
+        tenant_params!["b", "wss://b.example/", "draining", Some(50_i64)],
+    )
+    .await
+    .expect("draining provider");
+    assert!(db.execute("UPDATE OR REPLACE call_sfu_providers SET state='accepting', drain_deadline_ms=NULL WHERE provider_id='b'", tenant_params![]).await.is_err(), "replacement update cannot erase the accepting provider");
+    assert!(
+        db.execute(
+            provider,
+            tenant_params!["c", "wss://a.example/", "retired", None::<i64>]
+        )
+        .await
+        .is_err(),
+        "duplicate provider identity"
+    );
+    assert!(db.execute(
+        "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, turn_host, turn_shared_secret_file, state, created_at_ms) VALUES ('c', 'dedicated', 'wss://a.example/', 'dedicated-key', 'api-file', 'turn.example', 'turn-file', 'retired', 10)",
+        tenant_params![]
+    ).await.is_err(), "the same physical endpoint cannot be both shared and dedicated");
+
+    let binding = "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES (?1, 'room@muc.example', ?2, 10, 10)";
+    db.execute(binding, tenant_params!["first", "a"])
+        .await
+        .expect("call binding");
+    db.execute(
+        "UPDATE call_sfu_bindings SET last_admitted_at_ms=11 WHERE binding_id='first'",
+        tenant_params![],
+    )
+    .await
+    .expect("admission marker advances");
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET last_admitted_at_ms=10 WHERE binding_id='first'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "admission marker cannot rewind"
+    );
+    let replace_binding = binding.replacen("INSERT INTO", "INSERT OR REPLACE INTO", 1);
+    for (id, provider_id) in [("first", "b"), ("second", "b")] {
+        assert!(
+            db.execute(&replace_binding, tenant_params![id, provider_id])
+                .await
+                .is_err(),
+            "replacement must not erase an active incarnation: {id}"
+        );
+    }
+    assert!(
+        db.execute(binding, tenant_params!["second", "b"])
+            .await
+            .is_err(),
+        "two active incarnations"
+    );
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET provider_id='b' WHERE binding_id='first'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "an active binding must not move"
+    );
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=20 WHERE binding_id='first'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "end missing reason"
+    );
+    db.execute("UPDATE call_sfu_bindings SET ended_at_ms=20, end_reason='completed' WHERE binding_id='first'", tenant_params![]).await.expect("valid end");
+    assert!(
+        db.execute(&replace_binding, tenant_params!["first", "b"])
+            .await
+            .is_err(),
+        "replacement must not rewrite a terminal incarnation"
+    );
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET end_reason='sfu_failed' WHERE binding_id='first'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "terminal record is immutable"
+    );
+    db.execute(binding, tenant_params!["second", "b"])
+        .await
+        .expect("room name reused");
+    db.execute(
+        "UPDATE call_sfu_bindings SET observed_room_sid='second-room' WHERE binding_id='second'",
+        tenant_params![],
+    )
+    .await
+    .expect("observe room");
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET observed_room_sid='stale-room' WHERE binding_id='second'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "the room SID proof cannot be overwritten"
+    );
+    db.execute(
+        "UPDATE call_sfu_bindings SET termination_requested_at_ms=50 WHERE binding_id='second'",
+        tenant_params![],
+    )
+    .await
+    .expect("request drain");
+    assert!(db.execute("UPDATE call_sfu_bindings SET termination_requested_at_ms=NULL WHERE binding_id='second'", tenant_params![]).await.is_err(), "a committed drain fence cannot be removed");
+    assert!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=51 WHERE binding_id='second'",
+            tenant_params![]
+        )
+        .await
+        .is_err(),
+        "a committed drain fence cannot be moved"
+    );
+    assert!(db.execute("UPDATE call_sfu_bindings SET ended_at_ms=51, end_reason='completed' WHERE binding_id='second'", tenant_params![]).await.is_err(), "drain terminal reason is fixed");
+    db.execute("UPDATE call_sfu_bindings SET ended_at_ms=51, end_reason='sfu_drained' WHERE binding_id='second'", tenant_params![]).await.expect("confirm drain");
+    assert_eq!(count(&db, "call_sfu_bindings").await, 2);
+    assert_eq!(count(&other, "call_sfu_providers").await, 0);
+    assert_eq!(count(&other, "call_sfu_bindings").await, 0);
 }

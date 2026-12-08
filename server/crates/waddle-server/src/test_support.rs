@@ -124,6 +124,183 @@ pub async fn websocket_state() -> Arc<WebSocketState> {
     .await
 }
 
+/// An in-process WebSocket fixture wired to the same strict Jingle binding
+/// manager as production, with the owning tenant's baseline DB services
+/// installed before dispatchers are built. Provider I/O is supplied by the
+/// integration suite's LiveKit test adapter; no deployment secrets are read.
+#[cfg(feature = "test-support")]
+pub async fn websocket_state_with_durable_calls(
+    descriptor: crate::call_binding::ProviderDescriptor,
+    provider: Arc<waddle_sfu::TenantSfu>,
+    manifest: &crate::server::tenancy_bootstrap::TenantManifestSpec,
+    secrets_dir: Option<std::path::PathBuf>,
+) -> (
+    Arc<WebSocketState>,
+    crate::db::Database,
+    Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
+    let database = crate::db::Database::in_memory("global")
+        .await
+        .expect("fixture DB");
+    websocket_state_with_durable_calls_on_database(
+        descriptor,
+        provider,
+        manifest,
+        secrets_dir,
+        database,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+}
+
+/// The same strict binding fixture over an explicitly opened tenant database.
+/// This allows a cold manager/router/dispatcher restart with a new database
+/// owner thread and a caller-selected drain deadline, without global env edits.
+#[cfg(feature = "test-support")]
+pub async fn websocket_state_with_durable_calls_on_database(
+    descriptor: crate::call_binding::ProviderDescriptor,
+    provider: Arc<waddle_sfu::TenantSfu>,
+    manifest: &crate::server::tenancy_bootstrap::TenantManifestSpec,
+    secrets_dir: Option<std::path::PathBuf>,
+    database: crate::db::Database,
+    drain_max: std::time::Duration,
+) -> (
+    Arc<WebSocketState>,
+    crate::db::Database,
+    Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
+    use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    use crate::server::tenant_services::TenantServices;
+    use waddle_broker_core::identity::TenantId;
+    use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
+
+    let db_pool = Arc::new(DatabasePool::from_database(database));
+    let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
+    let tenant_id = TenantId::parse("example.com").expect("fixture tenant");
+    let domain: jid::DomainPart = tenant_id.as_str().parse().expect("fixture domain");
+    let fallback = ResolvedTenant::from_static_defaults(
+        tenant_id.clone(),
+        "https://example.com",
+        &url::Url::parse("wss://example.com/ws").expect("fixture URL"),
+        domain.clone(),
+        "muc.example.com".parse().expect("fixture MUC domain"),
+        "spaces.example.com".parse().expect("fixture Spaces JID"),
+        crate::server::tenant_admins::TenantAdmins::none(&domain),
+    )
+    .expect("fixture fallback tenant");
+    app_state.tenant_resolver = Arc::new(
+        TenantHostResolver::multi_tenant_in(
+            fallback,
+            std::slice::from_ref(manifest),
+            crate::server::tenant_sfu::TenantSfuEnvironment::new(secrets_dir),
+        )
+        .expect("fixture manifest"),
+    );
+    // Match the in-process connection domain, including the MUC registry's
+    // configured domain, rather than the AppState constructor's localhost.
+    app_state.muc_domain = "muc.example.com".parse().expect("fixture MUC domain");
+    app_state.spaces_jid = "spaces.example.com".parse().expect("fixture Spaces JID");
+    use kameo::actor::Spawn;
+    app_state.room_registry = waddle_xmpp::muc::room_registry_actor::RoomRegistryActor::spawn(
+        waddle_xmpp::muc::room_registry_actor::RoomRegistryActor::new(
+            app_state.muc_domain.to_string(),
+            app_state.occupant_id_secret.clone(),
+        )
+        .with_server_hats(app_state.server_hats.clone()),
+    );
+    app_state.rebind_tenant_runtimes();
+    let services = TenantServices::from_database(
+        db_pool.global().clone(),
+        SharedNodeIdentity::new(NodeIdentity::local()),
+    )
+    .expect("tenant baseline services");
+    let binding_database = services.db.global().clone();
+    app_state
+        .serve_tenant_services(&tenant_id, services, &|address| {
+            app_state.served_tenant_of(address)
+        })
+        .await
+        .expect("serve fixture tenant");
+    let app_state = Arc::new(app_state);
+    let provider_router = Arc::new(waddle_sfu::SfuRouter::new(
+        (*provider).clone(),
+        Arc::clone(&app_state.tenant_resolver) as Arc<dyn waddle_sfu::DedicatedSfus>,
+    ));
+    let manager = crate::call_binding_runtime::install_call_binding_manager_for_test(
+        &app_state,
+        Arc::clone(&provider_router),
+        Some((descriptor, provider)),
+        drain_max,
+    )
+    .await
+    .expect("fixture binding manager");
+    let state = create_test_websocket_state_with_ingress_factory(
+        empty_extension_manager().await,
+        TestStateOverrides {
+            db_pool: Some(db_pool),
+            app_state: Some(app_state),
+            call_sfu: Some(provider_router as Arc<dyn waddle_sfu::SfuService>),
+            ..TestStateOverrides::default()
+        },
+        || std::future::ready(None),
+    )
+    .await;
+    (state, binding_database, manager)
+}
+
+/// Start real call maintenance for an in-process WebSocket fixture, including
+/// the same notification path that production startup binds to the manager.
+#[cfg(feature = "test-support")]
+pub fn spawn_durable_call_maintenance(
+    state: &Arc<WebSocketState>,
+    manager: &Arc<crate::call_binding_runtime::CallBindingManager>,
+) -> tokio_util::sync::CancellationToken {
+    state.deps.app_state.bind_notifications(state);
+    let stop = tokio_util::sync::CancellationToken::new();
+    crate::call_binding_runtime::CallBindingManager::spawn(
+        manager,
+        stop.clone(),
+        Arc::new(std::collections::HashSet::new()),
+    );
+    stop
+}
+
+/// Mount the real LiveKit webhook route in a manager-enabled fixture.
+#[cfg(feature = "test-support")]
+pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {
+    crate::server::routes::livekit_webhook::router(state)
+}
+
+/// Access the owning tenant's room registry in an explicit claim fixture.
+#[cfg(feature = "test-support")]
+pub fn call_fixture_room_registry(
+    state: &WebSocketState,
+    room: &jid::BareJid,
+) -> kameo::actor::ActorRef<waddle_xmpp::muc::room_registry_actor::RoomRegistryActor> {
+    state.room_registry_of(room)
+}
+
+/// Drain bound teardown work at an explicit time so ownership deferral
+/// tests can advance to the next due claim without a wall-clock sleep.
+#[cfg(feature = "test-support")]
+pub async fn drain_bound_call_teardown_at(
+    state: &WebSocketState,
+    store: &crate::call_teardown_outbox::CallTeardownOutboxStore,
+    now_ms: i64,
+) -> Result<(), crate::call_teardown_outbox::CallTeardownOutboxError> {
+    crate::call_teardown_outbox::drain_store_at(state, store, 16, now_ms)
+        .await
+        .map(|_| ())
+}
+
+#[cfg(feature = "test-support")]
+pub async fn drain_terminal_muji_at_admission(
+    state: &WebSocketState,
+    call_id: &waddle_sfu::CallId,
+) -> Result<(), crate::call_teardown_outbox::CallTeardownOutboxError> {
+    crate::call_teardown_outbox::drain_terminal_muji_for_call(state, call_id).await
+}
+
 /// Build the production push display-name resolver over a test server's state.
 pub fn published_push_display_name_resolver(
     state: &Arc<WebSocketState>,
@@ -686,6 +863,60 @@ pub async fn dispatch_bound_iq(
     )
     .await
     .into_serialized_frames()
+}
+
+/// Bound synthetic connection preserving its connection registry ownership and
+/// MUC occupancy generation across production frame-handler calls. Unlike
+/// `dispatch_bound_iq`, this can join a room and act on the same occupant.
+#[cfg(feature = "test-support")]
+pub struct DurableCallTestConnection {
+    state: Arc<WebSocketState>,
+    bound: jid::FullJid,
+    conn: crate::server::routes::websocket::WsConnState,
+    lifecycle: crate::node_lifecycle::NodeLifecycle,
+    _receiver: tokio::sync::mpsc::Receiver<waddle_xmpp::registry::OutboundStanza>,
+}
+
+#[cfg(feature = "test-support")]
+impl DurableCallTestConnection {
+    pub async fn bind(state: Arc<WebSocketState>, bound: jid::FullJid) -> Self {
+        use crate::server::routes::websocket::WsConnState;
+        let (sender, receiver) = tokio::sync::mpsc::channel(64);
+        let mut conn =
+            WsConnState::new_for_connection_ref(waddle_xmpp::ownership::ConnectionRef::fresh(
+                waddle_xmpp::ownership::NodeLeaseIdentity::local_process(),
+            ));
+        conn.phase = waddle_xmpp::protocol::ConnectionPhase::ready(bound.clone(), false);
+        let localpart = bound.node().map_or("", |node| node.as_str());
+        conn.authenticated_session = Some(crate::auth::Session::new(
+            bound.to_bare().as_str(),
+            localpart,
+            localpart,
+        ));
+        conn.registry_owner = Some(register_test_connection(&state, &bound, sender).await);
+        Self {
+            state,
+            bound,
+            conn,
+            lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
+            _receiver: receiver,
+        }
+    }
+
+    pub async fn dispatch(&mut self, element: minidom::Element) -> Vec<String> {
+        let permit = self.lifecycle.admit().expect("serving permit");
+        let stop = self.state.deps.shutdown.stop_token();
+        crate::server::routes::websocket::handle_xmpp_frame_with_admission(
+            &String::from(&element),
+            self.bound.domain().as_str(),
+            &self.state,
+            &mut self.conn,
+            &permit,
+            &stop,
+        )
+        .await
+        .into_serialized_frames()
+    }
 }
 
 /// The replies the pre-interpreter message path answers `message`, sent by

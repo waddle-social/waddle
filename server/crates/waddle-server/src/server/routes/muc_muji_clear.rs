@@ -9,12 +9,17 @@
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
+use crate::call_teardown_outbox::{CallTeardownJob, CallTeardownOutboxStore};
 use jid::{BareJid, FullJid};
 use tracing::{debug, warn};
-use waddle_sfu::{ObservedCallSids, TeardownDisposition};
+use waddle_sfu::{CallBindingId, CallId, ObservedCallSids, TeardownDisposition};
 use waddle_xmpp::muc::build_occupant_presence;
 use waddle_xmpp::muc::room_actor::{
-    ClearMujiPresence, ClearMujiPresenceOutcome, GetSnapshot, MujiPresenceUpdateOutcome,
+    ClearMujiPresence, ClearMujiPresenceGuardedAsync, ClearMujiPresenceOutcome,
+    GetActiveMujiSessions, GetSnapshot, MujiPresenceUpdateOutcome,
+};
+use waddle_xmpp::muc::room_registry_actor::{
+    GetTerminalMujiRoomAuthority, RoomRegistryActor, TerminalMujiRoomAuthority,
 };
 use waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped;
 use waddle_xmpp::xep::xep0272::Muji;
@@ -37,22 +42,207 @@ pub(crate) enum WebhookEffectOutcome {
     Permanent(&'static str),
 }
 
+/// Obtain the authoritative incarnation before touching the SFU, without
+/// creating a call as a side effect of a departure.
+#[cfg(test)]
+pub(crate) async fn resolve_effect_binding(
+    state: &WebSocketState,
+    call_id: &CallId,
+) -> Result<Option<CallBindingId>, WebhookEffectOutcome> {
+    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+        return Ok(None);
+    };
+    match manager.resolve_existing(call_id).await {
+        Ok(Some(binding)) => Ok(Some(binding.id)),
+        Ok(None) => Err(WebhookEffectOutcome::Stale),
+        Err(error) => {
+            warn!(%call_id, %error, "call binding unavailable for existing effect");
+            Err(WebhookEffectOutcome::Retryable("call_binding_unavailable"))
+        }
+    }
+}
+
+/// Check the exact incarnation captured by the producer. Unlike resolving by
+/// room name again, a stale asynchronous effect cannot select a successor.
+fn binding_is_current(
+    state: &WebSocketState,
+    call_id: &CallId,
+    binding_id: Option<CallBindingId>,
+) -> bool {
+    match state.deps.app_state.call_binding_manager() {
+        Some(manager) => binding_id.is_some() && manager.router().binding_id(call_id) == binding_id,
+        None => binding_id.is_none(),
+    }
+}
+
+/// An already terminalized room owes only its old XMPP advertisement
+/// cleanup. Never access the SFU: the original provider may be retired,
+/// and a new binding of the same room name may exist.
+pub(crate) async fn clear_terminal_muji_room(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    binding_id: CallBindingId,
+    store: &CallTeardownOutboxStore,
+    job: &CallTeardownJob,
+) -> WebhookEffectOutcome {
+    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+        return WebhookEffectOutcome::Stale;
+    };
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+        return WebhookEffectOutcome::Permanent("invalid_call_id");
+    };
+    let exact_terminal = match manager.binding(&call_id, binding_id).await {
+        Ok(Some(binding)) => binding.end.is_some(),
+        Ok(None) => false,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+    };
+    if !exact_terminal {
+        return WebhookEffectOutcome::Stale;
+    }
+    let no_successor = || async {
+        match manager.resolve_existing(&call_id).await {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(WebhookEffectOutcome::Stale),
+            Err(_) => Err(WebhookEffectOutcome::Retryable("call_binding_unavailable")),
+        }
+    };
+    if let Err(outcome) = no_successor().await {
+        return outcome;
+    }
+    let registry = state.room_registry_of(room_jid);
+    let actor = match terminal_room_authority(&registry, room_jid).await {
+        TerminalMujiRoomAuthority::Local(actor) => actor,
+        TerminalMujiRoomAuthority::Absent => return WebhookEffectOutcome::Completed,
+        TerminalMujiRoomAuthority::Pending => {
+            return WebhookEffectOutcome::Retryable("room_owner_unknown")
+        }
+    };
+    let active = match actor
+        .ask(GetActiveMujiSessions)
+        .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
+        .await
+    {
+        Ok(sessions) => sessions,
+        Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
+    };
+    let snapshot = match actor
+        .ask(GetSnapshot)
+        .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
+    };
+    for session in active {
+        // Snapshot the occupancy incarnation and recheck the durable
+        // no-successor condition immediately before and after the
+        // actor mutation. A reused seat is fenced by the actor itself.
+        let Some(occupant) = snapshot.room.session_generation(&session) else {
+            continue;
+        };
+        if let Err(outcome) = no_successor().await {
+            return outcome;
+        }
+        if !matches!(terminal_room_authority(&registry, room_jid).await,
+            TerminalMujiRoomAuthority::Local(current) if current.id() == actor.id())
+        {
+            return WebhookEffectOutcome::Retryable("room_owner_changed");
+        }
+        let (store, job) = (store.clone(), job.clone());
+        let outcome = actor
+            .ask(ClearMujiPresenceGuardedAsync {
+                clear: ClearMujiPresence {
+                    sender_jid: session.clone(),
+                    occupant: Some(occupant),
+                },
+                authorize: Box::new(move || {
+                    Box::pin(
+                        async move { store.renew_terminal_muji_claim(&job).await.unwrap_or(false) },
+                    )
+                }),
+            })
+            .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
+            .await;
+        if let Err(outcome) = no_successor().await {
+            return outcome;
+        }
+        match outcome {
+            Ok(Some(ClearMujiPresenceOutcome::Updated(outcome))) => {
+                broadcast_muji_clear(state, room_jid, &session, &outcome);
+            }
+            Ok(Some(ClearMujiPresenceOutcome::Superseded)) | Ok(None) => {}
+            Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
+        }
+    }
+    // A sealed/deposed actor may refuse the clear with an ordinary empty
+    // reply. Verify both the exact owner and the absence of advertisements
+    // rather than interpreting that reply as successful cleanup.
+    if !matches!(actor.ask(GetActiveMujiSessions)
+        .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT).await,
+        Ok(sessions) if sessions.is_empty())
+        || !matches!(terminal_room_authority(&registry, room_jid).await,
+            TerminalMujiRoomAuthority::Local(current) if current.id() == actor.id())
+    {
+        return WebhookEffectOutcome::Retryable("room_cleanup_pending");
+    }
+    super::call_thread_end::maybe_broadcast_terminal_call_thread_ended(state, room_jid, binding_id)
+        .await
+}
+
+/// A local miss is not ownership evidence. Only the registry's exact
+/// claim/handoff check can distinguish an unloaded room from a remote owner.
+async fn terminal_room_authority(
+    registry: &kameo::actor::ActorRef<RoomRegistryActor>,
+    room_jid: &BareJid,
+) -> TerminalMujiRoomAuthority {
+    registry
+        .ask(GetTerminalMujiRoomAuthority {
+            room_jid: room_jid.clone(),
+        })
+        .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
+        .await
+        .unwrap_or(TerminalMujiRoomAuthority::Pending)
+}
+
 /// The SFU ghost sweep has already removed its exact registration. This path
 /// only repairs the actor advertisement; repeating SFU departure bookkeeping
 /// after an await could revoke a newly published successor's credentials.
+#[cfg(test)]
 pub(crate) async fn clear_muji_presence_only(
     state: &WebSocketState,
     room_jid: &BareJid,
     full_jid: &FullJid,
 ) -> WebhookEffectOutcome {
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+        return WebhookEffectOutcome::Permanent("invalid_call_id");
+    };
+    let binding_id = match resolve_effect_binding(state, &call_id).await {
+        Ok(binding_id) => binding_id,
+        Err(outcome) => return outcome,
+    };
+    clear_muji_presence_only_bound(state, room_jid, full_jid, binding_id).await
+}
+
+pub(crate) async fn clear_muji_presence_only_bound(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    full_jid: &FullJid,
+    binding_id: Option<CallBindingId>,
+) -> WebhookEffectOutcome {
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
         return WebhookEffectOutcome::Retryable("sfu_unavailable");
     };
-    let Ok(call_id) = waddle_sfu::CallId::try_new(room_jid.to_string()) else {
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
         return WebhookEffectOutcome::Permanent("invalid_call_id");
     };
+    if !binding_is_current(state, &call_id, binding_id) {
+        return WebhookEffectOutcome::Stale;
+    }
     let identity = waddle_sfu::Identity::from_jid(full_jid.clone());
-    let registration_exists = || sfu.has_call_participant(&call_id, &identity);
+    let registration_exists = || {
+        !binding_is_current(state, &call_id, binding_id)
+            || sfu.has_call_participant(&call_id, &identity)
+    };
     if registration_exists() {
         return WebhookEffectOutcome::Stale;
     }
@@ -61,7 +251,10 @@ pub(crate) async fn clear_muji_presence_only(
         .protocol
         .call_teardown_executor
         .as_ref()
-        .map(|executors| executors.for_call(&call_id))
+        .and_then(|executors| match binding_id {
+            Some(id) => executors.for_binding(&call_id, id),
+            None => executors.for_call(&call_id),
+        })
     else {
         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
     };
@@ -152,9 +345,11 @@ pub(crate) async fn enqueue_muji_presence_clear_only(
     state: &WebSocketState,
     room_jid: &BareJid,
     departed: &FullJid,
+    binding_id: Option<CallBindingId>,
 ) -> Result<(), CallTeardownOutboxError> {
     let call_id = waddle_sfu::CallId::try_new(room_jid.to_string())?;
     let intent = CallTeardownIntent {
+        binding_id,
         call_id,
         target: TeardownTarget::MujiPresenceClearOnly {
             room_jid: room_jid.clone(),
@@ -166,19 +361,8 @@ pub(crate) async fn enqueue_muji_presence_clear_only(
         room_sid: None,
         session: None,
     };
-    if let Err(error) = state
-        .deps
-        .protocol
-        .call_teardown_outbox
-        .enqueue(intent.clone())
-        .await
-    {
+    if let Err(error) = crate::call_teardown_outbox::enqueue_for_call(state, intent).await {
         warn!(room = %room_jid, %error, "failed to persist actor-only Muji clear; retaining the same cleanup responsibility");
-        state
-            .deps
-            .protocol
-            .call_teardown_persistence
-            .retry_batch(vec![intent]);
         return Err(error);
     }
     Ok(())
@@ -188,6 +372,7 @@ pub(crate) async fn enqueue_muji_presence_clear_only(
 /// the leave marker to remaining occupants. Idempotent: a participant
 /// already cleared via presence-update returns `Ok(None)` and skips
 /// the broadcast.
+#[cfg(test)]
 pub(crate) async fn clear_muji_presence_for_departure(
     state: &WebSocketState,
     room_jid: &BareJid,
@@ -197,6 +382,60 @@ pub(crate) async fn clear_muji_presence_for_departure(
     unbound: waddle_sfu::UnboundOccupantPolicy,
     session: Option<&waddle_sfu::SessionBinding>,
 ) -> WebhookEffectOutcome {
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+        return WebhookEffectOutcome::Permanent("invalid_call_id");
+    };
+    let binding_id = match resolve_effect_binding(state, &call_id).await {
+        Ok(binding_id) => binding_id,
+        Err(outcome) => return outcome,
+    };
+    clear_muji_presence_for_departure_bound(
+        state,
+        room_jid,
+        full_jid,
+        DepartureEvidence {
+            observed_sids,
+            occupant,
+            unbound,
+            session,
+            binding_id,
+        },
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DepartureEvidence<'a> {
+    pub observed_sids: Option<&'a ObservedCallSids>,
+    pub occupant: Option<waddle_xmpp_core::OccupancySessionGeneration>,
+    pub unbound: waddle_sfu::UnboundOccupantPolicy,
+    pub session: Option<&'a waddle_sfu::SessionBinding>,
+    pub binding_id: Option<CallBindingId>,
+}
+
+pub(crate) async fn clear_muji_presence_for_departure_bound(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    full_jid: &FullJid,
+    evidence: DepartureEvidence<'_>,
+) -> WebhookEffectOutcome {
+    let DepartureEvidence {
+        observed_sids,
+        occupant,
+        unbound,
+        session,
+        binding_id,
+    } = evidence;
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+        return WebhookEffectOutcome::Permanent("invalid_call_id");
+    };
+    let superseded = || {
+        !binding_is_current(state, &call_id, binding_id)
+            || session_superseded(state, room_jid, full_jid, session)
+    };
+    if superseded() {
+        return WebhookEffectOutcome::Stale;
+    }
     debug!(
         room = %room_jid,
         identity = %full_jid,
@@ -217,7 +456,7 @@ pub(crate) async fn clear_muji_presence_for_departure(
     // leave broadcast below all belong to the OLD session and must not
     // touch the new one. Webhook-driven callers pass no session and
     // keep their membership-scoped semantics.
-    if session_superseded(state, room_jid, full_jid, session) {
+    if superseded() {
         // No metric here: callers already account for `Stale` outcomes
         // (the outbox drain counts stale_dropped itself), and counting
         // at both layers double-counts one skipped cleanup.
@@ -232,19 +471,17 @@ pub(crate) async fn clear_muji_presence_for_departure(
                 identity = %full_jid,
                 "MUC room actor is absent during LiveKit departure cleanup; queueing owner-gated Muji clear"
             );
-            if enqueue_muji_presence_clear(
-                state,
-                room_jid,
-                full_jid,
-                observed_sids,
-                occupant,
-                unbound,
-                session,
-            )
-            .await
-            .is_err()
+            if superseded() {
+                return WebhookEffectOutcome::Stale;
+            }
+            if enqueue_muji_presence_clear(state, room_jid, full_jid, evidence)
+                .await
+                .is_err()
             {
                 return WebhookEffectOutcome::Retryable("teardown_outbox_enqueue_failed");
+            }
+            if superseded() {
+                return WebhookEffectOutcome::Stale;
             }
             record_participant_left(
                 state,
@@ -274,16 +511,19 @@ pub(crate) async fn clear_muji_presence_for_departure(
     // leg below is fully atomic instead, and a wrongly-cleared
     // advertisement is re-asserted by the client's next Muji presence
     // update.
-    if session_superseded(state, room_jid, full_jid, session) {
+    if superseded() {
         return WebhookEffectOutcome::Stale;
     }
-    let outcome = match actor
+    let clear = actor
         .ask(ClearMujiPresence {
             sender_jid: full_jid.clone(),
             occupant,
         })
-        .await
-    {
+        .await;
+    if superseded() {
+        return WebhookEffectOutcome::Stale;
+    }
+    let outcome = match clear {
         Ok(Some(ClearMujiPresenceOutcome::Updated(outcome))) => *outcome,
         Ok(Some(ClearMujiPresenceOutcome::Superseded)) => {
             return WebhookEffectOutcome::Stale;
@@ -334,11 +574,15 @@ async fn enqueue_muji_presence_clear(
     state: &WebSocketState,
     room_jid: &BareJid,
     full_jid: &FullJid,
-    observed_sids: Option<&ObservedCallSids>,
-    occupant: Option<waddle_xmpp_core::OccupancySessionGeneration>,
-    unbound: waddle_sfu::UnboundOccupantPolicy,
-    session: Option<&waddle_sfu::SessionBinding>,
+    evidence: DepartureEvidence<'_>,
 ) -> Result<(), CallTeardownOutboxError> {
+    let DepartureEvidence {
+        observed_sids,
+        occupant,
+        unbound,
+        session,
+        binding_id,
+    } = evidence;
     let call_id = match waddle_sfu::CallId::try_new(room_jid.to_string()) {
         Ok(call_id) => call_id,
         Err(error) => {
@@ -352,6 +596,7 @@ async fn enqueue_muji_presence_clear(
         }
     };
     let intent = CallTeardownIntent {
+        binding_id,
         call_id,
         target: TeardownTarget::MujiPresenceClear {
             room_jid: room_jid.clone(),
@@ -367,16 +612,13 @@ async fn enqueue_muji_presence_clear(
         // have no session evidence and pass None.
         session: session.cloned(),
     };
-    let store = &state.deps.protocol.call_teardown_outbox;
-    let persistence = &state.deps.protocol.call_teardown_persistence;
-    if let Err(error) = store.enqueue(intent.clone()).await {
+    if let Err(error) = crate::call_teardown_outbox::enqueue_for_call(state, intent).await {
         warn!(
             room = %room_jid,
             identity = %full_jid,
             %error,
             "failed to persist absent-room Muji clear; keeping webhook retryable and retrying asynchronously"
         );
-        persistence.retry_batch(vec![intent]);
         return Err(error);
     }
     Ok(())

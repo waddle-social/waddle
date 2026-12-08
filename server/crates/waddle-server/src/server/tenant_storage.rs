@@ -329,6 +329,9 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         if *tenant_id != self.default_tenant {
+            if let Some(manager) = self.state.call_binding_manager() {
+                manager.detach_tenant(tenant_id).await;
+            }
             let held = self.state.take_tenant_services(tenant_id);
             self.state.reconcile_tenant_runtimes();
             if let Some(services) = held {
@@ -347,6 +350,9 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
         let held = if request.tenant_id == self.default_tenant {
             None
         } else {
+            if let Some(manager) = self.state.call_binding_manager() {
+                manager.detach_tenant(&request.tenant_id).await;
+            }
             let held = self.state.take_tenant_services(&request.tenant_id);
             self.state.reconcile_tenant_runtimes();
             // Its ingress authority stops and its admitted work finishes

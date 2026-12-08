@@ -14,7 +14,7 @@ use minidom::Element;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
-use waddle_sfu::{Identity, SfuService, TurnCredential, TurnEndpoint};
+use waddle_sfu::{Identity, SfuError, SfuService, TurnCredential, TurnEndpoint};
 
 use crate::protocol::event::{OutboundEvent, StanzaContext};
 use crate::protocol::handlers::session_initiate_rate_limit::TurnCredentialRateLimit;
@@ -80,7 +80,7 @@ impl ExtDiscoHandler {
         &self,
         iq: &Iq,
         ctx: &StanzaContext<'_>,
-    ) -> Result<TurnCredential, Vec<OutboundEvent>> {
+    ) -> Result<(TurnCredential, TurnEndpoint), Vec<OutboundEvent>> {
         let requester = ctx.full_jid.to_bare();
         if let Err(exceeded) = self.turn_credential_rate_limit.check_and_record(&requester) {
             tracing::warn!(
@@ -98,10 +98,13 @@ impl ExtDiscoHandler {
             ));
         }
         let identity = Identity::from_jid(ctx.full_jid.clone());
-        match self.sfu.issue_turn_credentials(&identity) {
-            Ok(cred) => {
+        match self.sfu.issue_turn_credentials_with_endpoint(&identity) {
+            Ok((cred, endpoint)) => {
                 record_turn_credential_outcome(RequestOutcome::Success);
-                Ok(cred)
+                Ok((
+                    cred,
+                    endpoint.unwrap_or_else(|| self.fallback_turn_endpoint()),
+                ))
             }
             Err(e) => {
                 record_turn_credential_outcome(RequestOutcome::Failure);
@@ -110,11 +113,11 @@ impl ExtDiscoHandler {
                     error = %e,
                     "TURN credential mint failed"
                 );
-                Err(error_reply(
-                    iq,
-                    DefinedCondition::InternalServerError,
-                    "internal error",
-                ))
+                Err(if matches!(e, SfuError::BindingUnavailable) {
+                    unavailable_reply(iq)
+                } else {
+                    error_reply(iq, DefinedCondition::InternalServerError, "internal error")
+                })
             }
         }
     }
@@ -122,15 +125,24 @@ impl ExtDiscoHandler {
     /// Where this requester reaches TURN: its tenant's SFU when the SFU knows
     /// (a tenant with a dedicated SFU has its own host and ports), else the
     /// host of the SFU and the ports this handler was built with.
-    fn turn_endpoint(&self, ctx: &StanzaContext<'_>) -> TurnEndpoint {
+    fn turn_endpoint(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+    ) -> Result<TurnEndpoint, Vec<OutboundEvent>> {
         let identity = Identity::from_jid(ctx.full_jid.clone());
         self.sfu
-            .turn_endpoint(&identity)
-            .unwrap_or_else(|| TurnEndpoint {
-                host: self.sfu.turn_host().clone(),
-                tls_port: self.turn_tls_port,
-                udp_port: self.turn_udp_port,
-            })
+            .discover_turn_endpoint(&identity)
+            .map(|endpoint| endpoint.unwrap_or_else(|| self.fallback_turn_endpoint()))
+            .map_err(|_| unavailable_reply(iq))
+    }
+
+    fn fallback_turn_endpoint(&self) -> TurnEndpoint {
+        TurnEndpoint {
+            host: self.sfu.turn_host(),
+            tls_port: self.turn_tls_port,
+            udp_port: self.turn_udp_port,
+        }
     }
 
     fn handle_services(
@@ -159,16 +171,18 @@ impl ExtDiscoHandler {
 
         // Mint TURN credentials only when the response will include a
         // credential-bearing entry.
-        let cred = if wants(ServiceKind::Turn) || wants(ServiceKind::Turns) {
+        let (cred, endpoint) = if wants(ServiceKind::Turn) || wants(ServiceKind::Turns) {
             match self.mint_credential(iq, ctx) {
-                Ok(cred) => Some(cred),
+                Ok((cred, endpoint)) => (Some(cred), endpoint),
                 Err(reply) => return reply,
             }
         } else {
-            None
+            match self.turn_endpoint(iq, ctx) {
+                Ok(endpoint) => (None, endpoint),
+                Err(reply) => return reply,
+            }
         };
 
-        let endpoint = self.turn_endpoint(ctx);
         let host = &endpoint.host;
         let mut services: Vec<Element> = Vec::with_capacity(3);
         if let Some(cred) = &cred {
@@ -236,7 +250,10 @@ impl ExtDiscoHandler {
             );
         }
 
-        let endpoint = self.turn_endpoint(ctx);
+        let endpoint = match self.turn_endpoint(iq, ctx) {
+            Ok(endpoint) => endpoint,
+            Err(reply) => return reply,
+        };
         let host = &endpoint.host;
         let offered = [
             (ServiceKind::Turn, endpoint.udp_port),
@@ -260,10 +277,20 @@ impl ExtDiscoHandler {
             );
         }
 
-        let cred = match self.mint_credential(iq, ctx) {
+        let (cred, minted_endpoint) = match self.mint_credential(iq, ctx) {
             Ok(cred) => cred,
             Err(reply) => return reply,
         };
+        // A manifest may rotate while a client requests credentials for
+        // the previous endpoint. Never return a newly signed credential
+        // for old service coordinates; the client can refresh discovery.
+        if minted_endpoint != endpoint {
+            return error_reply(
+                iq,
+                DefinedCondition::ItemNotFound,
+                "requested service changed; refresh service discovery",
+            );
+        }
         let services = matched
             .into_iter()
             .map(|(kind, port)| build_credentials_service(kind, host, port, &cred))
@@ -292,6 +319,9 @@ impl IqHandler for ExtDiscoHandler {
                 "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
             );
         }
+        if !ctx.calls.enabled && matches!(query.name(), "services" | "credentials") {
+            return error_reply(iq, DefinedCondition::Forbidden, "calls disabled for tenant");
+        }
         match query.name() {
             "services" => self.handle_services(iq, query, ctx),
             "credentials" => self.handle_credentials(iq, query, ctx),
@@ -302,6 +332,14 @@ impl IqHandler for ExtDiscoHandler {
             ),
         }
     }
+}
+
+fn unavailable_reply(iq: &Iq) -> Vec<OutboundEvent> {
+    error_reply(
+        iq,
+        DefinedCondition::ServiceUnavailable,
+        "TURN service unavailable",
+    )
 }
 
 fn result_reply(iq: &Iq, payload: Element) -> Vec<OutboundEvent> {
@@ -327,11 +365,16 @@ fn record_turn_credential_outcome(outcome: RequestOutcome) {
 }
 
 fn error_reply(original: &Iq, cond: DefinedCondition, text: &str) -> Vec<OutboundEvent> {
+    let error_type = if cond == DefinedCondition::Forbidden {
+        ErrorType::Auth
+    } else {
+        ErrorType::Cancel
+    };
     let err = Iq::Error {
         from: original.to().cloned(),
         to: original.from().cloned(),
         id: original.id().to_string(),
-        error: StanzaError::new(ErrorType::Cancel, cond, "en", text),
+        error: StanzaError::new(error_type, cond, "en", text),
         payload: None,
     };
     vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(

@@ -15,6 +15,7 @@ use crate::call_teardown_outbox::CallTeardownIntentId;
 
 fn actor_only_intent() -> CallTeardownIntent {
     CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("ghost-clear@muc.example.com").expect("call ID"),
         target: TeardownTarget::MujiPresenceClearOnly {
             room_jid: "ghost-clear@muc.example.com".parse().expect("room JID"),

@@ -536,7 +536,8 @@ async fn complete_destroy_snapshot(
                     state,
                     &room_jid,
                     session_jid,
-                );
+                )
+                .await;
             }
         }
         debug!(room = %room_jid, "Completed committed MUC room destroy through terminal effect outbox");
@@ -588,7 +589,8 @@ async fn complete_destroy_snapshot(
                 state,
                 &room_jid,
                 &session_jid,
-            );
+            )
+            .await;
         }
     }
     debug!(room = %room_jid, "Completed committed MUC room destroy");

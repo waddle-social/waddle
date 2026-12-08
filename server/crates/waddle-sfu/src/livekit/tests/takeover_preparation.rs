@@ -32,7 +32,7 @@ impl TakeoverFixture {
                 .with_teardown_failure_sink(Arc::new(move |intent| {
                     sink.lock().expect("sink").push(intent);
                     signal.notify_one();
-                    Box::pin(async {})
+                    Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
                 })),
         );
         let call = CallId::try_new("prepared-takeover@muc.waddle.social").expect("call");
@@ -70,6 +70,7 @@ impl TakeoverFixture {
         self.admin.live.lock().expect("provider state").insert(
             self.call.clone(),
             vec![crate::LiveParticipant {
+                binding_id: None,
                 identity: self.alice.clone(),
                 participant_sid: Some(fixture_participant_sid(sid)),
                 media_generation: Some(generation),

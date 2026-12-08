@@ -427,6 +427,20 @@ impl TenantRoutingTable {
             .find(|tenant| tenant.tenant_id == *tenant_id)
     }
 
+    /// The descriptor and handle published together by this exact table.
+    /// The call-binding manager must not mix a manifest from one generation
+    /// with credentials from another.
+    pub(crate) fn configured_sfu(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Option<(
+        &crate::server::tenancy_bootstrap::TenantSfuSpec,
+        Option<&Arc<DedicatedSfu>>,
+    )> {
+        let spec = self.spec_of(tenant_id)?.calls.as_ref()?.sfu.as_ref()?;
+        Some((spec, self.sfus.get(tenant_id)))
+    }
+
     pub fn get_by_host(&self, normalized_host: &str) -> Option<&ResolvedTenant> {
         self.by_host.get(normalized_host)
     }
@@ -533,6 +547,30 @@ impl waddle_sfu::DedicatedSfus for TenantHostResolver {
     fn for_account(&self, account: &BareJid) -> Option<Arc<waddle_sfu::TenantSfu>> {
         let tenant = self.tenant_for_account_domain(account.domain().as_str())?;
         self.dedicated_sfu(&tenant.tenant_id)
+    }
+
+    fn account_route(&self, account: &BareJid) -> waddle_sfu::AccountSfuRoute {
+        use waddle_sfu::AccountSfuRoute;
+        let Ok(table) = self.snapshot() else {
+            return AccountSfuRoute::Unavailable;
+        };
+        let tenant = if self.fallback.xmpp_domain.as_str() == account.domain().as_str() {
+            Some(table.fallback_with_manifest(&self.fallback))
+        } else {
+            table
+                .by_host
+                .values()
+                .find(|tenant| tenant.xmpp_domain.as_str() == account.domain().as_str())
+                .cloned()
+        };
+        let Some(tenant) = tenant.filter(|tenant| tenant.calls.enabled) else {
+            return AccountSfuRoute::Unavailable;
+        };
+        match table.configured_sfu(&tenant.tenant_id) {
+            Some((_, Some(provider))) => AccountSfuRoute::Dedicated(Arc::clone(&provider.sfu)),
+            Some((_, None)) => AccountSfuRoute::Unavailable,
+            None => AccountSfuRoute::Shared,
+        }
     }
 
     fn all(&self) -> Vec<Arc<waddle_sfu::TenantSfu>> {
@@ -681,6 +719,43 @@ impl TenantHostResolver {
         self.sfu_environment.bind_teardown_failure_sink(sink);
     }
 
+    pub(crate) fn build_retained_sfu(
+        &self,
+        config: waddle_sfu::SfuConfig,
+        previous: Option<&Arc<DedicatedSfu>>,
+    ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
+        build_dedicated_sfu(&self.sfu_environment, config, previous)
+    }
+
+    /// Activate a staged rotation on a retained service only while the
+    /// routing snapshot that authorized it is still current. Holding this
+    /// read guard also orders the activation against table publication.
+    pub(crate) fn activate_retained_sfu(
+        &self,
+        expected: &Arc<TenantRoutingTable>,
+        provider: &DedicatedSfu,
+    ) -> Result<bool, TenantHostError> {
+        let guard = self
+            .table
+            .read()
+            .map_err(|_| TenantHostError::InternalUnavailable)?;
+        if !Arc::ptr_eq(&guard, expected) {
+            return Ok(false);
+        }
+        provider.activate();
+        Ok(true)
+    }
+
+    pub(crate) fn load_retained_dedicated_sfu(
+        &self,
+        tenant_id: &TenantId,
+        spec: &crate::server::tenancy_bootstrap::TenantSfuSpec,
+        previous: Option<&Arc<DedicatedSfu>>,
+    ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
+        let config = sfu_config_from_spec(&self.sfu_environment, tenant_id, spec)?;
+        self.build_retained_sfu(config, previous)
+    }
+
     /// The dedicated SFU of `tenant_id`, if its manifest has `calls.sfu`.
     fn dedicated_sfu(&self, tenant_id: &TenantId) -> Option<Arc<waddle_sfu::TenantSfu>> {
         let table = self.snapshot().ok()?;
@@ -718,15 +793,36 @@ impl TenantHostResolver {
 
     /// Atomically replace the active routing table.
     pub fn replace_table(&self, next: TenantRoutingTable) {
+        self.publish_table(next, None);
+    }
+
+    /// Publish a candidate derived from an accepted snapshot only if that
+    /// snapshot still serves. In particular a credential-only scan cannot
+    /// restore a tenant removed by a concurrent manifest publication.
+    fn publish_table(
+        &self,
+        next: TenantRoutingTable,
+        expected: Option<&Arc<TenantRoutingTable>>,
+    ) -> bool {
         if let Ok(mut guard) = self.table.write() {
+            if expected.is_some_and(|expected| !Arc::ptr_eq(&guard, expected)) {
+                return false;
+            }
+            // SFU key rotation is prepared while candidates are validated,
+            // but the serving provider is changed only once this table is
+            // actually accepted for publication.
+            for sfu in next.sfus.values() {
+                sfu.activate();
+            }
             *guard = Arc::new(next);
         } else {
             error!("TenantHostResolver lock poisoned; refusing to recover poisoned state");
-            return;
+            return false;
         }
         self.publish_served_tenants();
         self.table_generation
             .send_modify(|generation| *generation = generation.wrapping_add(1));
+        true
     }
 
     /// The rooms `tenant_id` declares in the active routing table, or the
@@ -1573,6 +1669,57 @@ impl TenantHostResolver {
         }
     }
 
+    /// Secrets can rotate without changing manifest bytes. Read the secret
+    /// references of the already accepted manifests, stage valid rotations
+    /// for the same endpoint, and preserve every other tenant unchanged.
+    /// A transient secret-file failure is not an instruction to remove a
+    /// serving tenant or select a different provider.
+    fn refresh_sfu_credentials(&self) -> TenantsReloadOutcome {
+        let Ok(previous) = self.snapshot() else {
+            return TenantsReloadOutcome::Unchanged;
+        };
+        let mut next = (*previous).clone();
+        let mut changed = false;
+        for (tenant_id, serving) in &previous.sfus {
+            let Some(spec) = previous
+                .spec_of(tenant_id)
+                .and_then(|manifest| manifest.calls.as_ref())
+                .and_then(|calls| calls.sfu.as_ref())
+            else {
+                continue;
+            };
+            let config = match sfu_config_from_spec(&self.sfu_environment, tenant_id, spec) {
+                Ok(config) => config,
+                Err(error) => {
+                    warn!(%tenant_id, %error, "SFU credential refresh failed; keeping the accepted credentials");
+                    continue;
+                }
+            };
+            // The already accepted manifest cannot request a provider change.
+            if &config.ws_url != serving.sfu.service.ws_url() || serving.runs(&config) {
+                continue;
+            }
+            match build_dedicated_sfu(&self.sfu_environment, config, Some(serving)) {
+                Ok(rotated) => {
+                    next.sfus.insert(tenant_id.clone(), rotated);
+                    changed = true;
+                }
+                Err(error) => {
+                    warn!(%tenant_id, %error, "SFU credential rotation could not be prepared; keeping the accepted credentials");
+                }
+            }
+        }
+        let outcome = TenantsReloadOutcome::Reloaded {
+            host_count: next.host_count(),
+            tenant_count: next.tenant_ids().len(),
+        };
+        if changed && self.publish_table(next, Some(&previous)) {
+            outcome
+        } else {
+            TenantsReloadOutcome::Unchanged
+        }
+    }
+
     /// Treat the directory whose digest is `digest` as not yet applied:
     /// the reloader retries it with a growing delay.
     pub(crate) fn note_reload_failure(&self, digest: Option<[u8; 32]>) {
@@ -1848,12 +1995,10 @@ impl TenantsReloader {
         tenant_storage: Option<&dyn TenantStorageProvisioner>,
         permission_backend: Option<&Arc<dyn PermissionBackend>>,
     ) -> anyhow::Result<TenantsReloadOutcome> {
-        if full {
-            self.provisioned.clear();
-        }
         let scan = self.scanner.scan(&self.dir, full).await?;
         let current_digest = scan.as_ref().map(|scan| scan.digest);
-        if resolver.reload_not_due(current_digest, self.last_digest) {
+        let not_due = resolver.reload_not_due(current_digest, self.last_digest);
+        if not_due && !full {
             return Ok(TenantsReloadOutcome::Unchanged);
         }
         let Some(scan) = scan else {
@@ -1862,6 +2007,14 @@ impl TenantsReloader {
             resolver.clear_reload_retry();
             return Ok(TenantsReloadOutcome::Unchanged);
         };
+        if not_due {
+            // The bytes are unchanged and no manifest retry is due: publish
+            // credential updates in isolation, never re-provision tenants.
+            return Ok(resolver.refresh_sfu_credentials());
+        }
+        if full {
+            self.provisioned.clear();
+        }
         let set = scan.into_set();
         let digest = set.digest;
         match reload_manifest_set(

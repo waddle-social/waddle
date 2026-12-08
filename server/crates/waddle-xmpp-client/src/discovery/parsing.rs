@@ -3,9 +3,11 @@
 use jid::BareJid;
 use minidom::Element;
 
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
+use super::types::SpaceImages;
 use super::types::{
     DiscoDataField, DiscoDataForm, DiscoIdentity, DiscoInfoResult, DiscoItem, DiscoveredChannel,
-    DiscoveredChannelType, DiscoveredSpace, RoomBot, SpaceImages, SpaceNode, UploadSlot,
+    DiscoveredChannelType, DiscoveredSpace, RoomBot, SpaceNode, UploadSlot,
 };
 use super::{
     BOOKMARKS_NS, DATA_FORMS_NS, DISCO_INFO_NS, DISCO_ITEMS_NS, PUBSUB_METADATA_FORM_TYPE,
@@ -178,8 +180,11 @@ pub fn space_from_disco_item(
     })
 }
 
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 const AVATAR_METADATA_NS: &str = "urn:xmpp:avatar:metadata";
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 const SPACE_AVATAR_ITEM: &str = "urn:xmpp:spaces:avatar:metadata:0";
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 const SPACE_BANNER_ITEM: &str = "urn:xmpp:spaces:banner:metadata:0";
 
 /// Whether `url` is an `https:` URL on `home_domain` or one of its subdomains.
@@ -187,6 +192,7 @@ const SPACE_BANNER_ITEM: &str = "urn:xmpp:spaces:banner:metadata:0";
 /// A Space's owner publishes its image items, so a URL on another host would
 /// make every member's client contact a host the server does not vouch for
 /// (ADR-0020 D4).
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 #[must_use]
 pub fn is_first_party_image_url(url: &str, home_domain: &str) -> bool {
     let home = home_domain
@@ -213,6 +219,7 @@ pub fn is_first_party_image_url(url: &str, home_domain: &str) -> bool {
 /// server's own domain, which is the service's domain without its `spaces.`
 /// label (`spaces.example.org` serves `example.org`). A service named any
 /// other way vouches for its own domain and subdomains.
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 #[must_use]
 pub fn space_images_domain(service: &jid::BareJid) -> String {
     let domain = service.domain().to_string().to_ascii_lowercase();
@@ -222,6 +229,7 @@ pub fn space_images_domain(service: &jid::BareJid) -> String {
 }
 
 /// Read a space's avatar and banner out of its pubsub `<items/>` response.
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 #[must_use]
 pub fn parse_space_images(iq: &Element, space_id: &SpaceNode, home_domain: &str) -> SpaceImages {
     let mut images = SpaceImages::default();

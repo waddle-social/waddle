@@ -1,0 +1,180 @@
+# Durable call-to-SFU binding (#3302)
+
+The owning tenant is selected from the canonical call ID, not a participant's
+home. A call incarnation and its SFU identity must be durable before a token is
+published; later removal, reconciliation, and teardown use the same identity,
+not the tenant's current manifest. This implements decision 7 in ADR-0023 and
+provides the transaction boundary for #1569.
+
+## Plan
+
+1. Define tenant-local SFU generation descriptors and call incarnation bindings.
+   Bind a call only once under the tenant write transaction, retain the old
+   binding for delayed actions, and compare-and-set by incarnation on end.
+   Store only non-secret provider descriptors and validated secret references.
+2. Preserve a running LiveKit registry across same-endpoint credential
+   rotation; replacement of the endpoint is a separate SFU incarnation.
+3. Route admitted operations using the authoritative durable binding. Rehydrate
+   retained providers before serving calls; never route an unavailable old
+   provider's bound call to a new provider. Fence reconciliation and teardown
+   against reuse of the call name. Bind only after authorization, not on an
+   unvalidated stanza or a provider report.
+4. Durably mark retired providers draining, retain their credential references,
+   and terminate remaining calls after a configurable deadline with a reason.
+   Reconcile provider-confirmed termination and retry failed actions without
+   releasing the binding early. Credential references must remain available
+   through drain; no raw secret belongs in the tenant database.
+5. Verify rotation, change, removal, disable, restart recovery, call-name reuse,
+   and rollback through the public storage and routing seams.
+
+## Production transition boundaries
+
+The tenant DB schema stores provider descriptors and call incarnations. The
+caller-owned transaction API is the binding transition boundary for #1569.
+The durable bindings and binding-aware teardown columns land in schema v6
+via the atomic v5→v6 migration, preserving existing teardown rows and the
+shipped v3→v4 inbox and v4→v5 PubSub steps. It applies when a tenant file is
+opened; no additional owner Job is needed. Development databases built from
+earlier unmerged revisions of this draft must be recreated before testing
+the final migration.
+Production startup enables strict binding-only routing, selects each served
+tenant's accepting provider on its own database, and rehydrates active
+bindings and retained providers before admitting call traffic. Missing
+historical credentials reserve an unavailable route, not a manifest fallback.
+The manager refreshes durable projections across replicas and retains old
+provider handles while their bindings remain active. Whole-tenant eviction
+or purge detaches the local authority; this is distinct from replacing or
+disabling an SFU in a live tenant.
+
+The migration does not adopt media already in progress before strict binding
+admission was enabled. Such a call has no exact provider binding or binding
+ID in its old token, and its existing teardown rows cannot supply that
+identity. This deliberately fails closed rather than guessing a provider or
+weakening incarnation checks. The first deployment of this schema requires
+draining calls under the old release before switching, stopping old writers,
+and taking a consistent v5 backup. The v5 binary refuses v6 files; after
+migration, a binary-only downgrade is not supported. See the [tenant calls
+operations runbook](../../../docs/operations/tenant-calls.md#upgrade-to-durable-call-bindings-tenant-schema-v6).
+
+The pure Jingle handler validates negotiation and charges its limiter once,
+then returns a typed prepared continuation. The WebSocket adapter checks the
+owning tenant, authorization and live occupancy before committing a binding or
+performing provider preparation. It revalidates the connection and occupancy
+around awaits. A final tenant write transaction rechecks the exact active
+binding and drain cutoff, runs synchronous token publication under the exact
+route and connection guards, and commits before token-bearing stanzas are
+returned. Direct invites are published only after commit. Refused initial
+requests do not create a binding. An admitted request that loses its connection
+or fails minting leaves an incumbent recoverable for a retry; a conservative
+provider-absence reaper handles abandoned bindings without canceling another
+participant's admission.
+
+For a reused MUC call name, owner-side terminal cleanup precedes the XEP-0272
+preparing and active-content advertisements (Steps 1 and 2). The room actor
+rechecks the durable terminal reservation in its mailbox turn, and thread
+registration is serialized with completion. Jingle never drives terminal
+cleanup after an advertisement; if the incumbent ends during preparation,
+restart the Muji sequence. A fresh successor requires the current occupant's
+active advertisement, even if a background sweep has already finished before
+its Jingle request arrives.
+The background outbox partitions its bounded batch between ordinary teardown
+and deferred room work (exact terminal Muji sweeps and moderation authorization
+rechecks), lending unused capacity between classes. Deferred work re-enters
+at its next due time, so dormant rooms cannot indefinitely starve provider
+teardown or later live-room work. The exact owner can still claim a pending
+sweep before fresh preparation without waiting for the periodic queue.
+Moderation rechecks include both removed sessions and voice changes. Even
+with a loaded provider handle, voice changes retain a recovery obligation
+because an asynchronous permission RPC may fail. They
+re-derive current room authorization under the identity reservation and
+confirm the corresponding provider removal or permission update before
+completing the durable obligation; old voice deltas are never replayed.
+
+Issued media tokens carry an immutable binding ID attribute. Provider
+observations must name the current exact binding; an authenticated matching
+participant observation records the room SID durably. The ordinary finish path
+compares both the observed room SID and the monotone admission marker, so
+delayed callbacks cannot terminate a successor or race a refreshed admission.
+The periodic provider reconciliation repairs missed joined/finished webhooks
+with stable attributed room proof and confirmed absence. Durable teardown
+intents carry exact binding IDs; the provider operation runs behind an exact
+durable operation reservation and never falls back to the current manifest.
+Participant removal and retirement reservations record the affected full JID.
+Admission with proven disjoint participant identities may pass that quarantine
+while admission affecting the reserved identity cannot. Room-wide operations,
+forced drain and unscoped provider operations remain binding-wide fences.
+Unscoped admissions cannot pass any outstanding token. Any live
+provider-operation reservation still fences terminal transitions.
+Network I/O does not hold a tenant writer or projection mutex.
+
+## Drain operation
+
+A provider replacement/disable writes the first drain deadline; existing
+bindings can use that provider until the deadline and new bindings use only
+the accepting provider. At a due deadline the durable ending CAS checks the
+provider's current draining state and marks the exact binding irreversible for
+admission. A short transaction reserves a single provider operation at a time;
+the original provider is contacted outside that transaction, and the result is
+finalized with an exact reservation CAS. Uncertain provider responses retain
+the reservation and ending fence for retry, with conservative settlement delay
+and bounded exponential backoff per binding. Each tenant has independent
+maintenance scheduling. Confirmed absence commits `sfu_drained` and the
+binding-specific room-cleanup outbox intent together. A delayed actor cleanup
+requires exact terminal proof and no successor binding. Normal completions
+persist `completed`; an abandoned binding can be marked cancelled only after
+conservative token-lifetime grace and provider absence.
+
+## Operational constraints
+
+Retained dedicated descriptors contain only tenant-local credential file
+names; their old credentials must remain available until drain completes. The
+deployment can provide retained shared descriptors in
+`WADDLE_RETAINED_SHARED_SFUS_FILE` with credential files under its adjacent
+`shared/` directory; no raw secrets belong in the tenant database. The maximum
+drain (`WADDLE_SFU_DRAIN_MAX_SECS`) defaults to one hour. Dedicated-only call
+discovery without any shared anchor is #3300.
+
+LiveKit room deletion is a name-addressed RPC, not a transactional SID CAS.
+The server reserves each bounded action durably against admission and
+competing termination. A timed-out provider request remains uncertain: a later
+worker may retry only after the documented settlement window (at least 120
+seconds, covering the admin JWT validity and request budget with margin), and
+the binding is not released by time alone. LiveKit must settle accepted
+requests within that window; name-addressed operations have no remote CAS if
+it does not. The binding attribute fences server-side provider observations;
+it does not make previously issued LiveKit bearer tokens physically revocable
+before their provider-enforced expiry. Likewise, projected tenant manifests do
+not carry a cross-replica monotonic generation; startup refuses to re-accept a
+known non-accepting endpoint merely because a stale replica boots, and an
+explicitly observed local accepted configuration transition may reactivate it.
+An intentional re-enable of a known retired endpoint while all replicas are
+stopped consequently requires a live accepted transition after startup. A
+stale disabled replica can conservatively drain the durable accepting row;
+deployment rollouts must keep the manifest snapshots consistent until an
+authoritative configuration generation is available.
+
+The shared SFU environment configuration is immutable for a running process.
+Consequently, rolling `LIVEKIT_WS_URL` back to a previously non-accepting
+endpoint requires a coordinated live disabled→enabled manifest transition
+after every affected replica has switched to the intended environment. The
+rollout must retain credentials for the displaced provider while its bindings
+remain alive. The [shared URL rollback
+procedure](../../../docs/operations/tenant-calls.md#rolling-back-the-shared-sfu-url)
+documents the required sequence; automatic startup reactivation is not a
+safe alternative to that transition.
+
+For a permanently destroyed media provider, deployment operators may attest
+exact immutable call binding UUIDs using
+`WADDLE_CONFIRMED_DESTROYED_CALL_BINDINGS` (comma-separated). Only an already
+due/ending binding can be terminalized on that evidence. Confirm permanent
+destruction and that the old endpoint cannot execute outstanding requests or
+serve media before setting this option. Remove it after the drain settles.
+This explicit attestation never applies to a successor binding or converts
+transient provider failures to success.
+
+Direct-call forced drains also deliver a best-effort XEP-0166
+`session-terminate` with `expired` and text `sfu_drained` to an unambiguous locally
+known peer pair when no successor has been admitted. A short transaction fences
+the synchronous enqueue against a successor admission. The terminal binding
+is the durable outcome even if a peer is disconnected, not locally known after
+restart, or cannot receive the signaling frame.

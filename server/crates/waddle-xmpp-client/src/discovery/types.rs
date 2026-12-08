@@ -223,6 +223,7 @@ pub struct DiscoveredSpace {
     pub banner_url: Option<String>,
 }
 
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 /// The avatar and banner a space publishes, read only when their URLs are https and on the Space's own server.
 pub struct SpaceImages {

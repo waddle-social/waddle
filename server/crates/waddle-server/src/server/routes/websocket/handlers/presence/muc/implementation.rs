@@ -2334,7 +2334,7 @@ pub async fn handle_muc_leave(
                 occupancy_session,
                 waddle_sfu::UnboundOccupantPolicy::TearDown,
                 None,
-            );
+            ).await;
         return vec![build_muc_self_unavailable_xml(
             state,
             room_jid,
@@ -2397,7 +2397,7 @@ pub async fn handle_muc_leave(
                 sender_jid,
                 occupancy_session,
                 waddle_sfu::UnboundOccupantPolicy::TearDown,
-                None,);
+                None,).await;
             return vec![build_muc_self_unavailable_xml(
                 state,
                 room_jid,
@@ -2420,7 +2420,7 @@ pub async fn handle_muc_leave(
                 sender_jid,
                 occupancy_session,
                 waddle_sfu::UnboundOccupantPolicy::Keep,
-                None,);
+                None,).await;
             return vec![build_muc_self_unavailable_xml(
                 state,
                 room_jid,
@@ -2457,7 +2457,7 @@ pub async fn handle_muc_leave(
                 sender_jid,
                 occupancy_session,
                 waddle_sfu::UnboundOccupantPolicy::TearDown,
-                None,);
+                None,).await;
             // The actor's typed nickname is authoritative: the request's
             // `to` JID may carry a nick the sender never held.
             return vec![build_muc_self_unavailable_xml(
@@ -2542,7 +2542,7 @@ pub async fn handle_muc_leave(
         occupancy_session,
         waddle_sfu::UnboundOccupantPolicy::TearDown,
         None,
-    );
+    ).await;
 
     // Broadcast unavailable presence to remaining occupants (non-blocking).
     // Drop accounting is handled inside `try_send_to`. The same helper

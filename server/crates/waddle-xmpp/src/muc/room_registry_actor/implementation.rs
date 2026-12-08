@@ -4099,6 +4099,96 @@ impl kameo::message::Message<GetSingleNodeRoomRetirementAuthority> for RoomRegis
     }
 }
 
+/// The authority for terminal call advertisement cleanup. Unlike room
+/// lifecycle retirement, this concerns only ephemeral Muji actor state,
+/// which is not restored from the durable room/occupancy stores.
+#[derive(Debug, Clone, kameo::Reply)]
+pub enum TerminalMujiRoomAuthority {
+    Local(ActorRef<RoomActor>),
+    Absent,
+    Pending,
+}
+
+pub struct GetTerminalMujiRoomAuthority {
+    pub room_jid: BareJid,
+}
+
+impl kameo::message::Message<GetTerminalMujiRoomAuthority> for RoomRegistryActor {
+    type Reply = TerminalMujiRoomAuthority;
+
+    async fn handle(
+        &mut self,
+        msg: GetTerminalMujiRoomAuthority,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let room = &msg.room_jid;
+        // Pending local publication/handoff is not an absence proof. In
+        // particular, a live-roster handoff may still carry Muji state.
+        if self.handoff_in_window(room)
+            || self.pending_room_preparations.contains_key(room)
+            || self.pending_reclaimed_reservations.contains(room)
+            || self
+                .pending_reclaimed_rooms
+                .keys()
+                .any(|(pending, _)| pending == room)
+            || self
+                .pending_room_acquisitions
+                .keys()
+                .any(|(pending, _)| pending == room)
+            || self
+                .pending_room_releases
+                .keys()
+                .any(|(pending, _)| pending == room)
+            || self
+                .pending_unpublished_destroys
+                .keys()
+                .any(|(pending, _)| pending == room)
+        {
+            return TerminalMujiRoomAuthority::Pending;
+        }
+        let entity = Entity::new(EntityType::RoomActor, room.to_string());
+        // Do not interpret a dropped/timed-out claim write as absence.
+        // Both clustered and standalone durable deployments use the same
+        // claim inventory; the in-process fallback implements this too.
+        let claim = match tokio::time::timeout(
+            ROOM_OWNERSHIP_CALL_TIMEOUT,
+            self.claim_store.current_claim_after_pending_writes(&entity),
+        )
+        .await
+        {
+            Ok(Ok(claim)) => claim,
+            _ => return TerminalMujiRoomAuthority::Pending,
+        };
+        if let Some(entry) = self.rooms.get(room) {
+            if !self.poisoned_rooms.contains(room)
+                && entry.actor_ref.is_alive()
+                && claim.is_some_and(|claim| {
+                    claim.owner_lease_fresh
+                        && claim.owner == self.node_identity.current()
+                        && claim.owner == entry.claim_fence.owner
+                        && claim.claim_epoch == entry.claim_fence.epoch
+                })
+            {
+                return TerminalMujiRoomAuthority::Local(entry.actor_ref.clone());
+            }
+            return TerminalMujiRoomAuthority::Pending;
+        }
+        // A claim is still responsibility for this room, even when the
+        // owning process has not yet loaded its actor. A *clustered*
+        // claimless observation is also insufficient: a remote registry
+        // can be in the release/acquire gap of a live-roster handoff.
+        // Keep the terminal fence until an exact owner can clear it; fresh
+        // MUC admission drives pending cleanup on that owner immediately.
+        // A complete standalone registry (including a durable room store)
+        // can prove absence because durable state contains no Muji.
+        if claim.is_none() && !self.clustering_wired {
+            TerminalMujiRoomAuthority::Absent
+        } else {
+            TerminalMujiRoomAuthority::Pending
+        }
+    }
+}
+
 /// Resolve work only while a single-node registry proves there is no published
 /// room, pending preparation, or live-roster handoff. The callback remains in
 /// the registry turn, so creation cannot race the terminal policy write.

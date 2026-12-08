@@ -2472,12 +2472,14 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     // changes and store-less rooms), so voice-derived media grants are
     // handler-owned here; reservation-backed drains apply them from the
     // durable effect row itself.
-    super::super::super::muc_call_sfu::converge_moderation_deltas_via_sfu(
+    let _ = super::super::super::muc_call_sfu::converge_moderation_deltas(
+        state.deps.app_state.call_binding_manager(),
         state.deps.protocol.sfu.as_ref(),
         &room_jid,
         &applied.removed_by_moderation,
         &applied.voice_changes,
-    );
+    )
+    .await;
     for (recipient, presence) in remaining_broadcasts {
         send_room_presence(state, &room_jid, &recipient, presence).await;
     }

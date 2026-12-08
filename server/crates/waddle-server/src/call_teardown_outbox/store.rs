@@ -1,5 +1,5 @@
 use jid::FullJid;
-use waddle_sfu::{CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
+use waddle_sfu::{CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
 use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, NodeIdentity, SharedNodeIdentity};
 
 use super::store_rows::decode_job;
@@ -79,19 +79,89 @@ impl CallTeardownOutboxStore {
         let mut transaction = self.db.begin().await?;
         let mut intent_ids = Vec::with_capacity(intents.len());
         for intent in intents {
-            intent.validate_retirement_evidence()?;
-            let intent_id = CallTeardownIntentId::new();
-            let encoded = encode_target(&intent.target);
-            let generation = encode_generation(intent.generation)?;
             let producing_node =
                 Self::encode_producing_node(intent, producing_node_guard.as_ref())?;
-            transaction
+            intent_ids
+                .push(Self::insert_in_tx(&mut transaction, intent, now_ms, producing_node).await?);
+        }
+        transaction.commit().await?;
+        drop(producing_node_guard);
+        Ok(intent_ids)
+    }
+
+    /// The same durable reservation used for Jingle admission must first
+    /// admit the XEP-0272 advertisement. Query it inside the room actor's
+    /// mailbox turn, immediately before upserting non-empty Muji.
+    pub(crate) async fn terminal_muji_pending(
+        &self,
+        call_id: &CallId,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let connection = self.db.guard().await?;
+        let mut rows = connection
+            .query(
+                crate::call_binding::TERMINAL_MUJI_PENDING_SQL,
+                crate::db_params![call_id.as_str()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    /// Whether a new MUC media binding would reuse a terminal call name.
+    /// Initial/incumbent Jingle requests retain their compatibility path;
+    /// successors must prove an active advertisement after the terminal fence.
+    pub(crate) async fn has_terminal_binding(
+        &self,
+        call_id: &CallId,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let connection = self.db.guard().await?;
+        let mut rows = connection.query(
+            "SELECT 1 FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NOT NULL LIMIT 1",
+            crate::db_params![call_id.as_str()],
+        ).await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    /// Append pure actor cleanup inside the same owning-tenant terminal
+    /// transaction. The durable binding and the owed advertisement cleanup
+    /// commit together, including forced drains where no webhook arrives.
+    pub(crate) async fn append_terminal_muji_sweep(
+        tx: &mut crate::db::Transaction<'_>,
+        binding: &crate::call_binding::CallBinding,
+        now_ms: i64,
+    ) -> Result<(), CallTeardownOutboxError> {
+        let Some(intent) = CallTeardownIntent::terminal_room_sweep(binding) else {
+            return Ok(());
+        };
+        let mut existing = tx.query(
+            "SELECT 1 FROM call_teardown_outbox WHERE call_id=? AND binding_id=? AND action='muji_room_sweep' AND expected_admission_ms=? AND room_sid IS ? AND status IN (?,?) LIMIT 1",
+            crate::db_params![binding.call_id.as_str(), binding.id.as_uuid().to_string(), binding.last_admitted_at_ms,
+                intent.room_sid.as_ref().map(RoomSid::as_str), STATUS_QUEUED, STATUS_IN_PROGRESS],
+        ).await?;
+        let already_owed = existing.next().await?.is_some();
+        drop(existing);
+        if !already_owed {
+            Self::insert_in_tx(tx, &intent, now_ms, None).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_in_tx(
+        tx: &mut crate::db::Transaction<'_>,
+        intent: &CallTeardownIntent,
+        now_ms: i64,
+        producing_node: Option<String>,
+    ) -> Result<CallTeardownIntentId, CallTeardownOutboxError> {
+        intent.validate_retirement_evidence()?;
+        let intent_id = CallTeardownIntentId::new();
+        let encoded = encode_target(&intent.target);
+        let generation = encode_generation(intent.generation)?;
+        tx
                 .execute(
                     "INSERT INTO call_teardown_outbox (\
                         intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant\
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?)",
+                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms\
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
                     crate::db_params![
                         intent_id.as_str(),
                         intent.call_id.as_str(),
@@ -113,14 +183,12 @@ impl CallTeardownOutboxStore {
                         now_ms,
                         intent.session.as_ref().map(SessionBinding::as_str),
                         unbound_occupant_db_value(intent.unbound_occupant),
+                    intent.binding_id.map(|id| id.as_uuid().to_string()),
+                    encoded.expected_admission_ms,
                     ],
                 )
                 .await?;
-            intent_ids.push(intent_id);
-        }
-        transaction.commit().await?;
-        drop(producing_node_guard);
-        Ok(intent_ids)
+        Ok(intent_id)
     }
 
     pub(super) async fn enqueue_at(
@@ -163,6 +231,8 @@ impl CallTeardownOutboxStore {
                        AND producing_node {ns} ? \
                        AND session_binding {ns} ? \
                        AND unbound_occupant = ? \
+                       AND binding_id {ns} ? \
+                       AND expected_admission_ms {ns} ? \
                      LIMIT 1"
                 ),
                 crate::db_params![
@@ -182,6 +252,8 @@ impl CallTeardownOutboxStore {
                     producing_node.clone(),
                     intent.session.as_ref().map(SessionBinding::as_str),
                     unbound_occupant_db_value(intent.unbound_occupant),
+                    intent.binding_id.map(|id| id.as_uuid().to_string()),
+                    encoded.expected_admission_ms,
                 ],
             )
             .await?;
@@ -194,8 +266,8 @@ impl CallTeardownOutboxStore {
                 "INSERT INTO call_teardown_outbox (\
                     intent_id, call_id, identity, room_jid, action, generation, occupant, \
                     room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant\
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?)",
+                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms\
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
                 crate::db_params![
                     intent_id.as_str(),
                     intent.call_id.as_str(),
@@ -217,6 +289,8 @@ impl CallTeardownOutboxStore {
                     now_ms,
                     intent.session.as_ref().map(SessionBinding::as_str),
                     unbound_occupant_db_value(intent.unbound_occupant),
+                    intent.binding_id.map(|id| id.as_uuid().to_string()),
+                    encoded.expected_admission_ms,
                 ],
             )
             .await?;
@@ -246,18 +320,23 @@ impl CallTeardownOutboxStore {
     pub(crate) async fn has_pending_muji_presence_clear(
         &self,
         call_id: &CallId,
+        binding_id: Option<CallBindingId>,
         departed: &FullJid,
     ) -> Result<bool, CallTeardownOutboxError> {
         let connection = self.db.guard().await?;
         let mut rows = connection
             .query(
-                "SELECT 1 FROM call_teardown_outbox \
+                &format!(
+                    "SELECT 1 FROM call_teardown_outbox \
                  WHERE call_id = ? AND identity = ? AND action = ? \
-                   AND status IN (?, ?) LIMIT 1",
+                   AND binding_id {} ? AND status IN (?, ?) LIMIT 1",
+                    crate::db::null_safe_eq()
+                ),
                 crate::db_params![
                     call_id.as_str(),
                     departed.to_string(),
                     "muji_presence_clear",
+                    binding_id.map(|id| id.as_uuid().to_string()),
                     STATUS_QUEUED,
                     STATUS_IN_PROGRESS,
                 ],
@@ -337,6 +416,25 @@ impl CallTeardownOutboxStore {
         rows.next().await?.map(|row| decode_job(&row)).transpose()
     }
 
+    /// An authorization recheck may have been queued while even the durable
+    /// binding lookup was unavailable. Its first successful read pins the
+    /// exact incumbent to the claimed row before any provider operation can
+    /// reserve it. A retry never re-targets an already-pinned incarnation.
+    pub(super) async fn pin_recheck_binding(
+        &self,
+        job: &CallTeardownJob,
+        binding_id: CallBindingId,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let connection = self.db.guard().await?;
+        Ok(connection.execute(
+            "UPDATE call_teardown_outbox SET binding_id = ? WHERE intent_id = ? AND status = ? AND claim_token = ? AND action = 'recheck_muc_authorization' AND binding_id IS NULL",
+            crate::db_params![
+                binding_id.as_uuid().to_string(), job.intent_id.as_str(), STATUS_IN_PROGRESS,
+                job.claim_token.as_ref().map(|token| token.as_str())
+            ],
+        ).await? == 1)
+    }
+
     /// Wrap a tenant database whose schema is the consolidated baseline
     /// (ADR-0022): no schema DDL runs.
     pub fn from_baseline_database(
@@ -396,7 +494,7 @@ pub(super) fn select_columns() -> &'static str {
     "SELECT intent_id, call_id, identity, room_jid, action, generation, \
             room_sid, participant_sid, producing_node, status, attempt_count, last_error, \
             next_attempt_at_ms, claim_token, created_at_ms, thread_id, anchor_origin_id, \
-            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant \
+            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant, binding_id, expected_admission_ms \
      FROM call_teardown_outbox"
 }
 
@@ -410,6 +508,7 @@ struct EncodedTarget<'a> {
     anchor_origin_id: Option<&'a str>,
     thread_started_at_ms: Option<i64>,
     thread_ended_at_ms: Option<i64>,
+    expected_admission_ms: Option<i64>,
 }
 
 impl<'a> EncodedTarget<'a> {
@@ -428,12 +527,21 @@ impl<'a> EncodedTarget<'a> {
             anchor_origin_id: None,
             thread_started_at_ms: None,
             thread_ended_at_ms: None,
+            expected_admission_ms: None,
         }
     }
 }
 
 fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
     match target {
+        TeardownTarget::MucAuthorizationRecheck { room_jid, identity } => {
+            EncodedTarget::without_thread(
+                "recheck_muc_authorization",
+                Some(identity.to_string()),
+                Some(room_jid.to_string()),
+                None,
+            )
+        }
         TeardownTarget::Participant {
             identity,
             participant_sid,
@@ -471,9 +579,18 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             Some(room_jid.to_string()),
             participant_sid.as_ref().map(ParticipantSid::as_str),
         ),
-        TeardownTarget::MujiRoomSweep { room_jid } => {
-            EncodedTarget::without_thread("muji_room_sweep", None, Some(room_jid.to_string()), None)
-        }
+        TeardownTarget::MujiRoomSweep {
+            room_jid,
+            expected_admission_ms,
+        } => EncodedTarget {
+            expected_admission_ms: *expected_admission_ms,
+            ..EncodedTarget::without_thread(
+                "muji_room_sweep",
+                None,
+                Some(room_jid.to_string()),
+                None,
+            )
+        },
         TeardownTarget::CallThreadEndRetry {
             room_jid,
             thread_id,
@@ -489,6 +606,7 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             anchor_origin_id: Some(anchor_origin_id.as_str()),
             thread_started_at_ms: Some(started.timestamp_millis()),
             thread_ended_at_ms: Some(ended.timestamp_millis()),
+            expected_admission_ms: None,
         },
     }
 }

@@ -172,7 +172,7 @@ fn rule_columns(rules: &[Rule]) -> Vec<&'static str> {
 fn rules_of(spec: &TableSpec) -> &'static [Rule] {
     match spec.treatment {
         Treatment::Copy(rules) => rules,
-        Treatment::Broadcast | Treatment::Dropped(_) => &[],
+        Treatment::Broadcast | Treatment::DestinationOnly | Treatment::Dropped(_) => &[],
     }
 }
 
@@ -322,6 +322,20 @@ pub async fn migrate(options: &MigrateOptions) -> Result<Report, MigrateError> {
     }
     if !options.assume_server_stopped {
         check_no_serving_lease(&mut source, &present).await?;
+    }
+
+    // The source is held in one read transaction. Destination-only rows
+    // cannot be attributed safely to a tenant, even with a fallback.
+    for spec in CATALOG {
+        if spec.treatment == Treatment::DestinationOnly
+            && present.contains(spec.name)
+            && source.count(spec.name).await? > 0
+        {
+            return Err(MigrateError::Refused(format!(
+                "{} contains rows in control.db but is destination-only; preserve and migrate them by hand",
+                spec.name
+            )));
+        }
     }
 
     // Every source column must have a destination column.
@@ -475,6 +489,14 @@ impl Run<'_> {
             }
         }
         for spec in order {
+            if spec.treatment == Treatment::DestinationOnly {
+                reports.push(TableReport {
+                    table: spec.name.to_owned(),
+                    outcome: "destination-only",
+                    ..TableReport::default()
+                });
+                continue;
+            }
             let Some(columns) = self.source_columns.get(spec.name).cloned() else {
                 reports.push(TableReport {
                     table: spec.name.to_owned(),
@@ -654,7 +676,7 @@ fn describe(rules: &[Rule], row: &RowView<'_>) -> String {
 async fn finish(copier: &mut Copier<'_>, tables: &[TableReport]) -> Result<(), MigrateError> {
     let mut mismatches: Vec<String> = Vec::new();
     for report in tables {
-        if !matches!(report.outcome, "copied" | "broadcast") {
+        if !matches!(report.outcome, "copied" | "broadcast" | "destination-only") {
             continue;
         }
         for destination in &mut copier.destinations {

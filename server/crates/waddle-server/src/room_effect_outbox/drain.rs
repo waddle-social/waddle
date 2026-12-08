@@ -484,12 +484,32 @@ async fn drain_claimed(
         .iter()
         .map(|change| (change.session.clone(), change.voice))
         .collect();
-    crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
-        state.deps.protocol.sfu.as_ref(),
-        &claimed.row.room_jid,
-        removed_sessions,
-        &voice_changes,
-    );
+    if let Err(error) =
+        crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_from_room_effect(
+            state.deps.app_state.call_binding_manager(),
+            state.deps.protocol.sfu.as_ref(),
+            &claimed.row.room_jid,
+            removed_sessions,
+            &voice_changes,
+        )
+        .await
+    {
+        // The tenant's authorization-recheck obligation must be durable
+        // before this source row is completed. Provider unavailability is
+        // handled by the separate call queue, so only a storage failure
+        // delays this FIFO, not slow provider I/O.
+        tracing::warn!(room = %claimed.row.room_jid, %error,
+            "could not commit deferred media work; retaining room effect");
+        store
+            .release_unattempted(
+                &claimed.row.key,
+                &claimed.lease_token,
+                actual_release_base_ms(now_ms),
+                OWNERSHIP_RETRY_DELAY_MS,
+            )
+            .await?;
+        return Ok(ClaimDisposition::Requeued);
+    }
     let rendered = rebuild_effect(
         &claimed.row.room_jid,
         &claimed.row.effect,

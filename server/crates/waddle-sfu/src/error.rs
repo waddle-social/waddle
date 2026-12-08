@@ -19,6 +19,12 @@ pub enum SfuError {
     #[error("call generation must be greater than zero")]
     InvalidCallGeneration,
 
+    #[error("the SFU bound to this call is unavailable")]
+    BindingUnavailable,
+
+    #[error("rotating SFU credentials cannot change the media endpoint")]
+    SfuEndpointChanged,
+
     #[error("failed to sign LiveKit join JWT")]
     JwtSigning(#[source] jsonwebtoken::errors::Error),
 

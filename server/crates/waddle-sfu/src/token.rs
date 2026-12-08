@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
-use crate::call::{CallId, Identity, MediaCapabilities, ParticipantAttributes};
+use crate::call::{CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes};
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
 
@@ -197,6 +197,7 @@ pub(crate) struct MintInputs<'a> {
     pub capabilities: MediaCapabilities,
     pub ttl: Duration,
     pub occupant_session: Option<OccupancySessionGeneration>,
+    pub binding_id: Option<CallBindingId>,
 }
 
 pub(crate) fn mint_join_token(inputs: MintInputs<'_>) -> Result<JoinToken, SfuError> {
@@ -216,11 +217,12 @@ pub(crate) fn mint_join_token(inputs: MintInputs<'_>) -> Result<JoinToken, SfuEr
         exp: expires_at.timestamp(),
         jti: jti.as_str().to_string(),
         video: VideoGrant::from_capabilities(inputs.call_id, inputs.capabilities),
-        attributes: inputs
-            .occupant_session
-            .map(|generation| ParticipantAttributes {
-                media_generation: Some(generation),
-            }),
+        attributes: (inputs.occupant_session.is_some() || inputs.binding_id.is_some()).then_some(
+            ParticipantAttributes {
+                media_generation: inputs.occupant_session,
+                binding_id: inputs.binding_id,
+            },
+        ),
     };
 
     let key = EncodingKey::from_secret(inputs.api_secret.as_bytes());
@@ -264,6 +266,7 @@ mod tests {
             capabilities: MediaCapabilities::direct_call_peer(),
             ttl: Duration::seconds(3600),
             occupant_session: None,
+            binding_id: None,
         }
     }
 
@@ -345,6 +348,35 @@ mod tests {
         .expect("verify token")
         .claims;
         assert!(wire.get("attributes").is_none());
+    }
+
+    #[test]
+    fn bound_direct_call_token_carries_an_immutable_binding_attribute() {
+        let api_key = ApiKey::new("APIxxxxxxxx");
+        let secret = ApiSecret::from_text("super-secret-secret-32-bytes-min").expect("secret");
+        let ws_url = WebsocketUrl::try_new("wss://livekit.waddle.social".parse().expect("URL"))
+            .expect("URL");
+        let call_id = CallId::try_new("alice@waddle.social::direct-call").expect("call");
+        let identity = fixture_identity();
+        let binding = CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        let mut inputs = fixture_inputs(&api_key, &secret, &ws_url, &call_id, &identity);
+        inputs.binding_id = Some(binding);
+        let token = mint_join_token(inputs).expect("mint");
+        let wire = decode::<serde_json::Value>(
+            token.jwt.as_str(),
+            &DecodingKey::from_secret(secret.as_bytes()),
+            &Validation::new(jsonwebtoken::Algorithm::HS256),
+        )
+        .expect("verify")
+        .claims;
+        assert_eq!(
+            wire["attributes"]["waddle.call_binding_id"],
+            binding.to_string()
+        );
+        assert!(wire["attributes"]
+            .get("waddle.occupancy_generation")
+            .is_none());
+        assert_eq!(wire["video"]["canUpdateOwnMetadata"], false);
     }
 
     #[test]
@@ -506,6 +538,7 @@ mod tests {
             },
             ttl: Duration::seconds(60),
             occupant_session: None,
+            binding_id: None,
         })
         .expect("mint should succeed");
 

@@ -92,6 +92,7 @@ fn dropping_an_unpolled_sink_future_never_acknowledges_persistence() {
         let observed = Arc::clone(&observed);
         Box::pin(async move {
             observed.store(true, Ordering::Release);
+            crate::TeardownPersistenceOutcome::Persisted
         })
     })));
     fixture.publish(fixture_occupancy_session());
@@ -112,6 +113,7 @@ async fn an_in_flight_sink_does_not_hide_a_retirement_from_the_reply_barrier() {
         Box::pin(async move {
             entered.notify_one();
             gate.acquire().await.expect("test gate").forget();
+            crate::TeardownPersistenceOutcome::Persisted
         })
     })));
     fixture.publish(fixture_occupancy_session());
@@ -127,6 +129,86 @@ async fn an_in_flight_sink_does_not_hide_a_retirement_from_the_reply_barrier() {
 }
 
 #[tokio::test]
+async fn a_blocked_tenants_sink_keeps_its_receipt_without_delay_to_another_tenant() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let second_call = CallId::try_new("healthy@muc.other-tenant.example").expect("call");
+    let sink_gate = Arc::clone(&gate);
+    let sink_entered = Arc::clone(&entered);
+    let healthy_call = second_call.clone();
+    let fixture = ReceiptFixture::new(Some(Arc::new(move |intent| {
+        let gate = Arc::clone(&sink_gate);
+        let entered = Arc::clone(&sink_entered);
+        let healthy = intent.call_id == healthy_call;
+        Box::pin(async move {
+            if !healthy {
+                entered.notify_one();
+                gate.acquire().await.expect("test gate").forget();
+            }
+            crate::TeardownPersistenceOutcome::Persisted
+        })
+    })));
+    fixture.publish(fixture_occupancy_session());
+    fixture.publish(fixture_occupancy_session());
+    tokio::time::timeout(StdDuration::from_secs(2), entered.notified())
+        .await
+        .expect("blocked tenant's persistence must start");
+    let blocked = fixture.receipts();
+    let mut healthy = blocked[0].intent.clone();
+    healthy.call_id = second_call.clone();
+    fixture.sfu.teardown_reporter.report([healthy]);
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while !fixture
+            .sfu
+            .pending_media_retirements(&second_call, &fixture.identity)
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a healthy tenant must commit while the other waits");
+    assert_eq!(
+        fixture.receipts(),
+        blocked,
+        "in-flight receipt remains a durability barrier"
+    );
+    gate.add_permits(1);
+    fixture.wait_until_acknowledged().await;
+}
+
+#[tokio::test]
+async fn abandoning_a_displaced_report_does_not_acknowledge_its_publication_barrier() {
+    let fixture = ReceiptFixture::new(Some(Arc::new(move |_| {
+        Box::pin(async { crate::TeardownPersistenceOutcome::Abandoned })
+    })));
+    fixture.publish(fixture_occupancy_session());
+    fixture.publish(fixture_occupancy_session());
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        loop {
+            if !fixture
+                .sfu
+                .teardown_reporter
+                .state
+                .lock()
+                .expect("reporter")
+                .running
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("abandoned worker stops");
+    assert_eq!(
+        fixture.receipts().len(),
+        1,
+        "only a durable commit can acknowledge the barrier"
+    );
+}
+
+#[tokio::test]
 async fn an_old_acknowledgement_cannot_clear_a_new_report_of_the_same_intent() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -138,6 +220,7 @@ async fn an_old_acknowledgement_cannot_clear_a_new_report_of_the_same_intent() {
         Box::pin(async move {
             entered.notify_one();
             gate.acquire().await.expect("test gate").forget();
+            crate::TeardownPersistenceOutcome::Persisted
         })
     })));
     fixture.publish(fixture_occupancy_session());
@@ -223,7 +306,7 @@ fn retirement_sink_runs_after_call_and_token_guards_are_released() {
             "data staging precedes dispatch without holding the reporter mutex"
         );
         observed.store(true, Ordering::Release);
-        Box::pin(async {})
+        Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
     })));
     *holder.lock().expect("fixture holder") = Some(Arc::downgrade(&fixture.sfu));
     fixture.publish(fixture_occupancy_session());

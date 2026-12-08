@@ -19,6 +19,7 @@ async fn prune_failed_also_prunes_done_rows_after_retention() {
     let failed_id = store
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("alice@example.test:failed-call").expect("call id"),
                 target: TeardownTarget::Room,
                 generation: None,
@@ -34,6 +35,7 @@ async fn prune_failed_also_prunes_done_rows_after_retention() {
     let fresh_done_id = store
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("alice@example.test:fresh-done").expect("call id"),
                 target: TeardownTarget::Room,
                 generation: None,
@@ -118,6 +120,7 @@ async fn unowned_room_scoped_intent_older_than_a_day_dead_letters() {
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("room@muc.example.test").expect("room call id"),
                 target: TeardownTarget::Room,
                 generation: None,
@@ -161,6 +164,7 @@ async fn old_room_scoped_intent_survives_transient_registry_unavailability() {
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("room@muc.example.test").expect("room call id"),
                 target: TeardownTarget::Room,
                 generation: None,
@@ -225,6 +229,7 @@ async fn live_registration_predating_the_intent_still_executes_removal() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: identity.as_jid().clone(),
@@ -284,6 +289,7 @@ async fn existing_participant_reobservation_does_not_reopen_the_swallow_window()
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: call_id.clone(),
                 target: TeardownTarget::Participant {
                     identity: identity.as_jid().clone(),
@@ -331,6 +337,7 @@ async fn later_local_token_mint_skips_an_older_queued_participant_eject() {
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: call_id.clone(),
                 target: TeardownTarget::Participant {
                     identity: identity.as_jid().clone(),
@@ -399,6 +406,7 @@ async fn no_later_local_token_mint_executes_the_queued_participant_eject() {
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: call_id.clone(),
                 target: TeardownTarget::Participant {
                     identity: identity.as_jid().clone(),
@@ -442,6 +450,7 @@ async fn ownerless_occupant_teardown_without_participant_sid_stays_queued_after_
             .protocol
             .call_teardown_outbox
             .enqueue(CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("unowned-occupant@muc.example.test").unwrap(),
                 target: TeardownTarget::Participant {
                     identity: "alice@example.test/device".parse().unwrap(),
@@ -509,6 +518,7 @@ async fn owned_occupant_teardown_without_participant_sid_still_executes() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: identity.as_jid().clone(),
@@ -560,6 +570,7 @@ async fn confirmed_departure_without_sid_preserves_a_later_restored_participant(
     let intent_id = store
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: call_id.clone(),
                 target: TeardownTarget::Participant {
                     identity: identity.as_jid().clone(),
@@ -657,6 +668,7 @@ async fn restored_participant_teardown_requires_matching_sid_and_no_later_mint()
             .call_teardown_outbox
             .enqueue_at(
                 CallTeardownIntent {
+                    binding_id: None,
                     call_id: call_id.clone(),
                     target: TeardownTarget::Participant {
                         identity: identity.as_jid().clone(),
@@ -729,6 +741,7 @@ async fn confirmed_departure_does_not_override_newer_occupant_or_session_binding
             .call_teardown_outbox
             .enqueue_at(
                 CallTeardownIntent {
+                    binding_id: None,
                     call_id,
                     target: TeardownTarget::Participant {
                         identity: identity.as_jid().clone(),
@@ -787,6 +800,7 @@ async fn unconfirmed_departure_or_later_token_mint_keeps_restored_registration()
             .call_teardown_outbox
             .enqueue_at(
                 CallTeardownIntent {
+                    binding_id: None,
                     call_id,
                     target: TeardownTarget::Participant {
                         identity: identity.as_jid().clone(),
@@ -833,6 +847,7 @@ async fn sid_fenced_room_scoped_intent_executes_when_room_has_no_claim() {
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("orphaned@muc.example.test").expect("room call id"),
                 target: TeardownTarget::Participant {
                     identity: FullJid::from_str("alice@example.test/device").expect("full JID"),
@@ -883,6 +898,7 @@ async fn unfenced_room_scoped_intent_stays_gated_without_a_claim() {
         .call_teardown_outbox
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: CallId::try_new("orphaned-unfenced@muc.example.test")
                     .expect("room call id"),
                 target: TeardownTarget::Participant {

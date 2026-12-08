@@ -1,4 +1,5 @@
 use crate::auth::directory::ACCOUNT_KEY_BACKFILL_INTERVAL;
+use crate::call_binding_runtime::CallBindingManagerError;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
@@ -74,9 +75,11 @@ use axum::{middleware, Router};
 use rustls_acme::tower::TowerHttp01ChallengeService;
 use std::future::IntoFuture as _;
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
+use waddle_sfu::TeardownPersistenceOutcome;
 use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::registry::ConnectionRegistry;
 
@@ -1305,87 +1308,158 @@ async fn create_websocket_state(
     // `websocket_state` exists (see `spawn_reconciliation_task` below).
     let mut sfu_reconciler: Option<std::sync::Arc<dyn waddle_sfu::SfuReconciler>> = None;
     let mut call_teardown_executor: Option<waddle_sfu::CallTeardownExecutors> = None;
-    match waddle_sfu::SfuConfig::from_env() {
-        Ok(Some(sfu_config)) => {
-            let turn_tls_port = sfu_config.turn_tls_port;
-            let turn_udp_port = sfu_config.turn_udp_port;
-            match waddle_sfu::LiveKitSfu::new_with_observer(
-                sfu_config,
-                Arc::new(LiveKitAdminFailureObserver),
-            ) {
-                Ok(sfu_impl) => {
-                    let sink_store = Arc::clone(&call_teardown_outbox);
-                    let failure_sink: waddle_sfu::TeardownFailureSink = Arc::new(move |lite| {
-                        let intent = CallTeardownIntent::from(lite);
-                        let sink_store = Arc::clone(&sink_store);
-                        Box::pin(async move {
-                            let mut retry_delay = std::time::Duration::from_secs(5);
-                            loop {
-                                match sink_store.enqueue(intent.clone()).await {
-                                    Ok(_) => break,
-                                    Err(error) => {
-                                        warn!(
-                                            %error,
-                                            retry_delay_ms = retry_delay.as_millis(),
-                                            "failed to persist reported call teardown intent; retrying"
-                                        );
-                                        tokio::time::sleep(retry_delay).await;
-                                        retry_delay = retry_delay
-                                            .saturating_mul(2)
-                                            .min(std::time::Duration::from_secs(10 * 60));
-                                    }
-                                }
-                            }
-                        })
-                    });
-                    // Dedicated tenant SFUs report unrunnable teardowns to the
-                    // same durable outbox.
+    // In production, even delayed provider work belongs to the owning
+    // tenant, not the default deployment outbox. Lightweight fixtures that
+    // do not provision tenant-local databases retain their legacy sink.
+    let durable_calls = tenant_services.is_some();
+    let sink_persistence = call_teardown_persistence.clone();
+    let weak_state = Arc::downgrade(&state);
+    let failure_sink: waddle_sfu::TeardownFailureSink = Arc::new(move |lite| {
+        let intent = CallTeardownIntent::from(lite);
+        let sink_persistence = sink_persistence.clone();
+        let weak_state = weak_state.clone();
+        Box::pin(async move {
+            if !durable_calls {
+                return if sink_persistence.persist_batch(vec![intent]).await {
+                    TeardownPersistenceOutcome::Persisted
+                } else {
+                    TeardownPersistenceOutcome::Abandoned
+                };
+            }
+            if intent.binding_id.is_none() {
+                warn!("refusing an unbound provider teardown in durable call mode");
+                return TeardownPersistenceOutcome::Abandoned;
+            }
+            let mut retry_delay = Duration::from_secs(5);
+            loop {
+                // Do not keep the app alive while a tenant's storage is
+                // unavailable. Resolve the current owner again when a
+                // supervisor is detached or its persistence is cancelled.
+                let supervisor = {
+                    let Some(state) = weak_state.upgrade() else {
+                        return TeardownPersistenceOutcome::Abandoned;
+                    };
                     state
-                        .tenant_resolver
-                        .bind_teardown_failure_sink(Arc::clone(&failure_sink));
-                    let sfu_impl = sfu_impl.with_teardown_failure_sink(failure_sink);
-                    // The shared SFU plus the dedicated SFUs tenants run
-                    // (`calls.sfu`) behind ONE router. Every consumer holds
-                    // the router, which sends a call to the SFU its room's
-                    // tenant uses, so a call is never minted on one SFU and
-                    // torn down on another.
-                    let shared = waddle_sfu::TenantSfu::new(std::sync::Arc::new(sfu_impl));
-                    let router = std::sync::Arc::new(waddle_sfu::SfuRouter::new(
-                        shared,
-                        Arc::clone(&state.tenant_resolver)
-                            as std::sync::Arc<dyn waddle_sfu::DedicatedSfus>,
-                    ));
-                    call_teardown_executor = Some(router.teardown_executors());
-                    let sfu: std::sync::Arc<dyn waddle_sfu::SfuService> = router.clone();
-                    let reconciler: std::sync::Arc<dyn waddle_sfu::SfuReconciler> = router;
-                    waddle_xmpp::protocol::handlers::register_call_handlers(
-                        &mut stanza_dispatcher,
-                        Arc::clone(&sfu),
-                        turn_tls_port,
-                        turn_udp_port,
-                    );
-                    sfu_service = Some(sfu);
-                    sfu_reconciler = Some(reconciler);
-                    tracing::info!(
-                        "LiveKit SFU configured; XEP-0166 Jingle + XEP-0215 extdisco handlers registered"
-                    );
+                        .call_binding_manager()
+                        .map(|manager| manager.binding_persistence(&intent.call_id))
+                };
+                match supervisor {
+                    Some(Ok(supervisor)) => {
+                        // The reporter polls independent sink futures. A
+                        // batch handoff alone does not acknowledge its receipt;
+                        // wait for the supervisor's actual SQL commit.
+                        if supervisor.persist_batch(vec![intent.clone()]).await {
+                            return TeardownPersistenceOutcome::Persisted;
+                        }
+                    }
+                    Some(Err(
+                        CallBindingManagerError::UnknownOwner | CallBindingManagerError::Stopped,
+                    )) => {
+                        warn!("abandoning a reported teardown whose owning tenant is no longer served");
+                        return TeardownPersistenceOutcome::Abandoned;
+                    }
+                    Some(Err(error)) => {
+                        warn!(%error, "call teardown owning storage temporarily unavailable; retaining receipt");
+                    }
+                    None => {
+                        warn!("call teardown binding manager unavailable; retaining receipt");
+                    }
                 }
+                tokio::time::sleep(retry_delay).await;
+                retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(60));
+            }
+        })
+    });
+    state
+        .tenant_resolver
+        .bind_teardown_failure_sink(Arc::clone(&failure_sink));
+
+    let mut turn_ports = (443, 3478);
+    let current_shared = match waddle_sfu::SfuConfig::from_env() {
+        Ok(Some(config)) => {
+            turn_ports = (config.turn_tls_port, config.turn_udp_port);
+            let descriptor = crate::call_binding::ProviderDescriptor::shared(
+                config.ws_url.clone(),
+                &config.api_key,
+            );
+            match descriptor {
+                Ok(descriptor) => match waddle_sfu::LiveKitSfu::new_with_observer(
+                    config,
+                    Arc::new(LiveKitAdminFailureObserver),
+                ) {
+                    Ok(sfu) => Some((
+                        descriptor,
+                        Arc::new(waddle_sfu::TenantSfu::new(Arc::new(
+                            sfu.with_teardown_failure_sink(Arc::clone(&failure_sink)),
+                        ))),
+                    )),
+                    Err(error) => {
+                        warn!(%error, "failed to build current shared LiveKit SFU");
+                        None
+                    }
+                },
                 Err(error) => {
-                    warn!(
-                        %error,
-                        "failed to build LiveKit SFU bridge; A/V calling will be unavailable"
-                    );
+                    warn!(%error, "invalid shared LiveKit provider descriptor; new shared calls disabled");
+                    None
                 }
             }
         }
-        Ok(None) => {
-            tracing::info!(
-                "LIVEKIT_* env vars unset; XMPP-native A/V calling disabled for this process"
-            );
-        }
+        Ok(None) => None,
         Err(error) => {
-            warn!(%error, "invalid LiveKit configuration; A/V calling will be unavailable");
+            warn!(%error, "invalid LiveKit configuration; new shared calls disabled");
+            None
         }
+    };
+    // A retained shared handle can keep old calls recoverable after the
+    // current shared configuration is removed. It is never an accepting
+    // provider. Dedicated-only discovery without any shared anchor is #3300.
+    let retained_shared = if durable_calls {
+        Some(crate::call_binding_runtime::RetainedSharedSfus::from_env(
+            &state.tenant_resolver,
+        )?)
+    } else {
+        None
+    };
+    let anchor = current_shared
+        .as_ref()
+        .map(|(_, handle)| Arc::clone(handle))
+        .or_else(|| {
+            retained_shared
+                .as_ref()
+                .and_then(crate::call_binding_runtime::RetainedSharedSfus::anchor)
+        });
+    if let Some(anchor) = anchor {
+        let router = Arc::new(waddle_sfu::SfuRouter::new(
+            (*anchor).clone(),
+            Arc::clone(&state.tenant_resolver) as Arc<dyn waddle_sfu::DedicatedSfus>,
+        ));
+        if let Some(retained) = retained_shared {
+            let manager = Arc::new(crate::call_binding_runtime::CallBindingManager::new(
+                &state,
+                Arc::clone(&router),
+                current_shared,
+                retained,
+                crate::call_binding_runtime::drain_max_from_env()?,
+            )?);
+            // Manager construction enables strict mode before any route or
+            // handler is exposed. Initial durable writes/recovery follow
+            // startup lineage attestation below.
+            state.install_call_binding_manager(manager)?;
+        }
+        call_teardown_executor = Some(router.teardown_executors());
+        let sfu: Arc<dyn waddle_sfu::SfuService> = router.clone();
+        let reconciler: Arc<dyn waddle_sfu::SfuReconciler> = router;
+        waddle_xmpp::protocol::handlers::register_call_handlers(
+            &mut stanza_dispatcher,
+            Arc::clone(&sfu),
+            turn_ports.0,
+            turn_ports.1,
+        );
+        sfu_service = Some(sfu);
+        sfu_reconciler = Some(reconciler);
+        tracing::info!("LiveKit call handlers registered");
+    } else {
+        tracing::info!("No current or retained shared SFU anchor; XMPP call service disabled");
     }
     let stanza_dispatcher = Arc::new(stanza_dispatcher);
     // Open pending delivery before SM recovery so poison-source quarantine can
@@ -1451,6 +1525,18 @@ async fn create_websocket_state(
         state.node_lifecycle.latch_startup_block();
     }
     let _ = state.lineage_startup.set(lineage_report);
+    if lineage_attested {
+        if let Some(manager) = state.call_binding_manager() {
+            // Restore retained providers and every live binding before the
+            // server can publish the call service and admit signaling.
+            if let Err(error) = manager.refresh().await {
+                // Strict routing refuses an unresolved owner rather than
+                // falling back to the default tenant. One unavailable
+                // tenant database must not stop unrelated tenants.
+                warn!(%error, "some tenant call bindings could not be restored; affected calls fail closed until recovery");
+            }
+        }
+    }
     // Admin V1 ad-hoc commands (`urn:waddle:admin:*`). Registered
     // alongside the extension commands so all `<command>` IQs route
     // through the same `CommandRegistry`. The admin commands rely on
@@ -1987,6 +2073,15 @@ async fn create_websocket_state(
             Arc::clone(sfu),
             Arc::clone(&websocket_state.deps.app_state.tenant_resolver),
         );
+    }
+    if lineage_attested {
+        if let Some(manager) = state.call_binding_manager() {
+            crate::call_binding_runtime::CallBindingManager::spawn(
+                manager,
+                websocket_state.deps.shutdown.stop_token(),
+                Arc::new(crate::call_binding_runtime::confirmed_destroyed_bindings_from_env()?),
+            );
+        }
     }
     if let Some(reconciler) = sfu_reconciler {
         if lineage_attested {

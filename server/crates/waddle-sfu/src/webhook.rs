@@ -83,8 +83,7 @@ pub fn verify_webhook_signature(
     auth_header: Option<&str>,
     body: &[u8],
 ) -> Result<LiveKitWebhookEvent, WebhookVerifyError> {
-    let raw = auth_header.ok_or(WebhookVerifyError::MissingAuthorization)?;
-    let token = strip_bearer(raw).ok_or(WebhookVerifyError::MalformedAuthorization)?;
+    let token = webhook_token(auth_header)?;
 
     let mut validation = Validation::new(jsonwebtoken::Algorithm::HS256);
     // LiveKit's webhook JWT omits `aud` / `iss`, so those stay
@@ -125,6 +124,35 @@ pub fn verify_webhook_signature(
     let event: LiveKitWebhookEvent =
         serde_json::from_slice(body).map_err(WebhookVerifyError::BodyJson)?;
     Ok(event)
+}
+
+/// Check the authorization header's shape before looking up a signing key.
+/// This does not authenticate the request: signature and body verification
+/// must still follow using the selected secret.
+pub fn validate_webhook_authorization_header(
+    auth_header: Option<&str>,
+) -> Result<(), WebhookVerifyError> {
+    webhook_token(auth_header).map(|_| ())
+}
+
+fn webhook_token(auth_header: Option<&str>) -> Result<&str, WebhookVerifyError> {
+    let raw = auth_header.ok_or(WebhookVerifyError::MissingAuthorization)?;
+    let token = strip_bearer(raw).ok_or(WebhookVerifyError::MalformedAuthorization)?;
+    // A signed compact JWT has three nonempty base64url segments. Reject
+    // malformed headers before consulting any call routing or storage.
+    let mut segments = token.split('.');
+    let valid = (0..3).all(|_| {
+        segments.next().is_some_and(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+    }) && segments.next().is_none();
+    if !valid {
+        return Err(WebhookVerifyError::MalformedAuthorization);
+    }
+    Ok(token)
 }
 
 /// The room name a webhook body claims, read from the body **before** its
@@ -459,6 +487,23 @@ mod tests {
         let body = b"{}";
         let err = verify_webhook_signature(&secret, None, body).unwrap_err();
         assert!(matches!(err, WebhookVerifyError::MissingAuthorization));
+    }
+
+    #[test]
+    fn authorization_shape_requires_signed_compact_jwt_before_key_selection() {
+        assert!(matches!(
+            validate_webhook_authorization_header(None),
+            Err(WebhookVerifyError::MissingAuthorization)
+        ));
+        for malformed in ["", "Bearer", "Bearer ", "Bearer not-a-jwt", "Bearer a.b."] {
+            assert!(matches!(
+                validate_webhook_authorization_header(Some(malformed)),
+                Err(WebhookVerifyError::MalformedAuthorization)
+            ));
+        }
+        let token = sign_for_body(&fixture_secret(), b"{}");
+        assert!(validate_webhook_authorization_header(Some(&token)).is_ok());
+        assert!(validate_webhook_authorization_header(Some(&format!("Bearer {token}"))).is_ok());
     }
 
     #[test]

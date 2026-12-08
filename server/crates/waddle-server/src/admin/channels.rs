@@ -3526,6 +3526,7 @@ struct PendingAdminMembersOnlyEnforcementSeed {
     config_status_codes: Vec<waddle_xmpp::muc::MucConfigStatusCode>,
     room_jid: BareJid,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
+    binding_manager: Option<Arc<crate::call_binding_runtime::CallBindingManager>>,
     arm_supervisor: RoomEffectArmSupervisor,
 }
 
@@ -3542,6 +3543,7 @@ impl PendingAdminMembersOnlyEnforcementSeed {
             config_status_codes: self.config_status_codes,
             room_jid: self.room_jid,
             sfu: self.sfu,
+            binding_manager: self.binding_manager,
             arm_supervisor: self.arm_supervisor,
         }
         .run()
@@ -3853,6 +3855,7 @@ struct PendingAdminMembersOnlyEnforcement {
     config_status_codes: Vec<waddle_xmpp::muc::MucConfigStatusCode>,
     room_jid: BareJid,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
+    binding_manager: Option<Arc<crate::call_binding_runtime::CallBindingManager>>,
     arm_supervisor: RoomEffectArmSupervisor,
 }
 
@@ -3865,6 +3868,7 @@ impl PendingAdminMembersOnlyEnforcement {
             config_status_codes,
             room_jid,
             sfu,
+            binding_manager,
             arm_supervisor,
         } = self;
         let fallback_on_failure = fallback_reservation.clone();
@@ -3880,12 +3884,14 @@ impl PendingAdminMembersOnlyEnforcement {
                 if let Some(reservation) = applied.outbox_reservation.as_ref() {
                     arm_supervisor.arm(reservation.clone());
                 }
-                crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
+                let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+                    binding_manager.as_ref(),
                     sfu.as_ref(),
                     &room_jid,
                     &applied.removed_by_moderation,
                     &applied.voice_changes,
-                );
+                )
+                .await;
             }
             Err(error) => {
                 if let Some(reservation) = fallback_on_failure {
@@ -4890,6 +4896,7 @@ async fn run_update(
                     ),
                     room_jid: args.channel_jid.clone(),
                     sfu: sfu.cloned(),
+                    binding_manager: state.call_binding_manager().cloned(),
                     arm_supervisor: websocket_state
                         .deps
                         .protocol
@@ -4979,6 +4986,7 @@ async fn run_update(
             config_status_codes: waddle_xmpp::muc::config_change_status_codes(&existing, &updated),
             room_jid: args.channel_jid.clone(),
             sfu: sfu.cloned(),
+            binding_manager: state.call_binding_manager().cloned(),
             arm_supervisor: websocket_state
                 .deps
                 .protocol
@@ -5117,12 +5125,14 @@ async fn run_update(
         // A status-322 ejection ends room membership, so it ends call
         // participation; a surviving occupant who lost voice loses
         // publish rights.
-        crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
+        let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+            state.call_binding_manager(),
             sfu,
             &args.channel_jid,
             &applied.removed_by_moderation,
             &applied.voice_changes,
-        );
+        )
+        .await;
         if !enforcement_has_reservation {
             broadcast_presence_updates(connections, applied.presence_updates).await;
         }
@@ -5135,6 +5145,7 @@ async fn run_update(
     // every non-moderator publishing.
     if existing.moderated != updated.moderated {
         crate::server::routes::websocket::muc_call_sfu::converge_room_voice_after_moderation_flip(
+            state.call_binding_manager(),
             sfu,
             &actor,
             &args.channel_jid,
@@ -5917,16 +5928,18 @@ async fn run_set_affiliation(
     // A demotion that keeps the occupant in the room can still cost
     // them voice (e.g. `admin -> none` in a moderated room), which
     // must revoke their SFU publish rights.
-    if outbox_reservation.is_none() {
-        crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
-            sfu,
-            &args.channel_jid,
-            &removed_by_moderation,
-            &voice_changes,
-        );
-    } else {
-        evict_moderation_removals(sfu, &args.channel_jid, &removed_by_moderation);
-    }
+    let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+        state.call_binding_manager(),
+        sfu,
+        &args.channel_jid,
+        &removed_by_moderation,
+        if outbox_reservation.is_none() {
+            &voice_changes
+        } else {
+            &[]
+        },
+    )
+    .await;
     deliver_admin_affiliation_updates(
         websocket_state,
         connections,
@@ -6187,12 +6200,14 @@ async fn run_kick(
     // Membership-scoped visibility (#935): a kick (307) ends the
     // occupant's room membership, so their live SFU call
     // participation ends with it.
-    crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
+    let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+        state.call_binding_manager(),
         sfu,
         &args.channel_jid,
         &applied.removed_by_moderation,
         &applied.voice_changes,
-    );
+    )
+    .await;
 
     if revoke_members_only_member {
         sync_private_kick_affiliation_revocation(
@@ -6213,23 +6228,6 @@ async fn run_kick(
     Ok(ChannelsKickResult {
         occupant_jid: args.occupant_jid.clone(),
     })
-}
-
-/// Evict every session involuntarily removed by moderation (kick 307
-/// / ban 301) from the room's SFU call, when an SFU is configured.
-fn evict_moderation_removals(
-    sfu: Option<&Arc<dyn waddle_sfu::SfuService>>,
-    room_jid: &BareJid,
-    removed: &[FullJid],
-) {
-    let Some(sfu) = sfu else {
-        return;
-    };
-    for jid in removed {
-        crate::server::routes::websocket::muc_call_sfu::unregister_participant_via_sfu_ungated(
-            sfu, room_jid, jid,
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6961,6 +6959,7 @@ mod tests {
             config_status_codes: vec![MucConfigStatusCode::NonPrivacyConfigurationChange],
             room_jid,
             sfu: None,
+            binding_manager: None,
             arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
         });
         drop(guard);
@@ -9642,6 +9641,7 @@ mod group_dm_durable_reconciliation_tests {
                     config_status_codes,
                     room_jid: room_jid.clone(),
                     sfu: None,
+                    binding_manager: None,
                     arm_supervisor: websocket_state
                         .deps
                         .protocol
@@ -9679,6 +9679,7 @@ mod group_dm_durable_reconciliation_tests {
                 config_status_codes,
                 room_jid: room_jid.clone(),
                 sfu: None,
+                binding_manager: None,
                 arm_supervisor: websocket_state
                     .deps
                     .protocol
@@ -9842,6 +9843,7 @@ mod group_dm_durable_reconciliation_tests {
             config_status_codes: waddle_xmpp::muc::config_change_status_codes(&previous, &updated),
             room_jid: room_jid.clone(),
             sfu: None,
+            binding_manager: None,
             arm_supervisor: websocket_state
                 .deps
                 .protocol

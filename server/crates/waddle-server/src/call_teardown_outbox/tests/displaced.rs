@@ -14,6 +14,7 @@ use crate::db::Database;
 
 fn retirement_intent() -> CallTeardownIntent {
     CallTeardownIntent {
+        binding_id: None,
         target: TeardownTarget::DisplacedParticipant {
             identity: FullJid::from_str("alice@example.test/device").expect("participant JID"),
             participant_sid: Some(
@@ -28,6 +29,7 @@ fn retirement_intent() -> CallTeardownIntent {
 
 fn unresolved_retirement_intent() -> CallTeardownIntent {
     CallTeardownIntent {
+        binding_id: None,
         target: TeardownTarget::DisplacedParticipant {
             identity: FullJid::from_str("alice@example.test/device").expect("participant JID"),
             participant_sid: None,
@@ -54,6 +56,7 @@ async fn unresolved_retirement_round_trips_its_generation_and_rejects_missing_ev
         intent
     );
     let invalid = CallTeardownIntent {
+        binding_id: None,
         occupant: None,
         ..intent
     };
@@ -256,6 +259,7 @@ async fn drain_ownerless_retirement(
         fail_remove,
         occupancy: std::sync::Mutex::new(RoomOccupancy {
             waddle: vec![LiveParticipant {
+                binding_id: None,
                 identity: identity.clone(),
                 participant_sid: Some(ParticipantSid::try_new(live_sid).expect("live SID")),
                 media_generation: Some(provider_generation),
@@ -271,6 +275,7 @@ async fn drain_ownerless_retirement(
     let call_id = CallId::try_new("ownerless-retirement@muc.example.com").expect("room call ID");
     let state = state_with_executor(sfu.clone()).await;
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id,
         target: TeardownTarget::DisplacedParticipant {
             identity: jid,

@@ -33,7 +33,8 @@ use url::Url;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::call::{
-    CallId, Identity, MediaCapabilities, ParticipantAttributes, ParticipantSid, RoomSid,
+    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes, ParticipantSid,
+    RoomSid,
 };
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
@@ -99,6 +100,7 @@ pub struct LiveParticipant {
     pub identity: Identity,
     pub participant_sid: Option<ParticipantSid>,
     pub media_generation: Option<OccupancySessionGeneration>,
+    pub binding_id: Option<CallBindingId>,
 }
 
 /// A LiveKit room name classified once at the admin boundary (#1612
@@ -538,6 +540,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
                             identity: Identity::from_jid(jid),
                             participant_sid: participant.sid,
                             media_generation: participant.attributes.media_generation,
+                            binding_id: participant.attributes.binding_id,
                         }),
                         Err(_) => occupancy.foreign += 1,
                     }

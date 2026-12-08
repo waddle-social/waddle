@@ -18,23 +18,26 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use dashmap::DashMap;
-use futures::{stream, StreamExt};
+use futures::stream;
+use futures::stream::FuturesUnordered;
+use futures::StreamExt;
 use tokio::runtime::Handle;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::admin::{
     admin_base_url_from_ws, AdminCallObserver, ListedRoomName, LiveKitAdmin, ReqwestLiveKitAdmin,
 };
 use crate::call::{
-    CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity, MediaCapabilities,
-    ObservedCallSids, ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown,
-    SidObservationDirection, SidObservationDisposition, TeardownDisposition, TeardownTargetLite,
+    CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
+    MediaCapabilities, ObservedCallSids, ParticipantSid, RoomSid, SessionBinding,
+    SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
+    TeardownTargetLite,
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
@@ -230,6 +233,7 @@ struct RegistrationSnapshot {
 
 #[derive(Debug, Clone)]
 struct CallEntry {
+    binding_id: Option<CallBindingId>,
     generation: CallGeneration,
     /// When this entry was created. Guards the listing-learn arm for
     /// sid-less entries: a fresh same-name rejoin entry created AFTER a
@@ -286,13 +290,17 @@ impl GenerationEntry {
 /// firing `DeleteRoom`, closing the race where a fresh joiner
 /// re-creates the call between local-clear and the remote evict.
 type CallRegistry = Arc<DashMap<CallId, CallEntry>>;
+type CallBindings = Arc<DashMap<CallId, CallBindingId>>;
 
 /// Key identifying one participant within one call across the
 /// per-participant side tables.
 type ParticipantKey = (CallId, Identity);
+type IssuedTokens = Arc<DashMap<ParticipantKey, Vec<IssuedJti>>>;
+type RevokedTokens = Arc<DashMap<Jti, DateTime<Utc>>>;
 
 fn retirement_intent(
     call_id: &CallId,
+    binding_id: Option<CallBindingId>,
     identity: &Identity,
     room_sid: Option<RoomSid>,
     participant_sid: Option<ParticipantSid>,
@@ -303,6 +311,7 @@ fn retirement_intent(
     }
     Some(CallTeardownIntentLite {
         call_id: call_id.clone(),
+        binding_id,
         target: TeardownTargetLite::DisplacedParticipant {
             identity: identity.clone(),
             participant_sid,
@@ -319,6 +328,59 @@ fn retirement_intent(
 /// spawned admin tasks so only one `UpdateParticipant` per participant
 /// is ever in flight.
 type GrantLocks = Arc<DashMap<ParticipantKey, Arc<tokio::sync::Mutex<()>>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesiredGrant {
+    Inline(MediaCapabilities),
+    /// A durable executor owns the exact binding check and confirmation
+    /// for this value. A background writer must never consume it.
+    Confirmed(uuid::Uuid),
+}
+
+type DesiredGrants = Arc<DashMap<ParticipantKey, DesiredGrant>>;
+
+fn take_inline_grant(desired: &DesiredGrants, key: &ParticipantKey) -> Option<MediaCapabilities> {
+    match desired
+        .remove_if(key, |_, grant| matches!(grant, DesiredGrant::Inline(_)))
+        .map(|(_, grant)| grant)
+    {
+        Some(DesiredGrant::Inline(capabilities)) => Some(capabilities),
+        _ => None,
+    }
+}
+
+fn confirmed_grant_pending(desired: &DesiredGrants, key: &ParticipantKey) -> bool {
+    desired
+        .get(key)
+        .is_some_and(|grant| matches!(*grant, DesiredGrant::Confirmed(_)))
+}
+
+/// Remove only this durable writer's own marker, and reap its shared
+/// serialization entry on every return path (including cancellation).
+struct ConfirmedGrant {
+    key: ParticipantKey,
+    ticket: uuid::Uuid,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    locks: GrantLocks,
+    desired: DesiredGrants,
+}
+
+impl ConfirmedGrant {
+    fn is_current(&self) -> bool {
+        self.desired
+            .get(&self.key)
+            .is_some_and(|grant| *grant == DesiredGrant::Confirmed(self.ticket))
+    }
+}
+
+impl Drop for ConfirmedGrant {
+    fn drop(&mut self) {
+        self.desired.remove_if(&self.key, |_, grant| {
+            *grant == DesiredGrant::Confirmed(self.ticket)
+        });
+        reap_grant_lock(&self.locks, &self.key);
+    }
+}
 
 /// Drop a `(call, identity)` grant lock once this task is the last
 /// holder, so the map cannot grow without bound.
@@ -341,6 +403,7 @@ struct ClearOutcome {
     /// concurrent) hold no participant for it any more. Only this
     /// flag may gate a `DeleteRoom` (#1129).
     emptied: bool,
+    binding_id: Option<CallBindingId>,
     generation: CallGeneration,
     room_sid: Option<RoomSid>,
     participant_sid: Option<ParticipantSid>,
@@ -362,6 +425,7 @@ struct ClearOutcome {
 /// everything the executor may check before the destructive admin
 /// call. Bundled so the schedule call sites stay reviewable.
 struct RemoteTeardownEvidence {
+    binding_id: Option<CallBindingId>,
     generation: Option<CallGeneration>,
     room_sid: Option<RoomSid>,
     participant_sid: Option<ParticipantSid>,
@@ -445,14 +509,29 @@ impl SessionGate<'_> {
     }
 }
 
-pub type TeardownFailureSink =
-    Arc<dyn Fn(CallTeardownIntentLite) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// A sink reports completion only after the authoritative durable insert
+/// succeeds. The alternative is a definitively abandoned report (for example,
+/// because the owner was removed), never a transient storage failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeardownPersistenceOutcome {
+    Persisted,
+    Abandoned,
+}
+
+pub type TeardownFailureSink = Arc<
+    dyn Fn(
+            CallTeardownIntentLite,
+        ) -> Pin<Box<dyn Future<Output = TeardownPersistenceOutcome> + Send>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone)]
 struct TeardownReporter {
     runtime: Option<Handle>,
     sink: Option<TeardownFailureSink>,
     state: Arc<Mutex<TeardownReporterState>>,
+    wake: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -525,9 +604,20 @@ impl TeardownReporter {
         Self::acknowledge(&mut state, receipt);
     }
 
-    fn take_dispatch_batch(state: &mut TeardownReporterState) -> Vec<PendingMediaRetirement> {
-        let pending = state.pending.drain().collect::<Vec<_>>();
-        pending
+    fn take_dispatch_batch(
+        state: &mut TeardownReporterState,
+        in_flight: &HashSet<CallTeardownIntentLite>,
+    ) -> Vec<PendingMediaRetirement> {
+        let ready = state
+            .pending
+            .iter()
+            .filter(|intent| !in_flight.contains(*intent))
+            .cloned()
+            .collect::<Vec<_>>();
+        for intent in &ready {
+            state.pending.remove(intent);
+        }
+        ready
             .into_iter()
             .filter_map(|intent| {
                 state
@@ -573,34 +663,62 @@ impl TeardownReporter {
                 .state
                 .lock()
                 .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-            if state.running || state.pending.is_empty() {
+            if state.running {
+                self.wake.notify_one();
+                return;
+            }
+            if state.pending.is_empty() {
                 return;
             }
             state.running = true;
         }
         let state = Arc::clone(&self.state);
         let sink = Arc::clone(sink);
+        let wake = Arc::clone(&self.wake);
         runtime.spawn(async move {
+            // Drive one future per distinct in-flight intent in a single
+            // worker, not one spawned task per intent. A blocked tenant's
+            // persistence supervisor cannot delay another tenant on this SFU.
+            let mut in_flight = HashSet::new();
+            let mut attempts = FuturesUnordered::new();
             loop {
                 let batch = {
                     let mut state = state
                         .lock()
                         .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                    Self::take_dispatch_batch(&mut state)
+                    if state.pending.is_empty() && attempts.is_empty() {
+                        state.running = false;
+                        break;
+                    }
+                    Self::take_dispatch_batch(&mut state, &in_flight)
                 };
                 for receipt in batch {
-                    sink(receipt.intent.clone()).await;
-                    let mut state = state
-                        .lock()
-                        .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                    Self::acknowledge(&mut state, &receipt);
+                    in_flight.insert(receipt.intent.clone());
+                    let attempt = sink(receipt.intent.clone());
+                    attempts.push(async move { (receipt, attempt.await) });
                 }
-                let mut state = state
-                    .lock()
-                    .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                if state.pending.is_empty() {
-                    state.running = false;
-                    break;
+                tokio::select! {
+                    Some((receipt, outcome)) = attempts.next(), if !attempts.is_empty() => {
+                        in_flight.remove(&receipt.intent);
+                        let mut state = state
+                            .lock()
+                            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+                        match outcome {
+                            TeardownPersistenceOutcome::Persisted => Self::acknowledge(&mut state, &receipt),
+                            TeardownPersistenceOutcome::Abandoned => {
+                                // A removed owner cannot publish a token, but
+                                // ordinary eviction is reversible. Preserve
+                                // displaced-media receipts for a later direct
+                                // publication barrier, even on abandonment.
+                                if !matches!(&receipt.intent.target, TeardownTargetLite::DisplacedParticipant { .. })
+                                    && state.unpersisted.get(&receipt.intent) == Some(&receipt.receipt_id)
+                                {
+                                    state.unpersisted.remove(&receipt.intent);
+                                }
+                            }
+                        }
+                    }
+                    () = wake.notified() => {}
                 }
             }
         });
@@ -628,17 +746,256 @@ enum TeardownGuard {
     Unresolved,
 }
 
+/// Credential/endpoint settings and the admin client that uses them are one
+/// publication unit. Old handles keep the registry, not an old signing key.
+struct SfuCredentialSnapshot {
+    config: SfuConfig,
+    admin: Arc<dyn LiveKitAdmin>,
+}
+
+type SfuCredentialSlot = Arc<RwLock<Arc<SfuCredentialSnapshot>>>;
+
+fn credential_snapshot(slot: &SfuCredentialSlot) -> Arc<SfuCredentialSnapshot> {
+    // The lock guards only an Arc swap; no provider I/O or user callbacks
+    // execute under it. Recovering a poisoned lock still yields a complete
+    // snapshot rather than a partially rotated key pair.
+    Arc::clone(
+        &slot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Validated, staged credential rotation for an unchanged media endpoint.
+/// Dropping it does not change the running SFU, e.g. if a candidate routing
+/// table is rejected after its credentials were read.
+pub struct PreparedSfuRotation {
+    credentials: SfuCredentialSlot,
+    next: Arc<SfuCredentialSnapshot>,
+}
+
+impl PreparedSfuRotation {
+    pub fn activate(self) {
+        let previous = {
+            let mut current = self
+                .credentials
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::replace(&mut *current, self.next)
+        };
+        // Dropping a transport client or zeroizing a key is not part of the
+        // publication critical section.
+        drop(previous);
+    }
+}
+
+impl std::fmt::Debug for PreparedSfuRotation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSfuRotation")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Cloneable admin executor shared by the inline path and durable outbox
 /// drainers. It owns no persistence policy.
 #[derive(Clone)]
 pub struct LiveKitTeardownExecutor {
-    admin: Arc<dyn LiveKitAdmin>,
+    credentials: SfuCredentialSlot,
     calls: CallRegistry,
+    bindings: CallBindings,
+    binding_changes: Arc<Mutex<()>>,
+    issued: IssuedTokens,
+    revoked: RevokedTokens,
+    desired_grants: DesiredGrants,
+    grant_locks: GrantLocks,
+    admin_permits: Arc<Semaphore>,
     reconcile_pass_completed: Arc<AtomicBool>,
     allow_missing_entry_before_reconcile: bool,
 }
 
 impl LiveKitTeardownExecutor {
+    fn binding_matches(&self, call_id: &CallId, expected: Option<CallBindingId>) -> bool {
+        self.bindings.get(call_id).map(|binding| *binding) == expected
+    }
+
+    /// Converge the authoritative grant on the exact durable binding.
+    /// The caller holds that identity's admission reservation until this
+    /// operation settles. A room name or a stale local registry is not
+    /// sufficient evidence for a provider update.
+    pub async fn update_bound_participant_capabilities(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+    ) -> Result<TeardownExecution, SfuError> {
+        let grant = {
+            let _binding = self
+                .binding_changes
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+            if !self.binding_matches(call_id, Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            let key = (call_id.clone(), identity.clone());
+            let ticket = uuid::Uuid::new_v4();
+            let lock = self
+                .grant_locks
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+            self.desired_grants
+                .insert(key.clone(), DesiredGrant::Confirmed(ticket));
+            ConfirmedGrant {
+                key,
+                ticket,
+                lock,
+                locks: Arc::clone(&self.grant_locks),
+                desired: Arc::clone(&self.desired_grants),
+            }
+        };
+        let _serialized = grant.lock.lock().await;
+        let Ok(_permit) = self.admin_permits.acquire().await else {
+            return Ok(TeardownExecution::Occupied);
+        };
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        if !grant.is_current() {
+            return Ok(TeardownExecution::Occupied);
+        }
+        let admin = self.admin();
+        let occupancy = admin.room_occupancy(call_id).await?;
+        let observed = occupancy
+            .waddle
+            .iter()
+            .find(|live| &live.identity == identity);
+        {
+            // Preserve local token revocation semantics even when the
+            // participant has disappeared but outstanding tokens exist.
+            // Hold the local projection lock only for this synchronous
+            // check and revocation, never across a provider call.
+            let _binding = self
+                .binding_changes
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+            if !self.binding_matches(call_id, Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            if !grant.is_current() {
+                return Ok(TeardownExecution::Occupied);
+            }
+            if observed.is_some_and(|live| live.binding_id != Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            if capabilities.is_listen_only() {
+                if let Some((_, issued)) = self.issued.remove(&grant.key) {
+                    for issued in issued {
+                        self.revoked.insert(issued.jti, issued.exp);
+                    }
+                }
+                let now = Utc::now();
+                self.revoked.retain(|_, exp| *exp > now);
+            }
+        }
+        if observed.is_some() {
+            admin
+                .update_participant(call_id, identity, capabilities)
+                .await?;
+        }
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        // A newer local authorization arrived while the RPC was in
+        // flight. Do not settle the durable row for the obsolete value.
+        Ok(if grant.is_current() {
+            TeardownExecution::Executed
+        } else {
+            TeardownExecution::Occupied
+        })
+    }
+
+    /// End a binding selected by the tenant's durable ending transaction.
+    /// The caller must hold its admission fence across this RPC and commit.
+    /// A successful DeleteRoom alone is not sufficient termination evidence.
+    pub async fn force_end_bound_call(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+    ) -> Result<TeardownExecution, SfuError> {
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        let admin = self.admin();
+        if admin.lookup_room(call_id).await?.is_some() {
+            if !self.binding_matches(call_id, Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            admin.delete_room(call_id).await?;
+        }
+        let absent = admin.lookup_room(call_id).await?.is_none();
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        Ok(if absent {
+            TeardownExecution::Executed
+        } else {
+            TeardownExecution::Occupied
+        })
+    }
+
+    /// Confirm provider absence for a binding whose caller independently
+    /// proved durable room SID attribution. The admission transaction must
+    /// hold the incarnation fence until the terminal state commits.
+    pub async fn confirm_room_absent(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+    ) -> Result<bool, SfuError> {
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(false);
+        }
+        Ok(self.admin().lookup_room(call_id).await?.is_none()
+            && self.binding_matches(call_id, Some(binding_id)))
+    }
+
+    /// A lost participant webhook may leave a durable binding without a
+    /// room SID. Recover the SID only from a stable provider room containing
+    /// a participant attributed to this exact binding's token. Neither a
+    /// bare room name nor an old token's attributes prove the incarnation.
+    pub async fn observe_bound_room(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+    ) -> Result<Option<RoomSid>, SfuError> {
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(None);
+        }
+        let admin = self.admin();
+        let Some(sid) = admin.lookup_room(call_id).await?.and_then(|room| room.sid) else {
+            return Ok(None);
+        };
+        let participants = admin.room_occupancy(call_id).await?;
+        if !participants
+            .waddle
+            .iter()
+            .any(|participant| participant.binding_id == Some(binding_id))
+        {
+            return Ok(None);
+        }
+        let still_same_room = admin
+            .lookup_room(call_id)
+            .await?
+            .and_then(|room| room.sid)
+            .as_ref()
+            == Some(&sid);
+        Ok((still_same_room && self.binding_matches(call_id, Some(binding_id))).then_some(sid))
+    }
+
+    fn admin(&self) -> Arc<dyn LiveKitAdmin> {
+        Arc::clone(&credential_snapshot(&self.credentials).admin)
+    }
+
     pub fn current_generation(&self, call_id: &CallId) -> Option<CallGeneration> {
         self.calls.get(call_id).map(|entry| entry.generation)
     }
@@ -649,7 +1006,7 @@ impl LiveKitTeardownExecutor {
         &self,
         call_id: &CallId,
     ) -> Result<crate::RoomOccupancy, SfuError> {
-        self.admin.room_occupancy(call_id).await
+        self.admin().room_occupancy(call_id).await
     }
 
     async fn remove_participant(
@@ -686,7 +1043,7 @@ impl LiveKitTeardownExecutor {
         }
         if let Some(fence) = participant_sid {
             if participant_fence_unresolved_locally {
-                let occupancy = self.admin.room_occupancy(call_id).await?;
+                let occupancy = self.admin().room_occupancy(call_id).await?;
                 match occupancy
                     .waddle
                     .iter()
@@ -718,6 +1075,27 @@ impl LiveKitTeardownExecutor {
                         return Ok(TeardownExecution::StaleGeneration);
                     }
                 }
+            }
+        }
+        if intent.binding_id.is_some() {
+            let occupancy = self.admin().room_occupancy(call_id).await?;
+            match occupancy
+                .waddle
+                .iter()
+                .find(|live| &live.identity == identity)
+            {
+                None => return Ok(TeardownExecution::Executed),
+                Some(live) if live.binding_id != intent.binding_id => {
+                    return Ok(TeardownExecution::StaleGeneration)
+                }
+                Some(live)
+                    if participant_sid.is_some_and(|expected| {
+                        live.participant_sid.as_ref() != Some(expected)
+                    }) =>
+                {
+                    return Ok(TeardownExecution::StaleGeneration)
+                }
+                Some(_) => {}
             }
         }
         // #1608: a session-bearing removal must not eject a
@@ -779,7 +1157,10 @@ impl LiveKitTeardownExecutor {
                 None => {}
             }
         }
-        self.admin.remove_participant(call_id, identity).await?;
+        if !self.binding_matches(call_id, intent.binding_id) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        self.admin().remove_participant(call_id, identity).await?;
         Ok(TeardownExecution::Executed)
     }
 
@@ -814,7 +1195,7 @@ impl LiveKitTeardownExecutor {
             }
         }
         let probe_started = Utc::now();
-        let occupancy = self.admin.room_occupancy(&intent.call_id).await?;
+        let occupancy = self.admin().room_occupancy(&intent.call_id).await?;
         let Some(live) = occupancy
             .waddle
             .iter()
@@ -822,6 +1203,12 @@ impl LiveKitTeardownExecutor {
         else {
             return finish(TeardownExecution::Executed, "participant_absent");
         };
+        if live.binding_id != intent.binding_id {
+            return finish(
+                TeardownExecution::StaleGeneration,
+                "binding_unattributed_or_changed",
+            );
+        }
         if intent.occupant_session.is_some() && live.media_generation != intent.occupant_session {
             // Unknown legacy media is deliberately outside the attributed
             // takeover contract. A missing tag never proves old authority.
@@ -858,7 +1245,10 @@ impl LiveKitTeardownExecutor {
         }
         // LiveKit cannot atomically compare this SID with identity-keyed removal.
         // A successor connecting during this last request remains a provider race.
-        self.admin
+        if !self.binding_matches(&intent.call_id, intent.binding_id) {
+            return finish(TeardownExecution::StaleGeneration, "binding_changed");
+        }
+        self.admin()
             .remove_participant(&intent.call_id, identity)
             .await?;
         finish(TeardownExecution::Executed, "removed")
@@ -867,7 +1257,7 @@ impl LiveKitTeardownExecutor {
     /// LiveKit's current sid for this room name, if the room exists.
     async fn live_room_sid(&self, call_id: &CallId) -> Result<Option<RoomSid>, SfuError> {
         Ok(self
-            .admin
+            .admin()
             .lookup_room(call_id)
             .await?
             .and_then(|room| room.sid))
@@ -877,9 +1267,13 @@ impl LiveKitTeardownExecutor {
         &self,
         call_id: &CallId,
         departing: Option<&Identity>,
+        binding_id: Option<CallBindingId>,
         generation: Option<CallGeneration>,
         room_sid: Option<&RoomSid>,
     ) -> Result<TeardownExecution, SfuError> {
+        if !self.binding_matches(call_id, binding_id) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
         let entry_missing = self.calls.get(call_id).is_none();
         match self.guard(call_id, generation, room_sid, None, false) {
             TeardownGuard::Proceed => {}
@@ -903,7 +1297,7 @@ impl LiveKitTeardownExecutor {
         if self.calls.get(call_id).is_some() {
             return Ok(TeardownExecution::Occupied);
         }
-        let occupancy = self.admin.room_occupancy(call_id).await?;
+        let occupancy = self.admin().room_occupancy(call_id).await?;
         let empty = match departing {
             Some(departing) => occupancy.is_empty_except(departing),
             None => occupancy.foreign == 0 && occupancy.waddle.is_empty(),
@@ -911,7 +1305,10 @@ impl LiveKitTeardownExecutor {
         if !empty || self.calls.get(call_id).is_some() {
             return Ok(TeardownExecution::Occupied);
         }
-        self.admin.delete_room(call_id).await?;
+        if !self.binding_matches(call_id, binding_id) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        self.admin().delete_room(call_id).await?;
         Ok(TeardownExecution::Executed)
     }
 
@@ -923,6 +1320,9 @@ impl LiveKitTeardownExecutor {
         &self,
         intent: &CallTeardownIntentLite,
     ) -> Result<TeardownExecution, SfuError> {
+        if !self.binding_matches(&intent.call_id, intent.binding_id) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
         match &intent.target {
             TeardownTargetLite::DisplacedParticipant {
                 identity,
@@ -942,6 +1342,7 @@ impl LiveKitTeardownExecutor {
                 self.delete_room_if_empty(
                     &intent.call_id,
                     None,
+                    intent.binding_id,
                     intent.generation,
                     intent.room_sid.as_ref(),
                 )
@@ -1000,8 +1401,13 @@ impl LiveKitTeardownExecutor {
 }
 
 pub struct LiveKitSfu {
-    config: SfuConfig,
+    /// A rotation never changes the immutable media endpoint.
+    ws_url: WebsocketUrl,
+    credentials: SfuCredentialSlot,
     calls: CallRegistry,
+    bindings: CallBindings,
+    // Synchronizes projection changes with asynchronous observation publication.
+    binding_changes: Arc<Mutex<()>>,
     call_generations: Arc<DashMap<CallId, GenerationEntry>>,
     /// Live JWT identifiers per `(call, identity)`, each carrying
     /// its `exp` so revocation entries can be swept once the token
@@ -1009,7 +1415,7 @@ pub struct LiveKitSfu {
     /// [`MAX_ISSUED_PER_PARTICIPANT`] entries per key — the oldest
     /// is revoked and evicted FIFO at the cap. Its revocation remains until
     /// expiry, so trimming active history never forgets a valid credential.
-    issued: DashMap<(CallId, Identity), Vec<IssuedJti>>,
+    issued: IssuedTokens,
     /// Wall-clock instant each `(call, identity)` was last registered.
     /// Read only by the reconciliation backstop to enforce
     /// [`RECONCILE_GRACE_SECONDS`]: a participant absent from LiveKit's
@@ -1046,7 +1452,7 @@ pub struct LiveKitSfu {
     /// should actively eject a live holder must ALSO schedule a
     /// guarded admin-side convergence (`RemoveParticipant` for
     /// revoke-to-nothing, `UpdateParticipant` for downgrades).
-    revoked: DashMap<Jti, DateTime<Utc>>,
+    revoked: RevokedTokens,
     /// Participant identities that must be ejected if they become
     /// observable again before their revoked token would have expired.
     /// This closes the late-join hole where `RemoveParticipant` runs
@@ -1059,7 +1465,7 @@ pub struct LiveKitSfu {
     /// `(call, identity)`, written before a push task is spawned and
     /// consumed by whichever task wins that key's lock. Last writer
     /// wins, so a superseded push never reaches LiveKit.
-    desired_grants: Arc<DashMap<ParticipantKey, MediaCapabilities>>,
+    desired_grants: DesiredGrants,
     /// Per-`(call, identity)` lock serializing grant pushes, so two
     /// concurrent `UpdateParticipant` requests for one participant
     /// cannot race on HTTP timing (see
@@ -1068,13 +1474,6 @@ pub struct LiveKitSfu {
     /// NOT in `clear_local_state`, so a key's serialization survives an
     /// unregister/rejoin while a push is still in flight.
     grant_locks: GrantLocks,
-    /// LiveKit admin REST client. Used to evict participants and
-    /// delete empty rooms when a teardown signal arrives over XMPP —
-    /// without this, LiveKit only notices a hangup when the underlying
-    /// PeerConnection's DTLS read deadline expires, leaving "dtls
-    /// timeout" warnings in `livekit-sfu` logs and stale rooms
-    /// lingering up to `empty_timeout` (default 5 min).
-    admin: Arc<dyn LiveKitAdmin>,
     /// Captured at construction time. Remote evict happens as a
     /// `tokio::spawn` here so the synchronous `SfuService` surface
     /// can stay sync and the IQ-result on session-terminate never
@@ -1093,8 +1492,9 @@ pub struct LiveKitSfu {
 
 impl std::fmt::Debug for LiveKitSfu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let credentials = credential_snapshot(&self.credentials);
         f.debug_struct("LiveKitSfu")
-            .field("config", &self.config)
+            .field("config", &credentials.config)
             .field("calls_len", &self.calls.len())
             .field("issued_len", &self.issued.len())
             .field("revoked_len", &self.revoked.len())
@@ -1104,6 +1504,42 @@ impl std::fmt::Debug for LiveKitSfu {
 }
 
 impl LiveKitSfu {
+    fn binding_id(&self, call_id: &CallId) -> Option<CallBindingId> {
+        self.bindings.get(call_id).map(|binding| *binding)
+    }
+
+    /// Local state from an ended incarnation cannot authorize operations on
+    /// a reused room name. Keep generation tombstones and revoked JTIs; remove
+    /// registration, outstanding mint, and pending capability evidence.
+    fn clear_incarnation_state(&self, call_id: &CallId) {
+        if let Some((_, entry)) = self.calls.remove(call_id) {
+            self.mark_call_cleared(call_id, entry.generation, Utc::now());
+        }
+        let keys: Vec<_> = self
+            .issued
+            .iter()
+            .filter(|entry| &entry.key().0 == call_id)
+            .map(|entry| entry.key().clone())
+            .collect();
+        for key in keys {
+            if let Some((_, tokens)) = self.issued.remove(&key) {
+                for token in tokens {
+                    self.revoked.insert(token.jti, token.exp);
+                }
+            }
+        }
+        self.registered_at.retain(|key, _| &key.0 != call_id);
+        self.last_minted_at.retain(|key, _| &key.0 != call_id);
+        self.absent_streak.retain(|key, _| &key.0 != call_id);
+        self.pending_revocation_ejects
+            .retain(|key, _| &key.0 != call_id);
+        self.desired_grants.retain(|key, _| &key.0 != call_id);
+    }
+
+    fn admin(&self) -> Arc<dyn LiveKitAdmin> {
+        Arc::clone(&credential_snapshot(&self.credentials).admin)
+    }
+
     fn next_call_generation(&self, call_id: &CallId, floor: u64) -> CallGeneration {
         self.call_generations
             .entry(call_id.clone())
@@ -1241,6 +1677,7 @@ impl LiveKitSfu {
             })
             .collect();
         entry.insert(CallEntry {
+            binding_id: self.binding_id(call_id),
             generation,
             created_at: now,
             room_sid_observed_at: room_sid.as_ref().map(|_| now),
@@ -1432,27 +1869,66 @@ impl LiveKitSfu {
     pub fn with_admin(config: SfuConfig, admin: Arc<dyn LiveKitAdmin>) -> Self {
         let runtime = Handle::try_current().ok();
         Self {
-            config,
+            ws_url: config.ws_url.clone(),
+            credentials: Arc::new(RwLock::new(Arc::new(SfuCredentialSnapshot {
+                config,
+                admin,
+            }))),
             calls: Arc::new(DashMap::new()),
+            bindings: Arc::new(DashMap::new()),
+            binding_changes: Arc::new(Mutex::new(())),
             call_generations: Arc::new(DashMap::new()),
-            issued: DashMap::new(),
+            issued: Arc::new(DashMap::new()),
             registered_at: DashMap::new(),
             last_minted_at: DashMap::new(),
             absent_streak: DashMap::new(),
-            revoked: DashMap::new(),
+            revoked: Arc::new(DashMap::new()),
             pending_revocation_ejects: DashMap::new(),
             desired_grants: Arc::new(DashMap::new()),
             grant_locks: Arc::new(DashMap::new()),
-            admin,
             runtime: runtime.clone(),
             admin_permits: Arc::new(Semaphore::new(ADMIN_CONCURRENCY)),
             teardown_reporter: TeardownReporter {
                 runtime,
                 sink: None,
                 state: Arc::new(Mutex::new(TeardownReporterState::default())),
+                wake: Arc::new(Notify::new()),
             },
             reconcile_pass_completed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Construct the next signing keys and admin client for this media
+    /// endpoint without changing the live registry or publishing them yet.
+    pub fn prepare_credential_rotation(
+        &self,
+        config: SfuConfig,
+        observer: Arc<dyn AdminCallObserver>,
+    ) -> Result<PreparedSfuRotation, SfuError> {
+        if config.ws_url != self.ws_url {
+            return Err(SfuError::SfuEndpointChanged);
+        }
+        let admin = ReqwestLiveKitAdmin::new_with_observer(
+            admin_base_url_from_ws(&config.ws_url)?,
+            config.api_key.clone(),
+            config.api_secret.clone(),
+            observer,
+        )?;
+        self.prepare_rotation_with_admin(config, Arc::new(admin))
+    }
+
+    fn prepare_rotation_with_admin(
+        &self,
+        config: SfuConfig,
+        admin: Arc<dyn LiveKitAdmin>,
+    ) -> Result<PreparedSfuRotation, SfuError> {
+        if config.ws_url != self.ws_url {
+            return Err(SfuError::SfuEndpointChanged);
+        }
+        Ok(PreparedSfuRotation {
+            credentials: Arc::clone(&self.credentials),
+            next: Arc::new(SfuCredentialSnapshot { config, admin }),
+        })
     }
 
     pub fn with_teardown_failure_sink(mut self, sink: TeardownFailureSink) -> Self {
@@ -1462,8 +1938,15 @@ impl LiveKitSfu {
 
     pub fn teardown_executor(&self) -> LiveKitTeardownExecutor {
         LiveKitTeardownExecutor {
-            admin: Arc::clone(&self.admin),
+            credentials: Arc::clone(&self.credentials),
             calls: Arc::clone(&self.calls),
+            bindings: Arc::clone(&self.bindings),
+            binding_changes: Arc::clone(&self.binding_changes),
+            issued: Arc::clone(&self.issued),
+            revoked: Arc::clone(&self.revoked),
+            desired_grants: Arc::clone(&self.desired_grants),
+            grant_locks: Arc::clone(&self.grant_locks),
+            admin_permits: Arc::clone(&self.admin_permits),
             reconcile_pass_completed: Arc::clone(&self.reconcile_pass_completed),
             allow_missing_entry_before_reconcile: false,
         }
@@ -1471,15 +1954,13 @@ impl LiveKitSfu {
 
     fn inline_teardown_executor(&self) -> LiveKitTeardownExecutor {
         LiveKitTeardownExecutor {
-            admin: Arc::clone(&self.admin),
-            calls: Arc::clone(&self.calls),
-            reconcile_pass_completed: Arc::clone(&self.reconcile_pass_completed),
             allow_missing_entry_before_reconcile: true,
+            ..self.teardown_executor()
         }
     }
 
-    pub fn config(&self) -> &SfuConfig {
-        &self.config
+    pub fn config(&self) -> SfuConfig {
+        credential_snapshot(&self.credentials).config.clone()
     }
 
     /// Number of distinct identities currently registered against
@@ -1550,29 +2031,33 @@ impl LiveKitSfu {
     /// unregister so the Lane D sink/outbox picks up runtime absence,
     /// saturation, or transient admin failures.
     fn schedule_revocation_eject(&self, call_id: &CallId, identity: &Identity) {
-        let (generation, room_sid, participant_sid) = if let Some(entry) = self.calls.get(call_id) {
-            (
-                Some(entry.generation),
-                entry.room_sid.clone(),
-                entry
-                    .participants
-                    .get(identity)
-                    .and_then(|state| state.participant_sid.clone()),
-            )
-        } else {
-            (
-                self.call_generations
-                    .get(call_id)
-                    .and_then(|generation| generation.current_generation()),
-                None,
-                None,
-            )
-        };
+        let (binding_id, generation, room_sid, participant_sid) =
+            if let Some(entry) = self.calls.get(call_id) {
+                (
+                    entry.binding_id,
+                    Some(entry.generation),
+                    entry.room_sid.clone(),
+                    entry
+                        .participants
+                        .get(identity)
+                        .and_then(|state| state.participant_sid.clone()),
+                )
+            } else {
+                (
+                    None,
+                    self.call_generations
+                        .get(call_id)
+                        .and_then(|generation| generation.current_generation()),
+                    None,
+                    None,
+                )
+            };
         self.schedule_remote_teardown(
             call_id.clone(),
             identity.clone(),
             false,
             RemoteTeardownEvidence {
+                binding_id,
                 generation,
                 room_sid,
                 participant_sid,
@@ -1607,6 +2092,9 @@ impl LiveKitSfu {
                 participant_rejoined: false,
             };
         };
+        if entry.binding_id != observed_sids.binding_id {
+            return SidGuardDisposition::StaleSid;
+        }
         let identity_is_tracked = entry.participants.contains_key(identity);
         let mut participant_rejoined = false;
         if entry.participants.get(identity).is_some_and(|state| {
@@ -1838,6 +2326,7 @@ impl LiveKitSfu {
             ParticipantRegistrationExpectation {
                 revision: participant.map(|participant| participant.registration_revision),
                 publication_revision: uuid::Uuid::new_v4(),
+                call_binding_id: self.binding_id(call_id),
             },
             PreparationAnchor::from_participant(participant),
         )
@@ -1850,7 +2339,7 @@ impl LiveKitSfu {
         call_id: &CallId,
         identity: &Identity,
     ) -> Result<ParticipantRegistrationExpectation, ParticipantPreparationError> {
-        let (_, anchor) = self.preparation_context(call_id, identity);
+        let (initial, anchor) = self.preparation_context(call_id, identity);
         for attempt in 0..2 {
             let _permit = self
                 .admin_permits
@@ -1858,7 +2347,7 @@ impl LiveKitSfu {
                 .await
                 .map_err(|_| ParticipantPreparationError::ContextUnavailable)?;
             let (expected, current_anchor) = self.preparation_context(call_id, identity);
-            if current_anchor != anchor {
+            if current_anchor != anchor || initial.call_binding_id != expected.call_binding_id {
                 return Err(ParticipantPreparationError::Superseded);
             }
             let result = self
@@ -1886,18 +2375,18 @@ impl LiveKitSfu {
     ) -> Result<ParticipantRegistrationExpectation, ParticipantPreparationError> {
         let started = Utc::now();
         let room_sid = self
-            .admin
+            .admin()
             .lookup_room(call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?
             .and_then(|room| room.sid);
         let occupancy = self
-            .admin
+            .admin()
             .room_occupancy(call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?;
         let confirmed_room_sid = self
-            .admin
+            .admin()
             .lookup_room(call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?
@@ -1908,7 +2397,14 @@ impl LiveKitSfu {
         let live = occupancy
             .waddle
             .into_iter()
-            .find(|live| &live.identity == identity);
+            .find(|live| &live.identity == identity && live.binding_id == expected.call_binding_id);
+        let _binding_guard = self
+            .binding_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.binding_id(call_id) != expected.call_binding_id {
+            return Err(ParticipantPreparationError::Superseded);
+        }
         let mut entry = match self.calls.entry(call_id.clone()) {
             dashmap::Entry::Occupied(entry) => entry.into_ref(),
             dashmap::Entry::Vacant(entry) => {
@@ -1935,6 +2431,7 @@ impl LiveKitSfu {
                 self.registered_at
                     .insert((call_id.clone(), identity.clone()), now);
                 let entry = entry.insert(CallEntry {
+                    binding_id: self.binding_id(call_id),
                     generation,
                     created_at: now,
                     room_sid,
@@ -2009,6 +2506,11 @@ impl LiveKitSfu {
         occupant_session: Option<OccupancySessionGeneration>,
         publication: Option<(&JoinToken, ParticipantRegistrationExpectation)>,
     ) -> bool {
+        if publication
+            .is_some_and(|(_, expected)| expected.call_binding_id != self.binding_id(call_id))
+        {
+            return false;
+        }
         let registration_revision = publication
             .map(|(_, expected)| expected.publication_revision)
             .unwrap_or_else(uuid::Uuid::new_v4);
@@ -2068,6 +2570,7 @@ impl LiveKitSfu {
                                 retirement = previous.filter(|old| *old != next).and_then(|old| {
                                     retirement_intent(
                                         call_id,
+                                        entry.binding_id,
                                         identity,
                                         entry.room_sid.clone(),
                                         participant.participant_sid.clone(),
@@ -2119,6 +2622,7 @@ impl LiveKitSfu {
                     },
                 );
                 entry.insert(CallEntry {
+                    binding_id: self.binding_id(call_id),
                     generation,
                     created_at: now,
                     room_sid: None,
@@ -2244,6 +2748,7 @@ impl LiveKitSfu {
         let (
             was_present,
             emptied,
+            binding_id,
             generation,
             room_sid,
             participant_sid,
@@ -2255,6 +2760,7 @@ impl LiveKitSfu {
             ClearDisposition::Cleared(ClearOutcome {
                 was_present,
                 emptied,
+                binding_id,
                 generation,
                 room_sid,
                 participant_sid,
@@ -2265,6 +2771,7 @@ impl LiveKitSfu {
             }) => (
                 was_present,
                 emptied,
+                binding_id,
                 Some(generation),
                 room_sid,
                 participant_sid,
@@ -2312,6 +2819,7 @@ impl LiveKitSfu {
             identity.clone(),
             we_just_emptied,
             RemoteTeardownEvidence {
+                binding_id,
                 generation,
                 room_sid,
                 participant_sid,
@@ -2331,6 +2839,9 @@ impl LiveKitSfu {
         observed_sids: Option<&ObservedCallSids>,
         session_gate: SessionGate<'_>,
     ) -> ClearDisposition {
+        if observed_sids.is_some_and(|observed| observed.binding_id != self.binding_id(call_id)) {
+            return ClearDisposition::StaleSid;
+        }
         let now = Utc::now();
         let mut entry = match self.calls.get_mut(call_id) {
             Some(entry) => entry,
@@ -2385,6 +2896,7 @@ impl LiveKitSfu {
         };
         let room_sid = entry.room_sid.clone();
         let was_present = entry.participants.remove(identity).is_some();
+        let binding_id = entry.binding_id;
         let generation = entry.generation;
         drop(entry);
 
@@ -2481,7 +2993,11 @@ impl LiveKitSfu {
         // is *still* empty at removal time (see doc comment above).
         let emptied = self
             .calls
-            .remove_if(call_id, |_, entry| entry.participants.is_empty())
+            .remove_if(call_id, |_, entry| {
+                entry.binding_id == binding_id
+                    && entry.generation == generation
+                    && entry.participants.is_empty()
+            })
             .is_some();
         let remaining = if emptied {
             0
@@ -2498,6 +3014,7 @@ impl LiveKitSfu {
         ClearDisposition::Cleared(ClearOutcome {
             was_present,
             emptied,
+            binding_id,
             generation,
             room_sid,
             participant_sid,
@@ -2540,6 +3057,7 @@ impl LiveKitSfu {
         evidence: RemoteTeardownEvidence,
     ) {
         let RemoteTeardownEvidence {
+            binding_id,
             generation,
             room_sid,
             participant_sid,
@@ -2549,6 +3067,7 @@ impl LiveKitSfu {
         } = evidence;
         let participant_intent = CallTeardownIntentLite {
             call_id: call_id.clone(),
+            binding_id,
             target: TeardownTargetLite::Participant {
                 identity: identity.clone(),
                 participant_sid,
@@ -2561,6 +3080,7 @@ impl LiveKitSfu {
         };
         let room_intent = we_just_emptied.then(|| CallTeardownIntentLite {
             call_id: call_id.clone(),
+            binding_id,
             target: TeardownTargetLite::Room,
             generation,
             room_sid,
@@ -2572,6 +3092,12 @@ impl LiveKitSfu {
             self.teardown_reporter
                 .report(std::iter::once(participant_intent.clone()).chain(room_intent.clone()));
         };
+        if binding_id.is_some() {
+            // Bound teardown must run through the durable outbox's incarnation
+            // fence, not an uncoordinated inline provider RPC after reuse.
+            report_all();
+            return;
+        }
         let Some(runtime) = self.runtime.as_ref() else {
             // Invoking the sink still reports the typed effects to non-async
             // embedders. Production construction always captures a runtime;
@@ -2601,6 +3127,7 @@ impl LiveKitSfu {
                     .delete_room_if_empty(
                         &call_id,
                         Some(&identity),
+                        binding_id,
                         generation,
                         room_intent
                             .as_ref()
@@ -2658,24 +3185,24 @@ impl LiveKitSfu {
         identity: Identity,
         capabilities: MediaCapabilities,
     ) {
+        let Some(runtime) = self.runtime.as_ref() else {
+            // No runtime (plain `#[test]` fixtures): the remote leg
+            // drops. Do not disturb a durable writer using the shared
+            // map from an independently supplied async runtime.
+            return;
+        };
         let key = (call_id.clone(), identity.clone());
         // Publish the intent before spawning so a task that wins the
         // lock always observes the newest value, even one written after
         // it was spawned.
-        self.desired_grants.insert(key.clone(), capabilities);
+        self.desired_grants
+            .insert(key.clone(), DesiredGrant::Inline(capabilities));
         let lock = self
             .grant_locks
             .entry(key.clone())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone();
-        let Some(runtime) = self.runtime.as_ref() else {
-            // No runtime (plain `#[test]` fixtures): the remote leg
-            // drops, so don't leak the intent.
-            self.desired_grants.remove(&key);
-            self.grant_locks.remove(&key);
-            return;
-        };
-        let admin = Arc::clone(&self.admin);
+        let credentials = Arc::clone(&self.credentials);
         let permits = Arc::clone(&self.admin_permits);
         let desired = Arc::clone(&self.desired_grants);
         let locks = Arc::clone(&self.grant_locks);
@@ -2698,7 +3225,7 @@ impl LiveKitSfu {
             // Claim the latest intent. Absent => a task that ran before
             // us already applied it (or the participant was cleared),
             // so there is nothing left to converge.
-            let Some((_, mut capabilities)) = desired.remove(&key) else {
+            let Some(mut capabilities) = take_inline_grant(&desired, &key) else {
                 drop(serialized);
                 reap_grant_lock(&locks, &key);
                 return;
@@ -2715,7 +3242,7 @@ impl LiveKitSfu {
                 1
             };
             for attempt in 1..=attempts {
-                match admin
+                match Arc::clone(&credential_snapshot(&credentials).admin)
                     .update_participant(&call_id, &identity, capabilities)
                     .await
                 {
@@ -2741,7 +3268,10 @@ impl LiveKitSfu {
                 }
                 // A fresher intent arrived; adopt it rather than
                 // retrying a value we already know is stale.
-                if let Some((_, fresher)) = desired.remove(&key) {
+                if confirmed_grant_pending(&desired, &key) {
+                    break;
+                }
+                if let Some(fresher) = take_inline_grant(&desired, &key) {
                     capabilities = fresher;
                 }
                 // Release the admin slot across the backoff so a
@@ -2751,7 +3281,10 @@ impl LiveKitSfu {
                 tokio::time::sleep(GRANT_RETRY_BACKOFF * attempt).await;
                 // And again after the sleep: the backoff window is the
                 // longest gap in which an intent can overtake us.
-                if let Some((_, fresher)) = desired.remove(&key) {
+                if confirmed_grant_pending(&desired, &key) {
+                    break;
+                }
+                if let Some(fresher) = take_inline_grant(&desired, &key) {
                     capabilities = fresher;
                 }
                 let Ok(next) = Arc::clone(&permits).acquire_owned().await else {
@@ -2760,6 +3293,12 @@ impl LiveKitSfu {
                     return;
                 };
                 permit = next;
+                if confirmed_grant_pending(&desired, &key) {
+                    break;
+                }
+                if let Some(fresher) = take_inline_grant(&desired, &key) {
+                    capabilities = fresher;
+                }
             }
             drop(serialized);
             reap_grant_lock(&locks, &key);
@@ -2803,8 +3342,19 @@ impl LiveKitSfu {
     /// empty participant lists) only marks streaks, clients silently
     /// rejoin, and the second pass observes them connected and clears
     /// the streaks.
-    async fn reconcile_active_calls_inner(&self, grace: ChronoDuration) -> ReconcilePassSummary {
+    async fn reconcile_active_calls_inner(
+        &self,
+        grace: ChronoDuration,
+        includes: &(dyn Fn(&CallId) -> bool + Send + Sync),
+    ) -> ReconcilePassSummary {
         let now = Utc::now();
+        let bindings_at_start: HashMap<_, _> = self
+            .bindings
+            .iter()
+            .map(|binding| (binding.key().clone(), *binding.value()))
+            .collect();
+        let binding_is_current =
+            |call_id: &CallId| bindings_at_start.get(call_id).copied() == self.binding_id(call_id);
         self.prune_generation_tombstones(now);
         // Snapshot the registry into owned values up front so no
         // DashMap guard is held across the `.await` on the admin call.
@@ -2830,22 +3380,37 @@ impl LiveKitSfu {
                 )
             })
             .collect();
+        // Do not invoke provider routing filters while holding a registry
+        // shard guard. A filtered pass must also omit local-only entries.
+        rooms.retain(|call_id, _| includes(call_id));
 
         let mut listing_authoritative = true;
         let listing_started_at = Utc::now();
-        match self.admin.list_rooms().await {
+        match self.admin().list_rooms().await {
             Ok(listed) => {
                 for room in listed {
                     let ListedRoomName::Waddle(call_id) = room.name else {
                         tracing::debug!("SFU reconcile: ignoring non-Waddle LiveKit room name");
                         continue;
                     };
-                    if let Some(listed_room_sid) = room.sid.as_ref() {
-                        self.rotate_room_incarnation_from_listing(
-                            &call_id,
-                            listed_room_sid,
-                            listing_started_at,
-                        );
+                    if !includes(&call_id) {
+                        continue;
+                    }
+                    let _binding_guard = self
+                        .binding_changes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !binding_is_current(&call_id) {
+                        continue;
+                    }
+                    if self.binding_id(&call_id).is_none() {
+                        if let Some(listed_room_sid) = room.sid.as_ref() {
+                            self.rotate_room_incarnation_from_listing(
+                                &call_id,
+                                listed_room_sid,
+                                listing_started_at,
+                            );
+                        }
                     }
                     rooms
                         .entry(call_id)
@@ -2869,7 +3434,7 @@ impl LiveKitSfu {
         let rooms_examined = rooms.len() as u64;
         let probes = stream::iter(rooms.into_iter().map(
             |(call_id, (registered, listed_room_sid, was_registered))| async move {
-                let occupancy = self.admin.room_occupancy(&call_id).await;
+                let occupancy = self.admin().room_occupancy(&call_id).await;
                 (
                     call_id,
                     registered,
@@ -2888,11 +3453,20 @@ impl LiveKitSfu {
         let mut occupancy_failures = 0_u64;
         let mut swept_rooms = HashSet::new();
         for (call_id, registered, listed_room_sid, was_registered, occupancy) in probes {
+            if !includes(&call_id) {
+                continue;
+            }
             // Ghost detection reasons only about participants we
             // minted; a foreign participant (recorder, SIP) is by
             // definition not one of our registry entries.
             let live = match occupancy {
-                Ok(occupancy) => occupancy.waddle,
+                Ok(occupancy) => occupancy
+                    .waddle
+                    .into_iter()
+                    .filter(|participant| {
+                        participant.binding_id == bindings_at_start.get(&call_id).copied()
+                    })
+                    .collect::<Vec<_>>(),
                 Err(err) => {
                     occupancy_failures += 1;
                     tracing::warn!(
@@ -2914,7 +3488,28 @@ impl LiveKitSfu {
             // pass by `rotate_room_incarnation_from_listing` (called
             // on the listing before per-room probes), so by this
             // point `entry.room_sid` already matches the listed sid.
+            let bound_room_sid = if bindings_at_start.contains_key(&call_id) && !live.is_empty() {
+                match self.admin().lookup_room(&call_id).await {
+                    Ok(Some(room)) if room.sid == listed_room_sid => room.sid,
+                    _ => continue,
+                }
+            } else {
+                None
+            };
+            if !includes(&call_id) {
+                continue;
+            }
             let registered = if was_registered {
+                let _binding_guard = self
+                    .binding_changes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !binding_is_current(&call_id) {
+                    continue;
+                }
+                if let Some(sid) = bound_room_sid.as_ref() {
+                    self.rotate_room_incarnation_from_listing(&call_id, sid, listing_started_at);
+                }
                 let merged = self.merge_live_identities(&call_id, &live, now, listing_started_at);
                 if merged > 0 {
                     tracing::info!(
@@ -2936,7 +3531,7 @@ impl LiveKitSfu {
                 // path only runs for registry-vacant (restart) rooms. On
                 // listing failure adopt sid-less; later observations
                 // teach the current sid under the usual gates.
-                let adoption_room_sid = match self.admin.list_rooms().await {
+                let adoption_room_sid = match self.admin().list_rooms().await {
                     Ok(rooms) => rooms
                         .into_iter()
                         .find(|room| room.name.as_waddle() == Some(&call_id))
@@ -2950,6 +3545,19 @@ impl LiveKitSfu {
                         None
                     }
                 };
+                if !includes(&call_id) {
+                    continue;
+                }
+                let _binding_guard = self
+                    .binding_changes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !binding_is_current(&call_id) {
+                    continue;
+                }
+                if bindings_at_start.contains_key(&call_id) && adoption_room_sid != bound_room_sid {
+                    continue;
+                }
                 if adoption_room_sid != listed_room_sid {
                     tracing::info!(
                         call_id = %call_id,
@@ -2969,6 +3577,13 @@ impl LiveKitSfu {
                 // pre-probe registrations can have a confirmed absence.
                 Vec::new()
             };
+            let _binding_guard = self
+                .binding_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !binding_is_current(&call_id) {
+                continue;
+            }
             let live_set: HashSet<Identity> = live
                 .iter()
                 .map(|participant| participant.identity.clone())
@@ -3066,15 +3681,18 @@ impl LiveKitSfu {
 
 impl crate::SfuReconciler for LiveKitSfu {
     fn live_participants<'a>(&'a self, call_id: &'a CallId) -> LiveParticipantsFuture<'a> {
+        let binding_id = self.binding_id(call_id);
         Box::pin(async move {
-            match self.admin.room_occupancy(call_id).await {
-                Ok(occupancy) => Some(
+            match self.admin().room_occupancy(call_id).await {
+                Ok(occupancy) if self.binding_id(call_id) == binding_id => Some(
                     occupancy
                         .waddle
                         .into_iter()
+                        .filter(|participant| participant.binding_id == binding_id)
                         .map(|participant| participant.identity)
                         .collect(),
                 ),
+                Ok(_) => None,
                 Err(error) => {
                     // `None`, never an empty vec: an outage must not be
                     // mistaken for "nobody is connected", which would
@@ -3095,11 +3713,50 @@ impl crate::SfuReconciler for LiveKitSfu {
     }
 
     fn reconcile_active_calls(&self, grace: ChronoDuration) -> ReconcileFuture<'_> {
-        Box::pin(self.reconcile_active_calls_inner(grace))
+        Box::pin(async move { self.reconcile_active_calls_inner(grace, &|_| true).await })
+    }
+
+    fn reconcile_active_calls_matching<'a>(
+        &'a self,
+        grace: ChronoDuration,
+        includes: Arc<dyn Fn(&CallId) -> bool + Send + Sync>,
+    ) -> ReconcileFuture<'a> {
+        Box::pin(async move {
+            self.reconcile_active_calls_inner(grace, includes.as_ref())
+                .await
+        })
     }
 }
 
 impl SfuService for LiveKitSfu {
+    fn call_binding_id(&self, call_id: &CallId) -> Option<CallBindingId> {
+        self.binding_id(call_id)
+    }
+
+    fn project_call_binding(&self, call_id: &CallId, binding_id: CallBindingId) {
+        let _guard = self
+            .binding_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.binding_id(call_id) == Some(binding_id) {
+            return;
+        }
+        self.clear_incarnation_state(call_id);
+        self.bindings.insert(call_id.clone(), binding_id);
+    }
+
+    fn release_call_binding(&self, call_id: &CallId, binding_id: CallBindingId) {
+        let _guard = self
+            .binding_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.binding_id(call_id) != Some(binding_id) {
+            return;
+        }
+        self.clear_incarnation_state(call_id);
+        self.bindings.remove(call_id);
+    }
+
     fn pending_media_retirements(
         &self,
         call_id: &CallId,
@@ -3137,15 +3794,18 @@ impl SfuService for LiveKitSfu {
         capabilities: MediaCapabilities,
         ttl_cap: Option<ChronoDuration>,
     ) -> Result<JoinToken, SfuError> {
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
         let token = mint_join_token(MintInputs {
-            api_key: &self.config.api_key,
-            api_secret: &self.config.api_secret,
-            ws_url: &self.config.ws_url,
+            api_key: &config.api_key,
+            api_secret: &config.api_secret,
+            ws_url: &config.ws_url,
             call_id,
             identity,
             capabilities,
-            ttl: self.config.effective_token_ttl(ttl_cap),
+            ttl: config.effective_token_ttl(ttl_cap),
             occupant_session: None,
+            binding_id: self.binding_id(call_id),
         })?;
         // Track the (jti, exp) pair against `(call, identity)` so a
         // subsequent unregister revokes every JWT this participant
@@ -3205,6 +3865,7 @@ impl SfuService for LiveKitSfu {
         Some(ParticipantRegistrationExpectation {
             revision,
             publication_revision: uuid::Uuid::new_v4(),
+            call_binding_id: self.binding_id(call_id),
         })
     }
 
@@ -3244,15 +3905,18 @@ impl SfuService for LiveKitSfu {
             expected,
         } = publication;
         // JWT construction is side-effect free; publish it only after CAS.
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
         let token = mint_join_token(MintInputs {
-            api_key: &self.config.api_key,
-            api_secret: &self.config.api_secret,
-            ws_url: &self.config.ws_url,
+            api_key: &config.api_key,
+            api_secret: &config.api_secret,
+            ws_url: &config.ws_url,
             call_id,
             identity,
             capabilities,
-            ttl: self.config.effective_token_ttl(ttl_cap),
+            ttl: config.effective_token_ttl(ttl_cap),
             occupant_session: Some(occupant),
+            binding_id: expected.call_binding_id,
         })?;
         let registered = self.register_participant_with_binding(
             call_id,
@@ -3265,11 +3929,25 @@ impl SfuService for LiveKitSfu {
     }
 
     fn issue_turn_credentials(&self, identity: &Identity) -> Result<TurnCredential, SfuError> {
-        mint_turn_credential(
-            &self.config.turn_shared_secret,
-            identity,
-            self.config.turn_ttl,
-        )
+        Ok(self.issue_turn_credentials_with_endpoint(identity)?.0)
+    }
+
+    fn issue_turn_credentials_with_endpoint(
+        &self,
+        identity: &Identity,
+    ) -> Result<(TurnCredential, Option<crate::TurnEndpoint>), SfuError> {
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
+        let credential =
+            mint_turn_credential(&config.turn_shared_secret, identity, config.turn_ttl)?;
+        Ok((
+            credential,
+            Some(crate::TurnEndpoint {
+                host: config.turn_host.clone(),
+                tls_port: config.turn_tls_port,
+                udp_port: config.turn_udp_port,
+            }),
+        ))
     }
 
     fn rollback_participant_registration(
@@ -3278,6 +3956,9 @@ impl SfuService for LiveKitSfu {
         identity: &Identity,
         expected: ParticipantRegistrationExpectation,
     ) -> SessionScopedTeardown {
+        if expected.call_binding_id != self.binding_id(call_id) {
+            return SessionScopedTeardown::SessionMismatch;
+        }
         self.unregister_participant_gated(
             call_id,
             identity,
@@ -3312,6 +3993,9 @@ impl SfuService for LiveKitSfu {
         identity: &Identity,
         observed_sids: &ObservedCallSids,
     ) -> SidObservationDisposition {
+        if self.binding_id(call_id) != observed_sids.binding_id {
+            return SidObservationDisposition::StaleSid;
+        }
         let now = Utc::now();
         match self.calls.entry(call_id.clone()) {
             dashmap::Entry::Occupied(mut occupied) => {
@@ -3366,6 +4050,7 @@ impl SfuService for LiveKitSfu {
                     ParticipantState::observed(now, observed_sids),
                 );
                 vacant.insert(CallEntry {
+                    binding_id: self.binding_id(call_id),
                     generation,
                     created_at: now,
                     room_sid_observed_at: observed_sids.room_sid.as_ref().map(|_| now),
@@ -3600,6 +4285,9 @@ impl SfuService for LiveKitSfu {
         observed_sids: Option<&ObservedCallSids>,
         direction: SidObservationDirection,
     ) -> SidObservationDisposition {
+        if observed_sids.is_some_and(|observed| observed.binding_id != self.binding_id(call_id)) {
+            return SidObservationDisposition::StaleSid;
+        }
         let Some(mut entry) = self.calls.get_mut(call_id) else {
             return SidObservationDisposition::Applied;
         };
@@ -3675,22 +4363,29 @@ impl SfuService for LiveKitSfu {
     }
 
     fn ws_url(&self) -> &WebsocketUrl {
-        &self.config.ws_url
+        &self.ws_url
     }
 
-    fn turn_host(&self) -> &TurnHost {
-        &self.config.turn_host
+    fn turn_host(&self) -> TurnHost {
+        credential_snapshot(&self.credentials)
+            .config
+            .turn_host
+            .clone()
     }
 
-    fn webhook_secret(&self) -> &ApiSecret {
-        &self.config.webhook_secret
+    fn webhook_secret(&self) -> ApiSecret {
+        credential_snapshot(&self.credentials)
+            .config
+            .webhook_secret
+            .clone()
     }
 
     fn turn_endpoint(&self, _identity: &Identity) -> Option<crate::TurnEndpoint> {
+        let credentials = credential_snapshot(&self.credentials);
         Some(crate::TurnEndpoint {
-            host: self.config.turn_host.clone(),
-            tls_port: self.config.turn_tls_port,
-            udp_port: self.config.turn_udp_port,
+            host: credentials.config.turn_host.clone(),
+            tls_port: credentials.config.turn_tls_port,
+            udp_port: credentials.config.turn_udp_port,
         })
     }
 

@@ -47,6 +47,7 @@ async fn enqueue_round_trip_preserves_occupant_generation() {
     let store = store("call-teardown-round-trip-occupant").await;
     let occupant = occupant_generation();
     let intent = CallTeardownIntent {
+        binding_id: None,
         occupant: Some(occupant),
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
         ..participant_intent()
@@ -174,6 +175,7 @@ async fn differing_unbound_policy_preserves_confirmed_departure_authority() {
     let store = store("call-teardown-dedupe-policy").await;
     let keep = participant_intent_with_occupant();
     let teardown = CallTeardownIntent {
+        binding_id: None,
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::TearDown,
         ..keep.clone()
     };
@@ -207,6 +209,7 @@ async fn differing_fence_evidence_inserts_a_second_queued_row() {
     let store = store("call-teardown-dedupe-fenced").await;
     let first = participant_intent();
     let second = CallTeardownIntent {
+        binding_id: None,
         generation: Some(CallGeneration::try_from(2).unwrap()),
         occupant: None,
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
@@ -398,6 +401,7 @@ async fn a_new_store_over_the_same_pool_drains_enqueued_work() {
 async fn muji_presence_clear_round_trips_with_typed_participant_sid() {
     let store = store("call-teardown-muji").await;
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@conference.example.test").unwrap(),
         target: TeardownTarget::MujiPresenceClear {
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
@@ -421,8 +425,10 @@ async fn muji_presence_clear_round_trips_with_typed_participant_sid() {
 async fn muji_room_sweep_round_trips_with_webhook_room_sid() {
     let store = store("call-teardown-muji-room-sweep").await;
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@conference.example.test").unwrap(),
         target: TeardownTarget::MujiRoomSweep {
+            expected_admission_ms: None,
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
         },
         generation: None,
@@ -441,6 +447,7 @@ async fn muji_room_sweep_round_trips_with_webhook_room_sid() {
 async fn muji_presence_clear_dedupe_is_exact_match_on_participant_sid() {
     let store = store("call-teardown-muji-dedupe").await;
     let first = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@conference.example.test").unwrap(),
         target: TeardownTarget::MujiPresenceClear {
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
@@ -455,6 +462,7 @@ async fn muji_presence_clear_dedupe_is_exact_match_on_participant_sid() {
     };
     let second = first.clone();
     let third = CallTeardownIntent {
+        binding_id: None,
         target: TeardownTarget::MujiPresenceClear {
             room_jid: BareJid::from_str("room@conference.example.test").unwrap(),
             departed: FullJid::from_str("alice@example.test/device").unwrap(),
@@ -543,11 +551,139 @@ async fn producer_retry_supervisor_coalesces_duplicate_batches() {
     .expect("supervised producer retry must persist and quiesce");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn persistence_completion_waits_for_sql_commit_and_other_tenants_stay_live() {
+    let (db, blocked_store) = store_with_db("call-teardown-delayed-commit").await;
+    let blocked_store = Arc::new(blocked_store);
+    let held = db.begin_immediate().await.expect("hold tenant writer");
+    let supervisor = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&blocked_store),
+        tokio::runtime::Handle::current(),
+    );
+    let batch = vec![participant_intent()];
+    let mut first = Box::pin(supervisor.persist_batch(batch.clone()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut first)
+            .await
+            .is_err(),
+        "an in-memory handoff is not SQL confirmation"
+    );
+    let mut duplicate = Box::pin(supervisor.persist_batch(batch));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut duplicate)
+            .await
+            .is_err(),
+        "duplicate waiter must share the original commit barrier"
+    );
+    assert_eq!(supervisor.state_snapshot(), (true, 1));
+
+    let healthy_store = Arc::new(store("call-teardown-independent-commit").await);
+    let healthy = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&healthy_store),
+        tokio::runtime::Handle::current(),
+    );
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        healthy.persist_batch(vec![participant_intent()])
+    )
+    .await
+    .expect("a healthy tenant persists independently"));
+    assert_eq!(healthy_store.queue_stats().await.unwrap().queued_count, 1);
+    held.commit().await.expect("release tenant writer");
+    let (first, duplicate) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(first, duplicate)
+    })
+    .await
+    .expect("both waiters observe committed storage");
+    assert!(first && duplicate);
+    assert_eq!(blocked_store.queue_stats().await.unwrap().queued_count, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_tenant_persistence_does_not_delay_another_tenant() {
+    let (failed_db, failed_store) = store_with_db("call-teardown-failed-tenant").await;
+    failed_db
+        .close()
+        .await
+        .expect("close failed tenant database");
+    let healthy_store = Arc::new(store("call-teardown-healthy-tenant").await);
+    let stop = tokio_util::sync::CancellationToken::new();
+    let failed = CallTeardownPersistenceSupervisor::new_cancellable(
+        Arc::new(failed_store),
+        tokio::runtime::Handle::current(),
+        stop.clone(),
+    );
+    let healthy = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&healthy_store),
+        tokio::runtime::Handle::current(),
+    );
+
+    // A shared SFU reporter hands each intent to its owner's supervisor.
+    // The failed tenant cannot block the subsequent handoff.
+    let mut failed_commit = Box::pin(failed.persist_batch(vec![participant_intent()]));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut failed_commit)
+            .await
+            .is_err(),
+        "a failed tenant must not report a durable commit"
+    );
+    healthy.retry_batch(vec![participant_intent()]);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while healthy.state_snapshot() != (false, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("healthy tenant persists while failed tenant retries");
+    assert_eq!(healthy_store.queue_stats().await.unwrap().queued_count, 1);
+    assert_eq!(failed.state_snapshot(), (true, 1));
+    stop.cancel();
+    assert!(
+        !tokio::time::timeout(std::time::Duration::from_secs(2), failed_commit)
+            .await
+            .expect("cancelled tenant releases commit waiter")
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while failed.state_snapshot() != (false, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("evicted tenant's retry task stops");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_tenant_retry_supervisor_drops_unstarted_and_future_work() {
+    let store = Arc::new(store("call-teardown-producer-cancelled").await);
+    let stop = tokio_util::sync::CancellationToken::new();
+    let supervisor = CallTeardownPersistenceSupervisor::new_cancellable(
+        Arc::clone(&store),
+        tokio::runtime::Handle::current(),
+        stop.clone(),
+    );
+    supervisor.retry_batch(vec![participant_intent()]);
+    stop.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while supervisor.state_snapshot() != (false, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancelled retry task must quiesce");
+    supervisor.retry_batch(vec![participant_intent()]);
+    assert_eq!(supervisor.state_snapshot(), (false, 0));
+    assert_eq!(
+        store.queue_stats().await.expect("queue stats").queued_count,
+        0
+    );
+}
+
 #[tokio::test]
 async fn ownership_release_defers_old_row_so_later_work_can_be_claimed() {
     let store = store("call-teardown-ownership-deferral").await;
     let foreign_id = store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: CallId::try_new("room@muc.example.test").expect("room call id"),
             target: TeardownTarget::Room,
             generation: None,
@@ -581,6 +717,166 @@ async fn ownership_release_defers_old_row_so_later_work_can_be_claimed() {
 }
 
 #[tokio::test]
+async fn dormant_terminal_sweeps_cannot_starve_regular_teardowns() {
+    use super::super::store::OWNERSHIP_RETRY_DELAY_MS;
+    use waddle_sfu::CallBindingId;
+
+    let store = store("call-teardown-terminal-sweep-fairness").await;
+    // More than four whole batches of old actor-only sweeps. A dormant
+    // clustered room defers its sweep without consuming a retry attempt,
+    // so these rows can become due indefinitely.
+    for index in 0..20 {
+        let room: BareJid = format!("dormant-{index}@conference.example.test")
+            .parse()
+            .expect("room");
+        store
+            .enqueue_at(
+                CallTeardownIntent {
+                    binding_id: Some(CallBindingId::from_uuid(uuid::Uuid::new_v4())),
+                    call_id: CallId::try_new(room.to_string()).expect("room call id"),
+                    target: TeardownTarget::MujiRoomSweep {
+                        expected_admission_ms: Some(10),
+                        room_jid: room,
+                    },
+                    generation: None,
+                    occupant: None,
+                    unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+                    room_sid: None,
+                    session: None,
+                },
+                100 + index,
+            )
+            .await
+            .expect("enqueue dormant room sweep");
+    }
+
+    for index in 0..20 {
+        let room: BareJid = format!("recheck-{index}@muc.example.test")
+            .parse()
+            .expect("room");
+        store
+            .enqueue_at(
+                CallTeardownIntent {
+                    binding_id: None,
+                    call_id: CallId::try_new(room.to_string()).expect("call"),
+                    target: TeardownTarget::MucAuthorizationRecheck {
+                        room_jid: room,
+                        identity: FullJid::from_str("alice@example.test/device").expect("identity"),
+                    },
+                    generation: None,
+                    occupant: None,
+                    unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+                    room_sid: None,
+                    session: None,
+                },
+                100 + index,
+            )
+            .await
+            .expect("enqueue dormant recheck");
+    }
+
+    let mut now = 200;
+    // When only sweeps are due they get the whole batch, not just their
+    // usual quota, and a later claim must rotate past these jobs.
+    let first = store.claim_due_at(4, now).await.expect("first batch");
+    assert_eq!(first.len(), 4);
+    let mut attempted = Vec::new();
+    for job in first {
+        assert!(matches!(
+            job.intent.target,
+            TeardownTarget::MujiRoomSweep { .. } | TeardownTarget::MucAuthorizationRecheck { .. }
+        ));
+        attempted.push(job.intent_id.clone());
+        assert!(store
+            .release_claim_at(&job, now)
+            .await
+            .expect("defer dormant"));
+    }
+
+    // At every pass the old rows are due again, not just temporarily
+    // hidden by backoff. Every newly queued actionable removal gets a
+    // slot, and the sweep quota still rotates through other rooms.
+    for pass in 0..3 {
+        now += OWNERSHIP_RETRY_DELAY_MS + 1;
+        let mut actionable = Vec::new();
+        for index in 0..3 {
+            let intent = CallTeardownIntent {
+                call_id: CallId::try_new(format!("alice@example.test::fair-{pass}-{index}"))
+                    .expect("call id"),
+                ..participant_intent()
+            };
+            actionable.push(
+                store
+                    .enqueue_at(intent, now)
+                    .await
+                    .expect("enqueue participant"),
+            );
+        }
+        let jobs = store.claim_due_at(4, now).await.expect("mixed batch");
+        assert_eq!(jobs.len(), 4);
+        for job in jobs {
+            if matches!(
+                job.intent.target,
+                TeardownTarget::MujiRoomSweep { .. }
+                    | TeardownTarget::MucAuthorizationRecheck { .. }
+            ) {
+                assert!(
+                    !attempted.contains(&job.intent_id),
+                    "an old deferred sweep overtook a never-attempted sweep"
+                );
+                attempted.push(job.intent_id.clone());
+                assert!(store
+                    .release_claim_at(&job, now)
+                    .await
+                    .expect("defer dormant"));
+            } else {
+                assert!(actionable.contains(&job.intent_id));
+                assert!(store
+                    .mark_done_at(&job, now)
+                    .await
+                    .expect("complete participant"));
+            }
+        }
+        for id in actionable {
+            let row = store.find(&id).await.expect("read").expect("intent");
+            assert_eq!(row.status, CallTeardownStatus::Done);
+        }
+    }
+    assert_eq!(attempted.len(), 7, "one sweep per busy four-job batch");
+
+    // Even a one-job budget cannot be monopolized by dormant rooms.
+    let actionable = store
+        .enqueue_at(
+            CallTeardownIntent {
+                call_id: CallId::try_new("alice@example.test::last").expect("call id"),
+                ..participant_intent()
+            },
+            now,
+        )
+        .await
+        .expect("enqueue singleton");
+    let job = store
+        .claim_due_at(1, now)
+        .await
+        .expect("singleton")
+        .remove(0);
+    assert_eq!(job.intent_id, actionable);
+    assert!(store
+        .mark_done_at(&job, now)
+        .await
+        .expect("complete participant"));
+    let job = store
+        .claim_due_at(1, now)
+        .await
+        .expect("sweep fallback")
+        .remove(0);
+    assert!(matches!(
+        job.intent.target,
+        TeardownTarget::MujiRoomSweep { .. } | TeardownTarget::MucAuthorizationRecheck { .. }
+    ));
+}
+
+#[tokio::test]
 async fn participant_waits_for_pending_muji_presence_clear() {
     let store = store("call-teardown-muji-dependency").await;
     let room = BareJid::from_str("room@conference.example.test").expect("room");
@@ -588,6 +884,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
     let call_id = CallId::try_new(room.to_string()).expect("call id");
     store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: departed.clone(),
@@ -603,6 +900,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
         .expect("enqueue participant");
     let clear_id = store
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room,
@@ -619,7 +917,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
         .expect("enqueue presence clear");
 
     assert!(store
-        .has_pending_muji_presence_clear(&call_id, &departed)
+        .has_pending_muji_presence_clear(&call_id, None, &departed)
         .await
         .expect("dependency query"));
     let jobs = store.claim_due(8).await.expect("claim pair");
@@ -629,7 +927,7 @@ async fn participant_waits_for_pending_muji_presence_clear() {
         .expect("claimed presence clear");
     assert!(store.mark_done(clear).await.expect("complete clear"));
     assert!(!store
-        .has_pending_muji_presence_clear(&call_id, &departed)
+        .has_pending_muji_presence_clear(&call_id, None, &departed)
         .await
         .expect("dependency query"));
 }
@@ -644,10 +942,12 @@ async fn differing_session_binding_inserts_a_second_queued_row() {
     let old_session = waddle_sfu::SessionBinding::try_new("muji-old").unwrap();
     let new_session = waddle_sfu::SessionBinding::try_new("muji-new").unwrap();
     let first = CallTeardownIntent {
+        binding_id: None,
         session: Some(old_session),
         ..participant_intent()
     };
     let second = CallTeardownIntent {
+        binding_id: None,
         session: Some(new_session.clone()),
         ..participant_intent()
     };

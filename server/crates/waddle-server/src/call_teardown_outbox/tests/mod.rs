@@ -65,6 +65,7 @@ async fn handle_muc_join_with_occupancy_session(
 
 fn participant_intent() -> CallTeardownIntent {
     CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("alice@example.test:call-1").unwrap(),
         target: TeardownTarget::Participant {
             identity: FullJid::from_str("alice@example.test/device").unwrap(),
@@ -80,6 +81,7 @@ fn participant_intent() -> CallTeardownIntent {
 
 fn participant_intent_with_occupant() -> CallTeardownIntent {
     CallTeardownIntent {
+        binding_id: None,
         occupant: Some(occupant_generation()),
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
         ..participant_intent()

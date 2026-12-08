@@ -178,6 +178,7 @@ struct PendingMembersOnlyEnforcementSeed {
     room_jid: BareJid,
     connections: std::sync::Arc<waddle_xmpp::registry::ConnectionRegistry>,
     sfu: Option<std::sync::Arc<dyn waddle_sfu::SfuService>>,
+    binding_manager: Option<std::sync::Arc<crate::call_binding_runtime::CallBindingManager>>,
     arm_supervisor: RoomEffectArmSupervisor,
 }
 
@@ -194,6 +195,7 @@ impl PendingMembersOnlyEnforcementSeed {
             room_jid: self.room_jid,
             connections: self.connections,
             sfu: self.sfu,
+            binding_manager: self.binding_manager,
             arm_supervisor: self.arm_supervisor,
         }
         .run()
@@ -425,6 +427,7 @@ struct PendingMembersOnlyEnforcement {
     room_jid: BareJid,
     connections: std::sync::Arc<waddle_xmpp::registry::ConnectionRegistry>,
     sfu: Option<std::sync::Arc<dyn waddle_sfu::SfuService>>,
+    binding_manager: Option<std::sync::Arc<crate::call_binding_runtime::CallBindingManager>>,
     arm_supervisor: RoomEffectArmSupervisor,
 }
 
@@ -446,6 +449,7 @@ impl PendingMembersOnlyEnforcement {
             room_jid,
             connections,
             sfu,
+            binding_manager,
             arm_supervisor,
         } = self;
         let fallback_on_failure = fallback_reservation.clone();
@@ -462,11 +466,13 @@ impl PendingMembersOnlyEnforcement {
                 .await
             {
                 Ok(applied) => {
-                    super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
+                    super::super::super::muc_call_sfu::converge_members_only_sweep(
+                        binding_manager.as_ref(),
                         sfu.as_ref(),
                         &room_jid,
                         &applied,
-                    );
+                    )
+                    .await;
                     if let Some(reservation) = applied.outbox_reservation.as_ref() {
                         arm_supervisor.arm(reservation.clone());
                     } else {
@@ -489,11 +495,13 @@ impl PendingMembersOnlyEnforcement {
             PendingMembersOnlyEnforcementRequest::Unmanaged => {
                 match actor.ask(EnforceMembersOnly).await {
                     Ok(applied) => {
-                        super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
+                        super::super::super::muc_call_sfu::converge_members_only_sweep(
+                            binding_manager.as_ref(),
                             sfu.as_ref(),
                             &room_jid,
                             &applied,
-                        );
+                        )
+                        .await;
                         for (recipient, presence) in applied.presence_updates {
                             let _ = connections.try_send_to(&recipient, Stanza::Presence(presence));
                         }
@@ -945,6 +953,7 @@ async fn apply_muc_owner_config_form(
                 room_jid: room_jid.clone(),
                 connections: state.deps.protocol.connection_registry.clone(),
                 sfu: state.deps.protocol.sfu.clone(),
+                binding_manager: state.deps.app_state.call_binding_manager().cloned(),
                 arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
             },
         )
@@ -1064,6 +1073,7 @@ async fn apply_muc_owner_config_form(
             room_jid: room_jid.clone(),
             connections: state.deps.protocol.connection_registry.clone(),
             sfu: state.deps.protocol.sfu.clone(),
+            binding_manager: state.deps.app_state.call_binding_manager().cloned(),
             arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
         });
     } else if !previous_members_only && config.members_only && channel_id.is_none() {
@@ -1074,6 +1084,7 @@ async fn apply_muc_owner_config_form(
             room_jid: room_jid.clone(),
             connections: state.deps.protocol.connection_registry.clone(),
             sfu: state.deps.protocol.sfu.clone(),
+            binding_manager: state.deps.app_state.call_binding_manager().cloned(),
             arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
         });
     }
@@ -1084,11 +1095,13 @@ async fn apply_muc_owner_config_form(
             config_reservation.clear_members_only_enforcement();
             let applied = enforcement
                 .map_err(|error| format!("members-only enforcement failed: {error:?}"))?;
-            super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
+            super::super::super::muc_call_sfu::converge_members_only_sweep(
+                state.deps.app_state.call_binding_manager(),
                 state.deps.protocol.sfu.as_ref(),
                 room_jid,
                 &applied,
-            );
+            )
+            .await;
             for (recipient, presence) in applied.presence_updates {
                 crate::server::routes::websocket::handlers::presence::route_room_presence_to_occupant(
                     state,
@@ -1222,11 +1235,13 @@ async fn apply_muc_owner_config_form(
         if applied.outbox_reservation.is_some() {
             let _ = config_reservation.replace(applied.outbox_reservation.clone());
         }
-        super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
+        super::super::super::muc_call_sfu::converge_members_only_sweep(
+            state.deps.app_state.call_binding_manager(),
             state.deps.protocol.sfu.as_ref(),
             room_jid,
             &applied,
-        );
+        )
+        .await;
         if applied.outbox_reservation.is_none() {
             for (recipient, presence) in applied.presence_updates {
                 crate::server::routes::websocket::handlers::presence::route_room_presence_to_occupant(
@@ -1348,6 +1363,7 @@ async fn converge_flip(
         return;
     }
     super::super::super::muc_call_sfu::converge_room_voice_after_moderation_flip(
+        state.deps.app_state.call_binding_manager(),
         state.deps.protocol.sfu.as_ref(),
         room_actor,
         room_jid,
@@ -2920,6 +2936,7 @@ mod tests {
                 room_jid: room.clone(),
                 connections: state.deps.protocol.connection_registry.clone(),
                 sfu: state.deps.protocol.sfu.clone(),
+                binding_manager: state.deps.app_state.call_binding_manager().cloned(),
                 arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
             });
         }
@@ -3067,6 +3084,7 @@ mod tests {
                 room_jid: room.clone(),
                 connections: state.deps.protocol.connection_registry.clone(),
                 sfu: state.deps.protocol.sfu.clone(),
+                binding_manager: state.deps.app_state.call_binding_manager().cloned(),
                 arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
             });
             guard.clear_members_only_enforcement();

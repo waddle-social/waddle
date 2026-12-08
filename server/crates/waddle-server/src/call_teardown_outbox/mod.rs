@@ -16,8 +16,12 @@ mod types;
 
 #[cfg(test)]
 pub(crate) use drain::drain_due;
-pub(crate) use drain::drain_due_from;
-pub(crate) use producer::CallTeardownPersistenceSupervisor;
+#[cfg(feature = "test-support")]
+pub(crate) use drain::drain_store_at;
+pub(crate) use drain::{drain_due_from, drain_terminal_muji_for_call};
+pub(crate) use producer::{
+    enqueue_batch_for_call, enqueue_for_call, CallTeardownPersistenceSupervisor,
+};
 
 pub use store::{
     retry_delay_ms, CallTeardownOutboxStore, BASE_RETRY_DELAY_MS, CLAIM_TIMEOUT_MS,

@@ -173,7 +173,12 @@ pub async fn prepare(
     let probed: Vec<&'static TableSpec> = copied
         .iter()
         .copied()
-        .filter(|spec| matches!(spec.treatment, Treatment::Copy(_) | Treatment::Broadcast))
+        .filter(|spec| {
+            matches!(
+                spec.treatment,
+                Treatment::Copy(_) | Treatment::Broadcast | Treatment::DestinationOnly
+            )
+        })
         .collect();
     // Look at every existing file before touching any of them.
     let mut occupied: Vec<(PathBuf, Vec<&'static str>)> = Vec::new();

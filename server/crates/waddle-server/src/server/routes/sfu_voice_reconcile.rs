@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use tracing::{debug, warn};
-use waddle_sfu::{CallId, SfuReconciler};
+use waddle_sfu::{CallBindingId, CallId, SfuReconciler};
 
 use super::websocket::WebSocketState;
 
@@ -26,7 +26,7 @@ const NON_OCCUPANT_PASSES_BEFORE_EVICTION: u32 = 2;
 /// reconciliation task so it survives across ticks; entries are dropped
 /// as soon as the session is seen as an occupant again, or once it is
 /// evicted.
-pub(super) type NonOccupantStreaks = HashMap<(CallId, jid::FullJid), u32>;
+pub(super) type NonOccupantStreaks = HashMap<(CallId, Option<CallBindingId>, jid::FullJid), u32>;
 
 /// Reply budget for the room-actor asks this pass makes. Bounded so a
 /// single wedged room actor cannot stall the pass and starve every later
@@ -63,6 +63,7 @@ pub(super) async fn reconcile_voice_grants(
     state: &WebSocketState,
     reconciler: &dyn SfuReconciler,
     non_occupant_streaks: &mut NonOccupantStreaks,
+    includes: impl Fn(&CallId) -> bool,
 ) {
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
         return;
@@ -95,14 +96,20 @@ pub(super) async fn reconcile_voice_grants(
             Ok(listed) => rooms.extend(listed),
             Err(error) => {
                 warn!(error = ?error, "could not list locally-claimed rooms for voice reconciliation");
-                return;
+                continue;
             }
         }
     }
+    // A failed binding refresh breaks the consecutive observation
+    // streak. Exclude its rooms even if they retain a local projection.
+    non_occupant_streaks.retain(|(id, _, _), _| includes(id));
     for room_jid in rooms {
         let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
             continue;
         };
+        if !includes(&call_id) {
+            continue;
+        }
         let Ok(Some(actor)) =
             crate::server::routes::websocket::get_room_actor_result(state, &room_jid).await
         else {
@@ -142,19 +149,42 @@ pub(super) async fn reconcile_voice_grants(
         // `None` means the SFU could not be reached, so absence is
         // unconfirmed — treating it as "nobody is connected" would let a
         // LiveKit outage silently disable this backstop. The impl warns.
+        let manager = state.deps.app_state.call_binding_manager();
+        let binding_id = if let Some(manager) = manager {
+            match manager.resolve_existing(&call_id).await {
+                Ok(Some(binding)) => Some(binding.id),
+                _ => continue,
+            }
+        } else {
+            None
+        };
+        non_occupant_streaks
+            .retain(|(id, bound_id, _), _| id != &call_id || *bound_id == binding_id);
         let Some(live) = reconciler.live_participants(&call_id).await else {
             continue;
         };
         if live.is_empty() {
             continue;
         }
+        let exact_sfu = if let (Some(manager), Some(binding_id)) = (manager, binding_id) {
+            match manager.resolve_existing(&call_id).await {
+                Ok(Some(binding)) if binding.id == binding_id => {}
+                _ => continue,
+            }
+            let Some(provider) = manager.router().bound_sfu(&call_id, binding_id) else {
+                continue;
+            };
+            provider.service.clone()
+        } else {
+            sfu.clone()
+        };
         let RoomVoiceReconciliation { converge, evict } = plan_room_reconciliation(&voices, &live);
         for (session, voice) in converge {
             // Seen as an occupant: any prior non-occupant observation was
             // transient, so the streak resets.
-            non_occupant_streaks.remove(&(call_id.clone(), session.clone()));
+            non_occupant_streaks.remove(&(call_id.clone(), binding_id, session.clone()));
             crate::server::routes::websocket::muc_call_sfu::apply_voice_grants_via_sfu(
-                sfu, &room_jid, &session, voice,
+                &exact_sfu, &room_jid, &session, voice,
             );
         }
         for session in evict {
@@ -166,7 +196,7 @@ pub(super) async fn reconcile_voice_grants(
             // would drop an entire live call during a failover. A real
             // stale-token holder is still connected on the next pass.
             let streak = non_occupant_streaks
-                .entry((call_id.clone(), session.clone()))
+                .entry((call_id.clone(), binding_id, session.clone()))
                 .or_insert(0);
             *streak += 1;
             if *streak < NON_OCCUPANT_PASSES_BEFORE_EVICTION {
@@ -178,7 +208,7 @@ pub(super) async fn reconcile_voice_grants(
                 );
                 continue;
             }
-            non_occupant_streaks.remove(&(call_id.clone(), session.clone()));
+            non_occupant_streaks.remove(&(call_id.clone(), binding_id, session.clone()));
             // Occupancy is the precondition for call participation, and
             // this node owns the room, so its occupant set is
             // authoritative: a participant LiveKit reports as connected
@@ -193,7 +223,7 @@ pub(super) async fn reconcile_voice_grants(
                 "LiveKit participant is no longer a MUC occupant; evicting from the call",
             );
             crate::server::routes::websocket::muc_call_sfu::unregister_participant_via_sfu_ungated(
-                sfu, &room_jid, &session,
+                &exact_sfu, &room_jid, &session,
             );
         }
     }

@@ -36,7 +36,10 @@ use jid::{BareJid, FullJid};
 use tracing::{debug, warn};
 use waddle_xmpp::muc::build_occupant_presence_update;
 use waddle_xmpp::muc::presence::NS_MUC;
-use waddle_xmpp::muc::room_actor::{ClearMujiPresence, UpsertInCallState, UpsertMujiPresence};
+use waddle_xmpp::muc::room_actor::{
+    ClearMujiPresence, GuardedMujiPresenceOutcome, UpsertInCallState, UpsertMujiPresence,
+    UpsertMujiPresenceGuardedAsync,
+};
 use waddle_xmpp::xep::xep0167::MediaKind;
 use waddle_xmpp::xep::xep0272::{find_muji, Muji, NS_MUJI};
 use waddle_xmpp::xep::xep0421::OccupantIdentity;
@@ -54,6 +57,7 @@ use xmpp_parsers::message::{Lang, Message, MessageType};
 use xmpp_parsers::presence::Presence;
 
 use super::super::super::{get_room_actor, stanza_to_xml};
+use crate::server::routes::call_thread_end::CallThreadRoomGuard;
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
 use crate::server::routes::websocket::{ActiveCallThread, WebSocketState};
 
@@ -192,6 +196,20 @@ async fn host_grant_call_refusal(
     }
 }
 
+fn terminal_muji_refusal(room_jid: &BareJid, nick: &str, sender_jid: &FullJid) -> Vec<String> {
+    vec![super::muc::build_muc_presence_error_xml(
+        room_jid,
+        nick,
+        sender_jid,
+        xmpp_parsers::stanza_error::StanzaError::new(
+            xmpp_parsers::stanza_error::ErrorType::Wait,
+            xmpp_parsers::stanza_error::DefinedCondition::ServiceUnavailable,
+            "en",
+            "Previous call cleanup is pending; please retry.",
+        ),
+    )]
+}
+
 /// Try to broadcast an in-room presence update for an existing
 /// occupant. Returns `Some(replies)` when the room actor confirmed
 /// the sender is already an occupant — even if there's nothing to
@@ -278,31 +296,95 @@ pub(crate) async fn try_handle_muc_presence_update(
             )]);
         }
     }
+    // In production the old terminal binding must release its actor-only
+    // cleanup fence BEFORE the first preparing/content advertisement of the
+    // next call, not after Step 2 while handling Jingle. The durable query
+    // is repeated inside the actor mailbox to close the race with a new
+    // terminal commit. Hold the thread-completion lock through reflection
+    // and anchor registration, so a sweep cannot miss a late anchor.
+    let durable_muji = if !clears_muji_presence {
+        if let Some(manager) = state.deps.app_state.call_binding_manager() {
+            let Ok(call_id) = waddle_sfu::CallId::try_new(room_jid.to_string()) else {
+                return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
+            };
+            let Some(store) = manager.binding_outbox(&call_id) else {
+                return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
+            };
+            match store.terminal_muji_pending(&call_id).await {
+                Ok(true) => {
+                    if let Err(error) =
+                        crate::call_teardown_outbox::drain_terminal_muji_for_call(state, &call_id)
+                            .await
+                    {
+                        warn!(%error, "could not finish terminal Muji cleanup before presence");
+                        return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(%error, "could not check terminal Muji cleanup before presence");
+                    return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
+                }
+            }
+            Some((store, call_id))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let _thread_guard = if durable_muji.is_some() {
+        Some(CallThreadRoomGuard::acquire(state, room_jid).await)
+    } else {
+        None
+    };
     let outcome = match muji {
-        Some(muji) => match actor
-            .ask(UpsertMujiPresence {
+        Some(muji) => {
+            let upsert = UpsertMujiPresence {
                 sender_jid: sender_jid.clone(),
                 occupant: Some(occupancy_session),
                 muji,
-            })
-            .await
-        {
-            Ok(Some(outcome)) => outcome,
-            // The sender WAS an occupant a moment ago (the admin-context check
-            // above): a `None` now means it was removed or superseded by a
-            // replacement in between — a handled no-op, never a rejoin (#1703).
-            Ok(None) => return Some(Vec::new()),
-            Err(error) => {
-                warn!(
-                    room = %room_jid,
-                    nick = %nick,
-                    sender = %sender_jid,
-                    error = ?error,
-                    "Failed to upsert MUC Muji presence; falling back to join path"
-                );
-                return None;
+            };
+            if let Some((store, call_id)) = durable_muji.as_ref() {
+                let (store, call_id) = (store.clone(), call_id.clone());
+                match actor.ask(UpsertMujiPresenceGuardedAsync {
+                    upsert,
+                    authorize: Box::new(move || Box::pin(async move {
+                        match store.terminal_muji_pending(&call_id).await {
+                            Ok(pending) => !pending,
+                            Err(error) => {
+                                warn!(%error, "terminal Muji cleanup admission check failed");
+                                false
+                            }
+                        }
+                    })),
+                }).await {
+                    Ok(GuardedMujiPresenceOutcome::Applied(outcome)) => *outcome,
+                    Ok(GuardedMujiPresenceOutcome::Superseded) => return Some(Vec::new()),
+                    Ok(GuardedMujiPresenceOutcome::Refused) | Err(_) => {
+                        return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
+                    }
+                }
+            } else {
+                match actor.ask(upsert).await {
+                    Ok(Some(outcome)) => outcome,
+                    // The sender WAS an occupant a moment ago (the admin-context check
+                    // above): a `None` now means it was removed or superseded by a
+                    // replacement in between — a handled no-op, never a rejoin (#1703).
+                    Ok(None) => return Some(Vec::new()),
+                    Err(error) => {
+                        warn!(
+                            room = %room_jid,
+                            nick = %nick,
+                            sender = %sender_jid,
+                            error = ?error,
+                            "Failed to upsert MUC Muji presence; falling back to join path"
+                        );
+                        return None;
+                    }
+                }
             }
-        },
+        }
         None => match actor
             .ask(ClearMujiPresence {
                 sender_jid: sender_jid.clone(),
@@ -345,15 +427,13 @@ pub(crate) async fn try_handle_muc_presence_update(
         // registry just like full MUC leave / unclean disconnect do,
         // otherwise a hard-refreshed tab can clear the room indicator
         // while its LiveKit participant and issued token JTIs linger.
-        let _ =
-            super::super::super::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                state,
-                room_jid,
-                sender_jid,
-                occupancy_session,
-                waddle_sfu::UnboundOccupantPolicy::TearDown,
-                None,
-            );
+        super::super::super::muc_call_sfu::unregister_after_muji_clear(
+            state,
+            room_jid,
+            sender_jid,
+            occupancy_session,
+        )
+        .await;
     }
 
     // XEP-0045 §7.7: a user may change their *own* in-room presence
@@ -404,6 +484,16 @@ pub(crate) async fn try_handle_muc_presence_update(
         Ok(None) => return Some(Vec::new()),
         Err(_) => Vec::new(),
     };
+
+    // A terminal commit can land immediately after the mailbox admission
+    // read. The mutation then belongs to the ending incumbent, not a
+    // successor; do not acknowledge it or create a fresh thread. Keep the
+    // lock until returning so the pending sweep still owns that state.
+    if let Some((store, call_id)) = durable_muji.as_ref() {
+        if !matches!(store.terminal_muji_pending(call_id).await, Ok(false)) {
+            return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
+        }
+    }
 
     let from_room_jid = room_jid
         .clone()

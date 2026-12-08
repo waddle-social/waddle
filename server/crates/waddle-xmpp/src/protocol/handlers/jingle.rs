@@ -207,6 +207,98 @@ mod tests {
         }
     }
 
+    #[test]
+    fn durable_muji_defers_provider_work_until_validated_binding_publication() {
+        use crate::protocol::traits::BindingDispatchOutcome;
+        let sfu = fixture_livekit_sfu();
+        let handler = JingleHandler::new(sfu.clone());
+        let jid = test_ctx_jid();
+        let mut context = ctx(&jid);
+        context.participant_registration = None;
+        let iq = muji_session_initiate_iq("general@muc.waddle.test");
+        let BindingDispatchOutcome::Admit(prepared) = handler.handle_for_binding(&iq, &context)
+        else {
+            panic!("authorized Muji request must pause before any SFU work");
+        };
+        assert!(sfu.active_calls().is_empty());
+        let call = prepared.call_id().clone();
+        let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        sfu.project_call_binding(&call, binding);
+        context.participant_registration =
+            sfu.participant_registration_expectation(&call, &Identity::from_jid(jid.clone()));
+        let publication = prepared.resume(&context, binding, sfu.clone());
+        assert_eq!(publication.events.len(), 2);
+        publication
+            .muji_completion
+            .expect("held setup completion")
+            .complete();
+        assert!(sfu.has_call_participant(&call, &Identity::from_jid(jid)));
+    }
+
+    #[test]
+    fn deferred_direct_accept_is_fenced_to_the_invites_binding_and_retryable() {
+        use crate::protocol::traits::BindingDispatchOutcome;
+        let sfu = fixture_livekit_sfu();
+        let handler = JingleHandler::new(sfu.clone());
+        let alice = test_ctx_jid();
+        let bob: FullJid = "bob@waddle.test/phone".parse().expect("peer JID");
+        let initiate = session_initiate_iq(alice.as_str(), bob.as_str(), "prepared-direct");
+        let BindingDispatchOutcome::Admit(prepared) =
+            handler.handle_for_binding(&initiate, &ctx(&alice))
+        else {
+            panic!("valid direct invite must defer admission");
+        };
+        assert!(sfu.active_calls().is_empty());
+        let call = prepared.call_id().clone();
+        let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        sfu.project_call_binding(&call, binding);
+        let publication = prepared.resume(&ctx(&alice), binding, sfu.clone());
+        let accept = session_accept_iq(bob.as_str(), alice.as_str(), "prepared-direct");
+        let BindingDispatchOutcome::Complete(events) =
+            handler.handle_for_binding(&accept, &ctx(&bob))
+        else {
+            panic!("uncommitted publication must not authorize an acceptance");
+        };
+        assert_error_condition(&events, DefinedCondition::Forbidden);
+        publication
+            .direct_completion
+            .expect("held direct invitation")
+            .complete();
+        assert!(matches!(
+            publication.events.as_slice(),
+            [OutboundEvent::RouteToConnection { .. }]
+        ));
+
+        let BindingDispatchOutcome::Admit(prepared) =
+            handler.handle_for_binding(&accept, &ctx(&bob))
+        else {
+            panic!("invited responder must defer acceptance");
+        };
+        assert!(!prepared.allow_new());
+        assert_eq!(prepared.expected_accept_binding(), Some(binding));
+        prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
+        let BindingDispatchOutcome::Admit(retry) = handler.handle_for_binding(&accept, &ctx(&bob))
+        else {
+            panic!("failed durable acceptance restores the claimed invite");
+        };
+        assert_eq!(retry.expected_accept_binding(), Some(binding));
+        let held_accept = retry.resume(&ctx(&bob), binding, sfu.clone());
+        assert!(matches!(
+            held_accept.events.as_slice(),
+            [OutboundEvent::RouteToConnection { .. }]
+        ));
+        drop(held_accept); // Simulate a failed durable publication commit.
+        let BindingDispatchOutcome::Admit(retry) = handler.handle_for_binding(&accept, &ctx(&bob))
+        else {
+            panic!("an uncommitted acceptance restores the claimed invite");
+        };
+        let successor = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        let publication = retry.resume(&ctx(&bob), successor, sfu);
+        assert!(
+            matches!(publication.events.as_slice(), [OutboundEvent::SendStanza(stanza)] if matches!(stanza.as_ref(), Stanza::Iq(iq) if matches!(iq.as_ref(), Iq::Error { .. })))
+        );
+    }
+
     fn muji_transport_info_iq(room: &str, sid: &str) -> Iq {
         let mut jingle = Jingle::new(Action::TransportInfo, SessionId(sid.into()));
         jingle.initiator = Some("alice@waddle.test/desktop".parse().unwrap());
@@ -1441,10 +1533,15 @@ mod tests {
 mod implementation;
 pub use implementation::calls_mixer_jid;
 pub use implementation::room_is_on_local_muc_service;
-use implementation::scoped_call_id;
+pub use implementation::scoped_call_id;
+pub use implementation::unknown_session_reply;
 pub use implementation::JingleHandler;
+pub use implementation::PreparedJingle;
 pub use implementation::MIXER_LOCALPART;
 pub use implementation::NS_COIN;
+pub use implementation::{
+    DirectPublicationCompletion, MujiPublicationCompletion, PreparedJinglePublication,
+};
 
 #[cfg(test)]
 use implementation::{resolve_muji_initiator, InitiatorError};

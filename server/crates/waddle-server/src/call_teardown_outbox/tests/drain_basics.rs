@@ -98,6 +98,7 @@ async fn drain_skips_participant_when_intent_occupant_generation_is_stale() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::Participant {
                 identity: alice.clone(),
@@ -209,6 +210,7 @@ async fn drain_marks_higher_generation_stale_without_admin_call() {
     let _ = sfu.note_participant_left(&call_id, &identity, None);
     sfu.register_call_participant(&call_id, &identity);
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id,
         target: TeardownTarget::Participant {
             identity: identity.as_jid().clone(),
@@ -259,6 +261,7 @@ async fn room_not_owned_by_this_node_remains_queued() {
     ));
     let state = state_with_executor(Arc::clone(&sfu)).await;
     let intent = CallTeardownIntent {
+        binding_id: None,
         call_id: CallId::try_new("room@muc.example.test").expect("room call id"),
         target: TeardownTarget::Participant {
             identity: FullJid::from_str("alice@example.test/device").expect("full JID"),
@@ -309,6 +312,7 @@ async fn occupied_room_intent_is_requeued_not_consumed() {
     let admin = Arc::new(RecordingAdmin {
         occupancy: Mutex::new(RoomOccupancy {
             waddle: vec![LiveParticipant {
+                binding_id: None,
                 identity: alice,
                 participant_sid: None,
                 media_generation: None,
@@ -324,6 +328,7 @@ async fn occupied_room_intent_is_requeued_not_consumed() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: CallId::try_new("alice@example.test:occupied-call").expect("call id"),
             target: TeardownTarget::Room,
             generation: None,
@@ -374,6 +379,7 @@ async fn unfenced_participant_rejoin_is_skipped_without_admin_call() {
         // never-applied departure.
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: call_id.clone(),
                 target: TeardownTarget::Participant {
                     identity: identity.as_jid().clone(),
@@ -426,6 +432,7 @@ async fn unfenced_participant_without_live_registration_still_removes_participan
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: CallId::try_new("alice@example.test:no-live-registration").expect("call id"),
             target: TeardownTarget::Participant {
                 identity: FullJid::from_str("alice@example.test/device").expect("full JID"),

@@ -61,6 +61,7 @@ async fn unfenced_muji_presence_clear_rejoin_is_skipped_and_preserves_room_muji_
         // Backdated for the same N1 reason as the participant test.
         .enqueue_at(
             CallTeardownIntent {
+                binding_id: None,
                 call_id: call_id.clone(),
                 target: TeardownTarget::MujiPresenceClear {
                     room_jid: room_jid.clone(),
@@ -146,6 +147,7 @@ async fn unfenced_muji_presence_clear_without_live_registration_still_clears_roo
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id,
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room_jid.clone(),
@@ -251,6 +253,7 @@ async fn sid_fenced_muji_presence_clear_stale_rejoin_preserves_room_muji_state_a
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room_jid.clone(),
@@ -356,6 +359,7 @@ async fn occupant_fenced_muji_clear_rejects_stale_same_session_binding() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room_jid.clone(),
@@ -451,6 +455,7 @@ async fn sid_fenced_muji_presence_clear_matching_sid_still_clears_room_muji_stat
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiPresenceClear {
                 room_jid: room_jid.clone(),
@@ -546,8 +551,10 @@ async fn muji_room_sweep_clears_owner_local_participants_with_matching_room_sid(
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: None,
                 room_jid: room_jid.clone(),
             },
             generation: None,
@@ -633,8 +640,10 @@ async fn muji_room_sweep_clears_actor_advertisement_absent_from_sfu_registry() {
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id,
             target: TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: None,
                 room_jid: room_jid.clone(),
             },
             generation: None,
@@ -706,8 +715,10 @@ async fn muji_room_sweep_retries_when_the_owned_actor_disappears_before_enumerat
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: CallId::try_new(room_jid.to_string()).expect("call id"),
             target: TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: None,
                 room_jid: room_jid.clone(),
             },
             generation: None,
@@ -791,8 +802,10 @@ async fn muji_room_sweep_stale_room_sid_preserves_room_muji_state_and_counts_onc
         .protocol
         .call_teardown_outbox
         .enqueue(CallTeardownIntent {
+            binding_id: None,
             call_id: call_id.clone(),
             target: TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: None,
                 room_jid: room_jid.clone(),
             },
             generation: None,

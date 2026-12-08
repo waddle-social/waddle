@@ -12,6 +12,10 @@ pub(super) async fn initialize(db: &Database) -> Result<(), CallTeardownOutboxEr
     add_non_blank_text_column_if_missing(&connection, "session_binding").await?;
     add_non_blank_text_column_if_missing(&connection, "occupant").await?;
     add_non_blank_text_column_if_missing(&connection, "unbound_occupant").await?;
+    add_non_blank_text_column_if_missing(&connection, "binding_id").await?;
+    if !sqlite_column_present(&connection, "expected_admission_ms").await? {
+        connection.execute("ALTER TABLE call_teardown_outbox ADD COLUMN expected_admission_ms INTEGER NULL CHECK (expected_admission_ms IS NULL OR expected_admission_ms >= 0)", ()).await?;
+    }
     drop(connection);
     upgrade_retirement_action(db).await?;
     let connection = db.guard().await?;
@@ -85,14 +89,15 @@ async fn sqlite_column_present(
     Ok(false)
 }
 
-const ACTION_CHECK: &str = "action IN ('remove_participant','retire_displaced_participant','delete_room','muji_presence_clear','muji_presence_clear_only','muji_room_sweep','call_thread_end_retry')";
+const ACTION_CHECK: &str = "action IN ('remove_participant','retire_displaced_participant','delete_room','muji_presence_clear','muji_presence_clear_only','recheck_muc_authorization','muji_room_sweep','call_thread_end_retry')";
 const TARGET_CHECK: &str = "\
     (action = 'remove_participant' AND identity IS NOT NULL AND room_jid IS NULL) \
     OR (action = 'retire_displaced_participant' AND identity IS NOT NULL AND room_jid IS NULL AND (participant_sid IS NULL OR participant_sid <> '') AND (participant_sid IS NOT NULL OR occupant IS NOT NULL)) \
     OR (action = 'delete_room' AND identity IS NULL AND room_jid IS NULL AND participant_sid IS NULL) \
     OR (action = 'muji_presence_clear' AND identity IS NOT NULL AND room_jid IS NOT NULL) \
     OR (action = 'muji_presence_clear_only' AND identity IS NOT NULL AND room_jid IS NOT NULL AND participant_sid IS NULL) \
-    OR (action = 'muji_room_sweep' AND identity IS NULL AND room_jid IS NOT NULL AND room_sid IS NOT NULL AND participant_sid IS NULL) \
+    OR (action = 'recheck_muc_authorization' AND identity IS NOT NULL AND room_jid IS NOT NULL AND participant_sid IS NULL) \
+    OR (action = 'muji_room_sweep' AND identity IS NULL AND room_jid IS NOT NULL AND participant_sid IS NULL AND (room_sid IS NOT NULL OR (binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL))) \
     OR (action = 'call_thread_end_retry' AND identity IS NULL AND room_jid IS NOT NULL AND participant_sid IS NULL AND thread_id IS NOT NULL AND anchor_origin_id IS NOT NULL AND thread_started_at_ms IS NOT NULL AND thread_ended_at_ms IS NOT NULL)";
 
 // Both arguments are compile-time identifiers/types supplied below, never input.
@@ -101,6 +106,8 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
         "CREATE TABLE IF NOT EXISTS {table} (\
                     intent_id TEXT PRIMARY KEY, \
                     call_id TEXT NOT NULL, \
+                    binding_id TEXT NULL CHECK (binding_id IS NULL OR binding_id <> ''), \
+                    expected_admission_ms INTEGER NULL CHECK (expected_admission_ms IS NULL OR expected_admission_ms >= 0), \
                     identity TEXT NULL CHECK (identity IS NULL OR identity <> ''), \
                     room_jid TEXT NULL CHECK (room_jid IS NULL OR room_jid <> ''), \
                     action TEXT NOT NULL CHECK ({ACTION_CHECK}), \
@@ -129,7 +136,7 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
     )
 }
 
-/// Expand the action set atomically. This outbox predates the migration ledger;
+/// Expand the action set and durable sweep fence atomically. This outbox predates the migration ledger;
 /// like its existing column upgrades, its schema is initialized by the store.
 async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutboxError> {
     let mut transaction = db.begin_immediate().await?;
@@ -148,6 +155,8 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
         drop(rows);
         if !current.contains("participant_sid IS NOT NULL OR occupant IS NOT NULL")
             || !current.contains("'muji_presence_clear_only'")
+            || !current.contains("'recheck_muc_authorization'")
+            || !current.contains("room_sid IS NOT NULL OR (binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL)")
         {
             let mut rows = transaction
                 .query(
@@ -170,12 +179,12 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
                         thread_started_at_ms, thread_ended_at_ms, producing_node, status, \
                         attempt_count, last_error, next_attempt_at_ms, claimed_at_ms, claim_token, \
-                        created_at_ms, updated_at_ms, unbound_occupant\
+                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms\
                      ) SELECT intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
                         thread_started_at_ms, thread_ended_at_ms, producing_node, status, \
                         attempt_count, last_error, next_attempt_at_ms, claimed_at_ms, claim_token, \
-                        created_at_ms, updated_at_ms, unbound_occupant \
+                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms \
                      FROM call_teardown_outbox",
                     (),
                 ).await?;

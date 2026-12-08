@@ -40,10 +40,10 @@ pub use admin::{
     RoomOccupancy,
 };
 pub use call::{
-    CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity, MediaCapabilities,
-    ObservedCallSids, ParticipantAttributes, ParticipantSid, RoomSid, SessionBinding,
-    SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
-    TeardownTargetLite,
+    CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
+    MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantSid, RoomSid,
+    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
+    TeardownDisposition, TeardownTargetLite,
 };
 pub use config::{
     ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,
@@ -52,8 +52,9 @@ pub use config::{
 pub use correlation::{CallCorrelationId, CORRELATION_ID_HEX_LEN};
 pub use error::SfuError;
 pub use livekit::{
-    LiveKitSfu, LiveKitTeardownExecutor, TeardownExecution, TeardownFailureSink,
-    RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
+    LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation, TeardownExecution,
+    TeardownFailureSink, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
+    RECONCILE_GRACE_SECONDS,
 };
 pub use tenant_calls::{
     call_belongs_to_tenant, CallRoomOwner, CallsDenial, TenantCallsPolicy,
@@ -62,12 +63,16 @@ pub use tenant_calls::{
 pub use token::{JoinToken, Jti, Jwt, VideoGrant};
 pub use turn::{TurnCredential, TurnEndpoint, TurnHost, TurnPassword, TurnUsername};
 pub use webhook::{
-    peek_unverified_room_name, verify_webhook_signature, LiveKitWebhookEvent, ParticipantEnvelope,
-    ParticipantInfo, RoomEnvelope, RoomInfo, WebhookVerifyError,
+    peek_unverified_room_name, validate_webhook_authorization_header, verify_webhook_signature,
+    LiveKitWebhookEvent, ParticipantEnvelope, ParticipantInfo, RoomEnvelope, RoomInfo,
+    WebhookVerifyError,
 };
 
 mod router;
-pub use router::{CallTeardownExecutors, DedicatedSfus, SfuRouter, TenantSfu};
+pub use router::{
+    AccountSfuRoute, BindingRouteConflict, CallTeardownExecutors, DedicatedSfus, SfuRouter,
+    TenantSfu,
+};
 
 mod service;
 pub use service::LiveParticipantsFuture;

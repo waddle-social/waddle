@@ -8,6 +8,7 @@
 //! response arrives as a follow-up [`super::event::InboundEvent`].
 
 use super::event::{OutboundEvent, StanzaContext};
+use super::handlers::jingle::PreparedJingle;
 use super::message_context::MessageContext;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::Message;
@@ -87,6 +88,29 @@ pub trait IqHandler: Send + Sync {
     /// Implementations must be pure: no I/O, no blocking, no actor sends.
     /// Returning an empty `Vec` is valid and means "silently consumed".
     fn handle(&self, iq: &Iq, ctx: &StanzaContext<'_>) -> Vec<OutboundEvent>;
+
+    /// Durable-call adapters may require an authorized Jingle negotiation
+    /// to pause before any SFU provider work. All other IQs finish normally.
+    fn handle_for_binding(&self, iq: &Iq, ctx: &StanzaContext<'_>) -> BindingDispatchOutcome {
+        BindingDispatchOutcome::Complete(self.handle(iq, ctx))
+    }
+
+    /// Resume a non-minting follow-up against one exact durable call route.
+    /// The adapter holds that route's fence for the synchronous operation.
+    fn handle_bound_followup(
+        &self,
+        iq: &Iq,
+        ctx: &StanzaContext<'_>,
+        _call_id: &waddle_sfu::CallId,
+        _provider: std::sync::Arc<dyn waddle_sfu::SfuService>,
+    ) -> Vec<OutboundEvent> {
+        self.handle(iq, ctx)
+    }
+}
+
+pub enum BindingDispatchOutcome {
+    Complete(Vec<OutboundEvent>),
+    Admit(Box<PreparedJingle>),
 }
 
 /// Handles message stanzas.

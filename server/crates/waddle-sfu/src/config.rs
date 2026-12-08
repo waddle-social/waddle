@@ -148,7 +148,8 @@ pub const DEFAULT_TOKEN_TTL_SECONDS: i64 = 600;
 /// stolen token usable far beyond any plausible connect window.
 pub const MAX_TOKEN_TTL_SECONDS: i64 = 3600;
 
-/// Full SFU bridge configuration. Constructed once at server start.
+/// Full SFU bridge configuration. A serving SFU can rotate credentials
+/// and relay settings without changing its media endpoint or registry.
 #[derive(Debug, Clone)]
 pub struct SfuConfig {
     pub api_key: ApiKey,

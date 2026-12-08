@@ -634,7 +634,7 @@ fn revoke_issued_token_reports_a_guarded_eject_intent() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-bounce-eject").expect("call id");
@@ -688,7 +688,7 @@ fn targeted_revocation_requeues_eject_when_the_holder_joins_late() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-bounce-late-join").expect("call id");
@@ -736,7 +736,7 @@ fn targeted_revocation_keeps_other_live_issuances_authorized() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-targeted-authorized").expect("call id");
@@ -927,7 +927,7 @@ fn observe_path_requeues_pending_revocation_eject_without_deadlocking() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-observe-pending-eject").expect("call id");
@@ -1053,6 +1053,7 @@ struct RecordingAdmin {
     delete_errors: Mutex<bool>,
     remove_gate: Mutex<Option<Arc<Semaphore>>>,
     update_calls: Mutex<Vec<(CallId, Identity, MediaCapabilities)>>,
+    update_errors: Mutex<bool>,
     /// Per-call artificial latency for `update_participant`,
     /// consumed in call order. Ordering tests queue a SLOW first
     /// delay and a FAST second one so that, without per-key
@@ -1135,6 +1136,7 @@ impl RecordingAdmin {
             identities
                 .into_iter()
                 .map(|identity| crate::LiveParticipant {
+                    binding_id: None,
                     identity,
                     participant_sid: None,
                     media_generation: None,
@@ -1153,6 +1155,7 @@ impl RecordingAdmin {
             participants
                 .into_iter()
                 .map(|(identity, participant_sid)| crate::LiveParticipant {
+                    binding_id: None,
                     identity,
                     participant_sid,
                     media_generation: None,
@@ -1311,6 +1314,12 @@ impl LiveKitAdmin for RecordingAdmin {
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
+            if *self.update_errors.lock().expect("recording lock") {
+                return Err(SfuError::AdminCallFailed {
+                    status: 503,
+                    body: "simulated grant update failure".into(),
+                });
+            }
             self.update_calls
                 .lock()
                 .expect("recording lock")
@@ -1405,7 +1414,7 @@ fn teardown_without_runtime_reports_typed_intents() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("r-no-runtime").expect("call id");
@@ -1434,7 +1443,7 @@ async fn failed_admin_effects_are_independently_reported() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("r-admin-fail").expect("call id");
     let alice = fixture_identity("alice");
@@ -1466,7 +1475,7 @@ async fn saturated_teardown_gate_reports_without_spawning_admin_work() {
     let mut sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     sfu.admin_permits = Arc::new(Semaphore::new(0));
     let call = CallId::try_new("r-saturated").expect("call id");
@@ -1496,7 +1505,7 @@ async fn teardown_burst_reserves_before_spawn_and_defers_excess_work() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let excess = 32;
     for index in 0..(ADMIN_CONCURRENCY + excess) {
@@ -1535,6 +1544,7 @@ async fn saturated_teardown_reports_use_one_supervised_persistence_task() {
             Box::pin(async move {
                 started.fetch_add(1, Ordering::SeqCst);
                 let _permit = gate.acquire().await.expect("report gate remains open");
+                crate::TeardownPersistenceOutcome::Persisted
             })
         }),
     );
@@ -1547,22 +1557,36 @@ async fn saturated_teardown_reports_use_one_supervised_persistence_task() {
         sfu.register_call_participant(&call, &alice);
         let _ = sfu.unregister_call_participant(&call, &alice, None);
     }
-    for _ in 0..100 {
-        if started.load(Ordering::SeqCst) == 1 {
-            break;
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while started.load(Ordering::SeqCst) != calls * 2 {
+            tokio::task::yield_now().await;
         }
-        tokio::task::yield_now().await;
+    })
+    .await
+    .expect("all distinct sinks begin without a shared reporter head-of-line block");
+    {
+        let state = sfu.teardown_reporter.state.lock().expect("reporter state");
+        assert!(state.running);
+        assert_eq!(state.unpersisted.len(), calls * 2);
     }
-    assert_eq!(started.load(Ordering::SeqCst), 1);
 
     gate.add_permits(calls * 2);
-    for _ in 0..100 {
-        if started.load(Ordering::SeqCst) == calls * 2 {
-            break;
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        loop {
+            if !sfu
+                .teardown_reporter
+                .state
+                .lock()
+                .expect("reporter state")
+                .running
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(started.load(Ordering::SeqCst), calls * 2);
+    })
+    .await
+    .expect("reporter settles every confirmed receipt");
 }
 
 #[tokio::test]
@@ -1577,6 +1601,7 @@ async fn teardown_executor_sid_guard_skips_a_new_room_incarnation() {
         SidObservationDisposition::Applied
     );
     let stale = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call,
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1607,6 +1632,7 @@ async fn teardown_executor_defers_when_live_entry_has_not_learned_persisted_sids
     let alice = fixture_identity("alice");
     sfu.register_call_participant(&call, &alice);
     let persisted = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call,
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1636,6 +1662,7 @@ async fn teardown_executor_requeues_fenced_missing_calls_until_a_reconcile_pass_
     let call = CallId::try_new("r-restart-fence").expect("call id");
     let alice = fixture_identity("alice");
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -1693,6 +1720,7 @@ async fn teardown_executor_declines_missing_call_when_live_sid_disproves_the_fen
     );
 
     let stale = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -1719,6 +1747,7 @@ async fn teardown_executor_declines_missing_call_when_live_sid_disproves_the_fen
     // Identity no longer connected at all: the removal already happened;
     // success without touching the room.
     let absent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: CallId::try_new("r-live-fence-gone").expect("call id"),
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1751,6 +1780,7 @@ async fn teardown_executor_defers_missing_call_when_live_participant_sid_is_unkn
     assert!(sfu.teardown_executor().current_generation(&call).is_none());
 
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call,
         target: TeardownTargetLite::Participant {
             identity: alice,
@@ -1786,7 +1816,7 @@ async fn inline_teardown_reports_participant_and_room_intents_before_admin_work_
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("r-inline-report-first").expect("call id");
     let alice = fixture_identity("alice");
@@ -1858,6 +1888,150 @@ async fn update_capabilities_pushes_permission_for_registered_participant() {
         admin.remove_snapshot().is_empty(),
         "a grant update must not evict"
     );
+}
+
+#[tokio::test]
+async fn confirmed_bound_grant_requires_provider_attribution_and_revokes_local_tokens() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound-grant@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let previous = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    let token = sfu
+        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("token");
+    sfu.register_call_participant(&call, &alice);
+    let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
+    let executor = sfu.teardown_executor();
+    let set_live = |binding_id| {
+        admin.live.lock().expect("recording lock").insert(
+            call.clone(),
+            vec![crate::LiveParticipant {
+                identity: alice.clone(),
+                participant_sid: None,
+                media_generation: None,
+                binding_id,
+            }],
+        );
+    };
+    set_live(Some(previous));
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("stale provider observation"),
+        TeardownExecution::StaleGeneration
+    );
+    assert!(admin.update_snapshot().is_empty());
+    assert!(!sfu.is_revoked(&token.jti));
+    set_live(Some(binding));
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("confirmed grant"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(
+        admin.update_snapshot(),
+        vec![(call.clone(), alice.clone(), muted)]
+    );
+    assert!(sfu.is_revoked(&token.jti));
+    assert!(sfu.has_call_participant(&call, &alice));
+    assert!(admin.remove_snapshot().is_empty());
+
+    admin.set_live(&call, vec![]);
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("confirmed absence"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.update_snapshot().len(), 1);
+    assert!(sfu.desired_grants.is_empty());
+    assert!(sfu.grant_locks.is_empty());
+}
+
+#[tokio::test]
+async fn confirmed_bound_grant_propagates_provider_errors_for_durable_retry() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound-grant-error@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            identity: alice.clone(),
+            participant_sid: None,
+            media_generation: None,
+            binding_id: Some(binding),
+        }],
+    );
+    let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
+    let executor = sfu.teardown_executor();
+    *admin.update_errors.lock().expect("recording lock") = true;
+    assert!(executor
+        .update_bound_participant_capabilities(&call, binding, &alice, muted)
+        .await
+        .is_err());
+    assert!(admin.update_snapshot().is_empty());
+    assert!(sfu.desired_grants.is_empty());
+    assert!(sfu.grant_locks.is_empty());
+    *admin.update_errors.lock().expect("recording lock") = false;
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("retry succeeds"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.update_snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn confirmed_bound_grant_never_overwrites_a_newer_queued_grant() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound-grant-order@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            identity: alice.clone(),
+            participant_sid: None,
+            media_generation: None,
+            binding_id: Some(binding),
+        }],
+    );
+    let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
+    let voiced = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Voiced);
+    let executor = sfu.teardown_executor();
+    admin.hold_list();
+    let probe = {
+        let call = call.clone();
+        let alice = alice.clone();
+        tokio::spawn(async move {
+            executor
+                .update_bound_participant_capabilities(&call, binding, &alice, muted)
+                .await
+        })
+    };
+    admin.await_list_in_flight(StdDuration::from_secs(5)).await;
+    sfu.update_participant_capabilities(&call, &alice, voiced);
+    admin.release_list();
+    assert_eq!(
+        probe.await.expect("task").expect("superseded"),
+        TeardownExecution::Occupied
+    );
+    await_update_count(&admin, 1, StdDuration::from_secs(5)).await;
+    assert_eq!(admin.update_snapshot(), vec![(call, alice, voiced)]);
 }
 
 /// A downgrade must NOT be gated on local registration. Our
@@ -2134,6 +2308,101 @@ async fn unregister_schedules_remove_participant_on_the_admin_client() {
 }
 
 #[tokio::test]
+async fn rotating_credentials_keeps_registry_revocations_and_existing_executor() {
+    let old_admin = Arc::new(RecordingAdmin::default());
+    let new_admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&old_admin) as Arc<_>);
+    let executor = sfu.teardown_executor();
+    let call = CallId::try_new("credential-rotation@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let bob = fixture_identity("bob");
+    let caps = MediaCapabilities::direct_call_peer();
+    sfu.register_call_participant(&call, &alice);
+    sfu.register_call_participant(&call, &bob);
+    let generation = stored_generation(&sfu, &call).expect("call generation");
+    let revoked_token = sfu.issue_join_token(&call, &alice, caps).expect("token");
+    sfu.revoke_issued_token(&call, &alice, &revoked_token.jti);
+    let still_issued = sfu.issue_join_token(&call, &bob, caps).expect("token");
+    drain_admin_tasks().await;
+    let old_removes = old_admin.remove_snapshot().len();
+
+    let new_secret = ApiSecret::from_text("rotated-api-secret-32-bytes-long!").expect("secret");
+    let new_webhook = ApiSecret::from_text("rotated-hook-secret-32-bytes-long!").expect("secret");
+    let new_turn = TurnSharedSecret::from_text("rotated-turn-secret");
+    let rotated = SfuConfig {
+        api_key: ApiKey::new("APIrotated"),
+        api_secret: new_secret.clone(),
+        webhook_secret: new_webhook.clone(),
+        turn_host: TurnHost::new("turn.rotated.example"),
+        turn_shared_secret: new_turn.clone(),
+        ..fixture_config()
+    };
+    let rotation = sfu
+        .prepare_rotation_with_admin(rotated, Arc::clone(&new_admin) as Arc<_>)
+        .expect("same endpoint");
+    // Planning a candidate must not publish its credentials.
+    assert_ne!(sfu.webhook_secret().as_bytes(), new_webhook.as_bytes());
+    rotation.activate();
+
+    assert_eq!(sfu.participant_count(&call), 2);
+    assert_eq!(stored_generation(&sfu, &call), Some(generation));
+    assert!(sfu.is_revoked(&revoked_token.jti));
+    assert!(!sfu.is_revoked(&still_issued.jti));
+    assert_eq!(sfu.issued_count(&call, &bob), 1);
+    assert_eq!(sfu.webhook_secret().as_bytes(), new_webhook.as_bytes());
+    assert_eq!(sfu.turn_host().as_str(), "turn.rotated.example");
+    let token = sfu
+        .issue_join_token(&call, &alice, caps)
+        .expect("rotated token");
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.validate_aud = false;
+    let claims = jsonwebtoken::decode::<serde_json::Value>(
+        token.jwt.as_str(),
+        &jsonwebtoken::DecodingKey::from_secret(new_secret.as_bytes()),
+        &validation,
+    )
+    .expect("new signing key");
+    assert_eq!(claims.claims["iss"], "APIrotated");
+    let (turn, endpoint) = sfu
+        .issue_turn_credentials_with_endpoint(&alice)
+        .expect("rotated TURN credential");
+    assert_eq!(
+        endpoint.expect("rotated endpoint").host.as_str(),
+        "turn.rotated.example"
+    );
+    use base64::Engine as _;
+    use hmac::{KeyInit, Mac};
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(new_turn.as_bytes()).expect("HMAC");
+    mac.update(turn.username.as_str().as_bytes());
+    assert_eq!(
+        turn.password.as_str(),
+        base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    );
+
+    // This executor was acquired before rotation, but must use the new
+    // credentials and the very same generation/registry fence.
+    let intent = CallTeardownIntentLite {
+        binding_id: None,
+        call_id: call.clone(),
+        target: TeardownTargetLite::Participant {
+            identity: bob.clone(),
+            participant_sid: None,
+        },
+        generation: Some(generation),
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    assert_eq!(
+        executor.execute(&intent).await.expect("teardown"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(old_admin.remove_snapshot().len(), old_removes);
+    assert_eq!(new_admin.remove_snapshot(), vec![(call, bob)]);
+}
+
+#[tokio::test]
 async fn unregister_last_participant_also_schedules_delete_room() {
     let admin = Arc::new(RecordingAdmin::default());
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
@@ -2194,7 +2463,7 @@ fn unregister_requeues_eject_when_a_revoked_holder_rejoins_late() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("r-late-rejoin").expect("call id");
@@ -3001,6 +3270,44 @@ async fn reconcile_discovers_listed_livekit_rooms_and_sweeps_disconnected_after_
 }
 
 #[tokio::test]
+async fn scoped_reconcile_neither_adopts_other_rooms_nor_sweeps_other_registry_entries() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let owned = CallId::try_new("owned@muc.waddle.social").expect("call");
+    let unrelated_live = CallId::try_new("foreign@muc.waddle.social").expect("call");
+    let unrelated_registry = CallId::try_new("other@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    sfu.register_call_participant(&unrelated_registry, &alice);
+    admin.set_rooms(vec![
+        crate::admin::ListedRoom {
+            name: crate::admin::ListedRoomName::Waddle(owned.clone()),
+            sid: Some(fixture_room_sid("RM_owned")),
+            num_participants: None,
+        },
+        crate::admin::ListedRoom {
+            name: crate::admin::ListedRoomName::Waddle(unrelated_live.clone()),
+            sid: Some(fixture_room_sid("RM_other")),
+            num_participants: None,
+        },
+    ]);
+    admin.set_live(&owned, vec![alice.clone()]);
+    admin.set_live(&unrelated_live, vec![alice.clone()]);
+    let selected = owned.clone();
+    let includes: Arc<dyn Fn(&CallId) -> bool + Send + Sync> =
+        Arc::new(move |call| call == &selected);
+    for _ in 0..2 {
+        let summary = sfu
+            .reconcile_active_calls_matching(ChronoDuration::zero(), Arc::clone(&includes))
+            .await;
+        assert_eq!(summary.rooms_examined, 1);
+        assert!(summary.swept.is_empty());
+    }
+    assert!(sfu.has_call_participant(&owned, &alice));
+    assert!(!sfu.has_call_participant(&unrelated_live, &alice));
+    assert!(sfu.has_call_participant(&unrelated_registry, &alice));
+}
+
+#[tokio::test]
 async fn reconcile_list_rooms_error_does_not_skip_registry_pass() {
     let admin = Arc::new(RecordingAdmin::default());
     admin.fail_list_rooms();
@@ -3068,7 +3375,7 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("r-adopted-empty-bucket").expect("call id");
@@ -3078,6 +3385,7 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
         &call,
         Some(fixture_room_sid("RM_adopted")),
         &[crate::LiveParticipant {
+            binding_id: None,
             identity: alice.clone(),
             participant_sid: None,
             media_generation: None
@@ -3360,6 +3668,7 @@ fn reconciliation_listing_never_regresses_an_already_known_participant_sid() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(stale_listed_sid),
                 media_generation: None
@@ -3401,6 +3710,7 @@ async fn adopted_participant_sid_makes_fenced_removal_decidable() {
     );
 
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -3478,6 +3788,7 @@ fn equal_event_time_join_contests_lineage_and_defers_matching_leave() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(twin_sid),
                 media_generation: None
@@ -3546,6 +3857,7 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid.clone()),
                 media_generation: None
@@ -3567,6 +3879,7 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid),
                 media_generation: None
@@ -3597,7 +3910,7 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-reconcile-rearm-eject").expect("call id");
@@ -3616,6 +3929,7 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(fixture_participant_sid("PA_rearm")),
                 media_generation: None
@@ -3812,6 +4126,7 @@ async fn executor_refuses_a_session_bearing_intent_after_a_rebind() {
 
     sfu.register_call_participant_with_session(&call, &alice, &rebound, occupant);
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -3846,6 +4161,7 @@ async fn executor_applies_a_session_bearing_intent_that_matches_the_binding() {
 
     sfu.register_call_participant_with_session(&call, &alice, &current, occupant);
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4237,6 +4553,7 @@ async fn teardown_executor_defers_occupant_fenced_missing_calls_until_reconcile(
     let call = CallId::try_new("r-occupant-fence").expect("call id");
     let alice = fixture_identity("alice");
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4276,6 +4593,7 @@ async fn teardown_executor_defers_occupant_fenced_intents_for_untracked_identiti
     // Bob was restored by a webhook; alice's live replacement is known only to LiveKit.
     sfu.register_call_participant(&call, &bob);
     let intent = CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4322,6 +4640,7 @@ async fn teardown_executor_honours_the_persisted_unbound_policy() {
     // Restored after a restart: no generation.
     sfu.register_call_participant(&call, &alice);
     let intent = |policy| CallTeardownIntentLite {
+        binding_id: None,
         call_id: call.clone(),
         target: TeardownTargetLite::Participant {
             identity: alice.clone(),
@@ -4533,7 +4852,7 @@ fn occupancy_replacement_reports_the_displaced_participant_for_retry() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             reported.lock().expect("reported intents").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("displaced-retry@muc.waddle.social").expect("call");
@@ -4922,4 +5241,167 @@ fn authorized_replacement_can_conditionally_replace_the_previous_binding() {
         sfu.participant_occupant_session(&call, &alice),
         Some(second)
     );
+}
+
+#[tokio::test]
+async fn durable_binding_stamps_teardown_and_rejects_old_intents_after_reuse() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let first = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let next = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, first);
+    let token = sfu
+        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("token");
+    sfu.register_call_participant(&call, &alice);
+    assert_eq!(sfu.calls.get(&call).expect("entry").binding_id, Some(first));
+    let old_generation = sfu
+        .teardown_executor()
+        .current_generation(&call)
+        .expect("generation");
+    assert_eq!(
+        applied_state(sfu.unregister_call_participant(&call, &alice, None)),
+        CallState::Ended
+    );
+    let intents = {
+        let state = sfu.teardown_reporter.state.lock().expect("reporter state");
+        state.unpersisted.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(intents.len(), 2);
+    assert!(intents.iter().all(
+        |intent| intent.binding_id == Some(first) && intent.generation == Some(old_generation)
+    ));
+    assert!(
+        admin.remove_snapshot().is_empty(),
+        "bound work only runs under durable fence"
+    );
+    sfu.release_call_binding(&call, first);
+    sfu.project_call_binding(&call, next);
+    sfu.register_call_participant(&call, &alice);
+    assert!(sfu.is_revoked(&token.jti));
+    sfu.release_call_binding(&call, first);
+    assert_eq!(sfu.call_binding_id(&call), Some(next));
+    let executor = sfu.teardown_executor();
+    for intent in &intents {
+        assert_eq!(
+            executor.execute(intent).await.expect("stale intent"),
+            TeardownExecution::StaleGeneration
+        );
+    }
+    assert_eq!(
+        executor
+            .force_end_bound_call(&call, first)
+            .await
+            .expect("stale force"),
+        TeardownExecution::StaleGeneration
+    );
+    assert!(sfu.has_call_participant(&call, &alice));
+    assert!(admin.remove_snapshot().is_empty());
+    assert!(admin.delete_snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn forced_end_requires_provider_confirmation_and_can_retry() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("drain@muc.waddle.social").expect("call");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: None, // Even a room without its SID is still present.
+        num_participants: Some(2),
+    }]);
+    let executor = sfu.teardown_executor();
+    admin.fail_delete();
+    assert!(executor.force_end_bound_call(&call, binding).await.is_err());
+    *admin.delete_errors.lock().expect("recording lock") = false;
+    assert_eq!(
+        executor
+            .force_end_bound_call(&call, binding)
+            .await
+            .expect("provider still has room"),
+        TeardownExecution::Occupied
+    );
+    assert_eq!(admin.delete_snapshot(), vec![call.clone(), call.clone()]);
+    admin.fail_list_rooms();
+    assert!(executor.force_end_bound_call(&call, binding).await.is_err());
+    *admin.list_rooms_errors.lock().expect("recording lock") = false;
+    admin.set_rooms(Vec::new());
+    assert_eq!(
+        executor
+            .force_end_bound_call(&call, binding)
+            .await
+            .expect("provider confirms absent"),
+        TeardownExecution::Executed
+    );
+    assert!(executor
+        .confirm_room_absent(&call, binding)
+        .await
+        .expect("confirmed"));
+}
+
+#[tokio::test]
+async fn same_name_reuse_ignores_old_binding_provider_evidence() {
+    use crate::SfuReconciler;
+
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("observed@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let first = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let next = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, first);
+    let mut old = observed_sids(Some("RM_old"), Some("PA_old"));
+    old.binding_id = Some(first);
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &old),
+        SidObservationDisposition::Applied
+    );
+    sfu.release_call_binding(&call, first);
+    sfu.project_call_binding(&call, next);
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &old),
+        SidObservationDisposition::StaleSid
+    );
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: old.room_sid.clone(),
+        num_participants: Some(1),
+    }]);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            identity: alice.clone(),
+            binding_id: Some(first),
+            participant_sid: old.participant_sid.clone(),
+            media_generation: None,
+        }],
+    );
+    let prepared = sfu
+        .prepare_participant_registration(&call, &alice)
+        .await
+        .expect("prepare");
+    assert!(prepared.revision.is_none());
+    assert_eq!(prepared.call_binding_id, Some(next));
+    assert_eq!(
+        sfu.reconcile_active_calls(Duration::zero())
+            .await
+            .rooms_adopted,
+        0
+    );
+    assert!(!sfu.has_call_participant(&call, &alice));
+    let mut fresh = observed_sids(Some("RM_new"), Some("PA_new"));
+    fresh.binding_id = Some(next);
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &fresh),
+        SidObservationDisposition::Applied
+    );
+    assert_eq!(
+        sfu.note_participant_left(&call, &alice, Some(&old)),
+        TeardownDisposition::StaleSid
+    );
+    assert!(sfu.has_call_participant(&call, &alice));
 }

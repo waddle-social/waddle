@@ -345,7 +345,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                                             LeaveSessionSelector::Generation(occupant),
                                         ) => {
                                             let _ = routes::websocket::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                                                state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::TearDown, None,);
+                                                state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::TearDown, None,).await;
                                         }
                                         // Membership-authoritative departures (admin removals) keep the
                                         // ungated teardown: no connection owns them.
@@ -356,7 +356,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                                         ) => {
                                             routes::websocket::muc_call_sfu::unregister_participant_from_room_ungated(
                                                 state, &room, &jid,
-                                            );
+                                            ).await;
                                         }
                                     }
                                     let leave_fanout = broadcast_muc_leave_to_remaining_resumable(
@@ -488,7 +488,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                                             LeaveSessionSelector::Generation(occupant),
                                         ) => {
                                             let _ = routes::websocket::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                                                state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::TearDown, None,);
+                                                state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::TearDown, None,).await;
                                         }
                                         // Membership-authoritative departures (admin removals) keep the
                                         // ungated teardown: no connection owns them.
@@ -499,7 +499,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                                         ) => {
                                             routes::websocket::muc_call_sfu::unregister_participant_from_room_ungated(
                                                 state, &room, &jid,
-                                            );
+                                            ).await;
                                         }
                                     }
                                     if fanout_completed {
@@ -621,7 +621,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                         Ok(LeaveDisposition::NotOccupant) => {
                             if let LeaveSessionSelector::Generation(occupant) = selector {
                                 let _ = routes::websocket::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                                    state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::Keep, None,);
+                                    state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::Keep, None,).await;
                             }
                             crate::metrics::record_local_departure_retry(
                                 LocalDepartureRetryOutcome::NotOccupant,
@@ -635,7 +635,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                                 // this media. Absence is cleanup proof too.
                                 if current_generation != Some(occupant) {
                                     let _ = routes::websocket::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                                        state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::Keep, None,);
+                                        state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::Keep, None,).await;
                                 }
                             }
                             crate::metrics::record_local_departure_retry(
@@ -684,7 +684,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                             match selector {
                                 LeaveSessionSelector::Generation(occupant) => {
                                     let _ = routes::websocket::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                                        state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::Keep, None,);
+                                        state, &room, &jid, occupant, waddle_sfu::UnboundOccupantPolicy::Keep, None,).await;
                                 }
                                 // Membership-authoritative explicit departures keep the ungated
                                 // teardown: no connection owns them.
@@ -694,7 +694,7 @@ pub(crate) async fn run_local_muc_departure_sweep(state: &WebSocketState) {
                                 {
                                     routes::websocket::muc_call_sfu::unregister_participant_from_room_ungated(
                                         state, &room, &jid,
-                                    );
+                                    ).await;
                                 }
                                 LeaveSessionSelector::Any
                                 | LeaveSessionSelector::JoinedAtOrBefore(_) => {}

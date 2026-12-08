@@ -28,6 +28,7 @@ async fn older_poll_cannot_pair_a_newer_sid_with_a_displaced_generation() {
     admin.live.lock().expect("provider state").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            binding_id: None,
             identity: alice.clone(),
             participant_sid: old.participant_sid,
             media_generation: Some(first),
@@ -98,6 +99,7 @@ async fn fresh_poll_can_fill_missing_generation_for_the_same_sid_without_grantin
     admin.live.lock().expect("provider state").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            binding_id: None,
             identity: alice.clone(),
             participant_sid: observation.participant_sid.clone(),
             media_generation: Some(generation),
@@ -128,7 +130,7 @@ fn takeover_persists_retirement_before_the_displaced_sid_is_known() {
         .expect("SFU")
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink.lock().expect("sink").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("late-sid@muc.waddle.social").expect("call");
     let alice = fixture_identity("alice");
@@ -173,7 +175,7 @@ fn cached_token_resume_after_restart_does_not_create_retirement() {
         .expect("SFU")
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink.lock().expect("sink").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("late-replay-after-restart@muc.waddle.social").expect("call");
     let alice = fixture_identity("alice");
@@ -221,7 +223,7 @@ fn restored_media_is_retired_without_promoting_its_generation_to_muc_authority()
         .expect("SFU")
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink.lock().expect("sink").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("restored-replacement@muc.waddle.social").expect("call");
     let alice = fixture_identity("alice");
@@ -276,7 +278,7 @@ fn restored_matching_generation_preserves_genuine_resume() {
         .expect("SFU")
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink.lock().expect("sink").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("restored-resume@muc.waddle.social").expect("call");
     let alice = fixture_identity("alice");
@@ -479,6 +481,7 @@ impl RetirementFixture {
         admin.live.lock().expect("provider state").insert(
             call.clone(),
             vec![crate::LiveParticipant {
+                binding_id: None,
                 identity: alice.clone(),
                 participant_sid: live_sid.map(fixture_participant_sid),
                 media_generation: Some(if live_sid == Some("PA_successor") {
@@ -494,6 +497,7 @@ impl RetirementFixture {
             num_participants: Some(1),
         }]);
         let intent = CallTeardownIntentLite {
+            binding_id: None,
             call_id: call.clone(),
             target: TeardownTargetLite::DisplacedParticipant {
                 identity: alice.clone(),
@@ -716,7 +720,7 @@ async fn tagged_cached_media_join_and_poll_do_not_create_retirement() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin.clone() as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink.lock().expect("sink").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("cached-media@muc.waddle.social").expect("call");
     let alice = fixture_identity("alice");
@@ -727,6 +731,7 @@ async fn tagged_cached_media_join_and_poll_do_not_create_retirement() {
     admin.live.lock().expect("provider state").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            binding_id: None,
             identity: alice.clone(),
             participant_sid: observation.participant_sid.clone(),
             media_generation: Some(media_generation),
@@ -928,6 +933,7 @@ async fn bound_registration_accepts_an_untagged_reconnect_from_a_fresh_poll() {
     admin.live.lock().expect("provider state").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            binding_id: None,
             identity: alice.clone(),
             participant_sid: Some(fixture_participant_sid("PA_new")),
             media_generation: None,

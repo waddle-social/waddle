@@ -7,7 +7,7 @@ use waddle_server::migrate_control_db::catalog::{spec_of, Rule, Treatment, CATAL
 use waddle_server::migrate_control_db::{
     domain_of, migrate, BaselineSchema, MigrateError, MigrateOptions, Report, TenantMapSpec,
 };
-use waddle_tenancy::tenant_db::{TenantDb, TenantDbOptions, Value};
+use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions, Value};
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 
 fn rule_columns(rule: &Rule) -> Vec<&'static str> {
@@ -478,6 +478,43 @@ async fn refuses_tables_the_catalog_does_not_name() {
     drop(conn);
     let refused = migrate(&options).await.expect_err("unknown table");
     assert!(matches!(refused, MigrateError::Refused(_)), "{refused}");
+}
+
+#[tokio::test]
+async fn refuses_sfu_provider_rows_in_the_legacy_source_even_with_fallback() {
+    let (dir, mut options) = fixture().await;
+    let conn = open_file(&dir.path().join("control.db")).await;
+    exec(&conn, "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('p1', 'shared', 'wss://sfu.example/', 'api-key', 'accepting', 10)").await;
+    drop(conn);
+    options.unattributed_tenant = Some("a.example".to_owned());
+    let refused = migrate(&options)
+        .await
+        .expect_err("unexpected provider rows");
+    assert!(
+        matches!(&refused, MigrateError::Refused(reason) if reason.contains("call_sfu_providers"))
+    );
+    assert!(!options.data_dir.exists());
+}
+
+#[tokio::test]
+async fn a_destination_holding_only_sfu_provider_rows_is_not_empty() {
+    let (_dir, options) = fixture().await;
+    std::fs::create_dir_all(&options.data_dir).expect("data directory");
+    let path = options.data_dir.join("a.example.db");
+    build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("destination template");
+    let db = open_tenant(&options, "a.example").await;
+    db.execute("INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('p1', 'shared', 'wss://sfu.example/', 'api-key', 'accepting', 10)", Vec::<Value>::new())
+        .await.expect("provider record");
+    db.close().await.expect("close destination");
+    let refused = migrate(&options).await.expect_err("nonempty destination");
+    assert!(
+        matches!(&refused, MigrateError::Refused(reason) if reason.contains("call_sfu_providers"))
+    );
+    let db = open_tenant(&options, "a.example").await;
+    assert_eq!(count(&db, "call_sfu_providers").await, 1);
+    db.close().await.expect("close destination");
 }
 
 #[tokio::test]

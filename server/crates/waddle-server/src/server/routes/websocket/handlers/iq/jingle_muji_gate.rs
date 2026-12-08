@@ -126,6 +126,9 @@ pub(super) enum GateInvocation {
     /// Re-run on the room owner, or revalidate after asynchronous preparation,
     /// without recording a second client signaling event.
     RelayedReplay,
+    /// Revalidate after a durable negotiation was already counted by the
+    /// pure Jingle handler. The held attempt accounts for any failure.
+    PreparedRevalidate,
 }
 
 /// Run the membership pre-check for a Muji-bearing Jingle IQ.
@@ -166,7 +169,7 @@ pub(super) async fn verify_muji_jingle_request(
     // before (or because) the full `<jingle/>` parse is possible.
     let is_session_initiate = payload.attr("action") == Some("session-initiate");
     let reject_wire_shape = |description: &'static str| {
-        if is_session_initiate {
+        if is_session_initiate && invocation != GateInvocation::PreparedRevalidate {
             waddle_xmpp::telemetry::call::record_call_setup_rejected(
                 waddle_xmpp::telemetry::attributes::CallSetupFailureReason::BadRequest,
                 account_tenant_label(state, full_jid.domain().as_str()),
@@ -243,7 +246,13 @@ pub(super) async fn verify_muji_jingle_request(
             Err(_) => GateOutcome::RoomNotLocal { room_jid },
         };
     }
-    verify_room_membership(state, full_jid, &room_jid, is_session_initiate).await
+    verify_room_membership(
+        state,
+        full_jid,
+        &room_jid,
+        is_session_initiate && invocation != GateInvocation::PreparedRevalidate,
+    )
+    .await
 }
 
 /// When `iq` is a Muji-bearing Jingle `session-terminate`, return the
@@ -289,6 +298,23 @@ pub(super) async fn participant_registration_expectation(
     room: &BareJid,
     full_jid: &FullJid,
 ) -> Result<waddle_sfu::ParticipantRegistrationExpectation, Box<StanzaError>> {
+    prepare_registration(state, room, full_jid, true).await
+}
+
+pub(super) async fn admitted_participant_registration_expectation(
+    state: &WebSocketState,
+    room: &BareJid,
+    full_jid: &FullJid,
+) -> Result<waddle_sfu::ParticipantRegistrationExpectation, Box<StanzaError>> {
+    prepare_registration(state, room, full_jid, false).await
+}
+
+async fn prepare_registration(
+    state: &WebSocketState,
+    room: &BareJid,
+    full_jid: &FullJid,
+    record_rejection: bool,
+) -> Result<waddle_sfu::ParticipantRegistrationExpectation, Box<StanzaError>> {
     let prepared = async {
         let sfu = state
             .deps
@@ -303,10 +329,12 @@ pub(super) async fn participant_registration_expectation(
     }
     .await;
     prepared.map_err(|cause| {
-        waddle_xmpp::telemetry::call::record_call_setup_rejected(
-            waddle_xmpp::telemetry::attributes::CallSetupFailureReason::MediaPreparationFailed,
-            account_tenant_label(state, full_jid.domain().as_str()),
-        );
+        if record_rejection {
+            waddle_xmpp::telemetry::call::record_call_setup_rejected(
+                waddle_xmpp::telemetry::attributes::CallSetupFailureReason::MediaPreparationFailed,
+                account_tenant_label(state, full_jid.domain().as_str()),
+            );
+        }
         tracing::warn!(room = %room, preparation_cause = ?cause,
             "Muji media preparation failed before token publication");
         Box::new(match cause {
@@ -346,14 +374,11 @@ pub(super) async fn finalize_muji_publication(
     // obligation until a confirmed SQL commit. The detached reporter may be
     // processing the same receipt; outbox enqueueing is idempotent.
     for receipt in sfu.pending_media_retirements(&call, &identity) {
-        if let Err(error) = state
-            .deps
-            .protocol
-            .call_teardown_outbox
-            .enqueue(crate::call_teardown_outbox::CallTeardownIntent::from(
-                receipt.intent.clone(),
-            ))
-            .await
+        if let Err(error) = crate::call_teardown_outbox::enqueue_for_call(
+            state,
+            crate::call_teardown_outbox::CallTeardownIntent::from(receipt.intent.clone()),
+        )
+        .await
         {
             tracing::warn!(room = %room, %error, "cannot acknowledge Muji publication before retirement is persisted");
             rollback();

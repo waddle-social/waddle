@@ -40,6 +40,7 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 use crate::account_bindings::{AccountBindingStoreError, DatabaseAccountBindingStore};
+use crate::call_binding::CallBindingStore;
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
 use crate::db::{Database, DatabaseMamStorage, DatabasePool};
@@ -121,6 +122,8 @@ pub struct TenantServices {
     pub notification_outbox: Arc<NotificationOutboxStore>,
     /// Durable LiveKit and Muji teardown intents on the tenant database.
     pub call_teardown_outbox: Arc<CallTeardownOutboxStore>,
+    /// Durable call incarnations and SFU provider generations of this tenant.
+    pub call_bindings: CallBindingStore,
     /// Durable per-room mutation effects on the tenant database.
     pub room_effect_outbox: Arc<RoomEffectOutboxStore>,
     /// The tenant's ingress authority, on this database. Derived from the
@@ -177,9 +180,11 @@ impl TenantServices {
         )?);
         let room_effect_outbox =
             Arc::new(RoomEffectOutboxStore::from_baseline_database(db.clone())?);
+        let call_bindings = CallBindingStore::new(db.clone());
         Ok(Self {
             notification_outbox,
             call_teardown_outbox,
+            call_bindings,
             room_effect_outbox,
             mam_storage,
             db: Arc::new(DatabasePool::from_database(db)),

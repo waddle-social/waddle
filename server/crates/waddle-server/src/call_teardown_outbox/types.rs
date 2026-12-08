@@ -1,6 +1,8 @@
 use jid::{BareJid, FullJid};
 use thiserror::Error;
-use waddle_sfu::{CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding, SfuError};
+use waddle_sfu::{
+    CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding, SfuError,
+};
 use waddle_xmpp::ownership::NodeIdentity;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
@@ -86,6 +88,13 @@ pub enum TeardownTarget {
         identity: FullJid,
         participant_sid: Option<ParticipantSid>,
     },
+    /// A membership or call-advertisement change could not reach its bound
+    /// provider. Re-evaluate current authorization on the room owner before
+    /// touching media; the historical delta alone is not eviction evidence.
+    MucAuthorizationRecheck {
+        room_jid: BareJid,
+        identity: FullJid,
+    },
     Room,
     MujiPresenceClear {
         room_jid: BareJid,
@@ -103,6 +112,9 @@ pub enum TeardownTarget {
     },
     MujiRoomSweep {
         room_jid: BareJid,
+        /// A later admission may reuse the media room after the finish
+        /// observation. The sweep must not end that refreshed binding.
+        expected_admission_ms: Option<i64>,
     },
     /// Completion-only retry of the call-thread "ended" broadcast
     /// (#1612 review round 8): the Muji presence clear already
@@ -136,6 +148,8 @@ pub enum TeardownTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallTeardownIntent {
     pub call_id: CallId,
+    /// Durable incarnation of this call; absent only for legacy work.
+    pub binding_id: Option<CallBindingId>,
     pub target: TeardownTarget,
     /// `None` is reserved for producers such as cross-node Muji fallback
     /// which cannot observe the room incarnation. Such intents are guarded
@@ -180,6 +194,7 @@ impl From<waddle_sfu::CallTeardownIntentLite> for CallTeardownIntent {
         };
         Self {
             call_id: intent.call_id,
+            binding_id: intent.binding_id,
             target,
             generation: intent.generation,
             occupant: intent.occupant_session,
@@ -191,6 +206,31 @@ impl From<waddle_sfu::CallTeardownIntentLite> for CallTeardownIntent {
 }
 
 impl CallTeardownIntent {
+    /// Provider-confirmed terminal bindings can owe only actor advertisement
+    /// cleanup. Preserve their optional observed SID and admission marker:
+    /// even an unobserved admission can leave a Muji advertisement before
+    /// any media connects. This intent never guesses a provider.
+    pub(crate) fn terminal_room_sweep(binding: &crate::call_binding::CallBinding) -> Option<Self> {
+        let waddle_sfu::CallRoomOwner::MucRoom(room_jid) =
+            waddle_sfu::CallRoomOwner::parse(binding.call_id.as_str())?
+        else {
+            return None;
+        };
+        Some(Self {
+            call_id: binding.call_id.clone(),
+            binding_id: Some(binding.id),
+            target: TeardownTarget::MujiRoomSweep {
+                room_jid,
+                expected_admission_ms: Some(binding.last_admitted_at_ms),
+            },
+            generation: None,
+            occupant: None,
+            unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+            room_sid: binding.observed_room_sid.clone(),
+            session: None,
+        })
+    }
+
     pub(super) fn validate_retirement_evidence(&self) -> Result<(), CallTeardownOutboxError> {
         if matches!(
             self.target,
@@ -204,14 +244,22 @@ impl CallTeardownIntent {
                 "retire_displaced_participant".into(),
             ));
         }
+        if let TeardownTarget::MucAuthorizationRecheck { room_jid, .. } = &self.target {
+            if self.call_id.as_str() != room_jid.as_str() {
+                return Err(CallTeardownOutboxError::InvalidTargetShape(
+                    "recheck_muc_authorization".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn room_scope(&self) -> Option<BareJid> {
         match &self.target {
+            TeardownTarget::MucAuthorizationRecheck { room_jid, .. } => Some(room_jid.clone()),
             TeardownTarget::MujiPresenceClear { room_jid, .. }
             | TeardownTarget::MujiPresenceClearOnly { room_jid, .. }
-            | TeardownTarget::MujiRoomSweep { room_jid }
+            | TeardownTarget::MujiRoomSweep { room_jid, .. }
             | TeardownTarget::CallThreadEndRetry { room_jid, .. } => Some(room_jid.clone()),
             TeardownTarget::Participant { .. }
             | TeardownTarget::DisplacedParticipant { .. }
@@ -305,7 +353,7 @@ pub enum CallTeardownLastError {
     Retryable(CallTeardownRetryReason),
     RoomNeverOwned,
     ProducerNeverDrained,
-    /// A `MujiRoomSweep` row without its webhook room SID: the schema
+    /// A legacy, unbound `MujiRoomSweep` row without its webhook room SID: the schema
     /// CHECK forbids inserting one, but `CREATE TABLE IF NOT EXISTS`
     /// does not retrofit the constraint onto pre-existing tables, so a
     /// legacy/corrupted row must dead-letter for investigation instead
@@ -365,6 +413,12 @@ pub enum CallTeardownOutboxError {
     Database(#[from] DatabaseError),
     #[error(transparent)]
     Sfu(#[from] SfuError),
+    #[error("the owning tenant teardown outbox is unavailable")]
+    OwningTenantUnavailable,
+    #[error("terminal Muji claim worker stopped: {0}")]
+    TerminalClaimWorkerStopped(#[source] tokio::task::JoinError),
+    #[error("invalid durable call binding ID in teardown outbox: {0}")]
+    InvalidBindingId(String),
     #[error("invalid full JID in call teardown outbox: {0}")]
     InvalidFullJid(String),
     #[error("invalid bare JID in call teardown outbox: {0}")]
