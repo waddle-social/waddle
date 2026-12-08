@@ -1,7 +1,7 @@
 //! Strict `Host`-derived multi-tenant routing and `/etc/waddle/tenants` hot-reload.
 //!
-//! In multi-tenant mode (`WADDLE_TENANTS_DIR` configured), every application HTTP
-//! and WebSocket request resolves its [`ResolvedTenant`] strictly from the HTTP
+//! In multi-tenant mode (`WADDLE_TENANTS_DIR` configured), tenant-addressed HTTP
+//! and WebSocket requests resolve their [`ResolvedTenant`] strictly from the HTTP
 //! `Host` header (or HTTP/2 `:authority` when `Host` is absent). `X-Forwarded-Host`
 //! and caller-claimed query/body/header tenant identifiers are never consulted.
 //!
@@ -9,6 +9,9 @@
 //! `/api/v1/health`, `/.well-known/acme-challenge/*`) stay mounted on the outer
 //! operational router so pod-IP kubelet probes, cluster Service scrapes, and ACME
 //! HTTP-01 challenges work without a tenant `Host` header.
+//! The deployment-scoped LiveKit webhook is also outside host resolution,
+//! but remains application-admission gated and independently authenticates
+//! and routes the signed provider event.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;

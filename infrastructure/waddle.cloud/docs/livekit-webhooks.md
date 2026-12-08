@@ -17,6 +17,17 @@ handler ran. `xmpp.waddle.social` currently has no HTTPRoute at all. The server
 authenticates the delivery itself (signature check, 401 on a bad signature), so
 plain HTTP inside the cluster is acceptable. See issue #1616.
 
+During the v1.13.11 rollout (2026-12-08, 19:18 UTC), the shared SFU logged
+four webhook responses with HTTP 421. The server's tenant-routing
+middleware rejected the internal Service hostname before the signed webhook
+handler ran. LiveKit's dispatch-success metric counts a response, not
+successful application; use the logged HTTP status and server receipt metric.
+
+The callback is deployment-scoped, not tenant-Host scoped. Its existing
+signature and verified call-binding/room ownership determine the tenant;
+normal tenant-addressed routes still require a recognized Host. The callback
+remains behind the application admission gate and ingress budget.
+
 ## Tenants
 
 The shared SFU and its webhook key serve every tenant without its own SFU, and
@@ -65,9 +76,13 @@ After Flux applies the change and a test call is placed:
 
 - `waddle_call_webhook_events_total{outcome="received"}` increases.
 - The `LiveKitWebhookSilent` alert (if present in your rules) stays quiet.
-- Server logs show `LiveKit webhook accepted` lines.
-- A 403/timeout from the SFU log means the egress rule or URL is wrong; a 401
-  means the webhook key/secret pair differs from `LIVEKIT_WEBHOOK_SECRET`.
+- Server logs show `LiveKit webhook accepted` lines carrying the call ID,
+  followed by an applied participant departure or room finish for that call.
+- No `decode_failed` events for that call.
+- LiveKit v1.13.11 logs the HTTP response status; require a 2xx response and
+  the matching server receipt. A 421 indicates tenant-Host rejection; a
+  403/timeout points at the egress rule or URL, and a 401 indicates failed
+  webhook authentication. Do not treat dispatch-success alone as acceptance.
 
 ## Rollback
 

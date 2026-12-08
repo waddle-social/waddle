@@ -512,7 +512,6 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
         .merge(xmpp_oauth_router)
         .merge(auth_page_router)
         .merge(extension_webhooks_router)
-        .merge(livekit_webhook_router)
         .merge(calendar_feed_router);
 
     // Test-only profile-publish route. Only mounted when:
@@ -567,15 +566,12 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
         // Merge well-known endpoints for XMPP service discovery
         .merge(well_known_router)
         // Merge upload routes for XEP-0363 HTTP File Upload
-        .merge(upload_router)
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&tenant_resolver),
-            crate::server::tenant_routing::resolve_tenant_host,
-        ))
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&websocket_state.deps.app_state),
-            admission_gate,
-        ));
+        .merge(upload_router);
+    let app_router = compose_application_routes(
+        app_router,
+        livekit_webhook_router,
+        Arc::clone(&websocket_state.deps.app_state),
+    );
     let router = router
         .merge(app_router)
         .layer(CompressionLayer::new())
@@ -615,6 +611,24 @@ struct WebSocketStorageDeps {
     mam_storage: Arc<dyn MamStorage>,
     pubsub_database_storage: Arc<DatabasePubSubStorage>,
     s2s_router: Option<crate::s2s::route::S2sRouter>,
+}
+
+/// Apply the production application routing and lifecycle middleware.
+pub(crate) fn compose_application_routes(
+    tenant_router: Router,
+    livekit_webhook_router: Router,
+    state: Arc<AppState>,
+) -> Router {
+    tenant_router
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state.tenant_resolver),
+            crate::server::tenant_routing::resolve_tenant_host,
+        ))
+        // LiveKit is a deployment-scoped callback, not a tenant-hosted API.
+        // The webhook handler authenticates the signed body and resolves its
+        // tenant from the call binding/room. Both routers remain admission-gated.
+        .merge(livekit_webhook_router)
+        .layer(middleware::from_fn_with_state(state, admission_gate))
 }
 
 /// Refuse application-route requests while this node is not admitting

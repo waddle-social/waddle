@@ -112,7 +112,8 @@ pub use config::XmppConfig;
 pub use fixed_account::{seed_fixed_test_account, FixedTestAccountConfig};
 #[cfg(feature = "test-support")]
 pub(crate) use http::{
-    attach_pending_startup_for_test, attach_sm_startup_for_test, create_ingress_authority_for_test,
+    attach_pending_startup_for_test, attach_sm_startup_for_test, compose_application_routes,
+    create_ingress_authority_for_test,
 };
 #[cfg(feature = "test-support")]
 pub(crate) use http::{create_ingress_inbox_storage, InboxStartup};
