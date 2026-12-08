@@ -301,6 +301,9 @@ private fun ConversationScaffold(
                 .imePadding(),
         ) {
             chrome.aboveTimeline()
+            if (onOpenThread != null) {
+                ThreadAttentionStrip(state.threads) { threadsOverviewOpen = true }
+            }
             val rowActions = remember(viewModel, onOpenThread) {
                 MessageRowActions(
                     onLongPress = { item -> sheetTarget = item },

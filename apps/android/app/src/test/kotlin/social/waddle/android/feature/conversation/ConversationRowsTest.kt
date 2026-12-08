@@ -1,6 +1,7 @@
 package social.waddle.android.feature.conversation
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.waddle.android.client.MessageSendExtras
@@ -191,6 +192,22 @@ class ConversationRowsTest {
         assertEquals("alice", threadA.rootAuthor)
         assertEquals("first root", threadA.rootPreview)
         assertEquals(2, threadA.replyCount)
+    }
+
+    @Test
+    fun `threads that need you lead the overview`() {
+        val items = listOf(
+            item("s-a", body = "first root"),
+            item("s-b", body = "second root"),
+            item("s-a-reply", thread = "s-a"),
+            item("s-b-reply", thread = "s-b"),
+        )
+
+        val summaries = threadSummariesOf(items, mapOf("s-a" to ThreadAttention(mentions = 1))) { null }
+
+        assertEquals(listOf("s-a", "s-b"), summaries.map { it.threadId })
+        assertEquals(1, summaries.first().attention.mentions)
+        assertFalse(summaries.last().attention.isActive)
     }
 
     @Test

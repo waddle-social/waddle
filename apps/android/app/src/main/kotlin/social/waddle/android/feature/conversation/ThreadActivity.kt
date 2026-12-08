@@ -3,6 +3,8 @@ package social.waddle.android.feature.conversation
 import androidx.compose.runtime.Immutable
 import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.isImageUrl
+import social.waddle.android.client.store.InboxEntrySnapshot
+import social.waddle.android.client.store.InboxThreadKey
 import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.client.store.authorBareJidOf
 import social.waddle.client.ffi.WaddleSharedFile
@@ -28,6 +30,61 @@ data class ThreadActivity(
     /** The newest loaded reply, when its author and something to quote are known. */
     val latestReply: LatestReply? = null,
 )
+
+/**
+ * What a thread holds that the reader has not seen: replies the server
+ * counts unread and mentions of the account (live-only). Shown on the
+ * thread's reply card and its overview row.
+ */
+@Immutable
+data class ThreadAttention(val unread: Int = 0, val mentions: Int = 0) {
+    val isActive: Boolean get() = unread > 0 || mentions > 0
+}
+
+/** The thread's attention: the reply card or overview row looks it up by thread id. */
+fun threadAttentionOf(
+    roomJid: String,
+    inbox: Map<InboxThreadKey, InboxEntrySnapshot>,
+    mentions: Map<InboxThreadKey, Int>,
+): Map<String, ThreadAttention> {
+    val out = HashMap<String, ThreadAttention>()
+    inbox.forEach { (key, entry) ->
+        if (key.roomJid == roomJid && entry.unread > 0) out[key.threadId] = ThreadAttention(unread = entry.unread)
+    }
+    mentions.forEach { (key, count) ->
+        if (key.roomJid == roomJid && count > 0) {
+            out[key.threadId] = ThreadAttention(unread = out[key.threadId]?.unread ?: 0, mentions = count)
+        }
+    }
+    return out
+}
+
+/**
+ * Mentions that arrived while the app was offline are in no live counter, but
+ * the archive catch-up loads them as thread replies and the server inbox
+ * counts them unread. So a thread with [ThreadAttention.unread] replies holds
+ * at most that many unread mentions: those among its newest `unread` loaded
+ * replies. Never fewer than the live count, never more than unread.
+ */
+fun withArchivedMentions(
+    attention: Map<String, ThreadAttention>,
+    items: List<TimelineItem>,
+    selfBareJid: String?,
+): Map<String, ThreadAttention> {
+    if (attention.values.none { it.unread > 0 }) return attention
+    val repliesByThread = HashMap<String, MutableList<TimelineItem>>()
+    items.forEach { item ->
+        val thread = item.threadId ?: return@forEach
+        if (item.hasCallThread || thread in item.identityIds || thread !in attention) return@forEach
+        repliesByThread.getOrPut(thread) { mutableListOf() } += item
+    }
+    return attention.mapValues { (thread, current) ->
+        if (current.unread <= 0) return@mapValues current
+        val newest = repliesByThread[thread].orEmpty().sortedBy(::sentAtOf).takeLast(current.unread)
+        val archived = newest.count { mentionsReader(it, selfBareJid) }
+        current.copy(mentions = maxOf(current.mentions, minOf(archived, current.unread)))
+    }
+}
 
 /** The newest loaded reply in a thread, as the reply card quotes it. */
 @Immutable

@@ -69,6 +69,7 @@ import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.resourcepartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTokens
+import social.waddle.android.ui.UnreadCountBadge
 import social.waddle.android.ui.huddle.AvatarSize
 
 /** Where a message is on its way to the server, when that is worth saying. */
@@ -306,7 +307,12 @@ private fun warmthOf(count: Int): Float = when {
  * from the avatar gutter ties it to the post.
  */
 @Composable
-internal fun ReplyCard(count: Int, activity: ThreadActivity?, onClick: () -> Unit) {
+internal fun ReplyCard(
+    count: Int,
+    activity: ThreadActivity?,
+    onClick: () -> Unit,
+    attention: ThreadAttention? = null,
+) {
     val colors = Waddle.colors
     val clock = rememberConversationClock()
     val shape = RoundedCornerShape(Waddle.radius.card)
@@ -318,12 +324,20 @@ internal fun ReplyCard(count: Int, activity: ThreadActivity?, onClick: () -> Uni
     val latest = activity?.latestReply
     val snippet = latest?.let { snippetText(it.snippet) }
     val spokenAge = age?.let { clock.spokenAge(it) }.orEmpty()
-    val description = if (latest != null && snippet != null) {
+    val base = if (latest != null && snippet != null) {
         val plural = R.plurals.thread_card_description_latest
         pluralStringResource(plural, count, count, latest.author, snippet, spokenAge)
     } else {
         pluralStringResource(R.plurals.thread_card_description, count, count, spokenAge)
     }
+    val mentions = attention?.mentions ?: 0
+    val unread = attention?.unread ?: 0
+    val attentionWords = when {
+        mentions > 0 -> pluralStringResource(R.plurals.huddle_mentions_count, mentions, mentions)
+        unread > 0 -> pluralStringResource(R.plurals.huddle_unread_count, unread, unread)
+        else -> null
+    }
+    val description = attentionWords?.let { "$it. $base" } ?: base
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Waddle.space.xs),
@@ -334,7 +348,7 @@ internal fun ReplyCard(count: Int, activity: ThreadActivity?, onClick: () -> Uni
             .heightIn(min = REPLY_CARD_MIN_HEIGHT)
             .clip(shape)
             .background(colors.surface, shape)
-            .border(1.dp, colors.border, shape)
+            .border(1.dp, if (mentions > 0) colors.action else colors.border, shape)
             .clickable(
                 onClickLabel = stringResource(R.string.action_open_thread),
                 role = Role.Button,
@@ -379,6 +393,9 @@ internal fun ReplyCard(count: Int, activity: ThreadActivity?, onClick: () -> Uni
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (attentionWords != null) {
+            UnreadCountBadge(count = if (mentions > 0) mentions else unread, emphasized = mentions > 0)
         }
         Icon(
             Icons.AutoMirrored.Outlined.KeyboardArrowRight,

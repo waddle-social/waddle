@@ -78,6 +78,7 @@ fun replyCountsOf(items: List<TimelineItem>): Map<String, Int> {
  */
 fun threadSummariesOf(
     items: List<TimelineItem>,
+    attention: Map<String, ThreadAttention> = emptyMap(),
     authorNameOf: (TimelineItem) -> String?,
 ): List<ThreadSummary> {
     val byThread = LinkedHashMap<String, MutableList<TimelineItem>>()
@@ -105,8 +106,12 @@ fun threadSummariesOf(
             rootTombstoned = previewSource.tombstone != null,
             replyCount = members.count { thread !in it.identityIds },
             lastTimestamp = members.last().timestamp,
+            attention = attention[thread] ?: ThreadAttention(),
         )
         // Newest activity first BY TIMELINE ORDER — live replies carry
         // no timestamp and a string sort would sink them.
-    }.sortedByDescending { lastActivityIndex[it.threadId] ?: -1 }
+    }.sortedWith(
+        compareByDescending<ThreadSummary> { it.attention.isActive }
+            .thenByDescending { lastActivityIndex[it.threadId] ?: -1 },
+    )
 }

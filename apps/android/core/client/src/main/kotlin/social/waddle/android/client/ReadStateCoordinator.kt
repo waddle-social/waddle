@@ -160,6 +160,7 @@ internal class ReadStateCoordinator(
         val lease = activeSession.captureOwnerLease() ?: return
         val conversation = bareJid(conversationJid)
         if (threadId == null && !activeSession.applyIfCurrent(lease) { stores.unreadStore.clear(conversation) }) return
+        if (threadId != null) activeSession.applyIfCurrent(lease) { stores.unreadStore.clearThread(conversation, threadId) }
         when (
             activeSession.invokeIfCurrent(
             lease,

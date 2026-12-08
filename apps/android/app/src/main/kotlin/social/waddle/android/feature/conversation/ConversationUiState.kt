@@ -45,6 +45,8 @@ data class ConversationUiState(
     val canModerate: Boolean = false,
     /** Feed mode: loaded-history threads overview, newest first. */
     val threads: List<ThreadSummary> = emptyList(),
+    /** Feed mode: unread replies and mentions per thread id. */
+    val threadAttention: Map<String, ThreadAttention> = emptyMap(),
     /**
      * Social layout: newest row on top under a top-pinned composer.
      * Derived with [entries] so the layout and the grouping always agree.
@@ -66,6 +68,8 @@ data class ThreadSummary(
     val rootTombstoned: Boolean,
     val replyCount: Int,
     val lastTimestamp: String?,
+    /** Unread replies and mentions in this thread. */
+    val attention: ThreadAttention = ThreadAttention(),
 )
 
 /** XEP-0363 attachment upload progress. */

@@ -86,6 +86,26 @@ class UnreadStore(
         }
     }
 
+    /**
+     * A live reply inside a room thread that mentions the account. Thread
+     * replies stay out of the room's feed count; the mention is kept per
+     * thread so the channel can say which thread holds it.
+     */
+    fun onLiveThreadMention(roomJid: String, threadId: String, isMine: Boolean) {
+        synchronized(lock) {
+            val room = bareJid(roomJid)
+            if (isMine || room == activeConversation) return
+            mentions.incrementThread(InboxThreadKey(room, threadId))
+        }
+    }
+
+    /** The thread was read (opened, or marked read on the server). */
+    fun clearThread(roomJid: String, threadId: String) {
+        synchronized(lock) {
+            mentions.clearThread(InboxThreadKey(bareJid(roomJid), threadId))
+        }
+    }
+
     fun clear(conversationJid: String) {
         synchronized(lock) {
             val conversation = bareJid(conversationJid)

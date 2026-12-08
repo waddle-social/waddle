@@ -452,7 +452,10 @@ private fun LazyListScope.roomRows(rooms: List<RoomActivity>, open: String?, act
             onClick = { actions.onOpenRoom(room.roomJid, room.name) },
         ) {
             if (room.live) LiveDot()
-            RowCount(count = if (room.mentions > 0) room.mentions else room.loudUnread, forYou = room.mentions > 0)
+            RowCount(
+                count = if (room.mentions > 0) room.mentions else room.loudUnread + room.threadUnread,
+                forYou = room.mentions > 0,
+            )
         }
     }
 }

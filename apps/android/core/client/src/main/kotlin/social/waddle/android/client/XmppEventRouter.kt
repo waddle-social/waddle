@@ -228,6 +228,9 @@ internal class XmppEventRouter(
                 stores.unreadStore.onLiveMentionAccounted(key.jid, key.isMine)
             }
         }
+        if (newlyInserted && isThreadReply && mentionsSelf) {
+            message.thread?.let { stores.unreadStore.onLiveThreadMention(key.jid, it, key.isMine) }
+        }
         resume.recordCursor(
             conversationJid = key.jid,
             stanzaId = message.stanzaId ?: message.originId ?: message.id,

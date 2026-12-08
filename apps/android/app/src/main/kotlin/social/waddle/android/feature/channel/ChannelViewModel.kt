@@ -32,6 +32,7 @@ import social.waddle.android.client.tenantOfRoom
 import social.waddle.android.feature.conversation.AttachmentUploader
 import social.waddle.android.feature.conversation.ConversationIo
 import social.waddle.android.feature.conversation.ConversationViewModel
+import social.waddle.android.feature.conversation.threadAttentionOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleChatState
 import social.waddle.client.ffi.WaddleMamPage
@@ -83,6 +84,10 @@ class ChannelViewModel(
     onConversationRead = onConversationRead,
     selfBareJid = selfBareJid,
     displayNames = sessionManager.displayNames,
+    threadAttention = combine(
+        sessionManager.inboxStore.threads,
+        sessionManager.mentionStore.threadCounts,
+    ) { inbox, mentions -> threadAttentionOf(roomJid, inbox, mentions) }.distinctUntilChanged(),
 ) {
     /**
      * Web `canManageMembers` parity: own affiliation ∈ {owner, admin},
