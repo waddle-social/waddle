@@ -15,8 +15,9 @@ use super::Uuid;
 #[cfg(test)]
 use super::FAIL_ORPHAN_SWEEP;
 use super::{
-    acquire_supported_epoch_lock_first, discard_database_error, open_unattested_gc_writer,
-    set_local_transaction_timeouts, IngressEntryError, IngressSubstrateError,
+    acquire_supported_epoch_lock_first, acquire_supported_epoch_lock_first_in_write,
+    discard_database_error, open_unattested_gc_writer, set_local_transaction_timeouts,
+    IngressEntryError, IngressSubstrateError,
 };
 use super::{
     resolve_alias, AliasResolution, CanonicalSourceBinding, DeliveryKey, IngressOrdinal,
@@ -684,27 +685,72 @@ async fn record_delivery_after_epoch_lock(
         return Ok(MessageWriteOutcome::MessageVanished);
     }
 
-    let insert = INSERT_DELIVERY_SQLITE;
     let inserted = tx
         .execute(
-            insert,
-            crate::db_params![
-                delivery_key.to_storage().to_string(),
-                message_key.to_storage().to_string(),
-            ],
+            INSERT_DELIVERY_SQLITE,
+            delivery_params(delivery_key, message_key),
         )
         .await
         .map_err(discard_database_error)?;
-    if inserted == 1 {
-        return Ok(MessageWriteOutcome::Recorded);
+    if let Some(outcome) = recorded_by_insert(inserted) {
+        return Ok(outcome);
     }
-    let read = READ_DELIVERY_SQLITE;
     let existing = stored_child_message_key(
         tx,
-        read,
+        READ_DELIVERY_SQLITE,
         crate::db_params![delivery_key.to_storage().to_string()],
     )
     .await?;
+    existing_delivery_outcome(existing, message_key)
+}
+
+/// [`record_delivery_in_prepared_transaction`] inside a synchronous write
+/// closure: the same statements in the same order, with the same outcomes.
+pub(crate) fn record_delivery_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    delivery_key: DeliveryKey,
+    message_key: MessageKey,
+) -> Result<MessageWriteOutcome, IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    if !lock_message_for_child_in_write(tx, message_key)? {
+        return Ok(MessageWriteOutcome::MessageVanished);
+    }
+    let inserted = tx
+        .execute(
+            INSERT_DELIVERY_SQLITE,
+            delivery_params(delivery_key, message_key),
+        )
+        .map_err(discard_database_error)?;
+    if let Some(outcome) = recorded_by_insert(inserted) {
+        return Ok(outcome);
+    }
+    let existing = decode_child_message_key(
+        tx.query_one(
+            READ_DELIVERY_SQLITE,
+            crate::db_params![delivery_key.to_storage().to_string()],
+        )
+        .map_err(discard_database_error)?,
+    )?;
+    existing_delivery_outcome(existing, message_key)
+}
+
+fn delivery_params(delivery_key: DeliveryKey, message_key: MessageKey) -> Vec<crate::db::Value> {
+    crate::db_params![
+        delivery_key.to_storage().to_string(),
+        message_key.to_storage().to_string(),
+    ]
+}
+
+/// The outcome a delivery insert settles by itself: one row written.
+fn recorded_by_insert(inserted: u64) -> Option<MessageWriteOutcome> {
+    (inserted == 1).then_some(MessageWriteOutcome::Recorded)
+}
+
+/// A conflicting insert is an idempotent retry only for the same message.
+fn existing_delivery_outcome(
+    existing: Option<MessageKey>,
+    message_key: MessageKey,
+) -> Result<MessageWriteOutcome, IngressSubstrateError> {
     if existing == Some(message_key) {
         Ok(MessageWriteOutcome::AlreadyRecorded)
     } else {
@@ -1166,7 +1212,12 @@ pub(in crate::ingress_substrate) async fn stored_child_message_key(
         .query(sql, params)
         .await
         .map_err(discard_database_error)?;
-    let Some(row) = rows.next().await.map_err(discard_database_error)? else {
+    decode_child_message_key(rows.next().await.map_err(discard_database_error)?)
+}
+
+/// The message key a child row's first column names.
+fn decode_child_message_key(row: Option<Row>) -> Result<Option<MessageKey>, IngressSubstrateError> {
+    let Some(row) = row else {
         return Ok(None);
     };
     let key_text: String = row.get(0).map_err(discard_database_error)?;

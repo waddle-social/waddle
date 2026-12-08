@@ -82,6 +82,7 @@ pub mod pairwise_sealed_enroll_bounce_strip;
 pub mod pep_feed_bridge_ws;
 pub mod placement_write_and_worker_fencing;
 pub mod profile_backfill_tenant_turso;
+pub mod projection_effect_writer;
 pub mod proto_calendar_overrides_ws;
 pub mod proto_calendar_rsvp_ws;
 pub mod proto_calendar_xcal_ws;

@@ -329,21 +329,24 @@ impl CanonicalMessageRepository {
         message_key: MessageKey,
     ) -> Result<DateTime<Utc>, IngressUowError> {
         let tx = transaction.transaction_mut();
-        let sql = "SELECT created_at FROM ingress_messages WHERE message_key = ?".to_owned();
         let mut rows = tx
             .query(
-                &sql,
+                CREATED_AT_SQL,
                 crate::db_params![message_key.to_storage().to_string()],
             )
             .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-        let timestamp: String = row.get(0)?;
-        DateTime::parse_from_rfc3339(&timestamp)
-            .map(|timestamp| timestamp.with_timezone(&Utc))
-            .map_err(|_| IngressUowError::InvalidStoredMessageTimestamp)
+        created_at_of(rows.next().await?)
+    }
+
+    /// [`Self::created_at`] inside a synchronous write closure.
+    pub(crate) fn created_at_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<DateTime<Utc>, IngressUowError> {
+        created_at_of(tx.query_one(
+            CREATED_AT_SQL,
+            crate::db_params![message_key.to_storage().to_string()],
+        )?)
     }
 
     pub async fn resolve_and_record_alias(
@@ -732,6 +735,17 @@ impl SmIngressStreamRepository {
         .await
         .map_err(Into::into)
     }
+}
+
+const CREATED_AT_SQL: &str = "SELECT created_at FROM ingress_messages WHERE message_key = ?";
+
+fn created_at_of(row: Option<Row>) -> Result<DateTime<Utc>, IngressUowError> {
+    let timestamp: String = row
+        .ok_or(IngressUowError::EffectIntentMessageMissing)?
+        .get(0)?;
+    DateTime::parse_from_rfc3339(&timestamp)
+        .map(|timestamp| timestamp.with_timezone(&Utc))
+        .map_err(|_| IngressUowError::InvalidStoredMessageTimestamp)
 }
 
 const CONTAINS_RECEIPT_SQL: &str = "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?";
@@ -1458,15 +1472,39 @@ impl DeliveryEffectRepository {
         transaction: &mut IngressUowTransaction<'_>,
         delivery_key: DeliveryKey,
     ) -> Result<Option<MessageKey>, IngressUowError> {
-        const SQLITE: &str = "SELECT message_key FROM ingress_deliveries WHERE delivery_key = ?";
         lookup_message_key(
             transaction,
-            SQLITE,
+            LOOKUP_DELIVERY_SQL,
             crate::db_params![delivery_key.to_storage().to_string()],
         )
         .await
     }
+
+    /// [`Self::lookup`] inside a synchronous write closure.
+    pub(crate) fn lookup_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        delivery_key: DeliveryKey,
+    ) -> Result<Option<MessageKey>, IngressUowError> {
+        tx.query_one(
+            LOOKUP_DELIVERY_SQL,
+            crate::db_params![delivery_key.to_storage().to_string()],
+        )?
+        .map(decode_message_key)
+        .transpose()
+    }
+
+    /// [`Self::bind_effect`] inside a synchronous write closure.
+    pub(crate) fn bind_effect_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        effect: &IngressEffectKey,
+    ) -> Result<super::EffectDeliveryBinding, IngressUowError> {
+        super::EffectDescendantRepository::bind_effect_in_write(tx, message_key, effect)
+    }
 }
+
+const LOOKUP_DELIVERY_SQL: &str =
+    "SELECT message_key FROM ingress_deliveries WHERE delivery_key = ?";
 
 #[cfg(test)]
 #[path = "reconciliation_authority_tests.rs"]
@@ -1483,13 +1521,13 @@ async fn lookup_message_key(
         .replace("::numeric", "");
     let sql = sqlite_sql.as_str();
     let mut rows = transaction.transaction_mut().query(sql, params).await?;
-    let Some(row) = rows.next().await? else {
-        return Ok(None);
-    };
+    rows.next().await?.map(decode_message_key).transpose()
+}
+
+fn decode_message_key(row: Row) -> Result<MessageKey, IngressUowError> {
     let stored: String = row.get(0)?;
-    let key = stored
+    stored
         .parse::<Uuid>()
         .map(MessageKey::from_storage)
-        .map_err(|_| ingress_substrate::IngressSubstrateError::InvalidStoredMessageKey)?;
-    Ok(Some(key))
+        .map_err(|_| ingress_substrate::IngressSubstrateError::InvalidStoredMessageKey.into())
 }

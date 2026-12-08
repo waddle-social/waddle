@@ -121,16 +121,17 @@ pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
     assert_relayed_alias_in_prepared_transaction, insert_sm_ref_in_prepared_transaction,
     lock_message_for_child_in_prepared_transaction, lock_message_for_child_in_write,
-    record_delivery_in_prepared_transaction, record_message_in_prepared_transaction,
-    resolve_alias_in_prepared_transaction, terminalize_message_in_prepared_transaction,
+    record_delivery_in_prepared_transaction, record_delivery_in_write,
+    record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
+    terminalize_message_in_prepared_transaction,
 };
 pub use waddle_db::ingress_epoch::discard_database_error;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
 pub use waddle_db::ingress_epoch::IngressSubstrateError;
 pub(crate) use waddle_db::ingress_epoch::{
-    acquire_epoch_lock_first, acquire_supported_epoch_lock_first,
-    acquire_supported_epoch_lock_first_in_write, set_local_transaction_timeouts,
-    tighten_local_transaction_timeouts,
+    acquire_epoch_lock_first, acquire_epoch_lock_first_in_write,
+    acquire_supported_epoch_lock_first, acquire_supported_epoch_lock_first_in_write,
+    set_local_transaction_timeouts, tighten_local_transaction_timeouts,
 };
 #[cfg(test)]
 pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
