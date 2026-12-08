@@ -42,6 +42,38 @@ pub(crate) enum ObservationRuntimeError {
     AdmissionDeferred,
 }
 
+impl ObservationRuntimeError {
+    /// A transient database conflict that a later attempt can get past.
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::Ingress(error) => error.retry_class().is_retryable(),
+            Self::Store(ObservationError::RetryableDatabase(class)) => class.is_retryable(),
+            Self::Store(ObservationError::Timeout) | Self::AdmissionDeferred => true,
+            _ => false,
+        }
+    }
+}
+
+/// Create the observer store, waiting out the transient write conflicts a
+/// rolling deploy raises while another replica holds the shared database.
+async fn initialize_store_with_retry(db: &crate::db::Database) -> Result<(), ObservationError> {
+    const ATTEMPTS: u32 = 30;
+    let mut delay = Duration::from_millis(50);
+    for attempt in 1..=ATTEMPTS {
+        match initialize_room_observations(db).await {
+            Err(ObservationError::RetryableDatabase(class))
+                if class.is_retryable() && attempt < ATTEMPTS =>
+            {
+                tracing::warn!(attempt, "room observation store is busy; retrying");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            result => return result,
+        }
+    }
+    unreachable!("the last attempt returns from the loop")
+}
+
 /// The installation observer actors of every tenant that runs a runtime,
 /// kept in line with the tenants' extension runtimes: a tenant's observers
 /// start when its runtime appears, stop when the runtime goes, and restart
@@ -152,7 +184,7 @@ impl RoomObservationActors {
         // local observers must invalidate old results on accepted edits or
         // retractions, so it initializes the store and binds an empty service.
         let global = state.deps.app_state.db_pool.global();
-        initialize_room_observations(global).await?;
+        initialize_store_with_retry(global).await?;
         // One set of actors serves every tenant, so it binds to and stops
         // with the default tenant's authority; it is bound to each tenant's
         // own once tenants get their own (ADR-0022).
@@ -167,14 +199,32 @@ impl RoomObservationActors {
         // Subscribe before the first pass: a runtime change that lands after
         // it is read raises the signal, and the pass is idempotent.
         let mut changes = state.deps.protocol.extensions.subscribe_changes();
-        if let Some((_, error)) = actors.reconcile_runtimes(state).await.into_iter().next() {
-            return Err(error);
+        // A transient conflict must not abort startup: the follower below
+        // retries the tenant. Only a failure no retry can fix stops it.
+        let first_failures = actors.reconcile_runtimes(state).await;
+        for (tenant_id, error) in &first_failures {
+            if !error.is_retryable() {
+                tracing::error!(%tenant_id, %error, "failed to start the tenant's room observers");
+            }
+        }
+        if let Some(position) = first_failures
+            .iter()
+            .position(|(_, error)| !error.is_retryable())
+        {
+            return Err(first_failures
+                .into_iter()
+                .nth(position)
+                .expect("position is in range")
+                .1);
+        }
+        for (tenant_id, error) in &first_failures {
+            tracing::warn!(%tenant_id, %error, "failed to start the tenant's room observers; retrying");
         }
         authority.bind_room_observers(Arc::clone(&actors));
         let state = Arc::downgrade(state);
         let follower = Arc::clone(&actors);
         actors.watcher.spawn(async move {
-            let mut retry = false;
+            let mut retry = !first_failures.is_empty();
             loop {
                 tokio::select! {
                     () = follower.cancellation.cancelled() => break,
