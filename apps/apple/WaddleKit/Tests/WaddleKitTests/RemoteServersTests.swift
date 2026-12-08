@@ -103,6 +103,19 @@ struct RemoteServersTests {
         #expect(port.topologyRequests == 1)
     }
 
+    @Test func aRoomJoinedOnItsOwnGroupsUnderTheSpaceItsServerListsItIn() async throws {
+        let (session, port) = online()
+        port.remoteServers.listings["waddle.social"] = .success(listing())
+        session.directory.apply(Topology(spaces: [], channels: [Channel(roomJID: chat, name: "chat")]))
+
+        await session.loadListedSpaces()
+
+        #expect(session.remoteServers.followed.isEmpty)
+        let group = try #require(SidebarRoomGroups(session: session).servers.first?.groups.first)
+        #expect(group.title == "General")
+        #expect(group.rooms.map(\.channel.name) == ["chat"])
+    }
+
     @Test func aFollowedSpacesImagesReachItsGroup() async throws {
         let (session, port) = online()
         let avatar = try #require(URL(string: "https://remote.test/a.png"))

@@ -35,6 +35,12 @@ pub struct RemoteState {
     space_avatars: std::collections::HashMap<String, String>,
     /// The banner each of them published, by name.
     space_banners: std::collections::HashMap<String, String>,
+    /// The Spaces each other server lists its rooms under, by domain: read
+    /// once per session so rooms joined on their own sit under their real
+    /// Space. Display only; none is followed.
+    listed_spaces: std::collections::HashMap<String, Vec<Followed>>,
+    /// Servers whose listing was asked for this session.
+    listing_asked: std::collections::HashSet<String>,
     /// The avatar and banner each followed Space published, by key.
     remote_avatars: std::collections::HashMap<SpaceKey, String>,
     remote_banners: std::collections::HashMap<SpaceKey, String>,
@@ -177,6 +183,63 @@ impl WaddleWindow {
         self.imp().remote.borrow().followed.clone()
     }
 
+    /// What groups the sidebar's rooms: the followed Spaces, then the listed
+    /// ones no followed Space duplicates.
+    fn grouping(&self) -> Vec<Followed> {
+        let remote = self.imp().remote.borrow();
+        let mut spaces = remote.followed.clone();
+        for listed in remote.listed_spaces.values().flatten() {
+            if !spaces.iter().any(|space| space.key == listed.key) {
+                spaces.push(listed.clone());
+            }
+        }
+        spaces
+    }
+
+    /// Ask each other server once which Spaces it lists its rooms under,
+    /// then regroup. A server that cannot be read leaves its rooms ungrouped.
+    pub(super) fn load_listed_spaces(&self, session: Session, generation: u64) {
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            let domains: Vec<String> = window.listed_servers().into_iter().skip(1).collect();
+            for domain in domains {
+                let fresh = window
+                    .imp()
+                    .remote
+                    .borrow_mut()
+                    .listing_asked
+                    .insert(domain.clone());
+                if !fresh {
+                    continue;
+                }
+                let listing = session.browse_server(&domain).await;
+                if window.imp().generation.get() != generation {
+                    return;
+                }
+                let Ok(listing) = listing else { continue };
+                // Only rooms the browsed server hosts: a Space listing a room on
+                // another server is the publisher's claim, not placement.
+                let mut hosted = listing.clone();
+                for space in &mut hosted.spaces {
+                    if let Some(rooms) = space.rooms.as_mut() {
+                        rooms.retain(|room| room.joinable);
+                    }
+                }
+                let spaces: Vec<Followed> = remote::spaces_of_listing(&hosted)
+                    .into_iter()
+                    .filter(|space| !space.rooms.is_empty())
+                    .collect();
+                window
+                    .imp()
+                    .remote
+                    .borrow_mut()
+                    .listed_spaces
+                    .insert(domain, spaces);
+                window.render_conversations();
+            }
+        });
+    }
+
     /// Read the followed Spaces again and regroup the sidebar.
     async fn load_followed(&self, session: Session, generation: u64) {
         let home = session.me.bare.domain().to_string();
@@ -264,7 +327,7 @@ impl WaddleWindow {
     /// Put the sidebar's rooms under their server and Space.
     pub(super) fn sort_conversations(&self) {
         let (home, home_spaces, followed) =
-            (self.home_domain(), self.home_spaces(), self.followed());
+            (self.home_domain(), self.home_spaces(), self.grouping());
         let mut all = self.imp().conversations.borrow_mut();
         remote::sort_by_section(&mut all, |conversation| {
             self.section_of(conversation, &home, &home_spaces, &followed)
@@ -307,7 +370,7 @@ impl WaddleWindow {
             return true;
         };
         let (home, home_spaces, followed) =
-            (self.home_domain(), self.home_spaces(), self.followed());
+            (self.home_domain(), self.home_spaces(), self.grouping());
         remote::visible_on(
             &self.section_of(conversation, &home, &home_spaces, &followed),
             shown,
@@ -368,7 +431,7 @@ impl WaddleWindow {
     /// The header above the sidebar row at `index`, if one starts there.
     pub(super) fn sidebar_header(&self, index: i32, previous: Option<i32>) -> Option<Header> {
         let (home, home_spaces, followed) =
-            (self.home_domain(), self.home_spaces(), self.followed());
+            (self.home_domain(), self.home_spaces(), self.grouping());
         let section = |index: i32| {
             self.conversation_at(index)
                 .map(|conversation| self.section_of(&conversation, &home, &home_spaces, &followed))

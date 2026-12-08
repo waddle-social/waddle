@@ -12,6 +12,9 @@ public final class RemoteServersStore {
     /// The images each followed Space publishes, by Space key. Held in
     /// memory only: they are read again each session.
     public private(set) var images: [String: RemoteSpaceImages] = [:]
+    /// The Spaces each server lists its rooms under, by domain, read to place
+    /// rooms joined one by one. Display only: none is followed.
+    public private(set) var listed: [String: [FollowedRemoteSpace]] = [:]
 
     public init() {}
 
@@ -23,6 +26,17 @@ public final class RemoteServersStore {
         names[domain] = name
     }
 
+    func setListed(_ spaces: [FollowedRemoteSpace], for domain: String) {
+        listed[domain] = spaces
+    }
+
+    /// The followed Spaces, then the listed ones no followed Space duplicates:
+    /// what groups the sidebar's rooms.
+    public var grouping: [FollowedRemoteSpace] {
+        let followedAddresses = Set(followed.map(\.address))
+        return followed + listed.values.joined().filter { !followedAddresses.contains($0.address) }
+    }
+
     func setImages(_ images: RemoteSpaceImages, for space: RemoteSpaceAddress) {
         self.images[space.key] = images
     }
@@ -31,6 +45,7 @@ public final class RemoteServersStore {
         followed = []
         names = [:]
         images = [:]
+        listed = [:]
     }
 
     /// The followed Space that lists `room`, the first when several do.

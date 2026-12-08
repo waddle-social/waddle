@@ -102,7 +102,11 @@ public final class RemoteServerBrowser {
         let domains = Set(grouped.servers.map(\.domain)).union(followed.map(\.address.serverDomain))
         return domains.sorted().map { domain in
             let server = grouped.servers.first { $0.domain == domain }
-            let channels = (server?.groups ?? []).filter { $0.remote?.spaceKey == nil }.flatMap(\.rooms).map(\.channel)
+            // Rooms under a Space the account does not follow (listed only) are still its own channels.
+            let followedKeys = Set(followed.map(\.address.key))
+            let channels = (server?.groups ?? [])
+                .filter { $0.remote?.spaceKey.map { !followedKeys.contains($0) } ?? true }
+                .flatMap(\.rooms).map(\.channel)
             return AddedServer(
                 domain: domain,
                 spaces: followed.filter { $0.address.serverDomain == domain },

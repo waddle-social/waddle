@@ -135,6 +135,8 @@ public final class SessionCoordinator {
     /// The directory look that follows a followed Space's room changes, and
     /// whether another change arrived while it ran.
     @ObservationIgnored var remoteRefreshTask: Task<Void, Never>?
+    /// Servers whose Space listing was asked for this session.
+    @ObservationIgnored var listedSpacesAsked: Set<String> = []
     @ObservationIgnored var remoteRefreshAgain = false
     @ObservationIgnored var inboxHydrateRetryDelays: [TimeInterval] = [2, 8]
     /// A directory lookup that could not read the account's bookmarks is
@@ -555,6 +557,7 @@ public final class SessionCoordinator {
         events.reset()
         planning.reset()
         remoteServers.clear()
+        listedSpacesAsked = []
         remoteRefreshTask?.cancel()
         remoteRefreshTask = nil
         remoteRefreshAgain = false
