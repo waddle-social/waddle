@@ -77,7 +77,7 @@ impl WaddleWindow {
 
     /// Ask each listed server (the own one and those followed) for the name
     /// it gives itself, once, and redraw the headings when one answers.
-    fn load_server_names(&self, session: Session, generation: u64) {
+    pub(super) fn load_server_names(&self, session: Session, generation: u64) {
         let window = self.clone();
         glib::spawn_future_local(async move {
             let mut domains = vec![session.me.bare.domain().to_string()];
