@@ -154,6 +154,7 @@ struct MessageDeliveryView: View {
 /// Re-rendered each minute so the relative time stays current.
 struct MessageThreadCard: View {
     let summary: ThreadSummary
+    var attention: ThreadAttention = .none
     let action: () -> Void
 
     var body: some View {
@@ -163,7 +164,7 @@ struct MessageThreadCard: View {
             }
             .buttonStyle(MessageThreadCardStyle())
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(MessageThreadCardText.accessibilityLabel(summary)))
+            .accessibilityLabel(Text(MessageThreadCardText.accessibilityLabel(summary, attention: attention)))
             .accessibilityAddTraits(.isButton)
         }
         .padding(.top, Theme.Spacing.xs)
@@ -185,6 +186,12 @@ struct MessageThreadCard: View {
                         .monospacedDigit()
                         .foregroundStyle(Theme.Colors.fgMuted)
                         .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if attention.mentions > 0 {
+                    UnreadBadge(count: attention.mentions, isMention: true, showsMentionCount: true)
+                } else {
+                    UnreadBadge(count: attention.unread, isMention: false)
                 }
             }
             if let latest = summary.latestReply {
@@ -322,5 +329,59 @@ extension View {
         .padding(.bottom, -bottomSlop)
         .accessibilityLabel(Text("\(name), open profile"))
         .help(Text("Open profile"))
+    }
+}
+
+/// Above a room's timeline when threads hold replies the reader has not
+/// seen. Thread replies never show in the timeline, so without this a
+/// mention inside a thread has no place to be found. Tapping opens the
+/// thread that needs the reader most.
+struct ThreadAttentionStrip: View {
+    @Environment(SessionCoordinator.self) private var session
+    @Environment(NavigationModel.self) private var navigation
+    private var placement = ConversationInspectorPlacement()
+    let room: BareJID
+
+    init(room: BareJID) {
+        self.room = room
+    }
+
+    var body: some View {
+        let threads = session.unreadThreads(in: room)
+        if let first = threads.first {
+            let mentioned = threads.filter { $0.attention.mentions > 0 }.count
+            Button {
+                navigation.openThread(first.key.threadID, in: .room(room), usesInspector: placement.usesInspector)
+            } label: {
+                HStack(spacing: Theme.Spacing.s) {
+                    Image(systemName: mentioned > 0 ? "at" : "bubble.left.and.bubble.right")
+                        .font(.caption.weight(.bold))
+                        .accessibilityHidden(true)
+                    Text(ThreadAttentionText.line(threads: threads.count, mentioned: mentioned))
+                        .huddleText(Theme.Typography.caption.weight(700))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("Open")
+                        .huddleText(Theme.Typography.caption.weight(700))
+                }
+                .foregroundStyle(mentioned > 0 ? Theme.Colors.goldText : Theme.Colors.actionText)
+                .padding(.horizontal, Theme.Spacing.m)
+                .padding(.vertical, Theme.Spacing.s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.Colors.surface)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(ThreadAttentionText.line(threads: threads.count, mentioned: mentioned)))
+            .accessibilityHint(Text("Opens the thread"))
+        }
+    }
+}
+
+enum ThreadAttentionText {
+    static func line(threads: Int, mentioned: Int) -> String {
+        if mentioned > 0 {
+            return mentioned == 1 ? "1 thread mentions you" : "\(mentioned) threads mention you"
+        }
+        return threads == 1 ? "1 thread has new replies" : "\(threads) threads have new replies"
     }
 }

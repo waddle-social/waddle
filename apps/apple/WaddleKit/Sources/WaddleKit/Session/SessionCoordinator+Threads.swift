@@ -1,6 +1,49 @@
 import Foundation
 
+/// A room thread with unread replies, and what is in it.
+public struct RoomThreadAttention: Identifiable, Hashable, Sendable {
+    public let key: ThreadKey
+    public let attention: ThreadAttention
+
+    public var id: ThreadKey { key }
+}
+
 extension SessionCoordinator {
+    /// The unread and mentions of the thread rooted at `root`, from the
+    /// server's per-thread count and the replies loaded for the root.
+    public func threadAttention(of root: TimelineItem, summary: ThreadSummary?) -> ThreadAttention {
+        guard root.conversation.isRoom, let id = root.threadTarget(inside: nil) else { return .none }
+        let key = ThreadKey(room: root.conversation.jid, threadID: id)
+        return ThreadAttention.of(
+            unread: unread.threadCount(for: key), incomingReplies: summary?.incomingReplies ?? [],
+            mentionsMe: { self.mentionsMe($0) }
+        )
+    }
+
+    /// The room's threads with unread replies, those that mention the
+    /// account first, then the most recently active.
+    public func unreadThreads(in room: BareJID) -> [RoomThreadAttention] {
+        let timeline = timelines.timeline(for: .room(room))
+        let recency = Dictionary(
+            (inbox.roomThreadEntries()[room] ?? []).compactMap { entry in
+                entry.threadID.map { ($0, entry.lastUpdated ?? .min) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let rows = unread.threadCounts.compactMap { key, count -> (RoomThreadAttention, Int64)? in
+            guard key.room == room, count > 0 else { return nil }
+            let replies = timeline.threadItem(withID: key.threadID)
+                .map { timeline.threadDescendants(of: $0).filter { !$0.isMine } } ?? []
+            let attention = ThreadAttention.of(unread: count, incomingReplies: replies, mentionsMe: { self.mentionsMe($0) })
+            return (RoomThreadAttention(key: key, attention: attention), recency[key.threadID] ?? .min)
+        }
+        return rows.sorted { lhs, rhs in
+            if (lhs.0.attention.mentions > 0) != (rhs.0.attention.mentions > 0) { return lhs.0.attention.mentions > 0 }
+            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+            return lhs.0.key.threadID < rhs.0.key.threadID
+        }.map(\.0)
+    }
+
     /// The thread `threadID` hangs off, as the thread screen shows its way
     /// back and as a send in it names its XEP-0201 `parent`; nil for a
     /// top-level thread.

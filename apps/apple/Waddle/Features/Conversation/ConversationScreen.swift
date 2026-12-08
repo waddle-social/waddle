@@ -80,6 +80,7 @@ private struct ConversationContent: View {
                     ConnectionBanner(status: session.connection)
                     if conversation.isRoom {
                         RoomCallBanner(room: conversation.jid)
+                        ThreadAttentionStrip(room: conversation.jid)
                     }
                     if newestFirst {
                         composerStack(placeholder: header.composerPlaceholder)
