@@ -33,6 +33,8 @@ pub struct RemoteState {
     server_names: std::collections::HashMap<String, String>,
     /// The avatar each of the account's own Spaces published, by name.
     space_avatars: std::collections::HashMap<String, String>,
+    /// The banner each of them published, by name.
+    space_banners: std::collections::HashMap<String, String>,
     /// Avatars fetched so far, by URL.
     avatar_textures: std::collections::HashMap<String, gtk::gdk::Texture>,
     /// Avatar URLs already asked for, so a redraw does not ask again.
@@ -73,8 +75,12 @@ impl WaddleWindow {
         self.imp().remote.borrow_mut().followed = followed;
     }
 
-    pub(super) fn set_space_avatars(&self, avatars: std::collections::HashMap<String, String>) {
-        self.imp().remote.borrow_mut().space_avatars = avatars;
+    pub(super) fn set_space_images(&self, images: crate::session::SpaceImages) {
+        {
+            let mut remote = self.imp().remote.borrow_mut();
+            remote.space_avatars = images.avatars;
+            remote.space_banners = images.banners;
+        }
         self.imp().room_list.invalidate_headers();
     }
 
@@ -320,9 +326,16 @@ impl WaddleWindow {
         };
         let section_here = section(index)?;
         remote::header_for(&section_here, previous.and_then(section).as_ref()).map(|header| {
-            let avatar =
-                remote::avatar_for(&section_here, &self.imp().remote.borrow().space_avatars);
-            Header { avatar, ..header }.named(|domain| self.server_name(domain))
+            let remote_state = self.imp().remote.borrow();
+            let avatar = remote::avatar_for(&section_here, &remote_state.space_avatars);
+            let banner = remote::banner_for(&section_here, &remote_state.space_banners);
+            drop(remote_state);
+            Header {
+                avatar,
+                banner,
+                ..header
+            }
+            .named(|domain| self.server_name(domain))
         })
     }
 
@@ -583,6 +596,22 @@ pub(super) fn header_widget(window: &WaddleWindow, header: &Header) -> gtk::Widg
         label.add_css_class("space-heading");
         row.append(&label);
         column.append(&row);
+        // The Space's banner, a wide strip under its title.
+        if let Some(texture) = header
+            .banner
+            .as_deref()
+            .and_then(|url| window.space_avatar(url))
+        {
+            let picture = gtk::Picture::for_paintable(&texture);
+            picture.set_content_fit(gtk::ContentFit::Cover);
+            picture.set_can_shrink(true);
+            picture.set_size_request(-1, 56);
+            picture.set_margin_start(16);
+            picture.set_margin_end(8);
+            picture.set_margin_bottom(6);
+            picture.add_css_class("space-banner");
+            column.append(&picture);
+        }
     }
     column.upcast()
 }
