@@ -4,10 +4,7 @@
 //! nothing held across an await.
 #![cfg(feature = "test-support")]
 
-use std::sync::Arc;
-
 use jid::BareJid;
-use waddle_server::db_params;
 use waddle_server::ingress::commit::commit_submission;
 use waddle_server::ingress::effects::delivery::{
     ExternalDeliveryEffect, PreparedOfflineNotification,
@@ -16,12 +13,9 @@ use waddle_server::ingress::effects::Effect;
 use waddle_server::ingress::{
     ExternalEffect, ExternalOutcome, IngressDecision, IngressSubmission, PlannedEffect,
 };
-use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
 use waddle_xmpp::ingress::{
     IngressEffectIntent, NotificationActivityMutation, NotificationCandidateOutcome,
-    PendingDeliveryMutation,
 };
-use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, PendingRowId, QuotaPolicy};
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
 use waddle_xmpp::telemetry::test_support;
@@ -29,39 +23,11 @@ use waddle_xmpp_core::xep0359::StanzaId;
 
 use crate::ingress_support::IngressFixture;
 use crate::writer_support::{
-    call_obligation, fail_receipts, notifying_fixture, recipient, woken, writer_transactions,
-    CallObligation,
+    call_obligation, fail_receipts, notifying_fixture, pending_intent, pending_storage, recipient,
+    retire_recipient, woken, writer_transactions, CallObligation,
 };
 
 const OFFLINE_SITE: &str = "ingress/execute_offline.rs";
-
-/// The recipient's offline store on the fixture's own database, where the
-/// effect's transaction reaches it.
-async fn pending_storage(
-    fixture: &IngressFixture,
-    quota: QuotaPolicy,
-) -> Arc<dyn PendingDeliveryStorage> {
-    Arc::new(
-        DatabasePendingDeliveryStorage::from_database(fixture.db.clone(), quota)
-            .await
-            .expect("pending schema"),
-    )
-}
-
-fn pending_intent(row: &PendingRow) -> IngressEffectIntent {
-    let mutation = match &row.payload {
-        PendingPayload::Archived(stamp) => PendingDeliveryMutation::Archived {
-            recipient: row.recipient.clone(),
-            row_id: row.id.clone(),
-            archive_stanza_id: stamp.clone(),
-        },
-        PendingPayload::Transient(_) => PendingDeliveryMutation::Transient {
-            recipient: row.recipient.clone(),
-            row_id: row.id.clone(),
-        },
-    };
-    IngressEffectIntent::PendingDelivery { mutation }
-}
 
 fn notification_intent(
     row: &PendingRow,
@@ -160,20 +126,6 @@ async fn archived_decision(fixture: &IngressFixture, id: &str) -> IngressDecisio
         intents,
     )
     .await
-}
-
-/// Record the recipient's account as retired, as its retirement does.
-async fn retire_recipient(fixture: &IngressFixture) {
-    fixture
-        .execute(
-            "INSERT INTO retired_account_jids (jid_key, localpart_key, retired_at_ms) VALUES (?, ?, ?)",
-            db_params![
-                recipient().to_string(),
-                "juliet".to_string(),
-                chrono::Utc::now().timestamp_millis()
-            ],
-        )
-        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

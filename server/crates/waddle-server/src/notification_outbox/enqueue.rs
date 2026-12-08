@@ -191,6 +191,7 @@ impl NotificationOutboxStore {
 
     /// Reused, already marked pending custody must retain the exact existing
     /// approval and its live jobs, without inserting a new candidate or receipt.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn attach_existing_candidate_lineage(
         tx: &mut EnteredTransaction<'_>,
         message_key: waddle_xmpp::ingress::MessageKey,
@@ -198,70 +199,53 @@ impl NotificationOutboxStore {
         expected: &NotificationCandidate,
         legacy_body: Option<&str>,
     ) -> Result<bool, IngressUowError> {
-        let query = "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,suppressed_reason,outboxed_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL";
         let mut rows = tx
-            .query(
-                query,
-                crate::db_params![
-                    expected.recipient_bare_jid.to_string(),
-                    expected.conversation_jid.to_string(),
-                    expected.thread_id.as_str(),
-                    expected.archive_stanza_id.id.clone(),
-                    expected.class.as_db_value(),
-                ],
-            )
+            .query(EXISTING_CANDIDATE_SQL, existing_candidate_params(expected))
             .await
             .map_err(crate::ingress_uow::canonical_nowait_error)?;
-        let Some(row) = rows
+        let row = rows
             .next()
             .await
-            .map_err(crate::ingress_uow::canonical_nowait_error)?
-        else {
-            return Ok(false);
-        };
-        let mut stored =
-            decode_candidate(&row).map_err(|_| IngressUowError::EffectIntentConflict)?;
-        let suppression = row.get::<Option<String>>(17)?;
-        if let Some(reason) = &suppression {
-            SuppressedReason::from_db_value(reason)
-                .map_err(|_| IngressUowError::EffectIntentConflict)?;
-        }
-        let delivery = stored.delivery_id;
-        let outboxed = row.get::<Option<i64>>(18)?.is_some();
-        // Scheduling counters/identity may evolve; admitted intrinsic approval
-        // (including exact archive pointer) must still agree completely.
-        stored.delivery_id = expected.delivery_id;
-        stored.policy_error_count = expected.policy_error_count;
-        // Candidates saved before fallback removal carried the original body.
-        // Accept that exact canonical snapshot for existing custody only.
-        // Remove legacy_body once no candidate rows from before #2860 can remain.
-        if &stored != expected
-            && stored
-                != expected
-                    .clone()
-                    .with_last_message_body(legacy_body.map(str::to_owned))
-        {
-            return Ok(false);
-        }
-        drop(rows);
-        if outboxed && suppression.is_none() {
-            let Some(id) = delivery else { return Ok(false) };
-            // Outboxed alone never discharges legacy unknown fanout. A live
-            // candidate bridge, or absent lineage, retains the original route.
-            let pending = pending_descendant_sql();
-            let mut rows = tx.query(
-                &format!("SELECT {pending}, EXISTS(SELECT 1 FROM notification_outbox_lineage WHERE candidate_delivery_id = ?)"),
-                crate::db_params![id.to_string(), id.to_string()],
-            ).await?;
-            let proof = rows
-                .next()
-                .await?
-                .ok_or(IngressUowError::EffectIntentConflict)?;
-            if proof.get::<bool>(0)? || !proof.get::<bool>(1)? {
-                return Ok(false);
+            .map_err(crate::ingress_uow::canonical_nowait_error)?;
+        match existing_candidate(row, expected, legacy_body)? {
+            ExistingCandidate::Refused => return Ok(false),
+            ExistingCandidate::Attach => {}
+            ExistingCandidate::Outboxed(delivery) => {
+                let Some(id) = delivery else { return Ok(false) };
+                let mut rows = tx
+                    .query(&lineage_proof_sql(), lineage_proof_params(id))
+                    .await?;
+                if !lineage_proof_allows(rows.next().await?)? {
+                    return Ok(false);
+                }
             }
         }
         Self::attach_candidate_lineage(tx, message_key, effect, expected).await?;
+        Ok(true)
+    }
+
+    /// [`Self::attach_existing_candidate_lineage`] inside a synchronous write
+    /// closure: the same statements in the same order, with the same refusals.
+    pub(crate) fn attach_existing_candidate_lineage_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: waddle_xmpp::ingress::MessageKey,
+        effect: &waddle_xmpp::ingress::IngressEffectKey,
+        expected: &NotificationCandidate,
+        legacy_body: Option<&str>,
+    ) -> Result<bool, IngressUowError> {
+        let row = tx.query_one(EXISTING_CANDIDATE_SQL, existing_candidate_params(expected))?;
+        match existing_candidate(row, expected, legacy_body)? {
+            ExistingCandidate::Refused => return Ok(false),
+            ExistingCandidate::Attach => {}
+            ExistingCandidate::Outboxed(delivery) => {
+                let Some(id) = delivery else { return Ok(false) };
+                let proof = tx.query_one(&lineage_proof_sql(), lineage_proof_params(id))?;
+                if !lineage_proof_allows(proof)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Self::attach_candidate_lineage_in_write(tx, message_key, effect, expected)?;
         Ok(true)
     }
 
@@ -409,6 +393,83 @@ fn call_push_history_rate_limited(timestamps: &[i64], receipt_ms: i64) -> bool {
             })
             .count()
             >= CALL_PUSH_BURST_LIMIT
+}
+
+const EXISTING_CANDIDATE_SQL: &str = "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,suppressed_reason,outboxed_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL";
+
+fn existing_candidate_params(expected: &NotificationCandidate) -> Vec<crate::db::Value> {
+    crate::db_params![
+        expected.recipient_bare_jid.to_string(),
+        expected.conversation_jid.to_string(),
+        expected.thread_id.as_str(),
+        expected.archive_stanza_id.id.clone(),
+        expected.class.as_db_value(),
+    ]
+}
+
+/// How a stored candidate row relates to the candidate custody expects.
+enum ExistingCandidate {
+    /// No row, or one whose admitted approval differs.
+    Refused,
+    /// The row agrees; its lineage can be attached at once.
+    Attach,
+    /// The row agrees and is outboxed without suppression: its lineage may be
+    /// attached only after the proof, which needs the stored delivery id.
+    Outboxed(Option<uuid::Uuid>),
+}
+
+fn existing_candidate(
+    row: Option<Row>,
+    expected: &NotificationCandidate,
+    legacy_body: Option<&str>,
+) -> Result<ExistingCandidate, IngressUowError> {
+    let Some(row) = row else {
+        return Ok(ExistingCandidate::Refused);
+    };
+    let mut stored = decode_candidate(&row).map_err(|_| IngressUowError::EffectIntentConflict)?;
+    let suppression = row.get::<Option<String>>(17)?;
+    if let Some(reason) = &suppression {
+        SuppressedReason::from_db_value(reason)
+            .map_err(|_| IngressUowError::EffectIntentConflict)?;
+    }
+    let delivery = stored.delivery_id;
+    let outboxed = row.get::<Option<i64>>(18)?.is_some();
+    // Scheduling counters/identity may evolve; admitted intrinsic approval
+    // (including exact archive pointer) must still agree completely.
+    stored.delivery_id = expected.delivery_id;
+    stored.policy_error_count = expected.policy_error_count;
+    // Candidates saved before fallback removal carried the original body.
+    // Accept that exact canonical snapshot for existing custody only.
+    // Remove legacy_body once no candidate rows from before #2860 can remain.
+    if &stored != expected
+        && stored
+            != expected
+                .clone()
+                .with_last_message_body(legacy_body.map(str::to_owned))
+    {
+        return Ok(ExistingCandidate::Refused);
+    }
+    Ok(if outboxed && suppression.is_none() {
+        ExistingCandidate::Outboxed(delivery)
+    } else {
+        ExistingCandidate::Attach
+    })
+}
+
+/// Outboxed alone never discharges legacy unknown fanout. A live candidate
+/// bridge, or absent lineage, retains the original route.
+fn lineage_proof_sql() -> String {
+    let pending = pending_descendant_sql();
+    format!("SELECT {pending}, EXISTS(SELECT 1 FROM notification_outbox_lineage WHERE candidate_delivery_id = ?)")
+}
+
+fn lineage_proof_params(id: uuid::Uuid) -> Vec<crate::db::Value> {
+    crate::db_params![id.to_string(), id.to_string()]
+}
+
+fn lineage_proof_allows(proof: Option<Row>) -> Result<bool, IngressUowError> {
+    let proof = proof.ok_or(IngressUowError::EffectIntentConflict)?;
+    Ok(!(proof.get::<bool>(0)? || !proof.get::<bool>(1)?))
 }
 
 fn pending_descendant_sql() -> String {

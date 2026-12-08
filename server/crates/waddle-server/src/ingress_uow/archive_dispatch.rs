@@ -42,94 +42,123 @@ pub(crate) enum DispatchReadiness {
 
 pub(crate) struct ArchiveDispatchRepository;
 
+const PINNED_ROW_SQL: &str = "SELECT 1 FROM pending_delivery WHERE row_id = ? AND recipient_jid = ? AND payload_kind = 'archived' AND archive_stanza_by = ? AND archive_stanza_id = ?";
+const STORED_ORDINAL_SQL: &str =
+    "SELECT archive_seq FROM mam_messages WHERE room_jid = ? AND (id = ? OR stanza_id = ?)";
+const PIN_DISPATCH_SQL: &str = "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, '', ?) ON CONFLICT DO NOTHING";
+
+/// The recipient and archive stamp a pending handoff pins; any other pairing
+/// of intent and row is a conflict.
+fn pin_target<'a>(
+    intent: &'a waddle_xmpp::ingress::IngressEffectIntent,
+    row: &'a waddle_xmpp::pending_delivery::PendingRow,
+) -> Result<(&'a BareJid, &'a waddle_xmpp_core::xep0359::StanzaId), IngressUowError> {
+    use waddle_xmpp::ingress::IngressEffectIntent;
+    use waddle_xmpp::pending_delivery::PendingPayload;
+    match (intent, &row.payload) {
+        (IngressEffectIntent::RouteDirect { recipient, .. }, PendingPayload::Archived(stamp))
+            if recipient == &row.recipient =>
+        {
+            Ok((recipient, stamp))
+        }
+        _ => Err(IngressUowError::EffectIntentConflict),
+    }
+}
+
+/// The archive ordinal the recorded authority carries for `stamp`: `None`
+/// when no recorded archive authority matches, `Some(None)` when it matches
+/// without a minted ordinal. The intent itself must be recorded.
+fn recorded_pin_ordinal(
+    recorded: &[waddle_xmpp::ingress::IngressEffectIntent],
+    intent: &waddle_xmpp::ingress::IngressEffectIntent,
+    recipient: &BareJid,
+    stamp: &waddle_xmpp_core::xep0359::StanzaId,
+) -> Result<Option<Option<ArchiveOrdinal>>, IngressUowError> {
+    use waddle_xmpp::ingress::IngressEffectIntent;
+    if !recorded.contains(intent) {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    Ok(recorded.iter().find_map(|recorded| match recorded {
+        IngressEffectIntent::ArchiveAuthoritative {
+            archive,
+            by,
+            stanza_id,
+            ordinal,
+            ..
+        } if archive == recipient && by == &stamp.by.to_bare() && stanza_id == stamp => {
+            Some(*ordinal)
+        }
+        _ => None,
+    }))
+}
+
 impl ArchiveDispatchRepository {
-    /// Supplemental offline custody beneath the original direct-route effect.
-    /// The caller holds canonical and physical pending locks. Existing resource
-    /// audiences stay frozen; no new archive position or effect is minted.
-    pub(crate) async fn pin_pending_handoff(
-        tx: &mut IngressUowTransaction<'_>,
+    /// Supplemental offline custody beneath the original direct-route effect,
+    /// inside a synchronous write closure. The caller holds canonical and
+    /// physical pending locks. Existing resource audiences stay frozen; no new
+    /// archive position or effect is minted.
+    pub(crate) fn pin_pending_handoff_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,
         intent: &waddle_xmpp::ingress::IngressEffectIntent,
         row: &waddle_xmpp::pending_delivery::PendingRow,
         physical_id: &PendingRowId,
     ) -> Result<bool, IngressUowError> {
-        use waddle_xmpp::ingress::IngressEffectIntent;
-        use waddle_xmpp::pending_delivery::PendingPayload;
-        let (IngressEffectIntent::RouteDirect { recipient, .. }, PendingPayload::Archived(stamp)) =
-            (intent, &row.payload)
+        let (recipient, stamp) = pin_target(intent, row)?;
+        let recorded = super::EffectIntentRepository::load_in_write(tx, key)?;
+        let Some(recorded_ordinal) = recorded_pin_ordinal(&recorded, intent, recipient, stamp)?
         else {
-            return Err(IngressUowError::EffectIntentConflict);
-        };
-        if recipient != &row.recipient {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        let recorded = super::EffectIntentRepository::load(tx, key).await?;
-        if !recorded.contains(intent) {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        let Some(ordinal) = recorded.iter().find_map(|recorded| match recorded {
-            IngressEffectIntent::ArchiveAuthoritative {
-                archive,
-                by,
-                stanza_id,
-                ordinal,
-                ..
-            } if archive == recipient && by == &stamp.by.to_bare() && stanza_id == stamp => {
-                Some(*ordinal)
-            }
-            _ => None,
-        }) else {
             return Ok(false);
         };
-        let mut rows = tx.transaction_mut().query(
-            "SELECT 1 FROM pending_delivery WHERE row_id = ? AND recipient_jid = ? AND payload_kind = 'archived' AND archive_stanza_by = ? AND archive_stanza_id = ?",
-            crate::db_params![physical_id.as_str(), recipient.to_string(), stamp.by.to_bare().to_string(), stamp.id.clone()],
-        ).await?;
-        if rows.next().await?.is_none() {
+        if tx
+            .query_one(
+                PINNED_ROW_SQL,
+                crate::db_params![
+                    physical_id.as_str(),
+                    recipient.to_string(),
+                    stamp.by.to_bare().to_string(),
+                    stamp.id.clone()
+                ],
+            )?
+            .is_none()
+        {
             return Err(IngressUowError::EffectIntentConflict);
         }
-        drop(rows);
-        let ordinal = match ordinal {
+        let ordinal = match recorded_ordinal {
             Some(ordinal) => ordinal,
             None => {
-                let mut rows = tx.transaction_mut().query(
-                    "SELECT archive_seq FROM mam_messages WHERE room_jid = ? AND (id = ? OR stanza_id = ?)",
+                let mut rows = tx.query(
+                    STORED_ORDINAL_SQL,
                     crate::db_params![recipient.to_string(), stamp.id.clone(), stamp.id.clone()],
-                ).await?;
-                let Some(stored) = rows.next().await? else {
+                )?;
+                let Some(stored) = rows.next_row() else {
                     return Ok(false);
                 };
                 let ordinal = ArchiveOrdinal::from_storage(stored.get::<i64>(0)?)
                     .map_err(|_| IngressUowError::EffectIntentConflict)?;
-                if rows.next().await?.is_some() {
+                if rows.next_row().is_some() {
                     return Err(IngressUowError::EffectIntentConflict);
                 }
                 ordinal
             }
         };
         let receipt = crate::ingress::receipt_key(intent)?;
-        for position in Self::positions(tx, key, &receipt).await? {
+        for position in Self::positions_in_write(tx, key, &receipt)? {
             if position.archive == *recipient && position.ordinal != ordinal {
                 return Err(IngressUowError::EffectIntentConflict);
             }
         }
-        let insert = "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, '', ?) ON CONFLICT DO NOTHING";
-        let transaction = tx.transaction_mut();
-        {
-            transaction
-                .execute(
-                    insert,
-                    crate::db_params![
-                        recipient.to_string(),
-                        ordinal.to_storage(),
-                        key.to_storage().to_string(),
-                        receipt.kind.to_storage(),
-                        receipt.semantic_identity_hash.to_vec(),
-                        physical_id.as_str(),
-                    ],
-                )
-                .await?;
-        }
+        tx.execute(
+            PIN_DISPATCH_SQL,
+            crate::db_params![
+                recipient.to_string(),
+                ordinal.to_storage(),
+                key.to_storage().to_string(),
+                receipt.kind.to_storage(),
+                receipt.semantic_identity_hash.to_vec(),
+                physical_id.as_str(),
+            ],
+        )?;
         Ok(true)
     }
 

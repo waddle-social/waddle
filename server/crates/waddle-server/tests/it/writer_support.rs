@@ -9,10 +9,16 @@ use waddle_server::test_support::notification_outbox_wake_for_test;
 use waddle_xmpp::telemetry::test_support::MetricsTestGuard;
 
 use jid::BareJid;
+use waddle_server::db_params;
 use waddle_server::ingress::IngressSubmission;
 use waddle_server::notification_outbox::NotificationCandidate;
+use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
 use waddle_server::test_support::direct_notification_candidate_from_envelope_for_test;
-use waddle_xmpp::ingress::{DigestContext, DigestInput};
+use waddle_xmpp::ingress::{
+    DigestContext, DigestInput, IngressEffectIntent, PendingDeliveryMutation,
+};
+use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
+use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, QuotaPolicy};
 use waddle_xmpp::xep::xep0353::{build_propose, CallOffer};
 use waddle_xmpp_core::xep0359::{add_stanza_id, StanzaId};
 use xmpp_parsers::jingle::SessionId;
@@ -67,6 +73,7 @@ pub fn call_obligation(fixture: &IngressFixture, id: &str) -> CallObligation {
 }
 
 /// The write transactions an effect ran at one call site, with outcome counts.
+#[derive(Debug, PartialEq)]
 pub struct WriterTransactions {
     pub commits: u64,
     pub rollbacks: u64,
@@ -125,4 +132,100 @@ pub async fn fail_receipts(fixture: &IngressFixture) {
             (),
         )
         .await;
+}
+
+/// The recipient's offline store on the fixture's own database, where an
+/// effect's transaction reaches it.
+pub async fn pending_storage(
+    fixture: &IngressFixture,
+    quota: QuotaPolicy,
+) -> Arc<dyn PendingDeliveryStorage> {
+    Arc::new(
+        DatabasePendingDeliveryStorage::from_database(fixture.db.clone(), quota)
+            .await
+            .expect("pending schema"),
+    )
+}
+
+/// The recorded obligation that `row` is held for its recipient.
+pub fn pending_intent(row: &PendingRow) -> IngressEffectIntent {
+    let mutation = match &row.payload {
+        PendingPayload::Archived(stamp) => PendingDeliveryMutation::Archived {
+            recipient: row.recipient.clone(),
+            row_id: row.id.clone(),
+            archive_stanza_id: stamp.clone(),
+        },
+        PendingPayload::Transient(_) => PendingDeliveryMutation::Transient {
+            recipient: row.recipient.clone(),
+            row_id: row.id.clone(),
+        },
+    };
+    IngressEffectIntent::PendingDelivery { mutation }
+}
+
+/// Record the recipient's account as retired, as its retirement does.
+pub async fn retire_recipient(fixture: &IngressFixture) {
+    fixture
+        .execute(
+            "INSERT INTO retired_account_jids (jid_key, localpart_key, retired_at_ms) VALUES (?, ?, ?)",
+            db_params![
+                recipient().to_string(),
+                "juliet".to_string(),
+                chrono::Utc::now().timestamp_millis()
+            ],
+        )
+        .await;
+}
+
+/// The transactions labelled with any call site that contains `fragment`,
+/// summed, for an effect whose transactions are opened at several call sites.
+pub fn writer_totals(guard: &MetricsTestGuard, fragment: &str) -> WriterTransactions {
+    let mut total = WriterTransactions {
+        commits: 0,
+        rollbacks: 0,
+        statements: 0.0,
+    };
+    for site in guard.writer_sites(fragment) {
+        let count = |outcome: &str| {
+            guard
+                .histogram_count(
+                    "waddle.db.writer.hold",
+                    &[("site", site.as_str()), ("outcome", outcome)],
+                )
+                .unwrap_or(0)
+        };
+        total.commits += count("commit");
+        total.rollbacks += count("rollback");
+        total.statements += guard.writer_statements(&site).unwrap_or(0.0);
+    }
+    total
+}
+
+/// How many times a scenario may run before its writer transactions are
+/// taken to differ from what they should be.
+const MEASUREMENT_ATTEMPTS: usize = 5;
+
+/// Run `scenario`, which returns the writer transactions it measured, until
+/// they equal `expected`.
+///
+/// The writer metrics are process-wide: another test of this binary that
+/// reaches the same call site while the scenario runs adds its transactions
+/// to the measurement. Such a run differs from `expected` only until the
+/// other test is done, whereas a change to the effect's transactions differs
+/// on every run.
+pub async fn measured_as<F, Fut>(expected: &WriterTransactions, mut scenario: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = WriterTransactions>,
+{
+    let mut last = None;
+    for _ in 0..MEASUREMENT_ATTEMPTS {
+        let measured = scenario().await;
+        if &measured == expected {
+            return;
+        }
+        last = Some(measured);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the effect's writer transactions are {last:?} on every run, not {expected:?}");
 }

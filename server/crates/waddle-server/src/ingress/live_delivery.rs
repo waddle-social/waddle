@@ -20,8 +20,8 @@ use crate::db::WriteTransaction;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     ArchiveDispatchRepository, CanonicalMessageRepository, DeliveryProgressRepository,
-    EffectIntentRepository, EffectReceiptRepository, IngressUowError, IngressUowTransaction,
-    SendAttemptRepository, SendAttemptStatus, SendClaim, SendLease, SendObligation, Settle,
+    EffectIntentRepository, EffectReceiptRepository, IngressUowError, SendAttemptRepository,
+    SendAttemptStatus, SendClaim, SendLease, SendObligation, Settle,
 };
 use crate::server::routes::interpret::{FullJidDeliveryOutcome, SmIngressAppendContext};
 
@@ -709,30 +709,6 @@ fn authorize_direct_stanza(
     Ok(())
 }
 
-async fn accepted_status(
-    tx: &mut IngressUowTransaction<'_>,
-    obligation: &SendObligation,
-) -> Result<Option<FullJidDeliveryOutcome>, IngressUowError> {
-    if SendAttemptRepository::has_custody(tx, obligation).await? {
-        return Ok(Some(FullJidDeliveryOutcome::QueuedDetached));
-    }
-    if EffectReceiptRepository::contains(
-        tx,
-        obligation.message,
-        obligation.receipt.kind,
-        &obligation.receipt.semantic_identity_hash,
-    )
-    .await?
-        || DeliveryProgressRepository::load(tx, obligation.message, &obligation.receipt)
-            .await?
-            .contains(&obligation.recipient)
-        || SendAttemptRepository::has_resource_receipt(tx, obligation).await?
-    {
-        return Ok(Some(FullJidDeliveryOutcome::Delivered));
-    }
-    Ok(None)
-}
-
 fn accepted_status_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     obligation: &SendObligation,
@@ -754,19 +730,8 @@ fn accepted_status_in_write(
     Ok(None)
 }
 
-pub(super) async fn delivery_status(
-    tx: &mut IngressUowTransaction<'_>,
-    obligation: &SendObligation,
-) -> Result<Option<FullJidDeliveryOutcome>, IngressUowError> {
-    if let Some(status) = accepted_status(tx, obligation).await? {
-        return Ok(Some(status));
-    }
-    Ok(attempt_status(
-        SendAttemptRepository::status(tx, obligation).await?,
-    ))
-}
-
-fn delivery_status_in_write(
+/// The delivery status of one resource inside a synchronous write closure.
+pub(super) fn delivery_status_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     obligation: &SendObligation,
 ) -> Result<Option<FullJidDeliveryOutcome>, IngressUowError> {
