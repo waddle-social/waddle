@@ -87,6 +87,8 @@ import social.waddle.client.ffi.WaddleSendOptions
 import social.waddle.client.ffi.WaddleSetDmNotificationModeOutcome
 import social.waddle.client.ffi.WaddleSetRoomMembershipOutcome
 import social.waddle.client.ffi.WaddleSetRoomNotificationModeOutcome
+import social.waddle.client.ffi.WaddleSpaceImage
+import social.waddle.client.ffi.WaddleSpaceImageKind
 import social.waddle.client.ffi.WaddleSpaceRole
 import social.waddle.client.ffi.WaddleStatusPreference
 import social.waddle.client.ffi.WaddleStickerPack
@@ -979,6 +981,10 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun publishStoryReads(reads: List<WaddleStoryRead>) = Unit
     override suspend fun fetchStoryReactions(authorJid: String, storyId: String): WaddleStoryReactions =
         WaddleStoryReactions(reactions = emptyList(), mine = emptyList())
+    override suspend fun publishSpaceImage(
+        service: String, node: String, kind: WaddleSpaceImageKind, image: WaddleSpaceImage,
+    ) = Unit
+    override suspend fun retractSpaceImage(service: String, node: String, kind: WaddleSpaceImageKind) = Unit
     override suspend fun setStoryReactions(authorJid: String, storyId: String, emojis: List<String>) = Unit
     override suspend fun fetchCommunityEvents(communityJid: String): List<WaddleEvent> = emptyList()
     override suspend fun publishCommunityEvent(communityJid: String, event: WaddleEvent): WaddleEvent = event
