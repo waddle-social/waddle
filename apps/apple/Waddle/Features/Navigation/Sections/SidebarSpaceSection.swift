@@ -234,33 +234,32 @@ struct ServerHeading: View {
     private var title: String { session.serverName(for: domain) ?? domain }
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            Text(String(title.prefix(1)).uppercased())
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(tint)
-                .frame(width: 40, height: 40)
-                .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
+                Text(String(title.prefix(1)).uppercased())
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 22, height: 22)
+                    .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    .accessibilityHidden(true)
                 Text(title)
-                    .huddleText(Theme.Typography.title)
-                    .fontWeight(.heavy)
+                    .font(.system(size: 15, weight: .heavy))
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
                 Text(title == domain ? (own ? "your server" : "remote") : domain)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(Theme.Colors.fgMuted)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            Divider().overlay(Theme.Colors.border)
         }
-        .padding(Theme.Spacing.s)
-        .background(Theme.Colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.Colors.border))
         .padding(.horizontal, Theme.Spacing.xs)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text("\(own ? "Your server" : "Server") \(title)"))
         .accessibilityAddTraits(.isHeader)
-        .navigationListRow(top: Theme.Spacing.l)
+        .navigationListRow(top: Theme.Spacing.m)
         .task(id: domain) { await session.loadServerName(for: domain) }
     }
 
