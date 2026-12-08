@@ -71,8 +71,11 @@ class SpaceImagePublisher(
     private fun extensionOf(type: String): String =
         type.substringAfter('/').substringBefore('+').filter { it.isLetterOrDigit() }.ifEmpty { "img" }
 
+    /** XEP-0084 names an image by the SHA-1 of its bytes: an identifier, not a security measure. */
     private fun sha1Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-1") // NOSONAR kotlin:S4790 the id format is fixed by XEP-0084
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
 
     private companion object {
         /** Same 10 MB ceiling as chat attachments. */
