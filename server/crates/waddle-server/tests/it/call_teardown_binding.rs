@@ -329,8 +329,8 @@ mod webhook {
                 session: occupant,
                 nick: "alice".into(),
                 real_jid: alice.clone(),
-                role: waddle_xmpp::types::Role::Participant,
-                affiliation: waddle_xmpp::types::Affiliation::Member,
+                role: waddle_xmpp::Role::Participant,
+                affiliation: waddle_xmpp::Affiliation::Member,
             })
             .await
             .expect("occupant");
