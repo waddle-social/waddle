@@ -1,7 +1,11 @@
 use crate::lineage::LineageConfig;
-use crate::{ConnectionGuard, Database, DatabaseError, Row, Rows, Transaction, Value};
+use crate::{
+    ConnectionGuard, Database, DatabaseError, Row, Rows, Transaction, Value, WriteTransaction,
+};
 
-use super::sql::{lineage_table_sql, read_row_sql, LINEAGE_COLUMNS, LINEAGE_FORMAT};
+use super::sql::{
+    lineage_table_sql, read_row_sql, LINEAGE_COLUMNS, LINEAGE_FORMAT, SINGLE_ROW_SQL,
+};
 use super::{DeploymentUuid, LineageError, LineageRecord, LineageUuid};
 
 /// A lineage record successfully attested against the database currently serving the query.
@@ -182,6 +186,23 @@ pub async fn verify_in_transaction(
     verify_via_query(tx, config).await
 }
 
+/// [`verify_in_transaction`] for a synchronous [`Database::write`] closure:
+/// the same statements, in the same order, with the same refusals.
+pub fn verify_in_write_transaction(
+    tx: &mut WriteTransaction<'_, '_>,
+    config: &LineageConfig,
+) -> Result<AttestedLineage, DatabaseError> {
+    let row = tx.query_one(SINGLE_ROW_SQL, ())?;
+    check_single_row(row)?;
+    let row = tx.query_one(&read_row_sql("_lineage"), ())?;
+    let record = decode_record(row)?.ok_or(LineageError::MissingRow)?;
+    verify_deployment_uuid(&record, config)?;
+    Ok(AttestedLineage {
+        lineage_uuid: record.lineage_uuid,
+        deployment_uuid: record.deployment_uuid,
+    })
+}
+
 #[async_trait::async_trait]
 pub(super) trait LineageQuery {
     async fn lineage_query(&mut self, sql: &str, params: Vec<Value>)
@@ -216,19 +237,14 @@ impl LineageQuery for ConnectionGuard {
 /// write a SECOND row into a table already deemed singleton. Both shapes
 /// are typed malformed-table refusals.
 pub(super) async fn ensure_single_row(query: &mut impl LineageQuery) -> Result<(), DatabaseError> {
-    let mut rows = query
-        .lineage_query(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN id = 1 THEN 0 ELSE 1 END), 0) \
-             FROM _lineage",
-            Vec::new(),
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| LineageError::MalformedTable {
-            detail: "lineage row count query returned no row".to_string(),
-        })?;
+    let mut rows = query.lineage_query(SINGLE_ROW_SQL, Vec::new()).await?;
+    check_single_row(rows.next().await?)
+}
+
+fn check_single_row(row: Option<Row>) -> Result<(), DatabaseError> {
+    let row = row.ok_or_else(|| LineageError::MalformedTable {
+        detail: "lineage row count query returned no row".to_string(),
+    })?;
     let count: i64 = row.get(0)?;
     let stray: i64 = row.get(1)?;
     ensure_singleton_shape(count, stray)
@@ -292,7 +308,11 @@ pub(super) async fn read_record(
 ) -> Result<Option<LineageRecord>, DatabaseError> {
     let sql = read_row_sql("_lineage");
     let mut rows = query.lineage_query(&sql, Vec::new()).await?;
-    match rows.next().await? {
+    decode_record(rows.next().await?)
+}
+
+fn decode_record(row: Option<Row>) -> Result<Option<LineageRecord>, DatabaseError> {
+    match row {
         Some(row) => Ok(Some(record_from_row(&row)?)),
         None => Ok(None),
     }

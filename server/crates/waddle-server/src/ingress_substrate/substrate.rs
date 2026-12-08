@@ -1191,6 +1191,21 @@ pub(crate) async fn lock_message_for_child_in_prepared_transaction(
     Ok(rows.next().await.map_err(discard_database_error)?.is_some())
 }
 
+/// [`lock_message_for_child_in_prepared_transaction`] on a synchronous write
+/// closure: the same statement, so it takes the same write lock.
+pub(crate) fn lock_message_for_child_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+) -> Result<bool, IngressSubstrateError> {
+    Ok(tx
+        .query_one(
+            LOCK_MESSAGE_SQLITE,
+            crate::db_params![message_key.to_storage().to_string()],
+        )
+        .map_err(discard_database_error)?
+        .is_some())
+}
+
 #[cfg(test)]
 pub(in crate::ingress_substrate) async fn message_exists(
     tx: &mut EnteredTransaction<'_>,

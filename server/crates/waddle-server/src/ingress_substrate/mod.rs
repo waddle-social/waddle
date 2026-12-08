@@ -30,8 +30,9 @@ pub use authority::{
 };
 pub(crate) use authority::{
     advance_frontier_in_prepared_transaction, flush_checkpoint_in_prepared_transaction,
-    load_envelope_in_prepared_transaction, load_stream_checkpoint_in_prepared_transaction,
-    lookup_wire_binding_in_prepared_transaction, record_room_envelope_in_prepared_transaction,
+    load_envelope_in_prepared_transaction, load_envelope_in_write,
+    load_stream_checkpoint_in_prepared_transaction, lookup_wire_binding_in_prepared_transaction,
+    record_room_envelope_in_prepared_transaction,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -119,9 +120,9 @@ pub use substrate::EPOCH_GUARDED_TABLES;
 pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
     assert_relayed_alias_in_prepared_transaction, insert_sm_ref_in_prepared_transaction,
-    lock_message_for_child_in_prepared_transaction, record_delivery_in_prepared_transaction,
-    record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
-    terminalize_message_in_prepared_transaction,
+    lock_message_for_child_in_prepared_transaction, lock_message_for_child_in_write,
+    record_delivery_in_prepared_transaction, record_message_in_prepared_transaction,
+    resolve_alias_in_prepared_transaction, terminalize_message_in_prepared_transaction,
 };
 pub use waddle_db::ingress_epoch::discard_database_error;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
@@ -135,7 +136,8 @@ pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
 pub use waddle_db::typed_entry::EnteredTransaction;
 pub(crate) use waddle_db::typed_entry::{
     begin_guarded_store_writer_at, begin_ingress_entry_at, begin_unattested_raw_writer,
-    begin_unattested_raw_writer_at, begin_unattested_receipt_writer, open_unattested_gc_writer,
+    begin_unattested_raw_writer_at, begin_unattested_receipt_writer,
+    enter_ingress_write_transaction, open_unattested_gc_writer, record_entry_outcome,
     GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError, IngressEntryRequest,
     IngressEntryTransaction,
 };

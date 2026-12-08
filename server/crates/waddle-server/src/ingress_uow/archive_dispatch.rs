@@ -6,6 +6,7 @@
 use crate::db::Database;
 use crate::db::Row;
 use crate::db::Rows;
+use crate::db::WriteTransaction;
 use crate::ingress_substrate::IngressSubstrateError;
 use jid::{BareJid, FullJid};
 use waddle_xmpp::ingress::MessageKey;
@@ -150,6 +151,27 @@ impl ArchiveDispatchRepository {
             )
             .await?;
         decode_positions(rows).await
+    }
+
+    /// [`Self::positions`] inside a synchronous write closure.
+    pub(crate) fn positions_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        key: MessageKey,
+        receipt: &EffectReceiptKey,
+    ) -> Result<Vec<waddle_xmpp::stream_management::ArchiveDispatchPosition>, IngressUowError> {
+        let mut rows = tx.query(
+            positions_query(),
+            crate::db_params![
+                key.to_storage().to_string(),
+                receipt.kind.to_storage(),
+                receipt.semantic_identity_hash.to_vec()
+            ],
+        )?;
+        let mut positions = Vec::new();
+        while let Some(row) = rows.next_row() {
+            positions.push(decode_dispatch_position(&row)?);
+        }
+        Ok(positions)
     }
 
     pub(crate) async fn positions_pooled(
@@ -317,17 +339,23 @@ async fn decode_positions(
 ) -> Result<Vec<waddle_xmpp::stream_management::ArchiveDispatchPosition>, IngressUowError> {
     let mut positions = Vec::new();
     while let Some(row) = rows.next().await? {
-        let archive: String = row.get(0)?;
-        let ordinal: i64 = row.get(1)?;
-        positions.push(waddle_xmpp::stream_management::ArchiveDispatchPosition {
-            archive: archive
-                .parse()
-                .map_err(|_| IngressUowError::EffectIntentConflict)?,
-            ordinal: ArchiveOrdinal::from_storage(ordinal)
-                .map_err(|_| IngressUowError::EffectIntentConflict)?,
-        });
+        positions.push(decode_dispatch_position(&row)?);
     }
     Ok(positions)
+}
+
+fn decode_dispatch_position(
+    row: &Row,
+) -> Result<waddle_xmpp::stream_management::ArchiveDispatchPosition, IngressUowError> {
+    let archive: String = row.get(0)?;
+    let ordinal: i64 = row.get(1)?;
+    Ok(waddle_xmpp::stream_management::ArchiveDispatchPosition {
+        archive: archive
+            .parse()
+            .map_err(|_| IngressUowError::EffectIntentConflict)?,
+        ordinal: ArchiveOrdinal::from_storage(ordinal)
+            .map_err(|_| IngressUowError::EffectIntentConflict)?,
+    })
 }
 
 /// A receipt's frozen audience is immutable, including the distinction between

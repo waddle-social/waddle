@@ -1,4 +1,5 @@
 //! Transaction-scoped progress beneath an exact recorded delivery obligation.
+use crate::db::WriteTransaction;
 use jid::FullJid;
 use waddle_xmpp::ingress::MessageKey;
 
@@ -29,6 +30,49 @@ impl DeliveryPolicyDiscardReason {
     }
 }
 
+const LOAD_RESOURCES_SQL: &str = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY resource";
+
+fn load_resources_params(message: MessageKey, receipt: &EffectReceiptKey) -> Vec<crate::db::Value> {
+    crate::db_params![
+        message.to_storage().to_string(),
+        receipt.kind.to_storage(),
+        receipt.semantic_identity_hash.to_vec()
+    ]
+}
+
+fn decode_resource(row: &crate::db::Row) -> Result<FullJid, IngressUowError> {
+    let recipient: String = row.get(0)?;
+    recipient
+        .parse()
+        .map_err(|_| IngressUowError::InvalidStoredDeliveryResource)
+}
+
+/// Frozen room-host policy settles only these logical children. It never
+/// fabricates transport delivery rows, send completion, or aggregate receipts.
+fn no_transport_children_of(
+    envelope: Option<crate::ingress_substrate::MessageEnvelope>,
+) -> Vec<(EffectReceiptKey, FullJid)> {
+    let Some(envelope) = envelope else {
+        return Vec::new();
+    };
+    let Some(manifest) = envelope.room_manifest() else {
+        return Vec::new();
+    };
+    manifest
+        .children
+        .iter()
+        .filter(|child| {
+            child.disposition == RoomManifestChildDisposition::HostRoomCopyRequiresNoTransport
+        })
+        .filter_map(|child| {
+            child
+                .target
+                .as_ref()
+                .map(|target| (child.receipt.clone(), target.clone()))
+        })
+        .collect()
+}
+
 impl DeliveryProgressRepository {
     pub(crate) async fn load(
         tx: &mut IngressUowTransaction<'_>,
@@ -38,29 +82,38 @@ impl DeliveryProgressRepository {
         let mut recipients;
         {
             let transaction = tx.transaction_mut();
-            let sql = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY resource";
             let mut rows = transaction
-                .query(
-                    sql,
-                    crate::db_params![
-                        message.to_storage().to_string(),
-                        receipt.kind.to_storage(),
-                        receipt.semantic_identity_hash.to_vec()
-                    ],
-                )
+                .query(LOAD_RESOURCES_SQL, load_resources_params(message, receipt))
                 .await?;
             recipients = Vec::new();
             while let Some(row) = rows.next().await? {
-                let recipient: String = row.get(0)?;
-                recipients.push(
-                    recipient
-                        .parse()
-                        .map_err(|_| IngressUowError::InvalidStoredDeliveryResource)?,
-                );
+                recipients.push(decode_resource(&row)?);
             }
             drop(rows);
         }
         for (policy_receipt, target) in Self::no_transport_children(tx, message).await? {
+            if &policy_receipt == receipt {
+                recipients.push(target);
+            }
+        }
+        recipients.sort();
+        recipients.dedup();
+        Ok(recipients)
+    }
+
+    /// [`Self::load`] inside a synchronous write closure.
+    pub(crate) fn load_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message: MessageKey,
+        receipt: &EffectReceiptKey,
+    ) -> Result<Vec<FullJid>, IngressUowError> {
+        let mut rows = tx.query(LOAD_RESOURCES_SQL, load_resources_params(message, receipt))?;
+        let mut recipients = Vec::new();
+        while let Some(row) = rows.next_row() {
+            recipients.push(decode_resource(&row)?);
+        }
+        let envelope = super::CanonicalMessageRepository::load_envelope_in_write(tx, message)?;
+        for (policy_receipt, target) in no_transport_children_of(envelope) {
             if &policy_receipt == receipt {
                 recipients.push(target);
             }
@@ -126,32 +179,12 @@ impl DeliveryProgressRepository {
         Ok(progress)
     }
 
-    /// Frozen room-host policy settles only these logical children. It never
-    /// fabricates transport delivery rows, send completion, or aggregate receipts.
     async fn no_transport_children(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
     ) -> Result<Vec<(EffectReceiptKey, FullJid)>, IngressUowError> {
-        let Some(envelope) = super::CanonicalMessageRepository::load_envelope(tx, message).await?
-        else {
-            return Ok(Vec::new());
-        };
-        let Some(manifest) = envelope.room_manifest() else {
-            return Ok(Vec::new());
-        };
-        Ok(manifest
-            .children
-            .iter()
-            .filter(|child| {
-                child.disposition == RoomManifestChildDisposition::HostRoomCopyRequiresNoTransport
-            })
-            .filter_map(|child| {
-                child
-                    .target
-                    .as_ref()
-                    .map(|target| (child.receipt.clone(), target.clone()))
-            })
-            .collect())
+        let envelope = super::CanonicalMessageRepository::load_envelope(tx, message).await?;
+        Ok(no_transport_children_of(envelope))
     }
 
     pub(crate) async fn record(

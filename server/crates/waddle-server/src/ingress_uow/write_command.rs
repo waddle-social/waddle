@@ -1,0 +1,207 @@
+//! Ingress commands that run as one synchronous closure on the tenant's
+//! writer thread.
+//!
+//! [`IngressUnitOfWork::write_command`] is the closure counterpart of
+//! [`IngressUnitOfWork::begin_with_timeouts`]: it performs the same entry
+//! (the epoch lock first, a refusal of an epoch this binary does not
+//! implement, then the lineage attestation for a durable database) and the
+//! same entry telemetry, but inside `Database::write`. The writer thread is
+//! therefore held only for the command's own statements and never across an
+//! await.
+use std::future::Future;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use waddle_db::TxSite;
+use waddle_xmpp::ingress::ProtocolEpoch;
+use waddle_xmpp::telemetry::attributes::{IngressEntryAuthorityKind, IngressEntryOutcome};
+use waddle_xmpp::telemetry::authority::record_ingress_entry;
+
+use super::{IngressLineage, IngressUnitOfWork, IngressUowError};
+use crate::db::{lineage, DatabaseError, WriteTransaction};
+use crate::ingress_substrate::{
+    enter_ingress_write_transaction, record_entry_outcome, IngressEntryError,
+};
+
+/// The command has not started; the writer thread has not reached it.
+const QUEUED: u8 = 0;
+/// The writer thread started the command.
+const ENTERED: u8 = 1;
+/// The caller's acquisition deadline passed first; the command must not run.
+const WITHDRAWN: u8 = 2;
+
+/// How a command that returned a value ends its transaction.
+#[derive(Debug)]
+pub enum Settle<T> {
+    /// Commit the transaction and return the value.
+    Commit(T),
+    /// Roll the transaction back and still return the value, for a command
+    /// whose normal outcome is "nothing was written".
+    Rollback(T),
+}
+
+/// A command's view of its entered transaction.
+pub struct IngressWrite<'t, 'a, 'b> {
+    tx: &'t mut WriteTransaction<'a, 'b>,
+    protocol_epoch: ProtocolEpoch,
+    lineage: IngressLineage,
+}
+
+impl<'a, 'b> IngressWrite<'_, 'a, 'b> {
+    /// The protocol epoch locked at the start of the command.
+    pub fn protocol_epoch(&self) -> ProtocolEpoch {
+        self.protocol_epoch
+    }
+
+    /// The lineage attestation verified on this same transaction.
+    pub fn lineage(&self) -> &IngressLineage {
+        &self.lineage
+    }
+
+    /// The transaction for the command's own statements. Raw SQL stays
+    /// confined to ingress repositories, as for [`super::IngressUowTransaction`].
+    pub(crate) fn transaction_mut(&mut self) -> &mut WriteTransaction<'a, 'b> {
+        self.tx
+    }
+
+    /// The transaction for statements of a test suite outside this crate.
+    #[cfg(feature = "test-support")]
+    pub fn test_transaction_mut(&mut self) -> &mut WriteTransaction<'a, 'b> {
+        self.tx
+    }
+}
+
+/// Why a command's closure did not commit.
+enum Refusal<T> {
+    /// The command, the entry or the commit failed.
+    Failed(IngressUowError),
+    /// The command asked for a rollback and returned this value.
+    RolledBack(T),
+}
+
+impl<T> From<DatabaseError> for Refusal<T> {
+    fn from(error: DatabaseError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl<T> From<IngressUowError> for Refusal<T> {
+    fn from(error: IngressUowError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl IngressUnitOfWork {
+    /// Run `command` as one write transaction on the writer thread.
+    ///
+    /// `acquisition` bounds the wait for the writer, like the lock bound of
+    /// [`Self::begin_with_timeouts`]: when it passes before the writer starts
+    /// the command, the command never runs and the answer is
+    /// [`IngressUowError::Timeout`]. Once the writer has started it, the
+    /// command runs to completion even if this future is dropped.
+    ///
+    /// The transaction commits when the command returns
+    /// [`Settle::Commit`], and rolls back on [`Settle::Rollback`], on an
+    /// error and on a panic (reported as a database error). The command
+    /// must not block on anything but the database.
+    ///
+    /// Reported as a write transaction at the call site of the caller.
+    #[track_caller]
+    pub fn write_command<T, F>(
+        &self,
+        acquisition: Duration,
+        command: F,
+    ) -> impl Future<Output = Result<T, IngressUowError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IngressWrite<'_, '_, '_>) -> Result<Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        self.write_command_at(TxSite::caller(), acquisition, command)
+    }
+
+    /// [`Self::write_command`] for a call site captured by a wrapper.
+    pub async fn write_command_at<T, F>(
+        &self,
+        site: TxSite,
+        acquisition: Duration,
+        command: F,
+    ) -> Result<T, IngressUowError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IngressWrite<'_, '_, '_>) -> Result<Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        let requested = Instant::now();
+        // A private in-memory SQLite database is ephemeral by the server's own
+        // lineage classification (nothing survives the process, so there is
+        // no lineage row to attest); every durable database must attest.
+        let attest = !self.db.is_in_memory_sqlite();
+        let config = self.lineage.clone();
+        let state = Arc::new(AtomicU8::new(QUEUED));
+        let started = Arc::clone(&state);
+        let write = self.db.write_at(site, move |tx| {
+            if started
+                .compare_exchange(QUEUED, ENTERED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err(Refusal::Failed(IngressUowError::Timeout));
+            }
+            let entered = enter_ingress_write_transaction(tx);
+            record_entry_outcome(requested, &entered);
+            let protocol_epoch = entered.map_err(IngressUowError::from)?;
+            let lineage = if attest {
+                let verified = lineage::verify_in_write_transaction(tx, &config)
+                    .map_err(IngressUowError::Lineage)?;
+                IngressLineage::Attested(verified)
+            } else {
+                IngressLineage::Ephemeral
+            };
+            let mut write = IngressWrite {
+                tx,
+                protocol_epoch,
+                lineage,
+            };
+            match command(&mut write)? {
+                Settle::Commit(value) => Ok(value),
+                Settle::Rollback(value) => Err(Refusal::RolledBack(value)),
+            }
+        });
+        tokio::pin!(write);
+        let outcome = tokio::select! {
+            biased;
+            outcome = &mut write => outcome,
+            () = tokio::time::sleep(acquisition) => {
+                if state
+                    .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    record_entry_outcome::<()>(
+                        requested,
+                        &Err(IngressEntryError::AcquisitionTimeout),
+                    );
+                    return Err(IngressUowError::Timeout);
+                }
+                write.await
+            }
+        };
+        match outcome {
+            Ok(value) | Err(Refusal::RolledBack(value)) => Ok(value),
+            Err(Refusal::Failed(error)) => {
+                if state.load(Ordering::Acquire) == QUEUED {
+                    // The writer never reached the command: acquiring the
+                    // transaction itself failed.
+                    record_ingress_entry(
+                        IngressEntryAuthorityKind::Unattested,
+                        IngressEntryOutcome::Failed,
+                        requested.elapsed(),
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+}

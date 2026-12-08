@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use super::{
-    adopt_if_matched, enroll, ensure_table, verify, AdoptOutcome, DeploymentUuid, LineageError,
-    LineageUuid,
+    adopt_if_matched, enroll, ensure_table, verify, verify_in_write_transaction, AdoptOutcome,
+    DeploymentUuid, LineageError, LineageUuid,
 };
 use crate::lineage::LineageConfig;
 use crate::{Database, DatabaseError};
@@ -410,6 +410,66 @@ async fn sqlite_rejects_single_row_with_wrong_id() {
                 .await
                 .expect_err("enroll refuses")
         ),
+        LineageError::MalformedTable { .. }
+    ));
+}
+
+/// The synchronous attestation inside a write closure refuses exactly what the
+/// asynchronous one refuses, with the same typed errors, and attests the same
+/// record.
+#[tokio::test]
+async fn write_closure_attestation_matches_the_async_attestation() {
+    let mismatch = LineageConfig {
+        deployment_uuid: Some(
+            DeploymentUuid::from_str("018f47b2-4b2e-7a3a-9a4c-52a5a6a90002")
+                .expect("valid mismatch UUID"),
+        ),
+        action: None,
+    };
+    let db = Database::in_memory("lineage-write-parity")
+        .await
+        .expect("open sqlite database");
+
+    // No row yet.
+    ensure_table(&db).await.expect("bootstrap lineage table");
+    let in_write =
+        |config: LineageConfig| db.write(move |tx| verify_in_write_transaction(tx, &config));
+    assert_eq!(
+        lineage_error(in_write(configured()).await.expect_err("missing row")),
+        LineageError::MissingRow
+    );
+
+    let enrolled = enroll(&db, &configured()).await.expect("enroll lineage");
+    assert_eq!(
+        in_write(configured()).await.expect("attests"),
+        enrolled,
+        "the same record"
+    );
+    assert!(matches!(
+        lineage_error(in_write(mismatch).await.expect_err("mismatch")),
+        LineageError::DeploymentUuidMismatch { .. }
+    ));
+    assert!(matches!(
+        lineage_error(in_write(unconfigured()).await.expect_err("unconfigured")),
+        LineageError::DeploymentUuidUnconfigured { .. }
+    ));
+
+    // A second row is a malformed singleton, whichever path reads it.
+    db.execute("DROP TABLE _lineage").await.expect("drop");
+    db.execute(
+        "CREATE TABLE _lineage (id INTEGER, format INTEGER NOT NULL, lineage_uuid TEXT NOT NULL, deployment_uuid TEXT NOT NULL, stamped_at TEXT NOT NULL DEFAULT (datetime('now')))",
+    )
+    .await
+    .expect("create constraint-free lineage table");
+    for _ in 0..2 {
+        db.execute(
+            "INSERT INTO _lineage (id, format, lineage_uuid, deployment_uuid) VALUES (1, 1, '018f47b2-4b2e-7a3a-9a4c-52a5a6a90001', '018f47b2-4b2e-7a3a-9a4c-52a5a6a90001')",
+        )
+        .await
+        .expect("insert duplicate lineage row");
+    }
+    assert!(matches!(
+        lineage_error(in_write(configured()).await.expect_err("two rows")),
         LineageError::MalformedTable { .. }
     ));
 }

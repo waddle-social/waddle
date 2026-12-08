@@ -1,5 +1,5 @@
 pub use super::extension_grants::ExtensionGrantRepository;
-use crate::db::Transaction;
+use crate::db::{Row, Transaction, WriteTransaction};
 use crate::inbox::InboxTxError;
 use crate::ingress::EffectReceiptKey;
 use crate::ingress_substrate::EnteredTransaction;
@@ -205,6 +205,19 @@ impl CanonicalMessageRepository {
             })
     }
 
+    /// [`Self::lock`] inside a synchronous write closure.
+    pub(crate) fn lock_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<bool, IngressUowError> {
+        ingress_substrate::lock_message_for_child_in_write(tx, message_key).map_err(|error| {
+            match error {
+                ingress_substrate::IngressSubstrateError::Timeout => IngressUowError::Timeout,
+                other => other.into(),
+            }
+        })
+    }
+
     /// Check durable terminal state without taking the canonical row lock.
     pub async fn is_terminal(
         transaction: &mut IngressUowTransaction<'_>,
@@ -285,6 +298,14 @@ impl CanonicalMessageRepository {
         ingress_substrate::load_envelope_in_prepared_transaction(tx, message_key)
             .await
             .map_err(Into::into)
+    }
+
+    /// [`Self::load_envelope`] inside a synchronous write closure.
+    pub(crate) fn load_envelope_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<Option<MessageEnvelope>, IngressUowError> {
+        ingress_substrate::load_envelope_in_write(tx, message_key).map_err(Into::into)
     }
 
     /// Read the original acceptance time while holding the canonical lock.
@@ -698,6 +719,20 @@ impl SmIngressStreamRepository {
     }
 }
 
+const CONTAINS_RECEIPT_SQL: &str = "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?";
+
+fn contains_receipt_params(
+    message_key: MessageKey,
+    kind: EffectReceiptKind,
+    hash: &[u8; 32],
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        message_key.to_storage().to_string(),
+        kind.to_storage(),
+        hash.to_vec()
+    ]
+}
+
 /// Repository for completed durable and post-commit ingress effects.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EffectReceiptRepository;
@@ -709,19 +744,29 @@ impl EffectReceiptRepository {
         kind: EffectReceiptKind,
         hash: &[u8; 32],
     ) -> Result<bool, IngressUowError> {
-        let sql = "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?".to_owned();
         let mut rows = transaction
             .transaction_mut()
             .query(
-                &sql,
-                crate::db_params![
-                    message_key.to_storage().to_string(),
-                    kind.to_storage(),
-                    hash.to_vec()
-                ],
+                CONTAINS_RECEIPT_SQL,
+                contains_receipt_params(message_key, kind, hash),
             )
             .await?;
         Ok(rows.next().await?.is_some())
+    }
+
+    /// [`Self::contains`] inside a synchronous write closure.
+    pub(crate) fn contains_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        kind: EffectReceiptKind,
+        hash: &[u8; 32],
+    ) -> Result<bool, IngressUowError> {
+        Ok(tx
+            .query_one(
+                CONTAINS_RECEIPT_SQL,
+                contains_receipt_params(message_key, kind, hash),
+            )?
+            .is_some())
     }
 
     pub async fn record_receipt(
@@ -856,9 +901,11 @@ impl EffectIntentRepository {
         message_key: MessageKey,
     ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
         let tx = transaction.transaction_mut();
-        let sql = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
         let mut rows = tx
-            .query(sql, crate::db_params![message_key.to_storage().to_string()])
+            .query(
+                INTENT_MESSAGE_EXISTS_SQL,
+                crate::db_params![message_key.to_storage().to_string()],
+            )
             .await?;
         if rows.next().await?.is_none() {
             return Err(IngressUowError::EffectIntentMessageMissing);
@@ -869,6 +916,31 @@ impl EffectIntentRepository {
             .into_iter()
             .map(|row| row.intent)
             .collect())
+    }
+
+    /// [`Self::load`] inside a synchronous write closure.
+    pub(crate) fn load_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
+        if tx
+            .query_one(
+                INTENT_MESSAGE_EXISTS_SQL,
+                crate::db_params![message_key.to_storage().to_string()],
+            )?
+            .is_none()
+        {
+            return Err(IngressUowError::EffectIntentMessageMissing);
+        }
+        let mut rows = tx.query(
+            LOAD_EFFECTS_SQL,
+            crate::db_params![message_key.to_storage().to_string()],
+        )?;
+        let mut intents = Vec::new();
+        while let Some(row) = rows.next_row() {
+            intents.push(decode_effect(&row)?.intent);
+        }
+        Ok(intents)
     }
 
     pub async fn reconcile(
@@ -987,37 +1059,46 @@ fn canonical_effects(
     Ok(canonical.into_values().collect())
 }
 
+const INTENT_MESSAGE_EXISTS_SQL: &str = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
+const LOAD_EFFECTS_SQL: &str = "SELECT kind, semantic_identity_hash, CAST(effect_ordinal AS TEXT), payload_version, payload FROM ingress_effect_intents WHERE message_key = ? ORDER BY effect_ordinal";
+
 async fn load_effects(
     transaction: &mut Transaction<'_>,
     message_key: MessageKey,
 ) -> Result<Vec<RecordedEffect>, IngressUowError> {
-    let sql = "SELECT kind, semantic_identity_hash, CAST(effect_ordinal AS TEXT), payload_version, payload FROM ingress_effect_intents WHERE message_key = ? ORDER BY effect_ordinal";
     let mut rows = transaction
-        .query(sql, crate::db_params![message_key.to_storage().to_string()])
+        .query(
+            LOAD_EFFECTS_SQL,
+            crate::db_params![message_key.to_storage().to_string()],
+        )
         .await?;
     let mut recorded = Vec::new();
     while let Some(row) = rows.next().await? {
-        let kind =
-            i32::try_from(row.get::<i64>(0)?).map_err(|_| IngressUowError::EffectIntentConflict)?;
-        let hash: Vec<u8> = row.get(1)?;
-        let ordinal: String = row.get(2)?;
-        let version: i64 = row.get(3)?;
-        let payload: Vec<u8> = row.get(4)?;
-        if version != 1 {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        let intent = IngressEffectIntent::decode_v1(kind, &payload)?;
-        if hash.as_slice() != semantic_identity_hash(&intent) {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        recorded.push(RecordedEffect {
-            ordinal: ordinal
-                .parse()
-                .map_err(|_| IngressUowError::EffectIntentConflict)?,
-            intent,
-        });
+        recorded.push(decode_effect(&row)?);
     }
     Ok(recorded)
+}
+
+fn decode_effect(row: &Row) -> Result<RecordedEffect, IngressUowError> {
+    let kind =
+        i32::try_from(row.get::<i64>(0)?).map_err(|_| IngressUowError::EffectIntentConflict)?;
+    let hash: Vec<u8> = row.get(1)?;
+    let ordinal: String = row.get(2)?;
+    let version: i64 = row.get(3)?;
+    let payload: Vec<u8> = row.get(4)?;
+    if version != 1 {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    let intent = IngressEffectIntent::decode_v1(kind, &payload)?;
+    if hash.as_slice() != semantic_identity_hash(&intent) {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    Ok(RecordedEffect {
+        ordinal: ordinal
+            .parse()
+            .map_err(|_| IngressUowError::EffectIntentConflict)?,
+        intent,
+    })
 }
 
 fn compare_effects<'a>(

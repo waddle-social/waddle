@@ -7,7 +7,7 @@ use thiserror::Error;
 use waddle_xmpp::ingress::ProtocolEpoch;
 
 use crate::ingress_retry::{is_database_timeout, DatabaseCause, DbRetryClass};
-use crate::{DatabaseError, Transaction};
+use crate::{DatabaseError, Row, Transaction, WriteTransaction};
 
 const READ_EPOCH_SQLITE: &str = r#"SELECT epoch FROM ingress_protocol_epoch WHERE id = 1 "#;
 
@@ -130,14 +130,26 @@ pub async fn acquire_epoch_lock_first(
 ) -> Result<ProtocolEpoch, IngressSubstrateError> {
     read_live_epoch_for_share(tx)
         .await
-        .map_err(|error| match error {
-            EpochLockError::Database(error) => discard_database_error(error),
-            EpochLockError::MissingRow => IngressSubstrateError::Database {
-                retry_class: DbRetryClass::NotRetryable,
-                cause: None,
-            },
-            EpochLockError::UnsupportedLiveEpoch => IngressSubstrateError::UnsupportedLiveEpoch,
-        })
+        .map_err(epoch_lock_refusal)
+}
+
+/// [`acquire_epoch_lock_first`] for a synchronous [`Database::write`](crate::Database::write)
+/// closure: the same statement and the same refusals.
+pub fn acquire_epoch_lock_first_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<ProtocolEpoch, IngressSubstrateError> {
+    read_live_epoch_for_share_in_write(tx).map_err(epoch_lock_refusal)
+}
+
+fn epoch_lock_refusal(error: EpochLockError) -> IngressSubstrateError {
+    match error {
+        EpochLockError::Database(error) => discard_database_error(error),
+        EpochLockError::MissingRow => IngressSubstrateError::Database {
+            retry_class: DbRetryClass::NotRetryable,
+            cause: None,
+        },
+        EpochLockError::UnsupportedLiveEpoch => IngressSubstrateError::UnsupportedLiveEpoch,
+    }
 }
 
 pub async fn acquire_supported_epoch_lock_first(
@@ -157,10 +169,21 @@ pub async fn read_live_epoch_for_share(
         .query(READ_EPOCH_SQLITE, ())
         .await
         .map_err(EpochLockError::Database)?;
-    let live_epoch: i64 = rows
-        .next()
-        .await
-        .map_err(EpochLockError::Database)?
+    decode_live_epoch(rows.next().await.map_err(EpochLockError::Database)?)
+}
+
+/// [`read_live_epoch_for_share`] on a synchronous write closure.
+pub fn read_live_epoch_for_share_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<ProtocolEpoch, EpochLockError> {
+    decode_live_epoch(
+        tx.query_one(READ_EPOCH_SQLITE, ())
+            .map_err(EpochLockError::Database)?,
+    )
+}
+
+fn decode_live_epoch(row: Option<Row>) -> Result<ProtocolEpoch, EpochLockError> {
+    let live_epoch: i64 = row
         .ok_or(EpochLockError::MissingRow)?
         .get(0)
         .map_err(EpochLockError::Database)?;
