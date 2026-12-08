@@ -1652,6 +1652,18 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func publishFeedPost(communityJid: String, post: WaddleFeedPost) async throws  -> WaddleFeedEntry
 
     /**
+     * Publish `image` as the avatar or banner of the Space `node` on the
+     * spaces service `service`. Only the Space's owner may; the server
+     * refuses anyone else and refuses a URL it does not accept.
+     */
+    func publishSpaceImage(service: String, node: String, kind: WaddleSpaceImageKind, image: WaddleSpaceImage) async throws
+
+    /**
+     * Remove the avatar or banner of the Space `node` on `service`.
+     */
+    func retractSpaceImage(service: String, node: String, kind: WaddleSpaceImageKind) async throws
+
+    /**
      * The account's stored presence mode from its own
      * `urn:waddle:status-preference:0` PEP node; `Automatic` when none is
      * stored. Errors (not connected, timeout, other stanza errors) let
@@ -5108,6 +5120,48 @@ open func publishFeedPost(communityJid: String, post: WaddleFeedPost)async throw
             completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeWaddleFeedEntry_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Publish `image` as the avatar or banner of the Space `node` on the
+     * spaces service `service`. Only the Space's owner may; the server
+     * refuses anyone else and refuses a URL it does not accept.
+     */
+open func publishSpaceImage(service: String, node: String, kind: WaddleSpaceImageKind, image: WaddleSpaceImage)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_publish_space_image(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(service),FfiConverterString.lower(node),FfiConverterTypeWaddleSpaceImageKind_lower(kind),FfiConverterTypeWaddleSpaceImage_lower(image)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Remove the avatar or banner of the Space `node` on `service`.
+     */
+open func retractSpaceImage(service: String, node: String, kind: WaddleSpaceImageKind)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_retract_space_image(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(service),FfiConverterString.lower(node),FfiConverterTypeWaddleSpaceImageKind_lower(kind)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -15344,6 +15398,77 @@ public func FfiConverterTypeWaddleSpaceAddress_lower(_ value: WaddleSpaceAddress
 
 
 /**
+ * An uploaded image to publish as a Space's avatar or banner.
+ */
+public struct WaddleSpaceImage: Equatable, Hashable {
+    public var url: String
+    public var contentType: String
+    public var bytes: UInt32
+    /**
+     * Hex SHA-1 of the image.
+     */
+    public var id: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(url: String, contentType: String, bytes: UInt32,
+        /**
+         * Hex SHA-1 of the image.
+         */id: String) {
+        self.url = url
+        self.contentType = contentType
+        self.bytes = bytes
+        self.id = id
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleSpaceImage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleSpaceImage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleSpaceImage {
+        return
+            try WaddleSpaceImage(
+                url: FfiConverterString.read(from: &buf),
+                contentType: FfiConverterString.read(from: &buf),
+                bytes: FfiConverterUInt32.read(from: &buf),
+                id: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleSpaceImage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.contentType, into: &buf)
+        FfiConverterUInt32.write(value.bytes, into: &buf)
+        FfiConverterString.write(value.id, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceImage_lift(_ buf: RustBuffer) throws -> WaddleSpaceImage {
+    return try FfiConverterTypeWaddleSpaceImage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceImage_lower(_ value: WaddleSpaceImage) -> RustBuffer {
+    return FfiConverterTypeWaddleSpaceImage.lower(value)
+}
+
+
+/**
  * One XEP-0359 `<stanza-id/>` entry. Mirrors the core `StanzaId`
  * shape: `by` is required by XEP-0359 and always present.
  */
@@ -21992,6 +22117,76 @@ public func FfiConverterTypeWaddleSetRoomNotificationModeOutcome_lower(_ value: 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Which of a Space's two images.
+ */
+
+public enum WaddleSpaceImageKind: Equatable, Hashable {
+
+    case avatar
+    case banner
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleSpaceImageKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleSpaceImageKind: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleSpaceImageKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleSpaceImageKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .avatar
+
+        case 2: return .banner
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleSpaceImageKind, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .avatar:
+            writeInt(&buf, Int32(1))
+
+
+        case .banner:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceImageKind_lift(_ buf: RustBuffer) throws -> WaddleSpaceImageKind {
+    return try FfiConverterTypeWaddleSpaceImageKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceImageKind_lower(_ value: WaddleSpaceImageKind) -> RustBuffer {
+    return FfiConverterTypeWaddleSpaceImageKind.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Space pubsub roster role (`urn:waddle:admin:spaces:*`).
  */
 
@@ -26402,6 +26597,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_feed_post() != 24875) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_space_image() != 7337) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_retract_space_image() != 21986) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_status_preference() != 15536) {

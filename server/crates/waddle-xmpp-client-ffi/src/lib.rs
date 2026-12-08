@@ -41,6 +41,7 @@ mod safety_scores;
 mod send_outcome;
 mod services;
 mod social_feed;
+mod space_images;
 mod stanza;
 mod status_preference;
 mod sticker_verbs;
