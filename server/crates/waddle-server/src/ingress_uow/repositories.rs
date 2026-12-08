@@ -380,17 +380,20 @@ impl CanonicalMessageRepository {
         message_key: MessageKey,
     ) -> Result<bool, IngressUowError> {
         let tx = transaction.transaction_mut();
-        let sql = {
-            "SELECT 1 FROM ingress_messages WHERE message_key = ? AND terminal_at IS NOT NULL"
-                .to_owned()
-        };
         let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![message_key.to_storage().to_string()],
-            )
+            .query(IS_TERMINAL_SQL, message_key_params(message_key))
             .await?;
         Ok(rows.next().await?.is_some())
+    }
+
+    /// [`Self::is_terminal`] inside a synchronous write closure.
+    pub(crate) fn is_terminal_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<bool, IngressUowError> {
+        Ok(tx
+            .query_one(IS_TERMINAL_SQL, message_key_params(message_key))?
+            .is_some())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -797,6 +800,30 @@ impl SmIngressRepository {
         }
         Ok(deleted)
     }
+}
+
+const IS_TERMINAL_SQL: &str =
+    "SELECT 1 FROM ingress_messages WHERE message_key = ? AND terminal_at IS NOT NULL";
+
+const RECEIPT_KEYS_SQL: &str =
+    "SELECT kind, semantic_identity_hash FROM ingress_effect_receipts WHERE message_key = ?";
+
+fn message_key_params(message_key: MessageKey) -> Vec<crate::db::Value> {
+    crate::db_params![message_key.to_storage().to_string()]
+}
+
+fn decode_receipt_key(row: &Row) -> Result<EffectReceiptKey, IngressUowError> {
+    let kind: i64 = row.get(0)?;
+    let hash: Vec<u8> = row.get(1)?;
+    let semantic_identity_hash: [u8; 32] = hash
+        .try_into()
+        .map_err(|_| IngressUowError::InvalidStoredReceiptHash)?;
+    Ok(EffectReceiptKey {
+        kind: EffectReceiptKind::from_storage(
+            i32::try_from(kind).map_err(|_| IngressUowError::InvalidStoredReceiptHash)?,
+        ),
+        semantic_identity_hash,
+    })
 }
 
 const LOOKUP_REF_SQL: &str =
@@ -1212,30 +1239,26 @@ impl EffectReceiptRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<Vec<EffectReceiptKey>, IngressUowError> {
-        let sql = {
-            "SELECT kind, semantic_identity_hash FROM ingress_effect_receipts WHERE message_key = ?"
-                .to_owned()
-        };
         let mut rows = transaction
             .transaction_mut()
-            .query(
-                &sql,
-                crate::db_params![message_key.to_storage().to_string()],
-            )
+            .query(RECEIPT_KEYS_SQL, message_key_params(message_key))
             .await?;
         let mut keys = Vec::new();
         while let Some(row) = rows.next().await? {
-            let kind: i64 = row.get(0)?;
-            let hash: Vec<u8> = row.get(1)?;
-            let semantic_identity_hash: [u8; 32] = hash
-                .try_into()
-                .map_err(|_| IngressUowError::InvalidStoredReceiptHash)?;
-            keys.push(EffectReceiptKey {
-                kind: EffectReceiptKind::from_storage(
-                    i32::try_from(kind).map_err(|_| IngressUowError::InvalidStoredReceiptHash)?,
-                ),
-                semantic_identity_hash,
-            });
+            keys.push(decode_receipt_key(&row)?);
+        }
+        Ok(keys)
+    }
+
+    /// [`Self::keys`] inside a synchronous write closure.
+    pub(crate) fn keys_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<Vec<EffectReceiptKey>, IngressUowError> {
+        let mut rows = tx.query(RECEIPT_KEYS_SQL, message_key_params(message_key))?;
+        let mut keys = Vec::new();
+        while let Some(row) = rows.next_row() {
+            keys.push(decode_receipt_key(&row)?);
         }
         Ok(keys)
     }

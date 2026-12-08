@@ -46,7 +46,9 @@ pub(crate) use projections::ProjectionRepository;
 mod remote_recipients;
 pub(crate) use remote_recipients::{RecipientAssertion, RemoteRecipientRepository};
 mod settlement;
-pub(crate) use settlement::{settle_recorded, settle_recorded_in_write};
+#[cfg(test)]
+pub(crate) use settlement::settle_recorded;
+pub(crate) use settlement::settle_recorded_in_write;
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 mod write_command;
@@ -195,21 +197,6 @@ impl IngressUnitOfWork {
         &self,
     ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
         self.begin_inner(TxSite::caller(), None, IngressEntryAcquisition::Deferred)
-    }
-
-    /// Fresh source rediscovery must see parents committed after an earlier
-    /// read, even when the pool/server defaults to repeatable-read isolation.
-    #[track_caller]
-    pub(crate) fn begin_read_committed_with_timeouts(
-        &self,
-        lock: Duration,
-        statement: Duration,
-    ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
-        self.begin_inner(
-            TxSite::caller(),
-            Some((lock, statement)),
-            IngressEntryAcquisition::WriterDefault,
-        )
     }
 
     /// `bounds` is `(lock, statement)`: the lock bound is also the deadline

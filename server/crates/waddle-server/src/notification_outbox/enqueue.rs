@@ -127,6 +127,7 @@ impl NotificationOutboxStore {
 
     /// A new retract owns its own receipt while sharing the first alert's custody.
     /// Keep the incoming archive authority outside this scheduling-only resolution.
+    #[cfg(test)]
     pub(crate) async fn candidate_for_lineage_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
@@ -148,8 +149,7 @@ impl NotificationOutboxStore {
         )
     }
 
-    /// [`Self::candidate_for_lineage_in_transaction`] inside a synchronous
-    /// write closure.
+    /// Resolve the scheduling candidate inside a synchronous write closure.
     pub(crate) fn candidate_for_lineage_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         candidate: &NotificationCandidate,

@@ -7,7 +7,7 @@ use crate::ingress_uow::DeliveryProgressRepository;
 use crate::ingress_uow::EffectReceiptRepository;
 use crate::ingress_uow::{
     run_with_retry, CanonicalMessageRepository, DbRetryClass, EffectIntentRepository,
-    IngressUowError, IngressUowTransaction, ReconcileVerdict,
+    IngressUowError, ReconcileVerdict,
 };
 use crate::server::routes::interpret::effects::PlanFailure;
 use crate::server::routes::interpret::effects::PlanSuppressionPolicy;
@@ -33,7 +33,6 @@ pub use implementation::commit_submission;
 pub(super) use implementation::live_recipient_delegated;
 #[cfg(test)]
 use implementation::missing_planned_archive_authority;
-pub(crate) use implementation::reconcile_invitation_delivery_receipts;
 #[cfg(feature = "test-support")]
 pub(crate) use implementation::reconcile_invitation_delivery_receipts_in_write;
 pub use implementation::IngressCommitFailure;
