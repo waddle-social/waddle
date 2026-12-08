@@ -1,5 +1,6 @@
 //! Tie dispatch to the archive position committed with its frozen obligations.
 
+use crate::db::WriteTransaction;
 use crate::server::routes::interpret::Deps;
 use crate::server::routes::interpret::SmIngressAppendContext;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -84,6 +85,28 @@ pub(super) async fn record(
     ordinal: ArchiveOrdinal,
     intents: &[IngressEffectIntent],
 ) -> Result<(), IngressUowError> {
+    let obligations = obligations(archive, message, intents)?;
+    ArchiveDispatchRepository::record(tx, key, archive, ordinal, &obligations).await
+}
+
+/// [`record`] inside a synchronous write closure.
+pub(super) fn record_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    ordinal: ArchiveOrdinal,
+    intents: &[IngressEffectIntent],
+) -> Result<(), IngressUowError> {
+    let obligations = obligations(archive, message, intents)?;
+    ArchiveDispatchRepository::record_in_write(tx, key, archive, ordinal, &obligations)
+}
+
+fn obligations(
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    intents: &[IngressEffectIntent],
+) -> Result<Vec<ArchiveDispatchObligation>, IngressUowError> {
     let mut obligations = Vec::new();
     for intent in intents {
         let targets = targets(intent, archive, message);
@@ -96,7 +119,7 @@ pub(super) async fn record(
             target,
         }));
     }
-    ArchiveDispatchRepository::record(tx, key, archive, ordinal, &obligations).await
+    Ok(obligations)
 }
 
 fn targets(

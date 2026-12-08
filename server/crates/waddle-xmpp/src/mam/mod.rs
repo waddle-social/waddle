@@ -19,10 +19,10 @@ pub mod storage;
 
 pub use storage::executor_ops;
 pub use storage::{
-    lock_archive_sequence, query_archive, store_archived_message, ArchiveExpectation,
-    InMemoryMamStorage, MamArchiveKind, MamRow, MamSql, MamSqlError, MamSqlExecutor, MamStorage,
-    MamStorageError, MamTxStoreError, MamTxStoreOutcome, MamValue, StoreOutcome, TenantMamStorage,
-    TerminalTombstoneOutcome,
+    lock_archive_sequence, query_archive, store_archived_message, store_archived_message_sync,
+    ArchiveExpectation, InMemoryMamStorage, MamArchiveKind, MamRow, MamSql, MamSqlError,
+    MamSqlExecutor, MamSqlSyncExecutor, MamStorage, MamStorageError, MamTxStoreError,
+    MamTxStoreOutcome, MamValue, StoreOutcome, TenantMamStorage, TerminalTombstoneOutcome,
 };
 pub use waddle_xmpp_core::mam::{
     archived_inner_message, build_fin_iq, build_metadata_iq, build_query_form_iq,

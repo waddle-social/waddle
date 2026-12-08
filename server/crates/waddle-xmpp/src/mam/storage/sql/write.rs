@@ -5,7 +5,8 @@ use super::decode::{
 use super::schema::SELECT_COLUMNS;
 use crate::mam::storage::tombstone::origin_id_tombstone_match;
 use crate::mam::storage::{
-    MamSql, MamSqlError, MamSqlExecutor, MamStorageError, StoreOutcome, TerminalTombstoneOutcome,
+    MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamStorageError, StoreOutcome,
+    TerminalTombstoneOutcome,
 };
 use jid::BareJid;
 use tracing::debug;
@@ -74,11 +75,9 @@ pub(super) struct MessageInsert<'a> {
     pub ordinal: ArchiveOrdinal,
 }
 
-pub(super) async fn insert_sqlite_message_on_connection(
-    conn: &mut dyn MamSqlExecutor,
-    insert: MessageInsert<'_>,
-    conflict: InsertConflict,
-) -> Result<Option<String>, MamSqlError> {
+/// The `INSERT` for one archive row, with the conflict clause when the caller
+/// asked for `DO NOTHING`.
+fn insert_statement(insert: &MessageInsert<'_>, conflict: &InsertConflict) -> MamSql {
     let archive_jid_str = insert.archive_jid.to_string();
     let from_jid_str = insert.message.from.to_string();
     let to_jid_str = insert.message.to.to_string();
@@ -154,31 +153,47 @@ pub(super) async fn insert_sqlite_message_on_connection(
         .push(", ")
         .push_bind(insert.ordinal.to_storage())
         .push(")");
+    if matches!(conflict, InsertConflict::DoNothing) {
+        query.push(" ON CONFLICT (id) DO NOTHING RETURNING id");
+    }
+    query
+}
 
+pub(super) async fn insert_sqlite_message_on_connection(
+    conn: &mut dyn MamSqlExecutor,
+    insert: MessageInsert<'_>,
+    conflict: InsertConflict,
+) -> Result<Option<String>, MamSqlError> {
+    let query = insert_statement(&insert, &conflict);
     match conflict {
         InsertConflict::Error => {
             query.execute(conn).await?;
             Ok(Some(insert.archive_id.to_string()))
         }
-        InsertConflict::DoNothing => {
-            query.push(" ON CONFLICT (id) DO NOTHING RETURNING id");
-            query
-                .fetch_optional(conn)
-                .await?
-                .map(|row| row.get_text(0))
-                .transpose()
-        }
+        InsertConflict::DoNothing => query
+            .fetch_optional(conn)
+            .await?
+            .map(|row| row.get_text(0))
+            .transpose(),
     }
 }
 
-pub(super) async fn find_origin_tombstone_sqlite(
-    conn: &mut dyn MamSqlExecutor,
-    archive: &BareJid,
-    message: &ArchivedMessage,
+/// [`insert_sqlite_message_on_connection`] with `ON CONFLICT DO NOTHING` on a
+/// synchronous executor: the stored id, or `None` when the id already exists.
+pub(super) fn insert_sqlite_message_do_nothing_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
+    insert: MessageInsert<'_>,
 ) -> Result<Option<String>, MamSqlError> {
-    let Some(origin) = message.origin_id.as_ref() else {
-        return Ok(None);
-    };
+    insert_statement(&insert, &InsertConflict::DoNothing)
+        .fetch_optional_sync(conn)?
+        .map(|row| row.get_text(0))
+        .transpose()
+}
+
+/// The lookup of an archive's rows that carry the message's origin id, oldest
+/// first; `None` when the message has no origin id.
+fn origin_tombstone_query(archive: &BareJid, message: &ArchivedMessage) -> Option<MamSql> {
+    let origin = message.origin_id.as_ref()?;
     let mut query = MamSql::new("SELECT ");
     query
         .push(SELECT_COLUMNS)
@@ -187,13 +202,43 @@ pub(super) async fn find_origin_tombstone_sqlite(
         .push(" AND origin_id = ")
         .push_bind(origin.as_str())
         .push(" ORDER BY archive_seq ASC");
-    for row in query.fetch_all(conn).await? {
+    Some(query)
+}
+
+/// The first of `rows` that is a tombstone of `message`'s origin id.
+fn origin_tombstone_hit(
+    rows: Vec<MamRow>,
+    message: &ArchivedMessage,
+) -> Result<Option<String>, MamSqlError> {
+    for row in rows {
         let candidate = decode_message_row(&row).map_err(|error| MamSqlError::new(error, false))?;
         if origin_id_tombstone_match(&candidate, message) {
             return Ok(Some(candidate.id));
         }
     }
     Ok(None)
+}
+
+pub(super) async fn find_origin_tombstone_sqlite(
+    conn: &mut dyn MamSqlExecutor,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+) -> Result<Option<String>, MamSqlError> {
+    let Some(query) = origin_tombstone_query(archive, message) else {
+        return Ok(None);
+    };
+    origin_tombstone_hit(query.fetch_all(conn).await?, message)
+}
+
+pub(super) fn find_origin_tombstone_sqlite_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+) -> Result<Option<String>, MamSqlError> {
+    let Some(query) = origin_tombstone_query(archive, message) else {
+        return Ok(None);
+    };
+    origin_tombstone_hit(query.fetch_all_sync(conn)?, message)
 }
 
 pub(super) async fn replace_with_tombstone_sqlite_connection(

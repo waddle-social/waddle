@@ -46,7 +46,7 @@ pub(crate) use projections::ProjectionRepository;
 mod remote_recipients;
 pub(crate) use remote_recipients::{RecipientAssertion, RemoteRecipientRepository};
 mod settlement;
-pub(crate) use settlement::settle_recorded;
+pub(crate) use settlement::{settle_recorded, settle_recorded_in_write};
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 mod write_command;

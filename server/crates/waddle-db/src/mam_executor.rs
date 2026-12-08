@@ -2,9 +2,9 @@
 //! backend, including the per-tenant one (ADR-0022).
 
 use async_trait::async_trait;
-use waddle_xmpp::mam::{MamRow, MamSqlError, MamSqlExecutor, MamValue};
+use waddle_xmpp::mam::{MamRow, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamValue};
 
-use super::{ConnectionGuard, DatabaseError, Row, Rows, Transaction, Value};
+use super::{ConnectionGuard, DatabaseError, Row, Rows, Transaction, Value, WriteTransaction};
 
 fn to_value(value: MamValue) -> Value {
     match value {
@@ -36,10 +36,10 @@ fn to_row(row: &Row, columns: usize) -> Result<MamRow, MamSqlError> {
     Ok(MamRow::new(values))
 }
 
-async fn collect(mut rows: Rows) -> Result<Vec<MamRow>, MamSqlError> {
+fn collect(mut rows: Rows) -> Result<Vec<MamRow>, MamSqlError> {
     let columns = rows.column_count();
     let mut out = Vec::new();
-    while let Some(row) = rows.next().await.map_err(to_error)? {
+    while let Some(row) = rows.next_row() {
         out.push(to_row(&row, columns)?);
     }
     Ok(out)
@@ -81,7 +81,6 @@ impl MamSqlExecutor for Transaction<'_> {
                 .await
                 .map_err(to_error)?,
         )
-        .await
     }
 }
 
@@ -109,6 +108,21 @@ impl MamSqlExecutor for ConnectionGuard {
                 .await
                 .map_err(to_error)?,
         )
-        .await
+    }
+}
+
+/// A synchronous write closure's transaction runs MAM statements on the
+/// writer thread without an await.
+impl MamSqlSyncExecutor for WriteTransaction<'_, '_> {
+    fn in_transaction(&self) -> bool {
+        true
+    }
+
+    fn execute(&mut self, sql: &str, params: Vec<MamValue>) -> Result<u64, MamSqlError> {
+        WriteTransaction::execute(self, sql, to_params(params)).map_err(to_error)
+    }
+
+    fn fetch_all(&mut self, sql: &str, params: Vec<MamValue>) -> Result<Vec<MamRow>, MamSqlError> {
+        collect(WriteTransaction::query(self, sql, to_params(params)).map_err(to_error)?)
     }
 }

@@ -203,54 +203,49 @@ impl ArchiveDispatchRepository {
     ) -> Result<(), IngressUowError> {
         validate_registration(tx, key, archive, ordinal, obligations).await?;
         let transaction = tx.transaction_mut();
-        let insert = "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
-        let select = "SELECT archive_seq FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? AND pending_row_id = ?";
         for obligation in obligations {
-            // Empty is a storage-only wildcard; protocol boundaries remain typed.
-            let resource = match &obligation.target {
-                DispatchTarget::Resource(resource) => resource.to_string(),
-                DispatchTarget::ArchiveWide | DispatchTarget::Pending(_) => String::new(),
-            };
-            let pending = match &obligation.target {
-                DispatchTarget::Pending(id) => id.as_str(),
-                _ => "",
-            };
-            let receipt = &obligation.receipt;
             transaction
                 .execute(
-                    insert,
-                    crate::db_params![
-                        archive.to_string(),
-                        ordinal.to_storage(),
-                        key.to_storage().to_string(),
-                        receipt.kind.to_storage(),
-                        receipt.semantic_identity_hash.to_vec(),
-                        resource.clone(),
-                        pending
-                    ],
+                    REGISTER_DISPATCH_SQL,
+                    registration_params(key, archive, ordinal, obligation, true),
                 )
                 .await?;
             let mut rows = transaction
                 .query(
-                    select,
-                    crate::db_params![
-                        archive.to_string(),
-                        key.to_storage().to_string(),
-                        receipt.kind.to_storage(),
-                        receipt.semantic_identity_hash.to_vec(),
-                        resource,
-                        pending
-                    ],
+                    REGISTERED_POSITION_SQL,
+                    registration_params(key, archive, ordinal, obligation, false),
                 )
                 .await?;
-            let stored: i64 = rows
+            let row = rows
                 .next()
                 .await?
-                .ok_or(IngressUowError::EffectIntentMessageMissing)?
-                .get(0)?;
-            if stored != ordinal.to_storage() {
-                return Err(IngressUowError::EffectIntentConflict);
-            }
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+            verify_registered_position(row.get(0)?, ordinal)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::record`] inside a synchronous write closure.
+    pub(crate) fn record_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        key: MessageKey,
+        archive: &BareJid,
+        ordinal: ArchiveOrdinal,
+        obligations: &[ArchiveDispatchObligation],
+    ) -> Result<(), IngressUowError> {
+        validate_registration_in_write(tx, key, archive, ordinal, obligations)?;
+        for obligation in obligations {
+            tx.execute(
+                REGISTER_DISPATCH_SQL,
+                registration_params(key, archive, ordinal, obligation, true),
+            )?;
+            let row = tx
+                .query_one(
+                    REGISTERED_POSITION_SQL,
+                    registration_params(key, archive, ordinal, obligation, false),
+                )?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+            verify_registered_position(row.get(0)?, ordinal)?;
         }
         Ok(())
     }
@@ -358,6 +353,152 @@ fn decode_dispatch_position(
     })
 }
 
+const REGISTER_DISPATCH_SQL: &str = "INSERT INTO ingress_archive_dispatch (archive_jid, archive_seq, message_key, kind, semantic_identity_hash, resource, pending_row_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+const REGISTERED_POSITION_SQL: &str = "SELECT archive_seq FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? AND pending_row_id = ?";
+const STORED_REGISTRATION_SQL: &str = "SELECT archive_seq, resource, pending_row_id FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ?";
+
+/// The binds of [`REGISTER_DISPATCH_SQL`] (`insert`) or
+/// [`REGISTERED_POSITION_SQL`]. Empty is a storage-only wildcard; protocol
+/// boundaries remain typed.
+fn registration_params(
+    key: MessageKey,
+    archive: &BareJid,
+    ordinal: ArchiveOrdinal,
+    obligation: &ArchiveDispatchObligation,
+    insert: bool,
+) -> Vec<crate::db::Value> {
+    let resource = match &obligation.target {
+        DispatchTarget::Resource(resource) => resource.to_string(),
+        DispatchTarget::ArchiveWide | DispatchTarget::Pending(_) => String::new(),
+    };
+    let pending = match &obligation.target {
+        DispatchTarget::Pending(id) => id.as_str(),
+        _ => "",
+    };
+    let receipt = &obligation.receipt;
+    if insert {
+        crate::db_params![
+            archive.to_string(),
+            ordinal.to_storage(),
+            key.to_storage().to_string(),
+            receipt.kind.to_storage(),
+            receipt.semantic_identity_hash.to_vec(),
+            resource,
+            pending
+        ]
+    } else {
+        crate::db_params![
+            archive.to_string(),
+            key.to_storage().to_string(),
+            receipt.kind.to_storage(),
+            receipt.semantic_identity_hash.to_vec(),
+            resource,
+            pending
+        ]
+    }
+}
+
+fn verify_registered_position(stored: i64, ordinal: ArchiveOrdinal) -> Result<(), IngressUowError> {
+    if stored != ordinal.to_storage() {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    Ok(())
+}
+
+/// One receipt's complete target set, as supplied to a registration.
+struct ExpectedRegistration<'a> {
+    receipt: &'a EffectReceiptKey,
+    targets: Vec<&'a DispatchTarget>,
+    /// A typed handoff pin adds physical custody without rewriting the
+    /// original direct-route resource audience.
+    supplemental_pending: bool,
+}
+
+/// Each distinct receipt of `obligations`, with every target supplied for it.
+fn expected_registrations(
+    obligations: &[ArchiveDispatchObligation],
+) -> Vec<ExpectedRegistration<'_>> {
+    let mut registrations = Vec::new();
+    for (index, obligation) in obligations.iter().enumerate() {
+        if obligations[..index]
+            .iter()
+            .any(|prior| prior.receipt == obligation.receipt)
+        {
+            continue;
+        }
+        let targets = obligations
+            .iter()
+            .filter(|other| other.receipt == obligation.receipt)
+            .map(|other| &other.target)
+            .collect::<Vec<_>>();
+        let supplemental_pending = obligation.receipt.kind.to_storage()
+            == waddle_xmpp::ingress::IngressEffectKind::RouteDirect.storage_tag()
+            && targets
+                .iter()
+                .all(|target| matches!(target, DispatchTarget::Resource(_)));
+        registrations.push(ExpectedRegistration {
+            receipt: &obligation.receipt,
+            targets,
+            supplemental_pending,
+        });
+    }
+    registrations
+}
+
+fn stored_registration_params(
+    key: MessageKey,
+    archive: &BareJid,
+    receipt: &EffectReceiptKey,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        archive.to_string(),
+        key.to_storage().to_string(),
+        receipt.kind.to_storage(),
+        receipt.semantic_identity_hash.to_vec()
+    ]
+}
+
+/// The target a stored registration row records, or `None` for physical
+/// custody that a supplemental pin added.
+fn stored_target(
+    row: &Row,
+    ordinal: ArchiveOrdinal,
+    supplemental_pending: bool,
+) -> Result<Option<DispatchTarget>, IngressUowError> {
+    let position: i64 = row.get(0)?;
+    let resource: String = row.get(1)?;
+    let pending: String = row.get(2)?;
+    if position != ordinal.to_storage() {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    if !pending.is_empty() {
+        if supplemental_pending {
+            return Ok(None);
+        }
+        return Ok(Some(DispatchTarget::Pending(PendingRowId::new(pending))));
+    }
+    if resource.is_empty() {
+        return Ok(Some(DispatchTarget::ArchiveWide));
+    }
+    Ok(Some(DispatchTarget::Resource(resource.parse().map_err(
+        |_| IngressUowError::InvalidStoredDeliveryResource,
+    )?)))
+}
+
+/// A retry may reorder a receipt's target set but cannot expand or replace it.
+fn verify_stored_targets(
+    stored: &[DispatchTarget],
+    expected: &[&DispatchTarget],
+) -> Result<(), IngressUowError> {
+    if !stored.is_empty()
+        && (stored.iter().any(|target| !expected.contains(&target))
+            || expected.iter().any(|target| !stored.contains(target)))
+    {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    Ok(())
+}
+
 /// A receipt's frozen audience is immutable, including the distinction between
 /// an opaque wildcard and a particular pending row. Supply its complete target
 /// set in one call; a retry may reorder that set but cannot expand or replace it.
@@ -369,68 +510,40 @@ async fn validate_registration(
     obligations: &[ArchiveDispatchObligation],
 ) -> Result<(), IngressUowError> {
     let transaction = tx.transaction_mut();
-    let query = "SELECT archive_seq, resource, pending_row_id FROM ingress_archive_dispatch WHERE archive_jid = ? AND message_key = ? AND kind = ? AND semantic_identity_hash = ?";
-    for (index, obligation) in obligations.iter().enumerate() {
-        if obligations[..index]
-            .iter()
-            .any(|prior| prior.receipt == obligation.receipt)
-        {
-            continue;
-        }
-        let expected = obligations
-            .iter()
-            .filter(|other| other.receipt == obligation.receipt)
-            .map(|other| &other.target)
-            .collect::<Vec<_>>();
-        let receipt = &obligation.receipt;
-        let supplemental_pending = receipt.kind.to_storage()
-            == waddle_xmpp::ingress::IngressEffectKind::RouteDirect.storage_tag()
-            && expected
-                .iter()
-                .all(|target| matches!(target, DispatchTarget::Resource(_)));
+    for expected in expected_registrations(obligations) {
         let mut rows = transaction
             .query(
-                query,
-                crate::db_params![
-                    archive.to_string(),
-                    key.to_storage().to_string(),
-                    receipt.kind.to_storage(),
-                    receipt.semantic_identity_hash.to_vec()
-                ],
+                STORED_REGISTRATION_SQL,
+                stored_registration_params(key, archive, expected.receipt),
             )
             .await?;
         let mut stored = Vec::new();
         while let Some(row) = rows.next().await? {
-            let position: i64 = row.get(0)?;
-            let resource: String = row.get(1)?;
-            let pending: String = row.get(2)?;
-            if position != ordinal.to_storage() {
-                return Err(IngressUowError::EffectIntentConflict);
-            }
-            let target = if !pending.is_empty() {
-                if supplemental_pending {
-                    // A typed handoff pin adds physical custody without
-                    // rewriting the original direct-route resource audience.
-                    continue;
-                }
-                DispatchTarget::Pending(PendingRowId::new(pending))
-            } else if resource.is_empty() {
-                DispatchTarget::ArchiveWide
-            } else {
-                DispatchTarget::Resource(
-                    resource
-                        .parse()
-                        .map_err(|_| IngressUowError::InvalidStoredDeliveryResource)?,
-                )
-            };
-            stored.push(target);
+            stored.extend(stored_target(&row, ordinal, expected.supplemental_pending)?);
         }
-        if !stored.is_empty()
-            && (stored.iter().any(|target| !expected.contains(&target))
-                || expected.iter().any(|target| !stored.contains(target)))
-        {
-            return Err(IngressUowError::EffectIntentConflict);
+        verify_stored_targets(&stored, &expected.targets)?;
+    }
+    Ok(())
+}
+
+/// [`validate_registration`] inside a synchronous write closure.
+fn validate_registration_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    archive: &BareJid,
+    ordinal: ArchiveOrdinal,
+    obligations: &[ArchiveDispatchObligation],
+) -> Result<(), IngressUowError> {
+    for expected in expected_registrations(obligations) {
+        let mut rows = tx.query(
+            STORED_REGISTRATION_SQL,
+            stored_registration_params(key, archive, expected.receipt),
+        )?;
+        let mut stored = Vec::new();
+        while let Some(row) = rows.next_row() {
+            stored.extend(stored_target(&row, ordinal, expected.supplemental_pending)?);
         }
+        verify_stored_targets(&stored, &expected.targets)?;
     }
     Ok(())
 }

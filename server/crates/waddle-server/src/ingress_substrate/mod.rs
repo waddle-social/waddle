@@ -32,7 +32,7 @@ pub(crate) use authority::{
     advance_frontier_in_prepared_transaction, flush_checkpoint_in_prepared_transaction,
     load_envelope_in_prepared_transaction, load_envelope_in_write,
     load_stream_checkpoint_in_prepared_transaction, lookup_wire_binding_in_prepared_transaction,
-    record_room_envelope_in_prepared_transaction,
+    record_receipt_in_write, record_room_envelope_in_prepared_transaction,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -128,7 +128,8 @@ pub use waddle_db::ingress_epoch::discard_database_error;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
 pub use waddle_db::ingress_epoch::IngressSubstrateError;
 pub(crate) use waddle_db::ingress_epoch::{
-    acquire_epoch_lock_first, acquire_supported_epoch_lock_first, set_local_transaction_timeouts,
+    acquire_epoch_lock_first, acquire_supported_epoch_lock_first,
+    acquire_supported_epoch_lock_first_in_write, set_local_transaction_timeouts,
     tighten_local_transaction_timeouts,
 };
 #[cfg(test)]

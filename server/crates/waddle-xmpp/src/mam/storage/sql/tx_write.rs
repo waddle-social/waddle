@@ -1,11 +1,16 @@
-use super::allocation::{allocate_sqlite, decode_ordinal, preserve_sqlite};
+use super::allocation::{
+    allocate_sqlite, allocate_sqlite_sync, decode_ordinal, preserve_sqlite, preserve_sqlite_sync,
+};
 use super::decode::decode_message_row;
 use super::schema::SELECT_COLUMNS;
 use super::write::{
-    find_origin_tombstone_sqlite, insert_sqlite_message_on_connection, InsertConflict,
+    find_origin_tombstone_sqlite, find_origin_tombstone_sqlite_sync,
+    insert_sqlite_message_do_nothing_sync, insert_sqlite_message_on_connection, InsertConflict,
     MessageInsert,
 };
-use crate::mam::storage::{MamSql, MamSqlError, MamSqlExecutor, MamStorageError};
+use crate::mam::storage::{
+    MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamStorageError,
+};
 use chrono::{DateTime, Utc};
 use jid::BareJid;
 use std::num::TryFromIntError;
@@ -145,63 +150,67 @@ fn same_projection(
         && xml(stored)? == xml(expected)?)
 }
 
-/// Store using a caller-owned transaction on any [`MamSqlExecutor`]. The
-/// caller owns commit and rollback.
-/// MAM currently has unbounded retention, so absent recorded identities are repaired.
-pub async fn store_archived_message(
-    conn: &mut dyn MamSqlExecutor,
-    archive: &BareJid,
-    message: &ArchivedMessage,
-    expectation: ArchiveExpectation,
-) -> Result<MamTxStoreOutcome, MamTxStoreError> {
-    require_transaction(conn.in_transaction())?;
-    let (message, stanza_id) = expected_message(archive, message, &expectation)?;
+/// The lookup of the archive row for `stanza_id`.
+fn existing_row_query(stanza_id: &StanzaId) -> MamSql {
     let mut existing = MamSql::new(format!(
         "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE id = "
     ));
     existing.push_bind(&stanza_id.id);
-    let existing = existing.fetch_optional(&mut *conn).await?;
-    if let Some(row) = existing {
-        // SELECT_COLUMNS order: room_jid is column 1, archive_seq is column 16.
-        let recorded_archive = row.get_text(1)?;
-        let stored_ordinal = row.get_i64(16)?;
-        if matches!(expectation, ArchiveExpectation::Fresh)
-            || recorded_archive != archive.to_string()
-        {
-            return Err(MamTxStoreError::Conflict { stanza_id });
-        }
-        let ordinal = decode_ordinal(stored_ordinal)?;
-        if let ArchiveExpectation::Existing {
-            ordinal: Some(recorded),
-            ..
-        } = &expectation
-        {
-            if *recorded != ordinal {
-                return Err(MamTxStoreError::OrdinalConflict {
-                    stanza_id,
-                    ordinal: *recorded,
-                });
-            }
-        }
-        let stored = decode_message_row(&row)?;
-        if stored
-            .rich
-            .as_ref()
-            .is_some_and(ArchivedRichMessage::is_tombstoned)
-        {
-            return Ok(MamTxStoreOutcome::TombstoneHit(stanza_id));
-        }
-        if !same_projection(&stored, &message, stored.timestamp == message.timestamp)? {
-            return Err(MamTxStoreError::ProjectionConflict { stanza_id });
-        }
-        return Ok(MamTxStoreOutcome::Existing { stanza_id, ordinal });
+    existing
+}
+
+/// The outcome for a message whose archive row already exists.
+fn existing_row_outcome(
+    row: &MamRow,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    expectation: &ArchiveExpectation,
+    stanza_id: StanzaId,
+) -> Result<MamTxStoreOutcome, MamTxStoreError> {
+    // SELECT_COLUMNS order: room_jid is column 1, archive_seq is column 16.
+    let recorded_archive = row.get_text(1)?;
+    let stored_ordinal = row.get_i64(16)?;
+    if matches!(expectation, ArchiveExpectation::Fresh) || recorded_archive != archive.to_string() {
+        return Err(MamTxStoreError::Conflict { stanza_id });
     }
-    if let Some(id) = find_origin_tombstone_sqlite(conn, archive, &message).await? {
-        return Ok(MamTxStoreOutcome::TombstoneHit(StanzaId::new(
-            id,
-            archive.clone().into(),
-        )));
+    let ordinal = decode_ordinal(stored_ordinal)?;
+    if let ArchiveExpectation::Existing {
+        ordinal: Some(recorded),
+        ..
+    } = expectation
+    {
+        if *recorded != ordinal {
+            return Err(MamTxStoreError::OrdinalConflict {
+                stanza_id,
+                ordinal: *recorded,
+            });
+        }
     }
+    let stored = decode_message_row(row)?;
+    if stored
+        .rich
+        .as_ref()
+        .is_some_and(ArchivedRichMessage::is_tombstoned)
+    {
+        return Ok(MamTxStoreOutcome::TombstoneHit(stanza_id));
+    }
+    if !same_projection(&stored, message, stored.timestamp == message.timestamp)? {
+        return Err(MamTxStoreError::ProjectionConflict { stanza_id });
+    }
+    Ok(MamTxStoreOutcome::Existing { stanza_id, ordinal })
+}
+
+fn origin_tombstone_outcome(id: String, archive: &BareJid) -> MamTxStoreOutcome {
+    MamTxStoreOutcome::TombstoneHit(StanzaId::new(id, archive.clone().into()))
+}
+
+/// The encoded columns of a row that is about to be inserted.
+struct EncodedColumns {
+    rich_payload: Option<String>,
+    nickname_generation: Option<i64>,
+}
+
+fn encode_columns(message: &ArchivedMessage) -> Result<EncodedColumns, MamTxEncodingError> {
     let rich_payload = message
         .rich
         .as_ref()
@@ -213,30 +222,48 @@ pub async fn store_archived_message(
         .map(i64::try_from)
         .transpose()
         .map_err(MamTxEncodingError::NicknameGeneration)?;
-    let ordinal = match &expectation {
+    Ok(EncodedColumns {
+        rich_payload,
+        nickname_generation,
+    })
+}
+
+/// The ordinal a repair must keep, when the canonical authority recorded one.
+fn recorded_ordinal(expectation: &ArchiveExpectation) -> Option<ArchiveOrdinal> {
+    match expectation {
         ArchiveExpectation::Existing {
             ordinal: Some(ordinal),
             ..
-        } => {
-            preserve_sqlite(conn, archive, *ordinal).await?;
-            *ordinal
-        }
-        _ => allocate_sqlite(conn, archive).await?,
-    };
-    if insert_sqlite_message_on_connection(
-        conn,
-        MessageInsert {
-            archive_id: &message.id,
-            archive_jid: archive,
-            message: &message,
-            rich_payload: rich_payload.as_deref(),
-            nickname_generation,
-            ordinal,
-        },
-        InsertConflict::DoNothing,
-    )
-    .await
-    .map_err(|error| match &expectation {
+        } => Some(*ordinal),
+        _ => None,
+    }
+}
+
+fn message_insert<'a>(
+    archive: &'a BareJid,
+    message: &'a ArchivedMessage,
+    columns: &'a EncodedColumns,
+    ordinal: ArchiveOrdinal,
+) -> MessageInsert<'a> {
+    MessageInsert {
+        archive_id: &message.id,
+        archive_jid: archive,
+        message,
+        rich_payload: columns.rich_payload.as_deref(),
+        nickname_generation: columns.nickname_generation,
+        ordinal,
+    }
+}
+
+/// A unique violation while repairing at a recorded ordinal means another row
+/// holds that position.
+fn insert_error(
+    error: MamSqlError,
+    expectation: &ArchiveExpectation,
+    stanza_id: &StanzaId,
+    ordinal: ArchiveOrdinal,
+) -> MamTxStoreError {
+    match expectation {
         ArchiveExpectation::Existing {
             ordinal: Some(_), ..
         } if error.is_unique_violation() => MamTxStoreError::OrdinalConflict {
@@ -244,15 +271,97 @@ pub async fn store_archived_message(
             ordinal,
         },
         _ => MamTxStoreError::Database(error),
-    })?
-    .is_none()
-    {
+    }
+}
+
+/// The outcome of an insert; no stored id means the id was already taken.
+fn inserted_outcome(
+    stored: Option<String>,
+    expectation: ArchiveExpectation,
+    stanza_id: StanzaId,
+    ordinal: ArchiveOrdinal,
+) -> Result<MamTxStoreOutcome, MamTxStoreError> {
+    if stored.is_none() {
         return Err(MamTxStoreError::Conflict { stanza_id });
     }
     Ok(match expectation {
         ArchiveExpectation::Fresh => MamTxStoreOutcome::Inserted { stanza_id, ordinal },
         ArchiveExpectation::Existing { .. } => MamTxStoreOutcome::Repaired { stanza_id, ordinal },
     })
+}
+
+/// Store using a caller-owned transaction on any [`MamSqlExecutor`]. The
+/// caller owns commit and rollback.
+/// MAM currently has unbounded retention, so absent recorded identities are repaired.
+///
+/// [`store_archived_message_sync`] runs the same statements and decisions on a
+/// [`MamSqlSyncExecutor`].
+pub async fn store_archived_message(
+    conn: &mut dyn MamSqlExecutor,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    expectation: ArchiveExpectation,
+) -> Result<MamTxStoreOutcome, MamTxStoreError> {
+    require_transaction(conn.in_transaction())?;
+    let (message, stanza_id) = expected_message(archive, message, &expectation)?;
+    if let Some(row) = existing_row_query(&stanza_id)
+        .fetch_optional(&mut *conn)
+        .await?
+    {
+        return existing_row_outcome(&row, archive, &message, &expectation, stanza_id);
+    }
+    if let Some(id) = find_origin_tombstone_sqlite(conn, archive, &message).await? {
+        return Ok(origin_tombstone_outcome(id, archive));
+    }
+    let columns = encode_columns(&message)?;
+    let ordinal = match recorded_ordinal(&expectation) {
+        Some(ordinal) => {
+            preserve_sqlite(conn, archive, ordinal).await?;
+            ordinal
+        }
+        None => allocate_sqlite(conn, archive).await?,
+    };
+    let stored = insert_sqlite_message_on_connection(
+        conn,
+        message_insert(archive, &message, &columns, ordinal),
+        InsertConflict::DoNothing,
+    )
+    .await
+    .map_err(|error| insert_error(error, &expectation, &stanza_id, ordinal))?;
+    inserted_outcome(stored, expectation, stanza_id, ordinal)
+}
+
+/// [`store_archived_message`] for code that already holds the writer thread,
+/// such as a `Database::write` closure: the same statements in the same order
+/// and the same outcomes, without an await.
+pub fn store_archived_message_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    expectation: ArchiveExpectation,
+) -> Result<MamTxStoreOutcome, MamTxStoreError> {
+    require_transaction(conn.in_transaction())?;
+    let (message, stanza_id) = expected_message(archive, message, &expectation)?;
+    if let Some(row) = existing_row_query(&stanza_id).fetch_optional_sync(&mut *conn)? {
+        return existing_row_outcome(&row, archive, &message, &expectation, stanza_id);
+    }
+    if let Some(id) = find_origin_tombstone_sqlite_sync(conn, archive, &message)? {
+        return Ok(origin_tombstone_outcome(id, archive));
+    }
+    let columns = encode_columns(&message)?;
+    let ordinal = match recorded_ordinal(&expectation) {
+        Some(ordinal) => {
+            preserve_sqlite_sync(conn, archive, ordinal)?;
+            ordinal
+        }
+        None => allocate_sqlite_sync(conn, archive)?,
+    };
+    let stored = insert_sqlite_message_do_nothing_sync(
+        conn,
+        message_insert(archive, &message, &columns, ordinal),
+    )
+    .map_err(|error| insert_error(error, &expectation, &stanza_id, ordinal))?;
+    inserted_outcome(stored, expectation, stanza_id, ordinal)
 }
 
 #[cfg(test)]

@@ -67,6 +67,21 @@ impl MamArchiveRepository {
         .await?;
         Ok(outcome)
     }
+
+    /// [`Self::store`] inside a synchronous write closure.
+    pub(crate) fn store_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        archive_jid: &BareJid,
+        message: &ArchivedMessage,
+        expectation: ArchiveExpectation,
+    ) -> Result<MamTxStoreOutcome, IngressUowError> {
+        Ok(waddle_xmpp::mam::store_archived_message_sync(
+            tx,
+            archive_jid,
+            message,
+            expectation,
+        )?)
+    }
 }
 
 /// Repository for inbox projections written inside the ingress transaction.
@@ -778,6 +793,16 @@ impl EffectReceiptRepository {
         ingress_substrate::record_receipt(transaction.transaction_mut(), message_key, kind, hash)
             .await
             .map_err(Into::into)
+    }
+
+    /// [`Self::record_receipt`] inside a synchronous write closure.
+    pub(crate) fn record_receipt_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        kind: EffectReceiptKind,
+        hash: &[u8; 32],
+    ) -> Result<(), IngressUowError> {
+        ingress_substrate::record_receipt_in_write(tx, message_key, kind, hash).map_err(Into::into)
     }
 
     pub async fn receipts_complete(
