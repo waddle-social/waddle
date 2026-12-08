@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945272,
+    "build": 29945384,
     "version": "0.1.0",
-    "length": 55655797,
-    "edSignature": "1EQgNznbfoNfJdNyCGZdpv5pIi6uNTauaDNCDghfK+hyAQy5KJXYWhDeS5MD9yxrljwqhcRPAirvyAS3Lg/YCg==",
+    "length": 55661383,
+    "edSignature": "PlGr+5NWoICbm9PY1IcIm6M4sqfwGSkPxX8+bw9Rj77Un9UCygKVlNSO0WpbK1YNU/lGQCxfOS7qgVOi6d0xDw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945272-4b78fcf/waddle-macos.dmg",
-    "notes": "fix(apple): add the Space images section to the Xcode project",
-    "publishedAt": "2026-12-08T08:00:40.189Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945384-0d0905c/waddle-macos.dmg",
+    "notes": "docs(xmpp-client): note Space images are read from the Space's own server",
+    "publishedAt": "2026-12-08T09:53:04.062Z"
   }
 }

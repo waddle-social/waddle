@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Tue, 08 Dec 2026 08:00:40 GMT</pubDate>
-      <sparkle:version>29945272</sparkle:version>
+      <pubDate>Tue, 08 Dec 2026 09:53:04 GMT</pubDate>
+      <sparkle:version>29945384</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[fix(apple): add the Space images section to the Xcode project]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29945272-4b78fcf/waddle-macos.dmg" length="55655797" type="application/octet-stream" sparkle:edSignature="1EQgNznbfoNfJdNyCGZdpv5pIi6uNTauaDNCDghfK+hyAQy5KJXYWhDeS5MD9yxrljwqhcRPAirvyAS3Lg/YCg=="/>
+      <description><![CDATA[docs(xmpp-client): note Space images are read from the Space's own server]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29945384-0d0905c/waddle-macos.dmg" length="55661383" type="application/octet-stream" sparkle:edSignature="PlGr+5NWoICbm9PY1IcIm6M4sqfwGSkPxX8+bw9Rj77Un9UCygKVlNSO0WpbK1YNU/lGQCxfOS7qgVOi6d0xDw=="/>
     </item>
   </channel>
 </rss>
