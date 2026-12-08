@@ -50,6 +50,31 @@ enum class TimelineDirection(val storageValue: String) {
 }
 
 /**
+ * How the room lists show servers on this device: every server's spaces
+ * and rooms in one list ([TOGETHER], the default), or one server at a time
+ * ([ISOLATED]), chosen from the server heading.
+ */
+enum class ServersView(val storageValue: String) {
+    TOGETHER("together"),
+    ISOLATED("isolated"),
+    ;
+
+    companion object {
+        fun fromStorage(value: String?): ServersView = entries.firstOrNull { it.storageValue == value } ?: TOGETHER
+
+        /**
+         * The server an isolated list shows: the stored choice while that
+         * server is still listed, else the account's own, else the first.
+         */
+        fun shownServer(stored: String?, domains: List<String>, own: String): String = when {
+            stored != null && stored in domains -> stored
+            own in domains -> own
+            else -> domains.firstOrNull() ?: own
+        }
+    }
+}
+
+/**
  * User-scoped settings (`user.preferences_pb`), mirroring the web keys
  * `waddle:theme`, `waddle:scroll-direction`, `waddle.chat.notifications-enabled`, and
  * `waddle.chat.message-sounds-enabled`.
@@ -60,6 +85,10 @@ class UserPrefs(private val dataStore: DataStore<Preferences>) {
     /** Newest at the bottom (chat, the default) or at the top (social). */
     val timelineDirection: Flow<TimelineDirection> =
         dataStore.data.map { TimelineDirection.fromStorage(it[KEY_TIMELINE_DIRECTION]) }
+    val serversView: Flow<ServersView> = dataStore.data.map { ServersView.fromStorage(it[KEY_SERVERS_VIEW]) }
+
+    /** The server an isolated list shows; `null` until chosen. */
+    val activeServer: Flow<String?> = dataStore.data.map { it[KEY_ACTIVE_SERVER] }
     val notificationsEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_NOTIFICATIONS] ?: true }
     val messageSoundsEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_MESSAGE_SOUNDS] ?: true }
 
@@ -132,6 +161,14 @@ class UserPrefs(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[KEY_TIMELINE_DIRECTION] = direction.storageValue }
     }
 
+    suspend fun setServersView(view: ServersView) {
+        dataStore.edit { it[KEY_SERVERS_VIEW] = view.storageValue }
+    }
+
+    suspend fun setActiveServer(domain: String) {
+        dataStore.edit { it[KEY_ACTIVE_SERVER] = domain }
+    }
+
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         dataStore.edit { it[KEY_NOTIFICATIONS] = enabled }
     }
@@ -156,6 +193,8 @@ class UserPrefs(private val dataStore: DataStore<Preferences>) {
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
         val KEY_THEME = stringPreferencesKey("theme")
         val KEY_TIMELINE_DIRECTION = stringPreferencesKey("timeline_direction")
+        val KEY_SERVERS_VIEW = stringPreferencesKey("servers_view")
+        val KEY_ACTIVE_SERVER = stringPreferencesKey("active_server")
         val KEY_NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val KEY_MESSAGE_SOUNDS = booleanPreferencesKey("message_sounds_enabled")
         val KEY_READ_RECEIPTS = booleanPreferencesKey("read_receipts_enabled")

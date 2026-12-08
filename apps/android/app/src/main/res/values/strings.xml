@@ -219,6 +219,12 @@
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_night">Night</string>
     <string name="settings_theme_daylight">Daylight</string>
+    <string name="settings_navigation">Navigation</string>
+    <string name="settings_servers_view">Servers view</string>
+    <string name="settings_servers_view_together">All together</string>
+    <string name="settings_servers_view_isolated">One at a time</string>
+    <string name="settings_servers_view_together_detail">One list of every server\'s spaces and rooms.</string>
+    <string name="settings_servers_view_isolated_detail">Pick a server from its name at the top; the list stays on it.</string>
     <string name="settings_timeline">Timeline</string>
     <string name="settings_timeline_chat">Chat</string>
     <string name="settings_timeline_social">Social</string>
