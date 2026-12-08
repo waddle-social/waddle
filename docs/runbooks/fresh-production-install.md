@@ -68,7 +68,7 @@ runs without `--legacy-keypair-slots`.
   `infrastructure/waddle.cloud`, with the `waddle-cloud-cli` Infisical
   machine identity's credentials exported (the command reads the Talos
   configuration and the Scaleway credentials from Infisical
-  `prod:/bootstrap`):
+  project `waddle-bootstrap`, environment `prod`):
 
   ```sh
   export INFISICAL_CLIENT_ID=… INFISICAL_CLIENT_SECRET=…

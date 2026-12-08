@@ -36,14 +36,14 @@ storage:
 
 secrets:
   provider: infisical
-  secretPath: /bootstrap
+  secretPath: /
   netbirdSecretKey: NETBIRD_SETUP_KEY
 
 # Client credentials come from INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET
-# (machine identity `waddle-cloud-cli`, read/write on prod:/bootstrap/**).
+# (machine identity `waddle-cloud-cli`, Member of `waddle-bootstrap` only).
 infisical:
   siteUrl: https://eu.infisical.com
-  projectId: 48d021ef-59cc-40bb-b01c-6236bcc8dea6 # project `waddle-cloud` (slug waddle-cloud-v-jld)
+  projectId: "" # TODO: UUID of Infisical project `waddle-bootstrap` (Project Settings)
   environment: prod
 
 # Only read by `secrets copy-from-1password` during the migration.
