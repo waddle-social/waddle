@@ -10,11 +10,14 @@ import {
   fetchMucRoomAccess,
   createMucRoom,
   createSpaceNode,
+  publishSpaceImage,
+  retractSpaceImage,
   createMucInSpace,
   createSpaceWithMuc,
   moveMucToSpace,
 } from "@/lib/xmpp/protocol-helpers";
 import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
+import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
 
@@ -351,6 +354,8 @@ export function useWaddleDirectory(
         ...(space.serviceJid ? { serviceJid: space.serviceJid } : {}),
         name: space.name,
         role: space.role ?? null,
+        ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}),
+        ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}),
       }) satisfies SpaceSummary);
       waddles.value = discoveredSpaces;
 
@@ -479,6 +484,50 @@ export function useWaddleDirectory(
 
   async function updateWaddle() {
     actionError.value = "Space settings are managed by the server configuration.";
+  }
+
+  /**
+   * Publish the current Space's avatar or banner: upload the image to the
+   * home server, then publish its XEP-0503 item. `file` null retracts it.
+   */
+  async function setSpaceImage(kind: SpaceImageKind, file: File | null): Promise<boolean> {
+    const generation = clientGeneration;
+    const client = xmppClient.value;
+    const sess = session.value;
+    const space = currentSpace.value;
+    if (!client?.agent || !sess || !space) {
+      actionError.value = "XMPP session is not ready.";
+      return false;
+    }
+    if (file && !file.type.startsWith("image/")) {
+      actionError.value = "Choose an image file.";
+      return false;
+    }
+    const spacesService = space.serviceJid ?? spacesServiceJid.value ?? spacesServiceDomain(sess.jid);
+    isSubmitting.value = true;
+    try {
+      if (file) {
+        const uploaded = await client.uploadStoryMedia(file);
+        const hash = await crypto.subtle.digest("SHA-1", await file.arrayBuffer());
+        const id = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        await publishSpaceImage(client.agent, spacesService, space.id, kind, {
+          url: uploaded.url,
+          type: uploaded.contentType,
+          bytes: uploaded.size,
+          id,
+        });
+      } else {
+        await retractSpaceImage(client.agent, spacesService, space.id, kind);
+      }
+      if (generation !== clientGeneration) return false;
+      await loadStructure();
+      return generation === clientGeneration;
+    } catch (error) {
+      if (generation === clientGeneration) actionError.value = normalizeError(error);
+      return false;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
   }
 
   async function deleteWaddle() {
@@ -852,6 +901,7 @@ export function useWaddleDirectory(
     reloadFocusedRoomBots,
     prepareCreateChannelForContext,
     updateWaddle,
+    setSpaceImage,
     deleteWaddle,
     createChannel,
     updateChannel,

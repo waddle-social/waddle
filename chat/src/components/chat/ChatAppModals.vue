@@ -83,6 +83,8 @@ const groupDmSeed = computed(() => {
       :waddle="waddles.currentSpace.value"
       :form="waddles.editWaddleForm.value"
       :is-submitting="waddles.isSubmitting.value"
+      :can-publish-images="waddles.currentSpace.value?.role === 'owner'"
+      @image="waddles.setSpaceImage"
       @update:form="waddles.editWaddleForm.value = $event"
       @save="handleUpdateWaddle"
       @delete="handleDeleteWaddle"

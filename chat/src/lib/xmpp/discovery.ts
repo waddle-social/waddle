@@ -13,6 +13,7 @@ import type {
 import type { XmppCondition, XmppStreamReason } from "../telemetry-observations";
 import { bareJidKey, barePeerJid, jidDomain, jidLocalpart } from "./jid";
 import { qualifiedSpaceKey } from "./qualified-identity";
+import { parseSpaceImages, type SpaceImages } from "./space-images";
 import {
   canonicalDomain,
   canonicalRoomJid,
@@ -333,7 +334,21 @@ type PubsubBookmarkItem = {
 };
 
 async function sendPubsubItems(xmpp: HybridClient, to: string, node: string): Promise<PubsubBookmarkItem[]> {
-  if (!xmpp.send_raw_iq) return [];
+  return (await sendSpaceItems(xmpp, to, node, "")).bookmarks;
+}
+
+/**
+ * A pubsub node's XEP-0402 bookmarks and, when `homeDomain` is given, the
+ * first-party avatar and banner of a Space (XEP-0503 0.3.0).
+ */
+async function sendSpaceItems(
+  xmpp: HybridClient,
+  to: string,
+  node: string,
+  homeDomain: string,
+): Promise<{ bookmarks: PubsubBookmarkItem[]; images: SpaceImages }> {
+  const empty = { bookmarks: [], images: {} };
+  if (!xmpp.send_raw_iq) return empty;
   const id = crypto.randomUUID();
   const toAttr = xmlAttr(to);
   const nodeAttr = xmlAttr(node);
@@ -352,8 +367,8 @@ async function sendPubsubItems(xmpp: HybridClient, to: string, node: string): Pr
   }
   const doc = parseXml(responseXml);
   const items = doc.getElementsByTagNameNS(NS_PUBSUB, "items")[0];
-  if (!items) return [];
-  return Array.from(items.getElementsByTagNameNS(NS_PUBSUB, "item"))
+  if (!items) return empty;
+  const bookmarks = Array.from(items.getElementsByTagNameNS(NS_PUBSUB, "item"))
     .filter((item) => item.parentNode === items)
     .flatMap((item) => {
       const conference = elementChildren(item, "conference", NS_BOOKMARKS_1)[0];
@@ -365,6 +380,7 @@ async function sendPubsubItems(xmpp: HybridClient, to: string, node: string): Pr
         autojoin: parseBooleanValue(conference.getAttribute("autojoin")) ?? false,
       };
     });
+  return { bookmarks, images: homeDomain ? parseSpaceImages(items, homeDomain) : {} };
 }
 
 export function spacesServiceDomain(jid: string): string { return `spaces.${jidDomain(jid)}`; }
@@ -653,15 +669,16 @@ export async function discoverTopology(
         if (!isSpacesNodeInfo(info)) return { kind: "not-space" as const };
         const role = parseDiscoveryRole(info?.fields.get("pubsub#affiliation") ?? null) ?? serverRole;
         let bookmarks: Array<{ jid?: string; name?: string; autojoin?: boolean }> = [];
+        let images: SpaceImages = {};
         let bookmarksFailed = false;
         try {
-          bookmarks = await sendPubsubItems(xmpp, services.spaces, spaceId);
+          ({ bookmarks, images } = await sendSpaceItems(xmpp, services.spaces, spaceId, domain));
         } catch {
           bookmarksFailed = true;
         }
         return {
           kind: "space" as const,
-          space: { id: spaceId, serviceJid: services.spaces, name: item.name ?? spaceId, role },
+          space: { id: spaceId, serviceJid: services.spaces, name: item.name ?? spaceId, role, ...images },
           bookmarks,
           bookmarksFailed,
         };

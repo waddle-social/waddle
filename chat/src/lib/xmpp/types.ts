@@ -598,6 +598,9 @@ export interface DiscoveredSpace {
   serviceJid?: string;
   name: string;
   role?: "owner" | "admin" | "moderator" | "member" | null;
+  /** First-party avatar and banner the Space's owner published (XEP-0503 0.3.0). */
+  avatarUrl?: string;
+  bannerUrl?: string;
 }
 
 export type RoomCatalogFingerprintField =

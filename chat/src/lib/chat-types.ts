@@ -5,6 +5,9 @@ export interface SpaceSummary {
   name: string;
   description?: string | null;
   icon_url?: string | null;
+  /** First-party avatar and banner the Space's owner published (XEP-0503 0.3.0). */
+  avatarUrl?: string;
+  bannerUrl?: string;
   is_public?: boolean;
   role?: "owner" | "admin" | "moderator" | "member" | null;
   created_at?: string;
