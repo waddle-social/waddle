@@ -15,14 +15,24 @@
 //! | `waddle_db_job_wait_seconds`        | `site`            | autocommit job: queued to started |
 //! | `waddle_db_job_run_seconds`         | `site`            | autocommit job: started to finished |
 //!
+//! Prepared-statement cache of the tenant database connections (counters,
+//! `role` is `writer` or `reader`):
+//!
+//! | metric (Prometheus name)                  | attributes         | meaning |
+//! |-------------------------------------------|--------------------|---------|
+//! | `waddle_db_stmt_cache_prepares_total`     | `role`, `result`   | statement prepares by cache result |
+//! | `waddle_db_stmt_cache_evictions_total`    | `role`             | statements dropped to stay within the bound |
+//! | `waddle_db_stmt_cache_clears_total`       | `role`             | cache flushes after a schema change |
+//! | `waddle_db_schema_changes_total`          | —                  | real schema changes the writer observed |
+//!
 //! `site` is a `#[track_caller]` source location, not a tenant: see
 //! [`DbSite`]. Where a wrapper is an `async fn` or a trait method the label
 //! is the wrapper's own call line rather than its caller's; that label is
 //! coarse but still bounded.
 
-use waddle_tenancy::{set_tx_observer, JobReport, TxObserver, TxReport};
+use waddle_tenancy::{set_tx_observer, JobReport, StmtCacheReport, TxObserver, TxReport};
 
-use super::attributes::{DbSite, DbTxOutcome};
+use super::attributes::{DbPrepareResult, DbRole, DbSite, DbTxOutcome};
 use super::SECOND_SCALE_BUCKETS;
 
 /// Seconds boundaries reaching down to 100 µs, up to 10 s: writer holds are
@@ -103,5 +113,52 @@ impl TxObserver for Observer {
             report.run.as_secs_f64(),
             site,
         );
+    }
+
+    fn stmt_cache_flushed(&self, report: &StmtCacheReport) {
+        let role = DbRole::from(report.role);
+        for (result, count) in [
+            (DbPrepareResult::Hit, report.hits),
+            (DbPrepareResult::Fill, report.fills),
+            (DbPrepareResult::FirstUse, report.first_use),
+            (DbPrepareResult::Ineligible, report.ineligible),
+        ] {
+            if count > 0 {
+                crate::counter_add!(
+                    "waddle.db.stmt_cache.prepares",
+                    "{statement}",
+                    "Tenant database statement prepares by connection role and prepared-statement cache result.",
+                    count,
+                    role,
+                    result,
+                );
+            }
+        }
+        if report.evictions > 0 {
+            crate::counter_add!(
+                "waddle.db.stmt_cache.evictions",
+                "{statement}",
+                "Prepared statements dropped from a tenant connection's cache to stay within its bound, by connection role.",
+                report.evictions,
+                role,
+            );
+        }
+        if report.clears > 0 {
+            crate::counter_add!(
+                "waddle.db.stmt_cache.clears",
+                "{flush}",
+                "Tenant connection statement caches flushed because the schema changed, by connection role.",
+                report.clears,
+                role,
+            );
+        }
+        if report.schema_epoch_changes > 0 {
+            crate::counter_add!(
+                "waddle.db.schema.changes",
+                "{change}",
+                "Real tenant database schema changes (the schema cookie moved), counting a change made inside a transaction once when it happens and again when the transaction ends.",
+                report.schema_epoch_changes,
+            );
+        }
     }
 }

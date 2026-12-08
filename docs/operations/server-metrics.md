@@ -145,6 +145,20 @@ Rank call sites by writer occupancy:
 topk(10, sum by (site) (rate(waddle_db_writer_hold_seconds_sum[15m])))
 ```
 
+### Statement cache metrics
+
+`waddle.db.stmt_cache.*` and `waddle.db.schema.changes` report the per-connection
+prepared-statement cache of the tenant owner threads (`role` is the writer or a
+read connection; there is no tenant or SQL label). The cache is a bounded LRU
+(256 statements per connection) that is flushed only when the database's schema
+cookie really changed, so a steady-state writer should show a hit ratio close
+to 1 and a near-zero `waddle.db.schema.changes` rate. A persistently low hit
+ratio with a high `first_use` share means dynamic SQL; a high `evictions` rate
+means more than 256 hot statements; a non-zero `schema.changes` rate outside
+deployments means runtime DDL is changing the schema. A one-time warning is
+logged per process for cache thrashing, repeated schema changes on one
+connection and an unreadable schema cookie.
+
 ## Authority, custody and progress metrics
 
 Declared in `waddle-xmpp/src/telemetry/authority.rs`, except the
@@ -349,6 +363,10 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.db.health_check.failed` | counter | `1` | — | `waddle_db_health_check_failed_total` | Database health-check failures (failed probe query, unavailable connection, or unreachable DB actor), across the readiness and detailed-health paths. |
 | `waddle.db.job.run` | histogram | `s` | `site` | `waddle_db_job_run_seconds_bucket / _sum / _count` | Time an autocommit job (single statement or closure transaction) ran on a tenant file's owner thread, by call site. |
 | `waddle.db.job.wait` | histogram | `s` | `site` | `waddle_db_job_wait_seconds_bucket / _sum / _count` | Time an autocommit job queued on a tenant file's owner thread behind other work, by call site. Plain `SELECT`s on read connections are not measured. |
+| `waddle.db.schema.changes` | counter | `{change}` | — | `waddle_db_schema_changes_total` | Real tenant database schema changes the writer observed (the SQLite schema cookie moved). A change inside a transaction counts when it happens and again when the transaction ends. Idempotent `CREATE ... IF NOT EXISTS` that finds its object does not count; a sustained rate means runtime DDL that really changes the schema and flushes every statement cache of the tenant. |
+| `waddle.db.stmt_cache.clears` | counter | `{flush}` | `role` | `waddle_db_stmt_cache_clears_total` | Tenant connection statement caches flushed because the schema changed, by connection `role` (`writer` \| `reader`). |
+| `waddle.db.stmt_cache.evictions` | counter | `{statement}` | `role` | `waddle_db_stmt_cache_evictions_total` | Prepared statements dropped from a connection's LRU cache (256 per connection) to stay within its bound. A rate that stays high means the working set of statements exceeds the cache; the server also logs a one-time `tenant db statement cache is thrashing` warning. |
+| `waddle.db.stmt_cache.prepares` | counter | `{statement}` | `role`, `result` | `waddle_db_stmt_cache_prepares_total` | Statement prepares on tenant connections by `role` and cache `result`: `hit` (reused), `fill` (admitted, prepared and cached), `first_use` (seen for the first time, uncached), `ineligible` (DDL, `PRAGMA`, unrecognised or over-long SQL, uncached). Hit ratio of the writer: `sum(rate(waddle_db_stmt_cache_prepares_total{role="writer",result="hit"}[5m])) / sum(rate(waddle_db_stmt_cache_prepares_total{role="writer"}[5m]))`. |
 | `waddle.db.tx.max_gap` | histogram | `s` | `site` | `waddle_db_tx_max_gap_seconds_bucket / _sum / _count` | Longest time the writer thread sat idle waiting for the caller between commands of one write transaction (including before commit, and the idle timeout itself), by call site. |
 | `waddle.db.tx.statements` | histogram | `{statement}` | `site` | `waddle_db_tx_statements_bucket / _sum / _count` | Statements a write transaction ran before it ended, by call site. |
 | `waddle.db.writer.hold` | histogram | `s` | `site`, `outcome` | `waddle_db_writer_hold_seconds_bucket / _sum / _count` | Time a write transaction held its tenant file's single writer thread, from `BEGIN IMMEDIATE` acquired to end, by call site and `outcome` (`commit` \| `rollback` \| `drop` \| `idle_timeout` \| `failed`). |

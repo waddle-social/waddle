@@ -1,6 +1,6 @@
 //! Attributes of the tenant database writer metrics (#3312).
 
-use waddle_tenancy::{TxEnd, TxSite};
+use waddle_tenancy::{ConnRole, TxEnd, TxSite};
 
 use super::sealed;
 use super::MetricAttribute;
@@ -90,6 +90,72 @@ impl MetricAttribute for DbTxOutcome {
             Self::Drop => "drop",
             Self::IdleTimeout => "idle_timeout",
             Self::Failed => "failed",
+        }
+    }
+}
+
+/// `role` — which kind of tenant database connection: the file's single
+/// writer or one of its read-only connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbRole {
+    Writer,
+    Reader,
+}
+
+impl From<ConnRole> for DbRole {
+    fn from(role: ConnRole) -> Self {
+        match role {
+            ConnRole::Writer => Self::Writer,
+            ConnRole::Reader => Self::Reader,
+        }
+    }
+}
+
+impl sealed::Sealed for DbRole {}
+impl MetricAttribute for DbRole {
+    fn key(&self) -> &'static str {
+        "role"
+    }
+
+    fn value(&self) -> &'static str {
+        match self {
+            Self::Writer => "writer",
+            Self::Reader => "reader",
+        }
+    }
+}
+
+/// `result` — how a statement prepare was served by the connection's
+/// prepared-statement cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbPrepareResult {
+    /// Reused a cached statement.
+    Hit,
+    /// Prepared an admitted statement that was not cached yet.
+    Fill,
+    /// Prepared uncached: the statement was seen for the first time.
+    FirstUse,
+    /// Prepared uncached: DDL, `PRAGMA`, unrecognised or over-long SQL.
+    Ineligible,
+}
+
+impl DbPrepareResult {
+    /// Every value, for tests.
+    pub const ALL: [Self; 4] = [Self::Hit, Self::Fill, Self::FirstUse, Self::Ineligible];
+}
+
+impl sealed::Sealed for DbPrepareResult {}
+impl MetricAttribute for DbPrepareResult {
+    fn key(&self) -> &'static str {
+        "result"
+    }
+
+    fn value(&self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Fill => "fill",
+            Self::FirstUse => "first_use",
+            Self::Ineligible => "ineligible",
         }
     }
 }
