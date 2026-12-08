@@ -1,8 +1,5 @@
-//! The synchronous twins of the source functions the ingress commit reaches,
-//! for the commit transaction once it runs as one writer closure. Each twin
-//! issues the same statements in the same order as its awaited function,
-//! shares its SQL, parameters and decisions, and refuses the same way.
-//! Until the commit switches, their only caller is `test_support`.
+//! Room observation sources as synchronous writer closures: capture and
+//! retraction run inside the ingress commit, on the tenant's writer thread.
 
 use jid::BareJid;
 use waddle_extensions::RoomObservationSubscription;
@@ -27,7 +24,9 @@ use super::sources::{
 use super::work::{canonical_lock_outcome, canonical_order};
 use super::{CapturedRoomSource, ObservationError};
 
-/// [`super::work::lock_canonical_keys`] inside a synchronous write closure.
+/// Lock the canonical rows of `keys` in stable order. Canonical rows precede
+/// observer configuration, source, work and publication locks. A root may
+/// outlive its canonical row, so a missing row is not a refusal.
 pub(super) fn lock_canonical_keys_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     keys: &[MessageKey],
@@ -38,7 +37,7 @@ pub(super) fn lock_canonical_keys_in_write(
     Ok(())
 }
 
-/// [`super::sources::active_subscription`] inside a synchronous write closure.
+/// Whether the subscription's generation is still the tenant's configured one.
 pub(super) fn active_subscription_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     subscription: &RoomObservationSubscription,
@@ -50,7 +49,7 @@ pub(super) fn active_subscription_in_write(
     subscription_is_active(row.as_ref(), subscription)
 }
 
-/// [`super::sources::load_source`] inside a synchronous write closure.
+/// The stored source of `key`, if there is one.
 pub(super) fn load_source_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     key: MessageKey,
@@ -61,7 +60,7 @@ pub(super) fn load_source_in_write(
         .transpose()
 }
 
-fn prelock_sources_in_write(
+pub(super) fn prelock_sources_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     roots: &[MessageKey],
     additional: &[MessageKey],
@@ -76,7 +75,7 @@ fn prelock_sources_in_write(
     Ok(keys)
 }
 
-fn assert_source_locks_in_write(
+pub(super) fn assert_source_locks_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     root: MessageKey,
     locked: &[MessageKey],
@@ -97,7 +96,7 @@ fn roots_for_target_in_write(
     )?)
 }
 
-fn settle_publications_in_write(
+pub(super) fn settle_publications_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     rows: crate::db::Rows,
     now_ms: i64,
@@ -109,7 +108,7 @@ fn settle_publications_in_write(
     Ok(())
 }
 
-fn terminal_receipt_in_write(
+pub(super) fn terminal_receipt_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     subscription: &RoomObservationSubscription,
     key: MessageKey,
@@ -254,7 +253,7 @@ fn track_source_in_write(
     Ok(SourceStage::Tracked(source_key, source))
 }
 
-/// [`super::sources::capture`] inside a synchronous write closure.
+/// Capture a room message as an observable source and schedule its work.
 pub(super) fn capture_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     source: CapturedRoomSource<'_>,
@@ -308,7 +307,7 @@ pub(super) fn capture_in_write(
     Ok(())
 }
 
-/// [`super::sources::retract`] inside a synchronous write closure.
+/// Retract the source of `target` and settle its pending work.
 pub(super) fn retract_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     room: &BareJid,

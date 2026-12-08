@@ -16,13 +16,11 @@ use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
 use super::work::{eligible_for_claim, retry_delay_ms};
 use super::{
-    initialize_room_observations, CapturedRoomSource, ObservationError,
-    RoomObservationRepository as Repo,
+    initialize_room_observations, CapturedRoomSource, ObservationError, ObservationRepo as Repo,
+    ObservationTx, RoomObservationRepository,
 };
 use crate::ingress::test_support::IngressFixture;
-use crate::ingress_uow::{
-    CanonicalMessageRepository, EffectIntentRepository, EffectReceiptRepository,
-};
+use crate::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
 
 fn room() -> BareJid {
     "room@conference.example.org".parse().expect("room")
@@ -106,19 +104,12 @@ fn payload() -> ExtensionPayload {
     .expect("payload")
 }
 
-async fn record_message(tx: &mut crate::ingress_uow::IngressUowTransaction<'_>, key: MessageKey) {
-    CanonicalMessageRepository::record_message(
-        tx,
-        key,
-        &SemanticDigest::from_storage(1, [7; 32]).expect("digest"),
-        None,
-    )
-    .await
-    .expect("canonical row");
+async fn record_message(tx: &mut ObservationTx<'_>, key: MessageKey) {
+    tx.record_message(key).await;
 }
 
 async fn capture(
-    tx: &mut crate::ingress_uow::IngressUowTransaction<'_>,
+    tx: &mut ObservationTx<'_>,
     key: MessageKey,
     room: &BareJid,
     message: &Message,
@@ -126,9 +117,7 @@ async fn capture(
     intents: &[IngressEffectIntent],
     observed_at: chrono::DateTime<Utc>,
 ) -> Result<(), ObservationError> {
-    EffectIntentRepository::reconcile(tx, key, intents, false)
-        .await
-        .map_err(|_| ObservationError::Database)?;
+    tx.reconcile(key, intents).await?;
     let correction_target = intents.iter().find_map(|intent| match intent {
         IngressEffectIntent::RoomObserver {
             correction_target, ..
@@ -187,32 +176,48 @@ async fn capture_rollback_duplicate_and_monotonic_generation(fixture: IngressFix
         "question?",
     );
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("begin");
-    record_message(&mut tx, key).await;
-    Repo::sync_configured(
-        &mut tx,
-        &muc(),
-        std::slice::from_ref(&observer),
-        crate::time::now_ms(),
-    )
-    .await
-    .expect("sync");
-    capture(
-        &mut tx,
-        key,
-        &room(),
-        &root,
-        &sender(),
-        &[intent(&observer)],
-        now,
-    )
-    .await
-    .expect("capture");
-    drop(tx);
+    // A command that does not commit leaves nothing behind.
+    let rolled = (observer.clone(), root.clone());
+    ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("begin")
+        .rolled_back(move |tx| {
+            let (observer, root) = rolled;
+            CanonicalMessageRepository::record_message_in_write(
+                tx,
+                key,
+                &SemanticDigest::from_storage(1, [7; 32]).expect("digest"),
+                None,
+            )
+            .expect("canonical row");
+            RoomObservationRepository::sync_configured_in_write(
+                tx,
+                &muc(),
+                std::slice::from_ref(&observer),
+                crate::time::now_ms(),
+            )
+            .expect("sync");
+            EffectIntentRepository::reconcile_in_write(tx, key, &[intent(&observer)], false)
+                .expect("reconcile");
+            RoomObservationRepository::capture_in_write(
+                tx,
+                CapturedRoomSource {
+                    key,
+                    room: &room(),
+                    message: &root,
+                    sender: &sender(),
+                    intents: &[intent(&observer)],
+                    observed_at: now,
+                    correction_target: None,
+                },
+            )
+            .expect("capture");
+        })
+        .await;
     assert_eq!(fixture.count("extension_room_sources").await, 0);
     assert_eq!(fixture.count("extension_room_observation_work").await, 0);
 
-    let mut tx = fixture.uow.begin().await.expect("retry");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("retry");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -292,7 +297,7 @@ async fn lease_fence_and_publication_share_receipt_commit(fixture: IngressFixtur
     let intent = intent(&observer);
     let key = MessageKey::new();
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("capture");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -321,19 +326,21 @@ async fn lease_fence_and_publication_share_receipt_commit(fixture: IngressFixtur
     tx.commit().await.expect("commit capture");
 
     let start = now.timestamp_millis();
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let first = Repo::claim(&mut tx, &subscription, start)
         .await
         .expect("claim")
         .expect("work");
     tx.commit().await.expect("lease");
-    let mut tx = fixture.uow.begin().await.expect("blocked claim");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("blocked claim");
     assert!(Repo::claim(&mut tx, &subscription, start + 1)
         .await
         .expect("claim")
         .is_none());
     tx.commit().await.expect("commit");
-    let mut tx = fixture.uow.begin().await.expect("reclaim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("reclaim");
     let second = Repo::claim(&mut tx, &subscription, start + 180_001)
         .await
         .expect("reclaim")
@@ -351,22 +358,32 @@ async fn lease_fence_and_publication_share_receipt_commit(fixture: IngressFixtur
         payloads: vec![payload()],
         usage: None,
     });
-    let mut tx = fixture.uow.begin().await.expect("finish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("finish");
     assert!(!Repo::finish(&mut tx, &first, &outcome, start + 180_002)
         .await
         .expect("stale finish"));
-    assert!(Repo::finish(&mut tx, &second, &outcome, start + 180_002)
-        .await
-        .expect("finish"));
-    let receipts = EffectReceiptRepository::keys(&mut tx, key)
-        .await
-        .expect("receipts");
+    // A finish that does not commit leaves no publication and no receipt.
+    let rolled = (second.clone(), outcome.clone());
+    let receipts = tx
+        .rolled_back(move |tx| {
+            let (second, outcome) = rolled;
+            assert!(RoomObservationRepository::finish_in_write(
+                tx,
+                &second,
+                &outcome,
+                start + 180_002
+            )
+            .expect("finish"));
+            crate::ingress_uow::EffectReceiptRepository::keys_in_write(tx, key).expect("receipts")
+        })
+        .await;
     assert!(receipts.contains(&crate::ingress::receipt_key(&intent).expect("key")));
-    drop(tx);
     assert_eq!(fixture.count("extension_room_publications").await, 0);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
 
-    let mut tx = fixture.uow.begin().await.expect("finish again");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("finish again");
     assert!(Repo::finish(&mut tx, &second, &outcome, start + 180_002)
         .await
         .expect("finish"));
@@ -380,7 +397,7 @@ async fn lease_fence_and_publication_share_receipt_commit(fixture: IngressFixtur
         1,
         "completed work no longer retains the message body"
     );
-    let mut tx = fixture.uow.begin().await.expect("publish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("publish");
     let publication = Repo::publication(&mut tx, &subscription, crate::time::now_ms())
         .await
         .expect("publication")
@@ -427,7 +444,7 @@ async fn empty_correction_and_retraction_cancel_prior_work(fixture: IngressFixtu
     let key = MessageKey::new();
     let edit_key = MessageKey::new();
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("root");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("root");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -467,7 +484,7 @@ async fn empty_correction_and_retraction_cancel_prior_work(fixture: IngressFixtu
         .push(waddle_xmpp::xep::xep0308::build_replace_element(
             "wire-root",
         ));
-    let mut tx = fixture.uow.begin().await.expect("edit");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("edit");
     record_message(&mut tx, edit_key).await;
     capture(
         &mut tx,
@@ -486,20 +503,8 @@ async fn empty_correction_and_retraction_cancel_prior_work(fixture: IngressFixtu
             .expect("claim")
             .is_none()
     );
-    assert_eq!(
-        EffectReceiptRepository::keys(&mut tx, key)
-            .await
-            .expect("root receipts")
-            .len(),
-        1
-    );
-    assert_eq!(
-        EffectReceiptRepository::keys(&mut tx, edit_key)
-            .await
-            .expect("edit receipts")
-            .len(),
-        1
-    );
+    assert_eq!(tx.receipt_keys(key).await.len(), 1);
+    assert_eq!(tx.receipt_keys(edit_key).await.len(), 1);
     tx.commit().await.expect("edit commit");
     assert_eq!(
         f_count_scrubbed_work(&fixture).await,
@@ -507,7 +512,7 @@ async fn empty_correction_and_retraction_cancel_prior_work(fixture: IngressFixtu
         "superseded work no longer retains the message body"
     );
 
-    let mut tx = fixture.uow.begin().await.expect("retract");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("retract");
     Repo::retract(
         &mut tx,
         &room(),
@@ -540,7 +545,7 @@ async fn distinct_room_sources_can_hold_distinct_leases() {
     let observer = configured_observer(1, 'a');
     let subscription = subscription(&observer);
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("capture");
     Repo::sync_configured(
         &mut tx,
         &muc(),
@@ -568,7 +573,7 @@ async fn distinct_room_sources_can_hold_distinct_leases() {
         .expect("capture source");
     }
     tx.commit().await.expect("capture commit");
-    let mut tx = fixture.uow.begin().await.expect("claims");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claims");
     let first = Repo::claim(&mut tx, &subscription, now.timestamp_millis())
         .await
         .expect("first claim")
@@ -594,7 +599,7 @@ async fn explicit_generation_revocation_disposes_work_and_its_ingress_receipt() 
     let key = MessageKey::new();
     let frozen_intent = intent(&observer);
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("capture");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -619,7 +624,7 @@ async fn explicit_generation_revocation_disposes_work_and_its_ingress_receipt() 
 
     let mut revoked = configured_observer(2, 'b');
     revoked.scope = RoomObservationScope::Rooms(vec![]);
-    let mut tx = fixture.uow.begin().await.expect("revoke");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("revoke");
     Repo::sync_configured(&mut tx, &muc(), &[revoked.clone()], crate::time::now_ms())
         .await
         .expect("revoke");
@@ -633,9 +638,9 @@ async fn explicit_generation_revocation_disposes_work_and_its_ingress_receipt() 
             .expect("due rooms")
             .is_empty()
     );
-    assert!(EffectReceiptRepository::keys(&mut tx, key)
+    assert!(tx
+        .receipt_keys(key)
         .await
-        .expect("receipts")
         .contains(&crate::ingress::receipt_key(&frozen_intent).expect("key")));
     tx.commit().await.expect("revoke commit");
     fixture.close().await;
@@ -650,7 +655,7 @@ async fn due_room_cursor_wraps_within_configured_scope() {
     let observer = configured_observer(1, 'a');
     let key = MessageKey::new();
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("capture");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -698,7 +703,7 @@ async fn distinct_sources_can_reuse_the_same_client_wire_id() {
         .expect("schema");
     let observer = configured_observer(1, 'a');
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("sources");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("sources");
     Repo::sync_configured(
         &mut tx,
         &muc(),
@@ -737,7 +742,9 @@ async fn correction_of_earlier_revision_keeps_the_canonical_source(fixture: Ingr
         .expect("schema");
     let observer = configured_observer(1, 'a');
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("source chain");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("source chain");
     Repo::sync_configured(
         &mut tx,
         &muc(),
@@ -838,7 +845,7 @@ async fn stale_replica_correction_invalidates_new_generation_result(fixture: Ing
     let current_subscription = subscription(&current);
     let now = Utc::now();
     let root_key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("root");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("root");
     record_message(&mut tx, root_key).await;
     Repo::sync_configured(
         &mut tx,
@@ -861,7 +868,7 @@ async fn stale_replica_correction_invalidates_new_generation_result(fixture: Ing
     .expect("root capture");
     tx.commit().await.expect("root commit");
 
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let work = Repo::claim(&mut tx, &current_subscription, now.timestamp_millis())
         .await
         .expect("claim")
@@ -870,7 +877,7 @@ async fn stale_replica_correction_invalidates_new_generation_result(fixture: Ing
         .await
         .expect("start"));
     tx.commit().await.expect("claim commit");
-    let mut tx = fixture.uow.begin().await.expect("finish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("finish");
     assert!(Repo::finish(
         &mut tx,
         &work,
@@ -896,7 +903,9 @@ async fn stale_replica_correction_invalidates_new_generation_result(fixture: Ing
         .push(waddle_xmpp::xep::xep0308::build_replace_element(
             "wire-root",
         ));
-    let mut tx = fixture.uow.begin().await.expect("stale replica edit");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("stale replica edit");
     record_message(&mut tx, edit_key).await;
     capture(
         &mut tx,
@@ -923,7 +932,9 @@ async fn stale_replica_correction_invalidates_new_generation_result(fixture: Ing
             "wire-edit",
         ));
     let authoritative_target = StanzaId::new("room-edit", room().into());
-    let mut tx = fixture.uow.begin().await.expect("no-observer correction");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("no-observer correction");
     record_message(&mut tx, no_observer_key).await;
     Repo::capture(
         &mut tx,

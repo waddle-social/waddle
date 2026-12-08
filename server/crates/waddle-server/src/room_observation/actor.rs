@@ -1,12 +1,13 @@
 //! A responsive actor loop with bounded workers and round-robin room admission.
 use super::{subscription, ObservationRuntimeError};
 use crate::ingress_uow::IngressUowError;
-use crate::ingress_uow::IngressUowTransaction;
 use crate::ingress_uow::ObservationWork;
 use crate::ingress_uow::RoomObservationRepository;
+use crate::ingress_uow::Settle;
 use crate::server::routes::websocket::WebSocketState;
 use jid::{BareJid, DomainPart};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, Semaphore};
@@ -93,7 +94,8 @@ async fn due_rooms(
 ) -> Result<Vec<BareJid>, ObservationRuntimeError> {
     // The MUC service's tenant holds its rooms' observations (ADR-0022).
     let authority = state.ingress_of(&BareJid::from_parts(None, muc_domain));
-    let mut tx = authority.observation_transaction().await?;
+    // A read: it does not wait for the writer.
+    let mut tx = authority.observation_read().await?;
     let rooms = RoomObservationRepository::due_rooms(
         &mut tx,
         muc_domain,
@@ -133,12 +135,17 @@ async fn process_room(
     }
     super::publication::publish_pending(state, subscription).await?;
     let authority = state.ingress_of(&subscription.room);
-    let work = crate::ingress_uow::run_with_retry(5, || async {
-        let mut tx = authority.observation_transaction().await?;
-        let work =
-            RoomObservationRepository::claim(&mut tx, subscription, crate::time::now_ms()).await?;
-        tx.commit().await?;
-        Ok(work)
+    let work = crate::ingress_uow::run_with_retry(5, || {
+        let subscription = subscription.clone();
+        authority.observation_write(move |write| {
+            RoomObservationRepository::claim_in_write(
+                write.transaction_mut(),
+                &subscription,
+                crate::time::now_ms(),
+            )
+            .map(Settle::Commit)
+            .map_err(IngressUowError::from)
+        })
     })
     .await
     .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))?;
@@ -146,22 +153,32 @@ async fn process_room(
         return Ok(false);
     };
     let started = std::time::Instant::now();
-    let outcome = crate::ingress_uow::run_with_retry(5, || async {
-        let mut tx = authority.observation_transaction().await?;
-        let may_invoke =
-            RoomObservationRepository::start(&mut tx, &work, crate::time::now_ms()).await?;
-        invoke_after_commit(tx, may_invoke, async || {
-            super::telemetry::started(&work.source.observed_at, work.attempt);
-            manager
-                .observe_room_message_with_delivery(
-                    subscription,
-                    work.source.clone(),
-                    work.body.clone(),
-                    super::capability::ObservationDeliveryCapability::new(state, &work),
-                )
-                .await
-        })
-        .await
+    let outcome = crate::ingress_uow::run_with_retry(5, || {
+        invoke_if_started(
+            authority.observation_write({
+                let work = work.clone();
+                move |write| {
+                    RoomObservationRepository::start_in_write(
+                        write.transaction_mut(),
+                        &work,
+                        crate::time::now_ms(),
+                    )
+                    .map(Settle::Commit)
+                    .map_err(IngressUowError::from)
+                }
+            }),
+            async || {
+                super::telemetry::started(&work.source.observed_at, work.attempt);
+                manager
+                    .observe_room_message_with_delivery(
+                        subscription,
+                        work.source.clone(),
+                        work.body.clone(),
+                        super::capability::ObservationDeliveryCapability::new(state, &work),
+                    )
+                    .await
+            },
+        )
     })
     .await
     .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))?;
@@ -184,14 +201,20 @@ pub(super) async fn persist_outcome(
     work: &ObservationWork,
     outcome: &waddle_extensions::RoomObservationOutcome,
 ) -> Result<bool, ObservationRuntimeError> {
-    crate::ingress_uow::run_with_retry(5, || async {
-        let authority = state.ingress_of(&work.subscription.room);
-        let mut tx = authority.observation_transaction().await?;
-        let saved =
-            RoomObservationRepository::finish(&mut tx, work, outcome, crate::time::now_ms())
-                .await?;
-        tx.commit().await?;
-        Ok(saved)
+    let authority = state.ingress_of(&work.subscription.room);
+    crate::ingress_uow::run_with_retry(5, || {
+        let work = work.clone();
+        let outcome = outcome.clone();
+        authority.observation_write(move |write| {
+            RoomObservationRepository::finish_in_write(
+                write.transaction_mut(),
+                &work,
+                &outcome,
+                crate::time::now_ms(),
+            )
+            .map(Settle::Commit)
+            .map_err(IngressUowError::from)
+        })
     })
     .await
     .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))
@@ -200,13 +223,11 @@ pub(super) async fn persist_outcome(
 /// The callback must not even be constructed until the started marker commits.
 /// Cancellation on either side of this await leaves safe durable evidence:
 /// a reclaimable reservation before commit, a bounded unresolved start afterwards.
-async fn invoke_after_commit(
-    tx: IngressUowTransaction<'_>,
-    may_invoke: bool,
+async fn invoke_if_started(
+    started: impl Future<Output = Result<bool, IngressUowError>>,
     invoke: impl AsyncFnOnce() -> waddle_extensions::RoomObservationOutcome,
 ) -> Result<Option<waddle_extensions::RoomObservationOutcome>, IngressUowError> {
-    tx.commit().await?;
-    if !may_invoke {
+    if !started.await? {
         return Ok(None);
     }
     Ok(Some(invoke().await))
