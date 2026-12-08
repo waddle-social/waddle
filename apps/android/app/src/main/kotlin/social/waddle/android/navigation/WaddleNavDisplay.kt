@@ -33,6 +33,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
+import social.waddle.android.feature.admin.CommunitySpacesScreen
 import social.waddle.android.feature.admin.CommunityUsersScreen
 import social.waddle.android.feature.channel.ChannelScreen
 import social.waddle.android.feature.conversation.ThreadScreen
@@ -241,6 +242,9 @@ fun WaddleNavDisplay(sideEffects: @Composable (NavBackStack<NavKey>) -> Unit) {
                 entry<WaddleNavKey.CommunityUsers> {
                     CommunityUsersScreen(onBack = { backStack.popSafely() })
                 }
+                entry<WaddleNavKey.CommunitySpaces> {
+                    CommunitySpacesScreen(onBack = { backStack.popSafely() })
+                }
                 entry<WaddleNavKey.Dm>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                     DmScreen(
                         peerJid = key.peerJid,
@@ -308,6 +312,7 @@ fun WaddleNavDisplay(sideEffects: @Composable (NavBackStack<NavKey>) -> Unit) {
                     SettingsScreen(
                         onBack = { backStack.popSafely() },
                         onOpenCommunityUsers = { backStack.add(WaddleNavKey.CommunityUsers) },
+                        onOpenCommunitySpaces = { backStack.add(WaddleNavKey.CommunitySpaces) },
                         onOpenProfile = { backStack.add(WaddleNavKey.Profile) },
                     )
                 }

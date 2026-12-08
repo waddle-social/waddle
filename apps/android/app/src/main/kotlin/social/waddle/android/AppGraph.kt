@@ -59,6 +59,7 @@ import social.waddle.android.client.push.PushStatus
 import social.waddle.android.client.server.ServerDiscovery
 import social.waddle.android.client.server.ServerOrigin
 import social.waddle.android.client.server.ServerSelection
+import social.waddle.android.feature.admin.SpaceImagePublisher
 import social.waddle.android.feature.call.CallMediaController
 import social.waddle.android.feature.call.CallSessionController
 import social.waddle.android.feature.call.LiveKitCallMediaController
@@ -331,6 +332,7 @@ class AppGraph(
     val pushDistributor: PushDistributor get() = _activeRuntime.value.pushDistributor
     val attachmentUploader: AttachmentUploader get() = _activeRuntime.value.attachmentUploader
     val stickerPackCreator: StickerPackCreator get() = _activeRuntime.value.stickerPackCreator
+    val spaceImagePublisher: SpaceImagePublisher get() = _activeRuntime.value.spaceImagePublisher
     val mucCallLiveParticipants: MucCallLiveParticipantsStore get() = _activeRuntime.value.mucCallLiveParticipants
     val callSessionController: CallSessionController get() = _activeRuntime.value.callSessionController
 

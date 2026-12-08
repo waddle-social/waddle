@@ -47,6 +47,7 @@ import social.waddle.android.client.store.SessionStores
 import social.waddle.android.client.store.peopleDirectoryFlow
 import social.waddle.client.ffi.WaddleAccountServices
 import social.waddle.client.ffi.WaddleAdminChannelListEntry
+import social.waddle.client.ffi.WaddleAdminSpacesListPage
 import social.waddle.client.ffi.WaddleAdminUsersPage
 import social.waddle.client.ffi.WaddleAvatar
 import social.waddle.client.ffi.WaddleChatState
@@ -58,6 +59,8 @@ import social.waddle.client.ffi.WaddleMucAffiliation
 import social.waddle.client.ffi.WaddleNotifyMode
 import social.waddle.client.ffi.WaddleRoomConfig
 import social.waddle.client.ffi.WaddleRoomConfigPatch
+import social.waddle.client.ffi.WaddleSpaceImage
+import social.waddle.client.ffi.WaddleSpaceImageKind
 import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleUploadSlot
 import social.waddle.client.ffi.WaddleUserSearchEntry
@@ -849,6 +852,24 @@ class XmppSessionManager(
         pageSize: UInt? = null,
         afterCursor: String? = null,
     ): WaddleAdminUsersPage? = roomAdmin.adminUsersList(prefix, pageSize, afterCursor)
+
+    /** The account's own Spaces for the admin Space-images screen; `null` offline / refused. */
+    suspend fun adminSpacesList(): WaddleAdminSpacesListPage? = roomAdmin.adminSpacesList()
+
+    /** XEP-0503: publish a Space's avatar or banner. */
+    suspend fun publishSpaceImage(
+        service: String,
+        node: String,
+        kind: WaddleSpaceImageKind,
+        image: WaddleSpaceImage,
+    ): RoomAdminResult = roomAdmin.publishSpaceImage(service, node, kind, image)
+
+    /** XEP-0503: remove a Space's avatar or banner. */
+    suspend fun retractSpaceImage(
+        service: String,
+        node: String,
+        kind: WaddleSpaceImageKind,
+    ): RoomAdminResult = roomAdmin.retractSpaceImage(service, node, kind)
 
     /** XEP-0449: load the own PEP sticker packs into [stickerPackStore]. */
     suspend fun loadStickerPacks() = stickers.loadStickerPacks()
