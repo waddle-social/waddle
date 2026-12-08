@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -86,12 +87,17 @@ fun RoomListRow(
             .heightIn(min = LIST_ROW)
             .padding(horizontal = Waddle.space.md, vertical = Waddle.space.sm),
     ) {
-        Icon(
-            if (room.forum) Icons.Outlined.Forum else Icons.Outlined.Tag,
-            contentDescription = null,
-            tint = if (loud) colors.fg else colors.fgSoft,
-            modifier = Modifier.size(LIST_GLYPH),
-        )
+        // Plain channels carry no # glyph (the approved navigation design); the slot keeps names aligned.
+        if (room.forum) {
+            Icon(
+                Icons.Outlined.Forum,
+                contentDescription = null,
+                tint = if (loud) colors.fg else colors.fgSoft,
+                modifier = Modifier.size(LIST_GLYPH),
+            )
+        } else {
+            Spacer(Modifier.size(LIST_GLYPH))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 text = room.name,

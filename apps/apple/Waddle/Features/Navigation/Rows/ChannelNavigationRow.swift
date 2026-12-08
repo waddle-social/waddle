@@ -28,9 +28,11 @@ struct ChannelRowLabel: View {
 
     var body: some View {
         NavigationRowLabel(title: channel.name, isEmphasised: attention.isUnread, isDimmed: attention.isDimmed) {
-            Image(systemName: ChannelSymbol.name(for: channel))
+            // Plain channels carry no # glyph (the approved navigation design); the slot keeps names aligned.
+            Image(systemName: channel.kind == .text || channel.kind == .other ? "circle" : ChannelSymbol.name(for: channel))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(attention.isUnread ? Theme.Colors.fgMuted : Theme.Colors.fgSoft)
+                .opacity(channel.kind == .text || channel.kind == .other ? 0 : 1)
         } trailing: {
             if huddleParticipantCount > 0 {
                 HStack(spacing: Theme.Spacing.xs) {

@@ -34,7 +34,6 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.DropdownMenu
@@ -429,7 +428,9 @@ private fun ServerSwitcher(
 private fun LazyListScope.roomRows(rooms: List<RoomActivity>, open: String?, actions: SidebarActions) {
     items(rooms, key = { "room:" + it.roomJid }) { room ->
         NavRow(
-            icon = if (room.forum) Icons.AutoMirrored.Outlined.Chat else Icons.Outlined.Tag,
+            // Plain channels carry no # glyph (the approved navigation design); an empty slot keeps names aligned.
+            icon = if (room.forum) Icons.AutoMirrored.Outlined.Chat else null,
+            leading = if (room.forum) null else ({}),
             label = room.name,
             current = room.roomJid == open,
             modifier = Modifier.testTag(SidebarTestTags.ROOM_PREFIX + room.roomJid),
