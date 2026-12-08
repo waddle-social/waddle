@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import social.waddle.android.client.prefs.PrefsFollowedSpaceStore
 import social.waddle.android.client.prefs.SessionPrefs
 import social.waddle.android.client.session.ActiveSession
+import social.waddle.android.client.store.RemoteSpacesStore
 import social.waddle.android.client.store.SessionStores
 import social.waddle.client.ffi.WaddleClientInterface
 import social.waddle.client.ffi.WaddleException
@@ -102,6 +103,26 @@ internal class RemoteSpaceVerbs(
     suspend fun refreshFollowed(lease: ActiveSession.OwnerLease) {
         val followed = activeSession.fetchIfCurrent(lease) { it.followedSpaces() } ?: return
         activeSession.applyIfCurrent(lease) { stores.remoteSpacesStore.replace(followed.map { it.toView() }) }
+        refreshSpaceImages(lease)
+    }
+
+    /**
+     * Read the avatar and banner of each followed Space not read yet. A Space
+     * that does not answer is asked again at the next refresh.
+     */
+    private suspend fun refreshSpaceImages(lease: ActiveSession.OwnerLease) {
+        for (space in stores.remoteSpacesStore.withoutImages()) {
+            val read = try {
+                activeSession.fetchIfCurrent(lease) { it.spaceImages(space.service, space.node) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: WaddleException) {
+                null
+            } ?: continue
+            activeSession.applyIfCurrent(lease) {
+                stores.remoteSpacesStore.setImages(space, RemoteSpacesStore.SpaceImages(read.avatarUrl, read.bannerUrl))
+            }
+        }
     }
 
     private suspend fun <T> call(op: suspend (WaddleClientInterface) -> T): RemoteSpaceResult<T> {

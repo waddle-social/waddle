@@ -95,6 +95,8 @@ fun groupRooms(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): Gr
                             space = space?.key,
                             name = space?.title,
                             rooms = members.sortedWith(ROOM_BY_NAME),
+                            avatarUrl = space?.avatarUrl,
+                            bannerUrl = space?.bannerUrl,
                         )
                     }
                     .sortedWith(

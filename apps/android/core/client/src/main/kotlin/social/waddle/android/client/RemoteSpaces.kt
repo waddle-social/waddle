@@ -156,6 +156,9 @@ data class FollowedSpaceView(
     val key: SpaceKey,
     val name: String?,
     val rooms: List<FollowedRoom>,
+    /** https URLs on the Space's own server, read once per session; never stored. */
+    val avatarUrl: String? = null,
+    val bannerUrl: String? = null,
 ) {
     /** The Space's display name. */
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: key.node
