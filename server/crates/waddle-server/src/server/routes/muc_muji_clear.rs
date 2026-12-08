@@ -644,6 +644,18 @@ fn record_participant_left(
     // correct here for the same reason as the sid path below: the
     // presence-side outcome was already decided by the actor.
     if let Some(occupant) = occupant {
+        // An authenticated provider departure (or its persisted SID-scoped
+        // replay) did not present a Jingle session. Its exact media SID and
+        // occupancy fence must not be confused with a signaling stanza
+        // whose session ID failed to parse.
+        let sid = if session.is_none()
+            && unbound == waddle_sfu::UnboundOccupantPolicy::Keep
+            && observed_sids.is_some_and(|sids| sids.participant_sid.is_some())
+        {
+            waddle_sfu::SidEvidence::NotSignaling
+        } else {
+            waddle_sfu::SidEvidence::Presented(session)
+        };
         let _ = super::websocket::muc_call_sfu::note_participant_left_for_occupant(
             state,
             room_jid,
@@ -651,7 +663,7 @@ fn record_participant_left(
             observed_sids,
             occupant,
             unbound,
-            session,
+            sid,
         );
         return;
     }

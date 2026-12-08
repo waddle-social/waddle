@@ -939,7 +939,7 @@ pub(crate) fn note_participant_left_for_occupant(
     observed_sids: Option<&ObservedCallSids>,
     occupant: OccupancySessionGeneration,
     unbound: waddle_sfu::UnboundOccupantPolicy,
-    session: Option<&waddle_sfu::SessionBinding>,
+    sid: waddle_sfu::SidEvidence<'_>,
 ) -> Option<waddle_sfu::SessionScopedTeardown> {
     let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
         return None;
@@ -952,7 +952,7 @@ pub(crate) fn note_participant_left_for_occupant(
         observed_sids,
         occupant,
         unbound,
-        waddle_sfu::SidEvidence::Presented(session),
+        sid,
     ))
 }
 
