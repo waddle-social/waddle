@@ -97,7 +97,7 @@ const drawerExtensionRoutes = computed(() =>
   ),
 );
 
-const navWidthClass = css({ width: "min(88vw, 320px)" });
+const navWidthClass = css({ width: "min(92vw, 392px)" });
 const liveRowClass = cx(liveKicker, css({ display: "flex", alignItems: "center", gap: "2", padding: "{spacing.4} {spacing.3} {spacing.1}" }));
 const detailsClass = css({ display: "flex", flexDirection: "column", gap: "4", padding: "{spacing.2} {spacing.3} {spacing.8} {spacing.4}" });
 const spaceCardClass = cx(floe(), css({ "--pad": "14px", gap: "1", borderRadius: "14px", borderColor: "border.soft" }));

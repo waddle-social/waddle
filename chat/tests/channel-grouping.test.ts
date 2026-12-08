@@ -179,6 +179,24 @@ describe("buildSidebarEntries", () => {
     ]);
   });
 
+  test("a joined room on another server that a local space links sits in that space", () => {
+    const entries = buildSidebarEntries(
+      [{ id: "eng", name: "Engineering" }],
+      [{ id: "server", name: "server", spaceId: "eng" }, remote("lab", "federation-lab", "rooms.kelp.dev"), remote("other", "other", "rooms.kelp.dev")],
+      [{ key: "infra", name: "Infra", node: "infra", serviceJid: "spaces.kelp.dev", roomJids: ["lab@rooms.kelp.dev", "other@rooms.kelp.dev"] }],
+      [{ spaceId: "eng", roomJid: "LAB@rooms.kelp.dev" }, { spaceId: "gone", roomJid: "other@rooms.kelp.dev" }],
+    );
+    expect(summary(entries)).toEqual([
+      { id: "space:eng", origin: null, ambiguous: false, rooms: ["lab", "server"] },
+      { id: "remote-space:infra", origin: "kelp.dev", ambiguous: false, rooms: ["other"] },
+    ]);
+  });
+
+  test("a link alone lists no room", () => {
+    const entries = buildSidebarEntries([{ id: "eng", name: "Engineering" }], [], [], [{ spaceId: "eng", roomJid: "lab@rooms.kelp.dev" }]);
+    expect(summary(entries)).toEqual([{ id: "space:eng", origin: null, ambiguous: false, rooms: [] }]);
+  });
+
   test("a remote Space with no joined room is left out", () => {
     expect(buildSidebarEntries([], [], [{ key: "s", name: "Eng", node: "eng", roomJids: ["a@muc.example.org"] }])).toEqual([]);
   });

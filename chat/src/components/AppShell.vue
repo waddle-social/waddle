@@ -2,7 +2,6 @@
 import { css } from "styled-system/css";
 import LandingState from "@/components/chat/LandingState.vue";
 import LoginScreen from "@/components/chat/LoginScreen.vue";
-import AccountRail from "@/components/chat/AccountRail.vue";
 import CallAudioSink from "@/components/calls/CallAudioSink.vue";
 import ChatAccountScope from "@/components/ChatAccountScope.vue";
 import { connectionStore } from "@/lib/connection-store";
@@ -46,7 +45,6 @@ const addAccountOverlay = css({ position: "fixed", inset: "0", zIndex: "50", ove
     another account builds a fresh one and releases the old.
   -->
   <template v-else>
-    <AccountRail />
     <CallAudioSink />
     <ChatAccountScope :key="connectionStore.activeAccountKey ?? ''" />
     <slot />

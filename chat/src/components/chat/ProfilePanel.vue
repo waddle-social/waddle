@@ -18,6 +18,7 @@ import { menuClasses } from "@/ui/menu-classes";
 import type { OccupantPresence } from "@/lib/xmpp-client";
 import type { XmppServerVersion } from "@/shell/version";
 import type { WaddleSession } from "@/lib/server-auth";
+import type { AccountConnection, AccountTile } from "@/accounts/runtime";
 
 type PopoverPlacement = NonNullable<NonNullable<PopoverRootProps["positioning"]>["placement"]>;
 
@@ -113,6 +114,21 @@ function handleAddAccount() {
   connectionStore.beginAddAccount();
 }
 
+// Every other account signed in on this page; picking one switches to it.
+const otherAccounts = computed(() => connectionStore.accountTiles.filter((tile) => !tile.selected));
+const ACCOUNT_STATUS: Record<AccountConnection, string> = {
+  connected: "Connected",
+  connecting: "Connecting",
+  offline: "Offline",
+  "needs-sign-in": "Needs sign-in",
+  paused: "Paused",
+};
+
+function handleSwitchAccount(tile: AccountTile) {
+  closeMenu();
+  void connectionStore.selectAccount(tile.key);
+}
+
 function handleLogout() {
   closeMenu();
   emit("logout");
@@ -132,6 +148,9 @@ const caption = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden
 const separator = css({ height: "1px", bg: "border.soft", mx: "1", my: "1" });
 const row = cx(menuClasses.item, css({ _hover: { bg: "state.hover" } }));
 const dangerRow = cx(row, css({ "&, & svg": { color: "danger.text" } }));
+const accountRow = cx(row, css({ "& small": { marginInlineStart: "auto", textStyle: "caption", color: "fg.muted" }, "&[data-connection='needs-sign-in'] small": { color: "warning.text" } }));
+const accountText = css({ minWidth: 0, display: "flex", flexDirection: "column", lineHeight: 1.3, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
+const accountUnread = css({ flex: "none", minWidth: "20px", height: "20px", px: "1.5", boxSizing: "border-box", borderRadius: "pill", bg: "danger", color: "white", font: "700 12px/20px {fonts.body}", textAlign: "center" });
 const version = css({ px: "3", pt: "1" });
 // Footer trigger (Sidebar board): avatar + bold name + status caption.
 const footer = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0, flex: 1 });
@@ -206,6 +225,23 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
                 <span :class="caption">{{ session.jid }}</span>
               </div>
             </div>
+            <template v-if="otherAccounts.length > 0">
+              <div :class="separator" aria-hidden="true" />
+              <button
+                v-for="tile in otherAccounts"
+                :key="tile.key"
+                :class="accountRow"
+                type="button"
+                :data-connection="tile.connection"
+                :aria-label="`Switch to ${tile.jid}, ${ACCOUNT_STATUS[tile.connection]}${tile.unread > 0 ? `, ${tile.unread} unread` : ''}`"
+                @click="handleSwitchAccount(tile)"
+              >
+                <UserAvatar :name="tile.label" :jid="tile.jid" size="sm" />
+                <span :class="accountText"><span>{{ tile.jid }}</span></span>
+                <span v-if="tile.unread > 0" :class="accountUnread" aria-hidden="true">{{ tile.unread > 99 ? "99+" : tile.unread }}</span>
+                <small v-else aria-hidden="true">{{ ACCOUNT_STATUS[tile.connection] }}</small>
+              </button>
+            </template>
             <div :class="separator" aria-hidden="true" />
             <PresencePicker />
             <button
