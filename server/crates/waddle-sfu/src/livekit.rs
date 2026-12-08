@@ -775,12 +775,12 @@ type SfuCredentialSlot = Arc<RwLock<Arc<SfuCredentialSnapshot>>>;
 
 fn credential_snapshot(slot: &SfuCredentialSlot) -> Arc<SfuCredentialSnapshot> {
     // The lock guards only an Arc swap; no provider I/O or user callbacks
-    // execute under it. Recovering a poisoned lock still yields a complete
-    // snapshot rather than a partially rotated key pair.
+    // execute under it. Credential publication is authority state: on poison
+    // fail stop rather than relying on an uncertain credential snapshot.
     Arc::clone(
         &slot
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison),
     )
 }
 
@@ -798,7 +798,7 @@ impl PreparedSfuRotation {
             let mut current = self
                 .credentials
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             std::mem::replace(&mut *current, self.next)
         };
         // Dropping a transport client or zeroizing a key is not part of the
@@ -2592,7 +2592,7 @@ impl LiveKitSfu {
         let _binding_guard = self
             .binding_changes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         if self.binding_id(call_id) != expected.call_binding_id {
             return Err(ParticipantPreparationError::Superseded);
         }
@@ -3600,7 +3600,7 @@ impl LiveKitSfu {
                     let _binding_guard = self
                         .binding_changes
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
                     if !binding_is_current(&call_id) {
                         continue;
                     }
@@ -3704,7 +3704,7 @@ impl LiveKitSfu {
                 let _binding_guard = self
                     .binding_changes
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
                 if !binding_is_current(&call_id) {
                     continue;
                 }
@@ -3752,7 +3752,7 @@ impl LiveKitSfu {
                 let _binding_guard = self
                     .binding_changes
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
                 if !binding_is_current(&call_id) {
                     continue;
                 }
@@ -3781,7 +3781,7 @@ impl LiveKitSfu {
             let _binding_guard = self
                 .binding_changes
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             if !binding_is_current(&call_id) {
                 continue;
             }
@@ -3938,7 +3938,7 @@ impl SfuService for LiveKitSfu {
         let _guard = self
             .binding_changes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         if self.binding_id(call_id) == Some(binding_id) {
             return;
         }
@@ -3950,7 +3950,7 @@ impl SfuService for LiveKitSfu {
         let _guard = self
             .binding_changes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         if self.binding_id(call_id) != Some(binding_id) {
             return;
         }

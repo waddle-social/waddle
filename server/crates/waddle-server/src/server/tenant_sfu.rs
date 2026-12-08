@@ -135,7 +135,7 @@ impl DedicatedSfu {
         if let Some(rotation) = self
             .rotation
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
             .take()
         {
             rotation.activate();
