@@ -19,6 +19,7 @@ import {
 import { classifyRemoteError, type RemoteFailure } from "@/lib/xmpp/remote-outcome";
 import {
   describeCommunityAddress,
+  fetchServerName,
   fetchSpaceContent,
   subscribeToSpace,
   unsubscribeFromSpace,
@@ -217,6 +218,8 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
   const syncRecords = ref<SpaceSyncRecord[]>([]);
   const rooms = ref<RemoteRoomEntry[]>([]);
   const spaces = ref<RemoteSpaceEntry[]>([]);
+  /** Each server's advertised name by domain; `null` once asked and it has none. */
+  const serverNames = ref<Record<string, string | null>>({});
   const isLoading = ref(false);
   const loadFailure = ref<RemoteFailure | null>(null);
   const joinedRoomKeys = ref<Set<string>>(new Set());
@@ -264,6 +267,19 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
 
   function raw(): RawIqClient | null {
     return (deps.xmppClient.value?.agent as RawIqClient | null | undefined) ?? null;
+  }
+
+  /** Asks `domain` once for the name its `disco#info` advertises; a failure leaves the domain to speak for it. */
+  async function loadServerName(domain: string): Promise<void> {
+    const xmpp = raw();
+    if (!xmpp || domain in serverNames.value) return;
+    serverNames.value = { ...serverNames.value, [domain]: null };
+    try {
+      const name = await fetchServerName(xmpp, domain);
+      serverNames.value = { ...serverNames.value, [domain]: name };
+    } catch {
+      // Unreachable or refusing servers are shown by domain.
+    }
   }
 
   function ownBareJid(): string | null {
@@ -1713,6 +1729,8 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     addProgress,
     servers,
     sidebarSpaces,
+    serverNames,
+    loadServerName,
     rooms: sortedRooms,
     spaces: sortedSpaces,
     isLoading,

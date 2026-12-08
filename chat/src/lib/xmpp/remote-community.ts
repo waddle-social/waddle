@@ -159,6 +159,16 @@ export function parseDiscoInfo(doc: Document | Element): DiscoInfo {
   return info;
 }
 
+/**
+ * The name a server goes by: the identity name of its `server` identity in
+ * its XEP-0030 `disco#info` answer, or `null` when it advertises none.
+ */
+export async function fetchServerName(xmpp: RawIqClient, domain: string): Promise<string | null> {
+  const id = crypto.randomUUID();
+  const info = parseDiscoInfo(await remoteIq(xmpp, discoInfoRequest(id, domain), id, domain));
+  return info.identities.find((identity) => identity.category === "server")?.name ?? null;
+}
+
 export function hasIdentity(info: DiscoInfo, category: string, type?: string): boolean {
   return info.identities.some((identity) => identity.category === category && (!type || identity.type === type));
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
-import { computed, ref, useId } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { resolveActiveServer } from "@/lib/servers-view-preference";
 import { useServersView } from "@/preferences/servers-view";
 import {
@@ -184,6 +184,18 @@ const elsewhere = computed(() => {
     .filter((group) => group.domain !== shownServer.value)
     .reduce((sum, group) => sum + group.entries.reduce((n, entry) => n + (entry.kind === "room" ? entry.room.unread : entry.rooms.reduce((m, row) => m + row.unread, 0)), 0), 0);
 });
+
+/** Servers named by their disco#info: the name leads and the domain sits beneath; unnamed ones show the domain alone. */
+function serverName(domain: string): string | null {
+  return remoteCommunities.serverNames.value[domain] ?? null;
+}
+watch(
+  () => serverGroups.value.map((group) => group.domain),
+  (domains) => {
+    for (const domain of domains) void remoteCommunities.loadServerName(domain);
+  },
+  { immediate: true },
+);
 
 function chooseServer(domain: string) {
   setActiveServer(domain);
@@ -496,8 +508,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
       <p v-if="entries.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
       <section v-for="server in visibleServerGroups" :key="server.domain" :class="serverClass" :aria-label="server.domain">
       <div :class="serverHeadClass">
-        <strong>{{ server.domain }}</strong>
-        <small>{{ server.own ? "your server" : "remote" }}</small>
+        <strong>{{ serverName(server.domain) ?? server.domain }}</strong>
+        <small>{{ serverName(server.domain) ? server.domain : server.own ? "your server" : "remote" }}</small>
       </div>
       <template v-for="entry in server.entries" :key="entry.id">
         <div v-if="entry.kind === 'space'" :class="spaceRowClass">

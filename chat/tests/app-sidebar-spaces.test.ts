@@ -4,7 +4,7 @@ import type { ChannelSummary, SpaceSummary } from "../src/lib/chat-types";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
 
 /** The parts of the controller AppSidebar reads, for an account that owns one space but not another. */
-function controller(collapsed: string[] = []) {
+function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}) {
   const spaces: SpaceSummary[] = [
     { id: "mine", name: "Mine", role: "owner" },
     { id: "theirs", name: "Theirs", role: "member" },
@@ -41,7 +41,7 @@ function controller(collapsed: string[] = []) {
     dmConversations: { conversations: ref([]), activePeerJid: ref(null) },
     notifications: {},
     version: {},
-    remoteCommunities: { sidebarSpaces: ref([]) },
+    remoteCommunities: { sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {} },
     selfDomain: ref("home.test"),
     canAdmin: ref(false),
     ...Object.fromEntries(
@@ -50,8 +50,12 @@ function controller(collapsed: string[] = []) {
   };
 }
 
-const render = (collapsed?: string[]) =>
-  renderVueComponent("../src/components/community/AppSidebar.vue", { controller: controller(collapsed) }, import.meta.url);
+const render = (collapsed?: string[], serverNames?: Record<string, string | null>) =>
+  renderVueComponent(
+    "../src/components/community/AppSidebar.vue",
+    { controller: controller(collapsed, serverNames) },
+    import.meta.url,
+  );
 
 describe("AppSidebar spaces and rooms", () => {
   test("names the home server and lists spaces and rooms in one list", async () => {
@@ -85,6 +89,13 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).toMatch(/<strong>example\.org<\/strong><small>remote<\/small>/);
     expect(html.indexOf("<strong>home.test</strong>")).toBeLessThan(html.indexOf("<strong>example.org</strong>"));
     expect(html.indexOf("<strong>home.test</strong>")).toBeLessThan(html.indexOf(">Mine"));
+  });
+
+  test("a server that advertises a name leads with it and keeps the domain beneath", async () => {
+    const html = await render([], { "home.test": "Home Chat", "example.org": null });
+    expect(html).toMatch(/<strong>Home Chat<\/strong><small>home\.test<\/small>/);
+    // One without a name shows the domain alone, as before.
+    expect(html).toMatch(/<strong>example\.org<\/strong><small>remote<\/small>/);
   });
 
   test("a collapsed space holding the open room says so", async () => {
