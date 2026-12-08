@@ -394,6 +394,17 @@ pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {
     crate::server::routes::livekit_webhook::router(state)
 }
 
+/// Mount the production application middleware around the real webhook and
+/// WebSocket routes, against a manager-enabled fixture.
+#[cfg(feature = "test-support")]
+pub fn livekit_application_router(state: Arc<WebSocketState>) -> axum::Router {
+    crate::server::compose_application_routes(
+        crate::server::routes::websocket::router(Arc::clone(&state)),
+        livekit_webhook_router(Arc::clone(&state)),
+        Arc::clone(&state.deps.app_state),
+    )
+}
+
 /// Access the owning tenant's room registry in an explicit claim fixture.
 #[cfg(feature = "test-support")]
 pub fn call_fixture_room_registry(

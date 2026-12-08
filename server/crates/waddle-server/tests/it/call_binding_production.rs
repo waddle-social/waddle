@@ -20,7 +20,7 @@ use waddle_server::call_binding::{
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
-    dispatch_bound_iq, livekit_webhook_router, make_deployment_owner, register_test_connection,
+    dispatch_bound_iq, livekit_application_router, make_deployment_owner, register_test_connection,
     reload_tenants, seed_local_account, spawn_durable_call_maintenance,
     websocket_state_with_durable_calls, websocket_state_with_durable_calls_across_tenants,
     websocket_state_with_durable_calls_on_database, DurableCallTestConnection, WebSocketState,
@@ -294,7 +294,7 @@ async fn assert_started(db: &Database, binding: &CallBinding, starter: CallParti
 }
 
 async fn deliver_audit_webhook(
-    state: &Arc<WebSocketState>,
+    app: &axum::Router,
     event: serde_json::Value,
 ) -> axum::http::StatusCode {
     use axum::body::Body;
@@ -317,11 +317,12 @@ async fn deliver_audit_webhook(
         &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
     )
     .expect("sign fixture event");
-    livekit_webhook_router(Arc::clone(state))
+    app.clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/api/v1/livekit/webhook")
+                .header("Host", "waddle.waddle-next.svc.cluster.local:3000")
                 .header("Authorization", format!("Bearer {token}"))
                 .body(Body::from(body))
                 .expect("request"),
@@ -341,6 +342,26 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         None,
     )
     .await;
+    let lifecycle = &state.deps.app_state.node_lifecycle;
+    lifecycle.serve();
+    let app = livekit_application_router(Arc::clone(&state));
+    {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/ws")
+                    .header("Host", "waddle.waddle-next.svc.cluster.local:3000")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("tenant route response");
+        assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    }
     seed_local_account(&state, "alice").await;
     seed_local_account(&state, "bob").await;
     let store = CallBindingStore::new(database.clone());
@@ -398,19 +419,27 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         serde_json::json!({
             "event": event,
             "id": event_id,
-            "createdAt": occurred_at,
+            "createdAt": occurred_at.to_string(),
             "room": {"name": call.as_str(), "sid": "RM_audit_direct"},
             "participant": {"identity": bob.as_str(), "sid": "PA_audit_bob",
                 "attributes": {"waddle.call_binding_id": binding.id.as_uuid().to_string()}}
         })
     };
     let joined = observation("participant_joined", "EV_audit_join", observed_at);
+    lifecycle.begin_fenced_recovery();
+    assert_eq!(
+        deliver_audit_webhook(&app, joined.clone()).await,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(audit_records(&database, &call).await.len(), 1);
+    lifecycle.serve();
+
     database.guard().await.expect("tenant DB").execute(
         "CREATE TRIGGER fail_audit_append BEFORE INSERT ON audit_records BEGIN SELECT RAISE(ABORT, 'test audit append failed'); END",
         (),
     ).await.expect("inject audit write failure");
     assert_eq!(
-        deliver_audit_webhook(&state, joined.clone()).await,
+        deliver_audit_webhook(&app, joined.clone()).await,
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(audit_records(&database, &call).await.len(), 1);
@@ -433,18 +462,18 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         .expect("restore audit store");
 
     assert_eq!(
-        deliver_audit_webhook(&state, joined.clone()).await,
+        deliver_audit_webhook(&app, joined.clone()).await,
         axum::http::StatusCode::OK
     );
     assert_eq!(
-        deliver_audit_webhook(&state, joined).await,
+        deliver_audit_webhook(&app, joined).await,
         axum::http::StatusCode::OK
     );
     // A distinct provider event ID can still redeliver the same media
     // incarnation. Its accepted transition must be idempotent by SID.
     assert_eq!(
         deliver_audit_webhook(
-            &state,
+            &app,
             observation("participant_joined", "EV_audit_join_retry", observed_at)
         )
         .await,
@@ -463,7 +492,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         (),
     ).await.expect("inject departure audit write failure");
     assert_eq!(
-        deliver_audit_webhook(&state, left.clone()).await,
+        deliver_audit_webhook(&app, left.clone()).await,
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(audit_records(&database, &call).await.len(), 2);
@@ -482,16 +511,16 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         .expect("restore audit store");
 
     assert_eq!(
-        deliver_audit_webhook(&state, left.clone()).await,
+        deliver_audit_webhook(&app, left.clone()).await,
         axum::http::StatusCode::OK
     );
     assert_eq!(
-        deliver_audit_webhook(&state, left).await,
+        deliver_audit_webhook(&app, left).await,
         axum::http::StatusCode::OK
     );
     assert_eq!(
         deliver_audit_webhook(
-            &state,
+            &app,
             observation("participant_joined", "EV_audit_late_join", observed_at)
         )
         .await,
@@ -533,7 +562,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
     );
     reconnected["participant"]["sid"] = serde_json::json!("PA_audit_bob_reconnected");
     assert_eq!(
-        deliver_audit_webhook(&state, reconnected).await,
+        deliver_audit_webhook(&app, reconnected).await,
         axum::http::StatusCode::OK
     );
     assert!(
@@ -544,7 +573,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
     assert_eq!(after_reconnect.len(), records.len() + 1);
     assert_eq!(
         deliver_audit_webhook(
-            &state,
+            &app,
             observation(
                 "participant_left",
                 "EV_audit_leave_redelivery",
