@@ -340,6 +340,7 @@ const tileClass = css({
   "&[data-tint=live]": { "--tile": "{colors.live.text}" },
   "&[data-tint=success]": { "--tile": "{colors.success}" },
 });
+const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "8px", marginBottom: "1" });
 const tileImageClass = css({ objectFit: "cover", bg: "transparent" });
 const serverTileClass = css({ gridRow: "1 / span 2", width: "36px", height: "36px", borderRadius: "10px", fontSize: "16px" });
 const serverHeadClass = css({
@@ -568,6 +569,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           </button>
         </div>
         <div v-if="entry.kind === 'space'" v-show="entry.open" :id="panelId(entry.id)" :class="spaceRoomsClass">
+          <img v-if="entry.bannerUrl" :class="bannerClass" :src="entry.bannerUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
           <p v-if="entry.rooms.length === 0" :class="emptySpaceClass">
             No rooms yet.
             <button
