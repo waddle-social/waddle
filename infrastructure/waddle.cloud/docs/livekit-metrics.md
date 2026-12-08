@@ -4,7 +4,7 @@ Grafana Alloy scrapes each LiveKit pod every 30 seconds. In Grafana Cloud, start
 with `{job="livekit-sfu"}`; `instance` is the Kubernetes pod name. LiveKit also
 adds `node_id` and `node_type` to its native metrics.
 
-These queries match the metrics emitted by the deployed LiveKit v1.11.0 server:
+These queries match the metrics emitted by the LiveKit v1.13.11 server:
 the [room and participant gauges][rooms-source] and the [packet-loss and byte
 counters][packets-source].
 
@@ -95,6 +95,6 @@ To find a hot pod, add `instance` to the `sum by (...)` grouping.
   namespace (`livekit`) and constant node labels are initialized in LiveKit's
   [Prometheus registry setup][node-source].
 
-[rooms-source]: https://github.com/livekit/livekit/blob/v1.11.0/pkg/telemetry/prometheus/rooms.go
-[packets-source]: https://github.com/livekit/livekit/blob/v1.11.0/pkg/telemetry/prometheus/packets.go
-[node-source]: https://github.com/livekit/livekit/blob/v1.11.0/pkg/telemetry/prometheus/node.go
+[rooms-source]: https://github.com/livekit/livekit/blob/v1.13.11/pkg/telemetry/prometheus/rooms.go
+[packets-source]: https://github.com/livekit/livekit/blob/v1.13.11/pkg/telemetry/prometheus/packets.go
+[node-source]: https://github.com/livekit/livekit/blob/v1.13.11/pkg/telemetry/prometheus/node.go

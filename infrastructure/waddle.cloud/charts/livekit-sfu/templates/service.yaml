@@ -15,9 +15,9 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
-    {{- if .Values.livekit.prometheus_port }}
+    {{- if (.Values.livekit.prometheus | default dict).port }}
     - name: prometheus
-      port: {{ .Values.livekit.prometheus_port }}
+      port: {{ (.Values.livekit.prometheus | default dict).port }}
       targetPort: prometheus
       protocol: TCP
     {{- end }}

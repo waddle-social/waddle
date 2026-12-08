@@ -3,7 +3,7 @@ revisionHistoryLimit: 3
 
 image:
   repository: livekit/livekit-server
-  tag: v1.11.0
+  tag: v1.13.11
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -45,7 +45,8 @@ webhook:
 
 livekit:
   port: 7880
-  prometheus_port: 6789
+  prometheus:
+    port: 6789
   log_level: info
   rtc:
     use_external_ip: true
@@ -82,11 +83,6 @@ livekit:
     # candidates — and mind that every CIDR added here is a range any
     # TURN-authenticated client can relay UDP into.
     allow_restricted_peer_cidrs: []
-    # Both keys above were introduced in livekit-server v1.12.0. The
-    # deployed v1.11.0 tolerates them because the container runs
-    # `--disable-strict-config`
-    # (templates/deployment.yaml); the upgrade (#1531) picks them up with
-    # nothing but an image bump.
 
 nodePorts:
   rtc:
