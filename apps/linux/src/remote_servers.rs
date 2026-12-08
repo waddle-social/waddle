@@ -718,26 +718,20 @@ impl Header {
     }
 }
 
-/// The avatar the account's own server published for the Space `section`
-/// names, by the Space's name. A Space on another server has none: its
-/// images are never fetched.
-pub fn avatar_for(
+/// The image the Space `section` names published: a home Space's by its
+/// name in `home`, a followed Space's by its key in `remote`.
+pub fn image_for(
     section: &Section,
-    avatars: &std::collections::HashMap<String, String>,
+    home: &std::collections::HashMap<String, String>,
+    remote: &std::collections::HashMap<SpaceKey, String>,
 ) -> Option<String> {
     match section {
-        Section::Home { label, .. } => avatars.get(label).cloned(),
+        Section::Home { label, .. } => home.get(label).cloned(),
+        Section::Remote {
+            space: Some(space), ..
+        } => remote.get(space).cloned(),
         _ => None,
     }
-}
-
-/// The banner the account's own server published for the Space `section`
-/// names, under the same rule as [`avatar_for`].
-pub fn banner_for(
-    section: &Section,
-    banners: &std::collections::HashMap<String, String>,
-) -> Option<String> {
-    avatar_for(section, banners)
 }
 
 /// What to draw above a row in `section` that follows one in `previous`
@@ -1383,34 +1377,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_home_space_shows_an_avatar() {
-        let avatars = std::collections::HashMap::from([(
+    fn a_space_shows_the_image_its_server_published() {
+        let home_images = std::collections::HashMap::from([(
             "Studio".to_string(),
             "https://x/a.png".to_string(),
         )]);
-        let home = Section::Home {
-            server: "waddle.social".into(),
-            space: key("spaces.waddle.social", "studio"),
-            label: "Studio".into(),
-        };
-        let remote = Section::Remote {
-            server: "a.example".into(),
-            space: Some(key("spaces.a.example", "studio")),
-            label: "Studio".into(),
-        };
-        assert_eq!(
-            avatar_for(&home, &avatars).as_deref(),
-            Some("https://x/a.png")
-        );
-        assert_eq!(avatar_for(&remote, &avatars), None);
-        assert_eq!(avatar_for(&Section::Rooms, &avatars), None);
-    }
-
-    #[test]
-    fn only_a_home_space_shows_a_banner() {
-        let banners = std::collections::HashMap::from([(
-            "Studio".to_string(),
-            "https://x/b.png".to_string(),
+        let remote_images = std::collections::HashMap::from([(
+            key("spaces.a.example", "studio"),
+            "https://a.example/b.png".to_string(),
         )]);
         let home = Section::Home {
             server: "waddle.social".into(),
@@ -1422,11 +1396,24 @@ mod tests {
             space: Some(key("spaces.a.example", "studio")),
             label: "Studio".into(),
         };
+        let loose = Section::Remote {
+            server: "a.example".into(),
+            space: None,
+            label: LOOSE_LABEL.into(),
+        };
         assert_eq!(
-            banner_for(&home, &banners).as_deref(),
-            Some("https://x/b.png")
+            image_for(&home, &home_images, &remote_images).as_deref(),
+            Some("https://x/a.png")
         );
-        assert_eq!(banner_for(&remote, &banners), None);
+        assert_eq!(
+            image_for(&remote, &home_images, &remote_images).as_deref(),
+            Some("https://a.example/b.png")
+        );
+        assert_eq!(image_for(&loose, &home_images, &remote_images), None);
+        assert_eq!(
+            image_for(&Section::Rooms, &home_images, &remote_images),
+            None
+        );
     }
 
     #[test]

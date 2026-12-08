@@ -304,6 +304,18 @@ impl Session {
             .map(|spaces| spaces.into_iter().map(followed_from).collect())
     }
 
+    /// The avatar and banner the Space `space` publishes on its own server
+    /// (https URLs only; the core drops the rest). `None` when it cannot be
+    /// asked.
+    pub async fn space_images(&self, space: &SpaceKey) -> Option<(Option<String>, Option<String>)> {
+        let client = Arc::clone(&self.client);
+        let (service, node) = (space.service.clone(), space.node.clone());
+        let images = run(async move { client.space_images(service, node).await })
+            .await
+            .ok()?;
+        Some((images.avatar_url, images.banner_url))
+    }
+
     /// The name `domain` gives itself (its `server/im` disco#info identity),
     /// if it names one.
     pub async fn server_name(&self, domain: &str) -> Option<String> {
