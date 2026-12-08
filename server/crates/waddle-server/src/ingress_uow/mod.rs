@@ -237,10 +237,8 @@ impl IngressUnitOfWork {
 
         Ok(IngressUowTransaction {
             notification_outbox_wake: self.notification_outbox_wake(),
-            observations: self.observations.load(std::sync::atomic::Ordering::Acquire),
             entry,
             lineage,
-            host_grant_gate: Arc::clone(&self.host_grant_gate),
             recorded_notification_candidates: Vec::new(),
         })
     }
@@ -336,7 +334,6 @@ fn announce_recorded_candidates(wake: &Notify, recorded: RecordedCandidates) {
 /// [`Self::commit`] rolls back the underlying database transaction.
 pub struct IngressUowTransaction<'a> {
     notification_outbox_wake: Arc<Notify>,
-    observations: bool,
     /// Emit candidate hand-offs only after the owning transaction commits.
     recorded_notification_candidates: RecordedCandidates,
     /// The transaction as the typed ingress entry returned it: the proven
@@ -347,9 +344,6 @@ pub struct IngressUowTransaction<'a> {
     /// exists around a transaction that bypassed it.
     entry: IngressEntryTransaction<'a>,
     lineage: IngressLineage,
-    /// Shared with the unit of work; see its field of the same name.
-    /// Shared with the unit of work; see its field of the same name.
-    host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
 }
 
 impl<'a> IngressUowTransaction<'a> {
@@ -361,18 +355,6 @@ impl<'a> IngressUowTransaction<'a> {
     /// The lineage attestation verified on this same transaction.
     pub fn lineage(&self) -> &IngressLineage {
         &self.lineage
-    }
-
-    /// What this replica established about the host-grant store, if it
-    /// has.
-    pub(crate) fn host_grant_attachment(
-        &self,
-    ) -> Option<crate::permissions::host_grant::HostGrantAttachment> {
-        self.host_grant_gate.current()
-    }
-
-    pub(crate) fn room_observers_enabled(&self) -> bool {
-        self.observations
     }
 
     /// Commit all ingress and related durable writes atomically.

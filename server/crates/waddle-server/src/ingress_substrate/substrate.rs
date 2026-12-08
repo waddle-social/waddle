@@ -687,6 +687,7 @@ fn delete_candidate_params(candidate: MessageKey) -> Vec<crate::db::Value> {
 /// end. NOWAIT on the alias avoids waiting in a reverse lock order. SQLite uses
 /// the caller's BEGIN IMMEDIATE writer serialization. Neither path discovers or
 /// creates another parent.
+#[cfg(test)]
 pub(crate) async fn assert_relayed_alias_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,

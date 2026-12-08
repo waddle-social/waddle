@@ -339,6 +339,7 @@ fn upsert_statement(
 /// Markers only move forward: when the stored position is at or ahead of
 /// `through.ordinal` the row is left alone and `None` is returned, as it is for
 /// a missing row.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn mark_read_through_in_transaction(
     tx: &mut Transaction<'_>,
     owner: &BareJid,
@@ -416,6 +417,7 @@ fn mark_read_through_params(
 }
 
 /// Read a projection by its typed identity without changing unread state.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn find_in_transaction(
     tx: &mut Transaction<'_>,
     owner: &BareJid,
@@ -458,6 +460,7 @@ pub(crate) fn find_in_write(
 }
 
 /// Read the current projection without replaying unread or reply increments.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn get_in_prepared_transaction(
     tx: &mut Transaction<'_>,
     user: &BareJid,

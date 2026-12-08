@@ -3,7 +3,9 @@ use sha2::{Digest, Sha256};
 use waddle_xmpp::ingress::{IngressEffectIntent, IngressEffectKey, MessageKey};
 use waddle_xmpp::mam::ArchiveOrdinal;
 
-use super::{EffectIntentRepository, IngressUowError, IngressUowTransaction};
+#[cfg(any(test, feature = "test-support"))]
+use super::IngressUowTransaction;
+use super::{EffectIntentRepository, IngressUowError};
 use crate::db::WriteTransaction;
 
 /// A planned archive intent whose ordinal is still unfinalized (`None`) matches
@@ -108,6 +110,7 @@ fn require_one_row(changed: u64) -> Result<(), IngressUowError> {
 
 impl EffectIntentRepository {
     /// Persist the committed position without changing the effect's identity or version.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn record_archive_ordinal(
         tx: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,

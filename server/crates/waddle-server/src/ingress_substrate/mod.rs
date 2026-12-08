@@ -16,9 +16,8 @@ pub use maintenance::{
     unreceipted_nonterminal_candidates, RecoveryCandidate, RecoveryEvidence,
 };
 pub(crate) use retention::{
-    invalidate_retention, invalidate_retention_in_prepared_transaction,
-    invalidate_retention_in_write, refresh_retention, refresh_retention_in_write,
-    refresh_retention_with_db_clock,
+    invalidate_retention, invalidate_retention_in_write, refresh_retention,
+    refresh_retention_in_write, refresh_retention_with_db_clock,
 };
 #[cfg(test)]
 mod authority_tests;
@@ -30,12 +29,10 @@ pub use authority::{
     EffectReceiptKind, EnvelopeVersion, FrontierOutcome, MessageEnvelope,
 };
 pub(crate) use authority::{
-    advance_frontier_in_prepared_transaction, advance_frontier_in_write,
-    flush_checkpoint_in_prepared_transaction, flush_checkpoint_in_write,
+    advance_frontier_in_write, flush_checkpoint_in_prepared_transaction, flush_checkpoint_in_write,
     load_envelope_in_prepared_transaction, load_envelope_in_write,
-    load_stream_checkpoint_in_prepared_transaction, lookup_wire_binding_in_prepared_transaction,
-    lookup_wire_binding_in_write, receipts_complete_in_write, record_receipt_in_write,
-    record_room_envelope_in_prepared_transaction, record_room_envelope_in_write,
+    load_stream_checkpoint_in_prepared_transaction, lookup_wire_binding_in_write,
+    receipts_complete_in_write, record_receipt_in_write, record_room_envelope_in_write,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -98,6 +95,15 @@ tokio::task_local! {
 mod tests;
 
 mod substrate;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use authority::{
+    advance_frontier_in_prepared_transaction, lookup_wire_binding_in_prepared_transaction,
+    record_room_envelope_in_prepared_transaction,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use retention::invalidate_retention_in_prepared_transaction;
+#[cfg(test)]
+pub(crate) use substrate::assert_relayed_alias_in_prepared_transaction;
 use substrate::decode_stored_alias;
 pub use substrate::gc_expired_aliases;
 pub use substrate::insert_sm_ref;
@@ -121,15 +127,17 @@ pub use substrate::AUTHORITY_GUARDED_TABLES;
 pub use substrate::EPOCH_GUARDED_TABLES;
 pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
-    assert_relayed_alias_in_prepared_transaction, assert_relayed_alias_in_write,
-    insert_sm_ref_in_prepared_transaction, insert_sm_ref_in_write,
+    assert_relayed_alias_in_write, insert_sm_ref_in_write,
     lock_message_for_child_in_prepared_transaction, lock_message_for_child_in_write,
-    record_delivery_in_prepared_transaction, record_delivery_in_write,
-    record_message_in_prepared_transaction, record_message_in_write,
-    resolve_alias_in_prepared_transaction, resolve_alias_in_write,
+    record_delivery_in_write, record_message_in_write, resolve_alias_in_write,
     terminalize_message_in_prepared_transaction, terminalize_message_in_write,
 };
 use substrate::{gc_retained_child_sql, gc_retained_child_sql_in_write};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use substrate::{
+    insert_sm_ref_in_prepared_transaction, record_delivery_in_prepared_transaction,
+    record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
+};
 pub use waddle_db::ingress_epoch::discard_database_error;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
 pub use waddle_db::ingress_epoch::IngressSubstrateError;
@@ -140,11 +148,12 @@ pub(crate) use waddle_db::ingress_epoch::{
 };
 #[cfg(test)]
 pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer;
 pub use waddle_db::typed_entry::EnteredTransaction;
 pub(crate) use waddle_db::typed_entry::{
-    begin_guarded_store_writer_at, begin_ingress_entry_at, begin_unattested_raw_writer,
-    begin_unattested_raw_writer_at, begin_unattested_receipt_writer,
-    enter_ingress_write_transaction, open_unattested_gc_writer, record_entry_outcome,
-    GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError, IngressEntryRequest,
-    IngressEntryTransaction,
+    begin_guarded_store_writer_at, begin_ingress_entry_at, begin_unattested_raw_writer_at,
+    begin_unattested_receipt_writer, enter_ingress_write_transaction, open_unattested_gc_writer,
+    record_entry_outcome, GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError,
+    IngressEntryRequest, IngressEntryTransaction,
 };

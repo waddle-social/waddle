@@ -1,6 +1,6 @@
 use super::submission::IngressSubmission;
 use crate::ingress_uow::CanonicalMessageRepository;
-use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
+use crate::ingress_uow::IngressUowError;
 
 /// What the admission coordinates ask of the stored room generation.
 enum SnapshotFence<'a> {
@@ -33,20 +33,6 @@ fn snapshot_fence(submission: &IngressSubmission) -> SnapshotFence<'_> {
 
 /// Admission coordinates fence the snapshot once. Later revisions do not revoke
 /// the children of an already accepted manifest.
-pub(crate) async fn assert_snapshot_coordinates(
-    tx: &mut IngressUowTransaction<'_>,
-    submission: &IngressSubmission,
-) -> Result<(), IngressUowError> {
-    match snapshot_fence(submission) {
-        SnapshotFence::Unfenced => Ok(()),
-        SnapshotFence::Stale => Err(IngressUowError::RoomGenerationStale),
-        SnapshotFence::Check { room, coordinates } => {
-            CanonicalMessageRepository::assert_room_snapshot(tx, room, coordinates).await
-        }
-    }
-}
-
-/// [`assert_snapshot_coordinates`] inside a synchronous write closure.
 pub(crate) fn assert_snapshot_coordinates_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     submission: &IngressSubmission,

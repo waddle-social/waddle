@@ -1,7 +1,6 @@
-//! The synchronous twins of the room snapshot fence and the durable effects of
-//! the ingress commit (archive counters, tombstones, inbox projections) leave
-//! the same outcomes and the same rows as their awaited functions, on separate
-//! fresh databases, including every refusal.
+//! The synchronous room snapshot fence and durable effects of the ingress
+//! commit (archive counters, tombstones, inbox projections) leave the expected
+//! outcomes and rows on fresh databases, including every refusal.
 #![cfg(feature = "test-support")]
 
 use chrono::{DateTime, Utc};
@@ -31,7 +30,7 @@ use waddle_xmpp_core::mam::{RichMessageId, ThreadId};
 use waddle_xmpp_core::xep0359::{OriginId, StanzaId};
 
 use crate::ingress_support::IngressFixture;
-use crate::ingress_twins::{digest, equivalent, key, nothing};
+use crate::ingress_twins::{digest, key, nothing, run};
 
 fn jid(raw: &str) -> BareJid {
     raw.parse().expect("bare JID")
@@ -127,7 +126,7 @@ async fn the_room_snapshot_fence_admits_only_the_stored_generation() {
 
     // Nothing to fence: no local room path, no snapshot, or no coordinates
     // without a claim to guard.
-    let none = equivalent(
+    let none = run(
         |f| {
             vec![Step::AssertSnapshot {
                 submission: Box::new(f.submission(None, "hello")),
@@ -138,10 +137,10 @@ async fn the_room_snapshot_fence_admits_only_the_stored_generation() {
     .await
     .expect("no room path");
     assert_eq!(none, ["fenced"]);
-    equivalent(|f| fixed(f, RoomFenceRequirement::Unfenced, None), nothing)
+    run(|f| fixed(f, RoomFenceRequirement::Unfenced, None), nothing)
         .await
         .expect("no snapshot");
-    equivalent(
+    run(
         |f| fixed(f, RoomFenceRequirement::Unfenced, Some(None)),
         nothing,
     )
@@ -149,25 +148,25 @@ async fn the_room_snapshot_fence_admits_only_the_stored_generation() {
     .expect("no coordinates, no claim");
 
     // Without coordinates a guarded claim is refused before any read.
-    stale(equivalent(|f| fixed(f, guarded(), Some(None)), nothing).await);
+    stale(run(|f| fixed(f, guarded(), Some(None)), nothing).await);
 
     // With coordinates the stored room must carry exactly that generation.
-    equivalent(
+    run(
         |f| fixed(f, guarded(), Some(Some(coordinates(2)))),
         stored_room(&current, "2"),
     )
     .await
     .expect("the stored generation");
-    stale(equivalent(|f| fixed(f, guarded(), Some(Some(coordinates(2)))), nothing).await);
+    stale(run(|f| fixed(f, guarded(), Some(Some(coordinates(2)))), nothing).await);
     stale(
-        equivalent(
+        run(
             |f| fixed(f, guarded(), Some(Some(coordinates(2)))),
             stored_room(&current, "3"),
         )
         .await,
     );
     stale(
-        equivalent(
+        run(
             |f| {
                 fixed(
                     f,
@@ -180,7 +179,7 @@ async fn the_room_snapshot_fence_admits_only_the_stored_generation() {
         .await,
     );
     stale(
-        equivalent(
+        run(
             |f| fixed(f, guarded(), Some(Some(coordinates(2)))),
             stored_room("NULL", "NULL"),
         )
@@ -230,7 +229,7 @@ fn store(message: ArchivedMessage) -> Step {
 
 #[tokio::test]
 async fn archive_counters_lock_in_canonical_order_before_the_first_write() {
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 Step::LockSequences {
@@ -329,7 +328,7 @@ fn thread_with_corrections(_: &IngressFixture) -> Vec<Step> {
 
 #[tokio::test]
 async fn a_tombstone_replaces_the_original_and_its_live_corrections_once() {
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 // A target that is not archived changes nothing.
@@ -348,7 +347,7 @@ async fn a_tombstone_replaces_the_original_and_its_live_corrections_once() {
 
 #[tokio::test]
 async fn a_tombstone_without_a_correction_identity_replaces_only_the_original() {
-    equivalent(
+    run(
         |_| vec![retract("original", 201)],
         |f| {
             let mut setup = thread_with_corrections(f);
@@ -371,14 +370,14 @@ async fn a_tombstone_refuses_a_stored_payload_it_cannot_decode() {
             setup
         }
     };
-    let target = equivalent(
+    let target = run(
         |_| vec![retract("original", 201)],
         broken("UPDATE mam_messages SET rich_payload = 'not json' WHERE id = 'original'"),
     )
     .await
     .expect_err("an undecodable original");
     assert!(target.contains("InvalidArchiveRichPayload"), "{target}");
-    let candidate = equivalent(
+    let candidate = run(
         |_| vec![retract("original", 201)],
         broken(
             "UPDATE mam_messages SET rich_payload = '\"replaces_id\":\"origin-a\" broken' WHERE id = 'unrelated'",
@@ -409,7 +408,7 @@ fn apply(n: u128, entry: InboxEntry, increment_unread: bool) -> Step {
 
 #[tokio::test]
 async fn an_inbox_projection_applies_once_per_message_and_replays_the_stored_row() {
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 apply(1, direct_entry("juliet@example.com", "s1", 10), true),
@@ -439,14 +438,14 @@ async fn an_inbox_projection_applies_once_per_message_and_replays_the_stored_row
 
 #[tokio::test]
 async fn an_inbox_projection_refuses_a_missing_message_and_a_blank_thread() {
-    let missing = equivalent(
+    let missing = run(
         |_| vec![apply(1, direct_entry("juliet@example.com", "s1", 10), true)],
         nothing,
     )
     .await
     .expect_err("no canonical message");
     assert!(missing.contains("ProjectionMessageMissing"), "{missing}");
-    let blank = equivalent(
+    let blank = run(
         |_| {
             vec![apply(
                 1,
@@ -493,7 +492,7 @@ fn apply_with_recovery(n: u128, stanza: &str, seconds: i64) -> Step {
 
 #[tokio::test]
 async fn a_groupchat_projection_records_its_notification_recovery_with_the_row() {
-    equivalent(
+    run(
         |_| {
             vec![
                 apply_with_recovery(1, "g1", 10),
@@ -506,7 +505,7 @@ async fn a_groupchat_projection_records_its_notification_recovery_with_the_row()
     )
     .await
     .expect("committed");
-    let refused = equivalent(|_| vec![apply_with_recovery(1, "g1", 10)], nothing)
+    let refused = run(|_| vec![apply_with_recovery(1, "g1", 10)], nothing)
         .await
         .expect_err("no canonical message");
     assert!(refused.contains("ProjectionMessageMissing"), "{refused}");
@@ -527,7 +526,7 @@ fn mark_read(n: u128, channel: &str, thread: Option<&str>, ordinal: i64, cleared
 
 #[tokio::test]
 async fn a_read_marker_moves_the_cursor_forward_once_per_message() {
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 mark_read(3, "juliet@example.com", None, 5, 2),
@@ -587,7 +586,7 @@ async fn call_thread_projections_anchor_end_and_refuse_other_mutations() {
         ended: at(120),
         duration: CallThreadDuration::parse("PT1M10S").expect("duration"),
     };
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 // Ending a call that was never anchored changes no row.
@@ -602,7 +601,7 @@ async fn call_thread_projections_anchor_end_and_refuse_other_mutations() {
     .await
     .expect("committed");
     assert_eq!(outcome, ["applied"; 4]);
-    let unsupported = equivalent(
+    let unsupported = run(
         |_| {
             vec![call_thread(
                 InboxProjectionMutation::GroupchatChannelRead { room: jid(ROOM) },
@@ -654,7 +653,7 @@ async fn a_recovery_is_complete_only_when_its_completion_receipt_exists() {
         recovery: Box::new(recovery("g1", 10)),
         recorded,
     };
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 // Nothing recorded, then intents that do not settle this recovery.

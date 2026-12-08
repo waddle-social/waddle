@@ -6,8 +6,7 @@ use crate::ingress_uow::IngressWrite;
 use crate::ingress_uow::RoomObservationRepository;
 use crate::ingress_uow::RoomPublication;
 use crate::ingress_uow::{
-    EffectReceiptRepository, InboxRepository, IngressUowError, IngressUowTransaction,
-    MamArchiveRepository,
+    EffectReceiptRepository, InboxRepository, IngressUowError, MamArchiveRepository,
 };
 use crate::server::routes::interpret::effects::direct::DurableDirectEffect;
 use crate::server::routes::interpret::effects::room::DurableRoomEffect;
@@ -163,176 +162,7 @@ fn empty_applied() -> AppliedDurable {
     }
 }
 
-pub(crate) async fn apply_durable(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-    plan: &IngressPlan,
-    recorded: &[IngressEffectIntent],
-    sender: &jid::BareJid,
-    publication: Option<&RoomPublication>,
-) -> Result<AppliedDurable, IngressUowError> {
-    let mut applied = empty_applied();
-    let mut completed = Vec::new();
-    // Counter locks precede every durable mutation, in canonical archive order
-    // (RFC 0018 §3.7): the plan's own effect order differs between a message and
-    // its reply, which would otherwise deadlock on the two counter rows.
-    MamArchiveRepository::lock_sequences(tx, &archives_to_lock(plan)).await?;
-    if let Some(publication) = publication {
-        if !RoomObservationRepository::assert_publication(tx, publication).await? {
-            return Err(IngressUowError::PrincipalAssertionFailed);
-        }
-    }
-    for (index, planned) in plan.plan.iter().enumerate() {
-        let Effect::Durable(effect) = &planned.effect else {
-            continue;
-        };
-        match disposition(plan, planned, effect, &applied.archives) {
-            Disposition::Skip => continue,
-            Disposition::Swallowed => {
-                completed.push(effect);
-                continue;
-            }
-            Disposition::Apply => {}
-        }
-        match effect {
-            DurableEffect::Direct(DurableDirectEffect::ArchiveDirect {
-                archive, message, ..
-            })
-            | DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat {
-                room: archive,
-                message,
-                ..
-            }) => {
-                let expectation =
-                    super::archive_authority::expectation(key, recorded, archive, message);
-                let outcome =
-                    MamArchiveRepository::store(tx, archive, message, expectation).await?;
-                super::archive_authority::finalize(
-                    tx,
-                    key,
-                    &plan.intents,
-                    archive,
-                    message,
-                    &outcome,
-                )
-                .await?;
-                if let Some(capture) =
-                    observed_capture(effect, &outcome, tx.room_observers_enabled(), publication)
-                {
-                    RoomObservationRepository::capture(
-                        tx,
-                        CapturedRoomSource {
-                            key,
-                            room: archive,
-                            message: &plan.sanitized_message,
-                            sender,
-                            intents: &plan.intents,
-                            observed_at: message.timestamp,
-                            correction_target: capture.correction_target,
-                        },
-                    )
-                    .await?;
-                }
-                applied
-                    .archives
-                    .push((archived_dependency(archive, message), outcome));
-            }
-            DurableEffect::Direct(DurableDirectEffect::ProjectInbox {
-                owner,
-                entry,
-                increment_unread,
-            }) => {
-                let entry =
-                    InboxRepository::apply_once(tx, key, owner, *entry.clone(), *increment_unread)
-                        .await?;
-                applied
-                    .outcomes
-                    .insert(ProjectionRef(index), DurableOutcome::Inbox(entry));
-            }
-            DurableEffect::Room(DurableRoomEffect::ProjectGroupchatInbox {
-                owner,
-                entry,
-                is_recipient,
-                recovery,
-                ..
-            }) => {
-                let entry = if let Some(recovery) = recovery.as_ref() {
-                    if recovery_completed(tx, key, recovery, recorded).await? {
-                        InboxRepository::apply_once(tx, key, owner, *entry.clone(), *is_recipient)
-                            .await?
-                    } else {
-                        InboxRepository::upsert_with_groupchat_notification_recovery(
-                            tx,
-                            key,
-                            owner,
-                            *entry.clone(),
-                            *is_recipient,
-                            recovery.clone(),
-                        )
-                        .await?
-                    }
-                } else {
-                    InboxRepository::apply_once(tx, key, owner, *entry.clone(), *is_recipient)
-                        .await?
-                };
-                applied
-                    .outcomes
-                    .insert(ProjectionRef(index), DurableOutcome::Inbox(entry));
-            }
-
-            DurableEffect::Direct(DurableDirectEffect::MarkInboxRead {
-                owner,
-                channel,
-                thread,
-                through,
-            }) => {
-                if let Some(entry) =
-                    InboxRepository::mark_read(tx, key, owner, channel, thread.as_ref(), *through)
-                        .await?
-                {
-                    applied
-                        .outcomes
-                        .insert(ProjectionRef(index), DurableOutcome::Inbox(entry));
-                }
-            }
-            DurableEffect::Direct(DurableDirectEffect::RetractionTombstone {
-                archive,
-                target,
-                tombstone,
-            }) => {
-                MamArchiveRepository::replace_with_tombstone(tx, archive, target, tombstone)
-                    .await?;
-                if tx.room_observers_enabled() {
-                    RoomObservationRepository::retract(tx, archive, target, crate::time::now_ms())
-                        .await?;
-                }
-            }
-            DurableEffect::Direct(DurableDirectEffect::DmCallThreadProjection {
-                owner,
-                mutation,
-            }) => InboxRepository::apply_call_thread(tx, key, owner, mutation).await?,
-        }
-        completed.push(effect);
-    }
-    for receipt in completed_receipts(plan, &completed)? {
-        EffectReceiptRepository::record_receipt(
-            tx,
-            key,
-            receipt.kind,
-            &receipt.semantic_identity_hash,
-        )
-        .await?;
-        note_receipt(&mut applied, receipt);
-    }
-    if let Some(publication) = publication {
-        RoomObservationRepository::mark_published(tx, &publication.id, crate::time::now_ms())
-            .await?;
-    }
-    Ok(applied)
-}
-
-/// [`apply_durable`] inside a synchronous write closure: the same statements
-/// in the same order, sharing the loop's decisions.
+/// Apply every durable effect of the plan in the commit's write closure.
 pub(crate) fn apply_durable_in_write(
     write: &mut IngressWrite<'_, '_, '_>,
     key: MessageKey,
@@ -687,24 +517,7 @@ fn settled_recovery_intents<'a>(
     })
 }
 
-pub(crate) async fn recovery_completed(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-    recovery: &PlannedGroupchatNotificationRecovery,
-    recorded: &[IngressEffectIntent],
-) -> Result<bool, IngressUowError> {
-    for intent in settled_recovery_intents(recovery, recorded) {
-        let receipt = receipt_key(intent)?;
-        if EffectReceiptRepository::contains(tx, key, receipt.kind, &receipt.semantic_identity_hash)
-            .await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// [`recovery_completed`] inside a synchronous write closure.
+/// Whether the recorded groupchat notification recovery already completed.
 pub(crate) fn recovery_completed_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: MessageKey,

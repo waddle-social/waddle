@@ -15,7 +15,7 @@ use waddle_xmpp::mam::{ArchiveOrdinal, ArchivedMessage};
 
 use crate::ingress_uow::{
     ArchiveDispatchObligation, ArchiveDispatchRepository, DispatchReadiness, DispatchTarget,
-    IngressUowError, IngressUowTransaction, Settle,
+    IngressUowError, Settle,
 };
 use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;
 use crate::server::routes::interpret::effects::ExternalEffect;
@@ -77,19 +77,7 @@ pub(crate) async fn socket_delivery_readiness(
     .await
 }
 
-pub(super) async fn record(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-    archive: &BareJid,
-    message: &ArchivedMessage,
-    ordinal: ArchiveOrdinal,
-    intents: &[IngressEffectIntent],
-) -> Result<(), IngressUowError> {
-    let obligations = obligations(archive, message, intents)?;
-    ArchiveDispatchRepository::record(tx, key, archive, ordinal, &obligations).await
-}
-
-/// [`record`] inside a synchronous write closure.
+/// Record the dispatch obligation of a stored archive row, in a write closure.
 pub(super) fn record_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     key: MessageKey,

@@ -3,7 +3,6 @@ use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::CanonicalMessageRepository;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::IngressUowError;
-use crate::ingress_uow::IngressUowTransaction;
 use crate::ingress_uow::Settle;
 use jid::FullJid;
 use waddle_xmpp::xep::xep0334::{add_hint, has_hint, Hint};
@@ -147,45 +146,7 @@ fn route_obligations(
         .collect()
 }
 
-/// Preserve actual delivery/custody evidence before recording policy completion.
-pub(crate) async fn settle(
-    tx: &mut IngressUowTransaction<'_>,
-    key: waddle_xmpp::ingress::MessageKey,
-    intent: &waddle_xmpp::ingress::IngressEffectIntent,
-    receipt: &super::EffectReceiptKey,
-) -> Result<(), IngressUowError> {
-    use crate::ingress_uow::{
-        DeliveryProgressRepository, EffectReceiptRepository, PolicyDiscardReason,
-        SendAttemptRepository, SendAttemptStatus,
-    };
-    if let waddle_xmpp::ingress::IngressEffectIntent::RouteDirect { fanout, .. } = intent {
-        let completed = DeliveryProgressRepository::load(tx, key, receipt).await?;
-        let mut proven = !fanout.is_empty();
-        for obligation in route_obligations(key, receipt, fanout) {
-            proven &= completed.contains(&obligation.recipient)
-                || SendAttemptRepository::has_custody(tx, &obligation).await?
-                || matches!(
-                    SendAttemptRepository::status(tx, &obligation).await?,
-                    Some(SendAttemptStatus::Completed)
-                );
-        }
-        if proven {
-            crate::ingress_uow::settle_recorded(tx, key, std::slice::from_ref(intent)).await?;
-            return Ok(());
-        }
-    }
-    EffectReceiptRepository::record_policy_discard(
-        tx,
-        key,
-        receipt,
-        PolicyDiscardReason::StorageHintForbidsHandoff,
-    )
-    .await
-}
-
-/// [`settle`] inside a synchronous write closure: the same reads in the same
-/// order and the same settlement. Called only by the equivalence suite until
-/// the commit transaction runs as one closure.
+/// Settle a storage-hint-protected intent in the commit's write closure.
 pub(crate) fn settle_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: waddle_xmpp::ingress::MessageKey,

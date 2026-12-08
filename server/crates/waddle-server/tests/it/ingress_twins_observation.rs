@@ -1,6 +1,5 @@
-//! The synchronous twins of room observation (`capture`, `retract`,
-//! `assert_publication`, `mark_published`) leave the same outcomes and the
-//! same rows as their awaited functions, on separate fresh databases,
+//! Synchronous room observation (`capture`, `retract`, `assert_publication`,
+//! `mark_published`) leaves the expected outcomes and rows on fresh databases,
 //! including every refusal a capture records.
 #![cfg(feature = "test-support")]
 
@@ -21,7 +20,7 @@ use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
 use crate::ingress_support::IngressFixture;
 use crate::ingress_twins::{
-    digest, equivalent, equivalent_rows, key, PUBLICATIONS, RECEIPTS, REVISIONS, SOURCES, WORK,
+    digest, key, run, run_rows, PUBLICATIONS, RECEIPTS, REVISIONS, SOURCES, WORK,
 };
 
 const ROOM: &str = "room@muc.example.com";
@@ -196,7 +195,7 @@ fn work_with(rows: &[Vec<String>], status: &str) -> usize {
 #[tokio::test]
 async fn capture_schedules_work_for_each_active_observer_once() {
     let message = wire("stanza-1", "origin-1", "hello room");
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| {
             let mut steps = capture(f, 1, &message, &["beta", "alpha"]);
             // A replay finds the source and the work already there.
@@ -219,7 +218,7 @@ async fn capture_records_why_a_message_is_not_observed() {
     let setup = |_: &IngressFixture| vec![observer("alpha", 1)];
 
     // The observer the frozen intent names is not the configured one.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| capture(f, 1, &wire("stanza-1", "origin-1", "hello"), &["ghost"]),
         setup,
     )
@@ -228,7 +227,7 @@ async fn capture_records_why_a_message_is_not_observed() {
     assert!(rows[SOURCES].is_empty());
 
     // Nothing is frozen for this room: nothing to record.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| capture(f, 1, &wire("stanza-1", "origin-1", "hello"), &[]),
         setup,
     )
@@ -238,14 +237,14 @@ async fn capture_records_why_a_message_is_not_observed() {
 
     let mut no_stanza = wire("stanza-1", "origin-1", "hello");
     no_stanza.stanza = None;
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| capture(f, 1, &no_stanza, &["alpha", "beta"]),
         |_| vec![observer("alpha", 1), observer("beta", 1)],
     )
     .await;
     refused_with(&rows, "missing_room_stanza_id", 2);
 
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| capture(f, 1, &wire("stanza-1", "origin-1", "  "), &["alpha"]),
         setup,
     )
@@ -254,7 +253,7 @@ async fn capture_records_why_a_message_is_not_observed() {
 
     let mut no_origin = wire("stanza-1", "origin-1", "hello");
     no_origin.origin = None;
-    let (_, rows) = equivalent_rows(|f| capture(f, 1, &no_origin, &["alpha"]), setup).await;
+    let (_, rows) = run_rows(|f| capture(f, 1, &no_origin, &["alpha"]), setup).await;
     refused_with(&rows, "missing_origin_id", 1);
     assert!(rows[SOURCES].is_empty());
 }
@@ -262,7 +261,7 @@ async fn capture_records_why_a_message_is_not_observed() {
 #[tokio::test]
 async fn capture_refuses_a_source_whose_identity_changed() {
     // The same canonical key captured again under another origin id.
-    let outcome = equivalent(
+    let outcome = run(
         |f| {
             let mut steps = capture(f, 1, &wire("stanza-1", "origin-1", "hello"), &["alpha"]);
             steps.push(capture_step(
@@ -296,7 +295,7 @@ fn first_message(f: &IngressFixture) -> Vec<Step> {
 #[tokio::test]
 async fn a_correction_revises_the_source_and_supersedes_its_work() {
     let revised = correction("stanza-2", "origin-2", "second");
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| {
             let mut steps = arrive(f, 2, &["alpha"]);
             steps.push(capture_step(
@@ -325,7 +324,7 @@ async fn a_correction_revises_the_source_and_supersedes_its_work() {
 
     // The same revision again, named by either of its ids, leaves the source
     // as it is.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| {
             let mut steps = arrive(f, 2, &["alpha"]);
             steps.push(capture_step(
@@ -359,7 +358,7 @@ async fn a_correction_revises_the_source_and_supersedes_its_work() {
 
     // With no active observer the accepted correction still advances the
     // tracked source.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| {
             let mut steps = arrive(f, 2, &[]);
             steps.push(capture_step(2, &revised, &[], AUTHOR, Some("stanza-1")));
@@ -395,22 +394,21 @@ async fn a_correction_that_cannot_revise_a_source_is_recorded_as_refused() {
         assert_eq!(rows[WORK].len(), 1, "no new work: {:?}", rows[WORK]);
     };
 
-    let (_, rows) = equivalent_rows(|f| corrected(f, AUTHOR, None), first_message).await;
+    let (_, rows) = run_rows(|f| corrected(f, AUTHOR, None), first_message).await;
     refused(&rows, "missing_authoritative_correction_target");
 
-    let (_, rows) =
-        equivalent_rows(|f| corrected(f, AUTHOR, Some("stanza-x")), first_message).await;
+    let (_, rows) = run_rows(|f| corrected(f, AUTHOR, Some("stanza-x")), first_message).await;
     refused(&rows, "unknown_correction_target");
 
     // Another sender cannot revise the author's message.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| corrected(f, "mallory@example.com", Some("stanza-1")),
         first_message,
     )
     .await;
     refused(&rows, "unknown_correction_target");
 
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| corrected(f, AUTHOR, Some("stanza-1")),
         |f| {
             let mut steps = first_message(f);
@@ -448,7 +446,7 @@ async fn retraction_stales_the_work_of_the_source_once() {
         ));
         steps
     };
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |_| {
             vec![
                 retract(ROOM, "stanza-1"),
@@ -466,7 +464,7 @@ async fn retraction_stales_the_work_of_the_source_once() {
     assert_eq!(work_with(&rows, "stale"), 2);
 
     // A stanza id another service minted names no source here.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |_| {
             vec![Step::Retract {
                 room: jid(ROOM),
@@ -560,7 +558,7 @@ async fn a_publication_is_asserted_only_while_it_is_the_pending_result_of_the_cu
         // The observer moved to another generation.
         ("false", 100, "scored", 0, "pending", 2),
     ] {
-        let outcome = equivalent(
+        let outcome = run(
             |_| vec![assert_publication(id, text)],
             |_| published_source(retracted, status, observer_generation),
         )
@@ -572,7 +570,7 @@ async fn a_publication_is_asserted_only_while_it_is_the_pending_result_of_the_cu
 
 #[tokio::test]
 async fn marking_a_publication_published_settles_it_once() {
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |_| {
             vec![
                 assert_publication(100, "scored"),
