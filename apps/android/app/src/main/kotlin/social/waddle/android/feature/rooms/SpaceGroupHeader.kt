@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -87,6 +88,7 @@ fun SpaceTitle(name: String, count: Int, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .semantics(mergeDescendants = true) { heading() },
     ) {
+        GeneratedTile(name = name)
         Text(
             text = name,
             style = Waddle.type.control.copy(fontWeight = FontWeight.Bold),
@@ -100,6 +102,29 @@ fun SpaceTitle(name: String, count: Int, modifier: Modifier = Modifier) {
             text = count.toString(),
             style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace, fontSize = META_SIZE),
             color = Waddle.colors.fgMuted,
+        )
+    }
+}
+
+/**
+ * The tile a Space shows until it has an image of its own: its first letter on
+ * one of four tints chosen by the name, so neighbours tell apart.
+ */
+@Composable
+private fun GeneratedTile(name: String) {
+    val tint = tintOf(name)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(SPACE_TILE)
+            .clip(RoundedCornerShape(SPACE_TILE_RADIUS))
+            .background(tint.copy(alpha = TILE_ALPHA))
+            .clearAndSetSemantics {},
+    ) {
+        Text(
+            text = name.trim().take(1).uppercase(),
+            style = Waddle.type.time.copy(fontWeight = FontWeight.ExtraBold, fontSize = SPACE_TILE_TEXT),
+            color = tint,
         )
     }
 }
@@ -119,5 +144,8 @@ private fun tintOf(name: String): Color {
 
 private val TILE = 40.dp
 private val TILE_RADIUS = 12.dp
+private val SPACE_TILE = 18.dp
+private val SPACE_TILE_RADIUS = 5.dp
+private val SPACE_TILE_TEXT = 11.sp
 private const val TILE_ALPHA = 0.2f
 private val META_SIZE = 12.sp

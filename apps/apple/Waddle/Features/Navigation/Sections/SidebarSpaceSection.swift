@@ -259,6 +259,7 @@ struct SpaceCategoryTitle: View {
 
     var body: some View {
         HStack(spacing: Theme.Spacing.s) {
+            GeneratedTile(name: name, size: 18, radius: 5, fontSize: 11)
             Text(name)
                 .huddleText(Theme.Typography.sidebarSection)
                 .foregroundStyle(Theme.Colors.fg)
@@ -270,5 +271,29 @@ struct SpaceCategoryTitle: View {
                 .foregroundStyle(Theme.Colors.fgMuted)
                 .monospacedDigit()
         }
+    }
+}
+
+/// The tile a Space shows until it has an image of its own: its first letter
+/// on one of four tints chosen by the name, so neighbours tell apart.
+struct GeneratedTile: View {
+    let name: String
+    let size: CGFloat
+    let radius: CGFloat
+    let fontSize: CGFloat
+
+    var body: some View {
+        Text(String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased())
+            .font(.system(size: fontSize, weight: .bold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private var tint: Color {
+        let tints = [Theme.Colors.actionText, Theme.Colors.gold, Theme.Colors.liveText, Theme.Colors.success]
+        let hash = name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
+        return tints[hash % tints.count]
     }
 }
