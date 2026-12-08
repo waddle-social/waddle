@@ -15,14 +15,23 @@ data class RoomGroup(
     val space: SpaceKey?,
     val name: String?,
     val rooms: List<RoomActivity>,
+    /** The avatar of a Space on the account's own server; never set for another server's Space. */
+    val avatarUrl: String? = null,
 )
 
 /** One other server's rooms: a group per Space, then the rooms no Space lists. */
 data class ServerRoomGroups(val domain: String, val groups: List<RoomGroup>)
 
-/** The channel list: the account's own rooms, then each other server's. */
-data class GroupedRooms(val home: List<RoomActivity>, val servers: List<ServerRoomGroups>) {
-    val isGrouped: Boolean get() = servers.isNotEmpty()
+/**
+ * The channel list: the account's own rooms (those no Space lists in [home],
+ * the rest under their Space in [homeGroups]), then each other server's.
+ */
+data class GroupedRooms(
+    val home: List<RoomActivity>,
+    val servers: List<ServerRoomGroups>,
+    val homeGroups: List<RoomGroup> = emptyList(),
+) {
+    val isGrouped: Boolean get() = servers.isNotEmpty() || homeGroups.isNotEmpty()
 }
 
 /**
@@ -32,7 +41,8 @@ data class GroupedRooms(val home: List<RoomActivity>, val servers: List<ServerRo
  * belongs to (`muc.waddle.social` is `waddle.social`), so a Space's rooms
  * and a loose channel on the same server share one heading. Servers sort by
  * domain, Spaces by name with the server's other rooms last, rooms by name.
- * The account's own rooms keep the order they came in.
+ * The account's own rooms keep the order they came in; those a Space of its
+ * own server lists sit under that Space, Spaces by name.
  */
 fun groupRooms(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): GroupedRooms {
     val spaceOfRoom = HashMap<String, FollowedSpaceView>()
@@ -40,12 +50,14 @@ fun groupRooms(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): Gr
         for (room in space.rooms) spaceOfRoom.putIfAbsent(normalizedBareJid(room.jid), space)
     }
     val home = ArrayList<RoomActivity>()
+    val homeSpaces = LinkedHashMap<String, MutableList<RoomActivity>>()
     val remote = LinkedHashMap<String, LinkedHashMap<String, MutableList<RoomActivity>>>()
     val spaces = HashMap<String, FollowedSpaceView>()
     for (room in rooms) {
         val host = room.server
         if (host == null) {
-            home += room
+            val own = room.space
+            if (own == null) home += room else homeSpaces.getOrPut(own.id) { ArrayList() } += room
             continue
         }
         val space = spaceOfRoom[normalizedBareJid(room.roomJid)]
@@ -74,8 +86,23 @@ fun groupRooms(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): Gr
                     ),
             )
         }
-    return GroupedRooms(home = home, servers = servers)
+    return GroupedRooms(home = home, servers = servers, homeGroups = homeGroupsOf(homeSpaces.values))
 }
+
+/** The account's own Spaces that list a room, by name, each with its rooms in the order they came. */
+private fun homeGroupsOf(spaces: Collection<List<RoomActivity>>): List<RoomGroup> = spaces
+    .mapNotNull { members ->
+        members.first().space?.let { space ->
+            RoomGroup(
+                id = "space:${space.id}",
+                space = null,
+                name = space.name,
+                rooms = members,
+                avatarUrl = space.avatarUrl,
+            )
+        }
+    }
+    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() })
 
 private const val OTHER_ROOMS_ID = "channels"
 
@@ -95,7 +122,12 @@ sealed interface RoomListItem {
      * A Space's title, the category over its rooms ([name] `null` for a
      * server's other rooms). [count] is how many rooms sit under it.
      */
-    data class GroupHeading(val groupId: String, val name: String?, val count: Int) : RoomListItem {
+    data class GroupHeading(
+        val groupId: String,
+        val name: String?,
+        val count: Int,
+        val avatarUrl: String? = null,
+    ) : RoomListItem {
         override val key: String get() = "group:$groupId"
     }
 
@@ -110,10 +142,14 @@ sealed interface RoomListItem {
  * then each server and group.
  */
 fun roomListItemsOf(grouped: GroupedRooms, homeDomain: String? = null): List<RoomListItem> = buildList {
-    if (grouped.home.isNotEmpty() && !homeDomain.isNullOrBlank()) {
+    if ((grouped.home.isNotEmpty() || grouped.homeGroups.isNotEmpty()) && !homeDomain.isNullOrBlank()) {
         add(RoomListItem.ServerHeading(homeDomain, own = true))
     }
     addCard(grouped.home)
+    for (group in grouped.homeGroups) {
+        add(RoomListItem.GroupHeading(group.id, group.name, group.rooms.size, group.avatarUrl))
+        addCard(group.rooms)
+    }
     for (server in grouped.servers) {
         add(RoomListItem.ServerHeading(server.domain))
         for (group in server.groups) {

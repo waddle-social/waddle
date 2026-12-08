@@ -84,6 +84,7 @@ import social.waddle.android.feature.home.HomeViewModel
 import social.waddle.android.feature.home.LiveHuddleCard
 import social.waddle.android.feature.home.homeSectionsOf
 import social.waddle.android.feature.rooms.RoomActivity
+import social.waddle.android.feature.rooms.RoomGroup
 import social.waddle.android.feature.rooms.ServerHeader
 import social.waddle.android.feature.rooms.SpaceTitle
 import social.waddle.android.feature.rooms.groupRooms
@@ -326,7 +327,7 @@ private fun LazyListScope.roomSection(
                 modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.xs),
             )
         }
-    } else if (grouped.home.isNotEmpty() && homeDomain.isNotBlank()) {
+    } else if ((grouped.home.isNotEmpty() || grouped.homeGroups.isNotEmpty()) && homeDomain.isNotBlank()) {
         item(key = "server:own") {
             ServerHeader(
                 domain = homeDomain,
@@ -336,7 +337,10 @@ private fun LazyListScope.roomSection(
             )
         }
     }
-    if (!isolated || shown == homeDomain) roomRows(grouped.home, open, actions)
+    if (!isolated || shown == homeDomain) {
+        roomRows(grouped.home, open, actions)
+        spaceGroups(grouped.homeGroups, open, actions)
+    }
     for (server in grouped.servers.filter { !isolated || it.domain == shown }) {
         if (!isolated) {
             item(key = "server:" + server.domain) {
@@ -348,16 +352,22 @@ private fun LazyListScope.roomSection(
                 )
             }
         }
-        for (group in server.groups) {
-            item(key = "group:" + group.id) {
-                SpaceTitle(
-                    name = group.name ?: stringResource(R.string.rooms_group_other),
-                    count = group.rooms.size,
-                    modifier = Modifier.padding(start = Waddle.space.sm, end = Waddle.space.xs, top = Waddle.space.sm),
-                )
-            }
-            roomRows(group.rooms, open, actions)
+        spaceGroups(server.groups, open, actions)
+    }
+}
+
+/** Each Space's title, then the rooms it lists. */
+private fun LazyListScope.spaceGroups(groups: List<RoomGroup>, open: String?, actions: SidebarActions) {
+    for (group in groups) {
+        item(key = "group:" + group.id) {
+            SpaceTitle(
+                name = group.name ?: stringResource(R.string.rooms_group_other),
+                count = group.rooms.size,
+                avatarUrl = group.avatarUrl,
+                modifier = Modifier.padding(start = Waddle.space.sm, end = Waddle.space.xs, top = Waddle.space.sm),
+            )
         }
+        roomRows(group.rooms, open, actions)
     }
 }
 

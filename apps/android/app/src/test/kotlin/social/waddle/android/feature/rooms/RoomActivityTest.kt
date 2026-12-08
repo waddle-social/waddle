@@ -186,10 +186,27 @@ class RoomActivityTest {
         assertFalse(here.canJoin)
     }
 
+    @Test
+    fun `a room carries the Space of its own server that lists it`() {
+        val studio = HomeSpace("studio", "Studio", avatarUrl = "https://waddle.test/a.png")
+        val rooms = roomActivitiesOf(
+            inputs(
+                channels = listOf(
+                    testChannel("general@muc.waddle.test", spaceId = "studio"),
+                    testChannel("loose@muc.waddle.test"),
+                ),
+                spaces = mapOf("studio" to studio),
+            ),
+        )
+
+        assertEquals(listOf(studio, null), rooms.map { it.space })
+    }
+
     private fun inputs(
         channels: List<social.waddle.client.ffi.WaddleChannel>,
         joined: Set<String> = channels.map { it.roomJid }.toSet(),
         calls: RoomCallInputs = RoomCallInputs(),
+        spaces: Map<String, HomeSpace> = emptyMap(),
     ) = RoomInputs(
         channels = channels,
         joinedRooms = joined,
@@ -200,6 +217,7 @@ class RoomActivityTest {
         inbox = emptyMap(),
         notify = emptyMap(),
         calls = calls,
+        spaces = spaces,
     )
 
     private fun activeCall(peer: String) = CallState.Active(

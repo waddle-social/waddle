@@ -13,6 +13,7 @@ import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.store.RoomHeadcount
 import social.waddle.android.feature.call.MucCallLiveParticipantsStore
 import social.waddle.client.ffi.WaddleChannel
+import social.waddle.client.ffi.WaddleSpace
 
 /** The live room projection behind Home and Rooms (see [roomActivitiesOf]). */
 fun roomActivityFlow(
@@ -41,6 +42,7 @@ fun roomActivityFlow(
         sessionManager.peopleDirectory.map { it.rooms }.distinctUntilChanged(),
         sessionManager.roomStore.topology.map { topology -> topology.spaces.mapTo(HashSet()) { it.serviceJid } }
             .distinctUntilChanged(),
+        sessionManager.roomStore.topology.map { topology -> homeSpacesOf(topology.spaces) }.distinctUntilChanged(),
         ::RoomLists,
     )
     return combine(
@@ -63,6 +65,7 @@ fun roomActivityFlow(
                 calls = callInputs,
                 accountDomain = accountDomain,
                 homeServices = lists.homeServices,
+                spaces = lists.spaces,
                 names = names,
             ),
         )
@@ -74,7 +77,15 @@ private data class RoomLists(
     val joined: Set<String>,
     val headcounts: Map<String, RoomHeadcount>,
     val homeServices: Set<String>,
+    val spaces: Map<String, HomeSpace>,
 )
+
+/** Discovery puts rooms that no Space lists under this synthetic Space; it is no category. */
+private const val STANDALONE_SPACE_ID = "standalone"
+
+private fun homeSpacesOf(spaces: List<WaddleSpace>): Map<String, HomeSpace> = spaces
+    .filter { it.id != STANDALONE_SPACE_ID && it.name.isNotBlank() }
+    .associate { it.id to HomeSpace(it.id, it.name, it.avatarUrl) }
 
 /**
  * Whether the account's server advertises a feature, asked again on each

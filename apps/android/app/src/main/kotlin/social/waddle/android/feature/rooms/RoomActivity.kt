@@ -14,6 +14,13 @@ import social.waddle.android.jid.bareJidOf
 import social.waddle.client.ffi.WaddleChannel
 import social.waddle.client.ffi.WaddleNotifyMode
 
+/**
+ * A Space on the account's own server: the category its rooms sit under.
+ * [avatarUrl] is the image its owner published (XEP-0503 0.3.0), only when
+ * it is an `https:` URL on the account's own domain.
+ */
+data class HomeSpace(val id: String, val name: String, val avatarUrl: String? = null)
+
 /** Someone in a room's huddle: their room nick and, when the room shows it, their real bare JID. */
 data class HuddleParticipant(val nick: String, val jid: String?)
 
@@ -31,6 +38,8 @@ data class RoomActivity(
      * room joined over federation), shown beside its name; `null` at home.
      */
     val server: String? = null,
+    /** The Space of the account's own server that lists this room; `null` for a loose room or one elsewhere. */
+    val space: HomeSpace? = null,
     /** Whether this account is in the room, so [here] is real. */
     val joined: Boolean = false,
     /** Others in the room right now; `null` when not joined (unknown). */
@@ -84,6 +93,8 @@ data class RoomInputs(
     val accountDomain: String? = null,
     /** The services the home topology was discovered on (also home). */
     val homeServices: Set<String> = emptySet(),
+    /** The account's own Spaces, by id. */
+    val spaces: Map<String, HomeSpace> = emptyMap(),
     /** Preview authors read as their display names. */
     val names: DisplayNames = DisplayNames.EMPTY,
 )
@@ -122,6 +133,7 @@ fun roomActivitiesOf(inputs: RoomInputs): List<RoomActivity> {
             description = channel.description?.trim()?.takeIf { it.isNotEmpty() },
             forum = channel.channelType == FORUM_TYPE,
             server = remoteRoomServerOf(channel.roomJid, inputs.accountDomain, inputs.homeServices),
+            space = inputs.spaces[channel.spaceId],
             joined = isJoined,
             here = if (isJoined) inputs.headcounts[room]?.here ?: 0 else null,
             huddle = nicks.map { nick -> HuddleParticipant(nick, owners[nick]?.let(::bareJidOf)) },
