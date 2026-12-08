@@ -288,12 +288,7 @@ internal fun SidebarContent(
     }
 }
 
-private fun LazyListScope.roomSection(
-    state: SidebarState,
-    rooms: List<RoomActivity>,
-    open: String?,
-    actions: SidebarActions,
-) {
+private fun LazyListScope.roomsHeader(actions: SidebarActions) {
     item {
         SectionHeader(text = stringResource(R.string.tab_rooms)) {
             IconButton(onClick = actions.onBrowseRooms, modifier = Modifier.testTag(SidebarTestTags.BROWSE_ROOMS)) {
@@ -305,6 +300,15 @@ private fun LazyListScope.roomSection(
             }
         }
     }
+}
+
+private fun LazyListScope.roomSection(
+    state: SidebarState,
+    rooms: List<RoomActivity>,
+    open: String?,
+    actions: SidebarActions,
+) {
+    roomsHeader(actions)
     // The account's own rooms, then each other server and the Spaces that list its rooms.
     val homeDomain = state.community
     val grouped = groupRooms(rooms, state.followed)
