@@ -107,8 +107,16 @@ enum MessageThreadCardText {
 
     /// The card's VoiceOver label, with a relative time; the card
     /// re-renders each minute.
-    static func accessibilityLabel(_ thread: ThreadSummary) -> String {
-        "\(summary(thread, time: { time($0) })). Open thread"
+    static func accessibilityLabel(_ thread: ThreadSummary, attention: ThreadAttention = .none) -> String {
+        let new: String
+        if attention.mentions > 0 {
+            new = attention.mentions == 1 ? "1 mention. " : "\(attention.mentions) mentions. "
+        } else if attention.unread > 0 {
+            new = "\(attention.unread) unread. "
+        } else {
+            new = ""
+        }
+        return "\(new)\(summary(thread, time: { time($0) })). Open thread"
     }
 
     /// The thread part of the row's VoiceOver label. The row is not

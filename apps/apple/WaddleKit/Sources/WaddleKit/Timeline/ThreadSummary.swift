@@ -63,11 +63,15 @@ public struct ThreadSummary: Hashable, Sendable {
     public let faces: [Participant]
     /// Distinct reply authors beyond `faces`.
     public let otherParticipantCount: Int
+    /// The loaded replies somebody else wrote, oldest first: what a thread's
+    /// unread mentions are found among.
+    public let incomingReplies: [TimelineItem]
 
     /// `replies` are the loaded replies, oldest first. `replyCount` is the
     /// known total; it never reads lower than the loaded replies.
     public init(replyCount: Int, replies: [TimelineItem], maxFaces: Int = Self.maxFaces) {
         self.replyCount = max(replyCount, replies.count)
+        incomingReplies = replies.filter { !$0.isMine }
         latestReply = replies.last.map { reply in
             LatestReply(
                 authorName: reply.authorName,
@@ -125,5 +129,33 @@ public struct ThreadSummary: Hashable, Sendable {
         let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard line.count > maxSnippetLength else { return line }
         return String(line.prefix(maxSnippetLength))
+    }
+}
+
+/// What a thread holds that the reader has not seen: the replies the server
+/// counts unread, and how many of them mention the account.
+public struct ThreadAttention: Hashable, Sendable {
+    public let unread: Int
+    public let mentions: Int
+
+    public static let none = ThreadAttention(unread: 0, mentions: 0)
+
+    public init(unread: Int, mentions: Int) {
+        self.unread = unread
+        self.mentions = mentions
+    }
+
+    public var isActive: Bool { unread > 0 }
+
+    /// The server's unread count is kept across sessions, so the unread
+    /// replies are the newest `unread` ones even when they arrived while the
+    /// app was closed and were only fetched by the archive catch-up. Mentions
+    /// are the ones among them that address the account; never more than unread.
+    public static func of(
+        unread: Int, incomingReplies: [TimelineItem], mentionsMe: (TimelineItem) -> Bool
+    ) -> ThreadAttention {
+        guard unread > 0 else { return .none }
+        let mentions = incomingReplies.suffix(unread).filter(mentionsMe).count
+        return ThreadAttention(unread: unread, mentions: mentions)
     }
 }

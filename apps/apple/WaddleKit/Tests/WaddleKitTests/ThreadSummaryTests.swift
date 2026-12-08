@@ -147,4 +147,27 @@ struct ThreadSummaryTests {
         #expect(timeline.threadDescendants(of: row).isEmpty)
         #expect(timeline.threadSummary(for: row) == nil)
     }
+
+    @Test func unreadMentionsAreFoundAmongTheNewestUnreadReplies() {
+        let replies = [
+            reply("old @me", from: "bob", id: "r1", at: 1),
+            reply("quiet", from: "bob", id: "r2", at: 2),
+            reply("new @me", from: "bob", id: "r3", at: 3),
+        ]
+        let mentionsMe: (TimelineItem) -> Bool = { $0.body.contains("@me") }
+
+        // Only the two newest replies are unread: the oldest mention is not.
+        #expect(ThreadAttention.of(unread: 2, incomingReplies: replies, mentionsMe: mentionsMe)
+            == ThreadAttention(unread: 2, mentions: 1))
+        // A count larger than what is loaded never invents mentions.
+        #expect(ThreadAttention.of(unread: 9, incomingReplies: replies, mentionsMe: mentionsMe).mentions == 2)
+        #expect(ThreadAttention.of(unread: 0, incomingReplies: replies, mentionsMe: mentionsMe) == .none)
+    }
+
+    @Test func ownRepliesAreNotIncoming() {
+        var own = reply("mine", from: "me", id: "r9", at: 9)
+        own = TimelineItem(id: own.id, conversation: own.conversation, isMine: true, message: own.message, body: own.body)
+        let summary = ThreadSummary.of(replies: [reply("theirs", from: "bob", id: "r1", at: 1), own])
+        #expect(summary?.incomingReplies.map(\.id) == ["r1"])
+    }
 }

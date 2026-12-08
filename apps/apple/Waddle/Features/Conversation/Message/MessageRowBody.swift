@@ -35,7 +35,9 @@ struct MessageRowBody: View {
                 MessageReactionsBar(item: item)
             }
             if showsThreadChip, !actions.isThread, let thread = entry.thread, thread.replyCount > 0 {
-                MessageThreadCard(summary: thread, action: openThread)
+                MessageThreadCard(
+                    summary: thread, attention: session.threadAttention(of: item, summary: thread), action: openThread
+                )
             }
         }
         if actions.isThread, let thread = entry.thread, thread.replyCount > 0 {
