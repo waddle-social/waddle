@@ -23,6 +23,7 @@ pub mod admin_spaces_ws;
 pub mod admin_users_list_command_ws;
 pub mod ai_private_output_rejection;
 pub mod ai_room_disclosure_ordering;
+pub mod archive_effect_writer;
 pub mod broker_extension_inference_host;
 pub mod calls_e2e_ws;
 pub mod characterization_bind;

@@ -1,8 +1,8 @@
 use super::substrate::lock_message_for_child_in_prepared_transaction;
 use super::{
-    acquire_supported_epoch_lock_first, decode_stored_alias, discard_database_error, Database,
-    IngressOrdinal, IngressSubstrateError, MessageKey, SemanticDigest, SmIngressId, Transaction,
-    Uuid, WireHandledCount,
+    acquire_supported_epoch_lock_first, acquire_supported_epoch_lock_first_in_write,
+    decode_stored_alias, discard_database_error, Database, IngressOrdinal, IngressSubstrateError,
+    MessageKey, SemanticDigest, SmIngressId, Transaction, Uuid, WireHandledCount,
 };
 use crate::db::{Row, WriteTransaction};
 use crate::ingress::room_manifest::{FrozenRoomManifest, StoredRoomManifest};
@@ -827,6 +827,20 @@ pub async fn record_receipt_pooled(
     tx.commit().await.map_err(discard_database_error)
 }
 
+const RECORD_RECEIPT_SQL: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
+
+fn record_receipt_params(
+    key: MessageKey,
+    kind: EffectReceiptKind,
+    hash: &[u8; 32],
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        key.to_storage().to_string(),
+        kind.to_storage(),
+        hash.to_vec()
+    ]
+}
+
 pub async fn record_receipt(
     tx: &mut EnteredTransaction<'_>,
     key: MessageKey,
@@ -834,18 +848,23 @@ pub async fn record_receipt(
     hash: &[u8; 32],
 ) -> Result<(), IngressSubstrateError> {
     acquire_supported_epoch_lock_first(tx).await?;
-    const SQLITE: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
-    let sql = { SQLITE };
-    tx.execute(
-        sql,
-        crate::db_params![
-            key.to_storage().to_string(),
-            kind.to_storage(),
-            hash.to_vec()
-        ],
-    )
-    .await
-    .map_err(discard_database_error)?;
+    tx.execute(RECORD_RECEIPT_SQL, record_receipt_params(key, kind, hash))
+        .await
+        .map_err(discard_database_error)?;
+    Ok(())
+}
+
+/// [`record_receipt`] inside a synchronous write closure: the same epoch
+/// check and the same statement.
+pub(crate) fn record_receipt_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    kind: EffectReceiptKind,
+    hash: &[u8; 32],
+) -> Result<(), IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    tx.execute(RECORD_RECEIPT_SQL, record_receipt_params(key, kind, hash))
+        .map_err(discard_database_error)?;
     Ok(())
 }
 

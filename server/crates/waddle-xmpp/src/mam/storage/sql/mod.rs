@@ -16,7 +16,8 @@ pub use allocation::lock_archive_sequence;
 pub use query_connection::query_archive;
 pub use tenant_store::TenantMamStorage;
 pub use tx_write::{
-    store_archived_message, ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome,
+    store_archived_message, store_archived_message_sync, ArchiveExpectation, MamTxStoreError,
+    MamTxStoreOutcome,
 };
 
 #[cfg(test)]

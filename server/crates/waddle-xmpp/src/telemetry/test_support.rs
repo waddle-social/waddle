@@ -294,6 +294,29 @@ impl MetricsTestGuard {
         0
     }
 
+    /// Distinct `site` labels of writer transactions whose label contains
+    /// `fragment`, for a caller whose line number is not part of the test.
+    pub fn writer_sites(&self, fragment: &str) -> Vec<String> {
+        let mut sites = Vec::new();
+        self.each_metric("waddle.db.writer.hold", |metric| {
+            let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+                return;
+            };
+            for point in histogram.data_points() {
+                for attribute in point.attributes() {
+                    let site = attribute.value.as_str();
+                    if attribute.key.as_str() == "site"
+                        && site.contains(fragment)
+                        && !sites.iter().any(|known| known == site.as_ref())
+                    {
+                        sites.push(site.to_string());
+                    }
+                }
+            }
+        });
+        sites
+    }
+
     /// Statements the writer transaction at `site` ran
     /// (`waddle.db.tx.statements`).
     pub fn writer_statements(&self, site: &str) -> Option<f64> {

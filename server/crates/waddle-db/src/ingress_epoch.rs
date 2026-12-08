@@ -162,6 +162,18 @@ pub async fn acquire_supported_epoch_lock_first(
     Ok(live)
 }
 
+/// [`acquire_supported_epoch_lock_first`] for a synchronous
+/// [`Database::write`](crate::Database::write) closure.
+pub fn acquire_supported_epoch_lock_first_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<ProtocolEpoch, IngressSubstrateError> {
+    let live = acquire_epoch_lock_first_in_write(tx)?;
+    if live > supported_protocol_epoch() {
+        return Err(IngressSubstrateError::UnsupportedLiveEpoch);
+    }
+    Ok(live)
+}
+
 pub async fn read_live_epoch_for_share(
     tx: &mut Transaction<'_>,
 ) -> Result<ProtocolEpoch, EpochLockError> {

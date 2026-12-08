@@ -1,8 +1,9 @@
 //! Restore and finalize the derived archive position under canonical authority.
+use crate::db::WriteTransaction;
 use crate::ingress_uow::{EffectIntentRepository, IngressUowError, IngressUowTransaction};
 use jid::BareJid;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
-use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage, MamTxStoreOutcome};
+use waddle_xmpp::mam::{ArchiveExpectation, ArchiveOrdinal, ArchivedMessage, MamTxStoreOutcome};
 
 pub(super) fn restore(
     planned: &mut [IngressEffectIntent],
@@ -112,28 +113,63 @@ pub(super) async fn finalize(
     message: &ArchivedMessage,
     outcome: &MamTxStoreOutcome,
 ) -> Result<(), IngressUowError> {
-    let ordinal = match outcome {
+    let Some(ordinal) = stored_ordinal(outcome) else {
+        return Ok(());
+    };
+    for intent in archive_authorities(intents, archive, message) {
+        EffectIntentRepository::record_archive_ordinal(tx, key, &intent.semantic_key(), ordinal)
+            .await?;
+    }
+    super::archive_dispatch::record(tx, key, archive, message, ordinal, intents).await
+}
+
+/// [`finalize`] inside a synchronous write closure.
+pub(super) fn finalize_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    intents: &[IngressEffectIntent],
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    outcome: &MamTxStoreOutcome,
+) -> Result<(), IngressUowError> {
+    let Some(ordinal) = stored_ordinal(outcome) else {
+        return Ok(());
+    };
+    for intent in archive_authorities(intents, archive, message) {
+        EffectIntentRepository::record_archive_ordinal_in_write(
+            tx,
+            key,
+            &intent.semantic_key(),
+            ordinal,
+        )?;
+    }
+    super::archive_dispatch::record_in_write(tx, key, archive, message, ordinal, intents)
+}
+
+/// The position a store left the message at; none for a tombstone or an
+/// expired archive.
+fn stored_ordinal(outcome: &MamTxStoreOutcome) -> Option<ArchiveOrdinal> {
+    match outcome {
         MamTxStoreOutcome::Inserted { ordinal, .. }
         | MamTxStoreOutcome::Existing { ordinal, .. }
-        | MamTxStoreOutcome::Repaired { ordinal, .. } => *ordinal,
-        MamTxStoreOutcome::TombstoneHit(_) | MamTxStoreOutcome::Expired(_) => return Ok(()),
-    };
-    for intent in intents {
-        if matches!(intent,
+        | MamTxStoreOutcome::Repaired { ordinal, .. } => Some(*ordinal),
+        MamTxStoreOutcome::TombstoneHit(_) | MamTxStoreOutcome::Expired(_) => None,
+    }
+}
+
+/// The recorded archive authorities for this message in this archive.
+fn archive_authorities<'a>(
+    intents: &'a [IngressEffectIntent],
+    archive: &'a BareJid,
+    message: &'a ArchivedMessage,
+) -> impl Iterator<Item = &'a IngressEffectIntent> {
+    intents.iter().filter(move |intent| {
+        matches!(intent,
             IngressEffectIntent::ArchiveAuthoritative { archive: saved, stanza_id, .. }
             | IngressEffectIntent::SystemMessageArchive { archive: saved, stanza_id, .. }
             if saved == archive && stanza_id.id == message.id
-        ) {
-            EffectIntentRepository::record_archive_ordinal(
-                tx,
-                key,
-                &intent.semantic_key(),
-                ordinal,
-            )
-            .await?;
-        }
-    }
-    super::archive_dispatch::record(tx, key, archive, message, ordinal, intents).await
+        )
+    })
 }
 
 #[cfg(test)]

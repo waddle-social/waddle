@@ -4,6 +4,9 @@ use waddle_xmpp::ingress::{
     NotificationActivityMutation, NotificationCandidateOutcome,
 };
 
+use crate::db::WriteTransaction;
+use crate::ingress::EffectReceiptKey;
+
 use super::{
     EffectIntentRepository, EffectReceiptRepository, IngressUowError, IngressUowTransaction,
 };
@@ -25,11 +28,7 @@ pub(crate) async fn settle_recorded(
 ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
     let recorded = EffectIntentRepository::load(tx, key).await?;
     let mut settled = Vec::new();
-    for intent in recorded {
-        if !evidence.iter().any(|proof| discharges(&intent, proof)) {
-            continue;
-        }
-        let receipt = crate::ingress::receipt_key(&intent)?;
+    for (intent, receipt) in discharged(recorded, evidence)? {
         EffectReceiptRepository::record_receipt(
             tx,
             key,
@@ -40,6 +39,41 @@ pub(crate) async fn settle_recorded(
         settled.push(intent);
     }
     Ok(settled)
+}
+
+/// [`settle_recorded`] inside a synchronous write closure.
+pub(crate) fn settle_recorded_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    evidence: &[IngressEffectIntent],
+) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
+    let recorded = EffectIntentRepository::load_in_write(tx, key)?;
+    let mut settled = Vec::new();
+    for (intent, receipt) in discharged(recorded, evidence)? {
+        EffectReceiptRepository::record_receipt_in_write(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )?;
+        settled.push(intent);
+    }
+    Ok(settled)
+}
+
+/// The recorded intents that `evidence` discharges, with their receipts.
+fn discharged(
+    recorded: Vec<IngressEffectIntent>,
+    evidence: &[IngressEffectIntent],
+) -> Result<Vec<(IngressEffectIntent, EffectReceiptKey)>, IngressUowError> {
+    recorded
+        .into_iter()
+        .filter(|intent| evidence.iter().any(|proof| discharges(intent, proof)))
+        .map(|intent| {
+            let receipt = crate::ingress::receipt_key(&intent)?;
+            Ok((intent, receipt))
+        })
+        .collect()
 }
 
 /// A duplicate candidate proves the same durable candidate as its insertion.

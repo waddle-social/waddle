@@ -173,6 +173,26 @@ pub trait MamSqlExecutor: Send {
     }
 }
 
+/// [`MamSqlExecutor`] for code that already runs on the database's writer
+/// thread, such as a `Database::write` closure: the same statements, run
+/// without an await.
+pub trait MamSqlSyncExecutor {
+    /// Whether statements run inside a caller-owned transaction.
+    fn in_transaction(&self) -> bool;
+
+    fn execute(&mut self, sql: &str, params: Vec<MamValue>) -> Result<u64, MamSqlError>;
+
+    fn fetch_all(&mut self, sql: &str, params: Vec<MamValue>) -> Result<Vec<MamRow>, MamSqlError>;
+
+    fn fetch_optional(
+        &mut self,
+        sql: &str,
+        params: Vec<MamValue>,
+    ) -> Result<Option<MamRow>, MamSqlError> {
+        Ok(self.fetch_all(sql, params)?.into_iter().next())
+    }
+}
+
 /// Incrementally built statement with positional `?` binds.
 #[derive(Debug, Default)]
 pub struct MamSql {
@@ -229,6 +249,27 @@ impl MamSql {
         conn: &mut dyn MamSqlExecutor,
     ) -> Result<Option<MamRow>, MamSqlError> {
         conn.fetch_optional(&self.sql, self.params).await
+    }
+
+    /// [`Self::execute`] on a synchronous executor.
+    pub fn execute_sync(self, conn: &mut dyn MamSqlSyncExecutor) -> Result<u64, MamSqlError> {
+        conn.execute(&self.sql, self.params)
+    }
+
+    /// [`Self::fetch_all`] on a synchronous executor.
+    pub fn fetch_all_sync(
+        self,
+        conn: &mut dyn MamSqlSyncExecutor,
+    ) -> Result<Vec<MamRow>, MamSqlError> {
+        conn.fetch_all(&self.sql, self.params)
+    }
+
+    /// [`Self::fetch_optional`] on a synchronous executor.
+    pub fn fetch_optional_sync(
+        self,
+        conn: &mut dyn MamSqlSyncExecutor,
+    ) -> Result<Option<MamRow>, MamSqlError> {
+        conn.fetch_optional(&self.sql, self.params)
     }
 }
 

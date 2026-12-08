@@ -18,11 +18,11 @@ mod traits;
 mod tests;
 
 pub use error::MamStorageError;
-pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamValue};
+pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamValue};
 pub use in_memory::InMemoryMamStorage;
 pub use sql::executor_ops;
 pub use sql::{
-    lock_archive_sequence, query_archive, store_archived_message, ArchiveExpectation,
-    MamTxStoreError, MamTxStoreOutcome, TenantMamStorage,
+    lock_archive_sequence, query_archive, store_archived_message, store_archived_message_sync,
+    ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome, TenantMamStorage,
 };
 pub use traits::{MamArchiveKind, MamStorage, StoreOutcome, TerminalTombstoneOutcome};
