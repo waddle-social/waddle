@@ -46,7 +46,13 @@ import { authorBadge as authorBadgeFor, authorBadgeTooltip as authorBadgeTooltip
 import { eventBandsFor, rendersAsSystemBand } from "./message-system-band";
 import { visibleQuestionScore, visibleSafetyScores } from "./message-safety-scores";
 import { formatThreadRecency } from "./message-thread-recency";
-import { threadReplyCardLabel, threadReplyCountLabel, type ThreadLatestReply } from "./thread-reply-card";
+import {
+  threadAttentionLabel,
+  threadReplyCardLabel,
+  threadReplyCountLabel,
+  type ThreadAttention,
+  type ThreadLatestReply,
+} from "./thread-reply-card";
 import {
   hasActiveTextSelection,
   prefersCoarsePointer,
@@ -83,6 +89,8 @@ const props = defineProps<{
   /** Newest loaded reply, for the card's "author: snippet" line; absent
    * when the count is known but no reply is loaded. */
   threadLatestReply?: ThreadLatestReply | null;
+  /** Unread replies and mentions in this message's thread. */
+  threadAttention?: ThreadAttention | null;
   hideThreadChip?: boolean;
   /**
    * Unconditional kill switch for the inline reply-to chip. The thread
@@ -235,8 +243,10 @@ const threadCardLabel = computed(() =>
     count: threadReplyCountValue.value,
     latest: props.threadLatestReply ?? null,
     recency: threadChipRecency.value,
+    attention: props.threadAttention ?? null,
   }),
 );
+const threadAttentionText = computed(() => threadAttentionLabel(props.threadAttention));
 const threadActionTargetId = computed(() => resolveThreadActionTarget(props.message, props.threadActionThreadId));
 const callThreadLabel = computed(() => callThreadAnchorLabel(props.message));
 const callThreadId = computed(() => callThreadAnchorThreadId(props.message));
@@ -609,6 +619,16 @@ const c = {
   }),
   threadMeta: css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }),
   threadCount: css({ fontWeight: 700 }),
+  threadAttention: css({
+    flexShrink: 0,
+    px: "2",
+    borderRadius: "pill",
+    fontSize: "xs",
+    fontWeight: 700,
+    bg: "state.hover",
+    color: "fg.muted",
+    "&[data-mention]": { bg: "gold", color: "gold.fg" },
+  }),
   threadRecency: css({ color: "fg.muted", fontVariantNumeric: "tabular-nums" }),
   threadLatest: css({ maxWidth: "100%", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "sm", color: "fg.muted", "& > span": { fontWeight: 700, color: "fg" } }),
   hint: css({
@@ -983,6 +1003,12 @@ watch(bubbleEl, (row, previous) => {
           <span :class="c.threadCount">{{ threadCountLabel }}</span>
           <span v-if="threadChipRecency" :class="c.threadRecency"> · {{ threadChipRecency }}</span>
         </span>
+        <span
+          v-if="threadAttention"
+          :class="c.threadAttention"
+          :data-mention="threadAttention.mentions > 0 ? '' : undefined"
+          data-thread-attention
+        >{{ threadAttentionText }}</span>
       </span>
       <span v-if="threadLatestReply" :class="c.threadLatest" data-thread-latest>
         <span>{{ threadLatestReply.author }}</span><template v-if="threadLatestReply.snippet">: {{ threadLatestReply.snippet }}</template>
