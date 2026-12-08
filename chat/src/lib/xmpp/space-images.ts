@@ -2,10 +2,11 @@
  * XEP-0503 0.3.0 Space images: the avatar and banner items of a Space node,
  * each an XEP-0084 `<metadata/>` that names the image by URL.
  *
- * A Space's images are read only from the account's own server (ADR-0020
- * D4), and only when the URL they name is on that server's domain: the item
- * is published by a Space owner, and a URL elsewhere would make every member's
- * client contact a host the server does not vouch for.
+ * A Space's images are read from the Space's own server, whether that is the
+ * account's server or another one the user follows (ADR-0020 D4), and only
+ * when the URL they name is on that server's domain: the item is published by
+ * a Space owner, and a URL elsewhere would make every member's client contact a
+ * host the Space's server does not vouch for.
  */
 export const NS_AVATAR_METADATA = "urn:xmpp:avatar:metadata";
 export const SPACE_AVATAR_ITEM = "urn:xmpp:spaces:avatar:metadata:0";
@@ -20,6 +21,12 @@ export interface SpaceImages {
 
 export function spaceImageItemId(kind: SpaceImageKind): string {
   return kind === "avatar" ? SPACE_AVATAR_ITEM : SPACE_BANNER_ITEM;
+}
+
+/** The domain a Spaces service vouches for: its own, minus a leading `spaces.`. */
+export function spaceImagesDomain(serviceJid: string): string {
+  const domain = serviceJid.split("/")[0]!.split("@").pop()!.trim().toLowerCase().replace(/\.$/, "");
+  return domain.startsWith("spaces.") ? domain.slice("spaces.".length) : domain;
 }
 
 /** Whether `url` is an `https:` URL on `homeDomain` or one of its subdomains. */

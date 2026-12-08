@@ -140,6 +140,8 @@ export interface RemoteSidebarSpace {
   node: string;
   name: string | null;
   roomJids: string[];
+  avatarUrl?: string;
+  bannerUrl?: string;
 }
 
 /** One server the user added something from. */
@@ -1368,6 +1370,11 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     void reconcileSpaceRooms(key, next);
   }
 
+  const imageUrls = (content: RemoteSpaceContent | null | undefined) => ({
+    ...(content?.avatarUrl ? { avatarUrl: content.avatarUrl } : {}),
+    ...(content?.bannerUrl ? { bannerUrl: content.bannerUrl } : {}),
+  });
+
   const sidebarSpaces = computed<RemoteSidebarSpace[]>(() =>
     syncRecords.value.map((record) => ({
       key: record.key,
@@ -1375,6 +1382,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
       node: record.node,
       name: spaces.value.find((space) => space.key === record.key)?.name ?? record.name,
       roomJids: record.rooms,
+      ...imageUrls(spaces.value.find((space) => space.key === record.key)?.content),
     })),
   );
 

@@ -1,6 +1,6 @@
 import { describe, expect, test as it } from "bun:test";
 import { withFakeDomParser } from "./helpers/disco-xml";
-import { isFirstPartyImageUrl, parseSpaceImages, SPACE_AVATAR_ITEM, SPACE_BANNER_ITEM } from "@/lib/xmpp/space-images";
+import { isFirstPartyImageUrl, parseSpaceImages, spaceImagesDomain, SPACE_AVATAR_ITEM, SPACE_BANNER_ITEM } from "@/lib/xmpp/space-images";
 
 function items(xml: string): Element {
   const doc = new DOMParser().parseFromString(
@@ -41,5 +41,13 @@ describe("space images", () => {
     expect(isFirstPartyImageUrl("https://example.org.evil.test/a.png", "example.org")).toBe(false);
     expect(isFirstPartyImageUrl("https://EXAMPLE.org./a.png", "example.org")).toBe(true);
     expect(isFirstPartyImageUrl("not a url", "example.org")).toBe(false);
+  });
+});
+
+describe("spaceImagesDomain", () => {
+  it("is the server behind a Spaces service", () => {
+    expect(spaceImagesDomain("spaces.Example.org")).toBe("example.org");
+    expect(spaceImagesDomain("example.org")).toBe("example.org");
+    expect(spaceImagesDomain("spaces.example.org/res")).toBe("example.org");
   });
 });

@@ -132,7 +132,7 @@ describe("what a host says an address is", () => {
   });
 });
 
-describe("Space content (D4: images are never fetched)", () => {
+describe("Space content (D4: images only from the Space's own server)", () => {
   const AVATAR_URL = "https://images.remote.test/avatar.jpg";
   const BANNER_URL = "https://images.remote.test/banner.jpg";
   const itemsXml = `<iq type="result"><pubsub xmlns="${NS_PUBSUB}"><items node="eng">`
@@ -156,7 +156,19 @@ describe("Space content (D4: images are never fetched)", () => {
     });
   });
 
-  test("no image URL survives parsing, so nothing can fetch one", async () => {
+  test("image URLs on the Space's own server are kept, others are not", async () => {
+    await withFakeDomParser(async () => {
+      const own = parseSpaceContent(parse(itemsXml), "spaces.remote.test");
+      expect(own.avatarUrl).toBe(AVATAR_URL);
+      expect(own.bannerUrl).toBe(BANNER_URL);
+      const other = parseSpaceContent(parse(itemsXml), "spaces.elsewhere.test");
+      expect(other.avatarUrl).toBeUndefined();
+      expect(other.bannerUrl).toBeUndefined();
+      expect(other.hasAvatar).toBe(true);
+    });
+  });
+
+  test("no image URL survives parsing without a service, so nothing can fetch one", async () => {
     await withFakeDomParser(async () => {
       const serialized = JSON.stringify(parseSpaceContent(parse(itemsXml)));
       expect(serialized).not.toContain(AVATAR_URL);

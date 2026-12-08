@@ -18,6 +18,8 @@ export interface RemoteSpaceGrouping {
   /** PubSub service hosting the Space; its domain is the Space's server. */
   serviceJid?: string;
   roomJids: readonly string[];
+  avatarUrl?: string;
+  bannerUrl?: string;
 }
 
 /** One top-level row of the sidebar's combined list. */
@@ -189,7 +191,7 @@ export function buildSidebarEntries(
     if (!rooms) continue;
     inSpace.delete(id);
     const host = space.serviceJid ?? rooms[0]!.remoteHost!;
-    entries.push({ kind: "space", id, spaceId: null, name: space.name ?? space.node, origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms) });
+    entries.push({ kind: "space", id, spaceId: null, name: space.name ?? space.node, origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms), ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}), ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}) });
   }
 
   const names = new Map<string, number>();
