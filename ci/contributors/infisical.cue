@@ -11,8 +11,7 @@ import (
 // token (contributors c.#Infisical + c.#InfisicalOidc), so GitHub stores no
 // Infisical credential.
 #InfisicalSecret: schema.#InfisicalSecret & {
-	// TODO: UUID of Infisical project `waddle-ci` (Project Settings).
-	projectId:   ""
+	projectId:   "efcfb667-9a1b-4f00-bb8e-1b490aa6e262" // slug waddle-ci-mz-cr
 	environment: "prod"
 	apiUrl:      "https://eu.infisical.com"
 }
