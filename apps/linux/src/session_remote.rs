@@ -304,6 +304,17 @@ impl Session {
             .map(|spaces| spaces.into_iter().map(followed_from).collect())
     }
 
+    /// The name `domain` gives itself (its `server/im` disco#info identity),
+    /// if it names one.
+    pub async fn server_name(&self, domain: &str) -> Option<String> {
+        let client = Arc::clone(&self.client);
+        let domain = domain.to_string();
+        runtime::spawn(async move { client.server_display_name(domain).await })
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The domain's Spaces, their rooms, and its public rooms outside any
     /// Space.
     pub async fn browse_server(&self, domain: &str) -> Outcome<Listing> {

@@ -451,6 +451,7 @@ impl WaddleWindow {
             if let Ok(listing) = home_listing {
                 window.set_home_spaces(remote::spaces_of_listing(&listing));
             }
+            window.load_server_names(session.clone(), generation);
             for room in rooms.iter().filter(|room| room.autojoin) {
                 window.ensure_room_joined(room);
             }
