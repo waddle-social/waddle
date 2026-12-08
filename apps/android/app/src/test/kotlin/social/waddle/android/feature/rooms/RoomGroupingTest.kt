@@ -149,7 +149,6 @@ class RoomGroupingTest {
                 "group:waddle.social:remote-space:spaces.waddle.social:general",
                 "room:chat@muc.waddle.social",
                 "room:lounge@muc.waddle.social",
-                "group:waddle.social:channels",
                 "room:loose@muc.waddle.social",
             ),
             items.map { it.key },
