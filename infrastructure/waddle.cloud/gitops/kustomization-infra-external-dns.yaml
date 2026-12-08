@@ -5,7 +5,7 @@ metadata:
   namespace: flux-system
 spec:
   dependsOn:
-    - name: infra-onepassword-connect
+    - name: infra-infisical
   interval: 10m
   retryInterval: 1m
   timeout: 15m

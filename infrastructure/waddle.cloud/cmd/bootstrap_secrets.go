@@ -20,6 +20,8 @@ const (
 	onePasswordConnectTokenSecretKey       = "ONEPASSWORD_CONNECT_TOKEN"
 	teleportGitHubClientIDSecretKey        = "TELEPORT_GITHUB_CLIENT_ID"
 	teleportGitHubClientSecretSecretKey    = "TELEPORT_GITHUB_CLIENT_SECRET"
+	infisicalESOClientIDSecretKey          = "INFISICAL_ESO_CLIENT_ID"
+	infisicalESOClientSecretSecretKey      = "INFISICAL_ESO_CLIENT_SECRET"
 
 	onePasswordNamespace             = "1password"
 	teleportNamespace                = "teleport"
@@ -31,6 +33,8 @@ const (
 	teleportGitHubConnectorDataKey   = "clientSecret"
 	teleportGitHubConnectorIDDataKey = "clientID"
 	teleportGitHubLookupAnnotation   = "resources.teleport.dev/allow-lookup-from-cr"
+	externalSecretsNamespace         = "external-secrets"
+	infisicalUniversalAuthSecret     = "infisical-universal-auth"
 )
 
 func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *config.Config) (map[string]string, error) {
@@ -68,6 +72,15 @@ func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *co
 		return nil, err
 	}
 
+	infisicalESOClientID, err := requiredBootstrapSecret(ctx, store, secretPath, infisicalESOClientIDSecretKey)
+	if err != nil {
+		return nil, err
+	}
+	infisicalESOClientSecret, err := requiredBootstrapSecret(ctx, store, secretPath, infisicalESOClientSecretSecretKey)
+	if err != nil {
+		return nil, err
+	}
+
 	kubeClient, err := newBootstrapSecretClient(kubeconfigPath)
 	if err != nil {
 		return nil, err
@@ -77,6 +90,9 @@ func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *co
 		return nil, err
 	}
 	if err := ensureNamespace(ctx, kubeClient, teleportNamespace); err != nil {
+		return nil, err
+	}
+	if err := ensureNamespace(ctx, kubeClient, externalSecretsNamespace); err != nil {
 		return nil, err
 	}
 
@@ -97,6 +113,12 @@ func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *co
 		teleportGitHubConnectorIDDataKey: []byte(teleportGitHubClientID),
 	}); err != nil {
 		return nil, fmt.Errorf("ensure %s/%s: %w", teleportNamespace, teleportGitHubConnectorSecret, err)
+	}
+	if err := ensureOpaqueSecret(ctx, kubeClient, externalSecretsNamespace, infisicalUniversalAuthSecret, nil, map[string][]byte{
+		"clientId":     []byte(infisicalESOClientID),
+		"clientSecret": []byte(infisicalESOClientSecret),
+	}); err != nil {
+		return nil, fmt.Errorf("ensure %s/%s: %w", externalSecretsNamespace, infisicalUniversalAuthSecret, err)
 	}
 
 	return map[string]string{

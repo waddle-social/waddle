@@ -68,3 +68,36 @@ kubectl -n waddle-operator-system get deploy waddle-operator \
 kubectl -n flux-system get configmap waddle-next-server-image -o yaml
 kubectl -n waddle-next get waddleserver waddle -o jsonpath='{.spec.image.digest}{"\n"}'
 ```
+
+## Secrets
+
+External Secrets Operator reads from two `ClusterSecretStore`s while the
+migration from 1Password runs:
+
+- `onepassword`: 1Password Connect, vault `waddle-infra`.
+- `infisical`: Infisical Cloud EU, project `waddle-cloud`, environment
+  `prod`, scoped to `/cluster`. Reference keys relative to that folder
+  (`key: livekit/API_KEY`). A leading `/` makes a key absolute.
+
+`waddle.cloud` bootstrap copies `INFISICAL_ESO_CLIENT_ID` and
+`INFISICAL_ESO_CLIENT_SECRET` from the bootstrap secret path into
+`external-secrets/infisical-universal-auth`.
+
+Infisical layout. Folders are per upstream provider, so a shared value is
+rotated in one place:
+
+```
+prod/
+├── bootstrap/       CLI identity only: INFISICAL_ESO_CLIENT_ID/SECRET,
+│                    TELEPORT_GITHUB_CLIENT_ID/SECRET, NETBIRD_SETUP_KEY
+└── cluster/         ESO identity `eso-production`, read-only
+    ├── cloudflare/      API_TOKEN
+    ├── cloudflare-r2/   ACCESS_KEY_ID, SECRET_ACCESS_KEY
+    ├── grafana-cloud/   OTLP_ENDPOINT, OTLP_USERNAME, OTLP_PASSWORD
+    ├── livekit/         API_KEY, API_SECRET, WEBHOOK_KEY, WEBHOOK_SECRET, TURN_SHARED_SECRET
+    ├── apple/           APNS_KEY_P8
+    ├── github/          APP_WEBHOOK_SECRET
+    ├── scaleway/        KMS_AUTH_TOKEN
+    ├── openfga/         PRESHARED_KEY
+    └── waddle-server/   SESSION_KEY, OCCUPANT_ID_SECRET
+```
