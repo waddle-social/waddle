@@ -16,19 +16,12 @@ import (
 )
 
 const (
-	onePasswordConnectCredentialsSecretKey = "ONEPASSWORD_CONNECT_CREDENTIALS_JSON"
-	onePasswordConnectTokenSecretKey       = "ONEPASSWORD_CONNECT_TOKEN"
-	teleportGitHubClientIDSecretKey        = "TELEPORT_GITHUB_CLIENT_ID"
-	teleportGitHubClientSecretSecretKey    = "TELEPORT_GITHUB_CLIENT_SECRET"
-	infisicalESOClientIDSecretKey          = "INFISICAL_ESO_CLIENT_ID"
-	infisicalESOClientSecretSecretKey      = "INFISICAL_ESO_CLIENT_SECRET"
+	teleportGitHubClientIDSecretKey     = "TELEPORT_GITHUB_CLIENT_ID"
+	teleportGitHubClientSecretSecretKey = "TELEPORT_GITHUB_CLIENT_SECRET"
+	infisicalESOClientIDSecretKey       = "INFISICAL_ESO_CLIENT_ID"
+	infisicalESOClientSecretSecretKey   = "INFISICAL_ESO_CLIENT_SECRET"
 
-	onePasswordNamespace             = "1password"
 	teleportNamespace                = "teleport"
-	onePasswordCredentialsName       = "onepassword-credentials"
-	onePasswordCredentialsDataKey    = "1password-credentials.json"
-	onePasswordTokenName             = "onepassword-token"
-	onePasswordTokenDataKey          = "token"
 	teleportGitHubConnectorSecret    = "teleport-github-connector"
 	teleportGitHubConnectorDataKey   = "clientSecret"
 	teleportGitHubConnectorIDDataKey = "clientID"
@@ -55,14 +48,6 @@ func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *co
 		return nil, fmt.Errorf("secrets.secretPath is required")
 	}
 
-	onePasswordCredentials, err := requiredBootstrapSecret(ctx, store, secretPath, onePasswordConnectCredentialsSecretKey)
-	if err != nil {
-		return nil, err
-	}
-	onePasswordToken, err := requiredBootstrapSecret(ctx, store, secretPath, onePasswordConnectTokenSecretKey)
-	if err != nil {
-		return nil, err
-	}
 	teleportGitHubClientID, err := requiredBootstrapSecret(ctx, store, secretPath, teleportGitHubClientIDSecretKey)
 	if err != nil {
 		return nil, err
@@ -86,9 +71,6 @@ func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *co
 		return nil, err
 	}
 
-	if err := ensureNamespace(ctx, kubeClient, onePasswordNamespace); err != nil {
-		return nil, err
-	}
 	if err := ensureNamespace(ctx, kubeClient, teleportNamespace); err != nil {
 		return nil, err
 	}
@@ -96,16 +78,6 @@ func prepareBootstrapSecrets(ctx context.Context, kubeconfigPath string, cfg *co
 		return nil, err
 	}
 
-	if err := ensureOpaqueSecret(ctx, kubeClient, onePasswordNamespace, onePasswordCredentialsName, nil, map[string][]byte{
-		onePasswordCredentialsDataKey: []byte(onePasswordCredentials),
-	}); err != nil {
-		return nil, fmt.Errorf("ensure %s/%s: %w", onePasswordNamespace, onePasswordCredentialsName, err)
-	}
-	if err := ensureOpaqueSecret(ctx, kubeClient, onePasswordNamespace, onePasswordTokenName, nil, map[string][]byte{
-		onePasswordTokenDataKey: []byte(onePasswordToken),
-	}); err != nil {
-		return nil, fmt.Errorf("ensure %s/%s: %w", onePasswordNamespace, onePasswordTokenName, err)
-	}
 	if err := ensureOpaqueSecret(ctx, kubeClient, teleportNamespace, teleportGitHubConnectorSecret, map[string]string{
 		teleportGitHubLookupAnnotation: "github",
 	}, map[string][]byte{
