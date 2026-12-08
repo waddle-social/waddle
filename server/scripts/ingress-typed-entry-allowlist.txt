@@ -18,9 +18,6 @@ crates/waddle-server/src/ingress_uow/room_observation/schema.rs begin 1
 # --- Readers ----------------------------------------------------------------
 # Plain pooled reads that take no epoch lock and write nothing.
 
-# CarbonReceiptRepository::attempted_resources and the envelope/intent load.
-crates/waddle-server/src/ingress_uow/carbon_receipts.rs begin 2
-
 # recovery_evidence_pooled: one SELECT counting a message's intents,
 # receipts and delivery receipts.
 crates/waddle-server/src/ingress_substrate/maintenance.rs autocommit 1
