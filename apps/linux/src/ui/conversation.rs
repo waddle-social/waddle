@@ -430,7 +430,7 @@ impl WaddleWindow {
         glib::MainContext::default().spawn_local(async move {
             let home = session.me.bare.domain().to_string();
             let (
-                (rooms, members_only, space_avatars),
+                (rooms, members_only, space_images),
                 inbox,
                 (bookmarks, directs),
                 followed,
@@ -449,7 +449,7 @@ impl WaddleWindow {
             {
                 return;
             }
-            window.set_space_avatars(space_avatars);
+            window.set_space_images(space_images);
             if let Ok(followed) = followed {
                 window.set_followed(followed);
             }

@@ -202,6 +202,7 @@ headerbar {
   font-weight: 800;
 }
 picture.name-tile { overflow: hidden; }
+.space-banner { border-radius: 8px; overflow: hidden; }
 .name-tile-0 { color: var(--wd-action-text); background-color: alpha(var(--wd-action-text), 0.2); }
 .name-tile-1 { color: var(--wd-warning-text); background-color: alpha(var(--wd-warning), 0.2); }
 .name-tile-2 { color: var(--wd-live-text); background-color: alpha(var(--wd-live), 0.2); }

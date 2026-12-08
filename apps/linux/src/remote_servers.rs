@@ -695,6 +695,8 @@ pub struct Header {
     /// The avatar URL of the Space under the heading, only for a Space on
     /// the account's own server (ADR-0020 D4).
     pub avatar: Option<String>,
+    /// The banner URL of that Space, under the same rule.
+    pub banner: Option<String>,
 }
 
 impl Header {
@@ -729,6 +731,15 @@ pub fn avatar_for(
     }
 }
 
+/// The banner the account's own server published for the Space `section`
+/// names, under the same rule as [`avatar_for`].
+pub fn banner_for(
+    section: &Section,
+    banners: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    avatar_for(section, banners)
+}
+
 /// What to draw above a row in `section` that follows one in `previous`
 /// (`None` for the first row). `None`: no header.
 pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Header> {
@@ -742,6 +753,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
             server: false,
             detail: None,
             avatar: None,
+            banner: None,
         }),
         Section::Direct => Some(Header {
             heading: Some("Direct Messages".to_string()),
@@ -749,6 +761,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
             server: false,
             detail: None,
             avatar: None,
+            banner: None,
         }),
         Section::Home { server, label, .. } => {
             let new_server = !matches!(
@@ -761,6 +774,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 server: new_server,
                 detail: None,
                 avatar: None,
+                banner: None,
             })
         }
         Section::Remote { server, label, .. } => {
@@ -774,6 +788,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 server: new_server,
                 detail: None,
                 avatar: None,
+                banner: None,
             })
         }
     }
@@ -1392,6 +1407,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_home_space_shows_a_banner() {
+        let banners = std::collections::HashMap::from([(
+            "Studio".to_string(),
+            "https://x/b.png".to_string(),
+        )]);
+        let home = Section::Home {
+            server: "waddle.social".into(),
+            space: key("spaces.waddle.social", "studio"),
+            label: "Studio".into(),
+        };
+        let remote = Section::Remote {
+            server: "a.example".into(),
+            space: Some(key("spaces.a.example", "studio")),
+            label: "Studio".into(),
+        };
+        assert_eq!(
+            banner_for(&home, &banners).as_deref(),
+            Some("https://x/b.png")
+        );
+        assert_eq!(banner_for(&remote, &banners), None);
+    }
+
+    #[test]
     fn a_generated_tile_is_the_first_letter_on_a_stable_tint() {
         assert_eq!(generated_tile("  studio").0, "S");
         assert_eq!(generated_tile("éclair").0, "É");
@@ -1450,6 +1488,7 @@ mod tests {
             server: true,
             detail: None,
             avatar: None,
+            banner: None,
         };
         let names = |domain: &str| (domain == "rawkode.chat").then(|| "Rawkode Chat".to_string());
         let named = heading.clone().named(names);
@@ -1465,6 +1504,7 @@ mod tests {
             server: false,
             detail: None,
             avatar: None,
+            banner: None,
         };
         assert_eq!(rooms.clone().named(|_| Some("X".into())), rooms);
     }

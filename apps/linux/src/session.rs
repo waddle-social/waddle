@@ -165,6 +165,14 @@ pub struct Arrival {
     pub delayed: bool,
 }
 
+/// The avatar and banner URLs each of the account's own Spaces published,
+/// by the Space's name.
+#[derive(Default)]
+pub struct SpaceImages {
+    pub avatars: std::collections::HashMap<String, String>,
+    pub banners: std::collections::HashMap<String, String>,
+}
+
 /// A file the user is sending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
@@ -324,15 +332,9 @@ impl Session {
     }
 
     /// The rooms, which of them are members-only (their XEP-0492 default
-    /// notification mode differs), and the avatar each home Space published,
+    /// notification mode differs), and the images each home Space published,
     /// by the Space's name.
-    pub async fn rooms(
-        &self,
-    ) -> (
-        Vec<Conversation>,
-        HashSet<String>,
-        std::collections::HashMap<String, String>,
-    ) {
+    pub async fn rooms(&self) -> (Vec<Conversation>, HashSet<String>, SpaceImages) {
         let client = Arc::clone(&self.client);
         let topology = runtime::spawn(async move { client.discover_topology().await }).await;
         match topology {
@@ -343,12 +345,19 @@ impl Session {
                     .filter(|channel| channel.members_only == Some(true))
                     .map(|channel| channel.room_jid.clone())
                     .collect();
-                let avatars = topology
-                    .spaces
-                    .iter()
-                    .filter_map(|space| Some((space.name.clone(), space.avatar_url.clone()?)))
-                    .collect();
-                (rooms_from(topology), members_only, avatars)
+                let images = SpaceImages {
+                    avatars: topology
+                        .spaces
+                        .iter()
+                        .filter_map(|space| Some((space.name.clone(), space.avatar_url.clone()?)))
+                        .collect(),
+                    banners: topology
+                        .spaces
+                        .iter()
+                        .filter_map(|space| Some((space.name.clone(), space.banner_url.clone()?)))
+                        .collect(),
+                };
+                (rooms_from(topology), members_only, images)
             }
             _ => Default::default(),
         }
