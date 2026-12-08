@@ -219,6 +219,7 @@ pub fn is_first_party_image_url(url: &str, home_domain: &str) -> bool {
 /// server's own domain, which is the service's domain without its `spaces.`
 /// label (`spaces.example.org` serves `example.org`). A service named any
 /// other way vouches for its own domain and subdomains.
+#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test))]
 #[must_use]
 pub fn space_images_domain(service: &jid::BareJid) -> String {
     let domain = service.domain().to_string().to_ascii_lowercase();
