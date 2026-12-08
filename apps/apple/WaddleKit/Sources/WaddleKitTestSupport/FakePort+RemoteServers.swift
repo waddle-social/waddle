@@ -27,6 +27,8 @@ final class FakeRemoteServers {
     /// What a server calls itself, by domain; one not scripted names none.
     var serverNames: [String: String] = [:]
     var nameLookups: [String] = []
+    /// The images each followed Space publishes, by Space key.
+    var spaceImages: [String: RemoteSpaceImages] = [:]
 
     fileprivate func write(_ write: Write) throws {
         writes.append(write)
@@ -43,6 +45,10 @@ extension FakePort {
     func serverName(domain: String) async -> String? {
         remoteServers.nameLookups.append(domain)
         return remoteServers.serverNames[domain]
+    }
+
+    func spaceImages(for space: RemoteSpaceAddress) async -> RemoteSpaceImages? {
+        remoteServers.spaceImages[space.key]
     }
 
     func addChannel(_ room: BareJID, name: String?) async throws {

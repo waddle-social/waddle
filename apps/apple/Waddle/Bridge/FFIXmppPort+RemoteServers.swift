@@ -11,6 +11,16 @@ extension FFIXmppPort {
         await client.serverDisplayName(domain: domain)
     }
 
+    func spaceImages(for space: RemoteSpaceAddress) async -> RemoteSpaceImages? {
+        guard let images = try? await client.spaceImages(service: space.service.description, node: space.node) else {
+            return nil
+        }
+        let avatar = images.avatarUrl.flatMap(URL.init(string:))
+        let banner = images.bannerUrl.flatMap(URL.init(string:))
+        guard avatar != nil || banner != nil else { return nil }
+        return RemoteSpaceImages(avatarURL: avatar, bannerURL: banner)
+    }
+
     func addChannel(_ room: BareJID, name: String?) async throws {
         try await remote { try await $0.addChannel(roomJid: room.description, name: name) }
     }

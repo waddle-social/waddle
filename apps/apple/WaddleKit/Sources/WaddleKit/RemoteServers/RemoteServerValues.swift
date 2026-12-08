@@ -129,6 +129,18 @@ public struct FollowedRemoteRoom: Hashable, Sendable {
 }
 
 /// A Space on another server that the account follows.
+/// The avatar and banner of a Space on another server. Only https URLs on
+/// the Space's own server reach this type; the core drops the rest.
+public struct RemoteSpaceImages: Hashable, Sendable {
+    public let avatarURL: URL?
+    public let bannerURL: URL?
+
+    public init(avatarURL: URL?, bannerURL: URL?) {
+        self.avatarURL = avatarURL
+        self.bannerURL = bannerURL
+    }
+}
+
 public struct FollowedRemoteSpace: Hashable, Sendable, Identifiable {
     public let address: RemoteSpaceAddress
     public let name: String?

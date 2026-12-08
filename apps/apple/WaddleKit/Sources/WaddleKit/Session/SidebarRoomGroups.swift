@@ -18,6 +18,8 @@ public struct SidebarRoomGroups: Sendable {
             /// Nil for the server's rooms that no followed Space lists.
             public let spaceKey: String?
             public let name: String
+            public var avatarURL: URL?
+            public var bannerURL: URL?
         }
 
         public let space: Space?
@@ -31,6 +33,11 @@ public struct SidebarRoomGroups: Sendable {
             self.rooms = rooms
             self.activity = activity
         }
+
+        /// The Space's avatar, on this server or another.
+        public var avatarURL: URL? { space?.avatarURL ?? remote?.avatarURL }
+        /// The Space's banner, on this server or another.
+        public var bannerURL: URL? { space?.bannerURL ?? remote?.bannerURL }
 
         public var id: ID {
             if let remote {
@@ -178,8 +185,10 @@ public struct SidebarRoomGroups: Sendable {
             if let server = placement.server(of: channel) {
                 group = Self.remoteID(of: channel, server: server, followed: followed)
                 let space = followed.first { $0.address.key == (group.remoteSpaceKey ?? "") }
+                let images = space.flatMap { session.remoteServers.images[$0.address.key] }
                 remoteGroups[group] = Group.Remote(
-                    server: server, spaceKey: space?.address.key, name: space?.displayName ?? "Channels")
+                    server: server, spaceKey: space?.address.key, name: space?.displayName ?? "Channels",
+                    avatarURL: images?.avatarURL, bannerURL: images?.bannerURL)
             } else {
                 group = Self.groupID(for: channel, hasSpace: spaceIDs.contains)
             }
