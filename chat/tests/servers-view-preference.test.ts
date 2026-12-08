@@ -3,6 +3,7 @@ import {
   readStoredActiveServer,
   readStoredServersView,
   resolveActiveServer,
+  serverDomainsOf,
   writeStoredActiveServer,
   writeStoredServersView,
 } from "../src/lib/servers-view-preference";
@@ -53,5 +54,15 @@ describe("resolveActiveServer", () => {
   });
   test("uses own when nothing is listed", () => {
     expect(resolveActiveServer(null, [], "waddle.social")).toBe("waddle.social");
+  });
+});
+
+describe("serverDomainsOf", () => {
+  test("lists the own server first, then the others by domain, once each", () => {
+    expect(serverDomainsOf(["z.example", null, "a.example", "z.example"], "waddle.social")).toEqual([
+      "waddle.social",
+      "a.example",
+      "z.example",
+    ]);
   });
 });

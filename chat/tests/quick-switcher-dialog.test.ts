@@ -13,18 +13,20 @@ function key(name: string, extra: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return { key: name, isComposing: false, preventDefault: mock(() => {}), ...extra } as unknown as KeyboardEvent;
 }
 
-async function dialog() {
+async function dialog(extra: { channels?: unknown[] } = {}) {
   const controller = {
     ui: { showQuickSwitcher: ref(true) },
     waddles: {
       sortedSpaces: ref([{ id: "s1", name: "Penguins" }]),
-      sortedChannels: ref([{ id: "c1", name: "general", spaceId: "s1", jid: "general@muc.example.com" }]),
+      sortedChannels: ref(extra.channels ?? [{ id: "c1", name: "general", spaceId: "s1", jid: "general@muc.example.com" }]),
     },
     messaging: { mentionedChannelCounts: ref({}) },
     computedChannelUnreadMap: ref({}),
     groupDmConversations: ref([{ id: "g1", roomJid: "g1@groups.example.com", name: "Weekend plans" }]),
     dmConversations: { conversations: ref([{ peerJid: "bob@example.com", peerUsername: "bob", unreadCount: 0 }]) },
     rosterContacts: { contacts: ref([]) },
+    remoteCommunities: { sidebarSpaces: ref([]) },
+    selfDomain: ref("example.com"),
     selectChannel: mock(async () => {}),
     selectGroupDm: mock(async () => true),
     selectDm: mock(async () => {}),
@@ -41,6 +43,31 @@ async function dialog() {
   ) as unknown as DialogBindings;
   return { ...bindings, controller };
 }
+
+describe("QuickSwitcherDialog servers view", () => {
+  const channels = [
+    { id: "c1", name: "general", spaceId: "s1", jid: "general@muc.example.com" },
+    { id: "c2", name: "elsewhere", jid: "elsewhere@muc.other.test", remoteHost: "muc.other.test" },
+  ];
+
+  test("searches every server's rooms when the view is all together", async () => {
+    const h = await dialog({ channels });
+    expect(h.results.value.map((entry) => entry.id)).toEqual(expect.arrayContaining(["channel:c1", "channel:c2"]));
+  });
+
+  test("searches only the shown server's rooms in the one-server view", async () => {
+    const { useServersView } = await import("../src/preferences/servers-view");
+    useServersView().setServersView("isolated");
+    try {
+      const h = await dialog({ channels });
+      const ids = h.results.value.map((entry) => entry.id);
+      expect(ids).toContain("channel:c1");
+      expect(ids).not.toContain("channel:c2");
+    } finally {
+      useServersView().setServersView("together");
+    }
+  });
+});
 
 describe("QuickSwitcherDialog", () => {
   test("Enter opens the best match and closes", async () => {
