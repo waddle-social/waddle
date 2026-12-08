@@ -696,58 +696,71 @@ impl SmIngressRepository {
             .map_err(Into::into)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn lookup(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
         ordinal: IngressOrdinal,
     ) -> Result<Option<MessageKey>, IngressUowError> {
-        const SQLITE: &str = "SELECT message_key FROM ingress_sm_refs WHERE sm_ingress_id = ? AND ingress_ordinal = ?";
-        let sql = SQLITE;
         lookup_message_key(
             transaction,
-            sql,
-            crate::db_params![
-                sm_ingress_id.to_storage().to_string(),
-                ordinal.to_storage().to_string(),
-            ],
+            LOOKUP_REF_SQL,
+            stream_ref_params(sm_ingress_id, ordinal),
         )
         .await
     }
 
+    /// [`Self::lookup`] inside a synchronous write closure.
+    fn lookup_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        ordinal: IngressOrdinal,
+    ) -> Result<Option<MessageKey>, IngressUowError> {
+        tx.query_one(LOOKUP_REF_SQL, stream_ref_params(sm_ingress_id, ordinal))?
+            .map(decode_message_key)
+            .transpose()
+    }
+
     /// Read an indexed, bounded reference page, retaining the exact ordinals
     /// so retirement cannot delete references outside this page.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn refs_for_stream_batch(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
         limit: u32,
     ) -> Result<Vec<(IngressOrdinal, MessageKey)>, IngressUowError> {
-        const SQLITE: &str = "SELECT ingress_ordinal, message_key FROM ingress_sm_refs WHERE sm_ingress_id = ? ORDER BY ingress_ordinal LIMIT ?";
-        let sql = SQLITE;
         let mut rows = transaction
             .transaction_mut()
             .query(
-                sql,
-                crate::db_params![sm_ingress_id.to_storage().to_string(), i64::from(limit)],
+                REFS_FOR_STREAM_SQL,
+                refs_for_stream_params(sm_ingress_id, limit),
             )
             .await?;
         let mut refs = Vec::new();
         while let Some(row) = rows.next().await? {
-            let ordinal: String = row.get(0)?;
-            let ordinal = ordinal
-                .parse::<u64>()
-                .ok()
-                .and_then(|value| IngressOrdinal::from_storage(value).ok())
-                .ok_or(ingress_substrate::IngressSubstrateError::InvalidStoredStream)?;
-            let key: String = row.get(1)?;
-            let key = key
-                .parse::<Uuid>()
-                .map(MessageKey::from_storage)
-                .map_err(|_| ingress_substrate::IngressSubstrateError::InvalidStoredMessageKey)?;
-            refs.push((ordinal, key));
+            refs.push(decode_stream_ref(&row)?);
         }
         Ok(refs)
     }
 
+    /// [`Self::refs_for_stream_batch`] inside a synchronous write closure.
+    pub(crate) fn refs_for_stream_batch_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        limit: u32,
+    ) -> Result<Vec<(IngressOrdinal, MessageKey)>, IngressUowError> {
+        let mut rows = tx.query(
+            REFS_FOR_STREAM_SQL,
+            refs_for_stream_params(sm_ingress_id, limit),
+        )?;
+        let mut refs = Vec::new();
+        while let Some(row) = rows.next_row() {
+            refs.push(decode_stream_ref(&row)?);
+        }
+        Ok(refs)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_stream_ref(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
@@ -758,24 +771,67 @@ impl SmIngressRepository {
             CanonicalMessageRepository::lock(transaction, key).await?;
         }
         let tx = transaction.transaction_mut();
-        let deleted = {
-            const SQLITE: &str =
-                "DELETE FROM ingress_sm_refs WHERE sm_ingress_id = ? AND ingress_ordinal = ?";
-            let sql = { SQLITE };
-            tx.execute(
-                sql,
-                crate::db_params![
-                    sm_ingress_id.to_storage().to_string(),
-                    ordinal.to_storage().to_string()
-                ],
-            )
-            .await?
-        };
+        let deleted = tx
+            .execute(DELETE_REF_SQL, stream_ref_params(sm_ingress_id, ordinal))
+            .await?;
         if let Some(key) = message_key {
             ingress_substrate::refresh_retention_with_db_clock(tx, key).await?;
         }
         Ok(deleted)
     }
+
+    /// [`Self::delete_stream_ref`] inside a synchronous write closure: the
+    /// same statements in the same order.
+    pub(crate) fn delete_stream_ref_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        ordinal: IngressOrdinal,
+    ) -> Result<u64, IngressUowError> {
+        let message_key = Self::lookup_in_write(tx, sm_ingress_id, ordinal)?;
+        if let Some(key) = message_key {
+            CanonicalMessageRepository::lock_in_write(tx, key)?;
+        }
+        let deleted = tx.execute(DELETE_REF_SQL, stream_ref_params(sm_ingress_id, ordinal))?;
+        if let Some(key) = message_key {
+            ingress_substrate::refresh_retention_with_db_clock_in_write(tx, key)?;
+        }
+        Ok(deleted)
+    }
+}
+
+const LOOKUP_REF_SQL: &str =
+    "SELECT message_key FROM ingress_sm_refs WHERE sm_ingress_id = ? AND ingress_ordinal = ?";
+
+const DELETE_REF_SQL: &str =
+    "DELETE FROM ingress_sm_refs WHERE sm_ingress_id = ? AND ingress_ordinal = ?";
+
+const REFS_FOR_STREAM_SQL: &str = "SELECT ingress_ordinal, message_key FROM ingress_sm_refs WHERE sm_ingress_id = ? ORDER BY ingress_ordinal LIMIT ?";
+
+fn stream_ref_params(sm_ingress_id: SmIngressId, ordinal: IngressOrdinal) -> Vec<crate::db::Value> {
+    crate::db_params![
+        sm_ingress_id.to_storage().to_string(),
+        ordinal.to_storage().to_string(),
+    ]
+}
+
+fn refs_for_stream_params(sm_ingress_id: SmIngressId, limit: u32) -> Vec<crate::db::Value> {
+    crate::db_params![sm_ingress_id.to_storage().to_string(), i64::from(limit)]
+}
+
+/// One `(ordinal, message_key)` row of a stream's reference page.
+fn decode_stream_ref(row: &Row) -> Result<(IngressOrdinal, MessageKey), IngressUowError> {
+    let ordinal: String = row.get(0)?;
+    let ordinal = ordinal
+        .parse::<u64>()
+        .ok()
+        .and_then(|value| IngressOrdinal::from_storage(value).ok())
+        .ok_or(ingress_substrate::IngressSubstrateError::InvalidStoredStream)?;
+    let key: String = row.get(1)?;
+    let key = key
+        .parse::<Uuid>()
+        .map(MessageKey::from_storage)
+        .map_err(|_| ingress_substrate::IngressSubstrateError::InvalidStoredMessageKey)?;
+    Ok((ordinal, key))
 }
 
 pub use ingress_substrate::FrontierOutcome;
@@ -832,6 +888,7 @@ impl SmIngressStreamRepository {
     }
 
     /// Mint the one durable ingress row for a freshly SM-enabled stream.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn mint(
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
@@ -844,21 +901,23 @@ impl SmIngressStreamRepository {
         if inserted == 1 {
             return Ok(minted);
         }
-        const SELECT_SQLITE: &str =
-            "SELECT sm_ingress_id FROM ingress_sm_streams WHERE stream_id = ?";
-        let sql = SELECT_SQLITE;
         let mut rows = tx
-            .query(sql, crate::db_params![stream_id.as_str().to_string()])
+            .query(SELECT_STREAM_ID_SQL, stream_id_params(stream_id))
             .await?;
-        let stored: String = rows
-            .next()
-            .await?
-            .ok_or(IngressUowError::SmIngressStreamMissing)?
-            .get(0)?;
-        stored
-            .parse::<Uuid>()
-            .map(SmIngressId::from_storage)
-            .map_err(|_| IngressUowError::InvalidStoredSmIngressId)
+        decode_minted_stream(rows.next().await?)
+    }
+
+    /// [`Self::mint`] inside a synchronous write closure.
+    pub(crate) fn mint_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        stream_id: &SmSessionId,
+    ) -> Result<SmIngressId, IngressUowError> {
+        let minted = SmIngressId::new();
+        let inserted = tx.execute(MINT_STREAM_SQL, mint_params(stream_id, minted))?;
+        if inserted == 1 {
+            return Ok(minted);
+        }
+        decode_minted_stream(tx.query_one(SELECT_STREAM_ID_SQL, stream_id_params(stream_id))?)
     }
 
     /// Lock a stream protected by this database's single-node write transaction.
@@ -901,26 +960,25 @@ impl SmIngressStreamRepository {
         stream_id: &SmSessionId,
     ) -> Result<Option<SmIngressId>, IngressUowError> {
         let tx = transaction.transaction_mut();
-        Self::lookup_unclaimed_in_transaction(tx, stream_id).await
+        let mut rows = tx
+            .query(SELECT_STREAM_ID_SQL, stream_id_params(stream_id))
+            .await?;
+        rows.next()
+            .await?
+            .as_ref()
+            .map(decode_stream_id)
+            .transpose()
     }
 
-    async fn lookup_unclaimed_in_transaction(
-        tx: &mut Transaction<'_>,
+    /// [`Self::lookup_unclaimed`] inside a synchronous write closure.
+    pub(crate) fn lookup_unclaimed_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         stream_id: &SmSessionId,
     ) -> Result<Option<SmIngressId>, IngressUowError> {
-        const SQLITE: &str = "SELECT sm_ingress_id FROM ingress_sm_streams WHERE stream_id = ?";
-        let sql = SQLITE;
-        let mut rows = tx
-            .query(sql, crate::db_params![stream_id.as_str().to_string()])
-            .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let id: String = row.get(0)?;
-        id.parse::<Uuid>()
-            .map(SmIngressId::from_storage)
-            .map(Some)
-            .map_err(|_| IngressUowError::InvalidStoredSmIngressId)
+        tx.query_one(SELECT_STREAM_ID_SQL, stream_id_params(stream_id))?
+            .as_ref()
+            .map(decode_stream_id)
+            .transpose()
     }
 
     /// Advance the contiguous ordinal and its exposable wire checkpoint atomically.
@@ -983,26 +1041,43 @@ impl SmIngressStreamRepository {
             .map_err(Into::into)
     }
 
-    pub async fn delete_unclaimed(
-        transaction: &mut IngressUowTransaction<'_>,
+    /// Delete an unclaimed stream's row inside a synchronous write closure.
+    pub(crate) fn delete_unclaimed_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         stream_id: &SmSessionId,
     ) -> Result<u64, IngressUowError> {
-        let tx = transaction.transaction_mut();
-        tx.execute(
-            "DELETE FROM ingress_sm_streams WHERE stream_id = ?",
-            crate::db_params![stream_id.as_str().to_string()],
-        )
-        .await
-        .map_err(Into::into)
+        tx.execute(DELETE_STREAM_SQL, stream_id_params(stream_id))
+            .map_err(Into::into)
     }
 }
 
 const MINT_STREAM_SQL: &str = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING";
 
+const SELECT_STREAM_ID_SQL: &str =
+    "SELECT sm_ingress_id FROM ingress_sm_streams WHERE stream_id = ?";
+
+const DELETE_STREAM_SQL: &str = "DELETE FROM ingress_sm_streams WHERE stream_id = ?";
+
 const LOCK_STREAM_SQL: &str = "SELECT sm_ingress_id, CAST(handled_ordinal AS TEXT) FROM ingress_sm_streams WHERE stream_id = ?";
 
 fn mint_params(stream_id: &SmSessionId, id: SmIngressId) -> Vec<crate::db::Value> {
     crate::db_params![id.to_storage().to_string(), stream_id.as_str().to_owned()]
+}
+
+fn stream_id_params(stream_id: &SmSessionId) -> Vec<crate::db::Value> {
+    crate::db_params![stream_id.as_str().to_string()]
+}
+
+fn decode_stream_id(row: &Row) -> Result<SmIngressId, IngressUowError> {
+    let id: String = row.get(0)?;
+    id.parse::<Uuid>()
+        .map(SmIngressId::from_storage)
+        .map_err(|_| IngressUowError::InvalidStoredSmIngressId)
+}
+
+/// The identity the stream's own row holds after a mint found it present.
+fn decode_minted_stream(row: Option<Row>) -> Result<SmIngressId, IngressUowError> {
+    decode_stream_id(&row.ok_or(IngressUowError::SmIngressStreamMissing)?)
 }
 
 /// The identity and contiguous frontier of the stream row a lock read.

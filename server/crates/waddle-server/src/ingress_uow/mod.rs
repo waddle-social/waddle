@@ -188,6 +188,15 @@ impl IngressUnitOfWork {
         )
     }
 
+    /// [`Self::begin_read_with_timeouts`] with no bound of its own, as
+    /// [`Self::begin`] has none: for a read that has no writer to wait for.
+    #[track_caller]
+    pub fn begin_read(
+        &self,
+    ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
+        self.begin_inner(TxSite::caller(), None, IngressEntryAcquisition::Deferred)
+    }
+
     /// Fresh source rediscovery must see parents committed after an earlier
     /// read, even when the pool/server defaults to repeatable-read isolation.
     #[track_caller]

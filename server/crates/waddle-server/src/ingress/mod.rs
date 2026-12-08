@@ -123,4 +123,3 @@ pub(crate) use contract::test_lineage_config;
 pub use contract::IngressAuthority;
 pub use contract::IngressRetirementOutcome;
 pub use contract::IngressStartupError;
-use contract::RETIREMENT_BATCH_SIZE;

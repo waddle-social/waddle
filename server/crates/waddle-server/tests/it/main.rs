@@ -66,6 +66,7 @@ pub mod identity_audit_cli;
 pub mod identity_only_tenant_services;
 pub mod identity_profile_accounts;
 pub mod identity_profile_ws;
+pub mod ingress_authority_streams;
 pub mod ingress_commit;
 pub mod ingress_commit_outcome;
 pub mod ingress_receipt_custody;

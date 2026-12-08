@@ -18,6 +18,7 @@ pub use maintenance::{
 pub(crate) use retention::{
     invalidate_retention, invalidate_retention_in_write, refresh_retention,
     refresh_retention_in_write, refresh_retention_with_db_clock,
+    refresh_retention_with_db_clock_in_write,
 };
 #[cfg(test)]
 mod authority_tests;
