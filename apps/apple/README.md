@@ -78,7 +78,7 @@ use (`design/src/preset.ts`).
 
 ## Prerequisites
 
-- Xcode 16.3 or later (the LiveKit Swift SDK needs Swift tools 6.1)
+- Xcode 26 or later (the LiveKit Swift SDK needs Swift tools 6.2)
 - `rustup` (the toolchain is pinned in `server/rust-toolchain.toml`; see
   `docs/rust-toolchain-bump.md`)
 - `xcodegen` (`brew install xcodegen`)
@@ -185,7 +185,7 @@ URL):
 
 ```bash
 docker run --rm -p 7880:7880 -p 7881:7881 -p 7882:7882/udp \
-  livekit/livekit-server:v1.11.0 --dev --bind 0.0.0.0 --node-ip 127.0.0.1
+  livekit/livekit-server:v1.13.11 --dev --bind 0.0.0.0 --node-ip 127.0.0.1
 
 TEST_RUNNER_WADDLE_LIVEKIT_TEST_URL=ws://127.0.0.1:7880 \
   xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS \
@@ -313,7 +313,7 @@ earlier build saved, so its user signs in again.
      *Files and Folders* `apps/apple/`, `scripts/build-xcframework.sh`,
      `server/crates/`, `server/Cargo.lock` and `server/rust-toolchain.toml`,
      so unrelated merges do not spend compute hours.
-   - Environment: latest release Xcode (16 or later; the project format
+   - Environment: latest release Xcode (26 or later; the LiveKit SDK
      needs it), *Clean* enabled.
    - Action *Archive – iOS*, scheme `Waddle-iOS`, deployment preparation
      *TestFlight and App Store*.

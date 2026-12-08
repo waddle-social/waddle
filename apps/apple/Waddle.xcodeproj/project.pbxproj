@@ -5951,7 +5951,7 @@
 			repositoryURL = "https://github.com/livekit/client-sdk-swift";
 			requirement = {
 				kind = exactVersion;
-				version = 2.19.0;
+				version = 2.21.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
