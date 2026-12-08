@@ -331,7 +331,7 @@ const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "
 const viewRowClass = cx(rowClass, css({ color: "fg" }));
 // Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
 // Server, then space, then channel. The server is the strongest title; a space is a category title over its channels.
-const serverClass = css({ display: "flex", flexDirection: "column", gap: "0.5", marginTop: "5", _first: { marginTop: "1" } });
+const serverClass = css({ display: "flex", flexDirection: "column", gap: "0.5", marginTop: "3", _first: { marginTop: "1" } });
 // The tile a server or Space shows until it has an image of its own.
 const tileClass = css({
   display: "inline-grid",
@@ -350,22 +350,20 @@ const tileClass = css({
 });
 const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "8px", marginBottom: "1" });
 const tileImageClass = css({ objectFit: "cover", bg: "transparent" });
-const serverTileClass = css({ gridRow: "1 / span 2", width: "36px", height: "36px", borderRadius: "10px", fontSize: "16px" });
+const serverTileClass = css({ width: "22px", height: "22px", borderRadius: "7px", fontSize: "12px" });
+// A compact title over its Spaces: tile, name and domain on one line, a hairline beneath. No card.
 const serverHeadClass = css({
-  display: "grid",
-  gridTemplateColumns: "auto minmax(0, 1fr)",
-  columnGap: "2.5",
-  rowGap: "0.5",
-  alignItems: "center",
-  padding: "{spacing.2.5} {spacing.3}",
-  border: "1px solid {colors.border}",
-  borderRadius: "control",
-  bg: "surface",
+  display: "flex",
+  alignItems: "baseline",
+  gap: "2",
+  padding: "{spacing.1} {spacing.1.5} {spacing.1.5}",
+  borderBottom: "1px solid {colors.border}",
   minWidth: 0,
-  "& strong": { font: "800 18px/1.15 {fonts.display}", letterSpacing: "-0.015em", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  "& small": { font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" },
+  "& > span": { alignSelf: "center" },
+  "& strong": { font: "800 15px/1.2 {fonts.display}", letterSpacing: "-0.01em", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "0 1 auto" },
+  "& small": { font: "400 11px/1.2 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "1 1 0", minWidth: 0 },
 });
-const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "1.5" }));
+const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "1" }));
 const spaceToggleClass = cx(room(), css({
   flex: 1,
   minWidth: 0,
@@ -394,10 +392,10 @@ const addRoomClass = css({
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "7" } });
+const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "6" } });
 const srOnlyClass = css({ srOnly: true });
 // Who is in the room, in place of a # glyph: overlapping initials, or an empty slot of the same width.
-const whoClass = css({ display: "inline-flex", flex: "none", minWidth: "46px", alignItems: "center" });
+const whoClass = css({ display: "inline-flex", flex: "none", alignItems: "center" });
 const whoAvatarClass = css({
   width: "18px",
   height: "18px",
