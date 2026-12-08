@@ -28,6 +28,7 @@ private struct SettingsTabs: View {
             SettingsTabForm {
                 SettingsAppearanceSection(preferences: app.preferences)
                 SettingsMessagesSection(preferences: app.preferences)
+                SettingsNavigationSection(preferences: app.preferences)
                 SettingsPrivacySection(preferences: app.preferences)
                 #if WADDLE_UPDATER
                 SettingsUpdatesSection(preferences: app.preferences)
@@ -78,6 +79,7 @@ private struct SettingsForm: View {
         Form {
             SettingsAppearanceSection(preferences: app.preferences)
             SettingsMessagesSection(preferences: app.preferences)
+            SettingsNavigationSection(preferences: app.preferences)
             SettingsNotificationsSection(
                 preferences: app.preferences,
                 pushRegistrationStatus: app.pushRegistrationStatus,

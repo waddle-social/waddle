@@ -52,6 +52,15 @@ public struct SidebarRoomGroups: Sendable {
         public var roomCount: Int { groups.reduce(0) { $0 + $1.rooms.count } }
     }
 
+    /// The server a one-server-at-a-time sidebar shows: the stored choice
+    /// while that server is still listed, else the account's own server,
+    /// else the first listed.
+    public static func shownServer(stored: String?, domains: [String], own: String) -> String {
+        if let stored, domains.contains(stored) { return stored }
+        if domains.contains(own) { return own }
+        return domains.first ?? own
+    }
+
     public struct Room: Identifiable, Sendable {
         public enum SelectionAction: Equatable, Sendable {
             case open
