@@ -55,6 +55,12 @@ export function writeStoredActiveServer(domain: string | null, target: StorageWr
   }
 }
 
+/** The servers listed, from the origin of each entry (`null`: the account's own): own first, then the rest by domain. */
+export function serverDomainsOf(origins: readonly (string | null)[], own: string): string[] {
+  const domains = [...new Set(origins.map((origin) => origin ?? own))];
+  return domains.sort((a, b) => Number(b === own) - Number(a === own) || a.localeCompare(b));
+}
+
 /**
  * The server an isolated view shows: the stored choice while that server is
  * still listed, otherwise the account's own server, otherwise the first.

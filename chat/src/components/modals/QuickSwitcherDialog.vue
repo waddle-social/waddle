@@ -26,6 +26,10 @@ import {
   type QuickSwitcherEntry,
   type QuickSwitcherPage,
 } from "@/lib/quick-switcher";
+import { buildSidebarEntries } from "@/lib/channel-grouping";
+import { resolveActiveServer, serverDomainsOf } from "@/lib/servers-view-preference";
+import { serverDomainForHost } from "@/lib/xmpp/remote-address";
+import { useServersView } from "@/preferences/servers-view";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 
 /**
@@ -44,6 +48,8 @@ const {
   groupDmConversations,
   dmConversations,
   rosterContacts,
+  remoteCommunities,
+  selfDomain,
   selectChannel,
   selectGroupDm,
   selectDm,
@@ -74,8 +80,24 @@ const listEl = ref<HTMLElement | null>(null);
 const titleId = useId();
 const listId = useId();
 
-const entries = computed(() => {
+const { view: serversView, activeServer } = useServersView();
+
+/**
+ * Rooms are searched on the server the sidebar shows when the view is one
+ * server at a time; people and pages are not tied to a server.
+ */
+const channelsInScope = computed(() => {
   const channels = waddles.sortedChannels.value;
+  if (serversView.value !== "isolated") return channels;
+  const listed = buildSidebarEntries(waddles.sortedSpaces.value, channels, remoteCommunities.sidebarSpaces.value);
+  const domains = serverDomainsOf(listed.map((entry) => entry.origin), selfDomain.value);
+  if (domains.length < 2) return channels;
+  const shown = resolveActiveServer(activeServer.value, domains, selfDomain.value);
+  return channels.filter((channel) => (channel.remoteHost ? serverDomainForHost(channel.remoteHost) : selfDomain.value) === shown);
+});
+
+const entries = computed(() => {
+  const channels = channelsInScope.value;
   return buildQuickSwitcherEntries({
     spaces: waddles.sortedSpaces.value,
     channels,

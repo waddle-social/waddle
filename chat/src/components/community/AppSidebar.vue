@@ -2,7 +2,7 @@
 import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
 import { computed, ref, useId, watch } from "vue";
-import { resolveActiveServer } from "@/lib/servers-view-preference";
+import { resolveActiveServer, serverDomainsOf } from "@/lib/servers-view-preference";
 import { useServersView } from "@/preferences/servers-view";
 import {
   CalendarDays,
@@ -172,7 +172,11 @@ const switcherOpen = ref(false);
 
 /** In the isolated view, the one server whose spaces and rooms are listed. */
 const shownServer = computed(() =>
-  resolveActiveServer(activeServer.value, serverGroups.value.map((group) => group.domain), selfDomain.value),
+  resolveActiveServer(
+    activeServer.value,
+    serverDomainsOf(entries.value.map((entry) => entry.origin), selfDomain.value),
+    selfDomain.value,
+  ),
 );
 const visibleServerGroups = computed(() =>
   isolated.value ? serverGroups.value.filter((group) => group.domain === shownServer.value) : serverGroups.value,
