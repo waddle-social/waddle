@@ -19,6 +19,43 @@ export interface ThreadLatestReply {
   createdAt: string;
 }
 
+/** What a thread holds the reader has not seen: unread replies, and those that mention them. */
+export interface ThreadAttention {
+  unread: number;
+  mentions: number;
+}
+
+/**
+ * The server's per-thread unread count survives reloads, so the unread
+ * replies are the newest `unread` ones, even those that arrived while the
+ * app was closed and were fetched by the archive catch-up. Mentions are the
+ * ones among them that address the account, never more than unread. Own
+ * replies are not unread.
+ */
+export function threadAttention(
+  unread: number,
+  descendants: readonly TimelineMessage[],
+  mentionsMe: (message: TimelineMessage) => boolean,
+): ThreadAttention | null {
+  if (unread <= 0) return null;
+  const incoming = descendants.filter((message) => !message.isSelf);
+  const mentions = incoming.slice(-unread).filter(mentionsMe).length;
+  return { unread, mentions };
+}
+
+/** "3 unread", or "1 mention" when the unread replies mention the reader. */
+export function threadAttentionLabel(attention: ThreadAttention | null | undefined): string {
+  if (!attention) return "";
+  if (attention.mentions > 0) return `${attention.mentions} ${attention.mentions === 1 ? "mention" : "mentions"}`;
+  return `${attention.unread} unread`;
+}
+
+/** The line above a room's messages when threads hold replies the reader has not seen. */
+export function threadAttentionStripLabel(threads: number, mentioned: number): string {
+  if (mentioned > 0) return mentioned === 1 ? "1 thread mentions you" : `${mentioned} threads mention you`;
+  return threads === 1 ? "1 thread has new replies" : `${threads} threads have new replies`;
+}
+
 export function threadReplyCountLabel(count: number): string {
   return `${count} ${count === 1 ? "reply" : "replies"}`;
 }
@@ -75,8 +112,10 @@ export function threadReplyCardLabel(input: {
   count: number;
   latest: ThreadLatestReply | null;
   recency: string;
+  attention?: ThreadAttention | null;
 }): string {
   const parts = [threadReplyCountLabel(input.count)];
+  if (input.attention) parts.unshift(threadAttentionLabel(input.attention));
   if (input.latest) {
     parts.push(
       input.latest.snippet

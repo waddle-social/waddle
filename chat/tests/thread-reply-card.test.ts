@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   latestThreadReply,
+  threadAttention,
+  threadAttentionLabel,
+  threadAttentionStripLabel,
   threadReplyCardLabel,
   threadReplyCountLabel,
   threadReplySnippet,
@@ -209,4 +212,35 @@ const participants = [
       expect(body).not.toContain("data-thread-card");
     }
   }, 30_000);
+});
+
+describe("thread attention", () => {
+  const mentionsMe = (m: TimelineMessage) => m.body.includes("@me");
+
+  test("mentions are found among the newest unread replies, including ones fetched offline", () => {
+    const replies = [
+      message({ id: "r1", body: "old @me" }),
+      message({ id: "r2", body: "quiet" }),
+      message({ id: "r3", body: "new @me" }),
+    ];
+    // Only the two newest replies are unread, so the oldest mention is not counted.
+    expect(threadAttention(2, replies, mentionsMe)).toEqual({ unread: 2, mentions: 1 });
+    expect(threadAttention(9, replies, mentionsMe)).toEqual({ unread: 9, mentions: 2 });
+    expect(threadAttention(0, replies, mentionsMe)).toBeNull();
+  });
+
+  test("own replies are not unread", () => {
+    const replies = [message({ id: "r1", body: "theirs" }), message({ id: "r2", body: "mine @me", isSelf: true })];
+    expect(threadAttention(1, replies, mentionsMe)).toEqual({ unread: 1, mentions: 0 });
+  });
+
+  test("labels", () => {
+    expect(threadAttentionLabel({ unread: 3, mentions: 0 })).toBe("3 unread");
+    expect(threadAttentionLabel({ unread: 3, mentions: 1 })).toBe("1 mention");
+    expect(threadAttentionStripLabel(2, 0)).toBe("2 threads have new replies");
+    expect(threadAttentionStripLabel(2, 1)).toBe("1 thread mentions you");
+    expect(
+      threadReplyCardLabel({ count: 2, latest: null, recency: "", attention: { unread: 1, mentions: 1 } }),
+    ).toBe("1 mention, 2 replies. Open thread");
+  });
 });

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { timelineRowKey } from "@/lib/timeline-row-key";
+import { messageMentionsBareJid } from "@/lib/mentions";
 import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Globe, RefreshCw, Upload } from "lucide-vue-next";
@@ -65,7 +66,12 @@ import {
   threadChipLastReplyAt as threadChipLastReplyAtFor,
   threadChipParticipants as threadChipParticipantsFor,
 } from "./timeline-display-meta";
-import { latestThreadReply } from "./thread-reply-card";
+import {
+  latestThreadReply,
+  threadAttention as threadAttentionFor,
+  threadAttentionStripLabel,
+  type ThreadAttention,
+} from "./thread-reply-card";
 import { $livePresence, liveShow, presenceFromShow } from "@/presence/live-presence";
 import ConnectionNotice from "./ConnectionNotice.vue";
 import { useConnectionNotice } from "./composables/use-connection-notice";
@@ -125,6 +131,8 @@ const props = defineProps<{
   isSearching: boolean;
   uploadProgress: { uploading: boolean; progress: number; filename: string };
   threadIndex: MessageThreadIndex;
+  /** Server unread reply count per thread id in this room. */
+  threadUnreadById?: ReadonlyMap<string, number>;
   xmppClient?: BrowserXmppClient | null;
   notifySettings: NotifySettingsStore;
   reactionMode?: { selectedMessageId: string | null } | null;
@@ -764,6 +772,34 @@ function threadChipLatestReply(messageId: string) {
   return latestThreadReply(props.threadIndex.get(messageId));
 }
 
+function threadChipAttention(messageId: string): ThreadAttention | null {
+  const unread = props.threadUnreadById?.get(messageId) ?? 0;
+  if (unread <= 0) return null;
+  const entry = props.threadIndex.get(messageId);
+  return threadAttentionFor(unread, entry?.allDescendants ?? [], (message) =>
+    messageMentionsBareJid(message, props.currentUserJid),
+  ) ?? null;
+}
+
+/** Threads in this room with unread replies, those that mention the reader first. */
+const unreadThreads = computed(() => {
+  const rows: Array<{ threadId: string; attention: ThreadAttention }> = [];
+  for (const [threadId, unread] of props.threadUnreadById ?? []) {
+    if (unread <= 0) continue;
+    const attention = threadChipAttention(threadId);
+    if (attention) rows.push({ threadId, attention });
+  }
+  return rows.sort((a, b) => Number(b.attention.mentions > 0) - Number(a.attention.mentions > 0));
+});
+const threadStripLabel = computed(() =>
+  unreadThreads.value.length === 0
+    ? ""
+    : threadAttentionStripLabel(
+        unreadThreads.value.length,
+        unreadThreads.value.filter((row) => row.attention.mentions > 0).length,
+      ),
+);
+
 function showDayDividerBefore(message: TimelineMessage): boolean {
   return messageDisplayMeta.value.dayDivider.has(timelineRowKey(message));
 }
@@ -874,6 +910,24 @@ const cls = {
   emptyScroll: css({ flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto", px: "6", py: "4", _narrow: { px: "4" } }),
   // A short timeline sits on the composer, like a chat log (App-Room / App-DM).
   liveEdgeEnd: css({ mt: "auto" }),
+  threadStrip: css({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "2",
+    width: "100%",
+    px: "3",
+    py: "2",
+    border: 0,
+    borderBottom: "1px solid {colors.border}",
+    bg: "surface",
+    color: "action.text",
+    font: "700 13px/1.2 {fonts.body}",
+    cursor: "pointer",
+    _hover: { bg: "state.hover" },
+    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    "&[data-mention]": { color: "gold.text" },
+  }),
   dayMarker: css({ flex: "none", pt: "1" }),
 };
 </script>
@@ -1121,6 +1175,17 @@ const cls = {
     </div>
 
     <div v-else class="chat-message-pane">
+    <button
+      v-if="threadStripLabel"
+      type="button"
+      :class="cls.threadStrip"
+      :data-mention="unreadThreads.some((row) => row.attention.mentions > 0) ? '' : undefined"
+      data-thread-attention-strip
+      @click="emit('openThread', unreadThreads[0]!.threadId)"
+    >
+      <span>{{ threadStripLabel }}</span>
+      <span aria-hidden="true">Open</span>
+    </button>
     <VirtualTimeline
       :ref="setVirtualTimelineRef"
       :items="orderedFeedMessages"
@@ -1165,6 +1230,7 @@ const cls = {
             :thread-participants="threadChipParticipants(msg.id)"
             :thread-last-reply-at="threadChipLastReplyAt(msg.id)"
             :thread-latest-reply="threadChipLatestReply(msg.id)"
+            :thread-attention="threadChipAttention(msg.id)"
             :grouped="isGroupedFollowUp(msg)"
             :reaction-mode-selected="reactionMode?.selectedMessageId === msg.id"
             :invoke-extension-action="props.invokeExtensionAction"

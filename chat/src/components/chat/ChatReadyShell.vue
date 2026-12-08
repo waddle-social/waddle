@@ -343,6 +343,16 @@ watch(() => ui.actionError.value, (message) => {
   if (!message || conversationPageActive.value) return;
   toast({ id: "shell-action-error", tone: "danger", title: message });
 });
+/** Server unread reply count per thread of the room on screen. */
+const activeThreadUnreadById = computed(() => {
+  const roomJid = activeChannelRoomJid.value;
+  const unread = new Map<string, number>();
+  if (!roomJid) return unread;
+  for (const entry of channelUnread.threadEntries(roomJid)) {
+    if (entry.unread > 0) unread.set(entry.threadId, entry.unread);
+  }
+  return unread;
+});
 /** Thread starters on the Threads page: only a loaded root row can name them. */
 function threadsListRootAuthorJid(entry: WasmThreadEntry): string | null {
   return threadRootAvatarJid(entry, {
@@ -1077,6 +1087,7 @@ async function recoverSupersededFromShell() {
               :is-searching="activeIsSearching"
               :upload-progress="activeUploadProgress"
               :thread-index="threads.index.value"
+              :thread-unread-by-id="activeThreadUnreadById"
               :right-panel-open="!!activeRightPanel"
               :xmpp-client="xmppClient"
               :notify-settings="notifySettings"
