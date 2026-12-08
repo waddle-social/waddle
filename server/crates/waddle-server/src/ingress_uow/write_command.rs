@@ -52,6 +52,13 @@ pub struct IngressWrite<'t, 'a, 'b> {
     tx: &'t mut WriteTransaction<'a, 'b>,
     protocol_epoch: ProtocolEpoch,
     lineage: IngressLineage,
+    /// Shared with the unit of work; read when the command asks, so the gate
+    /// is observed at the same point of the transaction as
+    /// [`super::IngressUowTransaction::host_grant_attachment`] observes it.
+    host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
+    /// Whether room observation is enabled, read once after the entry like
+    /// the snapshot an [`super::IngressUowTransaction`] carries.
+    room_observers_enabled: bool,
     /// Candidates the command recorded; announced after the commit.
     recorded_notification_candidates: RecordedCandidates,
 }
@@ -65,6 +72,20 @@ impl<'a, 'b> IngressWrite<'_, 'a, 'b> {
     /// The lineage attestation verified on this same transaction.
     pub fn lineage(&self) -> &IngressLineage {
         &self.lineage
+    }
+
+    /// What this replica established about the host-grant store, if it has,
+    /// read now.
+    pub fn host_grant_attachment(
+        &self,
+    ) -> Option<crate::permissions::host_grant::HostGrantAttachment> {
+        self.host_grant_gate.current()
+    }
+
+    /// Whether room observation is enabled, as it was when the command
+    /// entered its transaction.
+    pub fn room_observers_enabled(&self) -> bool {
+        self.room_observers_enabled
     }
 
     /// Note a notification candidate the command inserted. The outbox is
@@ -217,6 +238,8 @@ impl IngressUnitOfWork {
         let config = self.lineage.clone();
         let state = Arc::new(AtomicU8::new(QUEUED));
         let started = Arc::clone(&state);
+        let host_grant_gate = Arc::clone(&self.host_grant_gate);
+        let observations = Arc::clone(&self.observations);
         let write = self.db.write_at(site, move |tx| {
             if started
                 .compare_exchange(QUEUED, ENTERED, Ordering::AcqRel, Ordering::Acquire)
@@ -238,6 +261,8 @@ impl IngressUnitOfWork {
                 tx,
                 protocol_epoch,
                 lineage,
+                host_grant_gate,
+                room_observers_enabled: observations.load(Ordering::Acquire),
                 recorded_notification_candidates: Vec::new(),
             };
             match command(&mut write)? {

@@ -527,6 +527,18 @@ impl SmIngressRepository {
         .map_err(Into::into)
     }
 
+    /// [`Self::insert_sm_ref`] inside a synchronous write closure.
+    pub fn insert_sm_ref_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        ordinal: IngressOrdinal,
+        wire_h: WireHandledCount,
+        message_key: MessageKey,
+    ) -> Result<MessageWriteOutcome, IngressUowError> {
+        ingress_substrate::insert_sm_ref_in_write(tx, sm_ingress_id, ordinal, wire_h, message_key)
+            .map_err(Into::into)
+    }
+
     pub async fn lookup_wire_binding(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
@@ -535,6 +547,16 @@ impl SmIngressRepository {
         let tx = transaction.transaction_mut();
         ingress_substrate::lookup_wire_binding_in_prepared_transaction(tx, sm_ingress_id, wire_h)
             .await
+            .map_err(Into::into)
+    }
+
+    /// [`Self::lookup_wire_binding`] inside a synchronous write closure.
+    pub fn lookup_wire_binding_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        wire_h: WireHandledCount,
+    ) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressUowError> {
+        ingress_substrate::lookup_wire_binding_in_write(tx, sm_ingress_id, wire_h)
             .map_err(Into::into)
     }
 
@@ -634,12 +656,18 @@ impl SmIngressStreamRepository {
         id: SmIngressId,
     ) -> Result<(), IngressUowError> {
         let tx = transaction.transaction_mut();
-        let sql = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING";
-        tx.execute(
-            sql,
-            crate::db_params![id.to_storage().to_string(), stream_id.as_str().to_owned()],
-        )
-        .await?;
+        tx.execute(MINT_STREAM_SQL, mint_params(stream_id, id))
+            .await?;
+        Ok(())
+    }
+
+    /// [`Self::mint_reserved`] inside a synchronous write closure.
+    pub fn mint_reserved_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        stream_id: &SmSessionId,
+        id: SmIngressId,
+    ) -> Result<(), IngressUowError> {
+        tx.execute(MINT_STREAM_SQL, mint_params(stream_id, id))?;
         Ok(())
     }
 
@@ -671,18 +699,10 @@ impl SmIngressStreamRepository {
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
     ) -> Result<SmIngressId, IngressUowError> {
-        const SQLITE: &str = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING";
         let tx = transaction.transaction_mut();
         let minted = SmIngressId::new();
-        let sql = SQLITE;
         let inserted = tx
-            .execute(
-                sql,
-                crate::db_params![
-                    minted.to_storage().to_string(),
-                    stream_id.as_str().to_string()
-                ],
-            )
+            .execute(MINT_STREAM_SQL, mint_params(stream_id, minted))
             .await?;
         if inserted == 1 {
             return Ok(minted);
@@ -716,25 +736,25 @@ impl SmIngressStreamRepository {
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
     ) -> Result<Option<(SmIngressId, u64)>, IngressUowError> {
-        const SQLITE: &str = "SELECT sm_ingress_id, CAST(handled_ordinal AS TEXT) FROM ingress_sm_streams WHERE stream_id = ?";
         let tx = transaction.transaction_mut();
-        let sql = SQLITE;
         let mut rows = tx
-            .query(sql, crate::db_params![stream_id.as_str().to_string()])
+            .query(
+                LOCK_STREAM_SQL,
+                crate::db_params![stream_id.as_str().to_string()],
+            )
             .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let id: String = row.get(0)?;
-        let frontier: String = row.get(1)?;
-        let id = id
-            .parse::<Uuid>()
-            .map(SmIngressId::from_storage)
-            .map_err(|_| IngressUowError::InvalidStoredSmIngressId)?;
-        let frontier = frontier
-            .parse::<u64>()
-            .map_err(|_| IngressUowError::InvalidStoredFrontier)?;
-        Ok(Some((id, frontier)))
+        decode_locked_stream(rows.next().await?)
+    }
+
+    /// [`Self::lock_single_node`] inside a synchronous write closure.
+    pub fn lock_single_node_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        stream_id: &SmSessionId,
+    ) -> Result<Option<(SmIngressId, u64)>, IngressUowError> {
+        decode_locked_stream(tx.query_one(
+            LOCK_STREAM_SQL,
+            crate::db_params![stream_id.as_str().to_string()],
+        )?)
     }
 
     pub async fn lookup_unclaimed(
@@ -782,6 +802,17 @@ impl SmIngressStreamRepository {
         .map_err(Into::into)
     }
 
+    /// [`Self::advance_frontier`] inside a synchronous write closure.
+    pub fn advance_frontier_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        offered: IngressOrdinal,
+        checkpoint_h: WireHandledCount,
+    ) -> Result<FrontierOutcome, IngressUowError> {
+        ingress_substrate::advance_frontier_in_write(tx, sm_ingress_id, offered, checkpoint_h)
+            .map_err(Into::into)
+    }
+
     pub async fn flush_checkpoint(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
@@ -791,6 +822,15 @@ impl SmIngressStreamRepository {
         ingress_substrate::flush_checkpoint_in_prepared_transaction(tx, sm_ingress_id, h)
             .await
             .map_err(Into::into)
+    }
+
+    /// [`Self::flush_checkpoint`] inside a synchronous write closure.
+    pub fn flush_checkpoint_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sm_ingress_id: SmIngressId,
+        h: WireHandledCount,
+    ) -> Result<(), IngressUowError> {
+        ingress_substrate::flush_checkpoint_in_write(tx, sm_ingress_id, h).map_err(Into::into)
     }
 
     pub async fn load_stream_checkpoint(
@@ -815,6 +855,31 @@ impl SmIngressStreamRepository {
         .await
         .map_err(Into::into)
     }
+}
+
+const MINT_STREAM_SQL: &str = "INSERT INTO ingress_sm_streams (sm_ingress_id, stream_id) VALUES (?, ?) ON CONFLICT (stream_id) DO NOTHING";
+
+const LOCK_STREAM_SQL: &str = "SELECT sm_ingress_id, CAST(handled_ordinal AS TEXT) FROM ingress_sm_streams WHERE stream_id = ?";
+
+fn mint_params(stream_id: &SmSessionId, id: SmIngressId) -> Vec<crate::db::Value> {
+    crate::db_params![id.to_storage().to_string(), stream_id.as_str().to_owned()]
+}
+
+/// The identity and contiguous frontier of the stream row a lock read.
+fn decode_locked_stream(row: Option<Row>) -> Result<Option<(SmIngressId, u64)>, IngressUowError> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let id: String = row.get(0)?;
+    let frontier: String = row.get(1)?;
+    let id = id
+        .parse::<Uuid>()
+        .map(SmIngressId::from_storage)
+        .map_err(|_| IngressUowError::InvalidStoredSmIngressId)?;
+    let frontier = frontier
+        .parse::<u64>()
+        .map_err(|_| IngressUowError::InvalidStoredFrontier)?;
+    Ok(Some((id, frontier)))
 }
 
 const CLEAR_TERMINAL_SQL: &str = "UPDATE ingress_messages SET terminal_at = NULL, retention_eligible_at = NULL WHERE message_key = ? AND terminal_at IS NOT NULL";
@@ -1588,40 +1653,57 @@ impl PrincipalRepository {
         transaction: &mut IngressUowTransaction<'_>,
         principal: &AuthenticatedPrincipalRef,
     ) -> Result<PrincipalAssertion, IngressUowError> {
-        const SQLITE: &str = "SELECT expires_at FROM sessions WHERE user_jid = ? AND auth_context_id = ? AND auth_context_version = ? AND principal_auth_epoch = ?";
         let tx = transaction.transaction_mut();
-        let sql = SQLITE;
         let mut rows = tx
-            .query(
-                sql,
-                crate::db_params![
-                    principal.bare_jid().to_string(),
-                    principal.auth_context_id().as_uuid().to_string(),
-                    i64::try_from(principal.auth_context_version().get())
-                        .map_err(|_| IngressUowError::PrincipalReferenceOutOfRange)?,
-                    i64::try_from(principal.auth_epoch().get())
-                        .map_err(|_| IngressUowError::PrincipalReferenceOutOfRange)?,
-                ],
-            )
+            .query(ASSERT_PRINCIPAL_SQL, principal_params(principal)?)
             .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(PrincipalAssertion::PrincipalAssertionFailed);
-        };
-        let expires_at: Option<String> = row.get(0)?;
-        let expired = expires_at
-            .map(|raw| {
-                DateTime::parse_from_rfc3339(&raw)
-                    .map(|expires_at| Utc::now() >= expires_at.with_timezone(&Utc))
-                    .map_err(|_| IngressUowError::InvalidStoredPrincipalExpiry)
-            })
-            .transpose()?
-            .unwrap_or(false);
-        Ok(if expired {
-            PrincipalAssertion::PrincipalAssertionFailed
-        } else {
-            PrincipalAssertion::Asserted
-        })
+        principal_assertion(rows.next().await?)
     }
+
+    /// [`Self::assert_principal`] inside a synchronous write closure.
+    pub fn assert_principal_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        principal: &AuthenticatedPrincipalRef,
+    ) -> Result<PrincipalAssertion, IngressUowError> {
+        principal_assertion(tx.query_one(ASSERT_PRINCIPAL_SQL, principal_params(principal)?)?)
+    }
+}
+
+const ASSERT_PRINCIPAL_SQL: &str = "SELECT expires_at FROM sessions WHERE user_jid = ? AND auth_context_id = ? AND auth_context_version = ? AND principal_auth_epoch = ?";
+
+fn principal_params(
+    principal: &AuthenticatedPrincipalRef,
+) -> Result<Vec<crate::db::Value>, IngressUowError> {
+    Ok(crate::db_params![
+        principal.bare_jid().to_string(),
+        principal.auth_context_id().as_uuid().to_string(),
+        i64::try_from(principal.auth_context_version().get())
+            .map_err(|_| IngressUowError::PrincipalReferenceOutOfRange)?,
+        i64::try_from(principal.auth_epoch().get())
+            .map_err(|_| IngressUowError::PrincipalReferenceOutOfRange)?,
+    ])
+}
+
+/// Decide the assertion from the session row the principal names: no row, or
+/// a row that has expired, fails it.
+fn principal_assertion(row: Option<Row>) -> Result<PrincipalAssertion, IngressUowError> {
+    let Some(row) = row else {
+        return Ok(PrincipalAssertion::PrincipalAssertionFailed);
+    };
+    let expires_at: Option<String> = row.get(0)?;
+    let expired = expires_at
+        .map(|raw| {
+            DateTime::parse_from_rfc3339(&raw)
+                .map(|expires_at| Utc::now() >= expires_at.with_timezone(&Utc))
+                .map_err(|_| IngressUowError::InvalidStoredPrincipalExpiry)
+        })
+        .transpose()?
+        .unwrap_or(false);
+    Ok(if expired {
+        PrincipalAssertion::PrincipalAssertionFailed
+    } else {
+        PrincipalAssertion::Asserted
+    })
 }
 
 /// Repository for durable delivery/effect identities.

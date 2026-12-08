@@ -4,6 +4,7 @@
 use jid::BareJid;
 
 use super::{IngressUowError, IngressUowTransaction};
+use crate::db::WriteTransaction;
 use crate::permissions::host_grant::{ServedAccountDomains, SubjectHome};
 
 /// Whether the recipient of a remote sender's direct message is an account
@@ -48,29 +49,22 @@ impl RemoteRecipientRepository {
         recipient: &BareJid,
         served: &ServedAccountDomains,
     ) -> Result<RecipientAssertion, IngressUowError> {
-        if served.home_of(recipient) != SubjectHome::Served {
-            return Ok(RecipientAssertion::Unknown);
-        }
-        let Some(keys) =
-            crate::auth::directory::account_lookup_keys(recipient, recipient.domain().as_str())
-        else {
+        let Some(keys) = recipient_keys(recipient, served) else {
             return Ok(RecipientAssertion::Unknown);
         };
-        let Some(ledger_key) = crate::auth::retirement::retirement_key_of(recipient) else {
-            return Ok(RecipientAssertion::Unknown);
-        };
-        let account = "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ?";
         let mut rows = tx
             .transaction_mut()
-            .query(account, crate::db_params![keys.tenant, keys.localpart])
+            .query(
+                RECIPIENT_ACCOUNT_SQL,
+                crate::db_params![keys.tenant, keys.localpart],
+            )
             .await?;
         let held = rows.next().await?.is_some();
         drop(rows);
         if !held {
-            let native = "SELECT 1 FROM native_users WHERE jid_key = ?";
             let mut rows = tx
                 .transaction_mut()
-                .query(native, crate::db_params![keys.jid])
+                .query(RECIPIENT_NATIVE_SQL, crate::db_params![keys.jid])
                 .await?;
             let native_held = rows.next().await?.is_some();
             drop(rows);
@@ -80,18 +74,77 @@ impl RemoteRecipientRepository {
         }
         let mut rows = tx
             .transaction_mut()
-            .query(
-                "SELECT 1 FROM retired_account_jids WHERE jid_key = ?",
-                crate::db_params![ledger_key],
-            )
+            .query(RECIPIENT_RETIRED_SQL, crate::db_params![keys.ledger])
             .await?;
-        let retired = rows.next().await?.is_some();
-        drop(rows);
-        Ok(if retired {
-            RecipientAssertion::Unknown
-        } else {
-            RecipientAssertion::Asserted
-        })
+        Ok(recipient_assertion(rows.next().await?.is_some()))
+    }
+
+    /// [`Self::assert_recipient`] inside a synchronous write closure: the
+    /// same reads in the same order and the same answer. Called only by the
+    /// equivalence suite until the commit transaction runs as one closure.
+    #[cfg(feature = "test-support")]
+    pub fn assert_recipient_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        recipient: &BareJid,
+        served: &ServedAccountDomains,
+    ) -> Result<RecipientAssertion, IngressUowError> {
+        let Some(keys) = recipient_keys(recipient, served) else {
+            return Ok(RecipientAssertion::Unknown);
+        };
+        let held = tx
+            .query_one(
+                RECIPIENT_ACCOUNT_SQL,
+                crate::db_params![keys.tenant, keys.localpart],
+            )?
+            .is_some()
+            || tx
+                .query_one(RECIPIENT_NATIVE_SQL, crate::db_params![keys.jid])?
+                .is_some();
+        if !held {
+            return Ok(RecipientAssertion::Unknown);
+        }
+        Ok(recipient_assertion(
+            tx.query_one(RECIPIENT_RETIRED_SQL, crate::db_params![keys.ledger])?
+                .is_some(),
+        ))
+    }
+}
+
+const RECIPIENT_ACCOUNT_SQL: &str = "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ?";
+const RECIPIENT_NATIVE_SQL: &str = "SELECT 1 FROM native_users WHERE jid_key = ?";
+const RECIPIENT_RETIRED_SQL: &str = "SELECT 1 FROM retired_account_jids WHERE jid_key = ?";
+
+/// The keys the account, native and retirement-ledger rows of a recipient
+/// are read by.
+struct RecipientKeys {
+    tenant: String,
+    localpart: String,
+    jid: String,
+    ledger: String,
+}
+
+/// The keys of `recipient`, or `None` when it is no account this deployment
+/// could hold: not at a served domain, or without lookup or ledger keys.
+fn recipient_keys(recipient: &BareJid, served: &ServedAccountDomains) -> Option<RecipientKeys> {
+    if served.home_of(recipient) != SubjectHome::Served {
+        return None;
+    }
+    let keys = crate::auth::directory::account_lookup_keys(recipient, recipient.domain().as_str())?;
+    let ledger = crate::auth::retirement::retirement_key_of(recipient)?;
+    Some(RecipientKeys {
+        tenant: keys.tenant,
+        localpart: keys.localpart,
+        jid: keys.jid,
+        ledger,
+    })
+}
+
+/// A held account is the recipient unless the ledger retired its JID.
+fn recipient_assertion(retired: bool) -> RecipientAssertion {
+    if retired {
+        RecipientAssertion::Unknown
+    } else {
+        RecipientAssertion::Asserted
     }
 }
 

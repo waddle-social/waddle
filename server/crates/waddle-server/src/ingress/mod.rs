@@ -12,7 +12,7 @@ pub(crate) use capture::TEST_CAPTURE_LIMIT;
 pub use capture::{IngressEffectCapture, IngressEffectCaptureSnapshot};
 pub mod commit;
 mod commit_room;
-mod commit_stream;
+pub(crate) mod commit_stream;
 pub mod decision;
 mod durable;
 pub(crate) use durable::receipt_key;

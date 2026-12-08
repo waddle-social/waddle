@@ -30,10 +30,11 @@ pub use authority::{
     EffectReceiptKind, EnvelopeVersion, FrontierOutcome, MessageEnvelope,
 };
 pub(crate) use authority::{
-    advance_frontier_in_prepared_transaction, flush_checkpoint_in_prepared_transaction,
+    advance_frontier_in_prepared_transaction, advance_frontier_in_write,
+    flush_checkpoint_in_prepared_transaction, flush_checkpoint_in_write,
     load_envelope_in_prepared_transaction, load_envelope_in_write,
     load_stream_checkpoint_in_prepared_transaction, lookup_wire_binding_in_prepared_transaction,
-    receipts_complete_in_write, record_receipt_in_write,
+    lookup_wire_binding_in_write, receipts_complete_in_write, record_receipt_in_write,
     record_room_envelope_in_prepared_transaction, record_room_envelope_in_write,
 };
 
@@ -121,9 +122,10 @@ pub use substrate::EPOCH_GUARDED_TABLES;
 pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
     assert_relayed_alias_in_prepared_transaction, assert_relayed_alias_in_write,
-    insert_sm_ref_in_prepared_transaction, lock_message_for_child_in_prepared_transaction,
-    lock_message_for_child_in_write, record_delivery_in_prepared_transaction,
-    record_delivery_in_write, record_message_in_prepared_transaction, record_message_in_write,
+    insert_sm_ref_in_prepared_transaction, insert_sm_ref_in_write,
+    lock_message_for_child_in_prepared_transaction, lock_message_for_child_in_write,
+    record_delivery_in_prepared_transaction, record_delivery_in_write,
+    record_message_in_prepared_transaction, record_message_in_write,
     resolve_alias_in_prepared_transaction, resolve_alias_in_write,
     terminalize_message_in_prepared_transaction, terminalize_message_in_write,
 };

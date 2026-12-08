@@ -6,7 +6,7 @@ use super::{
     decode_stored_alias, discard_database_error, Database, IngressOrdinal, IngressSubstrateError,
     MessageKey, SemanticDigest, SmIngressId, Transaction, Uuid, WireHandledCount,
 };
-use crate::db::{Row, WriteTransaction};
+use crate::db::{Row, Rows, WriteTransaction};
 use crate::ingress::room_manifest::{FrozenRoomManifest, StoredRoomManifest};
 use crate::ingress_substrate::EnteredTransaction;
 use xmpp_parsers::message::Message;
@@ -625,30 +625,37 @@ fn decode_envelope(
     }
 }
 
+const WIRE_GENERATION_SQLITE: &str =
+    "SELECT checkpoint_h, wire_generation FROM ingress_sm_streams WHERE sm_ingress_id = ?";
+const WIRE_BINDING_SQLITE: &str = "SELECT message_key, ingress_ordinal FROM ingress_sm_refs WHERE sm_ingress_id = ? AND wire_generation = ? AND wire_h = ?";
+const FRONTIER_READ_SQLITE: &str =
+    "SELECT handled_ordinal FROM ingress_sm_streams WHERE sm_ingress_id = ?";
+const FRONTIER_WRITE_SQLITE: &str = "UPDATE ingress_sm_streams SET handled_ordinal = ?, row_revision = row_revision + 1, updated_at = CURRENT_TIMESTAMP WHERE sm_ingress_id = ? AND handled_ordinal = ?";
+const CHECKPOINT_READ_SQLITE: &str =
+    "SELECT checkpoint_h FROM ingress_sm_streams WHERE sm_ingress_id = ?";
+const CHECKPOINT_WRITE_SQLITE: &str = "UPDATE ingress_sm_streams SET checkpoint_h = ?, wire_generation = wire_generation + ? WHERE sm_ingress_id = ?";
+
+fn stream_params(id: SmIngressId) -> Vec<crate::db::Value> {
+    crate::db_params![id.to_storage().to_string()]
+}
+
+/// The one row a stream read must return: a missing stream and a duplicated
+/// row are both refused.
+fn single_stream_row(mut rows: Rows) -> Result<Row, IngressSubstrateError> {
+    let row = rows
+        .next_row()
+        .ok_or(IngressSubstrateError::StreamMissing)?;
+    if rows.next_row().is_some() {
+        return Err(IngressSubstrateError::InvalidDefinerApiResult);
+    }
+    Ok(row)
+}
+
 /// Resolve a reserved wire count within the checkpoint's unambiguous SM window.
 /// Pending messages may already belong to the next wrap while an earlier IQ
 /// keeps the checkpoint behind; replays can likewise belong to the prior wrap.
-pub(super) async fn wire_generation(
-    tx: &mut EnteredTransaction<'_>,
-    id: SmIngressId,
-    h: WireHandledCount,
-) -> Result<i64, IngressSubstrateError> {
-    const SQLITE: &str =
-        "SELECT checkpoint_h, wire_generation FROM ingress_sm_streams WHERE sm_ingress_id = ?";
-    let sql = SQLITE;
-    let mut rows = {
-        tx.query(sql, crate::db_params![id.to_storage().to_string()])
-            .await
-            .map_err(discard_database_error)?
-    };
-    let row = rows
-        .next()
-        .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::StreamMissing)?;
-    if rows.next().await.map_err(discard_database_error)?.is_some() {
-        return Err(IngressSubstrateError::InvalidDefinerApiResult);
-    }
+fn resolve_wire_generation(rows: Rows, h: WireHandledCount) -> Result<i64, IngressSubstrateError> {
+    let row = single_stream_row(rows)?;
     let checkpoint: i64 = row.get(0).map_err(discard_database_error)?;
     let generation: i64 = row.get(1).map_err(discard_database_error)?;
     let checkpoint =
@@ -667,6 +674,30 @@ pub(super) async fn wire_generation(
         .ok_or(IngressSubstrateError::InvalidStoredStream)
 }
 
+pub(super) async fn wire_generation(
+    tx: &mut EnteredTransaction<'_>,
+    id: SmIngressId,
+    h: WireHandledCount,
+) -> Result<i64, IngressSubstrateError> {
+    let rows = tx
+        .query(WIRE_GENERATION_SQLITE, stream_params(id))
+        .await
+        .map_err(discard_database_error)?;
+    resolve_wire_generation(rows, h)
+}
+
+/// [`wire_generation`] on a synchronous write closure.
+pub(super) fn wire_generation_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    id: SmIngressId,
+    h: WireHandledCount,
+) -> Result<i64, IngressSubstrateError> {
+    let rows = tx
+        .query(WIRE_GENERATION_SQLITE, stream_params(id))
+        .map_err(discard_database_error)?;
+    resolve_wire_generation(rows, h)
+}
+
 pub async fn lookup_wire_binding(
     tx: &mut EnteredTransaction<'_>,
     id: SmIngressId,
@@ -675,26 +706,22 @@ pub async fn lookup_wire_binding(
     lookup_wire_binding_in_prepared_transaction(tx, id, h).await
 }
 
-pub(crate) async fn lookup_wire_binding_in_prepared_transaction(
-    tx: &mut EnteredTransaction<'_>,
+fn wire_binding_params(
     id: SmIngressId,
+    generation: i64,
     h: WireHandledCount,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        id.to_storage().to_string(),
+        generation,
+        i64::from(h.to_storage())
+    ]
+}
+
+fn decode_wire_binding(
+    row: Option<Row>,
 ) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressSubstrateError> {
-    const SQLITE: &str = "SELECT message_key, ingress_ordinal FROM ingress_sm_refs WHERE sm_ingress_id = ? AND wire_generation = ? AND wire_h = ?";
-    let generation = wire_generation(tx, id, h).await?;
-    let sql = SQLITE;
-    let mut rows = tx
-        .query(
-            sql,
-            crate::db_params![
-                id.to_storage().to_string(),
-                generation,
-                i64::from(h.to_storage())
-            ],
-        )
-        .await
-        .map_err(discard_database_error)?;
-    let Some(row) = rows.next().await.map_err(discard_database_error)? else {
+    let Some(row) = row else {
         return Ok(None);
     };
     let key: String = row.get(0).map_err(discard_database_error)?;
@@ -711,6 +738,33 @@ pub(crate) async fn lookup_wire_binding_in_prepared_transaction(
     Ok(Some((key, ordinal)))
 }
 
+pub(crate) async fn lookup_wire_binding_in_prepared_transaction(
+    tx: &mut EnteredTransaction<'_>,
+    id: SmIngressId,
+    h: WireHandledCount,
+) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressSubstrateError> {
+    let generation = wire_generation(tx, id, h).await?;
+    let mut rows = tx
+        .query(WIRE_BINDING_SQLITE, wire_binding_params(id, generation, h))
+        .await
+        .map_err(discard_database_error)?;
+    decode_wire_binding(rows.next().await.map_err(discard_database_error)?)
+}
+
+/// [`lookup_wire_binding_in_prepared_transaction`] on a synchronous write
+/// closure.
+pub(crate) fn lookup_wire_binding_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    id: SmIngressId,
+    h: WireHandledCount,
+) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressSubstrateError> {
+    let generation = wire_generation_in_write(tx, id, h)?;
+    decode_wire_binding(
+        tx.query_one(WIRE_BINDING_SQLITE, wire_binding_params(id, generation, h))
+            .map_err(discard_database_error)?,
+    )
+}
+
 pub async fn advance_frontier(
     tx: &mut EnteredTransaction<'_>,
     id: SmIngressId,
@@ -720,62 +774,106 @@ pub async fn advance_frontier(
     advance_frontier_in_prepared_transaction(tx, id, offered, checkpoint_h).await
 }
 
+/// What the stored frontier leaves to do for an offered ordinal: nothing
+/// (already there, or not contiguous), or the compare-and-set from `stored`.
+enum FrontierStep {
+    Done(FrontierOutcome),
+    Advance { stored: u64 },
+}
+
+fn frontier_step(
+    rows: Rows,
+    offered: IngressOrdinal,
+) -> Result<FrontierStep, IngressSubstrateError> {
+    let stored: String = single_stream_row(rows)?
+        .get(0)
+        .map_err(discard_database_error)?;
+    let stored = stored
+        .parse::<u64>()
+        .map_err(|_| IngressSubstrateError::InvalidStoredStream)?;
+    let offered = offered.to_storage();
+    Ok(if stored >= offered {
+        FrontierStep::Done(FrontierOutcome::Idempotent)
+    } else if stored != offered - 1 {
+        FrontierStep::Done(FrontierOutcome::Stale { stored })
+    } else {
+        FrontierStep::Advance { stored }
+    })
+}
+
+fn frontier_write_params(
+    id: SmIngressId,
+    offered: IngressOrdinal,
+    stored: u64,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        offered.to_storage().to_string(),
+        id.to_storage().to_string(),
+        stored.to_string()
+    ]
+}
+
+/// A compare-and-set that changed no row lost to a concurrent advance.
+fn frontier_written(changed: u64, stored: u64) -> Option<FrontierOutcome> {
+    (changed != 1).then_some(FrontierOutcome::Stale { stored })
+}
+
 pub(crate) async fn advance_frontier_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
     id: SmIngressId,
     offered: IngressOrdinal,
     checkpoint_h: WireHandledCount,
 ) -> Result<FrontierOutcome, IngressSubstrateError> {
-    const READ_SQLITE: &str =
-        "SELECT handled_ordinal FROM ingress_sm_streams WHERE sm_ingress_id = ?";
     acquire_supported_epoch_lock_first(tx).await?;
-    let read = READ_SQLITE;
-    let mut rows = {
-        tx.query(read, crate::db_params![id.to_storage().to_string()])
-            .await
-            .map_err(discard_database_error)?
-    };
-    let stored: String = rows
-        .next()
+    let rows = tx
+        .query(FRONTIER_READ_SQLITE, stream_params(id))
         .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::StreamMissing)?
-        .get(0)
         .map_err(discard_database_error)?;
-    if rows.next().await.map_err(discard_database_error)?.is_some() {
-        return Err(IngressSubstrateError::InvalidDefinerApiResult);
-    }
-    drop(rows);
-    let stored = stored
-        .parse::<u64>()
-        .map_err(|_| IngressSubstrateError::InvalidStoredStream)?;
-    let offered = offered.to_storage();
-    if stored >= offered {
-        return Ok(FrontierOutcome::Idempotent);
-    }
-    if stored != offered - 1 {
-        return Ok(FrontierOutcome::Stale { stored });
-    }
-    const WRITE_SQLITE: &str = "UPDATE ingress_sm_streams SET handled_ordinal = ?, row_revision = row_revision + 1, updated_at = CURRENT_TIMESTAMP WHERE sm_ingress_id = ? AND handled_ordinal = ?";
-    let changed = {
-        let write = WRITE_SQLITE;
-        tx.execute(
-            write,
-            crate::db_params![
-                offered.to_string(),
-                id.to_storage().to_string(),
-                stored.to_string()
-            ],
+    let stored = match frontier_step(rows, offered)? {
+        FrontierStep::Done(outcome) => return Ok(outcome),
+        FrontierStep::Advance { stored } => stored,
+    };
+    let changed = tx
+        .execute(
+            FRONTIER_WRITE_SQLITE,
+            frontier_write_params(id, offered, stored),
         )
         .await
-        .map_err(discard_database_error)?
+        .map_err(discard_database_error)?;
+    if let Some(outcome) = frontier_written(changed, stored) {
+        return Ok(outcome);
+    }
+    flush_checkpoint_in_prepared_transaction(tx, id, checkpoint_h).await?;
+    Ok(FrontierOutcome::Advanced)
+}
+
+/// [`advance_frontier_in_prepared_transaction`] on a synchronous write
+/// closure: the same statements in the same order and the same outcome.
+pub(crate) fn advance_frontier_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    id: SmIngressId,
+    offered: IngressOrdinal,
+    checkpoint_h: WireHandledCount,
+) -> Result<FrontierOutcome, IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    let rows = tx
+        .query(FRONTIER_READ_SQLITE, stream_params(id))
+        .map_err(discard_database_error)?;
+    let stored = match frontier_step(rows, offered)? {
+        FrontierStep::Done(outcome) => return Ok(outcome),
+        FrontierStep::Advance { stored } => stored,
     };
-    Ok(if changed == 1 {
-        flush_checkpoint_in_prepared_transaction(tx, id, checkpoint_h).await?;
-        FrontierOutcome::Advanced
-    } else {
-        FrontierOutcome::Stale { stored }
-    })
+    let changed = tx
+        .execute(
+            FRONTIER_WRITE_SQLITE,
+            frontier_write_params(id, offered, stored),
+        )
+        .map_err(discard_database_error)?;
+    if let Some(outcome) = frontier_written(changed, stored) {
+        return Ok(outcome);
+    }
+    flush_checkpoint_in_write(tx, id, checkpoint_h)?;
+    Ok(FrontierOutcome::Advanced)
 }
 
 pub async fn flush_checkpoint(
@@ -786,49 +884,61 @@ pub async fn flush_checkpoint(
     flush_checkpoint_in_prepared_transaction(tx, id, h).await
 }
 
+/// The checkpoint write a flush of `h` over the stored one requires, if any,
+/// as the parameters of [`CHECKPOINT_WRITE_SQLITE`]. A delayed ACK flush from
+/// a displaced connection must never rewind the checkpoint committed by its
+/// replacement, including across counter wrap.
+fn checkpoint_write(
+    rows: Rows,
+    id: SmIngressId,
+    h: WireHandledCount,
+) -> Result<Option<Vec<crate::db::Value>>, IngressSubstrateError> {
+    let stored: i64 = single_stream_row(rows)?
+        .get(0)
+        .map_err(discard_database_error)?;
+    let stored = u32::try_from(stored).map_err(|_| IngressSubstrateError::InvalidStoredStream)?;
+    let offered = waddle_xmpp::stream_management::sequence::max_in_window(stored, h.to_storage());
+    Ok((offered != stored).then(|| {
+        crate::db_params![
+            i64::from(offered),
+            i64::from(offered < stored),
+            id.to_storage().to_string()
+        ]
+    }))
+}
+
 pub(crate) async fn flush_checkpoint_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<(), IngressSubstrateError> {
-    const READ_SQLITE: &str = "SELECT checkpoint_h FROM ingress_sm_streams WHERE sm_ingress_id = ?";
     acquire_supported_epoch_lock_first(tx).await?;
-    let read = READ_SQLITE;
-    let mut rows = {
-        tx.query(read, crate::db_params![id.to_storage().to_string()])
-            .await
-            .map_err(discard_database_error)?
-    };
-    let row = rows
-        .next()
-        .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::StreamMissing)?;
-    if rows.next().await.map_err(discard_database_error)?.is_some() {
-        return Err(IngressSubstrateError::InvalidDefinerApiResult);
-    }
-    let stored: i64 = row.get(0).map_err(discard_database_error)?;
-    let stored = u32::try_from(stored).map_err(|_| IngressSubstrateError::InvalidStoredStream)?;
-    drop(rows);
-    // A delayed ACK flush from a displaced connection must never rewind the
-    // checkpoint committed by its replacement, including across counter wrap.
-    let offered = waddle_xmpp::stream_management::sequence::max_in_window(stored, h.to_storage());
-    if offered == stored {
-        return Ok(());
-    }
-    {
-        const SQLITE: &str = "UPDATE ingress_sm_streams SET checkpoint_h = ?, wire_generation = wire_generation + ? WHERE sm_ingress_id = ?";
-        let write = SQLITE;
-        tx.execute(
-            write,
-            crate::db_params![
-                i64::from(offered),
-                i64::from(offered < stored),
-                id.to_storage().to_string()
-            ],
-        )
+    let rows = tx
+        .query(CHECKPOINT_READ_SQLITE, stream_params(id))
         .await
         .map_err(discard_database_error)?;
+    if let Some(params) = checkpoint_write(rows, id, h)? {
+        tx.execute(CHECKPOINT_WRITE_SQLITE, params)
+            .await
+            .map_err(discard_database_error)?;
+    }
+    Ok(())
+}
+
+/// [`flush_checkpoint_in_prepared_transaction`] on a synchronous write
+/// closure.
+pub(crate) fn flush_checkpoint_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    id: SmIngressId,
+    h: WireHandledCount,
+) -> Result<(), IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    let rows = tx
+        .query(CHECKPOINT_READ_SQLITE, stream_params(id))
+        .map_err(discard_database_error)?;
+    if let Some(params) = checkpoint_write(rows, id, h)? {
+        tx.execute(CHECKPOINT_WRITE_SQLITE, params)
+            .map_err(discard_database_error)?;
     }
     Ok(())
 }

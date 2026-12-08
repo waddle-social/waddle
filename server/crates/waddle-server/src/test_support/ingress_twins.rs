@@ -9,13 +9,14 @@ use jid::BareJid;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, NormalizedTarget, SemanticDigest};
 use waddle_xmpp_core::xep0359::OriginId;
 
-use crate::db::WriteTransaction;
-use crate::ingress::EffectReceiptKey;
+use crate::ingress::commit_stream::{self, StreamAttempt};
+use crate::ingress::principal::{assert_admission, assert_admission_in_write};
+use crate::ingress::{EffectReceiptKey, IngressStreamIdentity, IngressSubmission};
 use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::{
     CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
     EffectReceiptRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
-    PolicyDiscardReason, Settle,
+    IngressWrite, PolicyDiscardReason, Settle,
 };
 
 /// Which implementation a scenario runs through.
@@ -29,6 +30,22 @@ pub enum Via {
 
 /// One repository call of a scenario.
 pub enum Step {
+    /// A statement the scenario needs outside the repositories, such as a
+    /// session, grant or account row.
+    Sql {
+        sql: String,
+    },
+    AssertAdmission {
+        submission: Box<IngressSubmission>,
+    },
+    /// Lock the stream `identity` names; the attempt it answers is kept for
+    /// a later [`Step::FinishStream`] of the same run.
+    LockStream {
+        identity: IngressStreamIdentity,
+    },
+    FinishStream {
+        key: MessageKey,
+    },
     RecordMessage {
         key: MessageKey,
         digest: SemanticDigest,
@@ -97,18 +114,19 @@ pub async fn run_steps_for_test(
         Via::Awaited => {
             let mut tx = uow.begin().await?;
             let mut outcomes = Vec::new();
+            let mut attempt = None;
             for step in &steps {
-                outcomes.push(step_awaited(&mut tx, step).await?);
+                outcomes.push(step_awaited(&mut tx, step, &mut attempt).await?);
             }
             tx.commit().await?;
             Ok(outcomes)
         }
         Via::Closure => {
             uow.write_command_default(move |write| {
-                let tx = write.transaction_mut();
                 let mut outcomes = Vec::new();
+                let mut attempt = None;
                 for step in &steps {
-                    outcomes.push(step_in_write(tx, step)?);
+                    outcomes.push(step_in_write(write, step, &mut attempt)?);
                 }
                 Ok(Settle::Commit(outcomes))
             })
@@ -124,8 +142,25 @@ fn receipt_of(intent: &IngressEffectIntent) -> Result<EffectReceiptKey, IngressU
 async fn step_awaited(
     tx: &mut IngressUowTransaction<'_>,
     step: &Step,
+    attempt: &mut Option<StreamAttempt>,
 ) -> Result<String, IngressUowError> {
     Ok(match step {
+        Step::Sql { sql } => {
+            tx.transaction_mut().execute(sql, ()).await?;
+            "executed".to_owned()
+        }
+        Step::AssertAdmission { submission } => {
+            assert_admission(tx, submission).await?;
+            "admitted".to_owned()
+        }
+        Step::LockStream { identity } => {
+            *attempt = commit_stream::lock_stream(tx, identity).await?;
+            format!("{attempt:?}")
+        }
+        Step::FinishStream { key } => {
+            commit_stream::finish_stream(tx, attempt.as_ref(), *key).await?;
+            "finished".to_owned()
+        }
         Step::RecordMessage {
             key,
             digest,
@@ -237,10 +272,28 @@ async fn step_awaited(
 }
 
 fn step_in_write(
-    tx: &mut WriteTransaction<'_, '_>,
+    write: &mut IngressWrite<'_, '_, '_>,
     step: &Step,
+    attempt: &mut Option<StreamAttempt>,
 ) -> Result<String, IngressUowError> {
+    let tx = write.transaction_mut();
     Ok(match step {
+        Step::Sql { sql } => {
+            tx.execute(sql, ())?;
+            "executed".to_owned()
+        }
+        Step::AssertAdmission { submission } => {
+            assert_admission_in_write(write, submission)?;
+            "admitted".to_owned()
+        }
+        Step::LockStream { identity } => {
+            *attempt = commit_stream::lock_stream_in_write(tx, identity)?;
+            format!("{attempt:?}")
+        }
+        Step::FinishStream { key } => {
+            commit_stream::finish_stream_in_write(tx, attempt.as_ref(), *key)?;
+            "finished".to_owned()
+        }
         Step::RecordMessage {
             key,
             digest,
@@ -351,4 +404,22 @@ fn step_in_write(
             format!("{pending:?}")
         }
     })
+}
+
+/// What a write closure reads of the unit of work's shared state: whether the
+/// host-grant gate holds an attachment and whether room observation is
+/// enabled.
+pub async fn write_view_for_test(uow: &IngressUnitOfWork) -> Result<(bool, bool), IngressUowError> {
+    uow.write_command_default(|write| {
+        Ok(Settle::Rollback((
+            write.host_grant_attachment().is_some(),
+            write.room_observers_enabled(),
+        )))
+    })
+    .await
+}
+
+/// Enable room observation on `uow`, as binding the room observers does.
+pub fn enable_room_observers_for_test(uow: &IngressUnitOfWork) {
+    uow.enable_room_observations();
 }
