@@ -2,15 +2,17 @@
 use crate::notification_activity::NotificationActivityStore;
 use waddle_xmpp::ingress::IngressEffectIntent;
 
-use super::{IngressUowError, IngressUowTransaction};
+use super::IngressUowError;
+use crate::db::WriteTransaction;
 
 pub(crate) struct ProjectionRepository;
 
 impl ProjectionRepository {
     /// The caller holds the canonical message lock and validates this exact
     /// intent before applying it. A receipt is written in the same transaction.
-    pub(crate) async fn apply(
-        tx: &mut IngressUowTransaction<'_>,
+    /// Runs inside a synchronous write closure.
+    pub(crate) fn apply_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         intent: &IngressEffectIntent,
         accepted_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), IngressUowError> {
@@ -28,9 +30,7 @@ impl ProjectionRepository {
             _ => return Err(IngressUowError::EffectIntentConflict),
         };
         for query in queries {
-            tx.transaction_mut()
-                .execute(&query.sql, query.params)
-                .await?;
+            tx.execute(&query.sql, query.params)?;
         }
         Ok(())
     }

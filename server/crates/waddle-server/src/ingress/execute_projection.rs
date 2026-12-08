@@ -1,18 +1,24 @@
 //! Apply approved local projections and their completion under one canonical lock.
-use crate::ingress::decision::IngressDecision;
+use crate::db::WriteTransaction;
+use crate::ingress::decision::{EffectReceiptKey, IngressDecision};
 use crate::ingress_uow::CarbonReceiptRepository;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{display_chain, DbRetryClass};
 use crate::ingress_uow::{
-    settle_recorded, CanonicalMessageRepository, DeliveryEffectRepository, EffectDeliveryBinding,
-    EffectIntentRepository, EffectReceiptRepository, IngressUowError, ProjectionRepository,
+    settle_recorded_in_write, CanonicalMessageRepository, DeliveryEffectRepository,
+    EffectDeliveryBinding, EffectIntentRepository, EffectReceiptRepository, IngressUowError,
+    ProjectionRepository, Settle,
 };
 use crate::server::routes::interpret::effects::direct::ExternalDirectEffect;
 use crate::server::routes::interpret::effects::{
     EffectOutcome, ExternalEffect, SettledCompletion, SettledOutcome,
 };
 use crate::server::routes::interpret::Deps;
-use waddle_xmpp::ingress::IngressEffectIntent;
+use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
+
+/// How long a command waits for the tenant's writer before it gives up and
+/// never runs: the lock bound these effects' transactions were opened with.
+const WRITER_ACQUISITION: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Sealed inbox refreshes retain their best-effort policy, but their account
 /// audience and committed projection source cannot be rediscovered after h.
@@ -120,16 +126,16 @@ pub(super) async fn execute_sealed_inbox_push(
         None => None,
     };
     let binding = DeliveryKey::inbox_projection(key, owner, (&entry.partner, thread.as_ref()));
-    let mut tx = uow
-        .begin_with_timeouts(
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(250),
-        )
-        .await?;
-    if DeliveryEffectRepository::lookup(&mut tx, binding).await? != Some(key) {
-        return Err(IngressUowError::EffectIntentConflict);
-    }
-    tx.commit().await?;
+    // One write transaction with no await while the writer is held. A binding
+    // that names another message rolls back.
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        if DeliveryEffectRepository::lookup_in_write(write.transaction_mut(), binding)? != Some(key)
+        {
+            return Err(IngressUowError::EffectIntentConflict);
+        }
+        Ok(Settle::Commit(()))
+    })
+    .await?;
     // Keep the original Phase-B result and projection index. No inbox reread,
     // room roster lookup, SM allocation, or new durable sink identity occurs.
     Ok(Some(
@@ -216,21 +222,38 @@ async fn store_projection(
     let key = decision
         .message_key
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-    let mut tx = uow
-        .begin_with_timeouts(
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(250),
-        )
+    let expected = decision.external_receipts.get(index).cloned();
+    // One write transaction with no await while the writer is held. Any error
+    // rolls the projection back with its bindings.
+    let persisted = uow
+        .write_command(WRITER_ACQUISITION, move |write| {
+            let persisted =
+                project_in_write(write.transaction_mut(), key, &evidence, expected.as_deref())?;
+            Ok(Settle::Commit(persisted))
+        })
         .await?;
-    if !CanonicalMessageRepository::lock(&mut tx, key).await? {
+    Ok(SettledOutcome {
+        refusal: None,
+        persisted,
+        completion: SettledCompletion::Complete,
+        detached: None,
+    })
+}
+
+/// Apply each frozen projection that has no receipt yet, then settle the
+/// recorded obligations `evidence` discharges.
+fn project_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    evidence: &[IngressEffectIntent],
+    expected: Option<&[EffectReceiptKey]>,
+) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
+    if !CanonicalMessageRepository::lock_in_write(tx, key)? {
         return Err(IngressUowError::EffectIntentMessageMissing);
     }
-    let recorded = EffectIntentRepository::load(&mut tx, key).await?;
-    let accepted_at = CanonicalMessageRepository::created_at(&mut tx, key).await?;
-    let expected = decision
-        .external_receipts
-        .get(index)
-        .ok_or(IngressUowError::EffectIntentConflict)?;
+    let recorded = EffectIntentRepository::load_in_write(tx, key)?;
+    let accepted_at = CanonicalMessageRepository::created_at_in_write(tx, key)?;
+    let expected = expected.ok_or(IngressUowError::EffectIntentConflict)?;
     if evidence.is_empty()
         || expected.is_empty()
         || expected.iter().any(|receipt| {
@@ -241,26 +264,24 @@ async fn store_projection(
     {
         return Err(IngressUowError::EffectIntentConflict);
     }
-    for intent in &evidence {
+    for intent in evidence {
         let receipt = crate::ingress::receipt_key(intent)?;
         if !recorded.contains(intent) || !expected.contains(&receipt) {
             return Err(IngressUowError::EffectIntentConflict);
         }
         if !matches!(
-            DeliveryEffectRepository::bind_effect(&mut tx, key, &intent.semantic_key()).await?,
+            DeliveryEffectRepository::bind_effect_in_write(tx, key, &intent.semantic_key())?,
             EffectDeliveryBinding::Bound(_)
         ) {
             return Err(IngressUowError::EffectIntentConflict);
         }
-        if !EffectReceiptRepository::contains(
-            &mut tx,
+        if !EffectReceiptRepository::contains_in_write(
+            tx,
             key,
             receipt.kind,
             &receipt.semantic_identity_hash,
-        )
-        .await?
-        {
-            ProjectionRepository::apply(&mut tx, intent, accepted_at).await?;
+        )? {
+            ProjectionRepository::apply_in_write(tx, intent, accepted_at)?;
         }
     }
     #[cfg(test)]
@@ -271,14 +292,7 @@ async fn store_projection(
     {
         return Err(IngressUowError::Timeout);
     }
-    let persisted = settle_recorded(&mut tx, key, &evidence).await?;
-    tx.commit().await?;
-    Ok(SettledOutcome {
-        refusal: None,
-        persisted,
-        completion: SettledCompletion::Complete,
-        detached: None,
-    })
+    settle_recorded_in_write(tx, key, evidence)
 }
 
 #[cfg(test)]

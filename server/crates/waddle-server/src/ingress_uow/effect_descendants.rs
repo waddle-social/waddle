@@ -6,12 +6,14 @@ use crate::ingress_substrate::MessageWriteOutcome;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use waddle_xmpp::ingress::{DeliveryKey, IngressEffectKey, MessageKey};
+use waddle_xmpp::ingress::{DeliveryKey, IngressEffectKey, MessageKey, ProtocolEpoch};
 
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::{Database, Transaction};
+use crate::db::{Database, Transaction, WriteTransaction};
 use crate::ingress_substrate::EnteredTransaction;
-use crate::ingress_substrate::{acquire_epoch_lock_first, supported_protocol_epoch};
+use crate::ingress_substrate::{
+    acquire_epoch_lock_first, acquire_epoch_lock_first_in_write, supported_protocol_epoch,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EffectDescendantRepository;
@@ -74,10 +76,9 @@ impl EffectDescendantRepository {
         message_key: MessageKey,
     ) -> Result<(), IngressUowError> {
         install_epoch_proof(tx).await?;
-        let query = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
         let mut rows = tx
             .query(
-                query,
+                LOCK_NOWAIT_SQL,
                 crate::db_params![message_key.to_storage().to_string()],
             )
             .await
@@ -125,21 +126,43 @@ impl EffectDescendantRepository {
     ) -> Result<EffectDeliveryBinding, IngressUowError> {
         Self::lock_on(tx, message_key).await?;
         ensure_intent(tx, message_key, effect).await?;
-        if matches!(
-            effect,
-            IngressEffectKey::CallSignal(..)
-                | IngressEffectKey::Pin(..)
-                | IngressEffectKey::DmPinMutation(..)
-                | IngressEffectKey::DmCallThreadState(..)
-        ) {
+        if awaits_durable_owner(effect) {
             return Ok(EffectDeliveryBinding::AwaitingDurableOwner);
         }
         let key = DeliveryKey::effect(message_key, effect);
         let outcome = crate::ingress_substrate::record_delivery(tx, key, message_key).await?;
-        if outcome == MessageWriteOutcome::MessageVanished {
+        bound_delivery(key, outcome)
+    }
+
+    /// [`Self::bind_effect`] inside a synchronous write closure: the same
+    /// statements in the same order, with the same refusals.
+    pub(crate) fn bind_effect_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        effect: &IngressEffectKey,
+    ) -> Result<EffectDeliveryBinding, IngressUowError> {
+        install_epoch_proof_in_write(tx)?;
+        let locked = tx
+            .query_one(
+                LOCK_NOWAIT_SQL,
+                crate::db_params![message_key.to_storage().to_string()],
+            )
+            .map_err(canonical_nowait_error)?;
+        if locked.is_none() {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
-        Ok(EffectDeliveryBinding::Bound(key))
+        if tx
+            .query_one(ENSURE_INTENT_SQL, intent_params(message_key, effect))?
+            .is_none()
+        {
+            return Err(IngressUowError::EffectIntentConflict);
+        }
+        if awaits_durable_owner(effect) {
+            return Ok(EffectDeliveryBinding::AwaitingDurableOwner);
+        }
+        let key = DeliveryKey::effect(message_key, effect);
+        let outcome = crate::ingress_substrate::record_delivery_in_write(tx, key, message_key)?;
+        bound_delivery(key, outcome)
     }
 
     pub async fn attach(
@@ -318,6 +341,17 @@ fn identity_hash(effect: &IngressEffectKey) -> [u8; 32] {
 async fn install_epoch_proof(tx: &mut Transaction<'_>) -> Result<(), IngressUowError> {
     bound_raw_transaction(tx).await?;
     let live = acquire_epoch_lock_first(tx).await?;
+    require_supported_epoch(live)
+}
+
+/// [`install_epoch_proof`] inside a synchronous write closure. SQLite has no
+/// per-transaction timeouts to tighten, so the epoch lock is the only step.
+fn install_epoch_proof_in_write(tx: &mut WriteTransaction<'_, '_>) -> Result<(), IngressUowError> {
+    let live = acquire_epoch_lock_first_in_write(tx)?;
+    require_supported_epoch(live)
+}
+
+fn require_supported_epoch(live: ProtocolEpoch) -> Result<(), IngressUowError> {
     let supported = supported_protocol_epoch();
     if live > supported {
         return Err(IngressUowError::EpochUnsupported { live, supported });
@@ -381,19 +415,44 @@ async fn ensure_intent_in_prepared(
     message_key: MessageKey,
     effect: &IngressEffectKey,
 ) -> Result<(), IngressUowError> {
-    let query = "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?";
     let mut rows = tx
-        .query(
-            query,
-            crate::db_params![
-                message_key.to_storage().to_string(),
-                effect.storage_kind(),
-                identity_hash(effect).to_vec()
-            ],
-        )
+        .query(ENSURE_INTENT_SQL, intent_params(message_key, effect))
         .await?;
     if rows.next().await?.is_none() {
         return Err(IngressUowError::EffectIntentConflict);
     }
     Ok(())
+}
+
+const LOCK_NOWAIT_SQL: &str = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
+
+const ENSURE_INTENT_SQL: &str = "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?";
+
+fn intent_params(message_key: MessageKey, effect: &IngressEffectKey) -> Vec<crate::db::Value> {
+    crate::db_params![
+        message_key.to_storage().to_string(),
+        effect.storage_kind(),
+        identity_hash(effect).to_vec()
+    ]
+}
+
+/// Effects whose durable owner records the delivery, not this binding.
+fn awaits_durable_owner(effect: &IngressEffectKey) -> bool {
+    matches!(
+        effect,
+        IngressEffectKey::CallSignal(..)
+            | IngressEffectKey::Pin(..)
+            | IngressEffectKey::DmPinMutation(..)
+            | IngressEffectKey::DmCallThreadState(..)
+    )
+}
+
+fn bound_delivery(
+    key: DeliveryKey,
+    outcome: MessageWriteOutcome,
+) -> Result<EffectDeliveryBinding, IngressUowError> {
+    if outcome == MessageWriteOutcome::MessageVanished {
+        return Err(IngressUowError::EffectIntentMessageMissing);
+    }
+    Ok(EffectDeliveryBinding::Bound(key))
 }
