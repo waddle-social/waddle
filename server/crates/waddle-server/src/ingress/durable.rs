@@ -2,6 +2,8 @@
 use super::decision::EffectReceiptKey;
 use crate::ingress_substrate::EffectReceiptKind;
 use crate::ingress_uow::CapturedRoomSource;
+#[cfg(feature = "test-support")]
+use crate::ingress_uow::IngressWrite;
 use crate::ingress_uow::RoomObservationRepository;
 use crate::ingress_uow::RoomPublication;
 use crate::ingress_uow::{
@@ -13,12 +15,13 @@ use crate::server::routes::interpret::effects::room::DurableRoomEffect;
 use crate::server::routes::interpret::effects::room::PlannedGroupchatNotificationRecovery;
 use crate::server::routes::interpret::effects::{
     AppliedDurableEffects, DurableEffect, DurableOutcome, Effect, ExternalEffect, IngressPlan,
-    PlanEffectDependency, ProjectionRef,
+    PlanEffectDependency, PlannedEffect, ProjectionRef,
 };
 use sha2::{Digest, Sha256};
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
-use waddle_xmpp::mam::MamTxStoreOutcome;
-pub(super) struct AppliedDurable {
+use waddle_xmpp::mam::{ArchivedMessage, MamTxStoreOutcome};
+use waddle_xmpp_core::xep0359::StanzaId;
+pub(crate) struct AppliedDurable {
     pub archives: Vec<(PlanEffectDependency, MamTxStoreOutcome)>,
     pub outcomes: AppliedDurableEffects,
     pub receipts: Vec<EffectReceiptKey>,
@@ -40,25 +43,9 @@ pub(super) fn external_receipts(
 ) -> Result<Vec<Vec<EffectReceiptKey>>, IngressUowError> {
     super::receipts::external_receipts(external, intents)
 }
-pub(super) async fn apply_durable(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-    plan: &IngressPlan,
-    recorded: &[IngressEffectIntent],
-    sender: &jid::BareJid,
-    publication: Option<&RoomPublication>,
-) -> Result<AppliedDurable, IngressUowError> {
-    let mut applied = AppliedDurable {
-        archives: Vec::new(),
-        outcomes: AppliedDurableEffects::default(),
-        receipts: Vec::new(),
-    };
-    let mut completed = Vec::new();
-    // Counter locks precede every durable mutation, in canonical archive order
-    // (RFC 0018 §3.7): the plan's own effect order differs between a message and
-    // its reply, which would otherwise deadlock on the two counter rows.
-    let archives: Vec<jid::BareJid> = plan
-        .plan
+/// The archives whose counter rows the plan's durable effects lock.
+fn archives_to_lock(plan: &IngressPlan) -> Vec<jid::BareJid> {
+    plan.plan
         .iter()
         .filter_map(|planned| match &planned.effect {
             Effect::Durable(DurableEffect::Direct(DurableDirectEffect::ArchiveDirect {
@@ -71,8 +58,126 @@ pub(super) async fn apply_durable(
             })) => Some(archive.clone()),
             _ => None,
         })
-        .collect();
-    MamArchiveRepository::lock_sequences(tx, &archives).await?;
+        .collect()
+}
+
+/// What the effect loop does with one planned durable effect.
+enum Disposition {
+    /// An inbox projection the recorded intents do not name.
+    Skip,
+    /// A retraction discharges this obligation without applying it.
+    Swallowed,
+    Apply,
+}
+
+fn disposition(
+    plan: &IngressPlan,
+    planned: &PlannedEffect,
+    effect: &DurableEffect,
+    archives: &[(PlanEffectDependency, MamTxStoreOutcome)],
+) -> Disposition {
+    if matches!(
+        effect,
+        DurableEffect::Room(DurableRoomEffect::ProjectGroupchatInbox { .. })
+            | DurableEffect::Direct(
+                DurableDirectEffect::ProjectInbox { .. }
+                    | DurableDirectEffect::DmCallThreadProjection { .. }
+                    | DurableDirectEffect::MarkInboxRead { .. }
+            )
+    ) && !plan
+        .intents
+        .iter()
+        .any(|intent| corresponds(effect, intent))
+    {
+        return Disposition::Skip;
+    }
+    let archive_effect = matches!(
+        effect,
+        DurableEffect::Direct(DurableDirectEffect::ArchiveDirect { .. })
+            | DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat { .. })
+    );
+    if !archive_effect && super::suppression::tombstone_swallowed(planned, archives) {
+        // Receipt it too, including intents introduced by a duplicate replan.
+        return Disposition::Swallowed;
+    }
+    Disposition::Apply
+}
+
+/// The room archive effect whose first storing is also captured for
+/// observation, and the correction it names.
+struct ObservedCapture<'a> {
+    correction_target: Option<&'a StanzaId>,
+}
+
+fn observed_capture<'a>(
+    effect: &'a DurableEffect,
+    outcome: &MamTxStoreOutcome,
+    observers_enabled: bool,
+    publication: Option<&RoomPublication>,
+) -> Option<ObservedCapture<'a>> {
+    if !(observers_enabled
+        && matches!(effect, DurableEffect::Room(_))
+        && matches!(outcome, MamTxStoreOutcome::Inserted { .. })
+        && publication.is_none())
+    {
+        return None;
+    }
+    let correction_target = match effect {
+        DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat {
+            correction_target, ..
+        }) => correction_target.as_ref(),
+        _ => None,
+    };
+    Some(ObservedCapture { correction_target })
+}
+
+fn archived_dependency(archive: &jid::BareJid, message: &ArchivedMessage) -> PlanEffectDependency {
+    PlanEffectDependency::AfterArchive {
+        archive: archive.clone(),
+        minted: StanzaId::new(message.id.clone(), archive.clone().into()),
+    }
+}
+
+/// The receipts of every recorded intent the applied effects completed.
+fn completed_receipts(
+    plan: &IngressPlan,
+    completed: &[&DurableEffect],
+) -> Result<Vec<EffectReceiptKey>, IngressUowError> {
+    plan.intents
+        .iter()
+        .filter(|intent| durable_intent_complete(completed, intent))
+        .map(receipt_key)
+        .collect()
+}
+
+fn note_receipt(applied: &mut AppliedDurable, receipt: EffectReceiptKey) {
+    if !applied.receipts.contains(&receipt) {
+        applied.receipts.push(receipt);
+    }
+}
+
+fn empty_applied() -> AppliedDurable {
+    AppliedDurable {
+        archives: Vec::new(),
+        outcomes: AppliedDurableEffects::default(),
+        receipts: Vec::new(),
+    }
+}
+
+pub(crate) async fn apply_durable(
+    tx: &mut IngressUowTransaction<'_>,
+    key: MessageKey,
+    plan: &IngressPlan,
+    recorded: &[IngressEffectIntent],
+    sender: &jid::BareJid,
+    publication: Option<&RoomPublication>,
+) -> Result<AppliedDurable, IngressUowError> {
+    let mut applied = empty_applied();
+    let mut completed = Vec::new();
+    // Counter locks precede every durable mutation, in canonical archive order
+    // (RFC 0018 §3.7): the plan's own effect order differs between a message and
+    // its reply, which would otherwise deadlock on the two counter rows.
+    MamArchiveRepository::lock_sequences(tx, &archives_to_lock(plan)).await?;
     if let Some(publication) = publication {
         if !RoomObservationRepository::assert_publication(tx, publication).await? {
             return Err(IngressUowError::PrincipalAssertionFailed);
@@ -82,31 +187,13 @@ pub(super) async fn apply_durable(
         let Effect::Durable(effect) = &planned.effect else {
             continue;
         };
-        if matches!(
-            effect,
-            DurableEffect::Room(DurableRoomEffect::ProjectGroupchatInbox { .. })
-                | DurableEffect::Direct(
-                    DurableDirectEffect::ProjectInbox { .. }
-                        | DurableDirectEffect::DmCallThreadProjection { .. }
-                        | DurableDirectEffect::MarkInboxRead { .. }
-                )
-        ) && !plan
-            .intents
-            .iter()
-            .any(|intent| corresponds(effect, intent))
-        {
-            continue;
-        }
-        let archive_effect = matches!(
-            effect,
-            DurableEffect::Direct(DurableDirectEffect::ArchiveDirect { .. })
-                | DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat { .. })
-        );
-        if !archive_effect && super::suppression::tombstone_swallowed(planned, &applied.archives) {
-            // Retraction deliberately discharges this obligation without applying
-            // it. Receipt it too, including intents introduced by a duplicate replan.
-            completed.push(effect);
-            continue;
+        match disposition(plan, planned, effect, &applied.archives) {
+            Disposition::Skip => continue,
+            Disposition::Swallowed => {
+                completed.push(effect);
+                continue;
+            }
+            Disposition::Apply => {}
         }
         match effect {
             DurableEffect::Direct(DurableDirectEffect::ArchiveDirect {
@@ -130,18 +217,9 @@ pub(super) async fn apply_durable(
                     &outcome,
                 )
                 .await?;
-                if tx.room_observers_enabled()
-                    && matches!(effect, DurableEffect::Room(_))
-                    && matches!(&outcome, MamTxStoreOutcome::Inserted { .. })
-                    && publication.is_none()
+                if let Some(capture) =
+                    observed_capture(effect, &outcome, tx.room_observers_enabled(), publication)
                 {
-                    let correction_target = match effect {
-                        DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat {
-                            correction_target,
-                            ..
-                        }) => correction_target.as_ref(),
-                        _ => None,
-                    };
                     RoomObservationRepository::capture(
                         tx,
                         CapturedRoomSource {
@@ -151,21 +229,14 @@ pub(super) async fn apply_durable(
                             sender,
                             intents: &plan.intents,
                             observed_at: message.timestamp,
-                            correction_target,
+                            correction_target: capture.correction_target,
                         },
                     )
                     .await?;
                 }
-                applied.archives.push((
-                    PlanEffectDependency::AfterArchive {
-                        archive: archive.clone(),
-                        minted: waddle_xmpp_core::xep0359::StanzaId::new(
-                            message.id.clone(),
-                            archive.clone().into(),
-                        ),
-                    },
-                    outcome,
-                ));
+                applied
+                    .archives
+                    .push((archived_dependency(archive, message), outcome));
             }
             DurableEffect::Direct(DurableDirectEffect::ProjectInbox {
                 owner,
@@ -244,24 +315,203 @@ pub(super) async fn apply_durable(
         }
         completed.push(effect);
     }
-    for intent in &plan.intents {
-        if durable_intent_complete(&completed, intent) {
-            let receipt = receipt_key(intent)?;
-            EffectReceiptRepository::record_receipt(
-                tx,
-                key,
-                receipt.kind,
-                &receipt.semantic_identity_hash,
-            )
-            .await?;
-            if !applied.receipts.contains(&receipt) {
-                applied.receipts.push(receipt);
-            }
-        }
+    for receipt in completed_receipts(plan, &completed)? {
+        EffectReceiptRepository::record_receipt(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )
+        .await?;
+        note_receipt(&mut applied, receipt);
     }
     if let Some(publication) = publication {
         RoomObservationRepository::mark_published(tx, &publication.id, crate::time::now_ms())
             .await?;
+    }
+    Ok(applied)
+}
+
+/// [`apply_durable`] inside a synchronous write closure: the same statements
+/// in the same order, sharing the loop's decisions.
+#[cfg(feature = "test-support")]
+pub(crate) fn apply_durable_in_write(
+    write: &mut IngressWrite<'_, '_, '_>,
+    key: MessageKey,
+    plan: &IngressPlan,
+    recorded: &[IngressEffectIntent],
+    sender: &jid::BareJid,
+    publication: Option<&RoomPublication>,
+) -> Result<AppliedDurable, IngressUowError> {
+    let observers_enabled = write.room_observers_enabled();
+    let tx = write.transaction_mut();
+    let mut applied = empty_applied();
+    let mut completed = Vec::new();
+    MamArchiveRepository::lock_sequences_in_write(tx, &archives_to_lock(plan))?;
+    if let Some(publication) = publication {
+        if !RoomObservationRepository::assert_publication_in_write(tx, publication)? {
+            return Err(IngressUowError::PrincipalAssertionFailed);
+        }
+    }
+    for (index, planned) in plan.plan.iter().enumerate() {
+        let Effect::Durable(effect) = &planned.effect else {
+            continue;
+        };
+        match disposition(plan, planned, effect, &applied.archives) {
+            Disposition::Skip => continue,
+            Disposition::Swallowed => {
+                completed.push(effect);
+                continue;
+            }
+            Disposition::Apply => {}
+        }
+        match effect {
+            DurableEffect::Direct(DurableDirectEffect::ArchiveDirect {
+                archive, message, ..
+            })
+            | DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat {
+                room: archive,
+                message,
+                ..
+            }) => {
+                let expectation =
+                    super::archive_authority::expectation(key, recorded, archive, message);
+                let outcome =
+                    MamArchiveRepository::store_in_write(tx, archive, message, expectation)?;
+                super::archive_authority::finalize_in_write(
+                    tx,
+                    key,
+                    &plan.intents,
+                    archive,
+                    message,
+                    &outcome,
+                )?;
+                if let Some(capture) =
+                    observed_capture(effect, &outcome, observers_enabled, publication)
+                {
+                    RoomObservationRepository::capture_in_write(
+                        tx,
+                        CapturedRoomSource {
+                            key,
+                            room: archive,
+                            message: &plan.sanitized_message,
+                            sender,
+                            intents: &plan.intents,
+                            observed_at: message.timestamp,
+                            correction_target: capture.correction_target,
+                        },
+                    )?;
+                }
+                applied
+                    .archives
+                    .push((archived_dependency(archive, message), outcome));
+            }
+            DurableEffect::Direct(DurableDirectEffect::ProjectInbox {
+                owner,
+                entry,
+                increment_unread,
+            }) => {
+                let entry = InboxRepository::apply_once_in_write(
+                    tx,
+                    key,
+                    owner,
+                    *entry.clone(),
+                    *increment_unread,
+                )?;
+                applied
+                    .outcomes
+                    .insert(ProjectionRef(index), DurableOutcome::Inbox(entry));
+            }
+            DurableEffect::Room(DurableRoomEffect::ProjectGroupchatInbox {
+                owner,
+                entry,
+                is_recipient,
+                recovery,
+                ..
+            }) => {
+                let entry = match recovery.as_ref() {
+                    Some(recovery)
+                        if !recovery_completed_in_write(tx, key, recovery, recorded)? =>
+                    {
+                        InboxRepository::upsert_with_groupchat_notification_recovery_in_write(
+                            tx,
+                            key,
+                            owner,
+                            *entry.clone(),
+                            *is_recipient,
+                            recovery.clone(),
+                        )?
+                    }
+                    _ => InboxRepository::apply_once_in_write(
+                        tx,
+                        key,
+                        owner,
+                        *entry.clone(),
+                        *is_recipient,
+                    )?,
+                };
+                applied
+                    .outcomes
+                    .insert(ProjectionRef(index), DurableOutcome::Inbox(entry));
+            }
+            DurableEffect::Direct(DurableDirectEffect::MarkInboxRead {
+                owner,
+                channel,
+                thread,
+                through,
+            }) => {
+                if let Some(entry) = InboxRepository::mark_read_in_write(
+                    tx,
+                    key,
+                    owner,
+                    channel,
+                    thread.as_ref(),
+                    *through,
+                )? {
+                    applied
+                        .outcomes
+                        .insert(ProjectionRef(index), DurableOutcome::Inbox(entry));
+                }
+            }
+            DurableEffect::Direct(DurableDirectEffect::RetractionTombstone {
+                archive,
+                target,
+                tombstone,
+            }) => {
+                MamArchiveRepository::replace_with_tombstone_in_write(
+                    tx, archive, target, tombstone,
+                )?;
+                if observers_enabled {
+                    RoomObservationRepository::retract_in_write(
+                        tx,
+                        archive,
+                        target,
+                        crate::time::now_ms(),
+                    )?;
+                }
+            }
+            DurableEffect::Direct(DurableDirectEffect::DmCallThreadProjection {
+                owner,
+                mutation,
+            }) => InboxRepository::apply_call_thread_in_write(tx, key, owner, mutation)?,
+        }
+        completed.push(effect);
+    }
+    for receipt in completed_receipts(plan, &completed)? {
+        EffectReceiptRepository::record_receipt_in_write(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )?;
+        note_receipt(&mut applied, receipt);
+    }
+    if let Some(publication) = publication {
+        RoomObservationRepository::mark_published_in_write(
+            tx,
+            &publication.id,
+            crate::time::now_ms(),
+        )?;
     }
     Ok(applied)
 }

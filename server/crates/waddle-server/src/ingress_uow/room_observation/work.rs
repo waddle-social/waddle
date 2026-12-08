@@ -227,16 +227,28 @@ pub(super) async fn lock_canonical_keys(
     tx: &mut IngressUowTransaction<'_>,
     keys: &[MessageKey],
 ) -> Result<(), ObservationError> {
+    for key in canonical_order(keys) {
+        canonical_lock_outcome(EffectDescendantRepository::lock_nowait(tx, key).await)?;
+    }
+    Ok(())
+}
+
+/// The keys in the stable order their canonical rows are locked.
+pub(super) fn canonical_order(keys: &[MessageKey]) -> Vec<MessageKey> {
     let mut keys = keys.to_vec();
     keys.sort_by_key(MessageKey::to_storage);
     keys.dedup();
-    for key in keys {
-        match EffectDescendantRepository::lock_nowait(tx, key).await {
-            Ok(()) | Err(IngressUowError::EffectIntentMessageMissing) => {}
-            Err(error) => return Err(error.into()),
-        }
+    keys
+}
+
+/// A root may outlive its canonical row, so a missing row is not a refusal.
+pub(super) fn canonical_lock_outcome(
+    locked: Result<(), IngressUowError>,
+) -> Result<(), ObservationError> {
+    match locked {
+        Ok(()) | Err(IngressUowError::EffectIntentMessageMissing) => Ok(()),
+        Err(error) => Err(error.into()),
     }
-    Ok(())
 }
 
 async fn current_work(
