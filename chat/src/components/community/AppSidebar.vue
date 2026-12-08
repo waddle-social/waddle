@@ -163,36 +163,11 @@ const entries = computed(() =>
 const serverGroups = computed(() => {
   const own = selfDomain.value;
   const byDomain = new Map<string, { domain: string; own: boolean; entries: typeof entries.value }>();
-  const loose = new Map<string, typeof entries.value>();
   for (const entry of entries.value) {
     const domain = entry.origin ?? own;
     const group = byDomain.get(domain) ?? { domain, own: entry.origin === null, entries: [] };
-    if (entry.kind === "room") loose.set(domain, [...(loose.get(domain) ?? []), entry]);
-    else group.entries.push(entry);
+    group.entries.push(entry);
     byDomain.set(domain, group);
-  }
-  // Rooms no Space lists sit under a "Channels" category, so every channel has a Space title above it.
-  for (const [domain, rooms] of loose) {
-    const group = byDomain.get(domain)!;
-    const id = `channels:${domain}`;
-    const rows = rooms.map((entry) => (entry.kind === "room" ? entry.room : null)).filter((row) => row !== null);
-    const open = !ui.collapsedSpaceGroupIds.value.has(id);
-    group.entries.push({
-      kind: "space",
-      id,
-      spaceId: null,
-      name: "Channels",
-      origin: rooms[0]!.origin,
-      ambiguous: false,
-      channels: [],
-      title: undefined,
-      spokenOrigin: "",
-      rooms: rows,
-      open,
-      containsCurrent: !open && rows.some((row) => row.current),
-      unread: open ? 0 : rows.reduce((sum, row) => sum + row.unread, 0),
-      mentions: open ? 0 : rows.reduce((sum, row) => sum + row.mentions, 0),
-    } as (typeof entries.value)[number]);
   }
   return [...byDomain.values()].sort((a, b) => Number(b.own) - Number(a.own) || a.domain.localeCompare(b.domain));
 });
@@ -227,7 +202,10 @@ function serverName(domain: string): string | null {
 watch(
   () => serverGroups.value.map((group) => group.domain),
   (domains) => {
-    for (const domain of domains) void remoteCommunities.loadServerName(domain);
+    for (const domain of domains) {
+      void remoteCommunities.loadServerName(domain);
+      if (domain !== selfDomain.value) void remoteCommunities.loadServerSpaces(domain);
+    }
   },
   { immediate: true },
 );
@@ -627,6 +605,19 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
           </a>
         </div>
+        <a
+          v-if="entry.kind === 'room'"
+          :href="entry.room.href"
+          :class="rowClass"
+          :aria-current="entry.room.current ? 'page' : undefined"
+          :data-unread="entry.room.unread > 0 || entry.room.mentions > 0 ? '' : undefined"
+          @click="follow($event, () => selectChannel(entry.room.channel.id))"
+        >
+          <span :class="whoClass" aria-hidden="true" />
+          <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}</span></span>
+          <template v-if="entry.room.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.room.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.room.mentions) }}</span></template>
+          <template v-else-if="entry.room.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.room.unread }}</span><span :class="srOnlyClass">, {{ `${entry.room.unread} unread` }}</span></template>
+        </a>
       </template>
       </section>
 

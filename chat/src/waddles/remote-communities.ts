@@ -222,6 +222,8 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
   const spaces = ref<RemoteSpaceEntry[]>([]);
   /** Each server's advertised name by domain; `null` once asked and it has none. */
   const serverNames = ref<Record<string, string | null>>({});
+  /** The Spaces each server lists for its own rooms, read to place rooms the user joined one by one. Not followed. */
+  const serverSpaces = ref<Record<string, RemoteSidebarSpace[] | null>>({});
   const isLoading = ref(false);
   const loadFailure = ref<RemoteFailure | null>(null);
   const joinedRoomKeys = ref<Set<string>>(new Set());
@@ -281,6 +283,32 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
       serverNames.value = { ...serverNames.value, [domain]: name };
     } catch {
       // Unreachable or refusing servers are shown by domain.
+    }
+  }
+
+  /**
+   * Reads which Spaces `domain` lists its rooms under, once, so a room joined
+   * on its own still shows under its real Space. Display only: nothing is
+   * followed or subscribed. A server that cannot be read leaves its rooms ungrouped.
+   */
+  async function loadServerSpaces(domain: string): Promise<void> {
+    const xmpp = raw();
+    if (!xmpp || domain in serverSpaces.value) return;
+    serverSpaces.value = { ...serverSpaces.value, [domain]: null };
+    try {
+      const listing = await browseServer(xmpp, domain);
+      const found = listing.spaces
+        .filter((space) => space.rooms !== null)
+        .map((space) => ({
+          key: `listed:${space.serviceJid}:${space.node}`,
+          serviceJid: space.serviceJid,
+          node: space.node,
+          name: space.title,
+          roomJids: (space.rooms ?? []).filter((room) => room.hosted).map((room) => room.roomJid),
+        }));
+      serverSpaces.value = { ...serverSpaces.value, [domain]: found };
+    } catch {
+      // The rooms stay ungrouped; the next session asks again.
     }
   }
 
@@ -1375,7 +1403,16 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     ...(content?.bannerUrl ? { bannerUrl: content.bannerUrl } : {}),
   });
 
-  const sidebarSpaces = computed<RemoteSidebarSpace[]>(() =>
+  const sidebarSpaces = computed<RemoteSidebarSpace[]>(() => {
+    const followed = followedSidebarSpaces.value;
+    const known = new Set(followed.map((space) => `${space.serviceJid}:${space.node}`));
+    const listed = Object.values(serverSpaces.value)
+      .flatMap((found) => found ?? [])
+      .filter((space) => !known.has(`${space.serviceJid}:${space.node}`) && space.roomJids.length > 0);
+    return [...followed, ...listed];
+  });
+
+  const followedSidebarSpaces = computed<RemoteSidebarSpace[]>(() =>
     syncRecords.value.map((record) => ({
       key: record.key,
       serviceJid: record.serviceJid,
@@ -1686,6 +1723,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     browse.value = { state: "idle" };
     addProgress.value = { state: "idle" };
     syncRecords.value = [];
+    serverSpaces.value = {};
     rooms.value = [];
     spaces.value = [];
     joinedRoomKeys.value = new Set();
@@ -1738,6 +1776,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     servers,
     sidebarSpaces,
     serverNames,
+    loadServerSpaces,
     loadServerName,
     rooms: sortedRooms,
     spaces: sortedSpaces,
