@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
-import { computed, useId } from "vue";
+import { computed, ref, useId } from "vue";
+import { resolveActiveServer } from "@/lib/servers-view-preference";
+import { useServersView } from "@/preferences/servers-view";
 import {
   CalendarDays,
   ChevronRight,
@@ -151,11 +153,41 @@ const entries = computed(() =>
   }),
 );
 
-/** A stable tint per space, so neighbouring spaces are told apart at a glance. */
-function spaceTint(name: string): 1 | 2 | 3 | 4 | 5 | 6 {
-  let hash = 0;
-  for (const char of name.toLowerCase()) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return ((hash % 6) + 1) as 1 | 2 | 3 | 4 | 5 | 6;
+/** Spaces and rooms grouped under the server they are on: this account's own first, then others by domain. */
+const serverGroups = computed(() => {
+  const own = selfDomain.value;
+  const byDomain = new Map<string, { domain: string; own: boolean; entries: typeof entries.value }>();
+  for (const entry of entries.value) {
+    const domain = entry.origin ?? own;
+    const group = byDomain.get(domain) ?? { domain, own: entry.origin === null, entries: [] };
+    group.entries.push(entry);
+    byDomain.set(domain, group);
+  }
+  return [...byDomain.values()].sort((a, b) => Number(b.own) - Number(a.own) || a.domain.localeCompare(b.domain));
+});
+
+const { view: serversView, activeServer, setActiveServer } = useServersView();
+const isolated = computed(() => serversView.value === "isolated");
+const switcherOpen = ref(false);
+
+/** In the isolated view, the one server whose spaces and rooms are listed. */
+const shownServer = computed(() =>
+  resolveActiveServer(activeServer.value, serverGroups.value.map((group) => group.domain), selfDomain.value),
+);
+const visibleServerGroups = computed(() =>
+  isolated.value ? serverGroups.value.filter((group) => group.domain === shownServer.value) : serverGroups.value,
+);
+/** Servers with a room needing attention, other than the one shown. */
+const elsewhere = computed(() => {
+  if (!isolated.value) return 0;
+  return serverGroups.value
+    .filter((group) => group.domain !== shownServer.value)
+    .reduce((sum, group) => sum + group.entries.reduce((n, entry) => n + (entry.kind === "room" ? entry.room.unread : entry.rooms.reduce((m, row) => m + row.unread, 0)), 0), 0);
+});
+
+function chooseServer(domain: string) {
+  setActiveServer(domain);
+  switcherOpen.value = false;
 }
 
 function toggleSpace(id: string) {
@@ -273,20 +305,35 @@ const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 
 const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" } }));
 const viewRowClass = cx(rowClass, css({ color: "fg" }));
 // Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
-const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "2.5", _first: { marginTop: 0 } }));
+// Server, then space, then channel. The server is the strongest title; a space is a category title over its channels.
+const serverClass = css({ display: "flex", flexDirection: "column", gap: "0.5", marginTop: "5", _first: { marginTop: "1" } });
+const serverHeadClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "0.5",
+  padding: "{spacing.2.5} {spacing.3}",
+  border: "1px solid {colors.border}",
+  borderRadius: "control",
+  bg: "surface",
+  minWidth: 0,
+  "& strong": { font: "800 18px/1.15 {fonts.display}", letterSpacing: "-0.015em", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  "& small": { font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" },
+});
+const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "1.5" }));
 const spaceToggleClass = cx(room(), css({
   flex: 1,
   minWidth: 0,
-  gap: "1.5",
+  gap: "2",
   paddingInlineStart: "1.5",
   color: "fg",
-  minHeight: "44px",
   textAlign: "left",
   cursor: "pointer",
-  "& .wd-room__name": { display: "flex", flexDirection: "column", gap: "0", font: "800 15px/1.2 {fonts.display}", letterSpacing: "-0.01em" },
+  "& .wd-room__name": { flex: "none", maxWidth: "70%", font: "700 13px/1.3 {fonts.body}", letterSpacing: "0.01em", color: "fg" },
   // A collapsed space holding the open room stands in for it.
   "&[data-contains-current]": { bg: "state.selected" },
 }));
+const spaceRuleClass = css({ flex: 1, height: "1px", bg: "border", minWidth: "2" });
+const spaceCountClass = css({ flex: "none", font: "500 11px/1 {fonts.mono}", color: "fg.muted" });
 // A room outside any space lines up with a space row: a chevron-wide gap, then its icon in an avatar-wide slot.
 const topRoomClass = cx(rowClass, css({ gap: "1.5", paddingInlineStart: "1.5" }));
 const chevronSlotClass = css({ width: "16px", flex: "none" });
@@ -305,17 +352,7 @@ const addRoomClass = css({
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-// A space's rooms hang off a rule under its tile, so each space reads as one group.
-const spaceRoomsClass = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: "0.5",
-  marginInlineStart: "{spacing.5}",
-  paddingInlineStart: "{spacing.2}",
-  borderInlineStart: "2px solid {colors.border}",
-  "& > a": { paddingInlineStart: "2" },
-});
-const spaceHostClass = css({ font: "400 11px/1.3 {fonts.mono}", letterSpacing: "0", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "7" } });
 const markWrapClass = css({ position: "relative", display: "inline-flex", flex: "none" });
 // Federation marker on a remote space's or room's icon, like RemoteMark on people.
 const originMarkClass = css({
@@ -333,6 +370,29 @@ const originMarkClass = css({
 });
 const originTextClass = css({ flex: "none", maxWidth: "45%", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const srOnlyClass = css({ srOnly: true });
+const switcherClass = css({
+  display: "flex",
+  flexDirection: "column",
+  margin: "{spacing.1} {spacing.2.5}",
+  border: "1px solid {colors.border.soft}",
+  borderRadius: "10px",
+  overflow: "hidden",
+});
+const switcherItemClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  padding: "{spacing.2} {spacing.3}",
+  border: 0,
+  bg: "transparent",
+  color: "fg",
+  font: "600 14px/1.3 {fonts.body}",
+  textAlign: "start",
+  cursor: "pointer",
+  "&[aria-current='true']": { bg: "bg.rail" },
+  "& small": { marginInlineStart: "auto", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" },
+});
+const elsewhereClass = css({ margin: "{spacing.1} {spacing.3}", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" });
 const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "12", fontSize: "sm", color: "fg.muted" });
 const emptySpaceActionClass = css({ padding: 0, border: 0, bg: "transparent", color: "fg", font: "inherit", textDecoration: "underline", cursor: "pointer" });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
@@ -360,12 +420,38 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         @click="go(openHome)"
       >
         <span :class="markClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
-        <span :class="communityNameClass">{{ communityName }}</span>
+        <span :class="communityNameClass">{{ isolated ? shownServer : communityName }}</span>
+      </button>
+      <button
+        v-if="isolated && serverGroups.length > 1"
+        type="button"
+        :class="iconbtn()"
+        aria-label="Switch server"
+        aria-haspopup="true"
+        :aria-expanded="switcherOpen"
+        @click="switcherOpen = !switcherOpen"
+      >
+        <ChevronRight aria-hidden="true" />
       </button>
       <button type="button" :class="iconbtn()" aria-label="New message" @click="ui.showNewDm.value = true">
         <SquarePen aria-hidden="true" />
       </button>
     </div>
+    <div v-if="isolated && switcherOpen" :class="switcherClass" role="menu" aria-label="Servers">
+      <button
+        v-for="server in serverGroups"
+        :key="server.domain"
+        type="button"
+        role="menuitemradio"
+        :aria-checked="server.domain === shownServer"
+        :aria-current="server.domain === shownServer ? 'true' : undefined"
+        :class="switcherItemClass"
+        @click="chooseServer(server.domain)"
+      >
+        {{ server.domain }}<small>{{ server.own ? "your server" : "remote" }}</small>
+      </button>
+    </div>
+    <p v-if="elsewhere > 0" :class="elsewhereClass">{{ elsewhere }} unread on other servers</p>
     <div :class="jumpWrapClass">
       <button
         type="button"
@@ -408,7 +494,12 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         </a>
       </div>
       <p v-if="entries.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
-      <template v-for="entry in entries" :key="entry.id">
+      <section v-for="server in visibleServerGroups" :key="server.domain" :class="serverClass" :aria-label="server.domain">
+      <div :class="serverHeadClass">
+        <strong>{{ server.domain }}</strong>
+        <small>{{ server.own ? "your server" : "remote" }}</small>
+      </div>
+      <template v-for="entry in server.entries" :key="entry.id">
         <div v-if="entry.kind === 'space'" :class="spaceRowClass">
           <button
             type="button"
@@ -420,11 +511,9 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             @click="toggleSpace(entry.id)"
           >
             <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
-            <span :class="markWrapClass" :title="entry.title" aria-hidden="true">
-              <span :class="avatar({ space: true, tint: spaceTint(entry.name) })">{{ entry.name.slice(0, 1).toUpperCase() }}</span>
-              <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
-            </span>
-            <span class="wd-room__name">{{ entry.name }}<span v-if="entry.origin" :class="spaceHostClass" aria-hidden="true">{{ entry.origin }}</span><span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
+            <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
+            <span :class="spaceRuleClass" aria-hidden="true" />
+            <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length }}</span>
             <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>
@@ -482,6 +571,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           <template v-else-if="entry.room.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.room.unread }}</span><span :class="srOnlyClass">, {{ `${entry.room.unread} unread` }}</span></template>
         </a>
       </template>
+      </section>
 
       <div :class="sectionClass"><h2>Direct messages</h2></div>
       <p v-if="dms.length === 0 && groupDms.length === 0" :class="emptyClass">No conversations yet.</p>

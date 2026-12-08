@@ -743,6 +743,74 @@ fn guest_answer(to: &str) -> Option<&'static str> {
     }
 }
 
+/// XEP-0045 §9.5: the member list names each absent member by the nick it
+/// would sit under. An account of another tenant always sits under its
+/// bare JID (§7.2.9), so two members with one localpart never share a
+/// label; an absent account of the room's tenant picks its own at join.
+#[tokio::test]
+async fn the_member_list_names_another_tenants_absent_member_by_bare_jid() {
+    const NS_MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
+    let server = Server::start().await;
+    server.owner(TENANT, "bob").await;
+    server.register(TENANT, "carol").await;
+    server.register("example.com", "carol").await;
+    let mut bob = server.tenant_client("bob", "desk").await;
+    let own = bob.join(ROOM, "bob").await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
+    let admin = |items: Vec<Element>| {
+        Element::builder("query", NS_MUC_ADMIN)
+            .append_all(items)
+            .build()
+    };
+    let item = |jid: Option<&str>| {
+        let item = Element::builder("item", NS_MUC_ADMIN).attr(attr!("affiliation"), "member");
+        match jid {
+            Some(jid) => item.attr(attr!("jid"), jid).build(),
+            None => item.build(),
+        }
+    };
+    let granted = bob
+        .iq(
+            "set",
+            Some(ROOM),
+            "grant",
+            admin(vec![
+                item(Some("carol@rawkode.chat")),
+                item(Some("carol@example.com")),
+            ]),
+        )
+        .await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+
+    let listed = bob
+        .iq("get", Some(ROOM), "members", admin(vec![item(None)]))
+        .await;
+    assert_eq!(listed.attr("type"), Some("result"), "{listed:?}");
+    let mut nicks: Vec<(String, Option<String>)> = listed
+        .get_child("query", NS_MUC_ADMIN)
+        .into_iter()
+        .flat_map(Element::children)
+        .filter_map(|item| {
+            Some((
+                item.attr("jid")?.to_owned(),
+                item.attr("nick").map(str::to_owned),
+            ))
+        })
+        .collect();
+    nicks.sort();
+    assert_eq!(
+        nicks,
+        [
+            (
+                "carol@example.com".to_owned(),
+                Some("carol@example.com".to_owned())
+            ),
+            ("carol@rawkode.chat".to_owned(), None),
+        ],
+        "{listed:?}"
+    );
+}
+
 /// A personal mention of an account of the room's tenant that is not in an
 /// open room gives that account an inbox row, read at its own tenant, and
 /// the reflected message keeps the XEP-0372 reference to its address.

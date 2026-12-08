@@ -1376,6 +1376,46 @@ pub(super) async fn answer_admin_list_get(
     evidence: &PrincipalEvidence,
     query: &waddle_xmpp::muc::AdminQuery,
 ) -> AdminListAnswer {
+    match admin_list_get(state, room_actor, sender_jid, evidence, query).await {
+        AdminListAnswer::Affiliations(entries) => {
+            AdminListAnswer::Affiliations(with_seat_nicks(state, &query.room_jid, entries))
+        }
+        answer => answer,
+    }
+}
+
+/// XEP-0045 §9.5: an affiliation list SHOULD carry each non-outcast's
+/// `nick`. A joined user's comes from its seat. An absent account of
+/// another domain than the room's tenant is always seated under its bare
+/// JID (§7.2.9), so the list names it so too, and clients never have to
+/// guess which of two equal localparts is which. An absent account of the
+/// room's tenant picks its own nick at join, so it stays unnamed.
+fn with_seat_nicks(
+    state: &WebSocketState,
+    room: &BareJid,
+    entries: Vec<waddle_xmpp::muc::AdminAffiliationEntry>,
+) -> Vec<waddle_xmpp::muc::AdminAffiliationEntry> {
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            if entry.nick.is_none()
+                && entry.affiliation != Affiliation::Outcast
+                && !state.is_room_tenant_account(room.domain(), entry.jid.domain())
+            {
+                entry.nick = Some(entry.jid.to_string());
+            }
+            entry
+        })
+        .collect()
+}
+
+async fn admin_list_get(
+    state: &WebSocketState,
+    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
+    sender_jid: &FullJid,
+    evidence: &PrincipalEvidence,
+    query: &waddle_xmpp::muc::AdminQuery,
+) -> AdminListAnswer {
     use crate::permissions::host_grant::RoomGate;
     match super::muc_admin_host_grant::managed_room(state, &query.room_jid).await {
         RoomGate::Unmanaged => {}

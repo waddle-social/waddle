@@ -1,7 +1,6 @@
 package social.waddle.android.feature.rooms
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,13 +34,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -169,7 +165,9 @@ fun RoomsContent(
     )
     val needle = query.trim()
     val visible = if (needle.isEmpty()) ordered else ordered.filter { it.name.contains(needle, ignoreCase = true) }
-    val listItems = remember(visible, state.followed) { roomListItemsOf(groupRooms(visible, state.followed)) }
+    val listItems = remember(visible, state.followed, state.homeDomain) {
+        roomListItemsOf(groupRooms(visible, state.followed), state.homeDomain)
+    }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(
@@ -207,10 +205,19 @@ fun RoomsContent(
             // a room (or the server's other rooms).
             else -> items(items = listItems, key = RoomListItem::key, contentType = { it::class }) { item ->
                 when (item) {
-                    is RoomListItem.GroupHeading -> SpaceGroupHeader(
+                    is RoomListItem.ServerHeading -> ServerHeader(
+                        domain = item.domain,
+                        own = item.own,
+                        modifier = Modifier.padding(top = Waddle.space.xl),
+                    )
+                    is RoomListItem.GroupHeading -> SpaceTitle(
                         name = item.name ?: stringResource(R.string.rooms_group_other),
-                        host = item.host,
-                        modifier = Modifier.padding(top = Waddle.space.lg, bottom = Waddle.space.xs),
+                        count = item.count,
+                        modifier = Modifier.padding(
+                            top = Waddle.space.md,
+                            bottom = Waddle.space.xs,
+                            start = Waddle.space.xs,
+                        ),
                     )
                     is RoomListItem.Row -> Column(
                         Modifier

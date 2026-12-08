@@ -117,7 +117,7 @@ export class MucAdmin {
           const entries: MemberSummary[] = [];
           for (const item of result ?? []) {
             if (!item.jid) continue;
-            entries.push({ jid: item.jid, username: jidLocalpart(item.jid), affiliation, joined_at: "" });
+            entries.push({ jid: item.jid, username: item.nick?.trim() || jidLocalpart(item.jid), affiliation, joined_at: "" });
           }
           return { ok: true as const, entries };
         } catch (error) {

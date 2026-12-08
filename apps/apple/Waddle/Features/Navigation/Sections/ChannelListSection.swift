@@ -16,14 +16,18 @@ struct ChannelListSection: View {
         if homeChannels.isEmpty && servers.isEmpty && !isSearching {
             emptyContent
         }
+        if !homeChannels.isEmpty && !servers.isEmpty {
+            ServerHeading(domain: session.account.jid.domain, own: true)
+        }
         ForEach(homeChannels) { channel in
             ChannelNavigationRow(channel: channel, style: .phone)
         }
         ForEach(servers) { server in
+            ServerHeading(domain: server.domain, own: false)
             ForEach(server.groups) { group in
-                SpaceGroupTitle(name: group.title, host: server.domain)
-                    .padding(.leading, Theme.Spacing.m)
-                    .navigationListRow(top: Theme.Spacing.l)
+                SpaceCategoryTitle(name: group.title, count: group.rooms.count)
+                    .padding(.horizontal, Theme.Spacing.m)
+                    .navigationListRow(top: Theme.Spacing.m)
                 ForEach(group.rooms) { room in
                     ChannelNavigationRow(channel: room.channel, style: .phone)
                 }

@@ -30,6 +30,8 @@ data class RoomsUiState(
     val settled: Boolean = false,
     /** The Spaces on other servers this account follows: remote rooms group under them. */
     val followed: List<FollowedSpaceView> = emptyList(),
+    /** This account's own server, headed above its rooms; `null` until the session is known. */
+    val homeDomain: String? = null,
 )
 
 /** Where "Join a room on another server" stands. */
@@ -62,7 +64,12 @@ class RoomsViewModel(
         topologySettledFlow(sessionManager),
         sessionManager.followedSpaces,
     ) { rooms, settled, followed ->
-        RoomsUiState(rooms = rooms.sortedWith(RoomActivityOrder), settled = settled, followed = followed)
+        RoomsUiState(
+            rooms = rooms.sortedWith(RoomActivityOrder),
+            settled = settled,
+            followed = followed,
+            homeDomain = accountDomain,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoomsUiState())
 
     /**
