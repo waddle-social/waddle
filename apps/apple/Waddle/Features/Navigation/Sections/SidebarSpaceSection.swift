@@ -10,8 +10,10 @@ struct SidebarSpaceSection: View {
     let createRoom: (() -> Void)?
 
     var body: some View {
-        header
-        if isExpanded {
+        if group.hasTitle {
+            header
+        }
+        if isExpanded || !group.hasTitle {
             if let bannerURL = group.bannerURL {
                 SpaceBanner(url: bannerURL)
                     .navigationListRow(top: Theme.Spacing.xxs)

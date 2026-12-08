@@ -159,6 +159,7 @@ struct RemoteServersTests {
         #expect(waddle.groups.map(\.title) == ["General", "Channels"])
         #expect(waddle.groups.map { $0.rooms.map(\.channel.name) } == [["chat"], ["dev"]])
         #expect(waddle.groups.map(\.id) == [.remoteSpace(server: "waddle.social", key: general.key), .remoteRooms(server: "waddle.social")])
+        #expect(waddle.groups.map(\.hasTitle) == [true, false])
         #expect(waddle.roomCount == 2)
         #expect(grouped.servers.first?.groups.map(\.title) == ["Channels"])
     }

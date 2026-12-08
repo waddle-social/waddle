@@ -47,6 +47,9 @@ public struct SidebarRoomGroups: Sendable {
             return space.map { .space($0.id) } ?? .standalone
         }
         public var title: String { remote?.name ?? space?.name ?? "Standalone rooms" }
+        /// Whether the group is a real Space. Rooms of another server that no
+        /// Space lists sit under the server with no heading of their own.
+        public var hasTitle: Bool { remote.map { $0.spaceKey != nil } ?? true }
     }
 
     /// One other server and its groups: a group per followed Space, then the
