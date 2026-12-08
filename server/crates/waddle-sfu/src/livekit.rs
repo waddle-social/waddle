@@ -23,7 +23,9 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use dashmap::DashMap;
-use futures::{stream, stream::FuturesUnordered, StreamExt};
+use futures::stream;
+use futures::stream::FuturesUnordered;
+use futures::StreamExt;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, Semaphore};
 use waddle_xmpp_core::OccupancySessionGeneration;
