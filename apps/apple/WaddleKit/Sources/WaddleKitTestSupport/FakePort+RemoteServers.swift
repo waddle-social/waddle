@@ -24,6 +24,9 @@ final class FakeRemoteServers {
     var removalOutcome = RemoteRemovalOutcome(unfollowed: [], unsubscribeFailed: [], removed: [], failed: [])
     var followed: [FollowedRemoteSpace] = []
     var followedLookups = 0
+    /// What a server calls itself, by domain; one not scripted names none.
+    var serverNames: [String: String] = [:]
+    var nameLookups: [String] = []
 
     fileprivate func write(_ write: Write) throws {
         writes.append(write)
@@ -35,6 +38,11 @@ extension FakePort {
     func browseServer(domain: String) async throws -> RemoteServerListing {
         remoteServers.browsed.append(domain)
         return try (remoteServers.listings[domain] ?? .failure(RemoteServerRefusal(condition: "remote-server-not-found"))).get()
+    }
+
+    func serverName(domain: String) async -> String? {
+        remoteServers.nameLookups.append(domain)
+        return remoteServers.serverNames[domain]
     }
 
     func addChannel(_ room: BareJID, name: String?) async throws {

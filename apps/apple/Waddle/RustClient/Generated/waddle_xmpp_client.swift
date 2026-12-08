@@ -938,6 +938,14 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func submitExtensionCommandForm(serviceJid: String, node: String, sessionId: String?, fields: [WaddleExtensionFormField], action: WaddleAdhocAction, roomJid: String?) async throws  -> WaddleExtensionCommandResult
 
     /**
+     * The name a server gives itself: the `server/im` identity name on
+     * `domain`'s disco#info (XEP-0030). `None` when not connected, the
+     * lookup fails, or the server names no identity, so a host shows the
+     * bare domain instead.
+     */
+    func serverDisplayName(domain: String) async  -> String?
+
+    /**
      * Whether the account's own domain advertises `urn:waddle:s2s:0` on
      * disco#info: this account can join rooms on at least one other
      * server. `false` when not connected or when the lookup fails, so a
@@ -2923,6 +2931,30 @@ open func submitExtensionCommandForm(serviceJid: String, node: String, sessionId
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeWaddleExtensionCommandResult_lift,
             errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * The name a server gives itself: the `server/im` identity name on
+     * `domain`'s disco#info (XEP-0030). `None` when not connected, the
+     * lookup fails, or the server names no identity, so a host shows the
+     * bare domain instead.
+     */
+open func serverDisplayName(domain: String)async  -> String?  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_server_display_name(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(domain)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionString.lift,
+            errorHandler: nil
+
         )
 }
 
@@ -26060,6 +26092,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_server_display_name() != 34487) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_supports_remote_rooms() != 12729) {

@@ -7,6 +7,19 @@ extension SessionCoordinator {
         remoteServers.replace(with: spaces)
     }
 
+    /// The name `domain` gives itself, once read; nil until then or when it names none.
+    public func serverName(for domain: String) -> String? {
+        remoteServers.names[domain]
+    }
+
+    /// Reads the name `domain` gives itself (disco#info) unless held already.
+    /// A server that names none, or does not answer, keeps showing its domain.
+    public func loadServerName(for domain: String) async {
+        guard remoteServers.names[domain] == nil else { return }
+        guard let name = await port.serverName(domain: domain), !isStopped, !Task.isCancelled else { return }
+        remoteServers.setName(name, for: domain)
+    }
+
     /// Looks another server up by its domain.
     public func browseRemoteServer(domain: String) async throws -> RemoteServerListing {
         try await port.browseServer(domain: domain)

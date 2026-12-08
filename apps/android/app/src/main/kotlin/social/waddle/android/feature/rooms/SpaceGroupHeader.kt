@@ -29,11 +29,13 @@ import social.waddle.android.theme.Waddle
 
 /**
  * A server's title, the strongest in the list: a tinted initial tile, the
- * server's domain in the display weight, and a quiet mono line saying whose
+ * server's name ([name], what it calls itself; its domain until known) in the
+ * display weight, and a quiet mono line: the domain under a name, else whose
  * it is ([own] for the account's own server).
  */
 @Composable
-fun ServerHeader(domain: String, own: Boolean, modifier: Modifier = Modifier) {
+fun ServerHeader(domain: String, own: Boolean, modifier: Modifier = Modifier, name: String? = null) {
+    val title = name?.takeIf { it.isNotBlank() } ?: domain
     val tint = tintOf(domain)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -53,18 +55,18 @@ fun ServerHeader(domain: String, own: Boolean, modifier: Modifier = Modifier) {
                 .clip(RoundedCornerShape(TILE_RADIUS))
                 .background(tint.copy(alpha = TILE_ALPHA)),
         ) {
-            Text(text = domain.take(1).uppercase(), style = Waddle.type.subtitle, color = tint)
+            Text(text = title.take(1).uppercase(), style = Waddle.type.subtitle, color = tint)
         }
         Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
             Text(
-                text = domain,
+                text = title,
                 style = Waddle.type.title.copy(fontWeight = FontWeight.ExtraBold),
                 color = Waddle.colors.fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = if (own) "your server" else "remote",
+                text = if (title != domain) domain else if (own) "your server" else "remote",
                 style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace, fontSize = META_SIZE),
                 color = Waddle.colors.fgMuted,
             )

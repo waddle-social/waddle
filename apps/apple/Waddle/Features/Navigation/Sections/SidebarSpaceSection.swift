@@ -175,6 +175,7 @@ private struct SidebarDiscussionRow: View {
 /// tile, the domain in the display weight, and a quiet mono line saying
 /// whose it is.
 struct ServerSwitcher: View {
+    @Environment(SessionCoordinator.self) private var session
     @Environment(AppState.self) private var app
     let domains: [String]
     let shown: String
@@ -186,10 +187,11 @@ struct ServerSwitcher: View {
                 Button {
                     app.preferences.activeServer = domain
                 } label: {
+                    let title = session.serverName(for: domain) ?? domain
                     if domain == shown {
-                        Label(domain, systemImage: "checkmark")
+                        Label(title, systemImage: "checkmark")
                     } else {
-                        Text(domain)
+                        Text(title)
                     }
                 }
             }
@@ -203,24 +205,28 @@ struct ServerSwitcher: View {
 }
 
 struct ServerHeading: View {
+    @Environment(SessionCoordinator.self) private var session
     let domain: String
     let own: Bool
 
+    /// The name the server gives itself, else its domain.
+    private var title: String { session.serverName(for: domain) ?? domain }
+
     var body: some View {
         HStack(spacing: Theme.Spacing.s) {
-            Text(String(domain.prefix(1)).uppercased())
+            Text(String(title.prefix(1)).uppercased())
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(tint)
                 .frame(width: 40, height: 40)
                 .background(tint.opacity(0.2), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(domain)
+                Text(title)
                     .huddleText(Theme.Typography.title)
                     .fontWeight(.heavy)
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
-                Text(own ? "your server" : "remote")
+                Text(title == domain ? (own ? "your server" : "remote") : domain)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(Theme.Colors.fgMuted)
             }
@@ -231,9 +237,10 @@ struct ServerHeading: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.Colors.border))
         .padding(.horizontal, Theme.Spacing.xs)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("\(own ? "Your server" : "Server") \(domain)"))
+        .accessibilityLabel(Text("\(own ? "Your server" : "Server") \(title)"))
         .accessibilityAddTraits(.isHeader)
         .navigationListRow(top: Theme.Spacing.l)
+        .task(id: domain) { await session.loadServerName(for: domain) }
     }
 
     /// A stable tint per name, so neighbouring servers are told apart at a glance.

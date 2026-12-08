@@ -251,6 +251,30 @@ struct RemoteServersTests {
         #expect(port.remoteServers.writes.suffix(2) == [.removeChannel(dev), .removeSpace(general)])
     }
 
+    // MARK: - Server names
+
+    @Test func aServersOwnNameIsReadOnceAndKept() async {
+        let (session, port) = online()
+        port.remoteServers.serverNames["rawkode.chat"] = "Rawkode Chat"
+
+        #expect(session.serverName(for: "rawkode.chat") == nil)
+        await session.loadServerName(for: "rawkode.chat")
+        await session.loadServerName(for: "rawkode.chat")
+
+        #expect(session.serverName(for: "rawkode.chat") == "Rawkode Chat")
+        #expect(port.remoteServers.nameLookups == ["rawkode.chat"])
+    }
+
+    @Test func aServerThatNamesNoneKeepsItsDomainAndIsAskedAgain() async {
+        let (session, port) = online()
+
+        await session.loadServerName(for: "plain.example")
+        await session.loadServerName(for: "plain.example")
+
+        #expect(session.serverName(for: "plain.example") == nil)
+        #expect(port.remoteServers.nameLookups == ["plain.example", "plain.example"])
+    }
+
     // MARK: - Fixtures
 
     private func listing() -> RemoteServerListing {

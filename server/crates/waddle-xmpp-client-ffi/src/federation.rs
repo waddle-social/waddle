@@ -14,8 +14,31 @@ pub(crate) fn reaches_remote_rooms(info: &ClientResult<DiscoInfoResult>) -> bool
         .is_ok_and(|info| info.has_feature(WADDLE_S2S_FEATURE_NS))
 }
 
+/// The display name in a `server/im` disco#info identity, trimmed. Any
+/// other identity, an empty name, or a failed lookup reads as "no name".
+pub(crate) fn server_identity_name(info: &ClientResult<DiscoInfoResult>) -> Option<String> {
+    let info = info.as_ref().ok()?;
+    info.identities
+        .iter()
+        .filter(|identity| identity.category == "server" && identity.identity_type == "im")
+        .filter_map(|identity| identity.name.as_deref())
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl WaddleClient {
+    /// The name a server gives itself: the `server/im` identity name on
+    /// `domain`'s disco#info (XEP-0030). `None` when not connected, the
+    /// lookup fails, or the server names no identity, so a host shows the
+    /// bare domain instead.
+    pub async fn server_display_name(&self, domain: String) -> Option<String> {
+        let handle = self.clone_handle().await?;
+        let info = handle.discover_info(&domain, None).await;
+        server_identity_name(&info)
+    }
+
     /// Whether the account's own domain advertises `urn:waddle:s2s:0` on
     /// disco#info: this account can join rooms on at least one other
     /// server. `false` when not connected or when the lookup fails, so a

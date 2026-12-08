@@ -133,6 +133,9 @@ internal class RemoteRoomVerbs(
     /** Whether the account's domain advertises `urn:waddle:s2s:0`; `false` offline. */
     suspend fun supportsRemoteRooms(): Boolean = activeSession.fetch { it.supportsRemoteRooms() } ?: false
 
+    /** The name [domain] gives itself (its `server/im` disco#info identity); `null` offline or when it names none. */
+    suspend fun serverName(domain: String): String? = activeSession.fetch { it.serverDisplayName(domain) }
+
     /** Join [roomJid] (a canonical bare JID, see [parseRoomAddress]) as [nick] and keep it. */
     suspend fun join(roomJid: String, nick: String, password: String? = null): RemoteRoomJoinResult {
         val lease = activeSession.captureOwnerLease() ?: return RemoteRoomJoinResult.NotConnected

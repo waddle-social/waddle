@@ -809,6 +809,17 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     @Volatile
     var remoteRoomsProbes = 0
 
+    /** What each domain's `server/im` identity names; a domain not listed names none. */
+    val serverNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Recorded name lookups, in order. */
+    val serverNameLookups = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    override suspend fun serverDisplayName(domain: String): String? {
+        serverNameLookups += domain
+        return serverNames[domain]
+    }
+
     override suspend fun supportsRemoteRooms(): Boolean {
         remoteRoomsProbes += 1
         return remoteRoomsSupported
