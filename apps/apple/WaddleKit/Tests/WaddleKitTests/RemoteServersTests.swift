@@ -103,6 +103,23 @@ struct RemoteServersTests {
         #expect(port.topologyRequests == 1)
     }
 
+    @Test func aFollowedSpacesImagesReachItsGroup() async throws {
+        let (session, port) = online()
+        let avatar = try #require(URL(string: "https://remote.test/a.png"))
+        let banner = try #require(URL(string: "https://remote.test/b.png"))
+        port.remoteServers.followed = [
+            FollowedRemoteSpace(address: general, name: "General", rooms: [FollowedRemoteRoom(jid: chat, name: "chat")])
+        ]
+        port.remoteServers.spaceImages[general.key] = RemoteSpaceImages(avatarURL: avatar, bannerURL: banner)
+        session.directory.apply(Topology(spaces: [], channels: [Channel(roomJID: chat, name: "chat")]))
+
+        await session.refreshFollowedSpaces()
+
+        let group = try #require(SidebarRoomGroups(session: session).servers.first?.groups.first)
+        #expect(group.avatarURL == avatar)
+        #expect(group.bannerURL == banner)
+    }
+
     // MARK: - Grouping
 
     @Test func roomsOnOtherServersGroupByServerThenSpace() throws {

@@ -5,6 +5,16 @@ extension SessionCoordinator {
     func refreshFollowedSpaces() async {
         guard let spaces = try? await port.followedSpaces(), !isStopped, !Task.isCancelled else { return }
         remoteServers.replace(with: spaces)
+        await loadSpaceImages(of: spaces)
+    }
+
+    /// Reads the avatar and banner of each followed Space not read yet. A
+    /// Space that publishes none, or does not answer, keeps its generated tile.
+    private func loadSpaceImages(of spaces: [FollowedRemoteSpace]) async {
+        for space in spaces where remoteServers.images[space.address.key] == nil {
+            guard let images = await port.spaceImages(for: space.address), !isStopped, !Task.isCancelled else { continue }
+            remoteServers.setImages(images, for: space.address)
+        }
     }
 
     /// The name `domain` gives itself, once read; nil until then or when it names none.

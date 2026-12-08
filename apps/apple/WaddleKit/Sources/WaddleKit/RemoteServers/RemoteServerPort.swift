@@ -20,6 +20,9 @@ public protocol RemoteServerPort: AnyObject, Sendable {
     /// The name a server gives itself in its disco#info identity; nil when
     /// it names none or cannot be asked.
     func serverName(domain: String) async -> String?
+    /// The avatar and banner a followed Space publishes on its own server;
+    /// nil when it has none or cannot be asked.
+    func spaceImages(for space: RemoteSpaceAddress) async -> RemoteSpaceImages?
 }
 
 /// Durable storage of the Spaces an account follows. Called by the core on

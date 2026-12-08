@@ -12,7 +12,7 @@ struct SidebarSpaceSection: View {
     var body: some View {
         header
         if isExpanded {
-            if let bannerURL = group.space?.bannerURL {
+            if let bannerURL = group.bannerURL {
                 SpaceBanner(url: bannerURL)
                     .navigationListRow(top: Theme.Spacing.xxs)
             }
@@ -48,7 +48,7 @@ struct SidebarSpaceSection: View {
                             .font(.caption.weight(.semibold))
                             .frame(width: Theme.Spacing.m)
                             .accessibilityHidden(true)
-                        SpaceCategoryTitle(name: group.title, count: group.rooms.count, avatarURL: group.space?.avatarURL)
+                        SpaceCategoryTitle(name: group.title, count: group.rooms.count, avatarURL: group.avatarURL)
                         if !isExpanded {
                             activity
                         }

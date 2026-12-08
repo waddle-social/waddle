@@ -9,6 +9,9 @@ public final class RemoteServersStore {
     public private(set) var followed: [FollowedRemoteSpace] = []
     /// What each server calls itself, by domain, once asked.
     public private(set) var names: [String: String] = [:]
+    /// The images each followed Space publishes, by Space key. Held in
+    /// memory only: they are read again each session.
+    public private(set) var images: [String: RemoteSpaceImages] = [:]
 
     public init() {}
 
@@ -20,9 +23,14 @@ public final class RemoteServersStore {
         names[domain] = name
     }
 
+    func setImages(_ images: RemoteSpaceImages, for space: RemoteSpaceAddress) {
+        self.images[space.key] = images
+    }
+
     func clear() {
         followed = []
         names = [:]
+        images = [:]
     }
 
     /// The followed Space that lists `room`, the first when several do.
