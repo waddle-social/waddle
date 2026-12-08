@@ -1271,7 +1271,7 @@ mod tests {
             Some(&manager),
             state.deps.protocol.sfu.as_ref(),
             &room,
-            &[alice.clone()],
+            std::slice::from_ref(&alice),
             &[],
         )
         .await
