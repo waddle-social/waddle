@@ -174,7 +174,7 @@ async fn claim_start_and_settle_are_each_one_write_transaction_at_their_site() {
 
     for site in [claim_site, start_site, settle_site] {
         assert!(
-            site.starts_with("server/src/ingress/live_delivery_command_tests.rs:"),
+            site.starts_with("server/ingress/live_delivery_command_tests.rs:"),
             "{site}"
         );
         assert_eq!(guard.writer_hold_count(site, "commit").await, 1);
@@ -217,18 +217,20 @@ async fn status_is_one_write_transaction_and_reports_what_the_steps_recorded() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_second_claim_reports_busy_ambiguous_then_completed() {
+async fn a_second_claim_reports_the_recorded_attempt_status() {
     let fixture = IngressFixture::sqlite().await;
     let steps = Steps::new(&fixture).await;
     let lease = steps.lease().await;
+    // A leased or started attempt is reported as maybe committed before any
+    // second claim is taken; a completed one as delivered.
     assert!(matches!(
         steps.claim(&open()).await,
-        Ok(Claimed::Claim(SendClaim::Busy))
+        Ok(Claimed::Status(FullJidDeliveryOutcome::MaybeCommitted))
     ));
     assert!(matches!(steps.start(&lease).await, Ok(Started::Ready)));
     assert!(matches!(
         steps.claim(&open()).await,
-        Ok(Claimed::Claim(SendClaim::Ambiguous))
+        Ok(Claimed::Status(FullJidDeliveryOutcome::MaybeCommitted))
     ));
     steps.settle(&lease, true).await.expect("settle");
     assert!(matches!(
