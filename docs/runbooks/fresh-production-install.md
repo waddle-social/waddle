@@ -65,12 +65,13 @@ runs without `--legacy-keypair-slots`.
 ## Before you start
 
 - A kubeconfig for the production cluster. From
-  `infrastructure/waddle.cloud`, signed in to the `waddle-social` 1Password
-  account (`op signin --account waddle-social.1password.eu`; the command
-  reads the Talos configuration and the Scaleway credentials from the
-  `waddle-infra` vault):
+  `infrastructure/waddle.cloud`, with the `waddle-cloud-cli` Infisical
+  machine identity's credentials exported (the command reads the Talos
+  configuration and the Scaleway credentials from Infisical
+  `prod:/bootstrap`):
 
   ```sh
+  export INFISICAL_CLIENT_ID=… INFISICAL_CLIENT_SECRET=…
   go run . cluster access --cluster production \
     --kubeconfig-out ~/.kube/waddle-production --talosconfig-out ~/.talos/waddle-production
   export KUBECONFIG=~/.kube/waddle-production

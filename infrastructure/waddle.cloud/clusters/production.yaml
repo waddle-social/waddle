@@ -35,10 +35,18 @@ storage:
   replicaCount: 1
 
 secrets:
-  provider: 1password
-  secretPath: /projects/waddle-social
+  provider: infisical
+  secretPath: /bootstrap
   netbirdSecretKey: NETBIRD_SETUP_KEY
 
+# Client credentials come from INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET
+# (machine identity `waddle-cloud-cli`, read/write on prod:/bootstrap/**).
+infisical:
+  siteUrl: https://eu.infisical.com
+  projectId: "" # project `waddle-cloud` (slug waddle-cloud-v-jld): set its UUID
+  environment: prod
+
+# Only read by `secrets copy-from-1password` during the migration.
 onepassword:
   vault: waddle-infra
   account: "waddle-social.1password.eu"

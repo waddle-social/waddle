@@ -78,7 +78,7 @@ environment `prod`, scoped to
 A leading `/` makes a key absolute.
 
 `waddle.cloud` bootstrap copies `INFISICAL_ESO_CLIENT_ID` and
-`INFISICAL_ESO_CLIENT_SECRET` from the bootstrap secret path into
+`INFISICAL_ESO_CLIENT_SECRET` from `prod:/bootstrap` into
 `external-secrets/infisical-universal-auth`.
 
 Infisical layout. Folders are per upstream provider, so a shared value is
@@ -86,8 +86,11 @@ rotated in one place:
 
 ```
 prod/
-├── bootstrap/       CLI identity only: INFISICAL_ESO_CLIENT_ID/SECRET,
-│                    TELEPORT_GITHUB_CLIENT_ID/SECRET, NETBIRD_SETUP_KEY
+├── bootstrap/       CLI identity `waddle-cloud-cli` only (secrets.secretPath):
+│   │                SCW_ACCESS_KEY, SCW_SECRET_KEY, INFISICAL_ESO_CLIENT_ID/SECRET,
+│   │                TELEPORT_GITHUB_CLIENT_ID/SECRET, NETBIRD_SETUP_KEY
+│   └── production/  TALOS_SECRETS_YAML, TALOS_CONTROL_PLANE_CONFIG_YAML,
+│                    TALOS_WORKER_CONFIG_YAML, TALOSCONFIG_YAML
 └── cluster/         ESO identity `eso-production`, read-only
     ├── cloudflare/      API_TOKEN
     ├── cloudflare-r2/   ACCESS_KEY_ID, SECRET_ACCESS_KEY
