@@ -254,6 +254,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
         identity: identity.clone(),
         participant_sid: Some(old_sid.clone()),
         media_generation: first_claims.attributes.media_generation,
+        binding_id: first_claims.attributes.binding_id,
     }];
     let mut old_media =
         ObservedCallSids::new(Some(provider.room_sid.clone()), Some(old_sid.clone()));
@@ -378,6 +379,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
         identity: identity.clone(),
         participant_sid: Some(new_sid.clone()),
         media_generation: second_claims.attributes.media_generation,
+        binding_id: second_claims.attributes.binding_id,
     }];
     let mut new_media = ObservedCallSids::new(Some(provider.room_sid.clone()), Some(new_sid));
     new_media.media_generation = second_claims.attributes.media_generation;
