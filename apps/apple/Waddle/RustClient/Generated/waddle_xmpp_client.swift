@@ -15195,14 +15195,32 @@ public struct WaddleSpace: Equatable, Hashable {
     public var serviceJid: String
     public var name: String
     public var description: String?
+    /**
+     * The Space's avatar URL (XEP-0503 0.3.0), only when it is an
+     * `https:` URL on the account's own domain.
+     */
+    public var avatarUrl: String?
+    /**
+     * The Space's banner URL, under the same rule as the avatar.
+     */
+    public var bannerUrl: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, serviceJid: String, name: String, description: String?) {
+    public init(id: String, serviceJid: String, name: String, description: String?,
+        /**
+         * The Space's avatar URL (XEP-0503 0.3.0), only when it is an
+         * `https:` URL on the account's own domain.
+         */avatarUrl: String? = nil,
+        /**
+         * The Space's banner URL, under the same rule as the avatar.
+         */bannerUrl: String? = nil) {
         self.id = id
         self.serviceJid = serviceJid
         self.name = name
         self.description = description
+        self.avatarUrl = avatarUrl
+        self.bannerUrl = bannerUrl
     }
 
 
@@ -15224,7 +15242,9 @@ public struct FfiConverterTypeWaddleSpace: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf),
                 serviceJid: FfiConverterString.read(from: &buf),
                 name: FfiConverterString.read(from: &buf),
-                description: FfiConverterOptionString.read(from: &buf)
+                description: FfiConverterOptionString.read(from: &buf),
+                avatarUrl: FfiConverterOptionString.read(from: &buf),
+                bannerUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -15233,6 +15253,8 @@ public struct FfiConverterTypeWaddleSpace: FfiConverterRustBuffer {
         FfiConverterString.write(value.serviceJid, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
+        FfiConverterOptionString.write(value.avatarUrl, into: &buf)
+        FfiConverterOptionString.write(value.bannerUrl, into: &buf)
     }
 }
 

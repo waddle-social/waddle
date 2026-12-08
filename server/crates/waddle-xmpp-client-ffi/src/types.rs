@@ -757,6 +757,13 @@ pub struct WaddleSpace {
     pub service_jid: String,
     pub name: String,
     pub description: Option<String>,
+    /// The Space's avatar URL (XEP-0503 0.3.0), only when it is an
+    /// `https:` URL on the account's own domain.
+    #[uniffi(default = None)]
+    pub avatar_url: Option<String>,
+    /// The Space's banner URL, under the same rule as the avatar.
+    #[uniffi(default = None)]
+    pub banner_url: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone)]

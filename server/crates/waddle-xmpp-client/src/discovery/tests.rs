@@ -2149,3 +2149,122 @@ fn administered_tenants_parse_from_a_disco_info_answer() {
         vec!["rawkode.chat".to_string()]
     );
 }
+
+mod space_images {
+    use minidom::Element;
+
+    use super::super::parsing::{is_first_party_image_url, parse_space_images};
+    use super::super::{CLIENT_NS, PUBSUB_NS};
+    use super::SpaceNode;
+
+    fn image_item(id: &str, url: &str, content_type: &str) -> Element {
+        Element::builder("item", PUBSUB_NS)
+            .attr(minidom::rxml::xml_ncname!("id").to_owned(), id)
+            .append(
+                Element::builder("metadata", "urn:xmpp:avatar:metadata")
+                    .append(
+                        Element::builder("info", "urn:xmpp:avatar:metadata")
+                            .attr(minidom::rxml::xml_ncname!("bytes").to_owned(), "10")
+                            .attr(minidom::rxml::xml_ncname!("id").to_owned(), "abc")
+                            .attr(minidom::rxml::xml_ncname!("type").to_owned(), content_type)
+                            .attr(minidom::rxml::xml_ncname!("url").to_owned(), url)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build()
+    }
+
+    fn response(items: Vec<Element>) -> Element {
+        let mut builder = Element::builder("items", PUBSUB_NS)
+            .attr(minidom::rxml::xml_ncname!("node").to_owned(), "general");
+        for item in items {
+            builder = builder.append(item);
+        }
+        Element::builder("iq", CLIENT_NS)
+            .append(
+                Element::builder("pubsub", PUBSUB_NS)
+                    .append(builder.build())
+                    .build(),
+            )
+            .build()
+    }
+
+    fn node() -> SpaceNode {
+        SpaceNode::try_new("general").expect("space node")
+    }
+
+    #[test]
+    fn reads_first_party_avatar_and_banner() {
+        let iq = response(vec![
+            image_item(
+                "urn:xmpp:spaces:avatar:metadata:0",
+                "https://upload.example.org/a.png",
+                "image/png",
+            ),
+            image_item(
+                "urn:xmpp:spaces:banner:metadata:0",
+                "https://example.org/b.png",
+                "image/jpeg",
+            ),
+        ]);
+        let images = parse_space_images(&iq, &node(), "example.org");
+        assert_eq!(
+            images.avatar_url.as_deref(),
+            Some("https://upload.example.org/a.png")
+        );
+        assert_eq!(
+            images.banner_url.as_deref(),
+            Some("https://example.org/b.png")
+        );
+    }
+
+    #[test]
+    fn ignores_other_hosts_insecure_urls_and_non_images() {
+        let iq = response(vec![
+            image_item(
+                "urn:xmpp:spaces:avatar:metadata:0",
+                "https://elsewhere.test/a.png",
+                "image/png",
+            ),
+            image_item(
+                "urn:xmpp:spaces:banner:metadata:0",
+                "http://example.org/b.png",
+                "image/png",
+            ),
+        ]);
+        let images = parse_space_images(&iq, &node(), "example.org");
+        assert_eq!(images.avatar_url, None);
+        assert_eq!(images.banner_url, None);
+        let html = response(vec![image_item(
+            "urn:xmpp:spaces:avatar:metadata:0",
+            "https://example.org/a",
+            "text/html",
+        )]);
+        assert_eq!(
+            parse_space_images(&html, &node(), "example.org").avatar_url,
+            None
+        );
+    }
+
+    #[test]
+    fn first_party_matches_on_a_label_boundary() {
+        assert!(!is_first_party_image_url(
+            "https://notexample.org/a.png",
+            "example.org"
+        ));
+        assert!(!is_first_party_image_url(
+            "https://example.org.evil.test/a",
+            "example.org"
+        ));
+        assert!(!is_first_party_image_url(
+            "https://user@example.org/a.png",
+            "example.org"
+        ));
+        assert!(is_first_party_image_url(
+            "https://EXAMPLE.org./a.png",
+            "example.org"
+        ));
+        assert!(!is_first_party_image_url("not a url", "example.org"));
+    }
+}

@@ -12,12 +12,12 @@ use super::iq::{
 };
 use super::parsing::{
     parse_disco_info_result, parse_disco_items_result, parse_space_channels_result,
-    parse_upload_slot, room_bots_from_disco_items, space_from_disco_item,
+    parse_space_images, parse_upload_slot, room_bots_from_disco_items, space_from_disco_item,
 };
 use super::types::{
     DiscoInfoResult, DiscoItem, DiscoveredChannel, DiscoveredChannelType,
-    DiscoveredComponentServices, DiscoveredSpace, DiscoveredTopology, RoomBot, SpaceNode,
-    UploadSlot,
+    DiscoveredComponentServices, DiscoveredSpace, DiscoveredTopology, RoomBot, SpaceImages,
+    SpaceNode, UploadSlot,
 };
 use super::{STANDALONE_SPACE_ID, UPLOAD_NS, WADDLE_ROOM_METADATA_FORM_TYPE};
 
@@ -186,6 +186,55 @@ pub trait DiscoveryExt {
 // ── Implementation ────────────────────────────────────────────────────────────
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+async fn space_content(
+    handle: &ClientHandle,
+    spaces_jid: &BareJid,
+    space_id: &SpaceNode,
+    home_domain: &str,
+) -> ClientResult<(Vec<DiscoveredChannel>, SpaceImages)> {
+    let iq = build_pubsub_items_iq(spaces_jid, space_id);
+    let result = handle.send_iq(iq).await?;
+    let channels = parse_space_channels_result(&result, space_id).ok_or_else(parse_error)?;
+    let images = if home_domain.is_empty() {
+        SpaceImages::default()
+    } else {
+        parse_space_images(&result, space_id, home_domain)
+    };
+    let hydrated = stream::iter(channels)
+        .map(|mut channel| async move {
+            let room_jid = channel.room_jid.to_string();
+            if let Ok(info) = handle.discover_info(&room_jid, None).await {
+                if let Some(channel_type) = info
+                    .form_value(WADDLE_ROOM_METADATA_FORM_TYPE, "waddle#channel_type")
+                    .and_then(DiscoveredChannelType::from_metadata)
+                {
+                    channel.channel_type = channel_type;
+                }
+                // The space item keeps the name it was published with, so
+                // it goes stale when an owner renames the room. The room's
+                // own answer is current.
+                if let Some(name) = info.room_name() {
+                    channel.name = name.to_string();
+                }
+                channel.description = info
+                    .form_value(
+                        "http://jabber.org/protocol/muc#roominfo",
+                        "muc#roominfo_description",
+                    )
+                    .filter(|description| !description.trim().is_empty())
+                    .map(str::to_string);
+                (channel.is_group_dm, channel.members_only) = info.room_flags();
+                channel.pin_permission = info.pin_permission();
+            }
+            channel
+        })
+        .buffered(DISCO_CONCURRENCY)
+        .collect()
+        .await;
+    Ok((hydrated, images))
+}
+
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 impl DiscoveryExt for ClientHandle {
     async fn discover_info(&self, jid: &str, node: Option<&str>) -> ClientResult<DiscoInfoResult> {
         let iq = build_disco_info_iq(jid, node);
@@ -287,41 +336,7 @@ impl DiscoveryExt for ClientHandle {
         spaces_jid: &BareJid,
         space_id: &SpaceNode,
     ) -> ClientResult<Vec<DiscoveredChannel>> {
-        let iq = build_pubsub_items_iq(spaces_jid, space_id);
-        let result = self.send_iq(iq).await?;
-        let channels = parse_space_channels_result(&result, space_id).ok_or_else(parse_error)?;
-        let hydrated = stream::iter(channels)
-            .map(|mut channel| async move {
-                let room_jid = channel.room_jid.to_string();
-                if let Ok(info) = self.discover_info(&room_jid, None).await {
-                    if let Some(channel_type) = info
-                        .form_value(WADDLE_ROOM_METADATA_FORM_TYPE, "waddle#channel_type")
-                        .and_then(DiscoveredChannelType::from_metadata)
-                    {
-                        channel.channel_type = channel_type;
-                    }
-                    // The space item keeps the name it was published with, so
-                    // it goes stale when an owner renames the room. The room's
-                    // own answer is current.
-                    if let Some(name) = info.room_name() {
-                        channel.name = name.to_string();
-                    }
-                    channel.description = info
-                        .form_value(
-                            "http://jabber.org/protocol/muc#roominfo",
-                            "muc#roominfo_description",
-                        )
-                        .filter(|description| !description.trim().is_empty())
-                        .map(str::to_string);
-                    (channel.is_group_dm, channel.members_only) = info.room_flags();
-                    channel.pin_permission = info.pin_permission();
-                }
-                channel
-            })
-            .buffered(DISCO_CONCURRENCY)
-            .collect()
-            .await;
-        Ok(hydrated)
+        Ok(space_content(self, spaces_jid, space_id, "").await?.0)
     }
 
     async fn discover_component_services(
@@ -364,15 +379,21 @@ impl DiscoveryExt for ClientHandle {
         // Hydrate channels across spaces concurrently while preserving space order.
         let space_ids: Vec<SpaceNode> = spaces.iter().map(|space| space.id.clone()).collect();
         let spaces_jid = &services.spaces;
-        let space_channel_batches: Vec<Vec<DiscoveredChannel>> = stream::iter(space_ids)
+        let space_batches: Vec<(Vec<DiscoveredChannel>, SpaceImages)> = stream::iter(space_ids)
             .map(|space_id| async move {
-                self.discover_space_channels(spaces_jid, &space_id)
+                space_content(self, spaces_jid, &space_id, server_domain)
                     .await
                     .unwrap_or_default()
             })
             .buffered(DISCO_CONCURRENCY)
             .collect()
             .await;
+        let mut space_channel_batches = Vec::with_capacity(space_batches.len());
+        for (space, (batch, images)) in spaces.iter_mut().zip(space_batches) {
+            space.avatar_url = images.avatar_url;
+            space.banner_url = images.banner_url;
+            space_channel_batches.push(batch);
+        }
         let mut channels: Vec<DiscoveredChannel> =
             space_channel_batches.into_iter().flatten().collect();
 
@@ -480,6 +501,8 @@ impl DiscoveryExt for ClientHandle {
                 service_jid: services.muc.clone(),
                 name: "Rooms".to_string(),
                 description: None,
+                avatar_url: None,
+                banner_url: None,
             });
         }
 
