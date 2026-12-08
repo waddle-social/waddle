@@ -193,12 +193,33 @@ impl IngressAuthority {
         self.observers.get()
     }
 
-    pub(crate) async fn observation_transaction(
+    /// Run `command` as one writer command of the observation store, waiting
+    /// at most 100 ms for the writer.
+    #[track_caller]
+    pub(crate) fn observation_write<T, F>(
         &self,
-    ) -> Result<crate::ingress_uow::IngressUowTransaction<'_>, IngressUowError> {
+        command: F,
+    ) -> impl std::future::Future<Output = Result<T, IngressUowError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &mut crate::ingress_uow::IngressWrite<'_, '_, '_>,
+            ) -> Result<crate::ingress_uow::Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        self.uow.write_command(Duration::from_millis(100), command)
+    }
+
+    /// A transaction for observation reads, which does not wait for the writer.
+    #[track_caller]
+    pub(crate) fn observation_read(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<crate::ingress_uow::IngressUowTransaction<'_>, IngressUowError>,
+    > + '_ {
         self.uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-            .await
+            .begin_read_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
     }
 
     pub(crate) fn observation_cancellation(&self) -> CancellationToken {

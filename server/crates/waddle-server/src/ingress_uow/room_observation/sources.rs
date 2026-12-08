@@ -36,7 +36,7 @@ pub(super) fn locked(sql: &'static str) -> String {
     }
 }
 
-fn canonical_scope(scope: &RoomObservationScope) -> RoomObservationScope {
+pub(super) fn canonical_scope(scope: &RoomObservationScope) -> RoomObservationScope {
     match scope {
         RoomObservationScope::AllHostedRooms => RoomObservationScope::AllHostedRooms,
         RoomObservationScope::Rooms(rooms) => {

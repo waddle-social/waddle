@@ -10,7 +10,7 @@ use waddle_extensions::host_tools::{
 use waddle_extensions::{DisplayText, RoomMessageSource};
 use waddle_xmpp::ingress::DeliveryKey;
 
-use crate::ingress_uow::{ObservationWork, RoomObservationRepository};
+use crate::ingress_uow::{IngressUowError, ObservationWork, RoomObservationRepository, Settle};
 use crate::server::routes::websocket::WebSocketState;
 
 pub(super) struct ObservationDeliveryCapability {
@@ -64,15 +64,21 @@ impl ExtensionDeliveryCapability for ObservationDeliveryCapability {
         if authority.observation_cancellation().is_cancelled() {
             return Err(denied());
         }
-        let mut tx = authority
-            .observation_transaction()
+        let work = self.work.clone();
+        // The transaction commits on every path that does not fail, as the
+        // validation it replaced did.
+        let valid = authority
+            .observation_write(move |write| {
+                RoomObservationRepository::validate_started_in_write(
+                    write.transaction_mut(),
+                    &work,
+                    crate::time::now_ms(),
+                )
+                .map(Settle::Commit)
+                .map_err(IngressUowError::from)
+            })
             .await
             .map_err(|_| unavailable())?;
-        let valid =
-            RoomObservationRepository::validate_started(&mut tx, &self.work, crate::time::now_ms())
-                .await
-                .map_err(|_| unavailable())?;
-        tx.commit().await.map_err(|_| unavailable())?;
         if valid {
             Ok(())
         } else {

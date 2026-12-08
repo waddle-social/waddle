@@ -9,12 +9,14 @@ use crate::ingress_substrate::IngressSubstrateError;
 use crate::ingress_uow::DbRetryClass;
 use crate::ingress_uow::IngressUowError;
 mod observation_body;
+mod observers_write;
 mod publications;
 mod retention;
 mod schema;
 mod sources;
 mod sources_write;
 mod work;
+mod work_write;
 
 #[cfg(test)]
 mod tests;
@@ -279,6 +281,62 @@ impl RoomObservationRepository {
         now_ms: i64,
     ) -> Result<bool, ObservationError> {
         publications::mark_published(tx, id, now_ms).await
+    }
+
+    /// [`Self::sync_configured`] inside a synchronous write closure.
+    pub(crate) fn sync_configured_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        muc_domain: &jid::DomainPart,
+        configured: &[ConfiguredRoomObserver],
+        now_ms: i64,
+    ) -> Result<(), ObservationError> {
+        observers_write::sync_configured_in_write(tx, muc_domain, configured, now_ms)
+    }
+
+    /// [`Self::claim`] inside a synchronous write closure.
+    pub(crate) fn claim_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        subscription: &RoomObservationSubscription,
+        now_ms: i64,
+    ) -> Result<Option<ObservationWork>, ObservationError> {
+        work_write::claim_in_write(tx, subscription, now_ms)
+    }
+
+    /// [`Self::start`] inside a synchronous write closure.
+    pub(crate) fn start_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        work: &ObservationWork,
+        now_ms: i64,
+    ) -> Result<bool, ObservationError> {
+        work_write::start_in_write(tx, work, now_ms)
+    }
+
+    /// [`Self::validate_started`] inside a synchronous write closure.
+    pub(crate) fn validate_started_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        work: &ObservationWork,
+        now_ms: i64,
+    ) -> Result<bool, ObservationError> {
+        work_write::validate_started_in_write(tx, work, now_ms)
+    }
+
+    /// [`Self::finish`] inside a synchronous write closure.
+    pub(crate) fn finish_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        work: &ObservationWork,
+        outcome: &waddle_extensions::RoomObservationOutcome,
+        now_ms: i64,
+    ) -> Result<bool, ObservationError> {
+        work_write::finish_in_write(tx, work, outcome, now_ms)
+    }
+
+    /// [`Self::publication`] inside a synchronous write closure.
+    pub(crate) fn publication_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        subscription: &RoomObservationSubscription,
+        now_ms: i64,
+    ) -> Result<Option<RoomPublication>, ObservationError> {
+        publications::publication_in_write(tx, subscription, now_ms)
     }
 
     /// Delete one bounded batch of settled observer history older than

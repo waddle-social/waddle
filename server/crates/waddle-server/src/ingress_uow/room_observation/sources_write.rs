@@ -61,7 +61,7 @@ pub(super) fn load_source_in_write(
         .transpose()
 }
 
-fn prelock_sources_in_write(
+pub(super) fn prelock_sources_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     roots: &[MessageKey],
     additional: &[MessageKey],
@@ -76,7 +76,7 @@ fn prelock_sources_in_write(
     Ok(keys)
 }
 
-fn assert_source_locks_in_write(
+pub(super) fn assert_source_locks_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     root: MessageKey,
     locked: &[MessageKey],
@@ -97,7 +97,7 @@ fn roots_for_target_in_write(
     )?)
 }
 
-fn settle_publications_in_write(
+pub(super) fn settle_publications_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     rows: crate::db::Rows,
     now_ms: i64,
@@ -109,7 +109,7 @@ fn settle_publications_in_write(
     Ok(())
 }
 
-fn terminal_receipt_in_write(
+pub(super) fn terminal_receipt_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     subscription: &RoomObservationSubscription,
     key: MessageKey,

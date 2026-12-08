@@ -16,8 +16,8 @@ use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
 use super::sources::{active_subscription, load_source, locked, terminal_receipt};
 use super::{ObservationError, ObservationWork};
 
-const LEASE_MS: i64 = 180_000;
-const MAX_ATTEMPTS: u32 = 20;
+pub(super) const LEASE_MS: i64 = 180_000;
+pub(super) const MAX_ATTEMPTS: u32 = 20;
 
 pub(super) fn retry_delay_ms(attempt: u32) -> i64 {
     (1_000_i64.saturating_mul(1_i64 << attempt.saturating_sub(1).min(6))).min(60_000)
@@ -36,7 +36,7 @@ pub(super) fn eligible_for_claim(
     }
 }
 
-fn decode_work(
+pub(super) fn decode_work(
     row: &Row,
     subscription: &RoomObservationSubscription,
     lease: Uuid,
@@ -176,7 +176,7 @@ pub(super) async fn claim(
     Ok(None)
 }
 
-const QUARANTINE_CATEGORY: &str = "unknown_after_send";
+pub(super) const QUARANTINE_CATEGORY: &str = "unknown_after_send";
 
 async fn quarantine_unknown_after_send(
     tx: &mut IngressUowTransaction<'_>,
@@ -197,7 +197,7 @@ async fn quarantine_unknown_after_send(
     terminal_receipt(tx, subscription, message_key, QUARANTINE_CATEGORY, now_ms).await
 }
 
-fn failure_category(failure: ObservationFailure) -> &'static str {
+pub(super) fn failure_category(failure: ObservationFailure) -> &'static str {
     match failure {
         ObservationFailure::TemporaryFailure => "temporary_failure",
         ObservationFailure::InvalidRequest => "invalid_request",
@@ -212,7 +212,7 @@ fn failure_category(failure: ObservationFailure) -> &'static str {
     }
 }
 
-fn skip_category(skip: ObservationSkip) -> &'static str {
+pub(super) fn skip_category(skip: ObservationSkip) -> &'static str {
     match skip {
         ObservationSkip::MissingOriginId => "missing_origin_id",
         ObservationSkip::SubscriptionUnavailable => "subscription_unavailable",
@@ -330,12 +330,83 @@ async fn current_work(
     }))
 }
 
-struct CurrentWork {
+pub(super) struct CurrentWork {
+    pub(super) source_key: String,
+    pub(super) source_json: String,
+    pub(super) attempt: i64,
+    pub(super) generation: i64,
+    pub(super) quarantined: bool,
+}
+
+/// A work row as read for a lease check, before it is compared with the work
+/// a caller holds.
+pub(super) struct CurrentRow {
     source_key: String,
+    lease_id: Option<String>,
+    status: String,
     source_json: String,
     attempt: i64,
+    message_key: String,
     generation: i64,
-    quarantined: bool,
+    identity: String,
+    room: String,
+    plugin: String,
+    expires: Option<i64>,
+    node: Option<String>,
+    incarnation: Option<String>,
+    category: Option<String>,
+}
+
+impl CurrentRow {
+    pub(super) fn decode(row: &Row, source_key: String) -> Result<Self, ObservationError> {
+        Ok(Self {
+            source_key,
+            lease_id: row.get(0)?,
+            status: row.get(1)?,
+            source_json: row.get(2)?,
+            attempt: row.get(3)?,
+            message_key: row.get(4)?,
+            generation: row.get(5)?,
+            identity: row.get(6)?,
+            room: row.get(7)?,
+            plugin: row.get(8)?,
+            expires: row.get(9)?,
+            node: row.get(10)?,
+            incarnation: row.get(11)?,
+            category: row.get(12)?,
+        })
+    }
+
+    /// The work when this row is exactly the leased, started or claimed work
+    /// the caller holds.
+    pub(super) fn accept(
+        self,
+        work: &ObservationWork,
+        expected_status: &str,
+        start_at_ms: Option<i64>,
+    ) -> Result<Option<CurrentWork>, ObservationError> {
+        if self.lease_id.as_deref() != Some(work.lease.to_string().as_str())
+            || self.status != expected_status
+            || start_at_ms.is_some_and(|now| self.expires.is_none_or(|until| until <= now))
+            || self.plugin != work.subscription.plugin.as_str()
+            || self.node.as_deref() != Some(work.owner.node_id.as_str())
+            || self.incarnation.as_deref() != Some(work.owner.node_epoch.as_str())
+            || serde_json::from_str::<RoomMessageSource>(&self.source_json)? != work.source
+            || self.message_key != work.message_key.to_storage().to_string()
+            || u64::try_from(self.generation).ok() != Some(work.subscription.generation.get())
+            || self.identity != work.subscription.identity.as_str()
+            || self.room != work.subscription.room.to_string()
+        {
+            return Ok(None);
+        }
+        Ok(Some(CurrentWork {
+            source_key: self.source_key,
+            source_json: self.source_json,
+            attempt: self.attempt,
+            generation: self.generation,
+            quarantined: self.category.as_deref() == Some(QUARANTINE_CATEGORY),
+        }))
+    }
 }
 
 /// Retain node authority through commit, matching the UOW's other fenced

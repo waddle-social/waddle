@@ -239,11 +239,10 @@ pub(super) async fn mark_published(
     Ok(changed == 1)
 }
 
-/// The synchronous twins serve the commit transaction once it runs as one
-/// writer closure; until then their only caller is `test_support`.
+/// The synchronous twins run as writer closures.
 mod in_write {
     use super::{
-        decode_publication, publication_asserted, publication_params, settled_at,
+        current, decode_publication, publication_asserted, publication_params, settled_at,
         stored_source_key, ObservationError, RoomObservationSubscription, RoomPublication,
         StoredPublication, LOAD_LOCKED_SQL, MARK_PUBLISHED_SQL, PUBLICATION_SOURCE_SQL,
     };
@@ -253,6 +252,118 @@ mod in_write {
     };
     use crate::ingress_uow::EffectDescendantRepository;
     use uuid::Uuid;
+    use waddle_xmpp::ingress::MessageKey;
+
+    const PENDING_PUBLICATIONS_SQL: &str = "SELECT p.id, p.source_key, w.message_key FROM extension_room_publications p LEFT JOIN extension_room_observation_work w ON w.id = p.work_id WHERE p.plugin_id = ? AND p.generation = ? AND p.identity = ? AND p.room_jid = ? AND p.status = 'pending' ORDER BY p.id LIMIT 32";
+
+    const STALE_PUBLICATION_SQL: &str = "UPDATE extension_room_publications SET status = 'stale', settled_at_ms = ? WHERE id = ? AND status = 'pending'";
+
+    /// A pending publication row, read without a lock.
+    struct Candidate {
+        id: Uuid,
+        source_key: MessageKey,
+        /// The canonical key of the work the publication came from, if that
+        /// work row still exists.
+        message_key: Option<MessageKey>,
+    }
+
+    fn parse_key(value: &str) -> Result<MessageKey, ObservationError> {
+        Ok(MessageKey::from_storage(
+            Uuid::parse_str(value).map_err(|_| ObservationError::Codec)?,
+        ))
+    }
+
+    fn pending_candidates(
+        tx: &mut WriteTransaction<'_, '_>,
+        subscription: &RoomObservationSubscription,
+    ) -> Result<Vec<Candidate>, ObservationError> {
+        let generation = i64::try_from(subscription.generation.get())
+            .map_err(|_| ObservationError::GenerationOutOfRange)?;
+        let mut rows = tx.query(
+            PENDING_PUBLICATIONS_SQL,
+            crate::db_params![
+                subscription.plugin.as_str(),
+                generation,
+                subscription.identity.as_str(),
+                subscription.room.to_string()
+            ],
+        )?;
+        let mut raw = Vec::new();
+        while let Some(row) = rows.next_row() {
+            let id: String = row.get(0)?;
+            let source_key: String = row.get(1)?;
+            let message_key: Option<String> = row.get(2)?;
+            raw.push((id, source_key, message_key));
+        }
+        // Every key is decoded before the first lock is taken.
+        let mut candidates = Vec::new();
+        for (id, source_key, message_key) in raw {
+            let source_key = parse_key(&source_key)?;
+            let message_key = message_key.as_deref().map(parse_key).transpose()?;
+            let id = Uuid::parse_str(&id).map_err(|_| ObservationError::Codec)?;
+            candidates.push(Candidate {
+                id,
+                source_key,
+                message_key,
+            });
+        }
+        Ok(candidates)
+    }
+
+    /// Settle a pending publication whose source moved on.
+    fn stale_publication_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        id: Uuid,
+        now_ms: i64,
+    ) -> Result<(), ObservationError> {
+        tx.execute(
+            STALE_PUBLICATION_SQL,
+            crate::db_params![now_ms, id.to_string()],
+        )?;
+        let now = settled_at(now_ms)?;
+        EffectDescendantRepository::settle_all_raw_in_write(tx, id, now)?;
+        Ok(())
+    }
+
+    /// [`super::publication`] inside a synchronous write closure.
+    pub(in crate::ingress_uow::room_observation) fn publication_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        subscription: &RoomObservationSubscription,
+        now_ms: i64,
+    ) -> Result<Option<RoomPublication>, ObservationError> {
+        let candidates = pending_candidates(tx, subscription)?;
+        let keys: Vec<MessageKey> = candidates
+            .iter()
+            .flat_map(|candidate| {
+                std::iter::once(candidate.source_key).chain(candidate.message_key)
+            })
+            .collect();
+        lock_canonical_keys_in_write(tx, &keys)?;
+        for candidate in &candidates {
+            EffectDescendantRepository::lock_all_nowait_in_write(tx, candidate.id)?;
+        }
+        if !active_subscription_in_write(tx, subscription)? {
+            return Ok(None);
+        }
+        for candidate in candidates {
+            let Some(source) = load_source_in_write(tx, candidate.source_key)? else {
+                continue;
+            };
+            let Some(stored) = load_locked_in_write(tx, &candidate.id, subscription)? else {
+                continue;
+            };
+            if current(&stored, &source) {
+                return Ok(Some(RoomPublication {
+                    id: stored.id,
+                    subscription: stored.subscription,
+                    source: stored.source,
+                    payload: stored.payload,
+                }));
+            }
+            stale_publication_in_write(tx, candidate.id, now_ms)?;
+        }
+        Ok(None)
+    }
 
     fn load_locked_in_write(
         tx: &mut WriteTransaction<'_, '_>,
@@ -307,4 +418,6 @@ mod in_write {
     }
 }
 
-pub(super) use in_write::{assert_publication_in_write, mark_published_in_write};
+pub(super) use in_write::{
+    assert_publication_in_write, mark_published_in_write, publication_in_write,
+};
