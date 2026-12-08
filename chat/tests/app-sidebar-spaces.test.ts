@@ -64,10 +64,16 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).toContain("Spaces and rooms");
     // Rooms are links, the current one marked.
     expect(html).toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
-    // A remote room says where it is hosted.
-    expect(html).toContain("jdev<span");
-    expect(html).toContain(", on example.org");
-    expect(html).toContain('title="Hosted on example.org"');
+    // A room no Space lists sits under a "Channels" category of its server.
+    expect(html).toMatch(/example\.org<\/strong>[\s\S]*?>Channels[\s\S]*?>jdev</);
+  });
+
+  test("channel rows carry no # glyph, globe or repeated domain", async () => {
+    const html = await render();
+    expect(html).not.toContain("lucide-hash");
+    expect(html).not.toContain("lucide-globe");
+    expect(html).not.toContain("Hosted on");
+    expect(html).not.toMatch(/<a href="\/r\/jdev"[\s\S]*?example\.org[\s\S]*?<\/a>/);
   });
 
   test("offers room creation only in spaces the account owns", async () => {
@@ -102,12 +108,6 @@ describe("AppSidebar spaces and rooms", () => {
     const html = await render(["space:mine"]);
     expect(html).toMatch(/ data-contains-current(?:="")?[ >][\s\S]*?Mine(?:<!--[^>]*-->)?<span[^>]*>, contains the open room</);
     expect(await render()).not.toMatch(/ data-contains-current[ =>]/);
-  });
-
-  test("the server is spoken once, in the name", async () => {
-    const html = await render();
-    expect(html).not.toMatch(/<a [^>]*title=/);
-    expect(html).toMatch(/aria-hidden="true"[^>]*title="Hosted on example.org"|title="Hosted on example.org"[^>]*aria-hidden="true"/);
   });
 
   test("an empty space says so and offers to create a room", async () => {
