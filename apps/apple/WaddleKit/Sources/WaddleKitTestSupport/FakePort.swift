@@ -527,7 +527,11 @@ final class FakePort: XmppPort {
         heldPresenceModeContinuations = []
         held.forEach { $0.resume() }
     }
+    var spaceImageWrites: [(node: String, kind: SpaceImageKind, url: URL?)] = []
     func requestUploadSlot(filename: String, size: Int, mediaType: String) async -> UploadSlot? { nil }
+    func setSpaceImage(of space: AdminSpace, kind: SpaceImageKind, image: SpaceImageUpload?) async throws {
+        spaceImageWrites.append((space.node, kind, image?.url))
+    }
     func registerPush(deviceToken: String, environment: PushEnvironment, appID: String) async -> PushRegistration? {
         pushRegistrationRequests.append(deviceToken)
         return pushRegistrationResult

@@ -230,6 +230,9 @@ public protocol ProfilePort: AnyObject, Sendable {
 /// XEP-0363 upload.
 public protocol UploadPort: AnyObject, Sendable {
     func requestUploadSlot(filename: String, size: Int, mediaType: String) async -> UploadSlot?
+    /// Publishes `image` as the avatar or banner of `space` (XEP-0503 0.3.0),
+    /// or removes it when `image` is nil. Only the space's owner may.
+    func setSpaceImage(of space: AdminSpace, kind: SpaceImageKind, image: SpaceImageUpload?) async throws
 }
 
 /// XEP-0357 push registration.

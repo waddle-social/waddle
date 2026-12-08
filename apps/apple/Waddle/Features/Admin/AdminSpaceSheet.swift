@@ -59,7 +59,10 @@ struct AdminSpaceSheet: View {
                 descriptionTitle: opened == nil ? "Description (optional)" : "Description"
             )
         } lists: {
-            AnyView(membersSection)
+            AnyView(Group {
+                if let opened { AdminSpaceImagesSection(space: opened) }
+                membersSection
+            })
         }
         .task {
             guard let opened, members == nil else { return }
