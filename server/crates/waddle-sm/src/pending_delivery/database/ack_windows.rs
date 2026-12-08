@@ -3,9 +3,10 @@
 //! storage instance until deletion succeeds. Never clear row sequence ownership
 //! while any acknowledged interval for its session remains unsettled.
 use super::{DatabasePendingDeliveryStorage, PendingStorageError, SmClaimFence, SmSessionId};
+use crate::writer::write_committed;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use waddle_db::Transaction;
+use waddle_db::WriteTransaction;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum AckWindowAuthority {
@@ -119,17 +120,17 @@ impl PendingAckWindows {
     /// New registrations remain cancellation-safe in `deferred` and are
     /// merged back when the guard commits or drops.
     pub(super) fn begin_release(
-        &self,
+        self: &Arc<Self>,
         session: &SmSessionId,
-    ) -> Result<AckWindowRelease<'_>, PendingStorageError> {
+    ) -> Result<AckWindowRelease, PendingStorageError> {
         self.begin_release_for_fence(session, None)
     }
 
     pub(super) fn begin_release_for_fence(
-        &self,
+        self: &Arc<Self>,
         session: &SmSessionId,
         expected_fence: Option<&SmClaimFence>,
-    ) -> Result<AckWindowRelease<'_>, PendingStorageError> {
+    ) -> Result<AckWindowRelease, PendingStorageError> {
         let mut windows = self.windows()?;
         if windows.registration_closed {
             return Err(PendingStorageError::Other(
@@ -181,7 +182,7 @@ impl PendingAckWindows {
             .map(|window| (window.from_exclusive, window.to_inclusive))
             .collect();
         Ok(AckWindowRelease {
-            state: self,
+            state: Arc::clone(self),
             pending,
             settled,
             stale,
@@ -250,8 +251,10 @@ impl PendingAckWindows {
     }
 }
 
-pub(super) struct AckWindowRelease<'a> {
-    state: &'a PendingAckWindows,
+/// Owns its queue so a write closure can take it and hand it back once the
+/// transaction that settled its proofs has committed.
+pub(super) struct AckWindowRelease {
+    state: Arc<PendingAckWindows>,
     pending: Vec<(u32, u32)>,
     settled: Vec<AckWindow>,
     stale: Vec<AckWindow>,
@@ -259,7 +262,7 @@ pub(super) struct AckWindowRelease<'a> {
     committed: bool,
 }
 
-impl AckWindowRelease<'_> {
+impl AckWindowRelease {
     pub(super) fn pending(&self) -> &[(u32, u32)] {
         &self.pending
     }
@@ -278,7 +281,7 @@ impl AckWindowRelease<'_> {
     }
 }
 
-impl Drop for AckWindowRelease<'_> {
+impl Drop for AckWindowRelease {
     fn drop(&mut self) {
         if !self.committed {
             let _ = self.state.finish_release(&[], &[], None, false);
@@ -290,8 +293,8 @@ impl Drop for AckWindowRelease<'_> {
 /// The caller holds `state.operation` through the transaction and removes the
 /// returned proof set only after commit; an unknown commit therefore
 /// retries idempotent deletes instead of losing its proof.
-pub(super) async fn settle_ack_windows_in_transaction(
-    tx: &mut Transaction<'_>,
+pub(super) fn settle_ack_windows_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     session: &SmSessionId,
     windows: &[(u32, u32)],
 ) -> Result<u64, PendingStorageError> {
@@ -311,7 +314,6 @@ pub(super) async fn settle_ack_windows_in_transaction(
                     i64::from(*to_inclusive)
                 ],
             )
-            .await
             .map_err(|error| PendingStorageError::Other(error.to_string()))?;
     }
     Ok(removed)
@@ -323,7 +325,7 @@ impl DatabasePendingDeliveryStorage {
     pub(super) async fn settle_ack_windows(
         &self,
         session: &SmSessionId,
-        state: &PendingAckWindows,
+        state: &Arc<PendingAckWindows>,
     ) -> Result<u64, PendingStorageError> {
         let proofs_authorized = if self.fencing.is_some() {
             state.has_only_nonresumable_proofs()?
@@ -339,17 +341,17 @@ impl DatabasePendingDeliveryStorage {
             });
         }
         let release = state.begin_release(session)?;
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-        let removed =
-            settle_ack_windows_in_transaction(&mut tx, session, release.pending()).await?;
-        tx.commit()
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+        let session = session.clone();
+        let (removed, release) = write_committed(&self.db, storage_error, move |tx| {
+            let removed = settle_ack_windows_in_write(tx, &session, release.pending())?;
+            Ok((removed, release))
+        })
+        .await?;
         release.committed()?;
         Ok(removed)
     }
+}
+
+fn storage_error(error: waddle_db::DatabaseError) -> PendingStorageError {
+    PendingStorageError::Other(error.to_string())
 }
