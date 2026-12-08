@@ -37,6 +37,7 @@ import social.waddle.android.client.push.PushStatus
 import social.waddle.android.client.push.pushStatusOf
 import social.waddle.android.client.session.fixedRateTicks
 import social.waddle.android.client.store.ConversationKind
+import social.waddle.android.feature.admin.SpaceImagePublisher
 import social.waddle.android.feature.call.CallMediaController
 import social.waddle.android.feature.call.CallSessionController
 import social.waddle.android.feature.call.MucCallLiveParticipantsStore
@@ -182,6 +183,12 @@ class AccountRuntime(
     )
 
     val stickerPackCreator: StickerPackCreator = StickerPackCreator(
+        contentResolver = env.services.context.contentResolver,
+        httpClient = env.services.okHttpClient,
+        sessionManager = sessionManager,
+    )
+
+    val spaceImagePublisher: SpaceImagePublisher = SpaceImagePublisher(
         contentResolver = env.services.context.contentResolver,
         httpClient = env.services.okHttpClient,
         sessionManager = sessionManager,

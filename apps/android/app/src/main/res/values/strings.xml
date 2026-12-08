@@ -387,6 +387,17 @@
     <string name="community_users_search_hint">Search by username prefix</string>
     <string name="community_users_owner_pill">Owner</string>
     <string name="community_users_load_more">Load more</string>
+    <string name="community_spaces_title">Space images</string>
+    <string name="community_spaces_subtitle">Set each Space\'s avatar and banner</string>
+    <string name="community_spaces_failed">Couldn\'t load your Spaces.</string>
+    <string name="community_spaces_empty">No Spaces yet.</string>
+    <string name="community_spaces_avatar">Avatar</string>
+    <string name="community_spaces_banner">Banner</string>
+    <string name="community_spaces_choose">Choose</string>
+    <string name="community_spaces_remove">Remove</string>
+    <string name="community_spaces_done">Image updated.</string>
+    <string name="community_spaces_removed">Image removed.</string>
+    <string name="community_spaces_error">Couldn\'t change the image. Only the Space\'s owner can, and it must be under 10 MB.</string>
     <string name="community_users_failed">Couldn\'t load the user list.</string>
 
     <!-- Profile publishing (XEP-0292 vCard4, XEP-0107/0108/0118 status) -->

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Storage
@@ -95,6 +96,7 @@ import social.waddle.client.ffi.WaddleAvatar
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenCommunityUsers: () -> Unit = {},
+    onOpenCommunitySpaces: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
 ) {
     val graph = LocalAppGraph.current
@@ -118,6 +120,7 @@ fun SettingsScreen(
             onBack = onBack,
             onOpenProfile = onOpenProfile,
             onOpenCommunityUsers = onOpenCommunityUsers,
+            onOpenCommunitySpaces = onOpenCommunitySpaces,
             onSetTheme = viewModel::setTheme,
             onSetTimelineDirection = viewModel::setTimelineDirection,
             onSetServersView = viewModel::setServersView,
@@ -144,6 +147,7 @@ internal data class SettingsActions(
     val onBack: () -> Unit,
     val onOpenProfile: () -> Unit,
     val onOpenCommunityUsers: () -> Unit,
+    val onOpenCommunitySpaces: () -> Unit = {},
     val onSetTheme: (ThemeMode) -> Unit,
     val onSetNotificationsEnabled: (Boolean) -> Unit,
     val onSetMessageSoundsEnabled: (Boolean) -> Unit,
@@ -248,6 +252,14 @@ internal fun SettingsContent(
                         trailing = { RowChevron() },
                         onClick = actions.onOpenCommunityUsers,
                         modifier = Modifier.testTag(SettingsScreenTestTags.COMMUNITY_USERS_ROW),
+                    )
+                    GroupedRow(
+                        title = stringResource(R.string.community_spaces_title),
+                        supporting = stringResource(R.string.community_spaces_subtitle),
+                        leading = { GlyphTile(Icons.Outlined.Image) },
+                        trailing = { RowChevron() },
+                        onClick = actions.onOpenCommunitySpaces,
+                        modifier = Modifier.testTag(SettingsScreenTestTags.COMMUNITY_SPACES_ROW),
                     )
                 }
             }
@@ -634,6 +646,7 @@ object SettingsScreenTestTags {
     const val MESSAGE_SOUNDS_TOGGLE = "settings-message-sounds-toggle"
     const val READ_RECEIPTS_TOGGLE = "settings-read-receipts-toggle"
     const val COMMUNITY_USERS_ROW = "settings-community-users-row"
+    const val COMMUNITY_SPACES_ROW = "settings-community-spaces-row"
     const val DELIVERY_STATUS = "settings-delivery-status"
     const val STAY_CONNECTED_TOGGLE = "settings-stay-connected-toggle"
     const val WALLPAPER_COLORS_TOGGLE = "settings-wallpaper-colors-toggle"

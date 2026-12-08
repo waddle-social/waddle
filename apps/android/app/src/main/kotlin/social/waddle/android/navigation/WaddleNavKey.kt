@@ -65,4 +65,8 @@ sealed interface WaddleNavKey : NavKey {
     /** Community-admin users list (owner-gated settings entry). */
     @Serializable
     data object CommunityUsers : WaddleNavKey
+
+    /** Community-admin Space avatars and banners (owner-gated settings entry). */
+    @Serializable
+    data object CommunitySpaces : WaddleNavKey
 }

@@ -10,6 +10,8 @@ import social.waddle.client.ffi.WaddleAdminChannelListEntry
 import social.waddle.client.ffi.WaddleAdminChannelsCreateArgs
 import social.waddle.client.ffi.WaddleAdminChannelsListArgs
 import social.waddle.client.ffi.WaddleAdminChannelsUpdateArgs
+import social.waddle.client.ffi.WaddleAdminSpacesListArgs
+import social.waddle.client.ffi.WaddleAdminSpacesListPage
 import social.waddle.client.ffi.WaddleAdminUsersPage
 import social.waddle.client.ffi.WaddleClientInterface
 import social.waddle.client.ffi.WaddleException
@@ -18,6 +20,8 @@ import social.waddle.client.ffi.WaddleRoomBot
 import social.waddle.client.ffi.WaddleRoomConfig
 import social.waddle.client.ffi.WaddleRoomConfigPatch
 import social.waddle.client.ffi.WaddleRoomMemberEntry
+import social.waddle.client.ffi.WaddleSpaceImage
+import social.waddle.client.ffi.WaddleSpaceImageKind
 import social.waddle.client.ffi.WaddleUserSearchEntry
 
 /** Web `createChannel` slug parity: lowercase, whitespace → hyphens. */
@@ -505,6 +509,36 @@ internal class RoomAdminVerbs(
             activeSession.fetchIfCurrent(lease) { it.adminUsersList(prefix, pageSize, afterCursor) }
         }
 
+    /** The first page of the account's own Spaces (`urn:waddle:admin:spaces:list:0`); `null` offline / refused. */
+    suspend fun adminSpacesList(): WaddleAdminSpacesListPage? =
+        activeSession.captureOwnerLease()?.let { lease ->
+            activeSession.fetchIfCurrent(lease) {
+                it.adminSpacesList(
+                    WaddleAdminSpacesListArgs(
+                        prefix = null,
+                        pageSize = SPACE_LIST_PAGE_SIZE,
+                        afterCursor = null,
+                        tenantDomain = null,
+                    ),
+                )
+            }
+        }
+
+    /** XEP-0503: publish a Space's avatar or banner; only its owner may. */
+    suspend fun publishSpaceImage(
+        service: String,
+        node: String,
+        kind: WaddleSpaceImageKind,
+        image: WaddleSpaceImage,
+    ): RoomAdminResult = adminCallForCurrent { it.publishSpaceImage(service, node, kind, image) }
+
+    /** XEP-0503: remove a Space's avatar or banner. */
+    suspend fun retractSpaceImage(
+        service: String,
+        node: String,
+        kind: WaddleSpaceImageKind,
+    ): RoomAdminResult = adminCallForCurrent { it.retractSpaceImage(service, node, kind) }
+
     /** Collapse a throwing FFI admin call into [RoomAdminResult]. */
     private suspend fun adminCallForCurrent(
         op: suspend (WaddleClientInterface) -> Unit,
@@ -557,6 +591,7 @@ internal class RoomAdminVerbs(
 
         const val MAX_CHANNEL_LIST_PAGES = 10
         const val CHANNEL_LIST_PAGE_SIZE: UInt = 100u
+        const val SPACE_LIST_PAGE_SIZE: UInt = 100u
     }
 }
 
