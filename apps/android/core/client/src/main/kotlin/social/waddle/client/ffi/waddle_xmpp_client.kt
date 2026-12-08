@@ -15804,6 +15804,17 @@ data class WaddleSpace (
     var `name`: kotlin.String
     ,
     var `description`: kotlin.String?
+    ,
+    /**
+     * The Space's avatar URL (XEP-0503 0.3.0), only when it is an
+     * `https:` URL on the account's own domain.
+     */
+    var `avatarUrl`: kotlin.String? = null
+    ,
+    /**
+     * The Space's banner URL, under the same rule as the avatar.
+     */
+    var `bannerUrl`: kotlin.String? = null
 
 ){
 
@@ -15824,6 +15835,8 @@ public object FfiConverterTypeWaddleSpace: FfiConverterRustBuffer<WaddleSpace> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -15831,7 +15844,9 @@ public object FfiConverterTypeWaddleSpace: FfiConverterRustBuffer<WaddleSpace> {
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`serviceJid`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterOptionalString.allocationSize(value.`description`)
+            FfiConverterOptionalString.allocationSize(value.`description`) +
+            FfiConverterOptionalString.allocationSize(value.`avatarUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`bannerUrl`)
     )
 
     override fun write(value: WaddleSpace, buf: ByteBuffer) {
@@ -15839,6 +15854,8 @@ public object FfiConverterTypeWaddleSpace: FfiConverterRustBuffer<WaddleSpace> {
             FfiConverterString.write(value.`serviceJid`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
+            FfiConverterOptionalString.write(value.`avatarUrl`, buf)
+            FfiConverterOptionalString.write(value.`bannerUrl`, buf)
     }
 }
 

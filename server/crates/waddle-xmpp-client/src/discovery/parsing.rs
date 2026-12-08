@@ -5,7 +5,7 @@ use minidom::Element;
 
 use super::types::{
     DiscoDataField, DiscoDataForm, DiscoIdentity, DiscoInfoResult, DiscoItem, DiscoveredChannel,
-    DiscoveredChannelType, DiscoveredSpace, RoomBot, SpaceNode, UploadSlot,
+    DiscoveredChannelType, DiscoveredSpace, RoomBot, SpaceImages, SpaceNode, UploadSlot,
 };
 use super::{
     BOOKMARKS_NS, DATA_FORMS_NS, DISCO_INFO_NS, DISCO_ITEMS_NS, PUBSUB_METADATA_FORM_TYPE,
@@ -173,7 +173,79 @@ pub fn space_from_disco_item(
         service_jid: spaces_jid.clone(),
         name,
         description,
+        avatar_url: None,
+        banner_url: None,
     })
+}
+
+const AVATAR_METADATA_NS: &str = "urn:xmpp:avatar:metadata";
+const SPACE_AVATAR_ITEM: &str = "urn:xmpp:spaces:avatar:metadata:0";
+const SPACE_BANNER_ITEM: &str = "urn:xmpp:spaces:banner:metadata:0";
+
+/// Whether `url` is an `https:` URL on `home_domain` or one of its subdomains.
+///
+/// A Space's owner publishes its image items, so a URL on another host would
+/// make every member's client contact a host the server does not vouch for
+/// (ADR-0020 D4).
+#[must_use]
+pub fn is_first_party_image_url(url: &str, home_domain: &str) -> bool {
+    let home = home_domain
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if home.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == home || host.ends_with(&format!(".{home}"))
+}
+
+/// Read a space's avatar and banner out of its pubsub `<items/>` response.
+#[must_use]
+pub fn parse_space_images(iq: &Element, space_id: &SpaceNode, home_domain: &str) -> SpaceImages {
+    let mut images = SpaceImages::default();
+    let Some(items) = iq
+        .get_child("pubsub", PUBSUB_NS)
+        .and_then(|pubsub| pubsub.get_child("items", PUBSUB_NS))
+    else {
+        return images;
+    };
+    if items.attr("node") != Some(space_id.as_str()) {
+        return images;
+    }
+    for item in items
+        .children()
+        .filter(|child| child.name() == "item" && child.ns() == PUBSUB_NS)
+    {
+        let id = item.attr("id");
+        if id != Some(SPACE_AVATAR_ITEM) && id != Some(SPACE_BANNER_ITEM) {
+            continue;
+        }
+        let url = item
+            .children()
+            .filter(|child| child.name() == "metadata" && child.ns() == AVATAR_METADATA_NS)
+            .flat_map(Element::children)
+            .filter(|info| info.name() == "info" && info.ns() == AVATAR_METADATA_NS)
+            .filter(|info| info.attr("type").is_some_and(|t| t.starts_with("image/")))
+            .filter_map(|info| info.attr("url"))
+            .find(|url| is_first_party_image_url(url, home_domain))
+            .map(str::to_string);
+        if id == Some(SPACE_AVATAR_ITEM) {
+            images.avatar_url = url;
+        } else {
+            images.banner_url = url;
+        }
+    }
+    images
 }
 
 /// Read channel bookmarks and their metadata from the selected space response.

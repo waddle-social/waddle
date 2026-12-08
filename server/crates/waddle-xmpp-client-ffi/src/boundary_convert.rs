@@ -27,6 +27,8 @@ pub(crate) fn topology_to_ffi(
                 service_jid: space.service_jid.to_string(),
                 name: space.name,
                 description: space.description,
+                avatar_url: space.avatar_url,
+                banner_url: space.banner_url,
             })
             .collect(),
         channels: topology

@@ -217,6 +217,19 @@ pub struct DiscoveredSpace {
     pub name: String,
     /// Longer human-readable description.
     pub description: Option<String>,
+    /// First-party avatar URL the space's owner published (XEP-0503 0.3.0).
+    pub avatar_url: Option<String>,
+    /// First-party banner URL the space's owner published (XEP-0503 0.3.0).
+    pub banner_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The avatar and banner a space publishes, read only when their URLs are on the account's own domain.
+pub struct SpaceImages {
+    /// Avatar image URL.
+    pub avatar_url: Option<String>,
+    /// Banner image URL.
+    pub banner_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
