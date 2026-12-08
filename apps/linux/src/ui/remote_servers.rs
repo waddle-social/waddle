@@ -35,6 +35,11 @@ pub struct RemoteState {
     space_avatars: std::collections::HashMap<String, String>,
     /// The banner each of them published, by name.
     space_banners: std::collections::HashMap<String, String>,
+    /// The avatar and banner each followed Space published, by key.
+    remote_avatars: std::collections::HashMap<SpaceKey, String>,
+    remote_banners: std::collections::HashMap<SpaceKey, String>,
+    /// Followed Spaces whose images were asked for this session.
+    remote_images_asked: std::collections::HashSet<SpaceKey>,
     /// Avatars fetched so far, by URL.
     avatar_textures: std::collections::HashMap<String, gtk::gdk::Texture>,
     /// Avatar URLs already asked for, so a redraw does not ask again.
@@ -187,7 +192,51 @@ impl WaddleWindow {
             self.set_followed(followed);
         }
         self.render_conversations();
-        self.load_server_names(session, generation);
+        self.load_server_names(session.clone(), generation);
+        self.load_followed_images(session, generation);
+    }
+
+    /// Ask each followed Space for its avatar and banner, once per session,
+    /// and redraw the headers as they arrive. A Space that does not answer
+    /// keeps its generated tile.
+    fn load_followed_images(&self, session: Session, generation: u64) {
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            for space in window.followed() {
+                let fresh = window
+                    .imp()
+                    .remote
+                    .borrow_mut()
+                    .remote_images_asked
+                    .insert(space.key.clone());
+                if !fresh {
+                    continue;
+                }
+                let images = session.space_images(&space.key).await;
+                if window.imp().generation.get() != generation {
+                    return;
+                }
+                let Some((avatar, banner)) = images else {
+                    window
+                        .imp()
+                        .remote
+                        .borrow_mut()
+                        .remote_images_asked
+                        .remove(&space.key);
+                    continue;
+                };
+                {
+                    let mut remote = window.imp().remote.borrow_mut();
+                    if let Some(url) = avatar {
+                        remote.remote_avatars.insert(space.key.clone(), url);
+                    }
+                    if let Some(url) = banner {
+                        remote.remote_banners.insert(space.key.clone(), url);
+                    }
+                }
+                window.imp().room_list.invalidate_headers();
+            }
+        });
     }
 
     fn reload_followed(&self, session: Session, generation: u64) {
@@ -327,8 +376,16 @@ impl WaddleWindow {
         let section_here = section(index)?;
         remote::header_for(&section_here, previous.and_then(section).as_ref()).map(|header| {
             let remote_state = self.imp().remote.borrow();
-            let avatar = remote::avatar_for(&section_here, &remote_state.space_avatars);
-            let banner = remote::banner_for(&section_here, &remote_state.space_banners);
+            let avatar = remote::image_for(
+                &section_here,
+                &remote_state.space_avatars,
+                &remote_state.remote_avatars,
+            );
+            let banner = remote::image_for(
+                &section_here,
+                &remote_state.space_banners,
+                &remote_state.remote_banners,
+            );
             drop(remote_state);
             Header {
                 avatar,
