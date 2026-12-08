@@ -14,6 +14,15 @@ struct SidebarRoomGroupsTests {
         #expect(SidebarRoomGroups.shownServer(stored: nil, domains: [], own: "waddle.social") == "waddle.social")
     }
 
+    @Test func unreadElsewhereCountsEveryServerButTheShownOne() {
+        let session = session()
+        session.unread.set(4, for: room("general", space: "studio").conversation)
+        let groups = SidebarRoomGroups(session: session)
+
+        #expect(groups.unreadElsewhere(shown: "waddle.test", own: "waddle.test") == 0)
+        #expect(groups.unreadElsewhere(shown: "other.example", own: "waddle.test") == 4)
+    }
+
     @Test func includesEmptySpacesAndKeepsEveryRoomInOneGroup() {
         let session = session()
         let groups = SidebarRoomGroups(session: session).groups

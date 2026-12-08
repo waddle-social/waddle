@@ -204,6 +204,21 @@ struct ServerSwitcher: View {
     }
 }
 
+/// "N unread on other servers", under the switcher of the one-server-at-a-time view.
+struct ElsewhereLine: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Text("\(count) unread on other servers")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Theme.Colors.fgMuted)
+                .padding(.horizontal, Theme.Spacing.m)
+                .accessibilityLabel(Text("\(count) unread on other servers"))
+        }
+    }
+}
+
 struct ServerHeading: View {
     @Environment(SessionCoordinator.self) private var session
     let domain: String
