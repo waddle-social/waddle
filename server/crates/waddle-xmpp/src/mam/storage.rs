@@ -22,7 +22,8 @@ pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecut
 pub use in_memory::InMemoryMamStorage;
 pub use sql::executor_ops;
 pub use sql::{
-    lock_archive_sequence, query_archive, store_archived_message, store_archived_message_sync,
-    ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome, TenantMamStorage,
+    lock_archive_sequence, lock_archive_sequence_sync, query_archive, store_archived_message,
+    store_archived_message_sync, ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome,
+    TenantMamStorage,
 };
 pub use traits::{MamArchiveKind, MamStorage, StoreOutcome, TerminalTombstoneOutcome};

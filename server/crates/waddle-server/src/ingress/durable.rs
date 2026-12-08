@@ -420,14 +420,13 @@ fn corresponds(effect: &DurableEffect, intent: &IngressEffectIntent) -> bool {
     }
 }
 
-async fn recovery_completed(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-    recovery: &PlannedGroupchatNotificationRecovery,
-    recorded: &[IngressEffectIntent],
-) -> Result<bool, IngressUowError> {
-    for intent in recorded {
-        if let IngressEffectIntent::GroupchatNotificationRecovery { mutation } = intent {
+/// The recorded intents whose receipt proves the recovery was already settled.
+fn settled_recovery_intents<'a>(
+    recovery: &'a PlannedGroupchatNotificationRecovery,
+    recorded: &'a [IngressEffectIntent],
+) -> impl Iterator<Item = &'a IngressEffectIntent> {
+    recorded.iter().filter(move |intent| {
+        matches!(intent, IngressEffectIntent::GroupchatNotificationRecovery { mutation }
             if matches!(
                 mutation.action,
                 waddle_xmpp::ingress::GroupchatNotificationRecoveryAction::Completed
@@ -436,20 +435,44 @@ async fn recovery_completed(
                 && mutation.room == recovery.key.room
                 && mutation.archive_stanza_id == recovery.key.archive_stanza_id
                 && mutation.thread_id.as_ref().map(|id| id.as_str())
-                    == recovery.key.thread_id.as_deref()
-            {
-                let receipt = receipt_key(intent)?;
-                if EffectReceiptRepository::contains(
-                    tx,
-                    key,
-                    receipt.kind,
-                    &receipt.semantic_identity_hash,
-                )
-                .await?
-                {
-                    return Ok(true);
-                }
-            }
+                    == recovery.key.thread_id.as_deref())
+    })
+}
+
+pub(crate) async fn recovery_completed(
+    tx: &mut IngressUowTransaction<'_>,
+    key: MessageKey,
+    recovery: &PlannedGroupchatNotificationRecovery,
+    recorded: &[IngressEffectIntent],
+) -> Result<bool, IngressUowError> {
+    for intent in settled_recovery_intents(recovery, recorded) {
+        let receipt = receipt_key(intent)?;
+        if EffectReceiptRepository::contains(tx, key, receipt.kind, &receipt.semantic_identity_hash)
+            .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`recovery_completed`] inside a synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn recovery_completed_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    key: MessageKey,
+    recovery: &PlannedGroupchatNotificationRecovery,
+    recorded: &[IngressEffectIntent],
+) -> Result<bool, IngressUowError> {
+    for intent in settled_recovery_intents(recovery, recorded) {
+        let receipt = receipt_key(intent)?;
+        if EffectReceiptRepository::contains_in_write(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )? {
+            return Ok(true);
         }
     }
     Ok(false)
