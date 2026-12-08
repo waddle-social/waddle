@@ -1027,6 +1027,28 @@ pub struct ClearMujiPresence {
     pub occupant: Option<OccupancySessionGeneration>,
 }
 
+/// Terminal cleanup carries an external durable lease. Check it in the
+/// mailbox turn, not before enqueueing potentially delayed actor work.
+pub struct ClearMujiPresenceGuardedAsync {
+    pub clear: ClearMujiPresence,
+    pub authorize: Box<dyn FnOnce() -> futures::future::BoxFuture<'static, bool> + Send>,
+}
+
+impl kameo::message::Message<ClearMujiPresenceGuardedAsync> for RoomActor {
+    type Reply = Result<Option<ClearMujiPresenceOutcome>, Infallible>;
+
+    async fn handle(
+        &mut self,
+        msg: ClearMujiPresenceGuardedAsync,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if !(msg.authorize)().await {
+            return Ok(None);
+        }
+        kameo::message::Message::<ClearMujiPresence>::handle(self, msg.clear, ctx).await
+    }
+}
+
 /// Read the full JIDs of occupant sessions currently advertising active
 /// XEP-0272 Muji contents. This narrow query lets room-scoped convergence
 /// enumerate actor-owned state without exposing the actor's complete room

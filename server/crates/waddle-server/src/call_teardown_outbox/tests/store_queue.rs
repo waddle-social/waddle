@@ -552,6 +552,48 @@ async fn producer_retry_supervisor_coalesces_duplicate_batches() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn failed_tenant_persistence_does_not_delay_another_tenant() {
+    let (failed_db, failed_store) = store_with_db("call-teardown-failed-tenant").await;
+    failed_db
+        .close()
+        .await
+        .expect("close failed tenant database");
+    let healthy_store = Arc::new(store("call-teardown-healthy-tenant").await);
+    let stop = tokio_util::sync::CancellationToken::new();
+    let failed = CallTeardownPersistenceSupervisor::new_cancellable(
+        Arc::new(failed_store),
+        tokio::runtime::Handle::current(),
+        stop.clone(),
+    );
+    let healthy = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&healthy_store),
+        tokio::runtime::Handle::current(),
+    );
+
+    // A shared SFU reporter hands each intent to its owner's supervisor.
+    // The failed tenant cannot block the subsequent handoff.
+    failed.retry_batch(vec![participant_intent()]);
+    healthy.retry_batch(vec![participant_intent()]);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while healthy.state_snapshot() != (false, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("healthy tenant persists while failed tenant retries");
+    assert_eq!(healthy_store.queue_stats().await.unwrap().queued_count, 1);
+    assert_eq!(failed.state_snapshot(), (true, 1));
+    stop.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while failed.state_snapshot() != (false, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("evicted tenant's retry task stops");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn cancelled_tenant_retry_supervisor_drops_unstarted_and_future_work() {
     let store = Arc::new(store("call-teardown-producer-cancelled").await);
     let stop = tokio_util::sync::CancellationToken::new();

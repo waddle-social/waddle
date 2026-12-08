@@ -279,6 +279,41 @@ fn turn_credentials_and_endpoint_come_from_the_requesters_tenant() {
 }
 
 #[test]
+fn turn_discovery_fails_closed_for_disabled_and_unavailable_accounts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let disabled: TenantManifestSpec = serde_json::from_value(json!({
+        "tenantId": "b.example", "admins": [], "hostnames": ["chat.b.example"],
+        "calls": {"enabled": false},
+    }))
+    .expect("disabled manifest");
+    let (resolver, _) = resolver(
+        dir.path(),
+        &[
+            manifest("a.example", Some(sfu_block())),
+            disabled,
+            manifest("c.example", None),
+        ],
+    );
+    let router = router(&shared_sfu(), &resolver);
+    let alice = identity("alice@a.example/web");
+    let bob = identity("bob@b.example/web");
+    let carol = identity("carol@c.example/web");
+    assert!(router.discover_turn_endpoint(&alice).is_ok());
+    assert!(router.discover_turn_endpoint(&bob).is_err());
+    assert!(router.issue_turn_credentials_with_endpoint(&bob).is_err());
+    assert!(router.discover_turn_endpoint(&carol).is_ok());
+
+    // A retained shared handle used by old bindings is not an accepting
+    // relay. Neither credential requests nor STUN discovery may expose it.
+    router.set_shared_accepting(false);
+    assert!(router.discover_turn_endpoint(&carol).is_err());
+    assert!(router.issue_turn_credentials_with_endpoint(&carol).is_err());
+    assert!(router.discover_turn_endpoint(&alice).is_ok());
+    assert!(router.issue_turn_credentials_with_endpoint(&alice).is_ok());
+}
+
+#[test]
 fn the_webhook_secret_is_the_room_tenants_and_defaults_to_the_api_secret() {
     let dir = tempfile::tempdir().expect("tempdir");
     secrets_for_a(dir.path());

@@ -51,6 +51,43 @@ impl CallTeardownOutboxStore {
         drop(rows);
         drop(connection);
 
+        self.claim_selected_at(selected, now_ms, now_ms).await
+    }
+
+    /// A room's live owner can finish a previous call's pure actor sweep
+    /// immediately at fresh admission, independent of non-owner deferral.
+    /// Never displace another still-live claim.
+    pub(super) async fn claim_terminal_muji_for_call(
+        &self,
+        call_id: &waddle_sfu::CallId,
+        now_ms: i64,
+    ) -> Result<Option<CallTeardownJob>, CallTeardownOutboxError> {
+        let stale_before_ms = now_ms.saturating_sub(CLAIM_TIMEOUT_MS);
+        let connection = self.db.guard().await?;
+        let mut rows = connection.query(
+            &format!("{} WHERE call_id=? AND action='muji_room_sweep' AND binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL AND (status=? OR (status=? AND claimed_at_ms<=?)) ORDER BY created_at_ms ASC, intent_id ASC LIMIT 1", select_columns()),
+            crate::db_params![call_id.as_str(), STATUS_QUEUED, STATUS_IN_PROGRESS, stale_before_ms],
+        ).await?;
+        let selected = match rows.next().await? {
+            Some(row) => vec![decode_job(&row)?],
+            None => Vec::new(),
+        };
+        drop(rows);
+        drop(connection);
+        Ok(self
+            .claim_selected_at(selected, now_ms, i64::MAX)
+            .await?
+            .pop())
+    }
+
+    async fn claim_selected_at(
+        &self,
+        selected: Vec<CallTeardownJob>,
+        now_ms: i64,
+        due_before_ms: i64,
+    ) -> Result<Vec<CallTeardownJob>, CallTeardownOutboxError> {
+        let stale_before_ms = now_ms.saturating_sub(CLAIM_TIMEOUT_MS);
+
         let mut claimed = Vec::with_capacity(selected.len());
         for mut job in selected {
             let claim_token = ClaimToken::new();
@@ -70,7 +107,7 @@ impl CallTeardownOutboxStore {
                         now_ms,
                         job.intent_id.as_str(),
                         STATUS_QUEUED,
-                        now_ms,
+                        due_before_ms,
                         STATUS_IN_PROGRESS,
                         stale_before_ms,
                     ],
@@ -139,6 +176,33 @@ impl CallTeardownOutboxStore {
                 crate::db_params![
                     STATUS_QUEUED,
                     next_attempt_at_ms,
+                    now_ms,
+                    job.intent_id.as_str(),
+                    STATUS_IN_PROGRESS,
+                    job.claim_token.as_ref().map(ClaimToken::as_str),
+                ],
+            )
+            .await?;
+        Ok(affected == 1)
+    }
+
+    /// Renew only the exact still-terminal Muji claim. Called inside the
+    /// room actor turn immediately before clearing an advertisement, so
+    /// a delayed mailbox request cannot outlive its durable cleanup fence.
+    pub(crate) async fn renew_terminal_muji_claim(
+        &self,
+        job: &CallTeardownJob,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let now_ms = crate::time::now_ms();
+        let connection = self.db.guard().await?;
+        let affected = connection
+            .execute(
+                "UPDATE call_teardown_outbox SET claimed_at_ms=MAX(claimed_at_ms, ?), updated_at_ms=MAX(updated_at_ms, ?) \
+                 WHERE intent_id=? AND status=? AND claim_token=? AND action='muji_room_sweep' \
+                   AND EXISTS (SELECT 1 FROM call_sfu_bindings b WHERE b.binding_id=call_teardown_outbox.binding_id AND b.call_id=call_teardown_outbox.call_id AND b.ended_at_ms IS NOT NULL) \
+                   AND NOT EXISTS (SELECT 1 FROM call_sfu_bindings b WHERE b.call_id=call_teardown_outbox.call_id AND b.ended_at_ms IS NULL)",
+                crate::db_params![
+                    now_ms,
                     now_ms,
                     job.intent_id.as_str(),
                     STATUS_IN_PROGRESS,

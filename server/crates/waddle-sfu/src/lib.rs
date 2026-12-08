@@ -62,13 +62,15 @@ pub use tenant_calls::{
 pub use token::{JoinToken, Jti, Jwt, VideoGrant};
 pub use turn::{TurnCredential, TurnEndpoint, TurnHost, TurnPassword, TurnUsername};
 pub use webhook::{
-    peek_unverified_room_name, verify_webhook_signature, LiveKitWebhookEvent, ParticipantEnvelope,
-    ParticipantInfo, RoomEnvelope, RoomInfo, WebhookVerifyError,
+    peek_unverified_room_name, validate_webhook_authorization_header, verify_webhook_signature,
+    LiveKitWebhookEvent, ParticipantEnvelope, ParticipantInfo, RoomEnvelope, RoomInfo,
+    WebhookVerifyError,
 };
 
 mod router;
 pub use router::{
-    BindingRouteConflict, CallTeardownExecutors, DedicatedSfus, SfuRouter, TenantSfu,
+    AccountSfuRoute, BindingRouteConflict, CallTeardownExecutors, DedicatedSfus, SfuRouter,
+    TenantSfu,
 };
 
 mod service;

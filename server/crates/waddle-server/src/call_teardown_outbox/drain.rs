@@ -7,17 +7,19 @@ use std::collections::HashSet;
 use jid::BareJid;
 use kameo::actor::ActorRef;
 use waddle_sfu::{
-    CallTeardownIntentLite, Identity, LiveKitTeardownExecutor, ObservedCallSids, SfuService,
-    TeardownExecution, TeardownTargetLite,
+    CallId, CallRoomOwner, CallTeardownIntentLite, Identity, LiveKitTeardownExecutor,
+    ObservedCallSids, SfuService, TeardownExecution, TeardownTargetLite,
 };
 use waddle_xmpp::muc::room_actor::GetActiveMujiSessions;
-use waddle_xmpp::muc::room_registry_actor::{LocalRoomJids, RoomRegistryActor};
+use waddle_xmpp::muc::room_registry_actor::{
+    GetTerminalMujiRoomAuthority, LocalRoomJids, RoomRegistryActor, TerminalMujiRoomAuthority,
+};
 
 use super::CallTeardownOutboxError;
 use super::CallTeardownOutboxStore;
 use super::{
-    CallTeardownIntent, CallTeardownLastError, CallTeardownRetryOutcome, CallTeardownRetryReason,
-    TeardownTarget,
+    CallTeardownIntent, CallTeardownJob, CallTeardownLastError, CallTeardownRetryOutcome,
+    CallTeardownRetryReason, TeardownTarget,
 };
 use crate::server::routes::muc_muji_clear::{DepartureEvidence, WebhookEffectOutcome};
 use crate::server::routes::websocket::{get_room_actor_result, WebSocketState};
@@ -55,6 +57,60 @@ pub(crate) async fn drain_due_from(
     drain_store_at(state, store, batch_size, crate::time::now_ms()).await
 }
 
+/// Fresh MUC admission may finish an owed terminal sweep on the exact room
+/// owner without waiting for another replica's fixed deferral interval.
+/// No provider I/O is involved. A dormant clustered room has no owner to
+/// clear advertisements, but cannot admit a call until its actor is loaded.
+pub(crate) async fn drain_terminal_muji_for_call(
+    state: &WebSocketState,
+    call_id: &CallId,
+) -> Result<(), CallTeardownOutboxError> {
+    let (Some(manager), Some(CallRoomOwner::MucRoom(room_jid))) = (
+        state.deps.app_state.call_binding_manager(),
+        CallRoomOwner::parse(call_id.as_str()),
+    ) else {
+        return Ok(());
+    };
+    if !matches!(
+        state
+            .room_registry_of(&room_jid)
+            .ask(GetTerminalMujiRoomAuthority {
+                room_jid: room_jid.clone()
+            })
+            .reply_timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT)
+            .await,
+        Ok(TerminalMujiRoomAuthority::Local(_))
+    ) {
+        return Ok(());
+    }
+    let Some(store) = manager.binding_outbox(call_id) else {
+        return Ok(());
+    };
+    let now_ms = crate::time::now_ms();
+    let Some(job) = store.claim_terminal_muji_for_call(call_id, now_ms).await? else {
+        return Ok(());
+    };
+    let execution = tokio::time::timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT, async {
+        match classify_binding(state, &job.intent).await {
+            BoundIntentDisposition::TerminalRoomSweep => {
+                execute_intent(state, &store, None, &job, true).await
+            }
+            BoundIntentDisposition::Stale => IntentExecution::Stale,
+            _ => IntentExecution::Unattempted,
+        }
+    })
+    .await;
+    match execution {
+        Ok(IntentExecution::Done | IntentExecution::Stale) => {
+            store.mark_done(&job).await?;
+        }
+        _ => {
+            store.release_claim(&job).await?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) async fn drain_due_at(
     state: &WebSocketState,
@@ -70,7 +126,7 @@ pub(super) async fn drain_due_at(
     .await
 }
 
-async fn drain_store_at(
+pub(crate) async fn drain_store_at(
     state: &WebSocketState,
     store: &CallTeardownOutboxStore,
     batch_size: usize,
@@ -81,7 +137,8 @@ async fn drain_store_at(
         !matches!(
             job.intent.target,
             TeardownTarget::DisplacedParticipant { .. }
-        ) && job.intent.room_scope().is_some()
+        ) && !is_bound_terminal_sweep(&job.intent)
+            && job.intent.room_scope().is_some()
     });
     let local_rooms = if needs_room_ownership {
         local_room_jids(&state.deps.protocol.room_registry).await
@@ -138,6 +195,10 @@ async fn drain_store_at(
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
+                        if !settle_abandoned_binding_operation(state, &job).await {
+                            store.release_claim_at(&job, now_ms).await?;
+                            continue;
+                        }
                         tracing::warn!(
                             call_id = %job.intent.call_id,
                             intent_id = %job.intent_id.as_str(),
@@ -164,7 +225,10 @@ async fn drain_store_at(
             None
         };
 
-        if let Some(room_jid) = room_scope {
+        // A terminal sweep consults its tenant's exact registry and claim
+        // authority below. The generic local-room list cannot distinguish
+        // a remote owner from an unloaded durable room.
+        if let Some(room_jid) = room_scope.filter(|_| !is_bound_terminal_sweep(&job.intent)) {
             let owned = match &local_rooms {
                 Ok(rooms) => rooms.contains(&room_jid),
                 Err(()) => {
@@ -190,6 +254,10 @@ async fn drain_store_at(
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
+                        if !settle_abandoned_binding_operation(state, &job).await {
+                            store.release_claim_at(&job, now_ms).await?;
+                            continue;
+                        }
                         tracing::warn!(
                             call_id = %job.intent.call_id,
                             intent_id = %job.intent_id.as_str(),
@@ -221,6 +289,10 @@ async fn drain_store_at(
             BoundIntentDisposition::Active => false,
             BoundIntentDisposition::TerminalRoomSweep => true,
             BoundIntentDisposition::Stale => {
+                if !settle_abandoned_binding_operation(state, &job).await {
+                    store.release_claim_at(&job, now_ms).await?;
+                    continue;
+                }
                 if store.mark_done(&job).await? {
                     summary.drained += 1;
                     waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped();
@@ -228,6 +300,12 @@ async fn drain_store_at(
                 continue;
             }
             BoundIntentDisposition::Retryable => {
+                if is_bound_terminal_sweep(&job.intent) {
+                    // This terminal obligation gates fresh call admission;
+                    // lookup/ownership uncertainty must not dead-letter it.
+                    store.release_claim_at(&job, now_ms).await?;
+                    continue;
+                }
                 match store
                     .retry_or_fail(&job, CallTeardownRetryReason::LiveKitExecutorUnavailable)
                     .await?
@@ -260,6 +338,10 @@ async fn drain_store_at(
             &job.intent,
             job.created_at_ms,
         ) {
+            if !settle_abandoned_binding_operation(state, &job).await {
+                store.release_claim_at(&job, now_ms).await?;
+                continue;
+            }
             tracing::info!(
                 call_id = %job.intent.call_id,
                 intent_id = %job.intent_id.as_str(),
@@ -293,7 +375,7 @@ async fn drain_store_at(
                     None => executors.for_call(&job.intent.call_id),
                 })
         };
-        match execute_intent(state, executor.as_ref(), &job.intent, terminal_room_sweep).await {
+        match execute_intent(state, store, executor.as_ref(), &job, terminal_room_sweep).await {
             IntentExecution::Done => {
                 if store.mark_done(&job).await? {
                     summary.drained += 1;
@@ -304,6 +386,9 @@ async fn drain_store_at(
                     summary.drained += 1;
                     waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped();
                 }
+            }
+            IntentExecution::Unattempted => {
+                store.release_claim_at(&job, now_ms).await?;
             }
             IntentExecution::Retryable(reason) => match store.retry_or_fail(&job, reason).await? {
                 CallTeardownRetryOutcome::Requeued { .. } => summary.requeued += 1,
@@ -318,6 +403,37 @@ async fn drain_store_at(
         }
     }
     Ok(summary)
+}
+
+/// A previous uncertain provider attempt may still fence this binding.
+/// Before discarding a direct bound intent for stale local evidence or
+/// lost producer/owner custody, explicitly settle its exact operation
+/// reservation; never abandon a live quarantine token.
+async fn settle_abandoned_binding_operation(state: &WebSocketState, job: &CallTeardownJob) -> bool {
+    if !matches!(
+        job.intent.target,
+        TeardownTarget::Participant { .. }
+            | TeardownTarget::DisplacedParticipant { .. }
+            | TeardownTarget::Room
+    ) {
+        return true;
+    }
+    let (Some(manager), Some(binding_id)) = (
+        state.deps.app_state.call_binding_manager(),
+        job.intent.binding_id,
+    ) else {
+        return true;
+    };
+    match manager
+        .settle_abandoned_teardown(&job.intent.call_id, binding_id, &job.intent_id)
+        .await
+    {
+        Ok(settled) => settled,
+        Err(error) => {
+            tracing::warn!(call_id = %job.intent.call_id, %error, "could not settle abandoned bound provider operation");
+            false
+        }
+    }
 }
 
 enum BoundIntentDisposition {
@@ -510,14 +626,22 @@ fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
             participant_sid, ..
         } => participant_sid.is_some(),
         TeardownTarget::Room => intent.room_sid.is_some(),
-        TeardownTarget::MujiRoomSweep {
-            expected_admission_ms,
-            ..
-        } => intent.binding_id.is_some() && expected_admission_ms.is_some(),
+        TeardownTarget::MujiRoomSweep { .. } => is_bound_terminal_sweep(intent),
         TeardownTarget::MujiPresenceClear { .. } | TeardownTarget::MujiPresenceClearOnly { .. } => {
             false
         }
     }
+}
+
+fn is_bound_terminal_sweep(intent: &CallTeardownIntent) -> bool {
+    intent.binding_id.is_some()
+        && matches!(
+            intent.target,
+            TeardownTarget::MujiRoomSweep {
+                expected_admission_ms: Some(_),
+                ..
+            }
+        )
 }
 
 async fn local_room_jids(
@@ -539,6 +663,9 @@ async fn local_room_jids(
 enum IntentExecution {
     Done,
     Stale,
+    /// Room ownership/adoption is unresolved. Release the claim without
+    /// charging an attempt or imposing failure backoff on the real owner.
+    Unattempted,
     Retryable(CallTeardownRetryReason),
     /// An unrecoverable invariant violation: dead-letter the row as
     /// `failed` so it stays observable (and prunable) instead of
@@ -548,10 +675,12 @@ enum IntentExecution {
 
 async fn execute_intent(
     state: &WebSocketState,
+    store: &CallTeardownOutboxStore,
     executor: Option<&LiveKitTeardownExecutor>,
-    intent: &CallTeardownIntent,
+    job: &CallTeardownJob,
     terminal_room_sweep: bool,
 ) -> IntentExecution {
+    let intent = &job.intent;
     if terminal_room_sweep {
         let (TeardownTarget::MujiRoomSweep { room_jid, .. }, Some(binding_id)) =
             (&intent.target, intent.binding_id)
@@ -559,7 +688,7 @@ async fn execute_intent(
             return IntentExecution::Stale;
         };
         return match crate::server::routes::muc_muji_clear::clear_terminal_muji_room(
-            state, room_jid, binding_id,
+            state, room_jid, binding_id, store, job,
         )
         .await
         {
@@ -567,9 +696,7 @@ async fn execute_intent(
                 IntentExecution::Done
             }
             WebhookEffectOutcome::Stale => IntentExecution::Stale,
-            WebhookEffectOutcome::Retryable(_) => {
-                IntentExecution::Retryable(CallTeardownRetryReason::MujiPresenceClearOnly)
-            }
+            WebhookEffectOutcome::Retryable(_) => IntentExecution::Unattempted,
         };
     }
     if let TeardownTarget::MujiPresenceClearOnly { room_jid, departed } = &intent.target {
@@ -807,12 +934,15 @@ async fn execute_intent(
         unbound_occupant: intent.unbound_occupant,
     };
     let executed = if let Some(manager) = state.deps.app_state.call_binding_manager() {
-        // A local projection check alone cannot fence a remote replica's
-        // terminal/rebind transaction while name-scoped provider I/O runs.
-        manager
-            .execute_teardown(&lite)
-            .await
-            .map_err(|error| error.to_string())
+        // The durable operation claim, rather than a tenant-wide writer
+        // transaction, fences a remote replica during provider I/O. Busy
+        // claims/quarantine are not failed execution attempts.
+        match manager.execute_teardown(&lite, &job.intent_id).await {
+            Err(crate::call_binding_runtime::CallBindingManagerError::Authority(
+                crate::call_binding_authority::CallBindingAuthorityError::ProviderOperationBusy,
+            )) => return IntentExecution::Unattempted,
+            result => result.map_err(|error| error.to_string()),
+        }
     } else {
         executor
             .execute(&lite)

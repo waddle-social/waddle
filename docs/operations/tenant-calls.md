@@ -228,6 +228,21 @@ extend it. At expiry the drain worker requests termination on the bound SFU,
 persists `sfu_drained` after the provider confirms termination, and retains the
 binding for retry when the provider response is uncertain.
 
+Each call's provider operation is reserved durably before the request is sent.
+Provider requests run outside database write transactions; an unavailable
+provider does not hold the tenant's writer or another tenant's drain loop.
+Uncertain operations retain their reservation, with a conservative settlement
+interval and per-binding retry backoff. Do not shorten the provider settlement
+contract by redirecting a retained endpoint to unrelated media.
+
+If the previous provider has been **permanently destroyed**, and the operator
+has confirmed that it cannot serve media or execute outstanding admin requests,
+set `WADDLE_CONFIRMED_DESTROYED_CALL_BINDINGS` to the exact comma-separated
+binding UUIDs from the drain logs. This is an explicit deployment-level
+attestation, not an automatic timeout policy. Only due/ending bindings on a
+draining provider are eligible; a new binding has a distinct UUID. Remove the
+setting once those bindings are terminal. Do not use it for temporary outages.
+
 Retain the old dedicated provider's secret files under its tenant's secret
 directory until its calls have drained. Give replacement credentials distinct
 file names if both providers are running. When replacing or removing the
@@ -301,41 +316,46 @@ LiveKit reports, the same rule the join-token check uses:
 | --- | --- |
 | `<room>@muc.<tenant domain>` | the tenant that runs that MUC service |
 | `<initiator bare JID>::<sid>` | the tenant whose accounts include the initiator |
-| absent, or neither shape | the default tenant |
+| absent, or neither shape | no durable binding (legacy mode: the default tenant) |
 
 ### Which secret verifies
 
-Each SFU signs with its own key, so the secret to verify with depends on the
-tenant. The server reads only `room.name` from the body before verifying (a
-hint, never trusted), finds the tenant that room belongs to, and verifies the
-delivery against that tenant's webhook secret and no other: the dedicated SFU's
-for a tenant with `calls.sfu`, the shared `LIVEKIT_WEBHOOK_SECRET` for every
-other tenant. There is no fallback between them, so:
-
-- a tenant's key cannot sign a delivery for another tenant's room, because that
-  room selects the other tenant's secret;
-- the shared key cannot sign a delivery for a dedicated tenant's room, nor a
-  dedicated key one for a shared tenant's.
+Each SFU signs with its own key. First, the server requires a syntactically
+valid JWT authorization header, without consulting any room or tenant state.
+It then reads only `room.name` from the body before verification (a hint,
+never trusted), finds the owning tenant's active durable call binding, and
+verifies the delivery with **the bound SFU's webhook secret**. A provider
+replacement, removal, or disablement does not switch a live call's secret to
+the current manifest. During a drain the old provider still authenticates its
+delivery. There is no fallback to the current accepting provider, another
+tenant's secret, or the default tenant's secret when a binding is absent.
+An unverifiable delivery is rejected without creating a binding or applying
+effects. A participant event must additionally carry the bound call's
+incarnation ID in its authenticated attributes.
 
 After verification, the room the typed event names must equal the room the
 secret was chosen for; otherwise the delivery is rejected as `signature_failed`
-(`401`). A delivery that names no room is verified with the default tenant's
-secret. A signature failure for any reason is counted with `tenant="unknown"`.
+(`401`). All per-call routing failures before authentication — including an
+unknown binding, unavailable provider secret, or failed database lookup —
+also return `401`, so an unauthenticated sender cannot distinguish them from
+an invalid signature. Server logs and the bounded `tenant="unknown"` counters
+preserve the distinction between permanent verification failures
+(`signature_failed`) and temporary routing failures (`retryable_failure`).
 
 Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
 own database, rows keyed by tenant). A delivery is deduplicated against its own
 tenant's ledger only, so two tenants may receive the same LiveKit event id and
 each processes its own. There is no process-wide ledger.
 
-A delivery whose room belongs to no tenant this deployment serves (a tenant
-that was removed, or a room another deployment on the same SFU owns) is
-acknowledged with `200` and dropped without effects, counted as
-`waddle.call.webhook.events{outcome="unknown_tenant"}` and logged at `warn`.
-The condition is permanent, so a non-2xx would only make LiveKit retry it. A
-sustained rate means the SFU is shared with a deployment that does not post to
-the same webhook, or a manifest was removed while its calls were live. A
-delivery for a served tenant whose runtime is not built yet (a routing reload in
-flight) gets `503`, and LiveKit's retry finds it.
+For legacy non-durable routing, the configured tenant's SFU determines the
+secret and an absent room routes to the default tenant. After successful
+verification, a room belonging to no served tenant is acknowledged with `200`
+and dropped without effects (`outcome="unknown_tenant"`). In durable mode,
+the absence of a binding means there is no exact secret to verify, so such
+deliveries receive `401` instead. That response does not acknowledge the
+delivery, so LiveKit can retry a temporary pre-verification routing failure
+after recovery without disclosing the affected call. Once a delivery has been
+authenticated, a temporary ledger or effect failure returns `503` as before.
 
 The SFU reconciliation pass does not use the ledger and is unchanged.
 

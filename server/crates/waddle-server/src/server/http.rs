@@ -1309,46 +1309,34 @@ async fn create_websocket_state(
     // tenant, not the default deployment outbox. Lightweight fixtures that
     // do not provision tenant-local databases retain their legacy sink.
     let durable_calls = tenant_services.is_some();
-    let sink_store = Arc::clone(&call_teardown_outbox);
+    let sink_persistence = call_teardown_persistence.clone();
     let weak_state = Arc::downgrade(&state);
     let failure_sink: waddle_sfu::TeardownFailureSink = Arc::new(move |lite| {
         let intent = CallTeardownIntent::from(lite);
-        let sink_store = Arc::clone(&sink_store);
+        let sink_persistence = sink_persistence.clone();
         let weak_state = weak_state.clone();
         Box::pin(async move {
-            if durable_calls && intent.binding_id.is_none() {
+            if !durable_calls {
+                sink_persistence.retry_batch(vec![intent]);
+                return;
+            }
+            if intent.binding_id.is_none() {
                 warn!("refusing an unbound provider teardown in durable call mode");
                 return;
             }
-            let mut retry_delay = std::time::Duration::from_secs(5);
-            loop {
-                let store = if durable_calls {
-                    let Some(state) = weak_state.upgrade() else {
-                        return;
-                    };
-                    state
-                        .call_binding_manager()
-                        .and_then(|manager| manager.binding_outbox(&intent.call_id))
-                } else {
-                    Some(Arc::clone(&sink_store))
-                };
-                if let Some(store) = store {
-                    match store.enqueue(intent.clone()).await {
-                        Ok(_) => break,
-                        Err(error) => {
-                            warn!(%error, retry_delay_ms = retry_delay.as_millis(), "failed to persist reported call teardown intent; retrying")
-                        }
-                    }
-                } else {
-                    warn!(
-                        retry_delay_ms = retry_delay.as_millis(),
-                        "owning tenant call teardown outbox unavailable; retrying without fallback"
-                    );
-                }
-                tokio::time::sleep(retry_delay).await;
-                retry_delay = retry_delay
-                    .saturating_mul(2)
-                    .min(std::time::Duration::from_secs(10 * 60));
+            let Some(state) = weak_state.upgrade() else {
+                return;
+            };
+            if let Some(supervisor) = state
+                .call_binding_manager()
+                .and_then(|manager| manager.binding_persistence(&intent.call_id))
+            {
+                // The serial SFU reporter must never wait for a tenant's
+                // database. Its own cancellable persistence supervisor
+                // coalesces and retries without blocking other tenants.
+                supervisor.retry_batch(vec![intent]);
+            } else {
+                warn!("dropping reported call teardown for an unavailable owning tenant");
             }
         })
     });
@@ -2061,6 +2049,7 @@ async fn create_websocket_state(
             crate::call_binding_runtime::CallBindingManager::spawn(
                 manager,
                 websocket_state.deps.shutdown.stop_token(),
+                Arc::new(crate::call_binding_runtime::confirmed_destroyed_bindings_from_env()?),
             );
         }
     }

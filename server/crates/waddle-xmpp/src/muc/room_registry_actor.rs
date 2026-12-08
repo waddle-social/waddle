@@ -207,6 +207,7 @@ pub use implementation::MAX_PENDING_ROOM_OWNERSHIP_RESPONSIBILITIES;
 pub use implementation::MAX_PENDING_ROOM_RELEASES;
 pub use implementation::MAX_ROOM_PREPARATION_WAITERS;
 use implementation::ROOM_OWNERSHIP_CALL_TIMEOUT;
+pub use implementation::{GetTerminalMujiRoomAuthority, TerminalMujiRoomAuthority};
 
 #[cfg(test)]
 use implementation::{

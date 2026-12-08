@@ -753,6 +753,9 @@ async fn post_participant_left_webhook(
     let body = serde_json::to_vec(&json!({
         "id": format!("EV_{}", uuid::Uuid::new_v4()),
         "event": "participant_left",
+        // Model a departure whose timestamp conclusively follows the latest
+        // admission, rather than relying on wall-clock second boundaries.
+        "createdAt": chrono::Utc::now().timestamp() + 1,
         "room": { "name": room, "sid": media.room_sid.as_str() },
         "participant": {
             "identity": identity,

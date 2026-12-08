@@ -575,3 +575,45 @@ async fn pending_terminal_actor_cleanup_fences_only_fresh_binding_creation() {
     );
     tx.commit().await.expect("commit");
 }
+
+#[tokio::test]
+async fn provider_drain_and_binding_end_clamp_backwards_clock_steps() {
+    let db = Database::in_memory("binding-clock-skew").await.expect("db");
+    let store = CallBindingStore::new(db.clone());
+    let mut tx = db.begin_immediate().await.expect("tx");
+    let provider =
+        CallBindingStore::select_provider(&mut tx, Some(&shared("wss://old.example")), 100, 200)
+            .await
+            .expect("select")
+            .expect("provider");
+    let room = call("room@muc.example");
+    let binding = CallBindingStore::bind(&mut tx, &room, 105)
+        .await
+        .expect("bind");
+    CallBindingStore::select_provider(&mut tx, None, 90, 95)
+        .await
+        .expect("disable under skew");
+    assert!(CallBindingStore::begin_due_drain(&mut tx, binding.id, 101)
+        .await
+        .expect("due under skew"));
+    assert!(CallBindingStore::end_drained(&mut tx, binding.id, 102)
+        .await
+        .expect("end under skew"));
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        store
+            .provider(provider.id)
+            .await
+            .expect("lookup")
+            .expect("provider")
+            .state,
+        ProviderState::Draining { deadline_ms: 100 }
+    );
+    let terminal = store
+        .binding(binding.id)
+        .await
+        .expect("lookup")
+        .expect("binding");
+    assert_eq!(terminal.termination_requested_at_ms, Some(105));
+    assert_eq!(terminal.end.expect("ended").ended_at_ms, 105);
+}

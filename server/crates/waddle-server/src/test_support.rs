@@ -228,6 +228,36 @@ pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {
     crate::server::routes::livekit_webhook::router(state)
 }
 
+/// Access the owning tenant's room registry in an explicit claim fixture.
+#[cfg(feature = "test-support")]
+pub fn call_fixture_room_registry(
+    state: &WebSocketState,
+    room: &jid::BareJid,
+) -> kameo::actor::ActorRef<waddle_xmpp::muc::room_registry_actor::RoomRegistryActor> {
+    state.room_registry_of(room)
+}
+
+/// Drain bound teardown work at an explicit time so ownership deferral
+/// tests can advance to the next due claim without a wall-clock sleep.
+#[cfg(feature = "test-support")]
+pub async fn drain_bound_call_teardown_at(
+    state: &WebSocketState,
+    store: &crate::call_teardown_outbox::CallTeardownOutboxStore,
+    now_ms: i64,
+) -> Result<(), crate::call_teardown_outbox::CallTeardownOutboxError> {
+    crate::call_teardown_outbox::drain_store_at(state, store, 16, now_ms)
+        .await
+        .map(|_| ())
+}
+
+#[cfg(feature = "test-support")]
+pub async fn drain_terminal_muji_at_admission(
+    state: &WebSocketState,
+    call_id: &waddle_sfu::CallId,
+) -> Result<(), crate::call_teardown_outbox::CallTeardownOutboxError> {
+    crate::call_teardown_outbox::drain_terminal_muji_for_call(state, call_id).await
+}
+
 /// Build the production push display-name resolver over a test server's state.
 pub fn published_push_display_name_resolver(
     state: &Arc<WebSocketState>,

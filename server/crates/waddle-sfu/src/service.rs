@@ -643,6 +643,16 @@ pub trait SfuService: Send + Sync + 'static {
         None
     }
 
+    /// TURN discovery must distinguish an implementation that leaves relay
+    /// coordinates to the caller from a router whose selected SFU is
+    /// unavailable. The latter must not fall back to another provider.
+    fn discover_turn_endpoint(
+        &self,
+        identity: &Identity,
+    ) -> Result<Option<TurnEndpoint>, SfuError> {
+        Ok(self.turn_endpoint(identity))
+    }
+
     /// Snapshot the currently-registered identities for `call_id`.
     /// Used by the LiveKit webhook handler's `room_finished` arm to
     /// clean up any per-participant state that an earlier

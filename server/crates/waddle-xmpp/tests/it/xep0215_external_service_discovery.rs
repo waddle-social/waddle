@@ -5,12 +5,13 @@
 //! entries, exact `type` filtering, and credential requests.
 
 use chrono::Duration;
+use jid::BareJid;
 use minidom::Element;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use waddle_sfu::{
-    ApiKey, ApiSecret, Identity, LiveKitSfu, SfuConfig, SfuService, TurnCredential, TurnHost,
-    TurnSharedSecret, WebsocketUrl,
+    ApiKey, ApiSecret, CallRoomOwner, DedicatedSfus, Identity, LiveKitSfu, SfuConfig, SfuRouter,
+    SfuService, TenantSfu, TurnCredential, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::protocol::event::{OutboundEvent, StanzaContext};
 use waddle_xmpp::protocol::handlers::extdisco::ExtDiscoHandler;
@@ -47,7 +48,7 @@ fn fixture_cred() -> TurnCredential {
         .expect("credential mint")
 }
 
-fn fixture_sfu() -> Arc<dyn SfuService> {
+fn fixture_sfu() -> Arc<LiveKitSfu> {
     let cfg = SfuConfig {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("api-secret-meets-min-length-32!!")
@@ -294,13 +295,78 @@ fn credentials_get(id: &str, services: &[(&str, &str, Option<&str>)]) -> Iq {
 fn reply_of(iq: &Iq) -> Iq {
     let jid = session_jid();
     let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
-    let events = handler.handle(iq, &stanza_ctx(&jid));
+    reply_with_handler(&handler, iq, &stanza_ctx(&jid))
+}
+
+fn reply_with_handler(handler: &ExtDiscoHandler, iq: &Iq, ctx: &StanzaContext<'_>) -> Iq {
+    let events = handler.handle(iq, ctx);
     match events.into_iter().next() {
         Some(OutboundEvent::SendStanza(stanza)) => match *stanza {
             Stanza::Iq(reply) => *reply,
             other => panic!("expected IQ reply, got {other:?}"),
         },
         other => panic!("expected SendStanza, got {other:?}"),
+    }
+}
+
+#[test]
+fn xep0215_disabled_calls_policy_refuses_all_discovery_and_credentials() {
+    let jid = session_jid();
+    let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+    let policy = waddle_sfu::TenantCallsPolicy {
+        enabled: false,
+        ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+    };
+    let mut ctx = stanza_ctx(&jid);
+    ctx.calls = &policy;
+    for request in [
+        typed_get("disabled-services", "services", None),
+        typed_get("disabled-stun", "services", Some("stun")),
+        credentials_get(
+            "disabled-credentials",
+            &[("turn.waddle.social", "turn", None)],
+        ),
+    ] {
+        assert_eq!(
+            error_condition(reply_with_handler(&handler, &request, &ctx)),
+            DefinedCondition::Forbidden
+        );
+    }
+}
+
+struct SharedOnly;
+
+impl DedicatedSfus for SharedOnly {
+    fn for_room(&self, _: Option<&CallRoomOwner>) -> Option<Arc<TenantSfu>> {
+        None
+    }
+    fn for_account(&self, _: &BareJid) -> Option<Arc<TenantSfu>> {
+        None
+    }
+    fn all(&self) -> Vec<Arc<TenantSfu>> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn xep0215_retained_shared_provider_is_not_discoverable() {
+    let router = SfuRouter::new(TenantSfu::new(fixture_sfu()), Arc::new(SharedOnly));
+    router.set_shared_accepting(false);
+    let handler = ExtDiscoHandler::new(Arc::new(router), 443, 3478);
+    let jid = session_jid();
+    let ctx = stanza_ctx(&jid);
+    for request in [
+        typed_get("retired-services", "services", None),
+        typed_get("retired-stun", "services", Some("stun")),
+        credentials_get(
+            "retired-credentials",
+            &[("turn.waddle.social", "turn", None)],
+        ),
+    ] {
+        assert_eq!(
+            error_condition(reply_with_handler(&handler, &request, &ctx)),
+            DefinedCondition::ServiceUnavailable
+        );
     }
 }
 

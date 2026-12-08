@@ -20,6 +20,7 @@
 //! that with the MUC dispatch + SFU registry teardown.
 
 use crate::call_binding::CallBinding;
+use crate::call_binding_runtime::CallBindingManagerError;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
@@ -36,10 +37,10 @@ use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    peek_unverified_room_name, verify_webhook_signature, CallBindingId, CallCorrelationId, CallId,
-    CallRoomOwner, LiveKitWebhookEvent, ObservedCallSids, ParticipantEnvelope, RoomEnvelope,
-    RoomSid, SfuReconciler, SidObservationDisposition, TeardownDisposition, WebhookVerifyError,
-    RECONCILE_GRACE_SECONDS,
+    peek_unverified_room_name, validate_webhook_authorization_header, verify_webhook_signature,
+    CallBindingId, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent, ObservedCallSids,
+    ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler, SidObservationDisposition,
+    TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
 };
 use waddle_xmpp::telemetry::attributes::{
     MetricAttribute, TenantLabel, WebhookEventType, WebhookOutcome,
@@ -132,6 +133,12 @@ async fn livekit_webhook_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let auth = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if validate_webhook_authorization_header(auth).is_err() {
+        return reject_unverified_webhook(WebhookOutcome::SignatureFailed);
+    }
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
         warn!("LiveKit webhook received but no SFU is configured; dropping");
         return StatusCode::SERVICE_UNAVAILABLE;
@@ -144,12 +151,10 @@ async fn livekit_webhook_handler(
     //
     // * Only `room.name` is read ([`peek_unverified_room_name`]); nothing else
     //   of the unverified body is used.
-    // * The delivery is verified against the secret of exactly the tenant that
-    //   room belongs to, never a fallback: a tenant with a dedicated SFU is
-    //   verified with its key only (the shared key cannot forge its rooms),
-    //   and any other tenant with the shared key only (a dedicated key cannot
-    //   forge theirs). Naming another tenant's room therefore selects that
-    //   tenant's secret, which the sender does not hold.
+    // * In durable mode, choose only the SFU of the room's existing binding,
+    //   even if its tenant now uses another provider. Do not fall back to the
+    //   current manifest if there is no binding. In legacy mode, the tenant's
+    //   configured SFU provides the secret.
     // * The signed body hash binds the verified body to the bytes peeked here,
     //   and after verification the typed event's room must equal the peeked
     //   one, so a body that parses differently here and there is rejected
@@ -163,35 +168,29 @@ async fn livekit_webhook_handler(
             .as_deref()
             .and_then(|room| CallId::try_new(room).ok())
         else {
-            record_webhook_outcome(
-                TenantLabel::UNKNOWN,
-                WebhookEventType::Unknown,
-                WebhookOutcome::UnknownTenant,
-            );
-            return StatusCode::OK;
+            return reject_unverified_webhook(WebhookOutcome::SignatureFailed);
         };
         // The unverified room is only a lookup hint, never an admission or
-        // provider-selection instruction. An unbound room has no effects.
+        // provider-selection instruction. Without an active binding the
+        // sender cannot be authenticated against its exact provider. Reject
+        // just as we would reject an invalid signature for a bound room.
         let binding = match manager.resolve_existing(&call_id).await {
             Ok(Some(binding)) => binding,
-            Ok(None) => {
-                record_webhook_outcome(
-                    TenantLabel::UNKNOWN,
-                    WebhookEventType::Unknown,
-                    WebhookOutcome::UnknownTenant,
-                );
-                return StatusCode::OK;
+            Ok(None)
+            | Err(CallBindingManagerError::UnknownOwner | CallBindingManagerError::NoBinding) => {
+                return reject_unverified_webhook(WebhookOutcome::SignatureFailed);
             }
             Err(error) => {
                 warn!(%call_id, %error, "durable webhook binding unavailable");
-                return StatusCode::SERVICE_UNAVAILABLE;
+                return reject_unverified_webhook(WebhookOutcome::RetryableFailure);
             }
         };
         let Some(secret) = manager
             .router()
             .webhook_secret_for_binding(&call_id, binding.id)
         else {
-            return StatusCode::SERVICE_UNAVAILABLE;
+            warn!(%call_id, "bound LiveKit webhook secret unavailable");
+            return reject_unverified_webhook(WebhookOutcome::RetryableFailure);
         };
         bound = Some(binding);
         secret
@@ -202,7 +201,10 @@ async fn livekit_webhook_handler(
         {
             Some(call_id) => match sfu.webhook_secret_for_call(&call_id) {
                 Some(secret) => secret,
-                None => return StatusCode::SERVICE_UNAVAILABLE,
+                None => {
+                    warn!(%call_id, "LiveKit webhook secret unavailable");
+                    return reject_unverified_webhook(WebhookOutcome::RetryableFailure);
+                }
             },
             None => sfu.webhook_secret_for_room(
                 peeked_room
@@ -213,9 +215,6 @@ async fn livekit_webhook_handler(
         }
     };
 
-    let auth = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
     let event = match verify_webhook_signature(&secret, auth, &body) {
         Ok(event) => event,
         Err(WebhookVerifyError::MissingAuthorization)
@@ -611,6 +610,14 @@ async fn process_participant_joined(
     }
 }
 
+/// A caller that has not proved possession of the selected SFU's secret
+/// must not learn whether a call is absent, active, or temporarily unroutable
+/// from the response status. Keep failure details in server-side telemetry.
+fn reject_unverified_webhook(outcome: WebhookOutcome) -> StatusCode {
+    record_webhook_outcome(TenantLabel::UNKNOWN, WebhookEventType::Unknown, outcome);
+    StatusCode::UNAUTHORIZED
+}
+
 fn record_webhook_outcome(tenant: TenantLabel, event: WebhookEventType, outcome: WebhookOutcome) {
     add_webhook_event(1, tenant, event, outcome);
 }
@@ -637,8 +644,8 @@ fn add_webhook_event(
 /// `LiveKitWebhookRejections` reads the failure outcomes via
 /// `increase()` and would otherwise evaluate to no-data. Only the
 /// combinations the handler can actually emit are registered — a
-/// delivery that fails verification is never typed, and a typed event
-/// is never a verification failure. Only the `unknown` tenant series is
+/// delivery that fails verification is never typed, and routing failures
+/// before verification are also untyped. Only the `unknown` tenant series is
 /// registered (see `register_call_setup_counters`): the alerts read this
 /// family through `sum(...)`, and a tenant's own series appears with its
 /// first delivery.
@@ -646,6 +653,7 @@ pub(crate) fn register_webhook_counters() {
     for outcome in [
         WebhookOutcome::SignatureFailed,
         WebhookOutcome::DecodeFailed,
+        WebhookOutcome::RetryableFailure,
     ] {
         add_webhook_event(0, TenantLabel::UNKNOWN, WebhookEventType::Unknown, outcome);
     }
@@ -693,6 +701,14 @@ fn observed_sids_for_room(env: &RoomEnvelope) -> ObservedCallSids {
     }
 }
 
+/// LiveKit orders events only to whole seconds. An event timestamp in the
+/// admission's second cannot tell whether that admission preceded the event.
+/// An absent timestamp proves no ordering at all. In either case the periodic
+/// grace-based reconciliation, not this webhook, may end the binding.
+fn event_after_admission(created_at: Option<i64>, last_admitted_at_ms: i64) -> bool {
+    created_at.is_some_and(|seconds| seconds > last_admitted_at_ms.div_euclid(1000))
+}
+
 async fn process_bound_room_finished(
     state: &WebSocketState,
     env: &RoomEnvelope,
@@ -704,10 +720,7 @@ async fn process_bound_room_finished(
     let Some(room_sid) = env.room.sid.as_ref() else {
         return WebhookEffectOutcome::Permanent("missing_room_sid");
     };
-    if env
-        .created_at
-        .is_some_and(|seconds| binding.last_admitted_at_ms.div_euclid(1000) > seconds)
-    {
+    if !event_after_admission(env.created_at, binding.last_admitted_at_ms) {
         // A later admission may still be joining the provider. Keep the
         // binding; fresh reconciliation can confirm its end.
         return WebhookEffectOutcome::Stale;
@@ -717,14 +730,18 @@ async fn process_bound_room_finished(
         // incarnation, even when both calls used the same endpoint.
         return WebhookEffectOutcome::Stale;
     }
-    let Some(executor) = manager
-        .router()
-        .teardown_executors()
-        .for_binding(&binding.call_id, binding.id)
-    else {
+    let Some(provider) = manager.router().bound_sfu(&binding.call_id, binding.id) else {
         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
     };
-    match executor
+    if !provider
+        .service
+        .participants_for_call(&binding.call_id)
+        .is_empty()
+    {
+        return WebhookEffectOutcome::Stale;
+    }
+    match provider
+        .teardown_executor
         .confirm_room_absent(&binding.call_id, binding.id)
         .await
     {
@@ -734,6 +751,13 @@ async fn process_bound_room_finished(
             warn!(call_id = %binding.call_id, %error, "could not confirm bound SFU room finished");
             return WebhookEffectOutcome::Retryable("provider_presence_unknown");
         }
+    }
+    if !provider
+        .service
+        .participants_for_call(&binding.call_id)
+        .is_empty()
+    {
+        return WebhookEffectOutcome::Stale;
     }
     // The terminal CAS also appends any owed exact MUC advertisement
     // sweep in the owning tenant database. No room actor (local or
@@ -972,9 +996,7 @@ async fn process_participant_left(
     // exact observed provider room has already disappeared. Never infer
     // that from an empty local registry or a stale departure alone.
     if binding.observed_room_sid.as_ref() != Some(room_sid)
-        || env
-            .created_at
-            .is_some_and(|seconds| binding.last_admitted_at_ms.div_euclid(1000) > seconds)
+        || !event_after_admission(env.created_at, binding.last_admitted_at_ms)
     {
         return outcome;
     }
@@ -1416,6 +1438,7 @@ mod tests {
         for (event, outcome) in [
             ("unknown", "signature_failed"),
             ("unknown", "decode_failed"),
+            ("unknown", "retryable_failure"),
             ("participant_joined", "received"),
             ("participant_left", "received"),
             ("participant_connection_aborted", "received"),

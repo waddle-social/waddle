@@ -157,6 +157,14 @@ mod webhook {
     }
 
     async fn deliver(state: &Arc<WebSocketState>, event: serde_json::Value) -> StatusCode {
+        deliver_signed(state, event, SECRET).await
+    }
+
+    async fn deliver_signed(
+        state: &Arc<WebSocketState>,
+        event: serde_json::Value,
+        secret: &str,
+    ) -> StatusCode {
         let body = event.to_string();
         let claims = serde_json::json!({
             "sha256": STANDARD.encode(Sha256::digest(body.as_bytes())),
@@ -167,21 +175,204 @@ mod webhook {
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
         )
         .expect("sign fixture event");
+        deliver_raw(state, body, Some(&format!("Bearer {token}"))).await
+    }
+
+    async fn deliver_raw(
+        state: &Arc<WebSocketState>,
+        body: String,
+        auth: Option<&str>,
+    ) -> StatusCode {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/livekit/webhook");
+        if let Some(auth) = auth {
+            request = request.header("Authorization", auth);
+        }
         livekit_webhook_router(state.clone())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/livekit/webhook")
-                    .header("Authorization", format!("Bearer {token}"))
-                    .body(Body::from(body))
-                    .expect("request"),
-            )
+            .oneshot(request.body(Body::from(body)).expect("request"))
             .await
             .expect("webhook response")
             .status()
+    }
+
+    #[tokio::test]
+    async fn clustered_terminal_sweep_defers_foreign_owner_and_clears_at_next_admission() {
+        use waddle_server::call_binding::BindingEndReason;
+        use waddle_server::test_support::{
+            call_fixture_room_registry, drain_bound_call_teardown_at,
+            drain_terminal_muji_at_admission,
+        };
+        use waddle_xmpp::muc::room_actor::{GetActiveMujiSessions, Join, UpsertMujiPresence};
+        use waddle_xmpp::muc::room_registry_actor::{CreateRoom, WireClusteringClaims};
+        use waddle_xmpp::ownership::{
+            ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
+        };
+
+        let config = SfuConfig {
+            api_key: ApiKey::new(KEY),
+            api_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            webhook_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
+                .expect("endpoint"),
+            turn_host: TurnHost::new("turn.example.test"),
+            turn_tls_port: 443,
+            turn_udp_port: 3478,
+            turn_shared_secret: TurnSharedSecret::from_text("test-only-turn"),
+            token_ttl: chrono::Duration::seconds(60),
+            turn_ttl: chrono::Duration::seconds(60),
+        };
+        let descriptor =
+            ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key).expect("descriptor");
+        let provider = Arc::new(TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
+            config,
+            Arc::new(EmptyAdmin),
+        ))));
+        let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+            "tenantId": "example.com", "admins": [], "hostnames": ["example.com"], "calls": {"enabled": true}
+        }))
+        .expect("manifest");
+        let (state, database, manager) =
+            websocket_state_with_durable_calls(descriptor, provider, &manifest, None).await;
+
+        let room: jid::BareJid = "sweep@muc.example.com".parse().expect("room");
+        let call = CallId::try_new(room.to_string()).expect("call");
+        let registry = call_fixture_room_registry(&state, &room);
+        let claims = Arc::new(InProcessClaimStore::new());
+        registry
+            .ask(WireClusteringClaims {
+                claim_store: claims.clone(),
+                node_identity: SharedNodeIdentity::new(NodeIdentity::new("local", "one")),
+                durable_store: None,
+                rollout_backoff: None,
+            })
+            .await
+            .expect("cluster wiring");
+        let entity = Entity::new(EntityType::RoomActor, room.to_string());
+        let foreign = NodeIdentity::new("foreign", "one");
+        let epoch = claims
+            .acquire(&entity, &foreign)
+            .await
+            .expect("foreign claim");
+
+        let binding = manager.admit(&call, true).await.expect("admit");
+        assert!(manager
+            .end_confirmed(&binding, BindingEndReason::Completed)
+            .await
+            .expect("terminalize"));
+        let outbox = manager.binding_outbox(&call).expect("owning outbox");
+        assert!(manager.admit(&call, true).await.is_err(), "cleanup fence");
+
+        let cleanup_row = || async {
+            let connection = database.guard().await.expect("database");
+            let mut rows = connection
+                .query(
+                    "SELECT status, attempt_count, next_attempt_at_ms FROM call_teardown_outbox WHERE binding_id=? AND action='muji_room_sweep'",
+                    waddle_server::db_params![binding.id.to_string()],
+                )
+                .await
+                .expect("cleanup query");
+            let row = rows.next().await.expect("result").expect("sweep row");
+            (
+                row.get::<String>(0).expect("status"),
+                row.get::<i64>(1).expect("attempts"),
+                row.get::<Option<i64>>(2).expect("next due"),
+            )
+        };
+        let (_, _, first_due) = cleanup_row().await;
+        let mut due = first_due.expect("first due");
+        // Repeated non-owner polls never consume attempts, even past the
+        // usual attempt cap. Each releases for a short fixed interval.
+        for _ in 0..20 {
+            drain_bound_call_teardown_at(&state, &outbox, due)
+                .await
+                .expect("ownership deferral");
+            let (status, attempts, next_due) = cleanup_row().await;
+            assert_eq!(status, "queued");
+            assert_eq!(attempts, 0);
+            let next_due = next_due.expect("released due");
+            assert!(next_due > due && next_due - due <= 15_000);
+            due = next_due;
+        }
+        assert!(
+            manager.admit(&call, true).await.is_err(),
+            "foreign owner still has custody"
+        );
+        claims
+            .release(&entity, &foreign, epoch)
+            .await
+            .expect("retire claim");
+
+        // A remote handoff may be between releasing an old claim and
+        // acquiring a new one, so clustered claimless absence is not
+        // authority to conclude that the old roster was discarded.
+        drain_bound_call_teardown_at(&state, &outbox, due)
+            .await
+            .expect("unloaded deferral");
+        assert_eq!(cleanup_row().await.0, "queued");
+        let actor = registry
+            .ask(CreateRoom {
+                room_jid: room.clone(),
+                waddle_id: "fixture".into(),
+                channel_id: "sweep".into(),
+                config: waddle_xmpp::muc::RoomConfig::default(),
+            })
+            .await
+            .expect("local owner");
+        let occupant = waddle_xmpp_core::OccupancySessionGeneration::mint();
+        let alice: jid::FullJid = "alice@example.com/device".parse().expect("alice");
+        actor
+            .ask(Join {
+                session: occupant,
+                nick: "alice".into(),
+                real_jid: alice.clone(),
+                role: waddle_xmpp::types::Role::Participant,
+                affiliation: waddle_xmpp::types::Affiliation::Member,
+            })
+            .await
+            .expect("occupant");
+        // Simulate a restored roster carrying the previous call ad.
+        use waddle_xmpp::xep::xep0167::MediaKind;
+        use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent};
+        actor
+            .ask(UpsertMujiPresence {
+                sender_jid: alice,
+                occupant: Some(occupant),
+                muji: Muji::with_contents(vec![MujiContent::new(
+                    "audio",
+                    Creator::Initiator,
+                    MediaKind::Audio,
+                )]),
+            })
+            .await
+            .expect("upsert")
+            .expect("advertisement");
+        assert_eq!(
+            actor
+                .ask(GetActiveMujiSessions)
+                .await
+                .expect("active")
+                .len(),
+            1
+        );
+        // The owner path ignores the scheduled future deferral. The
+        // guarded actor clear consumes exactly the prior binding row.
+        drain_terminal_muji_at_admission(&state, &call)
+            .await
+            .expect("admission cleanup");
+        assert!(actor
+            .ask(GetActiveMujiSessions)
+            .await
+            .expect("active")
+            .is_empty());
+        let (status, attempts, _) = cleanup_row().await;
+        assert_eq!(status, "done");
+        assert_eq!(attempts, 0);
+        let successor = manager.admit(&call, true).await.expect("new call");
+        assert_ne!(successor.id, binding.id);
     }
 
     #[tokio::test]
@@ -210,7 +401,7 @@ mod webhook {
         })).expect("manifest");
         let (state, database, manager) =
             websocket_state_with_durable_calls(descriptor, provider, &manifest, None).await;
-        let store = CallBindingStore::new(database);
+        let store = CallBindingStore::new(database.clone());
         let call = CallId::try_new("alice@example.com::webhook-fence").expect("call");
         let first = manager.admit(&call, true).await.expect("admit");
         let join = |event_id: &str, binding: waddle_sfu::CallBindingId, sid: &str| {
@@ -221,14 +412,43 @@ mod webhook {
                     "attributes":{"waddle.call_binding_id": binding.as_uuid().to_string()}}
             })
         };
-        let finish = |event_id: &str, sid: &str| {
-            serde_json::json!({
-                "event":"room_finished", "id":event_id, "room":{"name":call.as_str(),"sid":sid}
-            })
+        let finish = |event_id: &str, sid: &str, timestamp: Option<i64>| {
+            let mut event = serde_json::json!({
+                "event":"room_finished", "id":event_id,
+                "room":{"name":call.as_str(),"sid":sid}
+            });
+            if let Some(timestamp) = timestamp {
+                event["createdAt"] = serde_json::json!(timestamp);
+            }
+            event
         };
+        let first_admission_second = first.last_admitted_at_ms.div_euclid(1000);
+        let ordered = Some(first_admission_second + 1);
+
+        // Authentication precedes any lookup of durable active state. An
+        // invalid delivery has the same result regardless of room existence.
+        for room in [
+            call.as_str(),
+            "alice@example.com::webhook-absent",
+            "alice@unserved.example::webhook-absent",
+        ] {
+            let event = serde_json::json!({
+                "event":"room_finished", "id":"EV_unverified", "room":{"name":room,"sid":"RM_first"}
+            });
+            for auth in [None, Some("Bearer"), Some("Bearer malformed")] {
+                assert_eq!(
+                    deliver_raw(&state, event.to_string(), auth).await,
+                    StatusCode::UNAUTHORIZED
+                );
+            }
+            assert_eq!(
+                deliver_signed(&state, event, "unrelated-fixture-secret-at-least-32-bytes").await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
         // Room-name events alone cannot establish durable incarnation proof.
         assert_eq!(
-            deliver(&state, finish("EV_before_join", "RM_first")).await,
+            deliver(&state, finish("EV_before_join", "RM_first", ordered)).await,
             StatusCode::OK
         );
         assert_eq!(
@@ -255,8 +475,62 @@ mod webhook {
                 .as_str(),
             "RM_first"
         );
+
+        // A provider's absence probe alone cannot end the room while a
+        // locally admitted participant may still be connecting.
         assert_eq!(
-            deliver(&state, finish("EV_first_finish", "RM_first")).await,
+            deliver(&state, finish("EV_participant_guard", "RM_first", ordered)).await,
+            StatusCode::OK
+        );
+        assert!(store.active_binding(&call).await.expect("read").is_some());
+
+        let leave = |event_id: &str, timestamp: Option<i64>| {
+            let mut event = join(event_id, first.id, "RM_first");
+            event["event"] = serde_json::json!("participant_left");
+            if let Some(timestamp) = timestamp {
+                event["createdAt"] = serde_json::json!(timestamp);
+            }
+            event
+        };
+        // Participant departure can clear the exact participant, but neither
+        // timestamp ambiguity can conclude that the durable call has ended.
+        let provider = manager
+            .router()
+            .bound_sfu(&call, first.id)
+            .expect("bound SFU");
+        assert_eq!(
+            deliver(
+                &state,
+                leave("EV_same_second_leave", Some(first_admission_second))
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(store.active_binding(&call).await.expect("read").is_some());
+        assert!(provider.service.participants_for_call(&call).is_empty());
+        assert_eq!(
+            deliver(&state, join("EV_missing_time_join", first.id, "RM_first")).await,
+            StatusCode::OK
+        );
+        assert!(!provider.service.participants_for_call(&call).is_empty());
+        assert_eq!(
+            deliver(&state, leave("EV_missing_time_leave", None)).await,
+            StatusCode::OK
+        );
+        assert!(store.active_binding(&call).await.expect("read").is_some());
+        assert!(provider.service.participants_for_call(&call).is_empty());
+        for (event_id, timestamp) in [
+            ("EV_same_second_finish", Some(first_admission_second)),
+            ("EV_missing_time_finish", None),
+        ] {
+            assert_eq!(
+                deliver(&state, finish(event_id, "RM_first", timestamp)).await,
+                StatusCode::OK
+            );
+            assert!(store.active_binding(&call).await.expect("read").is_some());
+        }
+        assert_eq!(
+            deliver(&state, finish("EV_first_finish", "RM_first", ordered)).await,
             StatusCode::OK
         );
         assert!(store.active_binding(&call).await.expect("read").is_none());
@@ -270,7 +544,7 @@ mod webhook {
             StatusCode::OK
         );
         assert_eq!(
-            deliver(&state, finish("EV_late_finish", "RM_first")).await,
+            deliver(&state, finish("EV_late_finish", "RM_first", ordered)).await,
             StatusCode::OK
         );
         let current = store
@@ -280,5 +554,13 @@ mod webhook {
             .expect("successor");
         assert_eq!(current.id, successor.id);
         assert!(current.observed_room_sid.is_none());
+
+        // A pre-verification database failure is also unauthorized: only
+        // authenticated effects may expose availability failures as 503.
+        database.close().await.expect("close binding database");
+        assert_eq!(
+            deliver(&state, finish("EV_binding_db_closed", "RM_first", ordered)).await,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

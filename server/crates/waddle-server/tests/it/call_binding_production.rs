@@ -144,6 +144,67 @@ fn replacement_manifest() -> TenantManifestSpec {
     .expect("dedicated replacement manifest")
 }
 
+#[tokio::test]
+async fn accepting_dedicated_credentials_rotate_only_after_table_publication() {
+    let secrets = tempfile::tempdir().expect("secrets directory");
+    let tenant_secrets = secrets.path().join("example.com");
+    std::fs::create_dir(&tenant_secrets).expect("tenant secrets directory");
+    let api_secret = tenant_secrets.join("api-secret");
+    std::fs::write(&api_secret, REPLACEMENT_SECRET).expect("dedicated API secret");
+    std::fs::write(tenant_secrets.join("turn-secret"), "fixture-turn-secret")
+        .expect("dedicated TURN secret");
+    let (descriptor, provider, _) = provider();
+    let manifest = replacement_manifest();
+    let (state, _, manager) = websocket_state_with_durable_calls(
+        descriptor,
+        provider,
+        &manifest,
+        Some(secrets.path().to_path_buf()),
+    )
+    .await;
+    let call = call_id("credential-publication");
+    let binding = manager.admit(&call, true).await.expect("binding");
+    let provider = manager
+        .router()
+        .bound_sfu(&call, binding.id)
+        .expect("provider");
+    assert_eq!(
+        provider.service.webhook_secret().as_bytes(),
+        REPLACEMENT_SECRET.as_bytes()
+    );
+
+    // File changes alone are not an accepted configuration. Reconciliation
+    // must not activate those secrets independently of the routing reloader.
+    const ROTATED: &str = "test-only-dedicated-rotated-secret-at-least-32-bytes";
+    std::fs::write(&api_secret, ROTATED).expect("candidate API secret");
+    manager
+        .refresh()
+        .await
+        .expect("refresh before table publication");
+    assert_eq!(
+        provider.service.webhook_secret().as_bytes(),
+        REPLACEMENT_SECRET.as_bytes()
+    );
+
+    reload_tenants(&state, &[manifest]);
+    manager
+        .refresh()
+        .await
+        .expect("refresh after table publication");
+    let after = manager
+        .router()
+        .bound_sfu(&call, binding.id)
+        .expect("provider after rotation");
+    assert!(
+        Arc::ptr_eq(&provider, &after),
+        "rotation retains incumbent registry"
+    );
+    assert_eq!(
+        after.service.webhook_secret().as_bytes(),
+        ROTATED.as_bytes()
+    );
+}
+
 fn jingle_iq(from: &FullJid, to: jid::Jid, sid: &str, action: Action, room: Option<&str>) -> Iq {
     let mut content = Content::new(Creator::Initiator, ContentId("audio".into()));
     content.description = Some(Description::Rtp(opus_audio_description()));

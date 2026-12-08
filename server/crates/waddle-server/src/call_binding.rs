@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
 use waddle_sfu::{ApiKey, CallId, RoomSid, WebsocketUrl};
 
+use crate::call_teardown_outbox::CallTeardownIntentId;
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_sfu::{validate_dedicated_sfu_spec, validate_sfu_endpoint};
@@ -218,6 +219,39 @@ pub struct CallBindingStore {
     db: Database,
 }
 
+/// Exclusive durable reservation for one bounded provider operation. The
+/// token is compared in the completion transaction; a stale worker cannot
+/// clear a newer reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProviderOperationClaim {
+    token: Uuid,
+    attempt: i64,
+}
+
+/// The exact durable work item that owns the provider reservation.
+#[derive(Clone, Copy)]
+pub(crate) enum ProviderOperationKey<'a> {
+    Drain,
+    Teardown(&'a CallTeardownIntentId),
+}
+
+impl ProviderOperationKey<'_> {
+    fn as_db_value(&self) -> &str {
+        match self {
+            Self::Drain => "drain",
+            Self::Teardown(intent_id) => intent_id.as_str(),
+        }
+    }
+}
+
+/// A timed-out request is not proof that the provider stopped executing it.
+/// Reclamation is delayed beyond the 60-second admin JWT lifetime and the
+/// 10-second RPC budget, with additional clock/settlement margin. The token
+/// itself remains until a retried operation reaches a definitive outcome.
+/// LiveKit's API has no remote operation CAS; this is a conservative
+/// bounded-settlement contract, not proof of a remote cancellation.
+pub(crate) const PROVIDER_SETTLEMENT_MS: i64 = 120_000;
+
 const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms";
 const BINDING_COLUMNS: &str =
     "binding_id, call_id, provider_id, started_at_ms, ended_at_ms, end_reason, termination_requested_at_ms, observed_room_sid, last_admitted_at_ms";
@@ -242,7 +276,7 @@ impl CallBindingStore {
         }
         let Some(descriptor) = descriptor else {
             tx.execute(
-                "UPDATE call_sfu_providers SET state='draining', drain_deadline_ms=? WHERE state='accepting'",
+                "UPDATE call_sfu_providers SET state='draining', drain_deadline_ms=MAX(?, created_at_ms) WHERE state='accepting'",
                 crate::db_params![drain_deadline_ms],
             ).await?;
             return Ok(None);
@@ -266,7 +300,7 @@ impl CallBindingStore {
             |provider| (provider.id, provider.created_at_ms),
         );
         tx.execute(
-            "UPDATE call_sfu_providers SET state='draining', drain_deadline_ms=? WHERE state='accepting' AND provider_id<>?",
+            "UPDATE call_sfu_providers SET state='draining', drain_deadline_ms=MAX(?, created_at_ms) WHERE state='accepting' AND provider_id<>?",
             crate::db_params![drain_deadline_ms, id.to_string()],
         ).await?;
 
@@ -363,7 +397,9 @@ impl CallBindingStore {
             &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL"),
             crate::db_params![call_id.as_str()],
         ).await?).await? else { return Ok(None) };
-        if existing.termination_requested_at_ms.is_some() {
+        if existing.termination_requested_at_ms.is_some()
+            || Self::provider_operation_pending(tx, existing.id).await?
+        {
             return Err(CallBindingError::TerminationInProgress);
         }
         let provider = first_provider(
@@ -389,7 +425,7 @@ impl CallBindingStore {
                 .ok_or(CallBindingError::InvalidTime)?,
         );
         if tx.execute(
-            "UPDATE call_sfu_bindings SET last_admitted_at_ms=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND last_admitted_at_ms=?",
+            "UPDATE call_sfu_bindings SET last_admitted_at_ms=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND last_admitted_at_ms=?",
             crate::db_params![next_admission, existing.id.to_string(), existing.last_admitted_at_ms],
         ).await? != 1 {
             return Err(CallBindingError::InvalidRecord);
@@ -411,9 +447,118 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET termination_requested_at_ms=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=MAX(?, started_at_ms) WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
             crate::db_params![now_ms, binding_id.to_string(), now_ms],
         ).await? == 1)
+    }
+
+    async fn provider_operation_pending(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+    ) -> Result<bool, CallBindingError> {
+        let mut rows = tx.query(
+            "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND provider_operation_token IS NOT NULL",
+            crate::db_params![binding_id.to_string()],
+        ).await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    /// Reserve an exact active binding before any destructive provider I/O.
+    /// No admission or terminal transition may pass an outstanding token.
+    /// A retry replaces the token only after its durable settlement deadline.
+    pub(crate) async fn claim_provider_operation(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        key: ProviderOperationKey<'_>,
+        now_ms: i64,
+    ) -> Result<Option<ProviderOperationClaim>, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let forced = matches!(key, ProviderOperationKey::Drain);
+        // Ordinary work may reclaim only its own abandoned reservation.
+        // A forced drain may take over settled ordinary work because the
+        // irreversible ending transition refuses further ordinary work.
+        let mut rows = tx.query(
+            "SELECT provider_operation_attempt FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL AND provider_retry_after_ms<=? AND (termination_requested_at_ms IS NOT NULL)=? AND (provider_operation_token IS NULL OR provider_operation_key=? OR ?=1)",
+            crate::db_params![binding_id.to_string(), now_ms, i64::from(forced), key.as_db_value(), i64::from(forced)],
+        ).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let attempt = row.get::<i64>(0)?.saturating_add(1).min(16);
+        drop(rows);
+        let token = Uuid::new_v4();
+        let retry_after = now_ms.saturating_add(Self::operation_settlement_delay_ms(attempt));
+        let changed = tx.execute(
+            "UPDATE call_sfu_bindings SET provider_operation_token=?, provider_operation_key=?, provider_retry_after_ms=?, provider_operation_attempt=? WHERE binding_id=? AND ended_at_ms IS NULL AND provider_retry_after_ms<=? AND (termination_requested_at_ms IS NOT NULL)=? AND (provider_operation_token IS NULL OR provider_operation_key=? OR ?=1)",
+            crate::db_params![token.to_string(), key.as_db_value(), retry_after, attempt, binding_id.to_string(), now_ms, i64::from(forced), key.as_db_value(), i64::from(forced)],
+        ).await?;
+        Ok((changed == 1).then_some(ProviderOperationClaim { token, attempt }))
+    }
+
+    fn operation_settlement_delay_ms(attempt: i64) -> i64 {
+        PROVIDER_SETTLEMENT_MS
+            .saturating_mul(1_i64 << attempt.saturating_sub(1).min(3))
+            .min(600_000)
+    }
+
+    /// Release only a definitively completed reservation. The write can be
+    /// combined atomically with final binding termination. A known retryable
+    /// result (e.g. occupied) can schedule backoff without an uncertain token.
+    pub(crate) async fn release_provider_operation(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        claim: ProviderOperationClaim,
+        retry_at_ms: Option<i64>,
+    ) -> Result<bool, CallBindingError> {
+        let attempt = if retry_at_ms.is_some() {
+            claim.attempt
+        } else {
+            0
+        };
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET provider_operation_token=NULL, provider_operation_key=NULL, provider_retry_after_ms=?, provider_operation_attempt=? WHERE binding_id=? AND ended_at_ms IS NULL AND provider_operation_token=?",
+            crate::db_params![retry_at_ms.unwrap_or(0), attempt, binding_id.to_string(), claim.token.to_string()],
+        ).await? == 1)
+    }
+
+    /// Explicitly settle an abandoned ordinary intent after its quarantine.
+    /// The caller must have independently established that the intent is
+    /// no longer eligible to execute (superseded or abandoned by its
+    /// producer). An expired timestamp alone never releases a reservation.
+    pub(crate) async fn settle_abandoned_operation(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        intent_id: &CallTeardownIntentId,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let mut rows = tx.query(
+            "SELECT provider_retry_after_ms FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL AND provider_operation_key=?",
+            crate::db_params![binding_id.to_string(), intent_id.as_str()],
+        ).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(true);
+        };
+        let retry_after = row.get::<i64>(0)?;
+        drop(rows);
+        if retry_after > now_ms {
+            return Ok(false);
+        }
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET provider_operation_token=NULL, provider_operation_key=NULL, provider_retry_after_ms=0, provider_operation_attempt=0 WHERE binding_id=? AND ended_at_ms IS NULL AND provider_operation_key=? AND provider_retry_after_ms<=?",
+            crate::db_params![binding_id.to_string(), intent_id.as_str(), now_ms],
+        ).await? == 1)
+    }
+
+    /// A known-safe retry (no RPC was issued, or its result was definitive)
+    /// uses ordinary exponential backoff instead of the uncertainty window.
+    pub(crate) fn provider_retry_at(claim: ProviderOperationClaim, now_ms: i64) -> i64 {
+        let delay = (5_000_i64 << claim.attempt.saturating_sub(1).min(7)).min(600_000);
+        now_ms.saturating_add(delay)
     }
 
     /// Record the first authenticated room-incarnation observation for an
@@ -453,7 +598,7 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason='completed' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND observed_room_sid=? AND last_admitted_at_ms=?",
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='completed' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid=? AND last_admitted_at_ms=?",
             crate::db_params![now_ms, binding_id.to_string(), room_sid.as_str(), expected_admission_ms],
         ).await? == 1)
     }
@@ -471,13 +616,13 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL",
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, reason.as_str(), binding_id.to_string()],
         ).await? == 1)
     }
 
-    /// The caller must have confirmed the forced termination on the exact
-    /// bound SFU while holding this transaction's write lock.
+    /// The caller must have confirmed forced termination on the exact
+    /// bound SFU and released its exact operation reservation in this transaction.
     pub async fn end_drained(
         tx: &mut Transaction<'_>,
         binding_id: BindingId,
@@ -487,14 +632,14 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason='sfu_drained' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL",
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason='sfu_drained' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, binding_id.to_string()],
         ).await? == 1)
     }
 
     /// End an unobserved binding only after its initial JWT window expired,
     /// no admission refreshed the revision, and the exact provider confirmed
-    /// absence while this write transaction prevented name reuse.
+    /// absence before the admission-revision CAS in this transaction.
     pub async fn end_unused(
         tx: &mut Transaction<'_>,
         binding_id: BindingId,
@@ -506,7 +651,7 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=?, end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=? AND last_admitted_at_ms<=?",
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=? AND last_admitted_at_ms<=?",
             crate::db_params![now_ms, binding_id.to_string(), expected_admission_ms, cutoff_ms],
         ).await? == 1)
     }
@@ -521,6 +666,32 @@ impl CallBindingStore {
             "UPDATE call_sfu_providers SET state='retired', drain_deadline_ms=NULL WHERE provider_id=? AND state='draining' AND NOT EXISTS (SELECT 1 FROM call_sfu_bindings WHERE provider_id=? AND ended_at_ms IS NULL)",
             crate::db_params![provider_id.to_string(), provider_id.to_string()],
         ).await? == 1)
+    }
+
+    pub(crate) async fn provider_draining_in(
+        tx: &mut Transaction<'_>,
+        id: ProviderId,
+    ) -> Result<bool, CallBindingError> {
+        let mut rows = tx
+            .query(
+                "SELECT 1 FROM call_sfu_providers WHERE provider_id=? AND state='draining'",
+                crate::db_params![id.to_string()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    pub(crate) async fn has_active_binding_in(
+        tx: &mut Transaction<'_>,
+        call_id: &CallId,
+    ) -> Result<bool, CallBindingError> {
+        let mut rows = tx
+            .query(
+                "SELECT 1 FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL",
+                crate::db_params![call_id.as_str()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
     }
 
     pub async fn active_binding(
@@ -599,8 +770,8 @@ impl CallBindingStore {
     pub async fn due_bindings(&self, now_ms: i64) -> Result<Vec<CallBinding>, CallBindingError> {
         let conn = self.db.guard().await?;
         all_bindings(conn.query(
-            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND (termination_requested_at_ms IS NOT NULL OR provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)) ORDER BY started_at_ms, binding_id"),
-            crate::db_params![now_ms],
+            &format!("SELECT {BINDING_COLUMNS} FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND provider_retry_after_ms<=? AND (termination_requested_at_ms IS NOT NULL OR provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)) ORDER BY started_at_ms, binding_id"),
+            crate::db_params![now_ms, now_ms],
         ).await?).await
     }
 

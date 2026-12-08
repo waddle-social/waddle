@@ -56,6 +56,14 @@ CREATE TABLE call_sfu_bindings (
     termination_requested_at_ms INTEGER,
     observed_room_sid TEXT CHECK (observed_room_sid IS NULL OR length(observed_room_sid) > 0),
     last_admitted_at_ms INTEGER NOT NULL CHECK (last_admitted_at_ms >= started_at_ms),
+    -- Durable provider operation reservation. A failed/abandoned RPC leaves
+    -- its token until a bounded retry takes ownership and resolves it.
+    provider_operation_token TEXT CHECK (provider_operation_token IS NULL OR length(provider_operation_token) > 0),
+    provider_operation_key TEXT CHECK (provider_operation_key IS NULL OR length(provider_operation_key) > 0),
+    provider_retry_after_ms INTEGER NOT NULL DEFAULT 0 CHECK (provider_retry_after_ms >= 0),
+    provider_operation_attempt INTEGER NOT NULL DEFAULT 0 CHECK (provider_operation_attempt >= 0),
+    CHECK ((provider_operation_token IS NULL) = (provider_operation_key IS NULL)),
+    CHECK (ended_at_ms IS NULL OR provider_operation_token IS NULL),
     CHECK ((ended_at_ms IS NULL AND end_reason IS NULL)
         OR (ended_at_ms IS NOT NULL AND ended_at_ms >= started_at_ms AND end_reason IS NOT NULL
         AND end_reason IN ('completed', 'sfu_drained', 'sfu_failed', 'cancelled'))),

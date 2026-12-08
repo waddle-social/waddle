@@ -501,16 +501,13 @@ async fn drain_claimed(
                 )
             }
             Err(error) => {
-                tracing::warn!(room = %claimed.row.room_jid, %error, "room effect's bound SFU unavailable; releasing lease for retry");
-                store
-                    .release_unattempted(
-                        &claimed.row.key,
-                        &claimed.lease_token,
-                        actual_release_base_ms(now_ms),
-                        OWNERSHIP_RETRY_DELAY_MS,
-                    )
-                    .await?;
-                return Ok(ClaimDisposition::Requeued);
+                // Media grants and non-occupant eviction are periodically
+                // re-derived from live provider participants against the
+                // current owning room actor (sfu_voice_reconcile). Do not
+                // hold the durable XMPP effect FIFO behind an unavailable
+                // provider, or replay obsolete moderation deltas against a
+                // successor call after recovery.
+                tracing::warn!(room = %claimed.row.room_jid, %error, "room effect's bound SFU unavailable; media convergence deferred to reconciliation");
             }
         }
     }

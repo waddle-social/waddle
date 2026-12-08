@@ -9,16 +9,18 @@
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
+use crate::call_teardown_outbox::{CallTeardownJob, CallTeardownOutboxStore};
 use jid::{BareJid, FullJid};
 use tracing::{debug, warn};
 use waddle_sfu::{CallBindingId, CallId, ObservedCallSids, TeardownDisposition};
 use waddle_xmpp::muc::build_occupant_presence;
 use waddle_xmpp::muc::room_actor::{
-    ClearMujiPresence, ClearMujiPresenceOutcome, GetActiveMujiSessions, GetSnapshot,
-    MujiPresenceUpdateOutcome,
+    ClearMujiPresence, ClearMujiPresenceGuardedAsync, ClearMujiPresenceOutcome,
+    GetActiveMujiSessions, GetSnapshot, MujiPresenceUpdateOutcome,
 };
-use waddle_xmpp::muc::room_registry_actor::{RoomRegistryActor, RunAbsentRoomGuardedAsync};
-use waddle_xmpp::muc::RoomRegistry;
+use waddle_xmpp::muc::room_registry_actor::{
+    GetTerminalMujiRoomAuthority, RoomRegistryActor, TerminalMujiRoomAuthority,
+};
 use waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped;
 use waddle_xmpp::xep::xep0272::Muji;
 use waddle_xmpp::xep::xep0421::OccupantIdentity;
@@ -80,6 +82,8 @@ pub(crate) async fn clear_terminal_muji_room(
     state: &WebSocketState,
     room_jid: &BareJid,
     binding_id: CallBindingId,
+    store: &CallTeardownOutboxStore,
+    job: &CallTeardownJob,
 ) -> WebhookEffectOutcome {
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return WebhookEffectOutcome::Stale;
@@ -106,13 +110,12 @@ pub(crate) async fn clear_terminal_muji_room(
         return outcome;
     }
     let registry = state.room_registry_of(room_jid);
-    let actor = match RoomRegistry::wrap(registry.clone())
-        .get_room(room_jid.clone())
-        .await
-    {
-        Ok(Some(actor)) => actor,
-        Ok(None) => return terminal_room_absence(&registry, room_jid).await,
-        Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
+    let actor = match terminal_room_authority(&registry, room_jid).await {
+        TerminalMujiRoomAuthority::Local(actor) => actor,
+        TerminalMujiRoomAuthority::Absent => return WebhookEffectOutcome::Completed,
+        TerminalMujiRoomAuthority::Pending => {
+            return WebhookEffectOutcome::Retryable("room_owner_unknown")
+        }
     };
     let active = match actor
         .ask(GetActiveMujiSessions)
@@ -120,7 +123,7 @@ pub(crate) async fn clear_terminal_muji_room(
         .await
     {
         Ok(sessions) => sessions,
-        Err(_) => return terminal_room_absence(&registry, room_jid).await,
+        Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
     };
     let snapshot = match actor
         .ask(GetSnapshot)
@@ -128,7 +131,7 @@ pub(crate) async fn clear_terminal_muji_room(
         .await
     {
         Ok(snapshot) => snapshot,
-        Err(_) => return terminal_room_absence(&registry, room_jid).await,
+        Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
     };
     for session in active {
         // Snapshot the occupancy incarnation and recheck the durable
@@ -140,10 +143,23 @@ pub(crate) async fn clear_terminal_muji_room(
         if let Err(outcome) = no_successor().await {
             return outcome;
         }
+        if !matches!(terminal_room_authority(&registry, room_jid).await,
+            TerminalMujiRoomAuthority::Local(current) if current.id() == actor.id())
+        {
+            return WebhookEffectOutcome::Retryable("room_owner_changed");
+        }
+        let (store, job) = (store.clone(), job.clone());
         let outcome = actor
-            .ask(ClearMujiPresence {
-                sender_jid: session.clone(),
-                occupant: Some(occupant),
+            .ask(ClearMujiPresenceGuardedAsync {
+                clear: ClearMujiPresence {
+                    sender_jid: session.clone(),
+                    occupant: Some(occupant),
+                },
+                authorize: Box::new(move || {
+                    Box::pin(
+                        async move { store.renew_terminal_muji_claim(&job).await.unwrap_or(false) },
+                    )
+                }),
             })
             .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
             .await;
@@ -155,34 +171,37 @@ pub(crate) async fn clear_terminal_muji_room(
                 broadcast_muji_clear(state, room_jid, &session, &outcome);
             }
             Ok(Some(ClearMujiPresenceOutcome::Superseded)) | Ok(None) => {}
-            Err(_) => return terminal_room_absence(&registry, room_jid).await,
+            Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
         }
+    }
+    // A sealed/deposed actor may refuse the clear with an ordinary empty
+    // reply. Verify both the exact owner and the absence of advertisements
+    // rather than interpreting that reply as successful cleanup.
+    if !matches!(actor.ask(GetActiveMujiSessions)
+        .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT).await,
+        Ok(sessions) if sessions.is_empty())
+        || !matches!(terminal_room_authority(&registry, room_jid).await,
+            TerminalMujiRoomAuthority::Local(current) if current.id() == actor.id())
+    {
+        return WebhookEffectOutcome::Retryable("room_cleanup_pending");
     }
     super::call_thread_end::maybe_broadcast_terminal_call_thread_ended(state, room_jid, binding_id)
         .await
 }
 
-/// A local miss by itself proves nothing about ownership. The registry's
-/// guarded absence operation accepts only a complete single-node authority
-/// with no published, preparing, poisoned, or handoff room. New binding
-/// admission remains blocked by the durable terminal sweep until the claim
-/// is marked done.
-async fn terminal_room_absence(
+/// A local miss is not ownership evidence. Only the registry's exact
+/// claim/handoff check can distinguish an unloaded room from a remote owner.
+async fn terminal_room_authority(
     registry: &kameo::actor::ActorRef<RoomRegistryActor>,
     room_jid: &BareJid,
-) -> WebhookEffectOutcome {
-    match registry
-        .ask(RunAbsentRoomGuardedAsync {
+) -> TerminalMujiRoomAuthority {
+    registry
+        .ask(GetTerminalMujiRoomAuthority {
             room_jid: room_jid.clone(),
-            action: Box::new(|| Box::pin(async {})),
         })
         .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
         .await
-    {
-        Ok(Some(())) => WebhookEffectOutcome::Completed,
-        Ok(None) => WebhookEffectOutcome::Retryable("room_owner_unknown"),
-        Err(_) => WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
-    }
+        .unwrap_or(TerminalMujiRoomAuthority::Pending)
 }
 
 /// The SFU ghost sweep has already removed its exact registration. This path

@@ -61,8 +61,15 @@ impl std::fmt::Debug for TenantSfu {
     }
 }
 
-/// The dedicated SFUs of the tenants that run one. A tenant not answered here
-/// uses the shared SFU.
+/// Current account-scoped TURN discovery routing. An unavailable tenant or
+/// provider is not permission to use the shared SFU.
+pub enum AccountSfuRoute {
+    Dedicated(Arc<TenantSfu>),
+    Shared,
+    Unavailable,
+}
+
+/// The dedicated SFUs of the tenants that run one.
 pub trait DedicatedSfus: Send + Sync + 'static {
     /// The dedicated SFU of the tenant that owns the room `owner` names
     /// (`None`: no parsable room, which belongs to the default tenant).
@@ -70,6 +77,14 @@ pub trait DedicatedSfus: Send + Sync + 'static {
 
     /// The dedicated SFU of the tenant whose account `account` is.
     fn for_account(&self, account: &BareJid) -> Option<Arc<TenantSfu>>;
+
+    /// The current account policy and endpoint, read from one routing
+    /// snapshot. Implementations without tenant policy retain the legacy
+    /// shared fallback for an account without a dedicated endpoint.
+    fn account_route(&self, account: &BareJid) -> AccountSfuRoute {
+        self.for_account(account)
+            .map_or(AccountSfuRoute::Shared, AccountSfuRoute::Dedicated)
+    }
 
     /// Every dedicated SFU currently served.
     fn all(&self) -> Vec<Arc<TenantSfu>>;
@@ -442,14 +457,14 @@ impl SfuRouter {
     }
 
     fn account_service(&self, identity: &Identity) -> Option<Arc<dyn SfuService>> {
-        self.dedicated
-            .for_account(&identity.as_jid().to_bare())
-            .map(|sfu| Arc::clone(&sfu.service))
-            .or_else(|| {
-                self.shared_accepting
-                    .load(Ordering::Acquire)
-                    .then(|| Arc::clone(&self.shared.service))
-            })
+        match self.dedicated.account_route(&identity.as_jid().to_bare()) {
+            AccountSfuRoute::Dedicated(sfu) => Some(Arc::clone(&sfu.service)),
+            AccountSfuRoute::Shared => self
+                .shared_accepting
+                .load(Ordering::Acquire)
+                .then(|| Arc::clone(&self.shared.service)),
+            AccountSfuRoute::Unavailable => None,
+        }
     }
 
     fn every_sfu(&self) -> Vec<Arc<TenantSfu>> {
@@ -647,9 +662,12 @@ impl SfuService for SfuRouter {
         &self,
         identity: &Identity,
     ) -> Result<(TurnCredential, Option<TurnEndpoint>), SfuError> {
-        self.account_service(identity)
+        let (credential, endpoint) = self
+            .account_service(identity)
             .ok_or(SfuError::BindingUnavailable)?
-            .issue_turn_credentials_with_endpoint(identity)
+            .issue_turn_credentials_with_endpoint(identity)?;
+        let endpoint = endpoint.ok_or(SfuError::BindingUnavailable)?;
+        Ok((credential, Some(endpoint)))
     }
 
     fn register_call_participant(&self, call_id: &CallId, identity: &Identity) {
@@ -902,6 +920,15 @@ impl SfuService for SfuRouter {
 
     fn turn_endpoint(&self, identity: &Identity) -> Option<TurnEndpoint> {
         self.account_service(identity)?.turn_endpoint(identity)
+    }
+
+    fn discover_turn_endpoint(
+        &self,
+        identity: &Identity,
+    ) -> Result<Option<TurnEndpoint>, SfuError> {
+        self.turn_endpoint(identity)
+            .map(Some)
+            .ok_or(SfuError::BindingUnavailable)
     }
 
     fn participants_for_call(&self, call_id: &CallId) -> Vec<Identity> {

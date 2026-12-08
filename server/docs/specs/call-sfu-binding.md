@@ -58,13 +58,14 @@ participant's admission.
 
 Issued media tokens carry an immutable binding ID attribute. Provider
 observations must name the current exact binding; an authenticated matching
-participant observation records the room SID durably. The ordinary finish
-path compares both the observed room SID and the monotone admission marker,
-so delayed callbacks cannot terminate a successor or race a refreshed
-admission. The periodic provider reconciliation repairs missed joined/finished
-webhooks with stable attributed room proof and confirmed absence. Durable
-teardown intents carry exact binding IDs; the provider operation runs behind
-the owning tenant's write fence and never falls back to the current manifest.
+participant observation records the room SID durably. The ordinary finish path
+compares both the observed room SID and the monotone admission marker, so
+delayed callbacks cannot terminate a successor or race a refreshed admission.
+The periodic provider reconciliation repairs missed joined/finished webhooks
+with stable attributed room proof and confirmed absence. Durable teardown
+intents carry exact binding IDs; the provider operation runs behind an exact
+durable operation reservation and never falls back to the current manifest.
+Network I/O does not hold a tenant writer or projection mutex.
 
 ## Drain operation
 
@@ -72,9 +73,12 @@ A provider replacement/disable writes the first drain deadline; existing
 bindings can use that provider until the deadline and new bindings use only
 the accepting provider. At a due deadline the durable ending CAS checks the
 provider's current draining state and marks the exact binding irreversible for
-admission. A second bounded write transaction spans the original provider's
-forced deletion and terminal CAS. Uncertain provider responses retain the
-ending fence for retry. Confirmed absence commits `sfu_drained` and the
+admission. A short transaction reserves a single provider operation at a time;
+the original provider is contacted outside that transaction, and the result is
+finalized with an exact reservation CAS. Uncertain provider responses retain
+the reservation and ending fence for retry, with conservative settlement delay
+and bounded exponential backoff per binding. Each tenant has independent
+maintenance scheduling. Confirmed absence commits `sfu_drained` and the
 binding-specific room-cleanup outbox intent together. A delayed actor cleanup
 requires exact terminal proof and no successor binding. Normal completions
 persist `completed`; an abandoned binding can be marked cancelled only after
@@ -91,12 +95,16 @@ drain (`WADDLE_SFU_DRAIN_MAX_SECS`) defaults to one hour. Dedicated-only call
 discovery without any shared anchor is #3300.
 
 LiveKit room deletion is a name-addressed RPC, not a transactional SID CAS.
-The server serializes the bounded action and terminal state against durable
-admission and retries uncertain outcomes rather than releasing the binding
-early. The binding attribute fences server-side provider observations; it does
-not make previously issued LiveKit bearer tokens physically revocable before
-their provider-enforced expiry. Likewise, projected tenant manifests do not
-carry a cross-replica monotonic generation; startup refuses to re-accept a
+The server reserves each bounded action durably against admission and
+competing termination. A timed-out provider request remains uncertain: a later
+worker may retry only after the documented settlement window (at least 120
+seconds, covering the admin JWT validity and request budget with margin), and
+the binding is not released by time alone. LiveKit must settle accepted
+requests within that window; name-addressed operations have no remote CAS if
+it does not. The binding attribute fences server-side provider observations;
+it does not make previously issued LiveKit bearer tokens physically revocable
+before their provider-enforced expiry. Likewise, projected tenant manifests do
+not carry a cross-replica monotonic generation; startup refuses to re-accept a
 known non-accepting endpoint merely because a stale replica boots, and an
 explicitly observed local accepted configuration transition may reactivate it.
 An intentional re-enable of a known retired endpoint while all replicas are
@@ -104,3 +112,19 @@ stopped consequently requires a live accepted transition after startup. A
 stale disabled replica can conservatively drain the durable accepting row;
 deployment rollouts must keep the manifest snapshots consistent until an
 authoritative configuration generation is available.
+
+For a permanently destroyed media provider, deployment operators may attest
+exact immutable call binding UUIDs using
+`WADDLE_CONFIRMED_DESTROYED_CALL_BINDINGS` (comma-separated). Only an already
+due/ending binding can be terminalized on that evidence. Confirm permanent
+destruction and that the old endpoint cannot execute outstanding requests or
+serve media before setting this option. Remove it after the drain settles.
+This explicit attestation never applies to a successor binding or converts
+transient provider failures to success.
+
+Direct-call forced drains also deliver a best-effort XEP-0166
+`session-terminate` with `expired` and text `sfu_drained` to an unambiguous locally
+known peer pair when no successor has been admitted. A short transaction fences
+the synchronous enqueue against a successor admission. The terminal binding
+is the durable outcome even if a peer is disconnected, not locally known after
+restart, or cannot receive the signaling frame.

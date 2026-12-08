@@ -549,6 +549,30 @@ impl waddle_sfu::DedicatedSfus for TenantHostResolver {
         self.dedicated_sfu(&tenant.tenant_id)
     }
 
+    fn account_route(&self, account: &BareJid) -> waddle_sfu::AccountSfuRoute {
+        use waddle_sfu::AccountSfuRoute;
+        let Ok(table) = self.snapshot() else {
+            return AccountSfuRoute::Unavailable;
+        };
+        let tenant = if self.fallback.xmpp_domain.as_str() == account.domain().as_str() {
+            Some(table.fallback_with_manifest(&self.fallback))
+        } else {
+            table
+                .by_host
+                .values()
+                .find(|tenant| tenant.xmpp_domain.as_str() == account.domain().as_str())
+                .cloned()
+        };
+        let Some(tenant) = tenant.filter(|tenant| tenant.calls.enabled) else {
+            return AccountSfuRoute::Unavailable;
+        };
+        match table.configured_sfu(&tenant.tenant_id) {
+            Some((_, Some(provider))) => AccountSfuRoute::Dedicated(Arc::clone(&provider.sfu)),
+            Some((_, None)) => AccountSfuRoute::Unavailable,
+            None => AccountSfuRoute::Shared,
+        }
+    }
+
     fn all(&self) -> Vec<Arc<waddle_sfu::TenantSfu>> {
         let Ok(table) = self.snapshot() else {
             return Vec::new();
@@ -701,6 +725,25 @@ impl TenantHostResolver {
         previous: Option<&Arc<DedicatedSfu>>,
     ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
         build_dedicated_sfu(&self.sfu_environment, config, previous)
+    }
+
+    /// Activate a staged rotation on a retained service only while the
+    /// routing snapshot that authorized it is still current. Holding this
+    /// read guard also orders the activation against table publication.
+    pub(crate) fn activate_retained_sfu(
+        &self,
+        expected: &Arc<TenantRoutingTable>,
+        provider: &DedicatedSfu,
+    ) -> Result<bool, TenantHostError> {
+        let guard = self
+            .table
+            .read()
+            .map_err(|_| TenantHostError::InternalUnavailable)?;
+        if !Arc::ptr_eq(&guard, expected) {
+            return Ok(false);
+        }
+        provider.activate();
+        Ok(true)
     }
 
     pub(crate) fn load_retained_dedicated_sfu(
