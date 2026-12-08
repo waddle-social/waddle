@@ -910,7 +910,7 @@ async fn prior_terminal_sweep_finishes_before_next_muji_advertisement_not_jingle
     let contents = || {
         Muji::with_contents(vec![MujiContent::new(
             "audio",
-            Creator::Initiator,
+            waddle_xmpp::xep::xep0272::Creator::Initiator,
             MediaKind::Audio,
         )])
     };
