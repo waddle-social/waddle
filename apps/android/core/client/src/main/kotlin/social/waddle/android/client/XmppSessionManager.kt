@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -529,6 +530,21 @@ class XmppSessionManager(
     suspend fun joinRoomWithPassword(roomJid: String, nick: String, password: String): VerbResult {
         stores.roomPasswordStore.remember(roomJid, password)
         return ensureRoomJoined(roomJid, nick)
+    }
+
+    private val serverNamesState = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** What each server calls itself, by domain, once asked with [loadServerName]. */
+    val serverNames: StateFlow<Map<String, String>> = serverNamesState.asStateFlow()
+
+    /**
+     * Reads the name [domain] gives itself (XEP-0030 `server/im` identity) unless held already.
+     * A server that names none, or cannot be asked, keeps showing its domain.
+     */
+    suspend fun loadServerName(domain: String) {
+        if (serverNamesState.value.containsKey(domain)) return
+        val name = remoteRooms.serverName(domain) ?: return
+        serverNamesState.update { it + (domain to name) }
     }
 
     /** Whether this account's server lets it into rooms on other servers (`urn:waddle:s2s:0`). */

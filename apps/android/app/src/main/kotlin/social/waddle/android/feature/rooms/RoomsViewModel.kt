@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
@@ -32,6 +33,8 @@ data class RoomsUiState(
     val followed: List<FollowedSpaceView> = emptyList(),
     /** This account's own server, headed above its rooms; `null` until the session is known. */
     val homeDomain: String? = null,
+    /** What each server calls itself, by domain; one not listed shows its domain. */
+    val serverNames: Map<String, String> = emptyMap(),
 )
 
 /** Where "Join a room on another server" stands. */
@@ -63,14 +66,27 @@ class RoomsViewModel(
         roomActivityFlow(sessionManager, liveParticipants, accountDomain),
         topologySettledFlow(sessionManager),
         sessionManager.followedSpaces,
-    ) { rooms, settled, followed ->
+        sessionManager.serverNames,
+    ) { rooms, settled, followed, serverNames ->
         RoomsUiState(
+            serverNames = serverNames,
             rooms = rooms.sortedWith(RoomActivityOrder),
             settled = settled,
             followed = followed,
             homeDomain = accountDomain,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoomsUiState())
+
+    init {
+        // Each listed server is asked once for the name it gives itself.
+        viewModelScope.launch {
+            combine(sessionManager.followedSpaces, sessionManager.connectionState) { followed, _ ->
+                listOfNotNull(accountDomain) + followed.map { it.server }
+            }.distinctUntilChanged().collect { domains ->
+                domains.distinct().forEach { sessionManager.loadServerName(it) }
+            }
+        }
+    }
 
     /**
      * Whether this account's server lets it into rooms on other servers

@@ -208,6 +208,7 @@ fun RoomsContent(
                     is RoomListItem.ServerHeading -> ServerHeader(
                         domain = item.domain,
                         own = item.own,
+                        name = state.serverNames[item.domain],
                         modifier = Modifier.padding(top = Waddle.space.xl),
                     )
                     is RoomListItem.GroupHeading -> SpaceTitle(

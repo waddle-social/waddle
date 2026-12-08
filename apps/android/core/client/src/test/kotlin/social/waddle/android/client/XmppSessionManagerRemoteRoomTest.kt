@@ -156,6 +156,25 @@ class XmppSessionManagerRemoteRoomTest {
     }
 
     @Test
+    fun `a server's own name is read once and kept, and one that names none is asked again`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.serverNames["rawkode.chat"] = "Rawkode Chat"
+
+        harness.manager.loadServerName("rawkode.chat")
+        harness.manager.loadServerName("rawkode.chat")
+        harness.manager.loadServerName("plain.example")
+        harness.manager.loadServerName("plain.example")
+
+        assertEquals(mapOf("rawkode.chat" to "Rawkode Chat"), harness.manager.serverNames.value)
+        assertEquals(
+            listOf("rawkode.chat", "plain.example", "plain.example"),
+            harness.client.serverNameLookups.toList(),
+        )
+        harness.manager.logout()
+    }
+
+    @Test
     fun `each account joins with its own identity and lists its own rooms`() = runTest {
         val home = Harness(this)
         val other = Harness(this)

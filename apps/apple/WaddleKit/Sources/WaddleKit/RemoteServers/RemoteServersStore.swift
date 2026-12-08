@@ -7,6 +7,8 @@ import Observation
 @Observable
 public final class RemoteServersStore {
     public private(set) var followed: [FollowedRemoteSpace] = []
+    /// What each server calls itself, by domain, once asked.
+    public private(set) var names: [String: String] = [:]
 
     public init() {}
 
@@ -14,8 +16,13 @@ public final class RemoteServersStore {
         followed = spaces
     }
 
+    func setName(_ name: String, for domain: String) {
+        names[domain] = name
+    }
+
     func clear() {
         followed = []
+        names = [:]
     }
 
     /// The followed Space that lists `room`, the first when several do.

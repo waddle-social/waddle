@@ -17,6 +17,9 @@ public protocol RemoteServerPort: AnyObject, Sendable {
     func removeServer(domain: String) async throws -> RemoteRemovalOutcome
     /// The Spaces the account follows, as persisted.
     func followedSpaces() async throws -> [FollowedRemoteSpace]
+    /// The name a server gives itself in its disco#info identity; nil when
+    /// it names none or cannot be asked.
+    func serverName(domain: String) async -> String?
 }
 
 /// Durable storage of the Spaces an account follows. Called by the core on

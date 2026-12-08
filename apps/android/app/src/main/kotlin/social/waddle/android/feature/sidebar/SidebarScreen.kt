@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -117,6 +118,8 @@ internal data class SidebarState(
     val serversView: ServersView = ServersView.TOGETHER,
     /** The server an isolated list shows, when chosen. */
     val activeServer: String? = null,
+    /** What each server calls itself, by domain; one not listed shows its domain. */
+    val serverNames: Map<String, String> = emptyMap(),
 )
 
 /** Where the sidebar sends the user. */
@@ -156,10 +159,15 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
     val followed by graph.sessionManager.followedSpaces.collectAsStateWithLifecycle()
     val serversView by graph.userPrefs.serversView.collectAsStateWithLifecycle(ServersView.TOGETHER)
     val activeServer by graph.userPrefs.activeServer.collectAsStateWithLifecycle(null)
+    val serverNames by graph.sessionManager.serverNames.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var showAccounts by rememberSaveable { mutableStateOf(false) }
     if (showAccounts) AccountSheet(onDismiss = { showAccounts = false })
     val jid = session?.jid?.let(::bareJidOf)
+    val serverDomains = listOfNotNull(jid?.substringAfter('@')) + followed.map { it.server }
+    LaunchedEffect(serverDomains, connection) {
+        serverDomains.distinct().forEach { graph.sessionManager.loadServerName(it) }
+    }
     val name = vcard?.fullName?.takeIf { it.isNotBlank() }
         ?: vcard?.nickname?.takeIf { it.isNotBlank() }
         ?: session?.username
@@ -174,6 +182,7 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
             followed = followed,
             serversView = serversView,
             activeServer = activeServer,
+            serverNames = serverNames,
         ),
         actions = SidebarActions(
             onOpenPage = actions.onOpenPage,
@@ -308,6 +317,7 @@ private fun LazyListScope.roomSection(
                 domains = domains,
                 shown = shown,
                 own = homeDomain,
+                names = state.serverNames,
                 onSelect = actions.onSelectServer,
                 modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.xs),
             )
@@ -317,6 +327,7 @@ private fun LazyListScope.roomSection(
             ServerHeader(
                 domain = homeDomain,
                 own = true,
+                name = state.serverNames[homeDomain],
                 modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.xs),
             )
         }
@@ -328,6 +339,7 @@ private fun LazyListScope.roomSection(
                 ServerHeader(
                     domain = server.domain,
                     own = false,
+                    name = state.serverNames[server.domain],
                     modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.lg),
                 )
             }
@@ -351,6 +363,7 @@ private fun ServerSwitcher(
     domains: List<String>,
     shown: String,
     own: String,
+    names: Map<String, String>,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -359,12 +372,13 @@ private fun ServerSwitcher(
         ServerHeader(
             domain = shown,
             own = shown == own,
+            name = names[shown],
             modifier = Modifier.clickable { open = true },
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (domain in domains) {
                 DropdownMenuItem(
-                    text = { Text(text = domain, style = Waddle.type.body, color = Waddle.colors.fg) },
+                    text = { Text(text = names[domain] ?: domain, style = Waddle.type.body, color = Waddle.colors.fg) },
                     onClick = {
                         open = false
                         onSelect(domain)

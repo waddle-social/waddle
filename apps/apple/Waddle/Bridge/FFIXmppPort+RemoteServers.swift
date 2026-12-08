@@ -7,6 +7,10 @@ extension FFIXmppPort {
         FFIInbound.serverListing(try await remote { try await $0.browseServer(domain: domain) })
     }
 
+    func serverName(domain: String) async -> String? {
+        await client.serverDisplayName(domain: domain)
+    }
+
     func addChannel(_ room: BareJID, name: String?) async throws {
         try await remote { try await $0.addChannel(roomJid: room.description, name: name) }
     }
