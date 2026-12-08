@@ -270,6 +270,18 @@ impl CanonicalMessageRepository {
         .map_err(Into::into)
     }
 
+    /// [`Self::record_message`] inside a synchronous write closure.
+    pub fn record_message_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        digest: &SemanticDigest,
+        envelope: Option<&MessageEnvelope>,
+    ) -> Result<(), IngressUowError> {
+        ingress_substrate::record_message_in_write(tx, message_key, digest, envelope, None)
+            .map(|_| ())
+            .map_err(Into::into)
+    }
+
     pub(crate) async fn assert_room_snapshot(
         transaction: &mut IngressUowTransaction<'_>,
         room: &BareJid,
@@ -302,6 +314,17 @@ impl CanonicalMessageRepository {
         let tx = transaction.transaction_mut();
         ingress_substrate::record_room_envelope_in_prepared_transaction(tx, message_key, envelope)
             .await
+            .map_err(Into::into)
+    }
+
+    /// [`Self::record_room_canonical_envelope`] inside a synchronous write
+    /// closure.
+    pub fn record_room_canonical_envelope_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        envelope: &MessageEnvelope,
+    ) -> Result<(), IngressUowError> {
+        ingress_substrate::record_room_envelope_in_write(tx, message_key, envelope)
             .map_err(Into::into)
     }
 
@@ -365,6 +388,19 @@ impl CanonicalMessageRepository {
         .map_err(Into::into)
     }
 
+    /// [`Self::resolve_and_record_alias`] inside a synchronous write closure.
+    pub fn resolve_and_record_alias_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        sender: &BareJid,
+        target: &NormalizedTarget,
+        origin_id: &OriginId,
+        digest: &SemanticDigest,
+        mint: impl FnOnce() -> MessageKey,
+    ) -> Result<AliasResolution, IngressUowError> {
+        ingress_substrate::resolve_alias_in_write(tx, sender, target, origin_id, digest, None, mint)
+            .map_err(Into::into)
+    }
+
     /// Assert an already-recorded origin alias without creating or repairing it.
     /// PostgreSQL retains parent and alias row locks through the transaction;
     /// SQLite relies on the transaction's BEGIN IMMEDIATE writer serialization.
@@ -389,6 +425,26 @@ impl CanonicalMessageRepository {
         .map_err(Into::into)
     }
 
+    /// [`Self::assert_relayed_alias`] inside a synchronous write closure.
+    pub fn assert_relayed_alias_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        sender: &BareJid,
+        target: &NormalizedTarget,
+        origin_id: &OriginId,
+        digest: &SemanticDigest,
+    ) -> Result<(), IngressUowError> {
+        ingress_substrate::assert_relayed_alias_in_write(
+            tx,
+            message_key,
+            sender,
+            target,
+            origin_id,
+            digest,
+        )
+        .map_err(Into::into)
+    }
+
     /// Reopen a canonical row when reconciliation adds a new obligation.
     pub async fn clear_terminal(
         transaction: &mut IngressUowTransaction<'_>,
@@ -398,12 +454,26 @@ impl CanonicalMessageRepository {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
         let tx = transaction.transaction_mut();
-        let sql = "UPDATE ingress_messages SET terminal_at = NULL, retention_eligible_at = NULL WHERE message_key = ? AND terminal_at IS NOT NULL".to_owned();
         tx.execute(
-            &sql,
+            CLEAR_TERMINAL_SQL,
             crate::db_params![message_key.to_storage().to_string()],
         )
         .await?;
+        Ok(())
+    }
+
+    /// [`Self::clear_terminal`] inside a synchronous write closure.
+    pub fn clear_terminal_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<(), IngressUowError> {
+        if !Self::lock_in_write(tx, message_key)? {
+            return Err(IngressUowError::EffectIntentMessageMissing);
+        }
+        tx.execute(
+            CLEAR_TERMINAL_SQL,
+            crate::db_params![message_key.to_storage().to_string()],
+        )?;
         Ok(())
     }
 
@@ -747,6 +817,8 @@ impl SmIngressStreamRepository {
     }
 }
 
+const CLEAR_TERMINAL_SQL: &str = "UPDATE ingress_messages SET terminal_at = NULL, retention_eligible_at = NULL WHERE message_key = ? AND terminal_at IS NOT NULL";
+
 const CREATED_AT_SQL: &str = "SELECT created_at FROM ingress_messages WHERE message_key = ?";
 
 fn created_at_of(row: Option<Row>) -> Result<DateTime<Utc>, IngressUowError> {
@@ -989,15 +1061,10 @@ impl EffectIntentRepository {
         {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
-        let mut rows = tx.query(
-            LOAD_EFFECTS_SQL,
-            crate::db_params![message_key.to_storage().to_string()],
-        )?;
-        let mut intents = Vec::new();
-        while let Some(row) = rows.next_row() {
-            intents.push(decode_effect(&row)?.intent);
-        }
-        Ok(intents)
+        Ok(load_effects_in_write(tx, message_key)?
+            .into_iter()
+            .map(|row| row.intent)
+            .collect())
     }
 
     pub async fn reconcile(
@@ -1026,9 +1093,11 @@ impl EffectIntentRepository {
         planned: &[IngressEffectIntent],
         existing_authority: bool,
     ) -> Result<ReconcileVerdict, IngressUowError> {
-        let sql = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
         let mut message = transaction
-            .query(sql, crate::db_params![message_key.to_storage().to_string()])
+            .query(
+                INTENT_MESSAGE_EXISTS_SQL,
+                crate::db_params![message_key.to_storage().to_string()],
+            )
             .await?;
         if message.next().await?.is_none() {
             return Err(IngressUowError::EffectIntentMessageMissing);
@@ -1037,61 +1106,116 @@ impl EffectIntentRepository {
 
         let planned = canonical_effects(planned)?;
         let recorded = load_effects(transaction, message_key).await?;
-        if let Some(manifest) =
+        let manifest =
             ingress_substrate::load_envelope_in_prepared_transaction(transaction, message_key)
                 .await?
-                .and_then(|envelope| envelope.room_manifest().cloned())
-        {
-            // Deferred system archives seal before their position is assigned.
-            // Only a None -> stored ordinal refinement may differ from that
-            // seal; proposed values must match the current authoritative row.
-            if recorded.iter().any(|row| {
-                !manifest.recorded_intents().iter().any(|frozen| {
-                    super::archive_ordinal::archive_intent_matches(&row.intent, frozen)
-                })
-            }) || manifest.recorded_intents().iter().any(|intent| {
-                !recorded
-                    .iter()
-                    .any(|row| super::archive_ordinal::archive_intent_matches(&row.intent, intent))
-            }) || planned.iter().any(|intent| {
-                !recorded
-                    .iter()
-                    .any(|row| super::archive_ordinal::archive_intent_matches(&row.intent, intent))
-            }) {
-                return Err(IngressUowError::EffectIntentConflict);
-            }
-        }
-
-        let (verdict, omissions) = compare_effects(&recorded, &planned, existing_authority);
-        if matches!(verdict, ReconcileVerdict::Contradiction { .. }) {
-            return Ok(verdict);
-        }
-        let mut ordinal = recorded
-            .iter()
-            .map(|row| row.ordinal)
-            .max()
-            .map(|ordinal| {
-                ordinal
-                    .checked_add(1)
-                    .ok_or(IngressUowError::EffectIntentOrdinalOverflow)
-            })
-            .transpose()?
-            .unwrap_or(0);
-        if !omissions.is_empty() {
+                .and_then(|envelope| envelope.room_manifest().cloned());
+        let (verdict, inserts) =
+            plan_reconcile(&recorded, &planned, manifest.as_ref(), existing_authority)?;
+        if !inserts.is_empty() {
             ingress_substrate::invalidate_retention_in_prepared_transaction(
                 transaction,
                 message_key,
             )
             .await?;
         }
-        for intent in omissions {
+        for (ordinal, intent) in inserts {
             insert_effect(transaction, message_key, ordinal, intent).await?;
-            ordinal = ordinal
-                .checked_add(1)
-                .ok_or(IngressUowError::EffectIntentOrdinalOverflow)?;
         }
         Ok(verdict)
     }
+
+    /// [`Self::reconcile`] inside a synchronous write closure: the same
+    /// statements in the same order and the same verdict.
+    pub fn reconcile_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        planned: &[IngressEffectIntent],
+        existing_authority: bool,
+    ) -> Result<ReconcileVerdict, IngressUowError> {
+        if tx
+            .query_one(
+                INTENT_MESSAGE_EXISTS_SQL,
+                crate::db_params![message_key.to_storage().to_string()],
+            )?
+            .is_none()
+        {
+            return Err(IngressUowError::EffectIntentMessageMissing);
+        }
+
+        let planned = canonical_effects(planned)?;
+        let recorded = load_effects_in_write(tx, message_key)?;
+        let manifest = ingress_substrate::load_envelope_in_write(tx, message_key)?
+            .and_then(|envelope| envelope.room_manifest().cloned());
+        let (verdict, inserts) =
+            plan_reconcile(&recorded, &planned, manifest.as_ref(), existing_authority)?;
+        if !inserts.is_empty() {
+            ingress_substrate::invalidate_retention_in_write(tx, message_key)?;
+        }
+        for (ordinal, intent) in inserts {
+            insert_effect_in_write(tx, message_key, ordinal, intent)?;
+        }
+        Ok(verdict)
+    }
+}
+
+/// What a reconciliation decides before it writes: the verdict and the
+/// omitted obligations to insert, each with its ordinal.
+type ReconcilePlan<'a> = (ReconcileVerdict, Vec<(u64, &'a IngressEffectIntent)>);
+
+/// Decide a reconciliation from the recorded rows and the sealed manifest,
+/// without touching storage.
+fn plan_reconcile<'a>(
+    recorded: &[RecordedEffect],
+    planned: &'a [IngressEffectIntent],
+    manifest: Option<&crate::ingress::room_manifest::FrozenRoomManifest>,
+    existing_authority: bool,
+) -> Result<ReconcilePlan<'a>, IngressUowError> {
+    if let Some(manifest) = manifest {
+        // Deferred system archives seal before their position is assigned.
+        // Only a None -> stored ordinal refinement may differ from that
+        // seal; proposed values must match the current authoritative row.
+        if recorded.iter().any(|row| {
+            !manifest
+                .recorded_intents()
+                .iter()
+                .any(|frozen| super::archive_ordinal::archive_intent_matches(&row.intent, frozen))
+        }) || manifest.recorded_intents().iter().any(|intent| {
+            !recorded
+                .iter()
+                .any(|row| super::archive_ordinal::archive_intent_matches(&row.intent, intent))
+        }) || planned.iter().any(|intent| {
+            !recorded
+                .iter()
+                .any(|row| super::archive_ordinal::archive_intent_matches(&row.intent, intent))
+        }) {
+            return Err(IngressUowError::EffectIntentConflict);
+        }
+    }
+
+    let (verdict, omissions) = compare_effects(recorded, planned, existing_authority);
+    if matches!(verdict, ReconcileVerdict::Contradiction { .. }) {
+        return Ok((verdict, Vec::new()));
+    }
+    let mut ordinal = recorded
+        .iter()
+        .map(|row| row.ordinal)
+        .max()
+        .map(|ordinal| {
+            ordinal
+                .checked_add(1)
+                .ok_or(IngressUowError::EffectIntentOrdinalOverflow)
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let mut inserts = Vec::with_capacity(omissions.len());
+    for intent in omissions {
+        inserts.push((ordinal, intent));
+        ordinal = ordinal
+            .checked_add(1)
+            .ok_or(IngressUowError::EffectIntentOrdinalOverflow)?;
+    }
+    Ok((verdict, inserts))
 }
 
 struct RecordedEffect {
@@ -1131,6 +1255,22 @@ async fn load_effects(
         .await?;
     let mut recorded = Vec::new();
     while let Some(row) = rows.next().await? {
+        recorded.push(decode_effect(&row)?);
+    }
+    Ok(recorded)
+}
+
+/// [`load_effects`] inside a synchronous write closure.
+fn load_effects_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+) -> Result<Vec<RecordedEffect>, IngressUowError> {
+    let mut rows = tx.query(
+        LOAD_EFFECTS_SQL,
+        crate::db_params![message_key.to_storage().to_string()],
+    )?;
+    let mut recorded = Vec::new();
+    while let Some(row) = rows.next_row() {
         recorded.push(decode_effect(&row)?);
     }
     Ok(recorded)
@@ -1381,26 +1521,49 @@ fn inbox_omission_is_recorded_audience(
     has_inbox_authority && owner_in_audience
 }
 
+const INSERT_EFFECT_SQL: &str = "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, ?, ?, ?, 1, ?)";
+
+fn insert_effect_params(
+    message_key: MessageKey,
+    ordinal: u64,
+    intent: &IngressEffectIntent,
+) -> Result<Vec<crate::db::Value>, IngressUowError> {
+    let (kind, payload) = intent.with_encoded_v1(|kind, payload| (kind, payload.to_vec()))?;
+    Ok(crate::db_params![
+        message_key.to_storage().to_string(),
+        ordinal.to_string(),
+        i64::from(kind),
+        semantic_identity_hash(intent).to_vec(),
+        payload
+    ])
+}
+
 async fn insert_effect(
     transaction: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
     ordinal: u64,
     intent: &IngressEffectIntent,
 ) -> Result<(), IngressUowError> {
-    let (kind, payload) = intent.with_encoded_v1(|kind, payload| (kind, payload.to_vec()))?;
-    let sql = "INSERT INTO ingress_effect_intents (message_key, effect_ordinal, kind, semantic_identity_hash, payload_version, payload) VALUES (?, ?, ?, ?, 1, ?)";
     transaction
         .execute(
-            sql,
-            crate::db_params![
-                message_key.to_storage().to_string(),
-                ordinal.to_string(),
-                i64::from(kind),
-                semantic_identity_hash(intent).to_vec(),
-                payload
-            ],
+            INSERT_EFFECT_SQL,
+            insert_effect_params(message_key, ordinal, intent)?,
         )
         .await?;
+    Ok(())
+}
+
+/// [`insert_effect`] inside a synchronous write closure.
+fn insert_effect_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    ordinal: u64,
+    intent: &IngressEffectIntent,
+) -> Result<(), IngressUowError> {
+    tx.execute(
+        INSERT_EFFECT_SQL,
+        insert_effect_params(message_key, ordinal, intent)?,
+    )?;
     Ok(())
 }
 

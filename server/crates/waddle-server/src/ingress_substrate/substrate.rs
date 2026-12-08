@@ -374,6 +374,27 @@ async fn record_message_after_epoch_lock(
     }
 }
 
+/// [`record_message_in_prepared_transaction`] inside a synchronous write
+/// closure: the same epoch check and the same statements in the same order.
+pub(crate) fn record_message_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    digest: &SemanticDigest,
+    envelope: Option<&MessageEnvelope>,
+    source: Option<&CanonicalSourceBinding>,
+) -> Result<MessageWriteOutcome, IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    if insert_message_in_write(tx, message_key, digest, envelope, source)? {
+        Ok(MessageWriteOutcome::Recorded)
+    } else {
+        if let Some(source) = source {
+            assert_source_principal_if_recorded_in_write(tx, message_key, source)?;
+        }
+        authority::complete_message_envelope_in_write(tx, message_key, digest, envelope)?;
+        Ok(MessageWriteOutcome::AlreadyRecorded)
+    }
+}
+
 pub(in crate::ingress_substrate) async fn insert_message(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
@@ -381,46 +402,99 @@ pub(in crate::ingress_substrate) async fn insert_message(
     envelope: Option<&MessageEnvelope>,
     source: Option<&CanonicalSourceBinding>,
 ) -> Result<bool, IngressSubstrateError> {
-    let (digest_version, digest_bytes) = digest.to_storage();
-
     let inserted = tx
         .execute(
             INSERT_MESSAGE_SQLITE,
-            crate::db_params![
-                message_key.to_storage().to_string(),
-                i32::from(digest_version),
-                digest_bytes.to_vec(),
-                envelope.map(|value| value.version().to_storage()),
-                envelope.map(authority::serialize_envelope).transpose()?,
-                source.map(|_| 1_i32),
-                source.map(|source| source.principal().bare_jid().to_string()),
-                source.map(|source| source.principal().auth_context_id().as_uuid().to_string()),
-                source.map(|source| source.principal().auth_context_version().get().to_string()),
-                source.map(|source| source.principal().auth_epoch().get().to_string()),
-                source.and_then(|source| source
-                    .sm_occurrence()
-                    .map(|(id, _)| id.to_storage().to_string())),
-                source.and_then(|source| source
-                    .sm_occurrence()
-                    .map(|(_, ordinal)| ordinal.to_storage().to_string())),
-            ],
+            insert_message_params(message_key, digest, envelope, source)?,
         )
         .await
         .map_err(discard_database_error)?;
     Ok(inserted == 1)
 }
 
+/// [`insert_message`] inside a synchronous write closure.
+fn insert_message_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    digest: &SemanticDigest,
+    envelope: Option<&MessageEnvelope>,
+    source: Option<&CanonicalSourceBinding>,
+) -> Result<bool, IngressSubstrateError> {
+    let inserted = tx
+        .execute(
+            INSERT_MESSAGE_SQLITE,
+            insert_message_params(message_key, digest, envelope, source)?,
+        )
+        .map_err(discard_database_error)?;
+    Ok(inserted == 1)
+}
+
+fn insert_message_params(
+    message_key: MessageKey,
+    digest: &SemanticDigest,
+    envelope: Option<&MessageEnvelope>,
+    source: Option<&CanonicalSourceBinding>,
+) -> Result<Vec<crate::db::Value>, IngressSubstrateError> {
+    let (digest_version, digest_bytes) = digest.to_storage();
+    Ok(crate::db_params![
+        message_key.to_storage().to_string(),
+        i32::from(digest_version),
+        digest_bytes.to_vec(),
+        envelope.map(|value| value.version().to_storage()),
+        envelope.map(authority::serialize_envelope).transpose()?,
+        source.map(|_| 1_i32),
+        source.map(|source| source.principal().bare_jid().to_string()),
+        source.map(|source| source.principal().auth_context_id().as_uuid().to_string()),
+        source.map(|source| source.principal().auth_context_version().get().to_string()),
+        source.map(|source| source.principal().auth_epoch().get().to_string()),
+        source.and_then(|source| source
+            .sm_occurrence()
+            .map(|(id, _)| id.to_storage().to_string())),
+        source.and_then(|source| source
+            .sm_occurrence()
+            .map(|(_, ordinal)| ordinal.to_storage().to_string())),
+    ])
+}
+
+const SOURCE_PRINCIPAL_SQLITE: &str = "SELECT source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch FROM ingress_messages WHERE message_key = ?";
+
 async fn assert_source_principal_if_recorded(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
     source: &CanonicalSourceBinding,
 ) -> Result<(), IngressSubstrateError> {
-    let sql = "SELECT source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch FROM ingress_messages WHERE message_key = ?";
     let mut rows = tx
-        .query(sql, crate::db_params![message_key.to_storage().to_string()])
+        .query(
+            SOURCE_PRINCIPAL_SQLITE,
+            crate::db_params![message_key.to_storage().to_string()],
+        )
         .await
         .map_err(discard_database_error)?;
-    let Some(row) = rows.next().await.map_err(discard_database_error)? else {
+    let row = rows.next().await.map_err(discard_database_error)?;
+    check_source_principal(row, source)
+}
+
+/// [`assert_source_principal_if_recorded`] inside a synchronous write closure.
+fn assert_source_principal_if_recorded_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    source: &CanonicalSourceBinding,
+) -> Result<(), IngressSubstrateError> {
+    let row = tx
+        .query_one(
+            SOURCE_PRINCIPAL_SQLITE,
+            crate::db_params![message_key.to_storage().to_string()],
+        )
+        .map_err(discard_database_error)?;
+    check_source_principal(row, source)
+}
+
+/// A recorded source binding must name the offering principal exactly.
+fn check_source_principal(
+    row: Option<Row>,
+    source: &CanonicalSourceBinding,
+) -> Result<(), IngressSubstrateError> {
+    let Some(row) = row else {
         return Err(IngressSubstrateError::RelayedAliasUnproven);
     };
     let version: Option<i32> = row.get(0).map_err(discard_database_error)?;
@@ -477,7 +551,6 @@ pub(crate) async fn resolve_and_record_alias_with_source(
         .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_alias_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
     sender: &BareJid,
@@ -497,24 +570,14 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
     }
 
     let candidate = resolve_alias(true, digest, None, mint);
-    let candidate_key = match candidate {
-        AliasResolution::Aliased(waddle_xmpp::ingress::AliasOutcome::Inserted(key)) => key,
-        _ => return Err(IngressSubstrateError::AliasMissingAfterConflict),
-    };
+    let candidate_key = inserted_candidate_key(&candidate)?;
     if !insert_message(tx, candidate_key, digest, None, source).await? {
         return Err(IngressSubstrateError::MessageContentConflict);
     }
     let inserted = tx
         .execute(
             INSERT_ALIAS_SQLITE,
-            crate::db_params![
-                alias_key.hash.to_vec(),
-                alias_key.sender.to_string(),
-                alias_key.target.kind(),
-                alias_key.target.jid(),
-                alias_key.origin_id.as_str(),
-                candidate_key.to_storage().to_string(),
-            ],
+            insert_alias_params(&alias_key, candidate_key),
         )
         .await
         .map_err(discard_database_error)?;
@@ -524,7 +587,7 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
 
     tx.execute(
         DELETE_CANDIDATE_SQLITE,
-        crate::db_params![candidate_key.to_storage().to_string()],
+        delete_candidate_params(candidate_key),
     )
     .await
     .map_err(discard_database_error)?;
@@ -536,6 +599,85 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
         assert_source_principal_if_recorded(tx, stored.key, source).await?;
     }
     Ok(resolve_alias(true, digest, Some(&stored), || candidate_key))
+}
+
+/// [`resolve_alias_in_prepared_transaction`] inside a synchronous write
+/// closure: the same epoch check, the same statements in the same order, and
+/// the same removal of a losing candidate.
+pub(crate) fn resolve_alias_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    sender: &BareJid,
+    target: &NormalizedTarget,
+    origin_id: &OriginId,
+    digest: &SemanticDigest,
+    source: Option<&CanonicalSourceBinding>,
+    mint: impl FnOnce() -> MessageKey,
+) -> Result<AliasResolution, IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    let alias_key = AliasStorageKey::new(sender, target, origin_id);
+    if let Some(stored) = locked_alias_in_write(tx, &alias_key)? {
+        if let Some(source) = source {
+            assert_source_principal_if_recorded_in_write(tx, stored.key, source)?;
+        }
+        return Ok(resolve_alias(true, digest, Some(&stored), mint));
+    }
+
+    let candidate = resolve_alias(true, digest, None, mint);
+    let candidate_key = inserted_candidate_key(&candidate)?;
+    if !insert_message_in_write(tx, candidate_key, digest, None, source)? {
+        return Err(IngressSubstrateError::MessageContentConflict);
+    }
+    let inserted = tx
+        .execute(
+            INSERT_ALIAS_SQLITE,
+            insert_alias_params(&alias_key, candidate_key),
+        )
+        .map_err(discard_database_error)?;
+    if inserted == 1 {
+        return Ok(candidate);
+    }
+
+    tx.execute(
+        DELETE_CANDIDATE_SQLITE,
+        delete_candidate_params(candidate_key),
+    )
+    .map_err(discard_database_error)?;
+
+    let stored = locked_alias_in_write(tx, &alias_key)?
+        .ok_or(IngressSubstrateError::AliasMissingAfterConflict)?;
+    if let Some(source) = source {
+        assert_source_principal_if_recorded_in_write(tx, stored.key, source)?;
+    }
+    Ok(resolve_alias(true, digest, Some(&stored), || candidate_key))
+}
+
+/// The key a first insert minted: any other resolution of an absent alias is
+/// an invariant failure.
+fn inserted_candidate_key(
+    candidate: &AliasResolution,
+) -> Result<MessageKey, IngressSubstrateError> {
+    match candidate {
+        AliasResolution::Aliased(waddle_xmpp::ingress::AliasOutcome::Inserted(key)) => Ok(*key),
+        _ => Err(IngressSubstrateError::AliasMissingAfterConflict),
+    }
+}
+
+fn insert_alias_params(
+    alias_key: &AliasStorageKey<'_>,
+    candidate: MessageKey,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        alias_key.hash.to_vec(),
+        alias_key.sender.to_string(),
+        alias_key.target.kind(),
+        alias_key.target.jid(),
+        alias_key.origin_id.as_str(),
+        candidate.to_storage().to_string(),
+    ]
+}
+
+fn delete_candidate_params(candidate: MessageKey) -> Vec<crate::db::Value> {
+    crate::db_params![candidate.to_storage().to_string()]
 }
 
 /// Prove an existing relayed origin against its exact canonical parent.
@@ -558,23 +700,63 @@ pub(crate) async fn assert_relayed_alias_in_prepared_transaction(
     }
 
     let alias_key = AliasStorageKey::new(sender, target, origin_id);
-    const SQLITE: &str = "SELECT m.message_key, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id FROM ingress_origin_aliases a JOIN ingress_messages m USING (message_key) WHERE a.alias_key_hash = ? AND a.message_key = ?";
     let mut rows = tx
         .query(
-            SQLITE,
-            crate::db_params![
-                alias_key.hash.to_vec(),
-                message_key.to_storage().to_string()
-            ],
+            RELAYED_ALIAS_SQLITE,
+            relayed_alias_params(&alias_key, message_key),
         )
         .await
         .map_err(relayed_alias_lock_error)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(relayed_alias_lock_error)?
-        .ok_or(IngressSubstrateError::RelayedAliasUnproven)?;
-    validate_stored_alias_identity(&row, &alias_key)?;
+    let row = rows.next().await.map_err(relayed_alias_lock_error)?;
+    check_relayed_alias(row, &alias_key, message_key, digest)
+}
+
+/// [`assert_relayed_alias_in_prepared_transaction`] inside a synchronous
+/// write closure.
+pub(crate) fn assert_relayed_alias_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    sender: &BareJid,
+    target: &NormalizedTarget,
+    origin_id: &OriginId,
+    digest: &SemanticDigest,
+) -> Result<(), IngressSubstrateError> {
+    if !lock_message_for_child_in_write(tx, message_key)? {
+        return Err(IngressSubstrateError::RelayedAliasUnproven);
+    }
+
+    let alias_key = AliasStorageKey::new(sender, target, origin_id);
+    let row = tx
+        .query_one(
+            RELAYED_ALIAS_SQLITE,
+            relayed_alias_params(&alias_key, message_key),
+        )
+        .map_err(relayed_alias_lock_error)?;
+    check_relayed_alias(row, &alias_key, message_key, digest)
+}
+
+const RELAYED_ALIAS_SQLITE: &str = "SELECT m.message_key, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id FROM ingress_origin_aliases a JOIN ingress_messages m USING (message_key) WHERE a.alias_key_hash = ? AND a.message_key = ?";
+
+fn relayed_alias_params(
+    alias_key: &AliasStorageKey<'_>,
+    message_key: MessageKey,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        alias_key.hash.to_vec(),
+        message_key.to_storage().to_string()
+    ]
+}
+
+/// The alias row must exist, name this exact identity, and bind the supplied
+/// parent under the supplied digest.
+fn check_relayed_alias(
+    row: Option<Row>,
+    alias_key: &AliasStorageKey<'_>,
+    message_key: MessageKey,
+    digest: &SemanticDigest,
+) -> Result<(), IngressSubstrateError> {
+    let row = row.ok_or(IngressSubstrateError::RelayedAliasUnproven)?;
+    validate_stored_alias_identity(&row, alias_key)?;
     let stored = decode_stored_alias(&row)?;
     if stored.key != message_key || &stored.digest != digest {
         return Err(IngressSubstrateError::RelayedAliasUnproven);
@@ -1172,7 +1354,25 @@ pub(in crate::ingress_substrate) async fn locked_alias(
         .query(LOCK_ALIAS_SQLITE, crate::db_params![key.hash.to_vec()])
         .await
         .map_err(discard_database_error)?;
-    match rows.next().await.map_err(discard_database_error)? {
+    decode_locked_alias(rows.next().await.map_err(discard_database_error)?, key)
+}
+
+/// [`locked_alias`] inside a synchronous write closure.
+fn locked_alias_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    key: &AliasStorageKey<'_>,
+) -> Result<Option<StoredAlias>, IngressSubstrateError> {
+    let row = tx
+        .query_one(LOCK_ALIAS_SQLITE, crate::db_params![key.hash.to_vec()])
+        .map_err(discard_database_error)?;
+    decode_locked_alias(row, key)
+}
+
+fn decode_locked_alias(
+    row: Option<Row>,
+    key: &AliasStorageKey<'_>,
+) -> Result<Option<StoredAlias>, IngressSubstrateError> {
+    match row {
         Some(row) => {
             validate_stored_alias_identity(&row, key)?;
             decode_stored_alias(&row).map(Some)

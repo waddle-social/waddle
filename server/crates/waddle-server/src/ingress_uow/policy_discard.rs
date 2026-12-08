@@ -1,5 +1,6 @@
 //! Durable policy resolution of remaining work, without claiming socket delivery.
 use super::{EffectReceiptRepository, IngressUowError, IngressUowTransaction};
+use crate::db::WriteTransaction;
 use crate::ingress::EffectReceiptKey;
 use waddle_xmpp::ingress::MessageKey;
 
@@ -51,24 +52,45 @@ impl EffectReceiptRepository {
         receipt: &EffectReceiptKey,
         reason: PolicyDiscardReason,
     ) -> Result<(), IngressUowError> {
-        let transaction = tx.transaction_mut();
-        let key_param = "?";
-        let receipts = "ingress_effect_receipts";
-        let intents = "ingress_effect_intents";
-        let sql = format!(
-            "INSERT INTO {receipts} (message_key, kind, semantic_identity_hash, policy_discard_reason) SELECT message_key, kind, semantic_identity_hash, ? FROM {intents} WHERE message_key = {key_param} AND kind = ? AND semantic_identity_hash = ? ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING"
-        );
-        transaction
+        tx.transaction_mut()
             .execute(
-                &sql,
-                crate::db_params![
-                    reason.as_storage(),
-                    key.to_storage().to_string(),
-                    receipt.kind.to_storage(),
-                    receipt.semantic_identity_hash.to_vec(),
-                ],
+                POLICY_DISCARD_SQL,
+                policy_discard_params(key, receipt, reason),
             )
             .await?;
         Ok(())
     }
+
+    /// [`Self::record_policy_discard`] inside a synchronous write closure.
+    ///
+    /// Called only by the equivalence suite until the commit transaction
+    /// runs as one closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn record_policy_discard_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        key: MessageKey,
+        receipt: &EffectReceiptKey,
+        reason: PolicyDiscardReason,
+    ) -> Result<(), IngressUowError> {
+        tx.execute(
+            POLICY_DISCARD_SQL,
+            policy_discard_params(key, receipt, reason),
+        )?;
+        Ok(())
+    }
+}
+
+const POLICY_DISCARD_SQL: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash, policy_discard_reason) SELECT message_key, kind, semantic_identity_hash, ? FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
+
+fn policy_discard_params(
+    key: MessageKey,
+    receipt: &EffectReceiptKey,
+    reason: PolicyDiscardReason,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        reason.as_storage(),
+        key.to_storage().to_string(),
+        receipt.kind.to_storage(),
+        receipt.semantic_identity_hash.to_vec(),
+    ]
 }
