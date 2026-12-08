@@ -171,10 +171,8 @@ func TestChartRejectsTurnWithNullRestrictedPeerCIDRPolicy(t *testing.T) {
 	}
 }
 
-// The rendered config must carry the TURN auth keys the v1.12+ server
-// requires, so the upgrade (#1531) needs only an image bump. The deployed
-// v1.11.0 predates the keys but runs `--disable-strict-config`
-// (templates/deployment.yaml), so it ignores them.
+// The rendered config must carry the TURN auth keys recognized by the
+// v1.12+ server, including when strict configuration is enabled.
 func TestConfigMapCarriesTurnAuthKeys(t *testing.T) {
 	config := renderLivekitConfigYAML(t)
 	turn := turnConfig(t, config)

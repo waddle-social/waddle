@@ -10,7 +10,9 @@ spec:
   chart:
     spec:
       chart: livekit-sfu
-      version: 0.1.x
+      # Keep chart and image aligned across independently published artifacts.
+      # 0.2.0 is outside the previous 0.1.x selector.
+      version: 0.2.0
       sourceRef:
         kind: HelmRepository
         name: livekit-sfu
@@ -30,7 +32,7 @@ spec:
   values:
     image:
       repository: livekit/livekit-server
-      tag: v1.11.0
+      tag: v1.13.11
     apiKeys:
       existingSecret: livekit-sfu-api-keys
     webhook:
