@@ -12,6 +12,10 @@ struct SidebarSpaceSection: View {
     var body: some View {
         header
         if isExpanded {
+            if let bannerURL = group.space?.bannerURL {
+                SpaceBanner(url: bannerURL)
+                    .navigationListRow(top: Theme.Spacing.xxs)
+            }
             if group.rooms.isEmpty {
                 SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.l)
             }
@@ -286,6 +290,27 @@ struct SpaceCategoryTitle: View {
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(Theme.Colors.fgMuted)
                 .monospacedDigit()
+        }
+    }
+}
+
+/// The banner a Space's owner published, a wide strip over its channels
+/// while the Space is open. Nothing shows until it has loaded.
+struct SpaceBanner: View {
+    let url: URL
+
+    var body: some View {
+        RemoteImageDataView(url: url) { phase in
+            if case let .success(data) = phase {
+                Color.clear
+                    .aspectRatio(16.0 / 5.0, contentMode: .fit)
+                    .overlay {
+                        AnimatedImageView(data: data, maxPixelSize: 960)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+            }
         }
     }
 }
