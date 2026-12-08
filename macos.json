@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945463,
+    "build": 29945485,
     "version": "0.1.0",
-    "length": 55545629,
-    "edSignature": "A8rn6Oh/c9hbcxlWrYG1Yur+I+HuJ068VK/fwUaWkdyHmQ/OgS6d2WExFQQQ9GIgzgOSZ91c8UyqNyWZZLmSAA==",
+    "length": 55546130,
+    "edSignature": "bipGMwB/0FNFXU4y/tNPUBBKkVZgRldTitzNwL4MeSzG7MccMQcFzFfXchx4M+8i7/jvENZq9H0j4Fllbh10Bg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945463-1089f82/waddle-macos.dmg",
-    "notes": "fix(apps): compact the server heading on Apple and Android",
-    "publishedAt": "2026-12-08T11:11:26.414Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945485-ff61109/waddle-macos.dmg",
+    "notes": "feat(server): bind live calls to their durable SFU and drain replaced providers (#3425)",
+    "publishedAt": "2026-12-08T11:38:22.690Z"
   }
 }
