@@ -314,6 +314,7 @@ impl AppState {
                     spaces_jid: spaces_jid.clone(),
                     cors_origins: Vec::new(),
                     gif_proxy_origin: None,
+                    display_name: None,
                     quotas: Default::default(),
                     calls: Default::default(),
                     identity_only: false,

@@ -71,8 +71,13 @@ pub(super) async fn handle_server_disco_info<'a>(
     // and dynamic extension namespaces extend further still.
     // XEP-0223 §Determining Support: the server domain's disco#info MUST carry
     // the pubsub/pep identity and the publish-options feature.
+    // The identity name is the tenant's own `displayName`; clients show the
+    // domain alone when it has none, never the software name.
+    let server_name = state
+        .tenant_for_domain(req.domain)
+        .and_then(|tenant| tenant.display_name().map(str::to_owned));
     let identities = vec![
-        Identity::server(Some("Waddle")),
+        Identity::server(server_name.as_deref()),
         waddle_xmpp::pubsub::build_pep_identity(),
     ];
     let mut features = waddle_xmpp::disco::info::server_features();
