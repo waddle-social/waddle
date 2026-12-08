@@ -9,13 +9,15 @@ use waddle_xmpp::stream_management::durable::{
 };
 use waddle_xmpp::stream_management::persistence::{PersistedSession, SmClaimFence};
 
-use super::custody::{load_frames, OwnerError, OwnerRejection, RetainedFrame};
+use super::custody::{load_frames_in_read, OwnerError, OwnerRejection, RetainedFrame};
 use super::error::DurableSmError;
 use super::record::{self, DurableSessionRecord};
 use super::resume::ResumedCommit;
-use super::store::DurableSmStore;
+use super::store::{claim_is_held_in_write, DurableSmStore, WriteFailure};
 use crate::sm_persistence::durable_rows;
-use waddle_db::typed_entry::EnteredTransaction;
+use crate::writer::Settle;
+use std::future::Future;
+use waddle_db::{DatabaseError, WriteTransaction};
 
 /// The owner's projection of its resource at the moment its transport ends.
 #[derive(Debug, Clone)]
@@ -79,34 +81,34 @@ impl DurableSmStore {
         snapshot: DetachSnapshot,
         now: DateTime<Utc>,
     ) -> Result<(), OwnerError> {
-        let (mut tx, mut stored) = self.lock_owned(fence, claim).await?;
-        stored.state = transition(stored.state, DurableSmEvent::Detach)
-            .map_err(|_| OwnerRejection::NotOwned(stored.state))?;
-        stored.inbound_handled = stored.inbound_handled.max(snapshot.inbound_handled);
-        // The owner states the generation its resource is published under,
-        // which also records it for a session enabled before it was stored.
-        stored.occupancy_session = Some(snapshot.resource.occupancy_session);
-        let detached_at = *stored.detached_at.get_or_insert(now);
-        let resource = PersistedSession {
-            stream_id: record::stream_id(stored.session),
-            jid: stored.full_jid.clone(),
-            inbound_count: stored.inbound_handled as u32,
-            outbound_count: stored.window.appended().wire(),
-            last_acked: stored.window.acked().wire(),
-            replay_gap_through: None,
-            max_resume_time: Some(u32::try_from(stored.max_resume.as_secs()).unwrap_or(u32::MAX)),
-            detached_at,
-            max_resume_duration: stored.max_resume,
-            ..snapshot.resource
-        };
-        let write = async {
-            durable_rows::store_resource_snapshot(&mut tx, &stored.principal, &resource).await?;
-            record::update(&mut tx, &stored, now).await
-        };
-        write.await.map_err(OwnerRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| OwnerError::Indeterminate(error.into()))
+        self.write_owned(fence, claim, move |tx, mut stored| {
+            stored.state = transition(stored.state, DurableSmEvent::Detach)
+                .map_err(|_| OwnerRejection::NotOwned(stored.state))?;
+            stored.inbound_handled = stored.inbound_handled.max(snapshot.inbound_handled);
+            // The owner states the generation its resource is published under,
+            // which also records it for a session enabled before it was stored.
+            stored.occupancy_session = Some(snapshot.resource.occupancy_session);
+            let detached_at = *stored.detached_at.get_or_insert(now);
+            let resource = PersistedSession {
+                stream_id: record::stream_id(stored.session),
+                jid: stored.full_jid.clone(),
+                inbound_count: stored.inbound_handled as u32,
+                outbound_count: stored.window.appended().wire(),
+                last_acked: stored.window.acked().wire(),
+                replay_gap_through: None,
+                max_resume_time: Some(
+                    u32::try_from(stored.max_resume.as_secs()).unwrap_or(u32::MAX),
+                ),
+                detached_at,
+                max_resume_duration: stored.max_resume,
+                ..snapshot.resource
+            };
+            durable_rows::store_resource_snapshot_in_write(tx, &stored.principal, &resource)
+                .map_err(DurableSmError::from)?;
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(()))
+        })
+        .await
     }
 
     /// Return a resumed session that could not publish its endpoint to
@@ -120,18 +122,16 @@ impl DurableSmStore {
         claim: Option<&SmClaimFence>,
         now: DateTime<Utc>,
     ) -> Result<(), OwnerError> {
-        let (mut tx, mut stored) = self.lock_owned(resumed.fence(), claim).await?;
-        if stored.state != DurableSmState::TransferHydrating {
-            return Err(OwnerRejection::NotOwned(stored.state).into());
-        }
-        stored.state = DurableSmState::Detached;
-        stored.detached_at.get_or_insert(now);
-        record::update(&mut tx, &stored, now)
-            .await
-            .map_err(OwnerRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| OwnerError::Indeterminate(error.into()))
+        self.write_owned(resumed.fence(), claim, move |tx, mut stored| {
+            if stored.state != DurableSmState::TransferHydrating {
+                return Err(OwnerRejection::NotOwned(stored.state));
+            }
+            stored.state = DurableSmState::Detached;
+            stored.detached_at.get_or_insert(now);
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(()))
+        })
+        .await
     }
 
     /// End the owner's session deliberately. Retained frames stay in custody
@@ -142,15 +142,13 @@ impl DurableSmStore {
         claim: Option<&SmClaimFence>,
         now: DateTime<Utc>,
     ) -> Result<(), OwnerError> {
-        let (mut tx, mut stored) = self.lock_owned(fence, claim).await?;
-        stored.state = transition(stored.state, DurableSmEvent::Close)
-            .map_err(|_| OwnerRejection::NotOwned(stored.state))?;
-        record::update(&mut tx, &stored, now)
-            .await
-            .map_err(OwnerRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| OwnerError::Indeterminate(error.into()))
+        self.write_owned(fence, claim, move |tx, mut stored| {
+            stored.state = transition(stored.state, DurableSmEvent::Close)
+                .map_err(|_| OwnerRejection::NotOwned(stored.state))?;
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(()))
+        })
+        .await
     }
 
     /// After a single-node process restart no binding of the previous
@@ -160,14 +158,12 @@ impl DurableSmStore {
         &self,
         now: DateTime<Utc>,
     ) -> Result<u64, LifecycleError> {
-        let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
-        let moved = record::detach_all_owned(&mut tx, now)
-            .await
-            .map_err(LifecycleRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| LifecycleError::Indeterminate(error.into()))?;
-        Ok(moved)
+        self.write(move |tx| {
+            let moved =
+                record::detach_all_owned_in_write(tx, now).map_err(LifecycleRejection::from)?;
+            Ok(Settle::Commit(moved))
+        })
+        .await
     }
 
     /// Detached sessions whose resume window has elapsed at `now`.
@@ -176,10 +172,7 @@ impl DurableSmStore {
         now: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
-        let due = record::due_for_expiry(&mut tx, now, limit).await?;
-        tx.rollback().await?;
-        Ok(due)
+        record::due_for_expiry(&self.db, now, limit).await
     }
 
     /// Expire one detached session whose window has elapsed. The decision is
@@ -191,20 +184,21 @@ impl DurableSmStore {
         claim: Option<&SmClaimFence>,
         now: DateTime<Utc>,
     ) -> Result<TerminalSession, LifecycleError> {
-        let (tx, mut stored) = self.lock_unowned(session, claim).await?;
-        let due = stored.detached_at.is_some_and(|detached_at| {
-            now.signed_duration_since(detached_at)
-                .to_std()
-                .is_ok_and(|elapsed| elapsed >= stored.max_resume)
-        });
-        if stored.state == DurableSmState::Detached && !due {
-            return Err(LifecycleRejection::NotDue.into());
-        }
-        stored.state =
-            transition(stored.state, DurableSmEvent::Expire).map_err(LifecycleRejection::from)?;
-        let terminal = terminal_session(&stored);
-        finish(tx, &stored, now).await?;
-        Ok(terminal)
+        self.write_unowned(session, claim, move |tx, mut stored| {
+            let due = stored.detached_at.is_some_and(|detached_at| {
+                now.signed_duration_since(detached_at)
+                    .to_std()
+                    .is_ok_and(|elapsed| elapsed >= stored.max_resume)
+            });
+            if stored.state == DurableSmState::Detached && !due {
+                return Err(LifecycleRejection::NotDue);
+            }
+            stored.state = transition(stored.state, DurableSmEvent::Expire)?;
+            let terminal = terminal_session(&stored);
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(terminal))
+        })
+        .await
     }
 
     /// End every session of `resource` that is not already terminal, because
@@ -214,25 +208,22 @@ impl DurableSmStore {
         resource: &FullJid,
         now: DateTime<Utc>,
     ) -> Result<Vec<TerminalSession>, LifecycleError> {
-        let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
-        let sessions = record::load_resource_for_update(&mut tx, resource)
-            .await
-            .map_err(LifecycleRejection::from)?;
-        let mut replaced = Vec::new();
-        for mut stored in sessions {
-            let Ok(state) = transition(stored.state, DurableSmEvent::Replace) else {
-                continue;
-            };
-            stored.state = state;
-            record::update(&mut tx, &stored, now)
-                .await
+        let resource = resource.clone();
+        self.write(move |tx| {
+            let sessions = record::load_resource_for_update_in_write(tx, &resource)
                 .map_err(LifecycleRejection::from)?;
-            replaced.push(terminal_session(&stored));
-        }
-        tx.commit()
-            .await
-            .map_err(|error| LifecycleError::Indeterminate(error.into()))?;
-        Ok(replaced)
+            let mut replaced = Vec::new();
+            for mut stored in sessions {
+                let Ok(state) = transition(stored.state, DurableSmEvent::Replace) else {
+                    continue;
+                };
+                stored.state = state;
+                record::update_in_write(tx, &stored, now).map_err(LifecycleRejection::from)?;
+                replaced.push(terminal_session(&stored));
+            }
+            Ok(Settle::Commit(replaced))
+        })
+        .await
     }
 
     /// The sessions of `resource` that are not terminal, as read now. A
@@ -241,9 +232,7 @@ impl DurableSmStore {
         &self,
         resource: &FullJid,
     ) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
-        let sessions = record::load_resource(&mut tx, resource).await?;
-        tx.rollback().await?;
+        let sessions = record::load_resource(&self.db, resource).await?;
         Ok(sessions
             .into_iter()
             .filter(|stored| !stored.state.is_terminal())
@@ -260,12 +249,13 @@ impl DurableSmStore {
         claim: Option<&SmClaimFence>,
         now: DateTime<Utc>,
     ) -> Result<TerminalSession, LifecycleError> {
-        let (tx, mut stored) = self.lock_unowned(session, claim).await?;
-        stored.state =
-            transition(stored.state, DurableSmEvent::Replace).map_err(LifecycleRejection::from)?;
-        let terminal = terminal_session(&stored);
-        finish(tx, &stored, now).await?;
-        Ok(terminal)
+        self.write_unowned(session, claim, move |tx, mut stored| {
+            stored.state = transition(stored.state, DurableSmEvent::Replace)?;
+            let terminal = terminal_session(&stored);
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(terminal))
+        })
+        .await
     }
 
     /// The frames a terminal session still holds in custody, in ordinal
@@ -276,10 +266,10 @@ impl DurableSmStore {
     ) -> Result<Vec<RetainedFrame>, LifecycleError> {
         let mut tx = self
             .db
-            .begin()
+            .begin_read()
             .await
             .map_err(|error| LifecycleRejection::Store(error.into()))?;
-        let stored = record::load(&mut tx, session)
+        let stored = record::load_in_read(&mut tx, session)
             .await
             .map_err(LifecycleRejection::from)?
             .ok_or(LifecycleRejection::UnknownSession)?;
@@ -292,7 +282,7 @@ impl DurableSmStore {
                 .into(),
             );
         }
-        let frames = load_frames(&mut tx, session, stored.window.replay())
+        let frames = load_frames_in_read(&mut tx, session, stored.window.replay())
             .await
             .map_err(LifecycleRejection::from)?;
         tx.rollback()
@@ -308,10 +298,7 @@ impl DurableSmStore {
         &self,
         limit: u32,
     ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let sessions = record::terminal_with_custody(&mut tx, limit).await?;
-        tx.rollback().await?;
-        Ok(sessions)
+        record::terminal_with_custody(&self.db, limit).await
     }
 
     /// The resource snapshot a terminal session still holds: the state its
@@ -321,11 +308,7 @@ impl DurableSmStore {
         &self,
         session: SmSessionKey,
     ) -> Result<Option<PersistedSession>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let resource =
-            durable_rows::load_resource_snapshot(&mut tx, &record::stream_id(session)).await?;
-        tx.rollback().await?;
-        Ok(resource)
+        Ok(durable_rows::load_resource_snapshot(&self.db, &record::stream_id(session)).await?)
     }
 
     /// The `sm_sessions` and `sm_unacked` stream id of every session this
@@ -334,10 +317,7 @@ impl DurableSmStore {
     pub async fn stream_ids(
         &self,
     ) -> Result<Vec<waddle_xmpp::pending_delivery::SmSessionId>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
-        let ids = record::all_stream_ids(&mut tx).await?;
-        tx.rollback().await?;
-        Ok(ids)
+        record::all_stream_ids(&self.db).await
     }
 
     /// Release a terminal session's custody after its frames were
@@ -349,38 +329,38 @@ impl DurableSmStore {
         claim: Option<&SmClaimFence>,
         now: DateTime<Utc>,
     ) -> Result<(), LifecycleError> {
-        let (mut tx, mut stored) = self.lock_unowned(session, claim).await?;
-        if !stored.state.is_terminal() {
-            return Err(
-                LifecycleRejection::Transition(TransitionError::NotApplicable {
-                    state: stored.state,
-                    event: DurableSmEvent::Expire,
-                })
-                .into(),
-            );
-        }
-        let release = async {
+        self.write_unowned(session, claim, move |tx, mut stored| {
+            if !stored.state.is_terminal() {
+                return Err(LifecycleRejection::Transition(
+                    TransitionError::NotApplicable {
+                        state: stored.state,
+                        event: DurableSmEvent::Expire,
+                    },
+                ));
+            }
             let stream = record::stream_id(session);
-            durable_rows::delete_all_unacked(&mut tx, &stream).await?;
-            durable_rows::delete_resource_snapshot(&mut tx, &stream).await?;
-            record::delete_operations(&mut tx, session).await
-        };
-        release.await.map_err(LifecycleRejection::from)?;
-        stored.window = stored.window.expose_all();
-        let (window, _) = stored
-            .window
-            .acknowledge(
-                stored.window.appended().wire(),
-                waddle_xmpp::stream_management::durable::AckKind::Live,
-            )
-            .map_err(|_| {
-                LifecycleRejection::Store(DurableSmError::CorruptRecord {
-                    field: "outbound window",
-                })
-            })?;
-        stored.window = window;
-        stored.unacked_bytes = 0;
-        finish(tx, &stored, now).await
+            durable_rows::delete_all_unacked_in_write(tx, &stream).map_err(DurableSmError::from)?;
+            durable_rows::delete_resource_snapshot_in_write(tx, &stream)
+                .map_err(DurableSmError::from)?;
+            record::delete_operations_in_write(tx, session)?;
+            stored.window = stored.window.expose_all();
+            let (window, _) = stored
+                .window
+                .acknowledge(
+                    stored.window.appended().wire(),
+                    waddle_xmpp::stream_management::durable::AckKind::Live,
+                )
+                .map_err(|_| {
+                    LifecycleRejection::Store(DurableSmError::CorruptRecord {
+                        field: "outbound window",
+                    })
+                })?;
+            stored.window = window;
+            stored.unacked_bytes = 0;
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(()))
+        })
+        .await
     }
 
     /// The `sm_sessions` and `sm_unacked` stream id of every session that
@@ -390,10 +370,7 @@ impl DurableSmStore {
     pub async fn live_stream_ids(
         &self,
     ) -> Result<Vec<waddle_xmpp::pending_delivery::SmSessionId>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let ids = record::live_stream_ids(&mut tx).await?;
-        tx.rollback().await?;
-        Ok(ids)
+        record::live_stream_ids(&self.db).await
     }
 
     /// Released terminal tombstones last updated before `before`, oldest
@@ -403,10 +380,7 @@ impl DurableSmStore {
         before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let sessions = record::released_terminal_before(&mut tx, before, limit).await?;
-        tx.rollback().await?;
-        Ok(sessions)
+        record::released_terminal_before(&self.db, before, limit).await
     }
 
     /// Delete one released terminal tombstone last updated before `before`.
@@ -421,61 +395,66 @@ impl DurableSmStore {
         session: SmSessionKey,
         before: DateTime<Utc>,
     ) -> Result<bool, LifecycleError> {
-        let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
-        let purged = record::purge_released_terminal_session(&mut tx, session, before)
-            .await
-            .map_err(LifecycleRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| LifecycleError::Indeterminate(error.into()))?;
-        Ok(purged > 0)
+        self.write(move |tx| {
+            let purged = record::purge_released_terminal_session_in_write(tx, session, before)
+                .map_err(LifecycleRejection::from)?;
+            Ok(Settle::Commit(purged > 0))
+        })
+        .await
     }
 
     /// Delete released terminal tombstones last updated before `before`.
     /// Returns how many rows were deleted.
     pub async fn purge_terminal(&self, before: DateTime<Utc>) -> Result<u64, LifecycleError> {
-        let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
-        let purged = record::purge_released_terminal(&mut tx, before)
-            .await
-            .map_err(LifecycleRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| LifecycleError::Indeterminate(error.into()))?;
-        Ok(purged)
+        self.write(move |tx| {
+            let purged = record::purge_released_terminal_in_write(tx, before)
+                .map_err(LifecycleRejection::from)?;
+            Ok(Settle::Commit(purged))
+        })
+        .await
     }
 
-    /// Begin a write transaction, assert the claim and lock a session that
-    /// the caller does not own.
-    async fn lock_unowned(
+    /// Run `body` as one write transaction on a session that the caller does
+    /// not own: assert the claim and lock it first.
+    #[track_caller]
+    pub(super) fn write_unowned<T, F>(
         &self,
         session: SmSessionKey,
         claim: Option<&SmClaimFence>,
-    ) -> Result<(EnteredTransaction<'_>, DurableSessionRecord), LifecycleRejection> {
-        let claim = self.write_claim(claim)?;
-        let mut tx = self.begin_write().await?;
-        if let Some(claim) = claim {
-            if !self.claim_is_held(&mut tx, session, claim).await? {
-                return Err(LifecycleRejection::ClaimFenceMissing);
+        body: F,
+    ) -> impl Future<Output = Result<T, LifecycleError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &mut WriteTransaction<'_, '_>,
+                DurableSessionRecord,
+            ) -> Result<Settle<T>, LifecycleRejection>
+            + Send
+            + 'static,
+    {
+        let claim = self.write_claim(claim);
+        self.write(move |tx| {
+            if let Some(claim) = claim.as_ref() {
+                if !claim_is_held_in_write(tx, session, claim).map_err(LifecycleRejection::from)? {
+                    return Err(LifecycleRejection::ClaimFenceMissing.into());
+                }
             }
-        }
-        let stored = record::load_for_update(&mut tx, session)
-            .await?
-            .ok_or(LifecycleRejection::UnknownSession)?;
-        Ok((tx, stored))
+            let stored = record::load_for_update_in_write(tx, session)
+                .map_err(LifecycleRejection::from)?
+                .ok_or(LifecycleRejection::UnknownSession)?;
+            Ok(body(tx, stored)?)
+        })
     }
 }
 
-async fn finish(
-    mut tx: EnteredTransaction<'_>,
-    stored: &DurableSessionRecord,
-    now: DateTime<Utc>,
-) -> Result<(), LifecycleError> {
-    record::update(&mut tx, stored, now)
-        .await
-        .map_err(LifecycleRejection::from)?;
-    tx.commit()
-        .await
-        .map_err(|error| LifecycleError::Indeterminate(error.into()))
+impl WriteFailure for LifecycleError {
+    fn not_begun(error: DatabaseError) -> Self {
+        LifecycleRejection::Store(error.into()).into()
+    }
+
+    fn unconfirmed(error: DatabaseError) -> Self {
+        Self::Indeterminate(error.into())
+    }
 }
 
 fn terminal_session(stored: &DurableSessionRecord) -> TerminalSession {

@@ -183,21 +183,16 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     ) -> Result<(), SmPersistenceError> {
         let lock = self.lock_for(stream_id);
         let _guard = lock.lock().await;
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::acknowledge(
-            &mut tx,
-            stream_id,
-            acknowledged_h,
-            waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::RetireForPromotion,
-        )
-        .await?;
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))
+        let stream_id = stream_id.clone();
+        write_committed(&self.db, storage_error, move |tx| {
+            promotion_inventory::acknowledge_in_write(
+                tx,
+                &stream_id,
+                acknowledged_h,
+                waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::RetireForPromotion,
+            )
+        })
+        .await
     }
 
     async fn acknowledge_claimed_session(
@@ -209,16 +204,16 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     ) -> Result<(), SmPersistenceError> {
         let lock = self.lock_for(stream_id);
         let _guard = lock.lock().await;
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::acknowledge(&mut tx, stream_id, acknowledged_h, waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::PreserveResumability)
-        .await?;
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))
+        let stream_id = stream_id.clone();
+        write_committed(&self.db, storage_error, move |tx| {
+            promotion_inventory::acknowledge_in_write(
+                tx,
+                &stream_id,
+                acknowledged_h,
+                waddle_xmpp::stream_management::persistence::SmAcknowledgementMode::PreserveResumability,
+            )
+        })
+        .await
     }
 
     async fn pending_acknowledgements(
@@ -422,25 +417,21 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
         let lock = self.lock_for(stream_id);
         let _guard = lock.lock().await;
         // Remove the session and queue atomically; independent custody survives.
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::require_settled(&mut tx, stream_id).await?;
-        // Two statements rather than ON DELETE CASCADE so the trait's
-        // observable lifecycle matches the in-memory fake.
-        for sql in [
-            "DELETE FROM sm_unacked WHERE stream_id = ?",
-            "DELETE FROM sm_sessions WHERE stream_id = ?",
-        ] {
-            tx.execute(sql, waddle_db::db_params![stream_id.as_str().to_string()])
-                .await
-                .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
+        let stream = stream_id.clone();
+        write_committed(&self.db, storage_error, move |tx| {
+            promotion_inventory::require_settled_in_write(tx, &stream)?;
+            // Two statements rather than ON DELETE CASCADE so the trait's
+            // observable lifecycle matches the in-memory fake.
+            for sql in [
+                "DELETE FROM sm_unacked WHERE stream_id = ?",
+                "DELETE FROM sm_sessions WHERE stream_id = ?",
+            ] {
+                tx.execute(sql, waddle_db::db_params![stream.as_str().to_string()])
+                    .map_err(storage_error)?;
+            }
+            Ok(())
+        })
+        .await?;
         drop(_guard);
         drop(lock);
         self.drop_stream_lock(stream_id);
@@ -756,16 +747,16 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     ) -> Result<(), SmPersistenceError> {
         let lock = self.lock_for(stream);
         let _guard = lock.lock().await;
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        crate::sm_persistence::ingress_append::complete_through(&mut tx, stream, from_exclusive, h)
-            .await?;
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))
+        let stream = stream.clone();
+        write_committed(&self.db, storage_error, move |tx| {
+            crate::sm_persistence::ingress_append::complete_through_in_write(
+                tx,
+                &stream,
+                from_exclusive,
+                h,
+            )
+        })
+        .await
     }
 
     async fn store_session_atomic_with_principal(
@@ -791,18 +782,16 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     }
 }
 
-/// Persist a replay frame inside a caller-owned transaction. Kept beside the
-/// existing autocommit writer so both paths share the same serialization, SQL,
-/// and parameters. The durable session authority and the dark recipient-route
+/// Persist a replay frame inside a writer command. Kept beside the existing
+/// autocommit writer so both paths share the same serialization, SQL, and
+/// parameters. The durable session authority and the dark recipient-route
 /// candidate append through it.
-pub(crate) async fn append_unacked_in_transaction(
-    tx: &mut waddle_db::Transaction<'_>,
+pub(crate) fn insert_unacked_in_write(
+    tx: &mut waddle_db::WriteTransaction<'_, '_>,
     stanza: &PersistedUnackedStanza,
 ) -> Result<(), SmPersistenceError> {
     let (sql, params) = unacked_insert_statement(stanza)?;
-    tx.execute(sql, params)
-        .await
-        .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
+    tx.execute(sql, params).map_err(storage_error)?;
     Ok(())
 }
 

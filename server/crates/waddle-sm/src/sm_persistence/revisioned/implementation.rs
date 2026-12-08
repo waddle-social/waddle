@@ -10,16 +10,19 @@ use waddle_xmpp::stream_management::persistence::{
 };
 use waddle_xmpp::stream_management::SmIngressAppendKey;
 
-use waddle_db::{Database, Transaction};
+use waddle_db::{Database, Rows, WriteTransaction};
+
+use crate::writer::write_committed;
 
 use super::super::atomic_store::{
-    apply_snapshot_in_transaction, Ledger, PreparedSnapshot, SnapshotApplyError, StoreOutcome,
+    apply_snapshot_in_write, Ledger, PreparedSnapshot, SnapshotApplyError, StoreOutcome,
 };
 use super::super::{codec, ingress_append, promotion_inventory};
 use super::digest::digest;
 use super::frontier::ExposureFrontier;
 use super::types::{
-    storage, ApplyResult, Capture, Effect, Mutation, Readback, Request, Revision, RevisionError,
+    storage, ApplyResult, Capture, Effect, Mutation, OwnedRequest, Readback, Request, Revision,
+    RevisionError,
 };
 
 /// Database handle for the unselected revision protocol. It never exposes a
@@ -56,11 +59,12 @@ impl RevisionedSmStorage {
     /// transaction. Callers must derive any subsequent snapshot from these
     /// rows and independently serialize process-local publication with capture.
     pub async fn capture(&self, stream: &SmSessionId) -> Result<Capture, RevisionError> {
-        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
-        lock_stream(&mut tx, stream).await?;
-        let capture = capture_locked(&mut tx, stream).await?;
-        tx.commit().await.map_err(storage)?;
-        Ok(capture)
+        let stream = stream.clone();
+        write_committed(&self.db, storage, move |tx| {
+            lock_stream(tx, &stream)?;
+            capture_locked(tx, &stream)
+        })
+        .await
     }
 
     /// Apply an immutable request and record its exact result in the same
@@ -68,151 +72,157 @@ impl RevisionedSmStorage {
     /// reusing its UUID with different input is rejected.
     pub async fn apply(&self, request: &Request<'_>) -> Result<ApplyResult, RevisionError> {
         let hash = digest(request)?;
-        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
-        lock_stream(&mut tx, request.mutation.stream()).await?;
-        if let Some(result) = lookup(&mut tx, request, &hash).await? {
-            tx.commit().await.map_err(storage)?;
-            return Ok(result);
-        }
-        let (effect, frontier) = match &request.mutation {
-            Mutation::Create {
-                generation,
-                principal,
-                session,
-                unacked,
-                drained,
-            } => {
-                validate_snapshot(principal, session, unacked, drained)?;
-                let frontier = ExposureFrontier::initial(session)?;
-                create_generation(&mut tx, *generation, session, frontier).await?;
-                let effect = snapshot(&mut tx, principal, session, unacked, drained).await?;
-                (effect, frontier)
-            }
-            Mutation::Snapshot {
-                revision,
-                session,
-                unacked,
-                drained,
-            } => {
-                let current = check_revision(&mut tx, revision).await?;
-                validate_session(revision, session)?;
-                validate_snapshot(&revision.principal, session, unacked, drained)?;
-                validate_snapshot_extension(&current, session, unacked)?;
-                let advanced = session
-                    .outbound_count
-                    .wrapping_sub(current.session.outbound_count);
-                let frontier = current.frontier.extend(advanced)?;
-                let effect =
-                    snapshot(&mut tx, &revision.principal, session, unacked, drained).await?;
-                (effect, frontier)
-            }
-            Mutation::Append { revision, append } => {
-                let current = check_revision(&mut tx, revision).await?;
-                let effect = append_detached(&mut tx, revision, &current.session, append).await?;
-                let frontier = if matches!(&effect, StoredEffect::Appended) {
-                    current.frontier.extend(1)?
-                } else {
-                    current.frontier
-                };
-                (effect, frontier)
-            }
-            Mutation::Expose { revision, ordinal } => {
-                let current = check_revision(&mut tx, revision).await?;
-                let frontier = current.frontier.expose(*ordinal, &current.unacked)?;
-                (StoredEffect::Exposed { ordinal: *ordinal }, frontier)
-            }
-            Mutation::Acknowledge { revision, h, mode } => {
-                let current = check_revision(&mut tx, revision).await?;
-                let frontier = current.frontier.acknowledge(*h)?;
-                reserve_acknowledgement_window(&mut tx, &current, *h).await?;
-                promotion_inventory::acknowledge(&mut tx, &revision.stream, *h, *mode)
-                    .await
-                    .map_err(storage)?;
-                clear_acknowledged_gap(&mut tx, &current.session, *h).await?;
-                (StoredEffect::Acknowledged, frontier)
-            }
-            Mutation::ConfirmAcknowledgement { .. } => return Err(RevisionError::Unsupported),
-            Mutation::Tombstone { .. } => return Err(RevisionError::Unsupported),
-            Mutation::Prune { .. } => return Err(RevisionError::Unsupported),
-            Mutation::Retire { revision } => {
-                let current = check_revision(&mut tx, revision).await?;
-                // A replay gap may account for an empty queue while counted
-                // frames remain unacknowledged. No terminal transition may
-                // discard that interval until an ACK has covered it.
-                if current.session.last_acked != current.session.outbound_count
-                    || current.session.replay_gap_through.is_some()
-                {
-                    return Err(RevisionError::OutstandingCustody);
-                }
-                promotion_inventory::require_settled(&mut tx, &revision.stream)
-                    .await
-                    .map_err(storage)?;
-                let mut rows = tx.query(
-                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM sm_unacked WHERE stream_id = ?) OR EXISTS (SELECT 1 FROM sm_ingress_appends WHERE accepting_stream_id = ? AND disposition = 0)",
-                    waddle_db::db_params![revision.stream.as_str(), revision.stream.as_str()],
-                ).await.map_err(storage)?;
-                if rows.next().await.map_err(storage)?.is_some() {
-                    return Err(RevisionError::OutstandingCustody);
-                }
-                drop(rows);
-                tx.execute(
-                    "DELETE FROM sm_sessions WHERE stream_id = ?",
-                    waddle_db::db_params![revision.stream.as_str()],
-                )
-                .await
-                .map_err(storage)?;
-                (StoredEffect::Retired, current.frontier)
-            }
-        };
-        let expected = match &request.mutation {
-            Mutation::Create { .. } => 0,
-            Mutation::Snapshot { revision, .. }
-            | Mutation::Append { revision, .. }
-            | Mutation::Expose { revision, .. }
-            | Mutation::Acknowledge { revision, .. }
-            | Mutation::ConfirmAcknowledgement { revision, .. }
-            | Mutation::Tombstone { revision, .. }
-            | Mutation::Prune { revision, .. }
-            | Mutation::Retire { revision } => revision.value,
-        };
-        let next = expected
-            .checked_add(1)
-            .ok_or(RevisionError::RevisionExhausted)?;
-        let terminal = i64::from(matches!(&request.mutation, Mutation::Retire { .. }));
-        let (acknowledged, exposed, appended) = frontier.sql_values()?;
-        let changed = tx.execute(
-            "UPDATE sm_revision_authority SET revision = ?, terminal = ?, acknowledged_ordinal = ?, exposed_ordinal = ?, appended_ordinal = ? WHERE stream_id = ? AND generation = ? AND revision = ? AND terminal = 0",
-            waddle_db::db_params![next, terminal, acknowledged, exposed, appended, request.mutation.stream().as_str(), request.mutation.generation().to_string(), expected],
-        ).await.map_err(storage)?;
-        if changed != 1 {
-            return Err(RevisionError::StaleRevision);
-        }
-        let stored = StoredResult {
-            revision: next,
-            effect,
-        };
-        let result = decode_result(request, &stored)?;
-        let encoded = serde_json::to_string(&stored).map_err(storage)?;
-        tx.execute(
-            "INSERT INTO sm_revision_operations (operation_id, stream_id, generation, input_digest, result) VALUES (?, ?, ?, ?, ?)",
-            waddle_db::db_params![request.id.to_string(), request.mutation.stream().as_str(), request.mutation.generation().to_string(), hash, encoded],
-        ).await.map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(result)
+        let owned = OwnedRequest::new(request);
+        write_committed(&self.db, storage, move |tx| {
+            apply_in_write(tx, &owned.request(), &hash)
+        })
+        .await
     }
 
     /// Read only the immutable operation receipt. `Unconfirmed` is not proof
     /// of rollback: the original backend may still commit after this read.
     pub async fn readback(&self, request: &Request<'_>) -> Result<Readback, RevisionError> {
         let hash = digest(request)?;
-        let mut tx = self.db.begin_read().await.map_err(storage)?;
-        let result = lookup(&mut tx, request, &hash).await?;
-        tx.commit().await.map_err(storage)?;
-        Ok(match result {
+        let conn = self.db.guard().await.map_err(storage)?;
+        let rows = conn
+            .query(LOOKUP_SQL, waddle_db::db_params![request.id.to_string()])
+            .await
+            .map_err(storage)?;
+        Ok(match decode_lookup(rows, request, &hash)? {
             Some(result) => Readback::Applied(result),
             None => Readback::Unconfirmed,
         })
     }
+}
+
+fn apply_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    request: &Request<'_>,
+    hash: &[u8],
+) -> Result<ApplyResult, RevisionError> {
+    lock_stream(tx, request.mutation.stream())?;
+    if let Some(result) = lookup(tx, request, hash)? {
+        return Ok(result);
+    }
+    let (effect, frontier) = match &request.mutation {
+        Mutation::Create {
+            generation,
+            principal,
+            session,
+            unacked,
+            drained,
+        } => {
+            validate_snapshot(principal, session, unacked, drained)?;
+            let frontier = ExposureFrontier::initial(session)?;
+            create_generation(tx, *generation, session, frontier)?;
+            let effect = snapshot(tx, principal, session, unacked, drained)?;
+            (effect, frontier)
+        }
+        Mutation::Snapshot {
+            revision,
+            session,
+            unacked,
+            drained,
+        } => {
+            let current = check_revision(tx, revision)?;
+            validate_session(revision, session)?;
+            validate_snapshot(&revision.principal, session, unacked, drained)?;
+            validate_snapshot_extension(&current, session, unacked)?;
+            let advanced = session
+                .outbound_count
+                .wrapping_sub(current.session.outbound_count);
+            let frontier = current.frontier.extend(advanced)?;
+            let effect = snapshot(tx, &revision.principal, session, unacked, drained)?;
+            (effect, frontier)
+        }
+        Mutation::Append { revision, append } => {
+            let current = check_revision(tx, revision)?;
+            let effect = append_detached(tx, revision, &current.session, append)?;
+            let frontier = if matches!(&effect, StoredEffect::Appended) {
+                current.frontier.extend(1)?
+            } else {
+                current.frontier
+            };
+            (effect, frontier)
+        }
+        Mutation::Expose { revision, ordinal } => {
+            let current = check_revision(tx, revision)?;
+            let frontier = current.frontier.expose(*ordinal, &current.unacked)?;
+            (StoredEffect::Exposed { ordinal: *ordinal }, frontier)
+        }
+        Mutation::Acknowledge { revision, h, mode } => {
+            let current = check_revision(tx, revision)?;
+            let frontier = current.frontier.acknowledge(*h)?;
+            reserve_acknowledgement_window(tx, &current, *h)?;
+            promotion_inventory::acknowledge_in_write(tx, &revision.stream, *h, *mode)
+                .map_err(storage)?;
+            clear_acknowledged_gap(tx, &current.session, *h)?;
+            (StoredEffect::Acknowledged, frontier)
+        }
+        Mutation::ConfirmAcknowledgement { .. } => return Err(RevisionError::Unsupported),
+        Mutation::Tombstone { .. } => return Err(RevisionError::Unsupported),
+        Mutation::Prune { .. } => return Err(RevisionError::Unsupported),
+        Mutation::Retire { revision } => {
+            let current = check_revision(tx, revision)?;
+            // A replay gap may account for an empty queue while counted
+            // frames remain unacknowledged. No terminal transition may
+            // discard that interval until an ACK has covered it.
+            if current.session.last_acked != current.session.outbound_count
+                || current.session.replay_gap_through.is_some()
+            {
+                return Err(RevisionError::OutstandingCustody);
+            }
+            promotion_inventory::require_settled_in_write(tx, &revision.stream).map_err(storage)?;
+            let mut rows = tx.query(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM sm_unacked WHERE stream_id = ?) OR EXISTS (SELECT 1 FROM sm_ingress_appends WHERE accepting_stream_id = ? AND disposition = 0)",
+                waddle_db::db_params![revision.stream.as_str(), revision.stream.as_str()],
+            ).map_err(storage)?;
+            if rows.next_row().is_some() {
+                return Err(RevisionError::OutstandingCustody);
+            }
+            drop(rows);
+            tx.execute(
+                "DELETE FROM sm_sessions WHERE stream_id = ?",
+                waddle_db::db_params![revision.stream.as_str()],
+            )
+            .map_err(storage)?;
+            (StoredEffect::Retired, current.frontier)
+        }
+    };
+    let expected = match &request.mutation {
+        Mutation::Create { .. } => 0,
+        Mutation::Snapshot { revision, .. }
+        | Mutation::Append { revision, .. }
+        | Mutation::Expose { revision, .. }
+        | Mutation::Acknowledge { revision, .. }
+        | Mutation::ConfirmAcknowledgement { revision, .. }
+        | Mutation::Tombstone { revision, .. }
+        | Mutation::Prune { revision, .. }
+        | Mutation::Retire { revision } => revision.value,
+    };
+    let next = expected
+        .checked_add(1)
+        .ok_or(RevisionError::RevisionExhausted)?;
+    let terminal = i64::from(matches!(&request.mutation, Mutation::Retire { .. }));
+    let (acknowledged, exposed, appended) = frontier.sql_values()?;
+    let changed = tx.execute(
+        "UPDATE sm_revision_authority SET revision = ?, terminal = ?, acknowledged_ordinal = ?, exposed_ordinal = ?, appended_ordinal = ? WHERE stream_id = ? AND generation = ? AND revision = ? AND terminal = 0",
+        waddle_db::db_params![next, terminal, acknowledged, exposed, appended, request.mutation.stream().as_str(), request.mutation.generation().to_string(), expected],
+    ).map_err(storage)?;
+    if changed != 1 {
+        return Err(RevisionError::StaleRevision);
+    }
+    let stored = StoredResult {
+        revision: next,
+        effect,
+    };
+    let result = decode_result(request, &stored)?;
+    let encoded = serde_json::to_string(&stored).map_err(storage)?;
+    tx.execute(
+        "INSERT INTO sm_revision_operations (operation_id, stream_id, generation, input_digest, result) VALUES (?, ?, ?, ?, ?)",
+        waddle_db::db_params![request.id.to_string(), request.mutation.stream().as_str(), request.mutation.generation().to_string(), hash, encoded],
+    ).map_err(storage)?;
+    Ok(result)
 }
 
 /// Reserve the wrapping settlement key before deleting any acknowledged
@@ -222,21 +232,16 @@ impl RevisionedSmStorage {
 /// its existing session -> window lock order, and reject a collision rather
 /// than losing settlement evidence. A retry of the exact committed operation
 /// is resolved from its receipt before reaching this reservation.
-async fn reserve_acknowledgement_window(
-    tx: &mut Transaction<'_>,
+fn reserve_acknowledgement_window(
+    tx: &mut WriteTransaction<'_, '_>,
     current: &Capture,
     h: u32,
 ) -> Result<(), RevisionError> {
     let sql = "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, waddle_db::db_params![current.revision.stream.as_str()])
-        .await
         .map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(RevisionError::GenerationChanged)?;
+    let row = rows.next_row().ok_or(RevisionError::GenerationChanged)?;
     let outbound: i64 = row.get(0).map_err(storage)?;
     let acknowledged: i64 = row.get(1).map_err(storage)?;
     if outbound != i64::from(current.session.outbound_count)
@@ -251,33 +256,39 @@ async fn reserve_acknowledgement_window(
     let inserted = tx.execute(
         "INSERT INTO sm_acknowledged_windows (stream_id, from_exclusive, to_inclusive) VALUES (?, ?, ?) ON CONFLICT (stream_id, from_exclusive, to_inclusive) DO NOTHING",
         waddle_db::db_params![current.revision.stream.as_str(), i64::from(current.session.last_acked), i64::from(h)],
-    ).await.map_err(storage)?;
+    ).map_err(storage)?;
     if inserted != 1 {
         return Err(RevisionError::AcknowledgementWindowConflict);
     }
     Ok(())
 }
 
-async fn lock_stream(
-    _tx: &mut Transaction<'_>,
+fn lock_stream(
+    _tx: &mut WriteTransaction<'_, '_>,
     _stream: &SmSessionId,
 ) -> Result<(), RevisionError> {
     Ok(())
 }
 
-async fn lookup(
-    tx: &mut Transaction<'_>,
+const LOOKUP_SQL: &str = "SELECT stream_id, generation, input_digest, result FROM sm_revision_operations WHERE operation_id = ?";
+
+fn lookup(
+    tx: &mut WriteTransaction<'_, '_>,
     request: &Request<'_>,
     hash: &[u8],
 ) -> Result<Option<ApplyResult>, RevisionError> {
-    let mut rows = tx
-        .query(
-            "SELECT stream_id, generation, input_digest, result FROM sm_revision_operations WHERE operation_id = ?",
-            waddle_db::db_params![request.id.to_string()],
-        )
-        .await
+    let rows = tx
+        .query(LOOKUP_SQL, waddle_db::db_params![request.id.to_string()])
         .map_err(storage)?;
-    let Some(row) = rows.next().await.map_err(storage)? else {
+    decode_lookup(rows, request, hash)
+}
+
+fn decode_lookup(
+    mut rows: Rows,
+    request: &Request<'_>,
+    hash: &[u8],
+) -> Result<Option<ApplyResult>, RevisionError> {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let stream: String = row.get(0).map_err(storage)?;
@@ -334,8 +345,8 @@ fn decode_result(
     })
 }
 
-async fn capture_locked(
-    tx: &mut Transaction<'_>,
+fn capture_locked(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
 ) -> Result<Capture, RevisionError> {
     let mut rows = tx
@@ -343,13 +354,8 @@ async fn capture_locked(
             "SELECT generation, occupancy_session, full_jid, revision, terminal, acknowledged_ordinal, exposed_ordinal, appended_ordinal FROM sm_revision_authority WHERE stream_id = ?",
             waddle_db::db_params![stream.as_str()],
         )
-        .await
         .map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(RevisionError::GenerationChanged)?;
+    let row = rows.next_row().ok_or(RevisionError::GenerationChanged)?;
     let generation: String = row.get(0).map_err(storage)?;
     let occupancy: String = row.get(1).map_err(storage)?;
     let full_jid: String = row.get(2).map_err(storage)?;
@@ -365,12 +371,8 @@ async fn capture_locked(
     let mut rows = tx.query(
         "SELECT stream_id, user_id, full_jid, occupancy_session, inbound_count, outbound_count, last_acked, max_resume_secs, detached_at_ms, max_resume_duration_ms, carbons_enabled, roster_interested, blocklist_interested, presence_available, presence_show, presence_status, presence_priority, replay_gap_through, presence_payloads FROM sm_sessions WHERE stream_id = ?",
         waddle_db::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(RevisionError::GenerationChanged)?;
+    ).map_err(storage)?;
+    let row = rows.next_row().ok_or(RevisionError::GenerationChanged)?;
     let stored_occupancy: Option<String> = row.get(3).map_err(storage)?;
     for column in [4, 5, 6] {
         let value: i64 = row.get(column).map_err(storage)?;
@@ -407,12 +409,8 @@ async fn capture_locked(
     let mut rows = tx.query(
         "SELECT bare_jid, auth_context_id, auth_context_version, principal_auth_epoch FROM sm_sessions WHERE stream_id = ?",
         waddle_db::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(RevisionError::GenerationChanged)?;
+    ).map_err(storage)?;
+    let row = rows.next_row().ok_or(RevisionError::GenerationChanged)?;
     let principal = codec::decode_session_principal(&row)
         .map_err(storage)?
         .ok_or(RevisionError::GenerationChanged)?;
@@ -424,10 +422,9 @@ async fn capture_locked(
     let sql = format!("SELECT stream_id, sequence, stanza_xml, original_receipt_at_ms, ingress_receipts, {projection} FROM sm_unacked WHERE stream_id = ? ORDER BY sequence");
     let mut rows = tx
         .query(&sql, waddle_db::db_params![stream.as_str()])
-        .await
         .map_err(storage)?;
     let mut unacked = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage)? {
+    while let Some(row) = rows.next_row() {
         let raw_provenance: Option<Vec<u8>> = row.get(5).map_err(storage)?;
         let frame = codec::decode_unacked(&row).map_err(storage)?;
         if raw_provenance.as_deref() != Some(frame.provenance.encode().as_slice()) {
@@ -453,11 +450,11 @@ async fn capture_locked(
     })
 }
 
-async fn check_revision(
-    tx: &mut Transaction<'_>,
+fn check_revision(
+    tx: &mut WriteTransaction<'_, '_>,
     revision: &Revision,
 ) -> Result<Capture, RevisionError> {
-    let current = capture_locked(tx, &revision.stream).await?;
+    let current = capture_locked(tx, &revision.stream)?;
     if current.revision.generation != revision.generation
         || current.revision.jid != revision.jid
         || current.revision.occupancy != revision.occupancy
@@ -474,8 +471,8 @@ async fn check_revision(
     Ok(current)
 }
 
-async fn create_generation(
-    tx: &mut Transaction<'_>,
+fn create_generation(
+    tx: &mut WriteTransaction<'_, '_>,
     generation: Uuid,
     session: &PersistedSession,
     frontier: ExposureFrontier,
@@ -486,9 +483,8 @@ async fn create_generation(
             "SELECT terminal FROM sm_revision_authority WHERE stream_id = ?",
             waddle_db::db_params![stream.as_str()],
         )
-        .await
         .map_err(storage)?;
-    if let Some(row) = rows.next().await.map_err(storage)? {
+    if let Some(row) = rows.next_row() {
         let terminal: i64 = row.get(0).map_err(storage)?;
         if terminal != 1 {
             return Err(RevisionError::GenerationChanged);
@@ -498,15 +494,15 @@ async fn create_generation(
     let mut rows = tx.query(
         "SELECT 1 WHERE EXISTS (SELECT 1 FROM sm_sessions WHERE stream_id = ?) OR EXISTS (SELECT 1 FROM sm_unacked WHERE stream_id = ?) OR EXISTS (SELECT 1 FROM sm_ingress_appends WHERE accepting_stream_id = ?) OR EXISTS (SELECT 1 FROM sm_acknowledged_windows WHERE stream_id = ?)",
         waddle_db::db_params![stream.as_str(), stream.as_str(), stream.as_str(), stream.as_str()],
-    ).await.map_err(storage)?;
-    if rows.next().await.map_err(storage)?.is_some() {
+    ).map_err(storage)?;
+    if rows.next_row().is_some() {
         return Err(RevisionError::GenerationChanged);
     }
     drop(rows);
     let inserted = tx.execute(
         "INSERT INTO sm_revision_generations (generation, stream_id, occupancy_session) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
         waddle_db::db_params![generation.to_string(), stream.as_str(), session.occupancy_session.to_string()],
-    ).await.map_err(storage)?;
+    ).map_err(storage)?;
     if inserted != 1 {
         return Err(RevisionError::GenerationChanged);
     }
@@ -514,7 +510,7 @@ async fn create_generation(
     let changed = tx.execute(
         "INSERT INTO sm_revision_authority (stream_id, generation, occupancy_session, full_jid, revision, terminal, acknowledged_ordinal, exposed_ordinal, appended_ordinal) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?) ON CONFLICT (stream_id) DO UPDATE SET generation = excluded.generation, occupancy_session = excluded.occupancy_session, full_jid = excluded.full_jid, revision = 0, terminal = 0, acknowledged_ordinal = excluded.acknowledged_ordinal, exposed_ordinal = excluded.exposed_ordinal, appended_ordinal = excluded.appended_ordinal WHERE sm_revision_authority.terminal = 1",
         waddle_db::db_params![stream.as_str(), generation.to_string(), session.occupancy_session.to_string(), session.jid.to_string(), acknowledged, exposed, appended],
-    ).await.map_err(storage)?;
+    ).map_err(storage)?;
     if changed != 1 {
         return Err(RevisionError::GenerationChanged);
     }
@@ -622,8 +618,8 @@ fn validate_session_watermarks(
     Ok(())
 }
 
-async fn clear_acknowledged_gap(
-    tx: &mut Transaction<'_>,
+fn clear_acknowledged_gap(
+    tx: &mut WriteTransaction<'_, '_>,
     current: &PersistedSession,
     h: u32,
 ) -> Result<(), RevisionError> {
@@ -637,7 +633,6 @@ async fn clear_acknowledged_gap(
                 "UPDATE sm_sessions SET replay_gap_through = NULL WHERE stream_id = ?",
                 waddle_db::db_params![current.stream_id.as_str()],
             )
-            .await
             .map_err(storage)?;
         if updated != 1 {
             return Err(RevisionError::GenerationChanged);
@@ -693,16 +688,17 @@ fn validate_snapshot_extension(
     Ok(())
 }
 
-async fn snapshot(
-    tx: &mut Transaction<'_>,
+fn snapshot(
+    tx: &mut WriteTransaction<'_, '_>,
     principal: &AuthenticatedPrincipalRef,
     session: &PersistedSession,
     unacked: &[PersistedUnackedStanza],
     drained: &[PersistedIngressAppend],
 ) -> Result<StoredEffect, RevisionError> {
-    let prepared = PreparedSnapshot::new(Some(principal), session, unacked).map_err(storage)?;
+    let prepared = PreparedSnapshot::new(Some(principal), session.clone(), unacked.to_vec())
+        .map_err(storage)?;
     let ledger = Ledger::Drained(drained.to_vec());
-    let withheld = match apply_snapshot_in_transaction(tx, &prepared, &ledger).await {
+    let withheld = match apply_snapshot_in_write(tx, &prepared, &ledger) {
         Ok(StoreOutcome::Committed { withheld }) => withheld,
         Ok(
             StoreOutcome::ObligationAlreadyResolved
@@ -725,8 +721,8 @@ async fn snapshot(
     Ok(StoredEffect::Snapshot { withheld })
 }
 
-async fn append_detached(
-    tx: &mut Transaction<'_>,
+fn append_detached(
+    tx: &mut WriteTransaction<'_, '_>,
     revision: &Revision,
     current: &PersistedSession,
     append: &PersistedDetachedAppend,
@@ -759,11 +755,10 @@ async fn append_detached(
         {
             return Err(RevisionError::InvalidInput);
         }
-        let withheld = ingress_append::insert_or_withhold(tx, std::slice::from_ref(proof))
-            .await
+        let withheld = ingress_append::insert_or_withhold_in_write(tx, std::slice::from_ref(proof))
             .map_err(storage)?;
         if !withheld.is_empty() {
-            let stream = allocation_stream(tx, &proof.key).await?;
+            let stream = allocation_stream(tx, &proof.key)?;
             return Ok(StoredEffect::AlreadyAllocated {
                 accepting_stream: stream.as_str().to_owned(),
             });
@@ -772,38 +767,33 @@ async fn append_detached(
     let changed = tx.execute(
         "UPDATE sm_sessions SET inbound_count = ?, outbound_count = ?, last_acked = ?, replay_gap_through = ? WHERE stream_id = ?",
         waddle_db::db_params![i64::from(append.session.inbound_count), i64::from(append.session.outbound_count), i64::from(append.session.last_acked), append.session.replay_gap_through.map(i64::from), revision.stream.as_str()],
-    ).await.map_err(storage)?;
+    ).map_err(storage)?;
     if changed != 1 {
         return Err(RevisionError::GenerationChanged);
     }
     tx.execute(
         "INSERT INTO sm_unacked (stream_id, sequence, stanza_xml, original_receipt_at_ms, ingress_receipts, provenance) VALUES (?, ?, ?, ?, ?, ?)",
         waddle_db::db_params![revision.stream.as_str(), i64::from(append.stanza.sequence), append.stanza.stanza.to_storage().into_owned(), append.stanza.original_receipt_at.timestamp_millis(), codec::encode_ingress_receipts(&append.stanza.ingress_receipts), append.stanza.provenance.encode()],
-    ).await.map_err(storage)?;
+    ).map_err(storage)?;
     for sequence in &append.evicted_sequences {
         tx.execute(
             "DELETE FROM sm_unacked WHERE stream_id = ? AND sequence = ?",
             waddle_db::db_params![revision.stream.as_str(), i64::from(*sequence)],
         )
-        .await
         .map_err(storage)?;
     }
     Ok(StoredEffect::Appended)
 }
 
-async fn allocation_stream(
-    tx: &mut Transaction<'_>,
+fn allocation_stream(
+    tx: &mut WriteTransaction<'_, '_>,
     key: &SmIngressAppendKey,
 ) -> Result<SmSessionId, RevisionError> {
     let mut rows = tx.query(
         "SELECT accepting_stream_id FROM sm_ingress_appends WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ?",
         waddle_db::db_params![key.message_key.to_storage().to_string(), i64::from(key.kind.to_storage()), key.semantic_identity_hash.to_vec(), key.resource.to_string()],
-    ).await.map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(RevisionError::InvalidInput)?;
+    ).map_err(storage)?;
+    let row = rows.next_row().ok_or(RevisionError::InvalidInput)?;
     let stream: String = row.get(0).map_err(storage)?;
     Ok(SmSessionId::new(stream))
 }

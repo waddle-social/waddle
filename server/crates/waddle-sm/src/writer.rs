@@ -7,6 +7,8 @@
 //! and still hands its value to the caller, and an error rolls back too.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use waddle_db::{Database, DatabaseError, TxSite, WriteTransaction};
 
@@ -48,18 +50,65 @@ where
 {
     let site = TxSite::caller();
     async move {
+        let settled = db.write_at(site, move |tx| run(command, tx)).await;
+        unsettle(settled, map_database)
+    }
+}
+
+/// [`write_settled`] that tells a transaction that never began from one that
+/// did: `not_begun` maps a failure before `command` was entered, when nothing
+/// changed, and `unconfirmed` one after, when the commit outcome is unknown.
+#[track_caller]
+pub(crate) fn write_staged<T, E, F>(
+    db: &Database,
+    not_begun: fn(DatabaseError) -> E,
+    unconfirmed: fn(DatabaseError) -> E,
+    command: F,
+) -> impl Future<Output = Result<T, E>> + '_
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<Settle<T>, E> + Send + 'static,
+{
+    let site = TxSite::caller();
+    let entered = Arc::new(AtomicBool::new(false));
+    async move {
+        let seen = Arc::clone(&entered);
         let settled = db
-            .write_at(site, move |tx| match command(tx) {
-                Ok(Settle::Commit(value)) => Ok(value),
-                Ok(Settle::Rollback(value)) => Err(Unsettled::Rollback(value)),
-                Err(error) => Err(Unsettled::Failed(error)),
+            .write_at(site, move |tx| {
+                seen.store(true, Ordering::Release);
+                run(command, tx)
             })
             .await;
-        match settled {
-            Ok(value) | Err(Unsettled::Rollback(value)) => Ok(value),
-            Err(Unsettled::Failed(error)) => Err(error),
-            Err(Unsettled::Database(error)) => Err(map_database(error)),
-        }
+        unsettle(settled, |error| {
+            if entered.load(Ordering::Acquire) {
+                unconfirmed(error)
+            } else {
+                not_begun(error)
+            }
+        })
+    }
+}
+
+fn run<T, E>(
+    command: impl FnOnce(&mut WriteTransaction<'_, '_>) -> Result<Settle<T>, E>,
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<T, Unsettled<T, E>> {
+    match command(tx) {
+        Ok(Settle::Commit(value)) => Ok(value),
+        Ok(Settle::Rollback(value)) => Err(Unsettled::Rollback(value)),
+        Err(error) => Err(Unsettled::Failed(error)),
+    }
+}
+
+fn unsettle<T, E>(
+    settled: Result<T, Unsettled<T, E>>,
+    map_database: impl FnOnce(DatabaseError) -> E,
+) -> Result<T, E> {
+    match settled {
+        Ok(value) | Err(Unsettled::Rollback(value)) => Ok(value),
+        Err(Unsettled::Failed(error)) => Err(error),
+        Err(Unsettled::Database(error)) => Err(map_database(error)),
     }
 }
 
