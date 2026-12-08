@@ -37,6 +37,25 @@ struct SettingsAppearanceSection: View {
     }
 }
 
+/// How the sidebar lists servers on this device.
+struct SettingsNavigationSection: View {
+    @Bindable var preferences: Preferences
+
+    var body: some View {
+        Section {
+            Picker("Servers view", selection: $preferences.serversView) {
+                ForEach(Preferences.ServersView.allCases) { view in
+                    Text(view.title).tag(view)
+                }
+            }
+        } header: {
+            FormSectionHeader("Navigation")
+        } footer: {
+            FormSectionFooter(preferences.serversView.subtitle)
+        }
+    }
+}
+
 struct SettingsPrivacySection: View {
     @Bindable var preferences: Preferences
 

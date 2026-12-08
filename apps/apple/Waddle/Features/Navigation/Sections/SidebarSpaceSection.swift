@@ -174,6 +174,34 @@ private struct SidebarDiscussionRow: View {
 /// A server's title, the strongest in a navigation list: a tinted initial
 /// tile, the domain in the display weight, and a quiet mono line saying
 /// whose it is.
+struct ServerSwitcher: View {
+    @Environment(AppState.self) private var app
+    let domains: [String]
+    let shown: String
+    let own: String
+
+    var body: some View {
+        Menu {
+            ForEach(domains, id: \.self) { domain in
+                Button {
+                    app.preferences.activeServer = domain
+                } label: {
+                    if domain == shown {
+                        Label(domain, systemImage: "checkmark")
+                    } else {
+                        Text(domain)
+                    }
+                }
+            }
+        } label: {
+            ServerHeading(domain: shown, own: shown == own)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityHint(Text("Switch server"))
+    }
+}
+
 struct ServerHeading: View {
     let domain: String
     let own: Bool

@@ -33,6 +33,39 @@ final class Preferences {
         var isNewestFirst: Bool { self == .social }
     }
 
+    /// How the sidebar lists servers on this device: every server's spaces
+    /// and rooms in one list, or one server at a time with its name in the
+    /// header as the switcher.
+    enum ServersView: String, CaseIterable, Identifiable {
+        case together
+        case isolated
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .together: return "All servers together"
+            case .isolated: return "One server at a time"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .together: return "One list of every server's spaces and rooms."
+            case .isolated: return "Pick a server from its name at the top; the list stays on it."
+            }
+        }
+    }
+
+    var serversView: ServersView {
+        didSet { defaults.set(serversView.rawValue, forKey: Keys.serversView) }
+    }
+
+    /// The server an isolated view shows, when it is still listed.
+    var activeServer: String? {
+        didSet { defaults.set(activeServer, forKey: Keys.activeServer) }
+    }
+
     var appearance: AppearancePreference {
         didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
@@ -100,6 +133,8 @@ final class Preferences {
         showsNotificationPreviews = defaults.object(forKey: Keys.previews) as? Bool ?? true
         notificationsEnabled = defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? true
         compactMessages = defaults.object(forKey: Keys.compact) as? Bool ?? false
+        serversView = defaults.string(forKey: Keys.serversView).flatMap(ServersView.init(rawValue:)) ?? .together
+        activeServer = defaults.string(forKey: Keys.activeServer)
         messageOrder = defaults.string(forKey: Keys.messageOrder).flatMap(MessageOrder.init(rawValue:)) ?? .chat
         #if os(macOS)
         updateChannel = defaults.string(forKey: Keys.updateChannel).flatMap(UpdateChannel.init(rawValue:)) ?? .release
@@ -115,6 +150,8 @@ final class Preferences {
         static let compact = "waddle.apple.compact-messages"
         static let messageOrder = "waddle.apple.message-order"
         static let updateChannel = "waddle.apple.update-channel"
+        static let serversView = "waddle.apple.servers-view"
+        static let activeServer = "waddle.apple.servers-view.active"
     }
 }
 

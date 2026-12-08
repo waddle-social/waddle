@@ -5,25 +5,35 @@ import WaddleKit
 struct ChannelListSection: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
+    @Environment(AppState.self) private var app
     let channels: [Channel]
     let isSearching: Bool
 
     var body: some View {
-        let servers = isSearching ? [] : SidebarRoomGroups(session: session).servers
-        let remoteRooms = Set(servers.flatMap { $0.groups.flatMap { $0.rooms.map(\.id) } })
-        let homeChannels = channels.filter { !remoteRooms.contains($0.roomJID) }
+        let allServers = isSearching ? [] : SidebarRoomGroups(session: session).servers
+        let remoteRooms = Set(allServers.flatMap { $0.groups.flatMap { $0.rooms.map(\.id) } })
+        let own = session.account.jid.domain
+        let domains = [own] + allServers.map(\.domain)
+        let isolated = app.preferences.serversView == .isolated && !allServers.isEmpty
+        let shown = SidebarRoomGroups.shownServer(stored: app.preferences.activeServer, domains: domains, own: own)
+        let servers = allServers.filter { !isolated || $0.domain == shown }
+        let homeChannels = channels.filter { !remoteRooms.contains($0.roomJID) && (!isolated || shown == own) }
         NavigationSectionHeader(title: "Rooms", addLabel: "New room", action: createRoom)
         if homeChannels.isEmpty && servers.isEmpty && !isSearching {
             emptyContent
         }
-        if !homeChannels.isEmpty && !servers.isEmpty {
-            ServerHeading(domain: session.account.jid.domain, own: true)
+        if isolated {
+            ServerSwitcher(domains: domains, shown: shown, own: own)
+        } else if !homeChannels.isEmpty && !servers.isEmpty {
+            ServerHeading(domain: own, own: true)
         }
         ForEach(homeChannels) { channel in
             ChannelNavigationRow(channel: channel, style: .phone)
         }
         ForEach(servers) { server in
-            ServerHeading(domain: server.domain, own: false)
+            if !isolated {
+                ServerHeading(domain: server.domain, own: false)
+            }
             ForEach(server.groups) { group in
                 SpaceCategoryTitle(name: group.title, count: group.rooms.count)
                     .padding(.horizontal, Theme.Spacing.m)

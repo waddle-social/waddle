@@ -6,6 +6,14 @@ import Testing
 
 @MainActor
 struct SidebarRoomGroupsTests {
+    @Test func shownServerKeepsAStoredChoiceThatIsStillListed() {
+        let domains = ["waddle.social", "rawkode.chat"]
+        #expect(SidebarRoomGroups.shownServer(stored: "rawkode.chat", domains: domains, own: "waddle.social") == "rawkode.chat")
+        #expect(SidebarRoomGroups.shownServer(stored: "gone.example", domains: domains, own: "waddle.social") == "waddle.social")
+        #expect(SidebarRoomGroups.shownServer(stored: nil, domains: ["a.example"], own: "waddle.social") == "a.example")
+        #expect(SidebarRoomGroups.shownServer(stored: nil, domains: [], own: "waddle.social") == "waddle.social")
+    }
+
     @Test func includesEmptySpacesAndKeepsEveryRoomInOneGroup() {
         let session = session()
         let groups = SidebarRoomGroups(session: session).groups

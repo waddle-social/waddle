@@ -10,6 +10,7 @@ struct SidebarRoomsSection: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(\.accountKey) private var accountKey
+    @Environment(AppState.self) private var app
     let expansion: SidebarSpaceExpansion
     let searchResults: [Channel]?
 
@@ -39,14 +40,24 @@ struct SidebarRoomsSection: View {
         } else if groups.isEmpty && grouped.servers.isEmpty {
             SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.m)
         }
-        if !groups.isEmpty {
-            ServerHeading(domain: session.account.jid.domain, own: true)
+        let own = session.account.jid.domain
+        let domains = [own] + grouped.servers.map(\.domain)
+        let isolated = app.preferences.serversView == .isolated && !grouped.servers.isEmpty
+        let shown = SidebarRoomGroups.shownServer(stored: app.preferences.activeServer, domains: domains, own: own)
+        if isolated {
+            ServerSwitcher(domains: domains, shown: shown, own: own)
+        } else if !groups.isEmpty {
+            ServerHeading(domain: own, own: true)
         }
-        ForEach(groups) { group in
-            SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: creation(in: group))
+        if !isolated || shown == own {
+            ForEach(groups) { group in
+                SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: creation(in: group))
+            }
         }
-        ForEach(grouped.servers) { server in
-            ServerHeading(domain: server.domain, own: false)
+        ForEach(grouped.servers.filter { !isolated || $0.domain == shown }) { server in
+            if !isolated {
+                ServerHeading(domain: server.domain, own: false)
+            }
             ForEach(server.groups) { group in
                 SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: nil)
             }
