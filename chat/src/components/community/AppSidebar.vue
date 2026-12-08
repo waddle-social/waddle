@@ -2,6 +2,8 @@
 import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
 import { generatedTile } from "@/lib/generated-tile";
+import { useStore } from "@nanostores/vue";
+import { $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
 import { computed, ref, useId, watch } from "vue";
 import { resolveActiveServer, serverDomainsOf } from "@/lib/servers-view-preference";
 import { useServersView } from "@/preferences/servers-view";
@@ -9,11 +11,8 @@ import {
   CalendarDays,
   ChevronRight,
   Compass,
-  Globe,
-  Hash,
   House,
   Inbox,
-  MessagesSquare,
   Plus,
   Search,
   Shield,
@@ -118,12 +117,18 @@ const roomActivity = computed(() => {
   return buildHomeChannelUnreadMap(channels, computedChannelUnreadMap.value, messaging.mentionedChannelCounts.value);
 });
 
+const callParticipants = useStore($mucCallParticipants);
+
 function roomRow(channel: ChannelSummary) {
+  const who = callParticipants.value[normalizeMucCallRoomJid(channel.jid)] ?? [];
   const activity = roomActivity.value[channel.id] ?? { unread: 0, mentions: 0 };
   return {
     channel,
     href: buildHref({ id: "channel", params: { channelId: channel.id }, search: { thread: [], pinned: false } } as RouteMatch),
     forum: isForumChannel(channel),
+    /** Who is in the room's huddle, for the avatar stack; empty when nobody is. */
+    who: who.slice(0, 3).map((nick) => ({ nick, tile: generatedTile(nick) })),
+    live: who.length > 0,
     unread: activity.unread,
     mentions: activity.mentions,
     current: inConversation.value && ui.sidebarMode.value === "channels" && waddles.activeChannelId.value === channel.id,
@@ -158,11 +163,36 @@ const entries = computed(() =>
 const serverGroups = computed(() => {
   const own = selfDomain.value;
   const byDomain = new Map<string, { domain: string; own: boolean; entries: typeof entries.value }>();
+  const loose = new Map<string, typeof entries.value>();
   for (const entry of entries.value) {
     const domain = entry.origin ?? own;
     const group = byDomain.get(domain) ?? { domain, own: entry.origin === null, entries: [] };
-    group.entries.push(entry);
+    if (entry.kind === "room") loose.set(domain, [...(loose.get(domain) ?? []), entry]);
+    else group.entries.push(entry);
     byDomain.set(domain, group);
+  }
+  // Rooms no Space lists sit under a "Channels" category, so every channel has a Space title above it.
+  for (const [domain, rooms] of loose) {
+    const group = byDomain.get(domain)!;
+    const id = `channels:${domain}`;
+    const rows = rooms.map((entry) => (entry.kind === "room" ? entry.room : null)).filter((row) => row !== null);
+    const open = !ui.collapsedSpaceGroupIds.value.has(id);
+    group.entries.push({
+      kind: "space",
+      id,
+      spaceId: null,
+      name: "Channels",
+      origin: rooms[0]!.origin,
+      ambiguous: false,
+      channels: [],
+      title: undefined,
+      spokenOrigin: "",
+      rooms: rows,
+      open,
+      containsCurrent: !open && rows.some((row) => row.current),
+      unread: open ? 0 : rows.reduce((sum, row) => sum + row.unread, 0),
+      mentions: open ? 0 : rows.reduce((sum, row) => sum + row.mentions, 0),
+    } as (typeof entries.value)[number]);
   }
   return [...byDomain.values()].sort((a, b) => Number(b.own) - Number(a.own) || a.domain.localeCompare(b.domain));
 });
@@ -372,10 +402,6 @@ const spaceToggleClass = cx(room(), css({
 }));
 const spaceRuleClass = css({ flex: 1, height: "1px", bg: "border", minWidth: "2" });
 const spaceCountClass = css({ flex: "none", font: "500 11px/1 {fonts.mono}", color: "fg.muted" });
-// A room outside any space lines up with a space row: a chevron-wide gap, then its icon in an avatar-wide slot.
-const topRoomClass = cx(rowClass, css({ gap: "1.5", paddingInlineStart: "1.5" }));
-const chevronSlotClass = css({ width: "16px", flex: "none" });
-const iconSlotClass = css({ width: "28px", justifyContent: "center" });
 const chevronClass = css({
   width: "16px",
   height: "16px",
@@ -391,23 +417,27 @@ const addRoomClass = css({
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
 const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "7" } });
-const markWrapClass = css({ position: "relative", display: "inline-flex", flex: "none" });
-// Federation marker on a remote space's or room's icon, like RemoteMark on people.
-const originMarkClass = css({
-  position: "absolute",
-  right: "-4px",
-  bottom: "-4px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: "14px",
-  height: "14px",
-  borderRadius: "pill",
-  bg: "bg.rail",
-  "& svg": { width: "12px", height: "12px", color: "fg.muted" },
-});
-const originTextClass = css({ flex: "none", maxWidth: "45%", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const srOnlyClass = css({ srOnly: true });
+// Who is in the room, in place of a # glyph: overlapping initials, or an empty slot of the same width.
+const whoClass = css({ display: "inline-flex", flex: "none", minWidth: "46px", alignItems: "center" });
+const whoAvatarClass = css({
+  width: "18px",
+  height: "18px",
+  marginInlineStart: "-6px",
+  borderRadius: "pill",
+  border: "1.5px solid {colors.bg.rail}",
+  display: "inline-grid",
+  placeItems: "center",
+  font: "800 8px/1 {fonts.display}",
+  color: "var(--tile)",
+  bg: "color-mix(in srgb, var(--tile) 35%, {colors.bg.rail})",
+  "&[data-tint=action]": { "--tile": "{colors.action.text}" },
+  "&[data-tint=gold]": { "--tile": "{colors.gold}" },
+  "&[data-tint=live]": { "--tile": "{colors.live.text}" },
+  "&[data-tint=success]": { "--tile": "{colors.success}" },
+  _first: { marginInlineStart: 0 },
+});
+const liveClass = css({ flex: "none", font: "600 11px/1 {fonts.mono}", color: "live.text", textTransform: "lowercase" });
 const switcherClass = css({
   display: "flex",
   flexDirection: "column",
@@ -551,7 +581,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           >
             <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
             <img v-if="entry.avatarUrl" :class="cx(tileClass, tileImageClass)" :src="entry.avatarUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
-            <span v-else :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
+            <span v-else-if="!entry.id.startsWith('channels:')" :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
             <span :class="spaceRuleClass" aria-hidden="true" />
             <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length }}</span>
@@ -588,30 +618,15 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             :data-unread="row.unread > 0 || row.mentions > 0 ? '' : undefined"
             @click="follow($event, () => selectChannel(row.channel.id))"
           >
-            <component :is="row.forum ? MessagesSquare : Hash" aria-hidden="true" />
-            <span class="wd-room__name">{{ row.channel.name }}</span>
+            <span :class="whoClass" aria-hidden="true">
+              <span v-for="person in row.who" :key="person.nick" :class="whoAvatarClass" :data-tint="person.tile.tint">{{ person.tile.initial }}</span>
+            </span>
+            <span class="wd-room__name">{{ row.channel.name }}<span v-if="row.forum" :class="srOnlyClass">, forum</span></span>
+            <span v-if="row.live" :class="liveClass">live</span>
             <template v-if="row.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ row.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(row.mentions) }}</span></template>
             <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
           </a>
         </div>
-        <a
-          v-if="entry.kind === 'room'"
-          :href="entry.room.href"
-          :class="topRoomClass"
-          :aria-current="entry.room.current ? 'page' : undefined"
-          :data-unread="entry.room.unread > 0 || entry.room.mentions > 0 ? '' : undefined"
-          @click="follow($event, () => selectChannel(entry.room.channel.id))"
-        >
-          <span :class="chevronSlotClass" aria-hidden="true" />
-          <span :class="cx(markWrapClass, iconSlotClass)" :title="entry.title" aria-hidden="true">
-            <component :is="entry.room.forum ? MessagesSquare : Hash" />
-            <span v-if="entry.origin" :class="originMarkClass"><Globe /></span>
-          </span>
-          <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}</span></span>
-          <span v-if="entry.origin && entry.ambiguous" :class="originTextClass" aria-hidden="true">{{ entry.origin }}</span>
-          <template v-if="entry.room.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.room.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.room.mentions) }}</span></template>
-          <template v-else-if="entry.room.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.room.unread }}</span><span :class="srOnlyClass">, {{ `${entry.room.unread} unread` }}</span></template>
-        </a>
       </template>
       </section>
 
