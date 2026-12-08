@@ -20,7 +20,10 @@ extension FFIInbound {
     }
 
     static func space(_ space: WaddleSpace) -> Space {
-        Space(id: space.id, serviceJID: bareJID(space.serviceJid), name: space.name, summary: space.description)
+        Space(
+            id: space.id, serviceJID: bareJID(space.serviceJid), name: space.name, summary: space.description,
+            avatarURL: space.avatarUrl.flatMap(URL.init(string:)),
+            bannerURL: space.bannerUrl.flatMap(URL.init(string:)))
     }
 
     /// `name` is already resolved by the core (bookmark name, else the
