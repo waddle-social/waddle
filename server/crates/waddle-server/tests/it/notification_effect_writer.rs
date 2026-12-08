@@ -4,67 +4,33 @@
 //! across an await.
 #![cfg(feature = "test-support")]
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use jid::BareJid;
-use tokio::sync::Notify;
 use waddle_server::ingress::commit::commit_submission;
 use waddle_server::ingress::effects::delivery::ExternalDeliveryEffect;
 use waddle_server::ingress::effects::Effect;
 use waddle_server::ingress::{ExternalEffect, ExternalOutcome, IngressDecision, PlannedEffect};
-use waddle_server::notification_outbox::NotificationOutboxStore;
-use waddle_server::test_support::{
-    direct_notification_candidate_from_envelope_for_test, notification_outbox_wake_for_test,
-};
 use waddle_xmpp::ingress::{
-    DigestContext, DigestInput, IngressEffectIntent, NotificationActivityMutation,
-    NotificationCandidateOutcome,
+    IngressEffectIntent, NotificationActivityMutation, NotificationCandidateOutcome,
 };
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
 use waddle_xmpp::telemetry::test_support;
-use waddle_xmpp::xep::xep0353::{build_propose, CallOffer};
-use waddle_xmpp_core::xep0359::{add_stanza_id, StanzaId};
-use xmpp_parsers::jingle::SessionId;
 
 use crate::ingress_support::IngressFixture;
-use crate::writer_support::writer_transactions;
+use crate::writer_support::{
+    call_obligation, fail_receipts, notifying_fixture, recipient, woken, writer_transactions,
+    CallObligation,
+};
 
 const NOTIFICATION_SITE: &str = "ingress/execute_notification.rs";
-
-fn recipient() -> BareJid {
-    "juliet@example.com".parse().expect("recipient")
-}
 
 /// A committed plan whose one external effect records a call candidate for
 /// the recipient: the frozen obligation and the effect.
 async fn call_decision(fixture: &IngressFixture, id: &str) -> IngressDecision {
-    let mut submission = fixture.submission(Some(id), "");
+    let CallObligation {
+        mut submission,
+        stamp,
+        candidate,
+    } = call_obligation(fixture, id);
     let recipient = recipient();
-    let message = &mut submission.plan.sanitized_message;
-    message.bodies.clear();
-    message.payloads.push(build_propose(
-        SessionId(format!("{id}-session")),
-        CallOffer::audio_only(),
-    ));
-    let stamp = StanzaId::new(id, recipient.clone().into());
-    let candidate = direct_notification_candidate_from_envelope_for_test(
-        message,
-        &recipient,
-        message.from.as_ref().expect("sender"),
-        &stamp,
-    )
-    .expect("call candidate");
-    submission.digest_input = DigestInput::from_parsed(
-        message,
-        &DigestContext {
-            target: submission.target.clone(),
-            server_authorities: vec![fixture.principal.bare_jid().clone(), recipient.clone()],
-            stanza_lang: None,
-        },
-    )
-    .expect("call digest");
-    add_stanza_id(message, &stamp);
     submission.plan.intents = vec![IngressEffectIntent::NotificationActivityPreview {
         owner: recipient.clone(),
         mutation: NotificationActivityMutation::NotificationCandidate {
@@ -81,35 +47,6 @@ async fn call_decision(fixture: &IngressFixture, id: &str) -> IngressDecision {
     commit_submission(&fixture.uow, &submission, 1)
         .await
         .expect("commit the call obligation")
-}
-
-/// The fixture with its notification schema, and the outbox wake its
-/// transactions raise.
-async fn notifying_fixture() -> (IngressFixture, Arc<Notify>) {
-    let fixture = IngressFixture::sqlite().await;
-    NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("notification schema");
-    let wake = notification_outbox_wake_for_test(&fixture.uow);
-    (fixture, wake)
-}
-
-/// Whether the outbox was woken, consuming the wake.
-async fn woken(wake: &Notify) -> bool {
-    tokio::time::timeout(Duration::from_millis(50), wake.notified())
-        .await
-        .is_ok()
-}
-
-/// Make recording the effect's receipt fail after its candidate was written,
-/// so the transaction rolls back with a candidate and its custody pending.
-async fn fail_receipts(fixture: &IngressFixture) {
-    fixture
-        .execute(
-            "CREATE TRIGGER refuse_receipts BEFORE INSERT ON ingress_effect_receipts BEGIN SELECT RAISE(ABORT, 'refused'); END",
-            (),
-        )
-        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

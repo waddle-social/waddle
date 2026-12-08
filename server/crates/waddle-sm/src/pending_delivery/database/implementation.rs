@@ -9,6 +9,7 @@ use super::Rows;
 use super::SmClaimFence;
 use super::Transaction;
 use super::Value;
+use super::WriteTransaction;
 use super::{
     async_trait, info, instrument, BareJid, Database, InsertOutcome, IntoParams,
     PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId, PendingStorageError,
@@ -2002,31 +2003,112 @@ impl PendingDeliveryStorage for DatabasePendingDeliveryStorage {
     }
 }
 
+const CONTAINS_SQL: &str = "SELECT 1 FROM pending_delivery WHERE row_id = ?";
+
+const MARK_NOTIFICATION_OUTBOXED_SQL: &str = "UPDATE pending_delivery SET notification_outboxed_at_ms = ? WHERE row_id = ? AND notification_outboxed_at_ms IS NULL";
+
+const INSERT_UNLIMITED_SQL: &str = "INSERT INTO pending_delivery (\
+    row_id, recipient_jid, original_receipt_at, payload_kind, \
+    archive_stanza_by, archive_stanza_id, transient_xml, \
+    flushed_in_session, outbound_sequence \
+ ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)";
+
+const INSERT_COUNT_CAP_SQL: &str = "INSERT INTO pending_delivery (\
+    row_id, recipient_jid, original_receipt_at, payload_kind, \
+    archive_stanza_by, archive_stanza_id, transient_xml, \
+    flushed_in_session, outbound_sequence \
+ ) \
+ SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL \
+ WHERE (SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid = ?) < ?";
+
+fn storage_error(error: waddle_db::DatabaseError) -> PendingStorageError {
+    PendingStorageError::Other(error.to_string())
+}
+
 /// Test for an existing pending row before applying a quota-predicated insert.
 pub async fn contains_in_transaction(
     tx: &mut Transaction<'_>,
     id: &PendingRowId,
 ) -> Result<bool, PendingStorageError> {
     let mut rows = tx
-        .query(
-            "SELECT 1 FROM pending_delivery WHERE row_id = ?",
-            waddle_db::db_params![id.as_str().to_string()],
-        )
+        .query(CONTAINS_SQL, waddle_db::db_params![id.as_str().to_string()])
         .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    Ok(rows
-        .next()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?
+        .map_err(storage_error)?;
+    Ok(rows.next().await.map_err(storage_error)?.is_some())
+}
+
+/// [`contains_in_transaction`] inside a synchronous write closure.
+pub fn contains_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    id: &PendingRowId,
+) -> Result<bool, PendingStorageError> {
+    Ok(tx
+        .query_one(CONTAINS_SQL, waddle_db::db_params![id.as_str().to_string()])
+        .map_err(storage_error)?
         .is_some())
 }
 
-/// Mark the archived notification obligation in the same transaction as its receipt.
-pub async fn mark_notification_outboxed_in_transaction(
-    tx: &mut Transaction<'_>,
+/// Mark the archived notification obligation in the same transaction as its
+/// receipt.
+pub fn mark_notification_outboxed_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     id: &PendingRowId,
 ) -> Result<u64, PendingStorageError> {
-    tx.execute("UPDATE pending_delivery SET notification_outboxed_at_ms = ? WHERE row_id = ? AND notification_outboxed_at_ms IS NULL", waddle_db::db_params![waddle_db::time::now_ms(), id.as_str().to_string()]).await.map_err(|error| PendingStorageError::Other(error.to_string()))
+    tx.execute(
+        MARK_NOTIFICATION_OUTBOXED_SQL,
+        waddle_db::db_params![waddle_db::time::now_ms(), id.as_str().to_string()],
+    )
+    .map_err(storage_error)
+}
+
+/// The one `INSERT` a row takes under `quota`, with its parameters.
+struct InsertStatement {
+    sql: &'static str,
+    params: Vec<Value>,
+}
+
+fn insert_statement(
+    row: &PendingRow,
+    quota: QuotaPolicy,
+) -> Result<InsertStatement, PendingStorageError> {
+    let recipient = row.recipient.to_string();
+    let PreparedInsertRow {
+        row_id,
+        receipt_ms,
+        kind,
+        by,
+        sid,
+        xml,
+    } = DatabasePendingDeliveryStorage::prepare_insert_row(row)?;
+    Ok(match quota {
+        QuotaPolicy::Unlimited => InsertStatement {
+            sql: INSERT_UNLIMITED_SQL,
+            params: waddle_db::db_params![row_id, recipient, receipt_ms, kind, by, sid, xml],
+        },
+        QuotaPolicy::CountCap { max_rows } => InsertStatement {
+            sql: INSERT_COUNT_CAP_SQL,
+            params: waddle_db::db_params![
+                row_id,
+                recipient.clone(),
+                receipt_ms,
+                kind,
+                by,
+                sid,
+                xml,
+                recipient,
+                i64::from(max_rows),
+            ],
+        },
+    })
+}
+
+/// A quota-predicated insert that changed no row met the quota.
+fn insert_outcome(affected: u64) -> InsertOutcome {
+    if affected == 0 {
+        InsertOutcome::QuotaExceeded
+    } else {
+        InsertOutcome::Inserted
+    }
 }
 
 /// [`insert_in_transaction`], told through `ledger` whether the database
@@ -2042,60 +2124,31 @@ pub(in crate::pending_delivery::database) async fn insert_with_ledger(
         assert_insert_fence(tx, fence).await?;
     }
 
-    let recipient = row.recipient.to_string();
     if super::retired::recipient_retired_in(tx, ledger, &row.recipient).await? {
         return Ok(InsertOutcome::RecipientRetired);
     }
 
-    let PreparedInsertRow {
-        row_id,
-        receipt_ms,
-        kind,
-        by,
-        sid,
-        xml,
-    } = DatabasePendingDeliveryStorage::prepare_insert_row(row)?;
-    let affected = match quota {
-        QuotaPolicy::Unlimited => {
-            tx.execute(
-                "INSERT INTO pending_delivery (\
-                    row_id, recipient_jid, original_receipt_at, payload_kind, \
-                    archive_stanza_by, archive_stanza_id, transient_xml, \
-                    flushed_in_session, outbound_sequence \
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-                waddle_db::db_params![row_id, recipient, receipt_ms, kind, by, sid, xml],
-            )
-            .await
-        }
-        QuotaPolicy::CountCap { max_rows } => {
-            tx.execute(
-                "INSERT INTO pending_delivery (\
-                    row_id, recipient_jid, original_receipt_at, payload_kind, \
-                    archive_stanza_by, archive_stanza_id, transient_xml, \
-                    flushed_in_session, outbound_sequence \
-                 ) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL \
-                 WHERE (SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid = ?) < ?",
-                waddle_db::db_params![
-                    row_id,
-                    recipient.clone(),
-                    receipt_ms,
-                    kind,
-                    by,
-                    sid,
-                    xml,
-                    recipient,
-                    i64::from(max_rows),
-                ],
-            )
-            .await
-        }
-    }
-    .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+    let InsertStatement { sql, params } = insert_statement(row, quota)?;
+    let affected = tx.execute(sql, params).await.map_err(storage_error)?;
+    Ok(insert_outcome(affected))
+}
 
-    Ok(if affected == 0 {
-        InsertOutcome::QuotaExceeded
-    } else {
-        InsertOutcome::Inserted
-    })
+/// [`insert_in_transaction`] inside a synchronous write closure, without a
+/// fence: the same retired-account refusal, statement and outcome.
+pub fn insert_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    row: &PendingRow,
+    quota: QuotaPolicy,
+) -> Result<InsertOutcome, PendingStorageError> {
+    if super::retired::recipient_retired_in_write(
+        tx,
+        &super::retired::RetiredLedger::default(),
+        &row.recipient,
+    )? {
+        return Ok(InsertOutcome::RecipientRetired);
+    }
+
+    let InsertStatement { sql, params } = insert_statement(row, quota)?;
+    let affected = tx.execute(sql, params).map_err(storage_error)?;
+    Ok(insert_outcome(affected))
 }

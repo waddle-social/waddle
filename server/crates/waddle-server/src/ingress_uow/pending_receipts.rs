@@ -1,5 +1,6 @@
 //! Typed pending-delivery storage operations under the ingress canonical lock.
 use super::IngressUowTransaction;
+use crate::db::WriteTransaction;
 use crate::pending_delivery::database;
 use waddle_xmpp::pending_delivery::storage::PendingStorageError;
 use waddle_xmpp::pending_delivery::{InsertOutcome, PendingRow, PendingRowId, QuotaPolicy};
@@ -27,11 +28,28 @@ impl PendingReceiptRepository {
         database::insert_in_transaction(tx.transaction_mut(), row, quota, None).await
     }
 
-    pub(crate) async fn mark_notification_outboxed(
-        tx: &mut IngressUowTransaction<'_>,
+    /// [`Self::contains`] inside a synchronous write closure.
+    pub(crate) fn contains_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        id: &PendingRowId,
+    ) -> Result<bool, PendingStorageError> {
+        database::contains_in_write(tx, id)
+    }
+
+    /// [`Self::insert`] inside a synchronous write closure.
+    pub(crate) fn insert_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        row: &PendingRow,
+        quota: QuotaPolicy,
+    ) -> Result<InsertOutcome, PendingStorageError> {
+        database::insert_in_write(tx, row, quota)
+    }
+
+    pub(crate) fn mark_notification_outboxed_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         id: &PendingRowId,
     ) -> Result<u64, PendingStorageError> {
-        database::mark_notification_outboxed_in_transaction(tx.transaction_mut(), id).await
+        database::mark_notification_outboxed_in_write(tx, id)
     }
 
     /// Reuse custody for the same recipient archive copy across resource

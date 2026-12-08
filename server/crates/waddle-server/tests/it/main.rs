@@ -70,6 +70,7 @@ pub mod notification_effect_writer;
 #[path = "notification_outbox/main.rs"]
 pub mod notification_outbox;
 pub mod notifications_restart_durability_ws;
+pub mod offline_effect_writer;
 pub mod oidc_profile_ownership;
 pub mod openfga_turso_broker_wiring;
 pub mod p21_receipt_journal;

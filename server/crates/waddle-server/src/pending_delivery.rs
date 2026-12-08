@@ -5,7 +5,8 @@ mod recovery;
 
 pub(crate) mod database {
     pub use waddle_sm::pending_delivery::database::{
-        contains_in_transaction, insert_in_transaction, mark_notification_outboxed_in_transaction,
+        contains_in_transaction, contains_in_write, insert_in_transaction, insert_in_write,
+        mark_notification_outboxed_in_write,
     };
 
     #[cfg(test)]
