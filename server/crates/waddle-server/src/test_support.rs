@@ -190,7 +190,9 @@ pub async fn websocket_state_with_durable_calls(
     .expect("tenant baseline services");
     let binding_database = services.db.global().clone();
     app_state
-        .serve_tenant_services(&tenant_id, services, &|address| app_state.served_tenant_of(address))
+        .serve_tenant_services(&tenant_id, services, &|address| {
+            app_state.served_tenant_of(address)
+        })
         .await
         .expect("serve fixture tenant");
     let app_state = Arc::new(app_state);
