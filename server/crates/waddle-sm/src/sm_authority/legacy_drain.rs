@@ -241,7 +241,6 @@ async fn drain_one(
                     &mut tx,
                     &row,
                     QuotaPolicy::Unlimited,
-                    None,
                 )
                 .await
                 .map_err(|source| LegacyDrainError::Offline {

@@ -1,14 +1,15 @@
 //! Transfer independent ingress custody into pending delivery in one transaction.
 
-use super::implementation::insert_with_ledger;
+use super::implementation::{
+    assert_claim_in_write, identity_guard_owns, insert_with_ledger_in_write,
+};
 use super::retired::RetiredLedger;
 use super::{
-    assert_insert_fence, claim_error_to_pending_storage_error, DatabasePendingDeliveryStorage,
-    Entity, EntityType, InsertOutcome, PendingInsertFence, PendingRow, PendingStorageError,
-    QuotaPolicy, SmClaimFence,
+    claim_error_to_pending_storage_error, DatabasePendingDeliveryStorage, Entity, EntityType,
+    InsertOutcome, PendingRow, PendingStorageError, QuotaPolicy, SmClaimFence,
 };
-use waddle_db::DatabaseError;
-use waddle_db::Transaction;
+use crate::writer::write_committed;
+use waddle_db::{DatabaseError, Value, WriteTransaction};
 use waddle_xmpp::pending_delivery::storage::CustodyInsertOutcome;
 use waddle_xmpp::stream_management::persistence::PersistedIngressAppend;
 
@@ -28,18 +29,16 @@ pub(super) async fn insert(
             "pending row does not match ingress custody recipient and receipt time".to_owned(),
         ));
     }
+    let (quota, ledger, append_owned) = (
+        storage.quota,
+        storage.retired_ledger.clone(),
+        append.clone(),
+    );
     let Some(fencing) = &storage.fencing else {
-        let mut tx = storage.db.begin_immediate().await.map_err(storage_error)?;
-        let outcome = transfer(
-            &mut tx,
-            &row,
-            append,
-            storage.quota,
-            &storage.retired_ledger,
-        )
-        .await?;
-        tx.commit().await.map_err(storage_error)?;
-        return Ok(outcome);
+        return write_committed(&storage.db, storage_error, move |tx| {
+            transfer_in_write(tx, &row, &append_owned, quota, &ledger)
+        })
+        .await;
     };
 
     let entity = Entity::new(
@@ -60,33 +59,36 @@ pub(super) async fn insert(
     else {
         return Err(PendingStorageError::NotOwner { entity });
     };
-    let mut tx = storage.db.begin().await.map_err(storage_error)?;
-    // All transfer paths lock in this order: claim, custody, recipient quota.
-    assert_insert_fence(
-        &mut tx,
-        PendingInsertFence::new(
-            &entity,
-            &claim_fence,
-            &fencing.node_identity,
-            &identity_guard,
-        ),
-    )
-    .await?;
-    let outcome = transfer(
-        &mut tx,
-        &row,
-        append,
-        storage.quota,
-        &storage.retired_ledger,
-    )
-    .await?;
-    tx.commit().await.map_err(storage_error)?;
+    if !identity_guard_owns(&fencing.node_identity, &identity_guard, &claim_fence) {
+        return Err(PendingStorageError::NotOwner { entity });
+    }
+    let outcome = write_committed(&storage.db, storage_error, move |tx| {
+        // All transfer paths lock in this order: claim, custody, recipient quota.
+        assert_claim_in_write(tx, &entity, &claim_fence)?;
+        transfer_in_write(tx, &row, &append_owned, quota, &ledger)
+    })
+    .await;
+    // Held through the commit, as the transaction asserted it.
     drop(identity_guard);
-    Ok(outcome)
+    outcome
 }
 
-async fn transfer(
-    tx: &mut Transaction<'_>,
+/// `append`'s allocation as the statements bind it.
+fn allocation_params(append: &PersistedIngressAppend) -> Vec<Value> {
+    waddle_db::db_params![
+        append.key.message_key.to_storage().to_string(),
+        i64::from(append.key.kind.to_storage()),
+        append.key.semantic_identity_hash.to_vec(),
+        append.key.resource.to_string(),
+        append.accepting_stream.as_str().to_string(),
+        i64::from(append.sequence)
+    ]
+}
+
+const ALLOCATION_KEY: &str = "message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ?";
+
+fn transfer_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     row: &PendingRow,
     append: &PersistedIngressAppend,
     quota: QuotaPolicy,
@@ -95,22 +97,28 @@ async fn transfer(
     // The no-op UPDATE takes an exclusive row lock on both SQL backends.
     // A concurrent tombstone must either win before this lock (no insert),
     // or wait for the pending row and then scrub it after this commit.
-    let held = tx.execute(
-        "UPDATE sm_ingress_appends SET disposition = disposition WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ?",
-        waddle_db::db_params![append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)],
-    ).await.map_err(storage_error)?;
+    let held = tx
+        .execute(
+            &format!(
+                "UPDATE sm_ingress_appends SET disposition = disposition WHERE {ALLOCATION_KEY}"
+            ),
+            allocation_params(append),
+        )
+        .map_err(storage_error)?;
     if held != 1 {
         return Err(PendingStorageError::Other(
             "exact ingress custody allocation is absent from pending storage database".to_owned(),
         ));
     }
-    let mut rows = tx.query(
-        "SELECT disposition FROM sm_ingress_appends WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ?",
-        waddle_db::db_params![append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)],
-    ).await.map_err(storage_error)?;
-    let current = rows.next().await.map_err(storage_error)?.ok_or_else(|| {
-        PendingStorageError::Other("locked ingress custody allocation disappeared".to_owned())
-    })?;
+    let current = tx
+        .query_one(
+            &format!("SELECT disposition FROM sm_ingress_appends WHERE {ALLOCATION_KEY}"),
+            allocation_params(append),
+        )
+        .map_err(storage_error)?
+        .ok_or_else(|| {
+            PendingStorageError::Other("locked ingress custody allocation disappeared".to_owned())
+        })?;
     match current.get::<i64>(0).map_err(storage_error)? {
         0 => {}
         1..=3 => return Ok(CustodyInsertOutcome::AlreadyCompleted),
@@ -120,7 +128,7 @@ async fn transfer(
             ))
         }
     }
-    let (disposition, outcome) = match insert_with_ledger(tx, row, quota, None, ledger).await? {
+    let (disposition, outcome) = match insert_with_ledger_in_write(tx, row, quota, ledger)? {
         InsertOutcome::QuotaExceeded => return Ok(CustodyInsertOutcome::QuotaExceeded),
         // Promoted: the payload is in the recipient's offline store.
         InsertOutcome::Inserted => (2_i64, CustodyInsertOutcome::Inserted),
@@ -129,10 +137,14 @@ async fn transfer(
         // it (Tombstoned), so that no later recovery hands the payload on.
         InsertOutcome::RecipientRetired => (3_i64, CustodyInsertOutcome::RecipientRetired),
     };
-    let completed = tx.execute(
-        "UPDATE sm_ingress_appends SET disposition = ? WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ? AND disposition = 0",
-        waddle_db::db_params![disposition, append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)],
-    ).await.map_err(storage_error)?;
+    let mut params = vec![Value::from(disposition)];
+    params.extend(allocation_params(append));
+    let completed = tx
+        .execute(
+            &format!("UPDATE sm_ingress_appends SET disposition = ? WHERE {ALLOCATION_KEY} AND disposition = 0"),
+            params,
+        )
+        .map_err(storage_error)?;
     if completed != 1 {
         return Err(PendingStorageError::Other(
             "locked ingress custody transition failed".to_owned(),

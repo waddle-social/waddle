@@ -7,7 +7,8 @@ use waddle_xmpp::stream_management::persistence::{
 };
 use waddle_xmpp::stream_management::{SmIngressAppendKey, SmIngressReceiptKind};
 
-use waddle_db::{Database, DatabaseError, Row, Transaction};
+use crate::writer::write_committed;
+use waddle_db::{Database, DatabaseError, Row, Transaction, WriteTransaction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NewDeliveryAuthorization {
@@ -242,8 +243,8 @@ pub(crate) async fn complete(
 
 /// The tombstone's matched replay entries and their independent custody must
 /// become suppressed together, including allocations committed after its first scan.
-pub(crate) async fn delete_tombstoned_unacked(
-    tx: &mut Transaction<'_>,
+pub(crate) fn delete_tombstoned_unacked_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
     sequences: &[u32],
 ) -> Result<u64, SmPersistenceError> {
@@ -254,9 +255,8 @@ pub(crate) async fn delete_tombstoned_unacked(
                 "DELETE FROM sm_unacked WHERE stream_id = ? AND sequence = ?",
                 waddle_db::db_params![stream.as_str().to_string(), i64::from(*sequence)],
             )
-            .await
             .map_err(storage_error)?;
-        tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![stream.as_str().to_string(), i64::from(*sequence)]).await.map_err(storage_error)?;
+        tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![stream.as_str().to_string(), i64::from(*sequence)]).map_err(storage_error)?;
     }
     Ok(removed)
 }
@@ -267,20 +267,22 @@ pub(crate) async fn scrub_custody(
     target: &waddle_xmpp::tombstone::TombstoneTarget,
     through: DateTime<Utc>,
 ) -> Result<(), SmPersistenceError> {
-    let mut tx = db.begin_immediate().await.map_err(storage_error)?;
-    let mut rows = tx.query("SELECT accepting_stream_id, sequence, appended_at_ms, custody_payload, original_receipt_at_ms, disposition, message_key, receipt_kind, semantic_identity_hash, resource FROM sm_ingress_appends WHERE disposition = 0 AND original_receipt_at_ms <= ?", waddle_db::db_params![through.timestamp_millis()]).await.map_err(storage_error)?;
-    let mut matches = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage_error)? {
-        let append = decode(&row, &decode_key(&row)?)?;
-        if target.matches_message_element(&append.payload.to_element()) {
-            matches.push(append);
+    let target = target.clone();
+    write_committed(db, storage_error, move |tx| {
+        let mut rows = tx.query("SELECT accepting_stream_id, sequence, appended_at_ms, custody_payload, original_receipt_at_ms, disposition, message_key, receipt_kind, semantic_identity_hash, resource FROM sm_ingress_appends WHERE disposition = 0 AND original_receipt_at_ms <= ?", waddle_db::db_params![through.timestamp_millis()]).map_err(storage_error)?;
+        let mut matches = Vec::new();
+        while let Some(row) = rows.next_row() {
+            let append = decode(&row, &decode_key(&row)?)?;
+            if target.matches_message_element(&append.payload.to_element()) {
+                matches.push(append);
+            }
         }
-    }
-    drop(rows);
-    for append in matches {
-        tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)]).await.map_err(storage_error)?;
-    }
-    tx.commit().await.map_err(storage_error)
+        for append in matches {
+            tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)]).map_err(storage_error)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The caller has validated the acknowledgement window. Restrict changes to its
