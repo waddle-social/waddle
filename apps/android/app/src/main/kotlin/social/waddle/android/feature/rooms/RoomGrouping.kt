@@ -32,6 +32,22 @@ data class GroupedRooms(
     val homeGroups: List<RoomGroup> = emptyList(),
 ) {
     val isGrouped: Boolean get() = servers.isNotEmpty() || homeGroups.isNotEmpty()
+
+    /**
+     * Unread on every server but [shown], for the one-server-at-a-time list's
+     * "elsewhere" line. The account's own server ([homeDomain]) counts when it
+     * is not the one shown.
+     */
+    fun unreadElsewhere(shown: String, homeDomain: String): Int {
+        val home = if (shown == homeDomain) {
+            0
+        } else {
+            home.sumOf { it.loudUnread } + homeGroups.sumOf { group -> group.rooms.sumOf { it.loudUnread } }
+        }
+        val others = servers.filter { it.domain != shown }
+            .sumOf { server -> server.groups.sumOf { group -> group.rooms.sumOf { it.loudUnread } } }
+        return home + others
+    }
 }
 
 /**
