@@ -671,6 +671,7 @@ impl AuditTrailStore {
         identity: &Identity,
         room_sid: &RoomSid,
         participant_sid: &ParticipantSid,
+        signed_generation: Option<OccupancySessionGeneration>,
     ) -> Result<bool, AuditTrailError> {
         if !active_binding(tx, binding, true).await?
             || joined_participant(tx, binding, identity).await?.is_some()
@@ -680,14 +681,22 @@ impl AuditTrailStore {
         let mut evidence = Evidence {
             room: room_sid,
             participant: participant_sid,
-            generation: None,
+            generation: signed_generation,
             event_at_ms: None,
         };
         let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? else {
-            // A legacy receipt without an exact audit observation has no
-            // contradictory joined SID. The caller still owns the ordinary
-            // provider and room-actor cleanup fences.
-            return Ok(true);
+            // An identity with no admission remains a genuinely untracked
+            // legacy receipt. Tracked media without an exact tombstone
+            // requires current signed generation evidence; a deferred
+            // SID-only retry cannot invent it and must leave projection
+            // cleanup to definitive provider reconciliation.
+            return Ok(
+                match current_subject(tx, binding, identity, &evidence).await? {
+                    SubjectResolution::Untracked => true,
+                    SubjectResolution::Current(_) => signed_generation.is_some(),
+                    SubjectResolution::Superseded => false,
+                },
+            );
         };
         evidence.generation = exact.generation;
         Ok(exact.departed

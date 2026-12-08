@@ -456,6 +456,7 @@ pub(crate) async fn clear_muji_presence_for_departure_bound(
                 &waddle_sfu::Identity::from_jid(full_jid.clone()),
                 room_sid,
                 participant_sid,
+                sids.media_generation,
             )
             .await
     };

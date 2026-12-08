@@ -1190,12 +1190,20 @@ impl CallBindingManager {
         identity: &Identity,
         room_sid: &RoomSid,
         participant_sid: &waddle_sfu::ParticipantSid,
+        signed_generation: Option<waddle_xmpp_core::OccupancySessionGeneration>,
     ) -> Result<bool, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, call_id)?;
         Ok(entry
             .authority
-            .departure_projection_current(call_id, id, identity, room_sid, participant_sid)
+            .departure_projection_current(
+                call_id,
+                id,
+                identity,
+                room_sid,
+                participant_sid,
+                signed_generation,
+            )
             .await?)
     }
 

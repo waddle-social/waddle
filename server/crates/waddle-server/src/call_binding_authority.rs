@@ -1363,6 +1363,7 @@ impl CallBindingAuthority {
         identity: &Identity,
         room_sid: &RoomSid,
         participant_sid: &waddle_sfu::ParticipantSid,
+        signed_generation: Option<waddle_xmpp_core::OccupancySessionGeneration>,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut tx = self.db.begin_immediate().await?;
@@ -1374,6 +1375,7 @@ impl CallBindingAuthority {
                     identity,
                     room_sid,
                     participant_sid,
+                    signed_generation,
                 )
                 .await?
             }

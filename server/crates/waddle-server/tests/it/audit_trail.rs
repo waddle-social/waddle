@@ -401,12 +401,44 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         &identity,
         &room_sid,
         &ParticipantSid::try_new("PA_legacy").expect("legacy SID"),
+        None,
     )
     .await
     .expect("untracked legacy receipt has no contradictory durable state"));
     AuditTrailStore::admit_participant(&mut tx, &binding, &admission)
         .await
         .expect("admission");
+    let unseen_sid = ParticipantSid::try_new("PA_unseen").expect("unseen SID");
+    assert!(!AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &binding,
+        &identity,
+        &room_sid,
+        &unseen_sid,
+        None
+    )
+    .await
+    .expect("tracked SID-only receipt has no generation proof"));
+    assert!(AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &binding,
+        &identity,
+        &room_sid,
+        &unseen_sid,
+        Some(generation)
+    )
+    .await
+    .expect("inline receipt proves current generation"));
+    assert!(!AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &binding,
+        &identity,
+        &room_sid,
+        &unseen_sid,
+        Some(OccupancySessionGeneration::mint())
+    )
+    .await
+    .expect("different signed generation is not current"));
     tx.commit().await.expect("commit admission");
 
     let observation = |sid: &str, seconds: i64| ObservedCallSids {
@@ -501,6 +533,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         &identity,
         &room_sid,
         first.participant_sid.as_ref().expect("old SID"),
+        None,
     )
     .await
     .expect("deferred old receipt cannot clear joined successor"));
@@ -626,6 +659,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         &identity,
         &room_sid,
         &ParticipantSid::try_new("PA_third").expect("departed SID"),
+        None,
     )
     .await
     .expect("current exact departure may retry its projection"));
@@ -893,6 +927,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         &identity,
         &room_sid,
         fifth.participant_sid.as_ref().expect("departed SID"),
+        None,
     )
     .await
     .expect("deferred historical departure cannot clear newer admitted generation"));
