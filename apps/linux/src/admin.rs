@@ -18,11 +18,11 @@ use waddle_xmpp_client_ffi::{
     WaddleAdminChannelsUpdateArgs, WaddleAdminSpaceEntry, WaddleAdminSpaceMemberEntry,
     WaddleAdminSpacesCreateArgs, WaddleAdminSpacesListArgs, WaddleAdminSpacesMembersArgs,
     WaddleAdminSpacesUpdateArgs, WaddleAdminUserEntry, WaddleClient, WaddleError,
-    WaddleMucAffiliation, WaddleSpaceRole,
+    WaddleMucAffiliation, WaddleSpaceImage, WaddleSpaceImageKind, WaddleSpaceRole,
 };
 
 use crate::runtime;
-use crate::session::Session;
+use crate::session::{Outgoing, Session};
 
 /// Rows asked of the server per page.
 pub const PAGE_SIZE: u32 = 50;
@@ -606,6 +606,16 @@ impl<T> Paged<T> {
     }
 }
 
+/// Lowercase hex SHA-1, the id XEP-0084 gives an image.
+pub fn sha1_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes);
+    digest.as_ref().iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
 // ── The session adapter ──────────────────────────────────────────────
 
 impl Session {
@@ -672,6 +682,42 @@ impl Session {
         let (jid, node) = (space.space_jid.clone(), space.space_node.clone());
         self.admin_call(move |client| async move {
             client.admin_spaces_delete(jid, Some(node), None).await
+        })
+        .await
+    }
+
+    /// Publish `file` as the Space's avatar or banner, or remove the image
+    /// when `file` is `None`. The picture is hosted with an XEP-0363 upload
+    /// and announced in the Space's XEP-0503 items.
+    pub async fn admin_set_space_image(
+        &self,
+        space: &WaddleAdminSpaceEntry,
+        kind: WaddleSpaceImageKind,
+        file: Option<Outgoing>,
+    ) -> Result<(), String> {
+        let (service, node) = (space.space_jid.clone(), space.space_node.clone());
+        let Some(file) = file else {
+            return self
+                .admin_call(move |client| async move {
+                    client.retract_space_image(service, node, kind).await
+                })
+                .await;
+        };
+        let (content_type, bytes) = (file.media_type.clone(), file.bytes.len());
+        let id = sha1_hex(&file.bytes);
+        let bytes = u32::try_from(bytes).map_err(|_| "That picture is too large.".to_string())?;
+        let url = self
+            .upload_public(file)
+            .await
+            .map_err(|error| format!("The picture could not be uploaded: {error}."))?;
+        let image = WaddleSpaceImage {
+            url,
+            content_type,
+            bytes,
+            id,
+        };
+        self.admin_call(move |client| async move {
+            client.publish_space_image(service, node, kind, image).await
         })
         .await
     }
@@ -1192,5 +1238,15 @@ mod tests {
     fn search_prefix_ignores_blank_text() {
         assert_eq!(search_prefix("  "), None);
         assert_eq!(search_prefix(" an "), Some("an".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::sha1_hex;
+
+    #[test]
+    fn sha1_matches_the_known_vector() {
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
 }

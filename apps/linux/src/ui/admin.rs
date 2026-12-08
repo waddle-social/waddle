@@ -17,12 +17,12 @@ use adw::prelude::{
     PreferencesPageExt, WidgetExt,
 };
 use adw::subclass::prelude::ObjectSubclassIsExt;
-use gtk::glib;
+use gtk::{gio, glib};
 use jid::BareJid;
 use waddle_xmpp_client_ffi::{
     WaddleAdminChannelAffiliationEntry, WaddleAdminChannelListEntry,
     WaddleAdminChannelOccupantEntry, WaddleAdminSpaceEntry, WaddleAdminSpaceMemberEntry,
-    WaddleAdminUserEntry, WaddleMucAffiliation, WaddleSpaceRole,
+    WaddleAdminUserEntry, WaddleMucAffiliation, WaddleSpaceImageKind, WaddleSpaceRole,
 };
 
 use super::WaddleWindow;
@@ -379,6 +379,8 @@ impl WaddleWindow {
             }
         });
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        body.append(&heading("Images", None));
+        body.append(&self.space_images(&session, space));
         body.append(&heading("Channels", Some(&add)));
         body.append(&channels.root);
         body.append(&heading("Members", None));
@@ -388,6 +390,83 @@ impl WaddleWindow {
         self.admin_keep(channels);
         self.admin_keep(members);
         self.push_admin_page(&space.name, &body);
+    }
+
+    /// The Space's avatar and banner: choose a picture to publish, or
+    /// remove the one on show.
+    fn space_images(&self, session: &Session, space: &WaddleAdminSpaceEntry) -> gtk::ListBox {
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        for (kind, title, subtitle) in [
+            (
+                WaddleSpaceImageKind::Avatar,
+                "Avatar",
+                "Shown beside the Space's name in every sidebar.",
+            ),
+            (
+                WaddleSpaceImageKind::Banner,
+                "Banner",
+                "Shown across the top of the Space when it is open.",
+            ),
+        ] {
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .use_markup(false)
+                .build();
+            let choose = gtk::Button::with_label("Choose\u{2026}");
+            choose.set_valign(gtk::Align::Center);
+            let remove = icon_button("user-trash-symbolic", "Remove picture");
+            row.add_suffix(&choose);
+            row.add_suffix(&remove);
+
+            let (window, session_now, entry) = (self.downgrade(), session.clone(), space.clone());
+            choose.connect_clicked(move |_| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                let dialog = super::feed::picture_dialog("Choose a Picture");
+                let (session, entry, target) = (session_now.clone(), entry.clone(), window.clone());
+                dialog.open(Some(&window), None::<&gio::Cancellable>, move |chosen| {
+                    // Dismissing the chooser is not an error.
+                    let Ok(file) = chosen else {
+                        return;
+                    };
+                    let (session, entry, window) = (session.clone(), entry.clone(), target.clone());
+                    glib::spawn_future_local(async move {
+                        let picture = match super::feed::read_picture(&file).await {
+                            Ok(picture) => picture,
+                            Err(message) => return window.toast(&message),
+                        };
+                        window.admin_task(
+                            async move {
+                                session
+                                    .admin_set_space_image(&entry, kind, Some(picture))
+                                    .await
+                            },
+                            "Picture published.",
+                            |_| {},
+                        );
+                    });
+                });
+            });
+
+            let (window, session_now, entry) = (self.downgrade(), session.clone(), space.clone());
+            remove.connect_clicked(move |_| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                let (session, entry) = (session_now.clone(), entry.clone());
+                window.admin_task(
+                    async move { session.admin_set_space_image(&entry, kind, None).await },
+                    "Picture removed.",
+                    |_| {},
+                );
+            });
+            list.append(&row);
+        }
+        list
     }
 
     fn channel_row(

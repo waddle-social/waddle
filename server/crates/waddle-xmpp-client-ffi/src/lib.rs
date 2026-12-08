@@ -159,6 +159,7 @@ pub use room_admin::{
 pub use roster::WaddleRosterContact;
 pub use services::WaddleAccountServices;
 pub use social_feed::{WaddleFeedEntry, WaddleFeedPost, WaddleFeedSource};
+pub use space_images::{WaddleSpaceImage, WaddleSpaceImageKind};
 pub use status_preference::{WaddleManualStatus, WaddleStatusPreference};
 pub use stories::{
     WaddleStory, WaddleStoryPost, WaddleStoryReaction, WaddleStoryReactions, WaddleStoryRead,
