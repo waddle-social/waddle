@@ -1334,7 +1334,9 @@ impl CallBindingAuthority {
         };
         if matches!(
             observation,
-            ParticipantObservation::Applied | ParticipantObservation::Duplicate
+            ParticipantObservation::Applied
+                | ParticipantObservation::Duplicate
+                | ParticipantObservation::HistoricalDeparture
         ) && binding.observed_room_sid.is_none()
             && binding.termination_requested_at_ms.is_none()
         {
@@ -1350,6 +1352,35 @@ impl CallBindingAuthority {
         }
         tx.commit().await?;
         Ok(observation)
+    }
+
+    /// Recheck whether a SID-scoped provider departure may still update
+    /// signaling projection, including after a durable owner-side retry.
+    pub(crate) async fn departure_projection_current(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        identity: &Identity,
+        room_sid: &RoomSid,
+        participant_sid: &waddle_sfu::ParticipantSid,
+    ) -> Result<bool, CallBindingAuthorityError> {
+        self.check_owner(call_id)?;
+        let mut tx = self.db.begin_immediate().await?;
+        let current = match CallBindingStore::binding_in(&mut tx, id).await? {
+            Some(binding) if binding.call_id == *call_id => {
+                AuditTrailStore::departure_projection_current(
+                    &mut tx,
+                    &binding,
+                    identity,
+                    room_sid,
+                    participant_sid,
+                )
+                .await?
+            }
+            _ => false,
+        };
+        tx.rollback().await?;
+        Ok(current)
     }
 
     /// Capture exact durable participant evidence before provider absence

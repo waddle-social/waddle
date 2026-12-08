@@ -27,6 +27,9 @@ pub struct AuthorizedParticipant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticipantObservation {
     Applied,
+    /// The exact historical media departure was durably accepted, but a
+    /// newer admitted generation owns signaling projection and cleanup.
+    HistoricalDeparture,
     Duplicate,
     /// The exact current authorized identity has an unseen provider SID,
     /// but the receipt's timestamp cannot order it against durable evidence.
@@ -606,6 +609,10 @@ impl AuditTrailStore {
             {
                 return Ok(ParticipantObservation::Stale);
             }
+            let historical = matches!(
+                current_subject(tx, binding, identity, &evidence).await?,
+                SubjectResolution::Superseded
+            );
             depart(
                 tx,
                 binding,
@@ -619,6 +626,9 @@ impl AuditTrailStore {
                 reason,
             )
             .await?;
+            if historical {
+                return Ok(ParticipantObservation::HistoricalDeparture);
+            }
         } else {
             let subject = match current_subject(tx, binding, identity, &evidence).await? {
                 SubjectResolution::Current(subject) => subject,
@@ -650,6 +660,41 @@ impl AuditTrailStore {
             .await?;
         }
         Ok(ParticipantObservation::Applied)
+    }
+
+    /// A deferred SID-only provider departure must not clear a newer
+    /// signaling/media projection. Resolve its generation from the exact
+    /// durable row, not from any currently connected XMPP session.
+    pub async fn departure_projection_current(
+        tx: &mut Transaction<'_>,
+        binding: &CallBinding,
+        identity: &Identity,
+        room_sid: &RoomSid,
+        participant_sid: &ParticipantSid,
+    ) -> Result<bool, AuditTrailError> {
+        if !active_binding(tx, binding, true).await?
+            || joined_participant(tx, binding, identity).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let mut evidence = Evidence {
+            room: room_sid,
+            participant: participant_sid,
+            generation: None,
+            event_at_ms: None,
+        };
+        let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? else {
+            // A legacy receipt without an exact audit observation has no
+            // contradictory joined SID. The caller still owns the ordinary
+            // provider and room-actor cleanup fences.
+            return Ok(true);
+        };
+        evidence.generation = exact.generation;
+        Ok(exact.departed
+            && matches!(
+                current_subject(tx, binding, identity, &evidence).await?,
+                SubjectResolution::Current(_)
+            ))
     }
 
     /// Terminal CAS and residual participant departures commit together.

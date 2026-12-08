@@ -649,7 +649,7 @@ async fn process_participant_joined(
                 // A pre-migration credential has no durable subject. Keep
                 // authorization and cleanup behavior but do not invent one.
             }
-            Ok(ParticipantObservation::Stale) => {
+            Ok(ParticipantObservation::Stale | ParticipantObservation::HistoricalDeparture) => {
                 // Do not repopulate the registry from a durable tombstone,
                 // but a verified current room may still contain a stale
                 // credential. Reassert current grants without treating it
@@ -1121,8 +1121,8 @@ async fn process_participant_left(
                 | ParticipantObservation::MissingAdmission
                 | ParticipantObservation::Ambiguous,
             ) => {}
-            Ok(ParticipantObservation::Stale) => {
-                // The tenant database rejected this exact observation.
+            Ok(ParticipantObservation::Stale | ParticipantObservation::HistoricalDeparture) => {
+                // The durable authority rejected this observation or accepted it only as historical audit evidence.
                 // A replica's process-local registry may not know the
                 // current media incarnation. Do not let a stale receipt
                 // mutate either registry or room state, or end a call.
@@ -1368,10 +1368,11 @@ async fn process_participant_left_for_identity_bound(
             &full_jid,
             DepartureEvidence {
                 observed_sids,
-                // The authenticated media generation is also the
-                // room actor's occupancy fence. A historical departure
-                // must not clear a newer seated session on another replica.
-                occupant: observed_sids.and_then(|sids| sids.media_generation),
+                // The durable admission outcome already excludes historical
+                // media. The current provider admission may survive an XMPP
+                // reload, so use provider SID evidence rather than assuming
+                // the XMPP occupancy generation is still the same.
+                occupant: None,
                 unbound: waddle_sfu::UnboundOccupantPolicy::Keep,
                 session: None,
                 binding_id,

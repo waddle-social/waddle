@@ -38,6 +38,11 @@ provider-clock watermark. Definitive snapshots use exact SID, binding,
 generation and an unchanged durable participant snapshot.
 The SFU registry and XMPP presence cleanup remain projections of accepted
 media evidence; a durably rejected stale departure cannot mutate either.
+An exact departure of historically admitted media may still be recorded,
+but cannot project against a newer published media admission. A current
+media admission can survive an XMPP connection reload; current and legacy
+provider receipts retain their existing exact SID-scoped cleanup. Deferred
+SID-scoped cleanup rechecks the latest durable admission before replay.
 Reconciliation must use stable provider room/participant observations and
 recheck the binding and participant state under the owning writer before
 accepting missed observations. Explicit live-room moderation and stale-token

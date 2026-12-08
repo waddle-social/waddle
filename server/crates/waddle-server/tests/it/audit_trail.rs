@@ -395,6 +395,15 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .await
         .expect("read")
         .expect("binding");
+    assert!(AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &binding,
+        &identity,
+        &room_sid,
+        &ParticipantSid::try_new("PA_legacy").expect("legacy SID"),
+    )
+    .await
+    .expect("untracked legacy receipt has no contradictory durable state"));
     AuditTrailStore::admit_participant(&mut tx, &binding, &admission)
         .await
         .expect("admission");
@@ -486,6 +495,15 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .expect("old leave must not clear the joined successor"),
         ParticipantObservation::Stale
     );
+    assert!(!AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &binding,
+        &identity,
+        &room_sid,
+        first.participant_sid.as_ref().expect("old SID"),
+    )
+    .await
+    .expect("deferred old receipt cannot clear joined successor"));
     tx.commit().await.expect("commit replacement");
     assert_eq!(trail.read_call_lifecycle(20).await.expect("read").len(), 3);
 
@@ -602,6 +620,15 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .expect("exact departure retry with no successor"),
         ParticipantObservation::Duplicate
     );
+    assert!(AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &binding,
+        &identity,
+        &room_sid,
+        &ParticipantSid::try_new("PA_third").expect("departed SID"),
+    )
+    .await
+    .expect("current exact departure may retry its projection"));
     assert_eq!(
         AuditTrailStore::observe_participant_join(
             &mut tx,
@@ -844,7 +871,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         )
         .await
         .expect("historical exact live leave is still auditable"),
-        ParticipantObservation::Applied
+        ParticipantObservation::HistoricalDeparture
     );
     assert_eq!(
         AuditTrailStore::observe_participant_leave(
@@ -860,6 +887,15 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .expect("superseded tombstone does not retry projection cleanup"),
         ParticipantObservation::Stale
     );
+    assert!(!AuditTrailStore::departure_projection_current(
+        &mut tx,
+        &refreshed,
+        &identity,
+        &room_sid,
+        fifth.participant_sid.as_ref().expect("departed SID"),
+    )
+    .await
+    .expect("deferred historical departure cannot clear newer admitted generation"));
     assert_eq!(
         AuditTrailStore::observe_participant_join(
             &mut tx,

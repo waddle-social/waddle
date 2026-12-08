@@ -1183,6 +1183,22 @@ impl CallBindingManager {
             .await?)
     }
 
+    pub(crate) async fn departure_projection_current(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        identity: &Identity,
+        room_sid: &RoomSid,
+        participant_sid: &waddle_sfu::ParticipantSid,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok(entry
+            .authority
+            .departure_projection_current(call_id, id, identity, room_sid, participant_sid)
+            .await?)
+    }
+
     pub(crate) async fn participant_snapshot_for_call(
         &self,
         call_id: &CallId,
