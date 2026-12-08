@@ -109,5 +109,6 @@ so a shared value is rotated in one place:
 └── waddle-server/   SESSION_KEY, OCCUPANT_ID_SECRET
 ```
 
-Set multi-line values (for example `APNS_KEY_P8`) from a file, not the shell:
-`infisical secrets set APNS_KEY_P8=@key.p8 --env prod --path /apple`.
+Set multi-line values (for example `APNS_KEY_P8`) from a file with the
+Infisical CLI's `NAME=@path` form, or paste them in the web UI. Don't pass them
+through shell arguments.
