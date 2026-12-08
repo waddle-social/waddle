@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945179,
+    "build": 29945272,
     "version": "0.1.0",
-    "length": 55375798,
-    "edSignature": "78s06gtzzxfC0ojjsj8l0Tgj01J+2DwIjJKMni+Vey8fcJJ/03kZ61JIFIAaIS6PSnAYPArWSo5E0ic5MsI+Bw==",
+    "length": 55655797,
+    "edSignature": "1EQgNznbfoNfJdNyCGZdpv5pIi6uNTauaDNCDghfK+hyAQy5KJXYWhDeS5MD9yxrljwqhcRPAirvyAS3Lg/YCg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945179-2b7a716/waddle-macos.dmg",
-    "notes": "feat(apple/ui): show a Space's published avatar in its heading (#3514)",
-    "publishedAt": "2026-12-08T06:28:14.714Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945272-4b78fcf/waddle-macos.dmg",
+    "notes": "fix(apple): add the Space images section to the Xcode project",
+    "publishedAt": "2026-12-08T08:00:40.189Z"
   }
 }
