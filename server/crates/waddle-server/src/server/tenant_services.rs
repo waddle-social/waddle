@@ -42,8 +42,8 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 use crate::account_bindings::{AccountBindingStoreError, DatabaseAccountBindingStore};
-use crate::call_binding::CallBindingStore;
 use crate::audit_trail::AuditTrailStore;
+use crate::call_binding::CallBindingStore;
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
 use crate::db::{Database, DatabaseMamStorage, DatabasePool};
