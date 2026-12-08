@@ -784,6 +784,56 @@ pub async fn insert_sm_ref(
     insert_sm_ref_in_prepared_transaction(tx, sm_ingress_id, ordinal, wire_h, message_key).await
 }
 
+fn sm_ref_params(
+    sm_ingress_id: SmIngressId,
+    ordinal: IngressOrdinal,
+    wire_h: WireHandledCount,
+    generation: i64,
+    message_key: MessageKey,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        sm_ingress_id.to_storage().to_string(),
+        ordinal.to_storage().to_string(),
+        i64::from(wire_h.to_storage()),
+        generation,
+        message_key.to_storage().to_string(),
+    ]
+}
+
+fn sm_ref_key_params(sm_ingress_id: SmIngressId, ordinal: IngressOrdinal) -> Vec<crate::db::Value> {
+    crate::db_params![
+        sm_ingress_id.to_storage().to_string(),
+        ordinal.to_storage().to_string(),
+    ]
+}
+
+/// A reference that already exists can be an idempotent retry only when the
+/// ordinal is bound to this message; the wire binding is then read to settle
+/// it ([`sm_ref_replayed`]).
+fn sm_ref_binding_to_check(
+    existing: Option<MessageKey>,
+    message_key: MessageKey,
+) -> Result<(), IngressSubstrateError> {
+    if existing == Some(message_key) {
+        Ok(())
+    } else {
+        Err(IngressSubstrateError::SmOrdinalConflict)
+    }
+}
+
+/// The outcome of a replayed reference whose wire binding was read.
+fn sm_ref_replayed(
+    binding: Option<(MessageKey, IngressOrdinal)>,
+    message_key: MessageKey,
+    ordinal: IngressOrdinal,
+) -> Result<MessageWriteOutcome, IngressSubstrateError> {
+    if binding == Some((message_key, ordinal)) {
+        Ok(MessageWriteOutcome::AlreadyRecorded)
+    } else {
+        Err(IngressSubstrateError::SmOrdinalConflict)
+    }
+}
+
 pub(crate) async fn insert_sm_ref_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
     sm_ingress_id: SmIngressId,
@@ -796,18 +846,10 @@ pub(crate) async fn insert_sm_ref_in_prepared_transaction(
         return Ok(MessageWriteOutcome::MessageVanished);
     }
     let generation = authority::wire_generation(tx, sm_ingress_id, wire_h).await?;
-
-    let insert = INSERT_SM_REF_SQLITE;
     let inserted = tx
         .execute(
-            insert,
-            crate::db_params![
-                sm_ingress_id.to_storage().to_string(),
-                ordinal.to_storage().to_string(),
-                i64::from(wire_h.to_storage()),
-                generation,
-                message_key.to_storage().to_string(),
-            ],
+            INSERT_SM_REF_SQLITE,
+            sm_ref_params(sm_ingress_id, ordinal, wire_h, generation, message_key),
         )
         .await
         .map_err(discard_database_error)?;
@@ -815,24 +857,52 @@ pub(crate) async fn insert_sm_ref_in_prepared_transaction(
         super::retention::invalidate_retention_in_prepared_transaction(tx, message_key).await?;
         return Ok(MessageWriteOutcome::Recorded);
     }
-    let read = READ_SM_REF_SQLITE;
     let existing = stored_child_message_key(
         tx,
-        read,
-        crate::db_params![
-            sm_ingress_id.to_storage().to_string(),
-            ordinal.to_storage().to_string(),
-        ],
+        READ_SM_REF_SQLITE,
+        sm_ref_key_params(sm_ingress_id, ordinal),
     )
     .await?;
-    if existing == Some(message_key)
-        && authority::lookup_wire_binding_in_prepared_transaction(tx, sm_ingress_id, wire_h).await?
-            == Some((message_key, ordinal))
-    {
-        Ok(MessageWriteOutcome::AlreadyRecorded)
-    } else {
-        Err(IngressSubstrateError::SmOrdinalConflict)
+    sm_ref_binding_to_check(existing, message_key)?;
+    let binding =
+        authority::lookup_wire_binding_in_prepared_transaction(tx, sm_ingress_id, wire_h).await?;
+    sm_ref_replayed(binding, message_key, ordinal)
+}
+
+/// [`insert_sm_ref_in_prepared_transaction`] inside a synchronous write
+/// closure: the same statements in the same order, with the same outcomes.
+pub(crate) fn insert_sm_ref_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    sm_ingress_id: SmIngressId,
+    ordinal: IngressOrdinal,
+    wire_h: WireHandledCount,
+    message_key: MessageKey,
+) -> Result<MessageWriteOutcome, IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    if !lock_message_for_child_in_write(tx, message_key)? {
+        return Ok(MessageWriteOutcome::MessageVanished);
     }
+    let generation = authority::wire_generation_in_write(tx, sm_ingress_id, wire_h)?;
+    let inserted = tx
+        .execute(
+            INSERT_SM_REF_SQLITE,
+            sm_ref_params(sm_ingress_id, ordinal, wire_h, generation, message_key),
+        )
+        .map_err(discard_database_error)?;
+    if inserted == 1 {
+        super::retention::invalidate_retention_in_write(tx, message_key)?;
+        return Ok(MessageWriteOutcome::Recorded);
+    }
+    let existing = decode_child_message_key(
+        tx.query_one(
+            READ_SM_REF_SQLITE,
+            sm_ref_key_params(sm_ingress_id, ordinal),
+        )
+        .map_err(discard_database_error)?,
+    )?;
+    sm_ref_binding_to_check(existing, message_key)?;
+    let binding = authority::lookup_wire_binding_in_write(tx, sm_ingress_id, wire_h)?;
+    sm_ref_replayed(binding, message_key, ordinal)
 }
 
 /// Record a delivery/effect identity for a live message.

@@ -18,31 +18,33 @@ use waddle_xmpp_core::xep0359::OriginId;
 use crate::ingress_support::IngressFixture;
 use crate::writer_support::text_rows;
 
-const DUMPS: [&str; 5] = [
+const DUMPS: [&str; 7] = [
     "SELECT quote(message_key)||quote(digest)||quote(envelope_version)||quote(envelope)||(terminal_at IS NOT NULL)||(retention_eligible_at IS NOT NULL) FROM ingress_messages ORDER BY message_key",
     "SELECT quote(alias_key_hash)||quote(sender_bare_jid)||quote(target_kind)||quote(target_jid)||quote(origin_id)||quote(message_key) FROM ingress_origin_aliases ORDER BY alias_key_hash",
     "SELECT quote(message_key)||quote(effect_ordinal)||quote(kind)||quote(semantic_identity_hash)||quote(payload) FROM ingress_effect_intents ORDER BY message_key, effect_ordinal",
     "SELECT quote(message_key)||quote(kind)||quote(semantic_identity_hash)||quote(policy_discard_reason) FROM ingress_effect_receipts ORDER BY message_key, kind, semantic_identity_hash",
     "SELECT quote(message_key)||quote(resource) FROM ingress_delivery_receipts ORDER BY message_key, resource",
+    "SELECT quote(sm_ingress_id)||quote(stream_id)||quote(checkpoint_h)||quote(wire_generation)||quote(handled_ordinal)||quote(row_revision) FROM ingress_sm_streams ORDER BY stream_id",
+    "SELECT quote(sm_ingress_id)||quote(wire_h)||quote(wire_generation)||quote(ingress_ordinal)||quote(message_key) FROM ingress_sm_refs ORDER BY sm_ingress_id, ingress_ordinal",
 ];
 
-fn key(n: u128) -> MessageKey {
+pub(crate) fn key(n: u128) -> MessageKey {
     MessageKey::from_storage(Uuid::from_u128(n))
 }
 
-fn digest(fixture: &IngressFixture, origin: &str, body: &str) -> SemanticDigest {
+pub(crate) fn digest(fixture: &IngressFixture, origin: &str, body: &str) -> SemanticDigest {
     waddle_xmpp::ingress::digest::v1::digest(&fixture.submission(Some(origin), body).digest_input)
 }
 
-fn envelope(fixture: &IngressFixture, body: &str) -> MessageEnvelope {
+pub(crate) fn envelope(fixture: &IngressFixture, body: &str) -> MessageEnvelope {
     MessageEnvelope::new(fixture.submission(None, body).plan.sanitized_message)
 }
 
-fn sender() -> BareJid {
+pub(crate) fn sender() -> BareJid {
     "romeo@example.com".parse().expect("sender")
 }
 
-fn target() -> NormalizedTarget {
+pub(crate) fn target() -> NormalizedTarget {
     NormalizedTarget::Bare("juliet@example.com".parse().expect("target"))
 }
 
@@ -69,7 +71,7 @@ fn route(recipient: &str) -> IngressEffectIntent {
 /// Run the scenario through both paths on fresh databases and require the
 /// same outcome and the same rows. The scenario may differ between runs only
 /// in what the fixture derives, so it is built per fixture.
-async fn equivalent(
+pub(crate) async fn equivalent(
     scenario: impl Fn(&IngressFixture) -> Vec<Step>,
     setup: impl Fn(&IngressFixture) -> Vec<Step>,
 ) -> Result<Vec<String>, String> {
@@ -98,7 +100,7 @@ async fn equivalent(
     awaited.0
 }
 
-fn nothing(_: &IngressFixture) -> Vec<Step> {
+pub(crate) fn nothing(_: &IngressFixture) -> Vec<Step> {
     Vec::new()
 }
 

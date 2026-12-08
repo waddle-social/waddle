@@ -68,6 +68,7 @@ pub mod ingress_relation_uow_lab;
 pub mod ingress_statement_cache;
 pub mod ingress_support;
 pub mod ingress_twins;
+pub mod ingress_twins_admission;
 pub mod invite_effect_writer;
 pub mod isr_conformance_ws;
 pub mod migrate_control_db;

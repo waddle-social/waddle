@@ -60,16 +60,33 @@ impl IngressPrincipal {
     }
 }
 
-pub(super) async fn assert_admission(
-    tx: &mut IngressUowTransaction<'_>,
+/// What the admission of a submission must read from the transaction,
+/// decided from the submission alone.
+enum Admission<'a> {
+    /// A live session of the authenticated principal.
+    Session(&'a AuthenticatedPrincipalRef),
+    /// The exact durable grant and, when it names one, the requester's account.
+    Grant {
+        grant: &'a ExtensionGrantRef,
+        requester: Option<&'a BareJid>,
+    },
+    /// A room's own result: durable authority is checked later, in
+    /// `apply_durable`, after the room and sequence locks.
+    RoomResult,
+    /// A remote occupant of a local room: the host-grant gate decides.
+    RemoteRoom(&'a RemoteOccupantPrincipal),
+    /// A remote sender's direct message to a local account.
+    RemoteDirect {
+        principal: &'a RemoteOccupantPrincipal,
+        admission: &'a crate::permissions::host_grant::PrincipalPolicy,
+    },
+}
+
+fn plan_admission(
     submission: &super::submission::IngressSubmission,
-) -> Result<(), IngressUowError> {
+) -> Result<Admission<'_>, IngressUowError> {
     use super::identity::{IngressStreamIdentity, RemoteIngressTarget};
-    use crate::ingress_uow::{
-        ExtensionGrantRepository, IngressUowError, PrincipalAssertion, PrincipalRepository,
-    };
     use crate::server::routes::interpret::effects::RoomExecutionPath;
-    use waddle_xmpp::auth::ExtensionGrantScope;
     use waddle_xmpp::ingress::{NormalizedTarget, TransportGeneration};
     match (
         &submission.principal,
@@ -81,49 +98,24 @@ pub(super) async fn assert_admission(
             identity,
             TransportGeneration::Connection(_),
         ) => {
-            match identity {
-                IngressStreamIdentity::Ephemeral {
-                    principal: expected,
-                } if principal != expected => {
-                    return Err(IngressUowError::PrincipalAssertionFailed)
-                }
-                IngressStreamIdentity::Extension { .. }
-                | IngressStreamIdentity::RoomResult { .. }
-                | IngressStreamIdentity::Remote { .. } => {
-                    return Err(IngressUowError::PrincipalAssertionFailed)
-                }
-                IngressStreamIdentity::Resumable { .. }
-                | IngressStreamIdentity::Ephemeral { .. }
-                | IngressStreamIdentity::Relayed { .. } => {}
-            }
-            if PrincipalRepository::assert_principal(tx, principal).await?
-                != PrincipalAssertion::Asserted
-            {
-                return Err(IngressUowError::PrincipalAssertionFailed);
-            }
+            session_identity_admits(identity, principal)?;
+            Ok(Admission::Session(principal))
         }
         (
             IngressPrincipal::Extension(principal),
             IngressStreamIdentity::Extension { plugin, requester },
             TransportGeneration::Host,
         ) => {
-            if plugin != &principal.grant.plugin || requester != &principal.requester {
+            if plugin != &principal.grant.plugin
+                || requester != &principal.requester
+                || !provider_room_admits(&principal.grant.scope, &submission.target)
+            {
                 return Err(IngressUowError::PrincipalAssertionFailed);
             }
-            if let ExtensionGrantScope::ProviderRoom(room) = &principal.grant.scope {
-                let matches = match &submission.target {
-                    NormalizedTarget::Absent => false,
-                    NormalizedTarget::Bare(target) => target == room,
-                    NormalizedTarget::Full(target) => target.to_bare() == *room,
-                };
-                if !matches {
-                    return Err(IngressUowError::PrincipalAssertionFailed);
-                }
-            }
-            ExtensionGrantRepository::assert_grant(tx, &principal.grant).await?;
-            if let Some(requester) = &principal.requester {
-                ExtensionGrantRepository::assert_requester(tx, requester).await?;
-            }
+            Ok(Admission::Grant {
+                grant: &principal.grant,
+                requester: principal.requester.as_ref(),
+            })
         }
         (
             IngressPrincipal::RoomResult(result),
@@ -135,8 +127,7 @@ pub(super) async fn assert_admission(
             && submission.sender.to_bare() == *room
             && submission.target == NormalizedTarget::Bare(room.clone()) =>
         {
-            // Durable authority is checked after room/sequence locks in
-            // apply_durable, and retained through the archive commit.
+            Ok(Admission::RoomResult)
         }
         (
             IngressPrincipal::Remote(principal),
@@ -149,20 +140,7 @@ pub(super) async fn assert_admission(
             && submission.sender.to_bare() == principal.account
             && matches!(&submission.target, NormalizedTarget::Bare(_)) =>
         {
-            // The D1 decision at the effect boundary: a domain the snapshot
-            // this replica runs does not admit commits nothing, whatever
-            // admitted its stream or its seat earlier. A managed room
-            // decides the rest from its grants; any other room keeps its
-            // own checks.
-            if let Some(attachment) = tx.host_grant_attachment() {
-                let witness = attachment.principals().witness(
-                    &principal.account,
-                    &PrincipalEvidence::Stream(principal.evidence),
-                );
-                if !witness.grants_honoured() {
-                    return Err(IngressUowError::PrincipalAssertionFailed);
-                }
-            }
+            Ok(Admission::RemoteRoom(principal))
         }
         (
             IngressPrincipal::Remote(principal),
@@ -175,9 +153,79 @@ pub(super) async fn assert_admission(
             && submission.sender.to_bare() == principal.account
             && matches!(submission.plan.room_execution, RoomExecutionPath::None) =>
         {
-            assert_remote_direct_admission(tx, submission, principal, admission).await?;
+            Ok(Admission::RemoteDirect {
+                principal,
+                admission,
+            })
         }
-        _ => return Err(IngressUowError::PrincipalAssertionFailed),
+        _ => Err(IngressUowError::PrincipalAssertionFailed),
+    }
+}
+
+/// A connection principal is admitted by every identity but another
+/// principal's ephemeral stream and the host-only identities.
+fn session_identity_admits(
+    identity: &super::identity::IngressStreamIdentity,
+    principal: &AuthenticatedPrincipalRef,
+) -> Result<(), IngressUowError> {
+    use super::identity::IngressStreamIdentity;
+    match identity {
+        IngressStreamIdentity::Ephemeral {
+            principal: expected,
+        } if principal != expected => Err(IngressUowError::PrincipalAssertionFailed),
+        IngressStreamIdentity::Extension { .. }
+        | IngressStreamIdentity::RoomResult { .. }
+        | IngressStreamIdentity::Remote { .. } => Err(IngressUowError::PrincipalAssertionFailed),
+        IngressStreamIdentity::Resumable { .. }
+        | IngressStreamIdentity::Ephemeral { .. }
+        | IngressStreamIdentity::Relayed { .. } => Ok(()),
+    }
+}
+
+/// A provider-room grant admits only a stanza addressed to its room.
+fn provider_room_admits(
+    scope: &waddle_xmpp::auth::ExtensionGrantScope,
+    target: &waddle_xmpp::ingress::NormalizedTarget,
+) -> bool {
+    use waddle_xmpp::auth::ExtensionGrantScope;
+    use waddle_xmpp::ingress::NormalizedTarget;
+    let ExtensionGrantScope::ProviderRoom(room) = scope else {
+        return true;
+    };
+    match target {
+        NormalizedTarget::Absent => false,
+        NormalizedTarget::Bare(target) => target == room,
+        NormalizedTarget::Full(target) => target.to_bare() == *room,
+    }
+}
+
+fn session_admitted(
+    assertion: crate::ingress_uow::PrincipalAssertion,
+) -> Result<(), IngressUowError> {
+    match assertion {
+        crate::ingress_uow::PrincipalAssertion::Asserted => Ok(()),
+        crate::ingress_uow::PrincipalAssertion::PrincipalAssertionFailed => {
+            Err(IngressUowError::PrincipalAssertionFailed)
+        }
+    }
+}
+
+/// The D1 decision at the effect boundary: a domain the snapshot this
+/// replica runs does not admit commits nothing, whatever admitted its stream
+/// or its seat earlier. A managed room decides the rest from its grants; any
+/// other room keeps its own checks.
+fn host_gate_admits(
+    attachment: Option<crate::permissions::host_grant::HostGrantAttachment>,
+    principal: &RemoteOccupantPrincipal,
+) -> Result<(), IngressUowError> {
+    if let Some(attachment) = attachment {
+        let witness = attachment.principals().witness(
+            &principal.account,
+            &PrincipalEvidence::Stream(principal.evidence),
+        );
+        if !witness.grants_honoured() {
+            return Err(IngressUowError::PrincipalAssertionFailed);
+        }
     }
     Ok(())
 }
@@ -199,14 +247,13 @@ pub(super) async fn assert_admission(
 ///
 /// Every refusal is the same failed assertion, so the caller, which answers
 /// a remote sender nothing whatever the outcome, cannot tell them apart
-/// either.
-async fn assert_remote_direct_admission(
-    tx: &mut IngressUowTransaction<'_>,
+/// either. This is the part that reads nothing: it answers the recipient
+/// whose account the transaction must then assert.
+fn remote_direct_recipient(
     submission: &super::submission::IngressSubmission,
     principal: &RemoteOccupantPrincipal,
     admission: &crate::permissions::host_grant::PrincipalPolicy,
-) -> Result<(), IngressUowError> {
-    use crate::ingress_uow::{RecipientAssertion, RemoteRecipientRepository};
+) -> Result<BareJid, IngressUowError> {
     use waddle_xmpp::ingress::NormalizedTarget;
     let witness = admission.witness(
         &principal.account,
@@ -226,8 +273,93 @@ async fn assert_remote_direct_admission(
     if recipient.node().is_none() || recipient == principal.account {
         return Err(IngressUowError::PrincipalAssertionFailed);
     }
-    match RemoteRecipientRepository::assert_recipient(tx, &recipient, admission.served()).await? {
-        RecipientAssertion::Asserted => Ok(()),
-        RecipientAssertion::Unknown => Err(IngressUowError::PrincipalAssertionFailed),
+    Ok(recipient)
+}
+
+fn recipient_admitted(
+    assertion: crate::ingress_uow::RecipientAssertion,
+) -> Result<(), IngressUowError> {
+    match assertion {
+        crate::ingress_uow::RecipientAssertion::Asserted => Ok(()),
+        crate::ingress_uow::RecipientAssertion::Unknown => {
+            Err(IngressUowError::PrincipalAssertionFailed)
+        }
+    }
+}
+
+pub(crate) async fn assert_admission(
+    tx: &mut IngressUowTransaction<'_>,
+    submission: &super::submission::IngressSubmission,
+) -> Result<(), IngressUowError> {
+    use crate::ingress_uow::{
+        ExtensionGrantRepository, PrincipalRepository, RemoteRecipientRepository,
+    };
+    match plan_admission(submission)? {
+        Admission::Session(principal) => {
+            session_admitted(PrincipalRepository::assert_principal(tx, principal).await?)
+        }
+        Admission::Grant { grant, requester } => {
+            ExtensionGrantRepository::assert_grant(tx, grant).await?;
+            if let Some(requester) = requester {
+                ExtensionGrantRepository::assert_requester(tx, requester).await?;
+            }
+            Ok(())
+        }
+        Admission::RoomResult => Ok(()),
+        Admission::RemoteRoom(principal) => host_gate_admits(tx.host_grant_attachment(), principal),
+        Admission::RemoteDirect {
+            principal,
+            admission,
+        } => {
+            let recipient = remote_direct_recipient(submission, principal, admission)?;
+            recipient_admitted(
+                RemoteRecipientRepository::assert_recipient(tx, &recipient, admission.served())
+                    .await?,
+            )
+        }
+    }
+}
+
+/// [`assert_admission`] inside a synchronous write closure: the same
+/// decisions and the same reads in the same order, with the host-grant gate
+/// read at the same point of the transaction. Called only by the equivalence
+/// suite until the commit transaction runs as one closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn assert_admission_in_write(
+    write: &mut crate::ingress_uow::IngressWrite<'_, '_, '_>,
+    submission: &super::submission::IngressSubmission,
+) -> Result<(), IngressUowError> {
+    use crate::ingress_uow::{
+        ExtensionGrantRepository, PrincipalRepository, RemoteRecipientRepository,
+    };
+    match plan_admission(submission)? {
+        Admission::Session(principal) => session_admitted(
+            PrincipalRepository::assert_principal_in_write(write.transaction_mut(), principal)?,
+        ),
+        Admission::Grant { grant, requester } => {
+            ExtensionGrantRepository::assert_grant_in_write(write.transaction_mut(), grant)?;
+            if let Some(requester) = requester {
+                ExtensionGrantRepository::assert_requester_in_write(
+                    write.transaction_mut(),
+                    requester,
+                )?;
+            }
+            Ok(())
+        }
+        Admission::RoomResult => Ok(()),
+        Admission::RemoteRoom(principal) => {
+            host_gate_admits(write.host_grant_attachment(), principal)
+        }
+        Admission::RemoteDirect {
+            principal,
+            admission,
+        } => {
+            let recipient = remote_direct_recipient(submission, principal, admission)?;
+            recipient_admitted(RemoteRecipientRepository::assert_recipient_in_write(
+                write.transaction_mut(),
+                &recipient,
+                admission.served(),
+            )?)
+        }
     }
 }

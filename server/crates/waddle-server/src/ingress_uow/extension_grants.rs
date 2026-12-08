@@ -9,7 +9,7 @@ use waddle_extensions::PluginId;
 use waddle_xmpp::auth::{ExtensionGrantId, ExtensionGrantRef, ExtensionGrantScope};
 
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::Row;
+use crate::db::{Row, WriteTransaction};
 
 /// Complete send capability and provider-room configuration for one plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,28 +130,19 @@ impl ExtensionGrantRepository {
         tx: &mut IngressUowTransaction<'_>,
         grant: &ExtensionGrantRef,
     ) -> Result<GrantAssertion, IngressUowError> {
-        let sql = "SELECT grant_id, plugin_id, scope, room_jid, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END FROM extension_grants WHERE grant_id = ?";
         let mut rows = tx
             .transaction_mut()
-            .query(sql, crate::db_params![grant.grant_id.as_uuid().to_string()])
+            .query(ASSERT_GRANT_SQL, grant_params(grant))
             .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(IngressUowError::ExtensionGrantAssertionFailed(
-                GrantAssertionFailure::Missing,
-            ))?;
-        if row.get::<i64>(4)? != 0 {
-            return Err(IngressUowError::ExtensionGrantAssertionFailed(
-                GrantAssertionFailure::Revoked,
-            ));
-        }
-        if decode_grant(&row)? != *grant {
-            return Err(IngressUowError::ExtensionGrantAssertionFailed(
-                GrantAssertionFailure::Mismatch,
-            ));
-        }
-        Ok(GrantAssertion::Asserted)
+        grant_assertion(rows.next().await?, grant)
+    }
+
+    /// [`Self::assert_grant`] inside a synchronous write closure.
+    pub fn assert_grant_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        grant: &ExtensionGrantRef,
+    ) -> Result<GrantAssertion, IngressUowError> {
+        grant_assertion(tx.query_one(ASSERT_GRANT_SQL, grant_params(grant))?, grant)
     }
 
     /// Hold the requester's account against deletion for this admission.
@@ -159,28 +150,42 @@ impl ExtensionGrantRepository {
         tx: &mut IngressUowTransaction<'_>,
         requester: &BareJid,
     ) -> Result<GrantAssertion, IngressUowError> {
-        let sql = "SELECT jid FROM users WHERE jid = ?";
         let mut rows = tx
             .transaction_mut()
-            .query(sql, crate::db_params![requester.to_string()])
+            .query(
+                REQUESTER_ACCOUNT_SQL,
+                crate::db_params![requester.to_string()],
+            )
             .await?;
         if rows.next().await?.is_some() {
             return Ok(GrantAssertion::Asserted);
         }
         drop(rows);
-        // A native account is keyed by its canonical bare JID, which is the
-        // form a parsed `BareJid` already has.
-        let sql = "SELECT 1 FROM native_users WHERE jid_key = ?";
         let mut rows = tx
             .transaction_mut()
-            .query(sql, crate::db_params![requester.as_str()])
+            .query(REQUESTER_NATIVE_SQL, crate::db_params![requester.as_str()])
             .await?;
-        if rows.next().await?.is_none() {
-            return Err(IngressUowError::ExtensionGrantAssertionFailed(
-                GrantAssertionFailure::RequesterGone,
-            ));
+        requester_assertion(rows.next().await?.is_some())
+    }
+
+    /// [`Self::assert_requester`] inside a synchronous write closure.
+    pub fn assert_requester_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        requester: &BareJid,
+    ) -> Result<GrantAssertion, IngressUowError> {
+        if tx
+            .query_one(
+                REQUESTER_ACCOUNT_SQL,
+                crate::db_params![requester.to_string()],
+            )?
+            .is_some()
+        {
+            return Ok(GrantAssertion::Asserted);
         }
-        Ok(GrantAssertion::Asserted)
+        requester_assertion(
+            tx.query_one(REQUESTER_NATIVE_SQL, crate::db_params![requester.as_str()])?
+                .is_some(),
+        )
     }
 
     async fn revoke_grant(
@@ -223,6 +228,51 @@ impl ExtensionGrantRepository {
             )
             .await?;
         Ok(())
+    }
+}
+
+const ASSERT_GRANT_SQL: &str = "SELECT grant_id, plugin_id, scope, room_jid, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END FROM extension_grants WHERE grant_id = ?";
+
+const REQUESTER_ACCOUNT_SQL: &str = "SELECT jid FROM users WHERE jid = ?";
+
+// A native account is keyed by its canonical bare JID, which is the form a
+// parsed `BareJid` already has.
+const REQUESTER_NATIVE_SQL: &str = "SELECT 1 FROM native_users WHERE jid_key = ?";
+
+fn grant_params(grant: &ExtensionGrantRef) -> Vec<crate::db::Value> {
+    crate::db_params![grant.grant_id.as_uuid().to_string()]
+}
+
+/// Decide the assertion from the row the grant's id names: it must exist, be
+/// unrevoked and equal the grant exactly.
+fn grant_assertion(
+    row: Option<Row>,
+    grant: &ExtensionGrantRef,
+) -> Result<GrantAssertion, IngressUowError> {
+    let row = row.ok_or(IngressUowError::ExtensionGrantAssertionFailed(
+        GrantAssertionFailure::Missing,
+    ))?;
+    if row.get::<i64>(4)? != 0 {
+        return Err(IngressUowError::ExtensionGrantAssertionFailed(
+            GrantAssertionFailure::Revoked,
+        ));
+    }
+    if decode_grant(&row)? != *grant {
+        return Err(IngressUowError::ExtensionGrantAssertionFailed(
+            GrantAssertionFailure::Mismatch,
+        ));
+    }
+    Ok(GrantAssertion::Asserted)
+}
+
+/// A requester with neither an account row nor a native account is gone.
+fn requester_assertion(native_account_held: bool) -> Result<GrantAssertion, IngressUowError> {
+    if native_account_held {
+        Ok(GrantAssertion::Asserted)
+    } else {
+        Err(IngressUowError::ExtensionGrantAssertionFailed(
+            GrantAssertionFailure::RequesterGone,
+        ))
     }
 }
 
