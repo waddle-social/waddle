@@ -30,7 +30,7 @@ export type SidebarEntry = {
   /** Another top-level entry has the same name, so the origin must be shown. */
   ambiguous: boolean;
 } & (
-  | { kind: "space"; spaceId: string | null; channels: ChannelSummary[]; avatarUrl?: string }
+  | { kind: "space"; spaceId: string | null; channels: ChannelSummary[]; avatarUrl?: string; bannerUrl?: string }
   | { kind: "room"; channel: ChannelSummary }
 );
 
@@ -181,7 +181,7 @@ export function buildSidebarEntries(
 
   for (const space of spaces) {
     const id = `space:${space.id}`;
-    entries.push({ kind: "space", id, spaceId: space.id, name: space.name, origin: null, ambiguous: false, channels: sortChannels(inSpace.get(id) ?? []), ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}) });
+    entries.push({ kind: "space", id, spaceId: space.id, name: space.name, origin: null, ambiguous: false, channels: sortChannels(inSpace.get(id) ?? []), ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}), ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}) });
   }
   for (const space of remoteSpaces) {
     const id = `remote-space:${space.key}`;
