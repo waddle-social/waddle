@@ -1,5 +1,7 @@
 //! Additional plan-mode projections composed into the ingress transaction.
-use super::{InboxRepository, IngressUowError, IngressUowTransaction, MamArchiveRepository};
+#[cfg(any(test, feature = "test-support"))]
+use super::IngressUowTransaction;
+use super::{InboxRepository, IngressUowError, MamArchiveRepository};
 use crate::db::Row;
 use crate::db::WriteTransaction;
 use jid::BareJid;
@@ -60,6 +62,7 @@ fn call_thread_write(
 impl InboxRepository {
     /// Apply this message's chat-marker read cursor once; retries return the
     /// current row.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn mark_read(
         tx: &mut IngressUowTransaction<'_>,
         key: MessageKey,
@@ -103,6 +106,7 @@ impl InboxRepository {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_call_thread(
         tx: &mut IngressUowTransaction<'_>,
         key: MessageKey,
@@ -264,6 +268,7 @@ fn correction_updates(
 }
 
 impl MamArchiveRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn replace_with_tombstone(
         tx: &mut IngressUowTransaction<'_>,
         archive: &BareJid,

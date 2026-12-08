@@ -13,7 +13,9 @@ use waddle_xmpp::ingress::MessageKey;
 use waddle_xmpp::mam::ArchiveOrdinal;
 use waddle_xmpp::pending_delivery::PendingRowId;
 
-use super::{EffectReceiptRepository, IngressUowError, IngressUowTransaction};
+#[cfg(test)]
+use super::IngressUowTransaction;
+use super::{EffectReceiptRepository, IngressUowError};
 use crate::ingress::decision::EffectReceiptKey;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +206,7 @@ impl ArchiveDispatchRepository {
     }
     /// The caller holds canonical authority and the archive counter lock.
     /// Retrying the same registration is harmless; moving it is rejected.
+    #[cfg(test)]
     pub(crate) async fn record(
         tx: &mut IngressUowTransaction<'_>,
         key: MessageKey,
@@ -621,6 +624,7 @@ fn verify_stored_targets(
 /// A receipt's frozen audience is immutable, including the distinction between
 /// an opaque wildcard and a particular pending row. Supply its complete target
 /// set in one call; a retry may reorder that set but cannot expand or replace it.
+#[cfg(test)]
 async fn validate_registration(
     tx: &mut IngressUowTransaction<'_>,
     key: MessageKey,

@@ -114,6 +114,7 @@ impl MamArchiveRepository {
     /// archive row is written, so two transactions that write the same pair
     /// of archives in opposite plan order (a DM and its reply, a MUC private
     /// message and its answer) queue on the counters instead of deadlocking.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn lock_sequences(
         transaction: &mut IngressUowTransaction<'_>,
         archives: &[BareJid],
@@ -138,6 +139,7 @@ impl MamArchiveRepository {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn store(
         transaction: &mut IngressUowTransaction<'_>,
         archive_jid: &BareJid,
@@ -175,6 +177,7 @@ impl MamArchiveRepository {
 pub struct InboxRepository;
 
 impl InboxRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn upsert(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -186,6 +189,7 @@ impl InboxRepository {
     }
 
     /// Apply a message's projection once, including its unread/reply increments.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_once(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -198,6 +202,7 @@ impl InboxRepository {
             .map(|(entry, _)| entry)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn apply_projection(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -247,6 +252,7 @@ impl InboxRepository {
         Ok((entry, apply))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn record_projection(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -286,6 +292,7 @@ impl InboxRepository {
 
     /// Upsert an inbox row and its groupchat notification recovery item once in
     /// the same ingress transaction.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn upsert_with_groupchat_notification_recovery(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -386,6 +393,7 @@ impl CanonicalMessageRepository {
         Ok(rows.next().await?.is_some())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn record_message(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -416,22 +424,6 @@ impl CanonicalMessageRepository {
             .map_err(Into::into)
     }
 
-    pub(crate) async fn assert_room_snapshot(
-        transaction: &mut IngressUowTransaction<'_>,
-        room: &BareJid,
-        coordinates: waddle_xmpp::muc::durable::RoomCommittedCoordinates,
-    ) -> Result<(), IngressUowError> {
-        let mut rows = transaction
-            .transaction_mut()
-            .query(ROOM_SNAPSHOT_SQL, crate::db_params![room.to_string()])
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(IngressUowError::RoomGenerationStale)?;
-        room_snapshot_current(&row, coordinates)
-    }
-
     /// [`Self::assert_room_snapshot`] inside a synchronous write closure.
     pub(crate) fn assert_room_snapshot_in_write(
         tx: &mut WriteTransaction<'_, '_>,
@@ -444,6 +436,7 @@ impl CanonicalMessageRepository {
         room_snapshot_current(&row, coordinates)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn record_room_canonical_envelope(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -510,6 +503,7 @@ impl CanonicalMessageRepository {
         )?)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn resolve_and_record_alias(
         transaction: &mut IngressUowTransaction<'_>,
         sender: &BareJid,
@@ -542,6 +536,7 @@ impl CanonicalMessageRepository {
     /// Assert an already-recorded origin alias without creating or repairing it.
     /// PostgreSQL retains parent and alias row locks through the transaction;
     /// SQLite relies on the transaction's BEGIN IMMEDIATE writer serialization.
+    #[cfg(test)]
     pub(crate) async fn assert_relayed_alias(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -584,6 +579,7 @@ impl CanonicalMessageRepository {
     }
 
     /// Reopen a canonical row when reconciliation adds a new obligation.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn clear_terminal(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -646,6 +642,7 @@ impl CanonicalMessageRepository {
 pub struct SmIngressRepository;
 
 impl SmIngressRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_sm_ref(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
@@ -677,6 +674,7 @@ impl SmIngressRepository {
             .map_err(Into::into)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn lookup_wire_binding(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
@@ -788,6 +786,7 @@ pub struct SmIngressStreamRepository;
 
 impl SmIngressStreamRepository {
     /// Enroll the identity reserved by ingress admission, retaining the stream uniqueness check.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn mint_reserved(
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
@@ -863,6 +862,7 @@ impl SmIngressStreamRepository {
     }
 
     /// Lock a stream protected by this database's single-node write transaction.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn lock_single_node(
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
@@ -870,6 +870,7 @@ impl SmIngressStreamRepository {
         Self::lock_stream(transaction, stream_id).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn lock_stream(
         transaction: &mut IngressUowTransaction<'_>,
         stream_id: &SmSessionId,
@@ -923,6 +924,7 @@ impl SmIngressStreamRepository {
     }
 
     /// Advance the contiguous ordinal and its exposable wire checkpoint atomically.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn advance_frontier(
         transaction: &mut IngressUowTransaction<'_>,
         sm_ingress_id: SmIngressId,
@@ -1270,6 +1272,7 @@ impl EffectIntentRepository {
             .collect())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn reconcile(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -1290,6 +1293,7 @@ impl EffectIntentRepository {
         Self::reconcile_prepared(transaction, message_key, planned, existing_authority).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn reconcile_prepared(
         transaction: &mut EnteredTransaction<'_>,
         message_key: MessageKey,
@@ -1741,6 +1745,7 @@ fn insert_effect_params(
     ])
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn insert_effect(
     transaction: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
@@ -1787,6 +1792,7 @@ pub enum PrincipalAssertion {
 pub struct PrincipalRepository;
 
 impl PrincipalRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn assert_principal(
         transaction: &mut IngressUowTransaction<'_>,
         principal: &AuthenticatedPrincipalRef,
@@ -1858,6 +1864,7 @@ impl DeliveryEffectRepository {
         super::EffectDescendantRepository::bind_effect(transaction, message_key, effect).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn record(
         transaction: &mut IngressUowTransaction<'_>,
         delivery_key: DeliveryKey,
@@ -1879,6 +1886,7 @@ impl DeliveryEffectRepository {
             .map_err(Into::into)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn lookup(
         transaction: &mut IngressUowTransaction<'_>,
         delivery_key: DeliveryKey,

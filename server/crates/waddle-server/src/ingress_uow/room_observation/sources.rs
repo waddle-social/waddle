@@ -156,6 +156,7 @@ pub(super) fn roots_for_target_params(room: &BareJid, stanza_id: &str) -> Vec<Va
     ]
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn roots_for_target(
     tx: &mut IngressUowTransaction<'_>,
     room: &BareJid,
@@ -410,6 +411,7 @@ pub(super) fn sent_by(stored: StoredSource, sender: &BareJid) -> Option<StoredSo
     (&stored.source.sender == sender).then_some(stored)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn source_for_authoritative_target(
     tx: &mut IngressUowTransaction<'_>,
     room: &BareJid,
@@ -462,6 +464,7 @@ pub(super) fn require_mapped_to(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn record_revision_mapping(
     tx: &mut IngressUowTransaction<'_>,
     room: &BareJid,
@@ -643,6 +646,7 @@ impl PendingWork {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn stale_source_work(
     tx: &mut IngressUowTransaction<'_>,
     source_key: MessageKey,
@@ -1026,6 +1030,7 @@ pub(super) fn insert_work_params(
 }
 
 /// Receipt every subscription as refused for `category`.
+#[cfg(any(test, feature = "test-support"))]
 async fn refuse(
     tx: &mut IngressUowTransaction<'_>,
     subscriptions: &[RoomObservationSubscription],
@@ -1038,6 +1043,7 @@ async fn refuse(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn track_source(
     tx: &mut IngressUowTransaction<'_>,
     input: &CaptureInput<'_>,
@@ -1099,6 +1105,7 @@ async fn track_source(
     Ok(SourceStage::Tracked(source_key, source))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn capture(
     tx: &mut IngressUowTransaction<'_>,
     source: CapturedRoomSource<'_>,
@@ -1164,6 +1171,7 @@ pub(super) fn retract_lookup_params(room: &BareJid, target: &xep0359::StanzaId) 
 pub(super) const RETRACT_SQL: &str =
     "UPDATE extension_room_sources SET retracted = 1 WHERE source_key = ?";
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn retract(
     tx: &mut IngressUowTransaction<'_>,
     room: &BareJid,

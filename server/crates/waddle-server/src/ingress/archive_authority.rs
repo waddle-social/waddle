@@ -1,6 +1,6 @@
 //! Restore and finalize the derived archive position under canonical authority.
 use crate::db::WriteTransaction;
-use crate::ingress_uow::{EffectIntentRepository, IngressUowError, IngressUowTransaction};
+use crate::ingress_uow::{EffectIntentRepository, IngressUowError};
 use jid::BareJid;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 use waddle_xmpp::mam::{ArchiveExpectation, ArchiveOrdinal, ArchivedMessage, MamTxStoreOutcome};
@@ -105,25 +105,7 @@ pub(super) fn expectation(
     }).unwrap_or(ArchiveExpectation::Fresh)
 }
 
-pub(super) async fn finalize(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-    intents: &[IngressEffectIntent],
-    archive: &BareJid,
-    message: &ArchivedMessage,
-    outcome: &MamTxStoreOutcome,
-) -> Result<(), IngressUowError> {
-    let Some(ordinal) = stored_ordinal(outcome) else {
-        return Ok(());
-    };
-    for intent in archive_authorities(intents, archive, message) {
-        EffectIntentRepository::record_archive_ordinal(tx, key, &intent.semantic_key(), ordinal)
-            .await?;
-    }
-    super::archive_dispatch::record(tx, key, archive, message, ordinal, intents).await
-}
-
-/// [`finalize`] inside a synchronous write closure.
+/// Record the archive position a store left on the intents that own it, and its dispatch.
 pub(super) fn finalize_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     key: MessageKey,

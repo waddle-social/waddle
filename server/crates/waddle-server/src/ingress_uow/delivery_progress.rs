@@ -118,6 +118,7 @@ fn no_transport_children_of(
 }
 
 impl DeliveryProgressRepository {
+    #[cfg(test)]
     pub(crate) async fn load(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
@@ -195,10 +196,8 @@ impl DeliveryProgressRepository {
         assemble_progress(stored_rows, children)
     }
 
-    /// [`Self::load_all`] inside a synchronous write closure.
-    ///
-    /// Called only by the equivalence suite until the commit transaction
-    /// runs as one closure.
+    /// Every resource the message's routes have completed, inside a write
+    /// closure.
     pub(crate) fn load_all_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         message: MessageKey,

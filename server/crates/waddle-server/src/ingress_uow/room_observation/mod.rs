@@ -153,6 +153,7 @@ impl RoomObservationRepository {
         sources::sync_configured(tx, muc_domain, configured, now_ms).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn capture(
         tx: &mut super::IngressUowTransaction<'_>,
         source: CapturedRoomSource<'_>,
@@ -160,6 +161,7 @@ impl RoomObservationRepository {
         sources::capture(tx, source).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn retract(
         tx: &mut super::IngressUowTransaction<'_>,
         room: &jid::BareJid,
@@ -263,6 +265,7 @@ impl RoomObservationRepository {
         publications::publication(tx, subscription, now_ms).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn assert_publication(
         tx: &mut super::IngressUowTransaction<'_>,
         publication: &RoomPublication,
@@ -270,6 +273,7 @@ impl RoomObservationRepository {
         publications::assert_publication(tx, publication).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn mark_published(
         tx: &mut super::IngressUowTransaction<'_>,
         id: &Uuid,
