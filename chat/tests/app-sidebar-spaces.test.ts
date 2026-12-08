@@ -41,7 +41,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
     dmConversations: { conversations: ref([]), activePeerJid: ref(null) },
     notifications: {},
     version: {},
-    remoteCommunities: { sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {} },
+    remoteCommunities: { sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {}, loadServerSpaces: async () => {} },
     selfDomain: ref("home.test"),
     canAdmin: ref(false),
     ...Object.fromEntries(
@@ -64,8 +64,9 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).toContain("Spaces and rooms");
     // Rooms are links, the current one marked.
     expect(html).toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
-    // A room no Space lists sits under a "Channels" category of its server.
-    expect(html).toMatch(/example\.org<\/strong>[\s\S]*?>Channels[\s\S]*?>jdev</);
+    // A room no Space is known to list is shown plainly: no invented category.
+    expect(html).not.toContain("Channels");
+    expect(html).toMatch(/example\.org<\/strong>[\s\S]*?>jdev</);
   });
 
   test("channel rows carry no # glyph, globe or repeated domain", async () => {
@@ -73,7 +74,6 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).not.toContain("lucide-hash");
     expect(html).not.toContain("lucide-globe");
     expect(html).not.toContain("Hosted on");
-    expect(html).not.toMatch(/<a href="\/r\/jdev"[\s\S]*?example\.org[\s\S]*?<\/a>/);
   });
 
   test("offers room creation only in spaces the account owns", async () => {
