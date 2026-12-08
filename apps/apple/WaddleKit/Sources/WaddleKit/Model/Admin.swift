@@ -240,3 +240,25 @@ public struct AdminRoomMember: Hashable, Identifiable, Sendable {
         self.reason = reason
     }
 }
+
+/// Which of a Space's two images.
+public enum SpaceImageKind: Sendable {
+    case avatar
+    case banner
+}
+
+/// An uploaded image to publish as a Space's avatar or banner.
+public struct SpaceImageUpload: Sendable {
+    public let url: URL
+    public let mediaType: String
+    public let byteCount: Int
+    /// Hex SHA-1 of the image (XEP-0084's id).
+    public let sha1: String
+
+    public init(url: URL, mediaType: String, byteCount: Int, sha1: String) {
+        self.url = url
+        self.mediaType = mediaType
+        self.byteCount = byteCount
+        self.sha1 = sha1
+    }
+}

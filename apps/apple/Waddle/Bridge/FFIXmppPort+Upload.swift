@@ -14,6 +14,21 @@ extension FFIXmppPort {
         return slot.flatMap(FFIInbound.uploadSlot)
     }
 
+    func setSpaceImage(of space: AdminSpace, kind: SpaceImageKind, image: SpaceImageUpload?) async throws {
+        let wireKind: WaddleSpaceImageKind = kind == .avatar ? .avatar : .banner
+        try await mappingPortErrors { () async throws -> Void in
+            if let image {
+                try await client.publishSpaceImage(
+                    service: space.service.description, node: space.node, kind: wireKind,
+                    image: WaddleSpaceImage(
+                        url: image.url.absoluteString, contentType: image.mediaType,
+                        bytes: UInt32(clamping: image.byteCount), id: image.sha1))
+            } else {
+                try await client.retractSpaceImage(service: space.service.description, node: space.node, kind: wireKind)
+            }
+        }
+    }
+
     /// Discovered once per port; a failed discovery is retried next time.
     private func uploadServiceJID() async -> BareJID? {
         if let known = uploadService.withLock({ $0 }) {

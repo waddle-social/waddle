@@ -34,6 +34,14 @@ extension SessionCoordinator {
         }
     }
 
+    /// Publishes `image` as the avatar or banner of `space`, or removes it
+    /// when `image` is nil.
+    public func setAdminSpaceImage(of space: AdminSpace, kind: SpaceImageKind, to image: SpaceImageUpload?) async throws {
+        try await whileOnline {
+            try await self.port.setSpaceImage(of: space, kind: kind, image: image)
+        }
+    }
+
     /// Everyone in `space`, with their role. It is not searched.
     public func adminSpaceMembersList(of space: AdminSpace) -> AdminList<AdminSpaceMember> {
         AdminList { [weak self] _, cursor in
