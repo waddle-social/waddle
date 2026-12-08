@@ -9680,6 +9680,7 @@ mod group_dm_durable_reconciliation_tests {
                     config_status_codes,
                     room_jid: room_jid.clone(),
                     sfu: None,
+                    binding_manager: None,
                     arm_supervisor: websocket_state
                         .deps
                         .protocol

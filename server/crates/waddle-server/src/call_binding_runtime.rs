@@ -16,7 +16,7 @@ use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{CallId, CallRoomOwner, RoomSid, SfuRouter, TenantSfu, WebsocketUrl};
-use waddle_xmpp::registry::connection_registry::OutboundStanza;
+use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0166;
 use waddle_xmpp_core::Stanza;
 use xmpp_parsers::iq::Iq;
