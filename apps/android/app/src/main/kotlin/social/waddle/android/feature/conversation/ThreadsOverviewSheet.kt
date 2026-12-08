@@ -1,5 +1,6 @@
 package social.waddle.android.feature.conversation
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,10 +21,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import social.waddle.android.R
 import social.waddle.android.client.store.authorBareJidOf
 import social.waddle.android.theme.Waddle
+import social.waddle.android.ui.UnreadCountBadge
 import social.waddle.android.ui.huddle.AvatarSize
 import social.waddle.android.ui.huddle.HuddleAvatar
 
@@ -103,5 +106,55 @@ private fun ThreadSummaryRow(thread: ThreadSummary, selfBareJid: String?, onClic
                 }
             }
         }
+        val attention = thread.attention
+        if (attention.isActive) {
+            UnreadCountBadge(
+                count = if (attention.mentions > 0) attention.mentions else attention.unread,
+                emphasized = attention.mentions > 0,
+            )
+        }
+    }
+}
+
+/**
+ * A slim strip above a channel's feed when threads hold replies the reader
+ * has not seen: thread replies never appear in the feed, so without it a
+ * mention inside a thread has no place to be found. Tap opens the threads
+ * list, where the threads that need you come first.
+ */
+@Composable
+internal fun ThreadAttentionStrip(threads: List<ThreadSummary>, onClick: () -> Unit) {
+    val mentioned = threads.count { it.attention.mentions > 0 }
+    val unread = threads.count { it.attention.isActive }
+    if (unread == 0) return
+    val colors = Waddle.colors
+    val text = if (mentioned > 0) {
+        pluralStringResource(R.plurals.threads_strip_mentions, mentioned, mentioned)
+    } else {
+        pluralStringResource(R.plurals.threads_strip_unread, unread, unread)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Waddle.space.sm),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = Waddle.space.xxl)
+            .background(colors.surface)
+            .clickable(onClickLabel = stringResource(R.string.threads_overview_title), role = Role.Button, onClick = onClick)
+            .padding(horizontal = Waddle.space.md, vertical = Waddle.space.xs),
+    ) {
+        Text(
+            text = text,
+            style = Waddle.type.control,
+            color = if (mentioned > 0) colors.actionText else colors.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = stringResource(R.string.threads_strip_view),
+            style = Waddle.type.control.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.actionText,
+        )
     }
 }

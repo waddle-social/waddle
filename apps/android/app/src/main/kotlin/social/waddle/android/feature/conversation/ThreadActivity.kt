@@ -3,6 +3,8 @@ package social.waddle.android.feature.conversation
 import androidx.compose.runtime.Immutable
 import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.isImageUrl
+import social.waddle.android.client.store.InboxEntrySnapshot
+import social.waddle.android.client.store.InboxThreadKey
 import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.client.store.authorBareJidOf
 import social.waddle.client.ffi.WaddleSharedFile
@@ -28,6 +30,34 @@ data class ThreadActivity(
     /** The newest loaded reply, when its author and something to quote are known. */
     val latestReply: LatestReply? = null,
 )
+
+/**
+ * What a thread holds that the reader has not seen: replies the server
+ * counts unread and mentions of the account (live-only). Shown on the
+ * thread's reply card and its overview row.
+ */
+@Immutable
+data class ThreadAttention(val unread: Int = 0, val mentions: Int = 0) {
+    val isActive: Boolean get() = unread > 0 || mentions > 0
+}
+
+/** The thread's attention: the reply card or overview row looks it up by thread id. */
+fun threadAttentionOf(
+    roomJid: String,
+    inbox: Map<InboxThreadKey, InboxEntrySnapshot>,
+    mentions: Map<InboxThreadKey, Int>,
+): Map<String, ThreadAttention> {
+    val out = HashMap<String, ThreadAttention>()
+    inbox.forEach { (key, entry) ->
+        if (key.roomJid == roomJid && entry.unread > 0) out[key.threadId] = ThreadAttention(unread = entry.unread)
+    }
+    mentions.forEach { (key, count) ->
+        if (key.roomJid == roomJid && count > 0) {
+            out[key.threadId] = ThreadAttention(unread = out[key.threadId]?.unread ?: 0, mentions = count)
+        }
+    }
+    return out
+}
 
 /** The newest loaded reply in a thread, as the reply card quotes it. */
 @Immutable

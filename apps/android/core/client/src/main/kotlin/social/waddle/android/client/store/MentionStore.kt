@@ -29,6 +29,24 @@ class MentionStore {
     /** conversation bare JID → unread mentions (absent = zero). */
     val counts: StateFlow<Map<String, Int>> = _counts.asStateFlow()
 
+    private val _threadCounts = MutableStateFlow<Map<InboxThreadKey, Int>>(emptyMap())
+
+    /**
+     * Unread mentions inside room threads: room + thread id → count. Thread
+     * replies never reach the room's feed, so without this a mention in a
+     * thread is invisible from the channel. Cleared when the thread is read
+     * ([UnreadStore.clearThread]); live-only like [counts].
+     */
+    val threadCounts: StateFlow<Map<InboxThreadKey, Int>> = _threadCounts.asStateFlow()
+
+    internal fun incrementThread(thread: InboxThreadKey) {
+        _threadCounts.value += thread to (_threadCounts.value[thread] ?: 0) + 1
+    }
+
+    internal fun clearThread(thread: InboxThreadKey) {
+        if (thread in _threadCounts.value) _threadCounts.value -= thread
+    }
+
     internal fun increment(conversation: String) {
         _counts.value += conversation to (_counts.value[conversation] ?: 0) + 1
     }
@@ -49,5 +67,6 @@ class MentionStore {
 
     internal fun clearAll() {
         _counts.value = emptyMap()
+        _threadCounts.value = emptyMap()
     }
 }

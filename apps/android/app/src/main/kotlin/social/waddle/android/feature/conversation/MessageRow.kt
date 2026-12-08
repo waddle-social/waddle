@@ -303,7 +303,12 @@ private fun StoredMessageRow(
         }
         // A deleted root keeps its card: the replies are still there.
         if (openThread != null) {
-            ReplyCard(count = entry.replyCount, activity = entry.threadActivity, onClick = openThread)
+            ReplyCard(
+                count = entry.replyCount,
+                activity = entry.threadActivity,
+                onClick = openThread,
+                attention = entry.threadAttention,
+            )
         }
     }
 }

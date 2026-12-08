@@ -80,6 +80,16 @@
     <string name="action_failed">Action failed — you may not have permission.</string>
     <string name="action_failed_offline">You\'re offline — that didn\'t send.</string>
     <string name="threads_overview_title">Threads</string>
+    <!-- Strip above a channel's feed when threads hold unread replies -->
+    <plurals name="threads_strip_mentions">
+        <item quantity="one">%1$d thread mentions you</item>
+        <item quantity="other">%1$d threads mention you</item>
+    </plurals>
+    <plurals name="threads_strip_unread">
+        <item quantity="one">%1$d thread has new replies</item>
+        <item quantity="other">%1$d threads have new replies</item>
+    </plurals>
+    <string name="threads_strip_view">View</string>
     <plurals name="thread_replies_count">
         <item quantity="one">%1$d reply · started by %2$s</item>
         <item quantity="other">%1$d replies · started by %2$s</item>

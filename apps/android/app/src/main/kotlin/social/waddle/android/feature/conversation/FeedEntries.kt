@@ -51,6 +51,8 @@ data class FeedEntry(
     val replyFallbackQuote: String? = null,
     /** Feed roots: who replied in this message's thread, and when. */
     val threadActivity: ThreadActivity? = null,
+    /** Feed roots: unread replies and mentions in this message's thread. */
+    val threadAttention: ThreadAttention? = null,
 ) {
     val isCallRow: Boolean get() = isCallRow(row)
 }
@@ -86,6 +88,8 @@ data class FeedContext(
     val newestFirst: Boolean = false,
     /** Labels for thread repliers ([authorNameOf]). */
     val names: DisplayNames = DisplayNames.EMPTY,
+    /** Unread replies and mentions per thread id (feed mode). */
+    val threadAttention: Map<String, ThreadAttention> = emptyMap(),
 )
 
 /**
@@ -201,6 +205,11 @@ private fun place(
         replyFallbackQuote = item?.takeIf { parent == null }?.let(::fallbackQuoteOf),
         threadActivity = item?.let { root ->
             (listOfNotNull(root.threadId) + root.identityIds).firstNotNullOfOrNull { derived.threadActivity[it] }
+        },
+        threadAttention = item?.let { root ->
+            (listOfNotNull(root.threadId) + root.identityIds).firstNotNullOfOrNull {
+                context.threadAttention[it]?.takeIf(ThreadAttention::isActive)
+            }
         },
     )
     return Placed(entry, authorKey)

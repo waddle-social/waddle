@@ -5,6 +5,9 @@ import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import social.waddle.android.client.store.InboxEntrySnapshot
+import social.waddle.android.client.store.InboxKind
+import social.waddle.android.client.store.InboxThreadKey
 import social.waddle.android.client.store.MessageTombstone
 import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.client.store.TimelineSource
@@ -219,5 +222,26 @@ class ThreadActivityTest {
     @Test
     fun `a blank query highlights nothing`() {
         assertEquals(0, highlighted("anything", "  ", SpanStyle()).spanStyles.size)
+    }
+
+    @Test
+    fun `thread attention joins server unread and live mentions for one room`() {
+        fun entry(partner: String, thread: String, unread: Int) = InboxEntrySnapshot(
+            partner = partner, kind = InboxKind.MUC, lastStanzaId = null, lastUpdated = null, unread = unread,
+            preview = null, threadId = thread, threadTitle = null, replyCount = null, author = null,
+        )
+        val inbox = mapOf(
+            InboxThreadKey(room, "t1") to entry(room, "t1", unread = 2),
+            InboxThreadKey(room, "t2") to entry(room, "t2", unread = 0),
+            InboxThreadKey("other@muc.waddle.test", "t3") to entry("other@muc.waddle.test", "t3", unread = 5),
+        )
+        val mentions = mapOf(InboxThreadKey(room, "t1") to 1, InboxThreadKey(room, "t4") to 1)
+
+        val attention = threadAttentionOf(room, inbox, mentions)
+
+        assertEquals(ThreadAttention(unread = 2, mentions = 1), attention["t1"])
+        assertEquals(ThreadAttention(unread = 0, mentions = 1), attention["t4"])
+        assertNull(attention["t2"])
+        assertNull(attention["t3"])
     }
 }

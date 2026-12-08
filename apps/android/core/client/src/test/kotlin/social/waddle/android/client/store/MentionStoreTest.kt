@@ -90,6 +90,36 @@ class MentionStoreTest {
         assertTrue(mentions.isEmpty())
     }
 
+    @Test
+    fun `a thread mention counts per thread and leaves the room feed count alone`() {
+        unread.onLiveThreadMention(ROOM, "t1", isMine = false)
+        unread.onLiveThreadMention(ROOM, "t1", isMine = false)
+        unread.onLiveThreadMention(ROOM, "t2", isMine = false)
+        assertEquals(
+            mapOf(InboxThreadKey(ROOM, "t1") to 2, InboxThreadKey(ROOM, "t2") to 1),
+            unread.mentions.threadCounts.value,
+        )
+        assertTrue(mentions.isEmpty())
+        assertTrue(unread.counts.value.isEmpty())
+    }
+
+    @Test
+    fun `own and on-screen thread replies never count, reading a thread clears only it`() {
+        unread.onLiveThreadMention(ROOM, "t1", isMine = true)
+        unread.setActiveConversation(ROOM)
+        unread.onLiveThreadMention(ROOM, "t1", isMine = false)
+        assertTrue(unread.mentions.threadCounts.value.isEmpty())
+
+        unread.setActiveConversation(null)
+        unread.onLiveThreadMention(ROOM, "t1", isMine = false)
+        unread.onLiveThreadMention(ROOM, "t2", isMine = false)
+        unread.clearThread(ROOM, "t1")
+        assertEquals(mapOf(InboxThreadKey(ROOM, "t2") to 1), unread.mentions.threadCounts.value)
+
+        unread.clearAll()
+        assertTrue(unread.mentions.threadCounts.value.isEmpty())
+    }
+
     private companion object {
         const val ROOM = "room@muc.waddle.test"
         const val DM = "alice@waddle.test"

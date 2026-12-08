@@ -135,6 +135,8 @@ open class ConversationViewModel(
      * directory popover rows. Rows on screen read them from composition.
      */
     private val displayNames: StateFlow<DisplayNames> = MutableStateFlow(DisplayNames.EMPTY),
+    /** Rooms: unread replies and mentions per thread id, for the reply cards and overview. */
+    threadAttention: Flow<Map<String, ThreadAttention>> = flowOf(emptyMap()),
 ) : ViewModel() {
     private val tracker = PendingSendTracker()
     private val composer = ComposerController(conversationJid, isGroupchat, threadId) { displayNames.value }
@@ -221,7 +223,7 @@ open class ConversationViewModel(
             timeline,
             tracker.pending,
             history,
-            combine(pinnedIds, canModerate, timelineDirection, displayNames, ::FeedChrome),
+            combine(pinnedIds, canModerate, timelineDirection, displayNames, threadAttention, ::FeedChrome),
         ) { items, unconfirmed, load, chrome ->
             val pins = chrome.pins
             val names = chrome.names
@@ -239,6 +241,7 @@ open class ConversationViewModel(
                         newestHistoryLoaded = load.newestLoaded,
                         newestFirst = newestFirst,
                         names = names,
+                        threadAttention = chrome.attention,
                     ),
                 ),
                 newestFirst = newestFirst,
@@ -249,10 +252,11 @@ open class ConversationViewModel(
                 canPin = io.canPin,
                 canModerate = chrome.moderate,
                 threads = if (threadId == null) {
-                    threadSummariesOf(items) { authorNameOf(it, names, isGroupchat) }
+                    threadSummariesOf(items, chrome.attention) { authorNameOf(it, names, isGroupchat) }
                 } else {
                     emptyList()
                 },
+                threadAttention = if (threadId == null) chrome.attention else emptyMap(),
             )
         }.flowOn(feedDispatcher).stateIn(
             viewModelScope,
@@ -689,6 +693,7 @@ open class ConversationViewModel(
         val moderate: Boolean,
         val direction: TimelineDirection,
         val names: DisplayNames,
+        val attention: Map<String, ThreadAttention>,
     )
 
     private data class HistoryState(

@@ -30,8 +30,18 @@ fun roomActivityFlow(
     ) { (participants, owners, media), live, leaving, state ->
         RoomCallInputs(participants, owners, media, live, leaving, state)
     }
-    val counts = combine(
+    // A mention inside a thread never reaches the room's feed count, so the
+    // room row counts it too: it is for you and lives in this room.
+    val roomMentions = combine(
         sessionManager.mentionStore.counts,
+        sessionManager.mentionStore.threadCounts,
+    ) { rooms, threads ->
+        val out = HashMap<String, Int>(rooms)
+        threads.forEach { (key, count) -> out.merge(key.roomJid, count, Int::plus) }
+        out
+    }
+    val counts = combine(
+        roomMentions,
         sessionManager.unreadStore.counts,
         sessionManager.inboxStore.threadUnread,
         ::Triple,
