@@ -25,6 +25,7 @@ pub mod ai_private_output_rejection;
 pub mod ai_room_disclosure_ordering;
 pub mod ambiguous_offline_effect_writer;
 pub mod archive_effect_writer;
+pub mod audit_trail;
 pub mod broker_extension_inference_host;
 pub mod call_binding;
 pub mod call_binding_authority;

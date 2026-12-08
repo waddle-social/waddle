@@ -260,6 +260,9 @@ pub(crate) async fn drain_store_at(
                     TeardownTarget::Participant {
                         participant_sid: Some(_),
                         ..
+                    } | TeardownTarget::RemovedParticipant {
+                        participant_sid: Some(_),
+                        ..
                     }
                 );
             match guard {
@@ -278,10 +281,6 @@ pub(crate) async fn drain_store_at(
                     // of the outbox row. Settle the exact abandoned operation
                     // as soon as its quarantine allows, even if the row must
                     // remain queued for a producer on another replica.
-                    if !settle_abandoned_binding_operation(state, &job).await {
-                        store.release_claim_at(&job, now_ms).await?;
-                        continue;
-                    }
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
@@ -302,7 +301,7 @@ pub(crate) async fn drain_store_at(
                             summary.failed += 1;
                         }
                     } else {
-                        store.release_claim_at(&job, now_ms).await?;
+                        store.release_abandoned_claim_at(&job, now_ms).await?;
                     }
                     continue;
                 }
@@ -343,10 +342,6 @@ pub(crate) async fn drain_store_at(
                 if executes_without_room_owner(&job.intent) {
                     // fall through to execution below
                 } else {
-                    if !settle_abandoned_binding_operation(state, &job).await {
-                        store.release_claim_at(&job, now_ms).await?;
-                        continue;
-                    }
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
@@ -365,10 +360,10 @@ pub(crate) async fn drain_store_at(
                         }
                         continue;
                     }
-                    // Ownership misses and lookup failures are not attempts.
-                    // The claim is CAS-released immediately so the owning
-                    // node need not wait for stale-claim recovery.
-                    store.release_claim_at(&job, now_ms).await?;
+                    // Ownership misses are not attempts. Abandon this
+                    // exact claim and settle only elapsed provider custody
+                    // within the same queue transaction.
+                    store.release_abandoned_claim_at(&job, now_ms).await?;
                     continue;
                 }
             }
@@ -381,10 +376,6 @@ pub(crate) async fn drain_store_at(
             BoundIntentDisposition::Active => false,
             BoundIntentDisposition::TerminalRoomSweep => true,
             BoundIntentDisposition::Stale => {
-                if !settle_abandoned_binding_operation(state, &job).await {
-                    store.release_claim_at(&job, now_ms).await?;
-                    continue;
-                }
                 if store.mark_done(&job).await? {
                     summary.drained += 1;
                     waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped();
@@ -410,7 +401,9 @@ pub(crate) async fn drain_store_at(
             }
         };
 
-        if let TeardownTarget::Participant { identity, .. } = &job.intent.target {
+        if let TeardownTarget::Participant { identity, .. }
+        | TeardownTarget::RemovedParticipant { identity, .. } = &job.intent.target
+        {
             if job.intent.room_scope().is_some()
                 && store
                     .has_pending_muji_presence_clear(
@@ -430,10 +423,6 @@ pub(crate) async fn drain_store_at(
             &job.intent,
             job.created_at_ms,
         ) {
-            if !settle_abandoned_binding_operation(state, &job).await {
-                store.release_claim_at(&job, now_ms).await?;
-                continue;
-            }
             tracing::info!(
                 call_id = %job.intent.call_id,
                 intent_id = %job.intent_id.as_str(),
@@ -497,38 +486,6 @@ pub(crate) async fn drain_store_at(
     Ok(summary)
 }
 
-/// A previous uncertain provider attempt may still fence this binding.
-/// Before discarding a direct bound intent for stale local evidence or
-/// lost producer/owner custody, explicitly settle its exact operation
-/// reservation; never abandon a live quarantine token.
-async fn settle_abandoned_binding_operation(state: &WebSocketState, job: &CallTeardownJob) -> bool {
-    if !matches!(
-        job.intent.target,
-        TeardownTarget::Participant { .. }
-            | TeardownTarget::DisplacedParticipant { .. }
-            | TeardownTarget::MucAuthorizationRecheck { .. }
-            | TeardownTarget::Room
-    ) {
-        return true;
-    }
-    let (Some(manager), Some(binding_id)) = (
-        state.deps.app_state.call_binding_manager(),
-        job.intent.binding_id,
-    ) else {
-        return true;
-    };
-    match manager
-        .settle_abandoned_teardown(&job.intent.call_id, binding_id, &job.intent_id)
-        .await
-    {
-        Ok(settled) => settled,
-        Err(error) => {
-            tracing::warn!(call_id = %job.intent.call_id, %error, "could not settle abandoned bound provider operation");
-            false
-        }
-    }
-}
-
 enum BoundIntentDisposition {
     Active,
     TerminalRoomSweep,
@@ -553,7 +510,7 @@ async fn classify_binding(
     let persisted = match manager.binding(&intent.call_id, binding_id).await {
         Ok(Some(binding)) => binding,
         Ok(None) | Err(crate::call_binding_runtime::CallBindingManagerError::UnknownOwner) => {
-            return BoundIntentDisposition::Stale
+            return BoundIntentDisposition::Stale;
         }
         Err(error) => {
             tracing::warn!(call_id = %intent.call_id, %error, "could not read exact durable teardown binding");
@@ -643,7 +600,8 @@ fn stale_superseded_by_live_participant(
         return false;
     };
     let participant = match &intent.target {
-        TeardownTarget::Participant { identity, .. } => identity,
+        TeardownTarget::Participant { identity, .. }
+        | TeardownTarget::RemovedParticipant { identity, .. } => identity,
         TeardownTarget::MujiPresenceClear { departed, .. } => departed,
         // Completion-only and room-wide targets carry no participant to
         // supersede (CallThreadEndRetry is additionally non-destructive).
@@ -674,6 +632,9 @@ fn stale_superseded_by_live_participant(
     let restored_sid_fenced_departure = matches!(
         &intent.target,
         TeardownTarget::Participant {
+            participant_sid: Some(_),
+            ..
+        } | TeardownTarget::RemovedParticipant {
             participant_sid: Some(_),
             ..
         }
@@ -717,6 +678,9 @@ fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
         TeardownTarget::CallThreadEndRetry { .. } => true,
         TeardownTarget::DisplacedParticipant { .. } => true,
         TeardownTarget::Participant {
+            participant_sid, ..
+        }
+        | TeardownTarget::RemovedParticipant {
             participant_sid, ..
         } => participant_sid.is_some(),
         TeardownTarget::Room => intent.room_sid.is_some(),
@@ -776,8 +740,13 @@ async fn execute_intent(
     terminal_room_sweep: bool,
 ) -> IntentExecution {
     let intent = &job.intent;
-    if let TeardownTarget::MucAuthorizationRecheck { room_jid, identity } = &intent.target {
-        return execute_muc_authorization_recheck(state, job, room_jid, identity).await;
+    if let TeardownTarget::MucAuthorizationRecheck {
+        room_jid,
+        identity,
+        cause,
+    } = &intent.target
+    {
+        return execute_muc_authorization_recheck(state, job, room_jid, identity, *cause).await;
     }
     if terminal_room_sweep {
         let (TeardownTarget::MujiRoomSweep { room_jid, .. }, Some(binding_id)) =
@@ -1003,9 +972,19 @@ async fn execute_intent(
             identity: Identity::from_jid(identity.clone()),
             participant_sid: participant_sid.clone(),
         },
+        TeardownTarget::RemovedParticipant {
+            identity,
+            participant_sid,
+            cause,
+        } => TeardownTargetLite::RemovedParticipant {
+            identity: Identity::from_jid(identity.clone()),
+            participant_sid: participant_sid.clone(),
+            cause: *cause,
+        },
         TeardownTarget::DisplacedParticipant {
             identity,
             participant_sid,
+            ..
         } => TeardownTargetLite::DisplacedParticipant {
             identity: Identity::from_jid(identity.clone()),
             participant_sid: participant_sid.clone(),
@@ -1036,7 +1015,19 @@ async fn execute_intent(
         // The durable operation claim, rather than a tenant-wide writer
         // transaction, fences a remote replica during provider I/O. Busy
         // claims/quarantine are not failed execution attempts.
-        match manager.execute_teardown(&lite, &job.intent_id).await {
+        let result = if matches!(
+            &intent.target,
+            TeardownTarget::RemovedParticipant { .. }
+                | TeardownTarget::DisplacedParticipant {
+                    cause: super::RetirementCause::Displaced,
+                    ..
+                }
+        ) {
+            manager.execute_removal(&lite, &job.intent_id).await
+        } else {
+            manager.execute_teardown(&lite, &job.intent_id).await
+        };
+        match result {
             Err(crate::call_binding_runtime::CallBindingManagerError::Authority(
                 crate::call_binding_authority::CallBindingAuthorityError::ProviderOperationBusy,
             )) => return IntentExecution::Unattempted,
@@ -1051,6 +1042,11 @@ async fn execute_intent(
     match executed {
         Ok(TeardownExecution::Executed) => IntentExecution::Done,
         Ok(TeardownExecution::StaleGeneration) => IntentExecution::Stale,
+        Ok(TeardownExecution::Occupied)
+            if matches!(&intent.target, TeardownTarget::DisplacedParticipant { .. }) =>
+        {
+            IntentExecution::Retryable(CallTeardownRetryReason::LiveKitRetirementUncertain)
+        }
         Ok(TeardownExecution::Occupied) => {
             IntentExecution::Retryable(CallTeardownRetryReason::LiveKitOccupied)
         }
@@ -1074,7 +1070,9 @@ async fn execute_muc_authorization_recheck(
     job: &CallTeardownJob,
     room_jid: &BareJid,
     identity: &jid::FullJid,
+    cause: super::AuthorizationRecheckCause,
 ) -> IntentExecution {
+    use super::AuthorizationRecheckCause;
     use crate::call_binding_authority::RecheckedProviderAction;
     use crate::server::routes::websocket::muc_call_sfu::{derive_current_voice, VoiceDerivation};
     use waddle_sfu::MediaCapabilities;
@@ -1094,6 +1092,12 @@ async fn execute_muc_authorization_recheck(
             identity: Identity::from_jid(identity.clone()),
             participant_sid: None,
         }
+    } else if let AuthorizationRecheckCause::Removal(cause) = cause {
+        TeardownTargetLite::RemovedParticipant {
+            identity: Identity::from_jid(identity.clone()),
+            participant_sid: None,
+            cause,
+        }
     } else {
         TeardownTargetLite::Participant {
             identity: Identity::from_jid(identity.clone()),
@@ -1111,6 +1115,13 @@ async fn execute_muc_authorization_recheck(
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
     };
     let mut expected_voice = None;
+    let teardown_action = || match cause {
+        AuthorizationRecheckCause::Removal(_) => RecheckedProviderAction::RemoveParticipant,
+        AuthorizationRecheckCause::VoluntaryDeparture => RecheckedProviderAction::VoluntaryTeardown,
+        AuthorizationRecheckCause::Legacy | AuthorizationRecheckCause::VoiceConvergence => {
+            RecheckedProviderAction::Teardown
+        }
+    };
     let authorize = async {
         let registry = state.room_registry_of(room_jid);
         let authority = || {
@@ -1124,7 +1135,7 @@ async fn execute_muc_authorization_recheck(
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         };
         let outcome = match derive_current_voice(state, room_jid, identity).await {
-            VoiceDerivation::NotOccupant => RecheckedProviderAction::Teardown,
+            VoiceDerivation::NotOccupant => teardown_action(),
             VoiceDerivation::NoLocalRoomActor | VoiceDerivation::LookupFailed => {
                 RecheckedProviderAction::Skip(TeardownExecution::Occupied)
             }
@@ -1152,7 +1163,7 @@ async fn execute_muc_authorization_recheck(
                     return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
                 };
                 let Some(current) = snapshot.room.find_occupant_by_real_jid(identity) else {
-                    return RecheckedProviderAction::Teardown;
+                    return teardown_action();
                 };
                 if snapshot.room.session_generation(identity) != Some(expected)
                     || snapshot
@@ -1162,15 +1173,24 @@ async fn execute_muc_authorization_recheck(
                 {
                     return RecheckedProviderAction::Skip(TeardownExecution::StaleGeneration);
                 }
-                RecheckedProviderAction::Teardown
+                teardown_action()
             }
         };
-        if matches!(&outcome, RecheckedProviderAction::Teardown)
-            && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
+        if matches!(
+            &outcome,
+            RecheckedProviderAction::Teardown
+                | RecheckedProviderAction::VoluntaryTeardown
+                | RecheckedProviderAction::RemoveParticipant
+        ) && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
         {
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
-        if matches!(&outcome, RecheckedProviderAction::Teardown) {
+        if matches!(
+            &outcome,
+            RecheckedProviderAction::Teardown
+                | RecheckedProviderAction::VoluntaryTeardown
+                | RecheckedProviderAction::RemoveParticipant
+        ) {
             // Logical authorization has ended. Clear the exact provider's
             // local registration and revoke its locally minted credentials
             // under the same identity reservation. Do not schedule a second

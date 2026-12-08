@@ -19,8 +19,11 @@ const EXPECTED_TABLES: &[&str] = &[
     "account_session_ending_replicas",
     "account_session_ending_requests",
     "attachments",
+    "audit_records",
     "auth_identities",
     "blocking_list",
+    "call_audit_admissions",
+    "call_audit_participants",
     "call_sfu_bindings",
     "call_sfu_providers",
     "call_teardown_outbox",
@@ -398,6 +401,216 @@ async fn raise_abort_triggers_reject_writes() {
     assert!(mutate.is_err(), "ordinal change must abort");
 }
 
+async fn assert_append_only_audit_records(db: &TenantDb) {
+    db.execute(
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, call_id, payload_json, correlation_id, trace_id) \
+         VALUES ('r1', 10, 'call', 'participant_joined', 'room@muc.a.example', 'room@muc.a.example', '{}', 'correlation', NULL)",
+        tenant_params![],
+    )
+    .await
+    .expect("append");
+
+    let changed = db
+        .execute(
+            "UPDATE audit_records SET occurred_at_ms = 20 WHERE record_id = 'r1'",
+            tenant_params![],
+        )
+        .await;
+    assert!(changed.is_err(), "audit records are immutable");
+
+    let replaced = db
+        .execute(
+            "INSERT OR REPLACE INTO audit_records (record_id, occurred_at_ms, kind, event_type, space_jid, payload_json, correlation_id) \
+             VALUES ('r1', 20, 'moderation', 'test', 'space@spaces.a.example', '{}', 'other')",
+            tenant_params![],
+        )
+        .await;
+    assert!(
+        replaced.is_err(),
+        "replacement must not bypass immutability"
+    );
+
+    let invalid_kind = db
+        .execute(
+            "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+             VALUES ('r2', 20, 'other', 'test', '{}', 'correlation')",
+            tenant_params![],
+        )
+        .await;
+    assert!(invalid_kind.is_err(), "only known kinds may be persisted");
+
+    let rows = db
+        .query(
+            "SELECT occurred_at_ms, kind, correlation_id FROM audit_records WHERE record_id = 'r1'",
+            tenant_params![],
+        )
+        .await
+        .expect("read original");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].i64(0).expect("time"), 10);
+    assert_eq!(rows[0].text(1).expect("kind"), "call");
+    assert_eq!(rows[0].text(2).expect("correlation"), "correlation");
+}
+
+#[tokio::test]
+async fn audit_records_are_immutable_and_per_tenant() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, b) = two_tenants(&dir).await;
+    assert_append_only_audit_records(&a).await;
+    assert_eq!(count(&a, "audit_records").await, 1);
+    assert_eq!(count(&b, "audit_records").await, 0);
+}
+
+#[tokio::test]
+async fn audit_records_reject_empty_required_text() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _b) = two_tenants(&dir).await;
+    let insert = "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+                  VALUES (?1, 10, 'call', ?2, ?3, ?4)";
+    // These fields check SQLite empty strings, which are distinct from NULL.
+    for values in [
+        ["", "policy_changed", "{}", "correlation"],
+        ["r1", "", "{}", "correlation"],
+        ["r1", "policy_changed", "", "correlation"],
+        ["r1", "policy_changed", "{}", ""],
+    ] {
+        let rejected = db
+            .execute(
+                insert,
+                tenant_params![values[0], values[1], values[2], values[3]],
+            )
+            .await;
+        assert!(rejected.is_err(), "empty text was accepted: {values:?}");
+    }
+    assert_eq!(count(&db, "audit_records").await, 0);
+}
+
+#[tokio::test]
+async fn audit_records_are_scoped_to_calls_or_moderated_spaces() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _b) = two_tenants(&dir).await;
+    let space = "space@spaces.a.example";
+    let call = "call@muc.a.example";
+    // A DM report pertains to its reviewing space, with no room.
+    let insert = "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, space_jid, call_id, payload_json, correlation_id) \
+                  VALUES (?1, 10, ?2, 'test', ?3, ?4, '{}', 'correlation')";
+    db.execute(
+        insert,
+        tenant_params!["r1", "moderation", Some(space), None::<&str>],
+    )
+    .await
+    .expect("moderation without a room");
+    db.execute(
+        insert,
+        tenant_params!["r2", "call", None::<&str>, Some(call)],
+    )
+    .await
+    .expect("call without a room");
+    // Tenant-wide call policy changes and audit reads have no individual call.
+    db.execute(
+        insert,
+        tenant_params!["r3", "call", None::<&str>, None::<&str>],
+    )
+    .await
+    .expect("tenant-scoped call audit without a call");
+
+    for (kind, space_jid, call_id) in [
+        ("call", Some(space), Some(call)),
+        ("call", Some(space), None),
+        ("moderation", None, None),
+        ("moderation", Some(space), Some(call)),
+        ("moderation", None, Some(call)),
+    ] {
+        let result = db
+            .execute(insert, tenant_params!["r4", kind, space_jid, call_id])
+            .await;
+        assert!(
+            result.is_err(),
+            "invalid scope accepted: {kind}, {space_jid:?}, {call_id:?}"
+        );
+    }
+    assert_eq!(count(&db, "audit_records").await, 3);
+}
+
+#[tokio::test]
+async fn call_audit_observations_require_same_tenant_admission_and_one_live_sid() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, other) = two_tenants(&dir).await;
+    db.execute(
+        "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('provider', 'shared', 'wss://sfu.example', 'key', 'accepting', 10)",
+        tenant_params![],
+    ).await.expect("provider");
+    db.execute(
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('binding', 'room@muc.example', 'provider', 11, 11)",
+        tenant_params![],
+    ).await.expect("binding");
+    let admission = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES ('binding', 'visitor@example/a', 'generation', '{}', 11)";
+    assert!(
+        other.execute(admission, tenant_params![]).await.is_err(),
+        "cross-tenant binding cannot authorize a participant"
+    );
+    db.execute(admission, tenant_params![])
+        .await
+        .expect("admission");
+    let observation = "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, accepted_at_ms, departed) VALUES ('binding', 'visitor@example/a', ?1, 'room-sid', ?2, 20, 21, 0)";
+    assert!(
+        db.execute(observation, tenant_params!["unadmitted", "sid-a"])
+            .await
+            .is_err(),
+        "unknown generation cannot establish a joined observation"
+    );
+    db.execute(observation, tenant_params!["generation", "sid-a"])
+        .await
+        .expect("joined");
+    assert!(
+        db.execute(observation, tenant_params!["generation", "sid-b"])
+            .await
+            .is_err(),
+        "two joined observations of one identity"
+    );
+    db.execute(
+        "UPDATE call_audit_participants SET departed=1 WHERE participant_sid='sid-a'",
+        tenant_params![],
+    )
+    .await
+    .expect("departure");
+    db.execute(observation, tenant_params!["generation", "sid-b"])
+        .await
+        .expect("replacement joins after departure");
+    db.execute(
+        "UPDATE call_audit_participants SET departed=1 WHERE participant_sid='sid-b'",
+        tenant_params![],
+    )
+    .await
+    .expect("replacement departure");
+    assert!(
+        db.execute(observation, tenant_params!["generation", "sid-a"])
+            .await
+            .is_err(),
+        "a departed SID's tombstone cannot be reinserted"
+    );
+    assert_eq!(count(&db, "call_audit_participants").await, 2);
+    assert_eq!(count(&other, "call_audit_participants").await, 0);
+    let pending = "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, accepted_at_ms, departed, pending_join, pending_actor_json) VALUES ('binding','visitor@example/a','generation','room-sid',?1,30,?2,1,?3)";
+    db.execute(pending, tenant_params!["pending-sid", 0_i64, Some("{}")])
+        .await
+        .expect("pending admitted observation");
+    assert!(db
+        .execute(
+            pending,
+            tenant_params!["invalid-pending", 0_i64, None::<&str>]
+        )
+        .await
+        .is_err());
+    assert!(db
+        .execute(
+            pending,
+            tenant_params!["departed-pending", 1_i64, Some("{}")]
+        )
+        .await
+        .is_err());
+}
+
 /// The baseline as stamped version 1, before the federated room setting was
 /// removed (`git show a57f65485^:server/crates/waddle-tenancy/sql/tenant_baseline.sql`).
 const TENANT_BASELINE_V1_SQL: &str = include_str!("fixtures/tenant_baseline_v1.sql");
@@ -416,6 +629,9 @@ const TENANT_BASELINE_V4_SQL: &str = include_str!("fixtures/tenant_baseline_v4.s
 
 /// The baseline as stamped version 5, before durable call bindings.
 const TENANT_BASELINE_V5_SQL: &str = include_str!("fixtures/tenant_baseline_v5.sql");
+
+/// The baseline as stamped version 6, before the audit trail.
+const TENANT_BASELINE_V6_SQL: &str = include_str!("fixtures/tenant_baseline_v6.sql");
 
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
@@ -645,7 +861,7 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
         .expect("rebuilt outbox")
         .remove(0);
     assert_eq!(&rebuilt.values()[..old_values.len()], old_values.as_slice());
-    assert_eq!(rebuilt.len(), old_values.len() + 2);
+    assert_eq!(rebuilt.len(), old_values.len() + 4);
     assert_eq!(
         rebuilt.opt_text(old_values.len()).expect("binding id"),
         None
@@ -655,6 +871,16 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
             .opt_i64(old_values.len() + 1)
             .expect("admission marker"),
         None
+    );
+    assert_eq!(
+        rebuilt.i64(old_values.len() + 2).expect("retirement cause"),
+        0
+    );
+    assert_eq!(
+        rebuilt
+            .i64(old_values.len() + 3)
+            .expect("authorization cause"),
+        0
     );
     migrated.close().await.expect("close migrated");
     fresh.close().await.expect("close fresh");
@@ -874,4 +1100,180 @@ async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
     assert_eq!(count(&db, "call_sfu_bindings").await, 2);
     assert_eq!(count(&other, "call_sfu_providers").await, 0);
     assert_eq!(count(&other, "call_sfu_bindings").await, 0);
+}
+
+#[tokio::test]
+async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v6.db");
+    build_template(&old, TENANT_BASELINE_V6_SQL, 6)
+        .await
+        .expect("v6 template");
+    let v6 = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(6),
+    )
+    .await
+    .expect("open v6");
+    v6.execute(
+        "INSERT INTO channels (tenant_id, id, name) VALUES ('t', 'room', 'Room')",
+        tenant_params![],
+    )
+    .await
+    .expect("existing room");
+    v6.execute(
+        "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,action,status,created_at_ms,updated_at_ms) VALUES ('legacy-retirement','room@muc.example','alice@example/device','old-sid','retire_displaced_participant','queued',10,20)",
+        tenant_params![],
+    ).await.expect("historical retirement");
+    let before = v6
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy-retirement'",
+            tenant_params![],
+        )
+        .await
+        .expect("historical row")
+        .remove(0)
+        .into_values();
+    v6.close().await.expect("close v6");
+
+    let migrated = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate v6");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
+    assert_eq!(count(&migrated, "channels").await, 1);
+    assert_eq!(count(&migrated, "audit_records").await, 0);
+    let migrated_retirement = migrated
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy-retirement'",
+            tenant_params![],
+        )
+        .await
+        .expect("migrated retirement")
+        .remove(0);
+    assert_eq!(
+        &migrated_retirement.values()[..before.len()],
+        before.as_slice()
+    );
+    assert_eq!(migrated_retirement.len(), before.len() + 2);
+    assert_eq!(
+        migrated_retirement
+            .i64(before.len())
+            .expect("retirement cause"),
+        0
+    );
+    assert_eq!(
+        migrated_retirement
+            .i64(before.len() + 1)
+            .expect("legacy authorization cause"),
+        0
+    );
+    let insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,action,status,created_at_ms,updated_at_ms,retirement_cause) VALUES (?1,'room@muc.example','alice@example/device','new-sid',?2,'queued',20,30,?3)";
+    migrated
+        .execute(
+            insert,
+            tenant_params!["new-retirement", "retire_displaced_participant", 2_i64],
+        )
+        .await
+        .expect("voluntary retirement");
+    assert!(migrated
+        .execute(
+            insert,
+            tenant_params!["invalid-action", "remove_participant", 1_i64]
+        )
+        .await
+        .is_err());
+    assert!(migrated
+        .execute(
+            insert,
+            tenant_params!["invalid-value", "retire_displaced_participant", 3_i64]
+        )
+        .await
+        .is_err());
+    let cause_insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,room_jid,action,status,created_at_ms,updated_at_ms,authorization_cause) VALUES (?1,'room@muc.example','alice@example/device',NULL,?2,?3,'queued',20,30,?4)";
+    migrated
+        .execute(
+            cause_insert,
+            tenant_params!["moderator", None::<&str>, "remove_participant", 2_i64],
+        )
+        .await
+        .expect("explicit moderation");
+    migrated
+        .execute(
+            cause_insert,
+            tenant_params![
+                "voice",
+                Some("room@muc.example"),
+                "recheck_muc_authorization",
+                1_i64
+            ],
+        )
+        .await
+        .expect("voice recheck");
+    assert!(migrated
+        .execute(
+            cause_insert,
+            tenant_params!["invalid-cause", None::<&str>, "remove_participant", 1_i64]
+        )
+        .await
+        .is_err());
+    assert!(migrated
+        .execute(
+            cause_insert,
+            tenant_params![
+                "invalid-recheck",
+                Some("room@muc.example"),
+                "recheck_muc_authorization",
+                5_i64
+            ]
+        )
+        .await
+        .is_err());
+    assert_append_only_audit_records(&migrated).await;
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn failed_audit_migration_leaves_version_six_unchanged() {
+    let dir = TempDir::new().expect("tmp");
+    let old = dir.path().join("v6.db");
+    build_template(&old, TENANT_BASELINE_V6_SQL, 6)
+        .await
+        .expect("v6 template");
+    let v6 = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(6),
+    )
+    .await
+    .expect("open v6");
+    // A conflicting index causes the migration to fail after creating its table.
+    v6.execute(
+        "CREATE INDEX idx_audit_records_kind_time ON channels(id)",
+        tenant_params![],
+    )
+    .await
+    .expect("conflicting index");
+    let before = schema_shape(&v6).await;
+    v6.close().await.expect("close v6");
+
+    let failed = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await;
+    assert!(failed.is_err());
+    let reopened = TenantDb::open(
+        &old,
+        TenantDbOptions::default().with_expected_schema_version(6),
+    )
+    .await
+    .expect("rollback preserved v6");
+    assert_eq!(schema_shape(&reopened).await, before);
+    assert!(!table_names(&reopened)
+        .await
+        .contains(&"audit_records".to_owned()));
+    reopened.close().await.expect("close");
 }

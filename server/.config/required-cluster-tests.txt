@@ -133,9 +133,10 @@ waddle-server::it supervised_io::kameo_control::full_256_entry_kameo_mailbox_req
 
 # These test-support-gated notification outbox suites would otherwise be
 # compiled out of the default publish test task.
+# The standalone Foundation-absent SQLite case was retired by #3154: every
+# database is now provisioned from the consolidated tenant baseline.
 waddle-server::it notification_outbox::candidate_drain::sqlite_exhausted_policy_settles_candidate_ancestry
 waddle-server::it notification_outbox::candidate_drain::sqlite_fanout_rollback_coalescing_and_late_parent
-waddle-server::it notification_outbox::candidate_drain::sqlite_foundation_absent_standalone_drain
 waddle-server::it notification_outbox::candidate_drain::sqlite_malformed_candidate_settles_valid_identity_and_rejects_invalid_id
 waddle-server::it notification_outbox::publisher_persistence::sqlite_gone_registration_rolls_back_all_statements
 waddle-server::it notification_outbox::publisher_persistence::sqlite_mark_job_published_rolls_back_all_statements

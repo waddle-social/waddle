@@ -41,9 +41,9 @@ pub use admin::{
 };
 pub use call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
-    MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantSid, RoomSid,
-    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
-    TeardownDisposition, TeardownTargetLite,
+    MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantRemovalCause,
+    ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
+    SidObservationDisposition, TeardownDisposition, TeardownTargetLite,
 };
 pub use config::{
     ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,

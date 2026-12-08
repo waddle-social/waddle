@@ -1,0 +1,20 @@
+//! Tenant-local, append-only audit storage. Producers append to the transaction
+//! of the durable action they are recording, never to an independent logger.
+//! The transaction must be selected by the owning tenant's runtime (the room's
+//! tenant, or the 1:1 initiator's tenant), not by an actor's or subject's home.
+//! Reading through this module is storage access only; command handlers must
+//! enforce the corresponding tenant-owner or space-moderator authorization.
+
+mod implementation;
+mod participants;
+
+pub use implementation::{
+    current_trace_id, AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService,
+    AuditTrailError, AuditTrailStore, CallAuditEvent, CallEndReason, CallParticipant,
+    GuestInvitationId, GuestSubject, ModerationActor, ModerationAuditEvent, ModerationAuditRecord,
+    ParticipantLeaveReason, RoomOccupant, SfuId,
+};
+pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
+
+#[cfg(test)]
+mod tests;

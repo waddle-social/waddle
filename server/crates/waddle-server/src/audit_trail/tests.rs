@@ -1,0 +1,140 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use waddle_broker_core::identity::TenantId;
+use waddle_sfu::CallId;
+use waddle_xmpp::xep::xep0421::OccupantId;
+
+use super::{
+    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditTrailStore, CallAuditEvent,
+    CallParticipant, ModerationActor, ModerationAuditEvent, ModerationAuditRecord, RoomOccupant,
+    SfuId,
+};
+use crate::db::Database;
+
+fn account() -> AccountSubject {
+    AccountSubject {
+        account: "alice@owner.example".parse().expect("jid"),
+        tenant: TenantId::parse("owner.example").expect("tenant"),
+        room_occupant: None,
+    }
+}
+
+fn record(at: i64) -> AuditRecord {
+    AuditRecord::new_call(
+        at,
+        CallId::try_new("meeting@muc.owner.example").expect("id"),
+        None,
+        CallAuditEvent::Started {
+            actor: AuditActor::Participant(CallParticipant::Member(AccountSubject {
+                room_occupant: Some(RoomOccupant {
+                    room: "meeting@muc.owner.example".parse().expect("room"),
+                    occupant_id: OccupantId::new("opaque-occupant"),
+                }),
+                ..account()
+            })),
+            sfu: SfuId::from_uuid(Uuid::from_u128(42)),
+            result: AuditResult::Succeeded,
+        },
+    )
+    .expect("record")
+}
+
+// The real moderation payload enum belongs to #2036. This test implements
+// the same typed extension contract without inventing production behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TestModerationPayload {
+    affected_items: u32,
+}
+
+impl ModerationAuditEvent for TestModerationPayload {
+    fn event_type(&self) -> &'static str {
+        "test_moderation"
+    }
+}
+
+fn moderation_record(
+    at: i64,
+    space: &str,
+    room: Option<&str>,
+) -> ModerationAuditRecord<TestModerationPayload> {
+    ModerationAuditRecord {
+        record_id: Uuid::new_v4(),
+        occurred_at_ms: at,
+        space: space.parse().expect("space"),
+        room: room.map(|value| value.parse().expect("room")),
+        correlation_id: Uuid::from_u128(100),
+        trace_id: None,
+        actor: ModerationActor::Account(account()),
+        subject: Some(account()),
+        result: AuditResult::Succeeded,
+        event: TestModerationPayload { affected_items: 1 },
+    }
+}
+
+#[tokio::test]
+async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
+    let db = Database::in_memory("audit-retention").await.expect("db");
+    let store = AuditTrailStore::new(db.clone());
+    let space = "team@spaces.owner.example";
+    let room = "meeting@muc.owner.example";
+    let old_call = record(99);
+    let retained_call = record(100);
+    let old_moderation = moderation_record(99, space, Some(room));
+    let retained_moderation = moderation_record(100, space, None);
+    let mut other_space = moderation_record(
+        101,
+        "other@spaces.owner.example",
+        Some("other@muc.owner.example"),
+    );
+    other_space.actor = ModerationActor::Automod;
+    other_space.subject = None;
+    let mut tx = db.begin().await.expect("tx");
+    for record in [&old_call, &retained_call] {
+        AuditTrailStore::append(&mut tx, record)
+            .await
+            .expect("append");
+    }
+    for record in [&old_moderation, &retained_moderation, &other_space] {
+        AuditTrailStore::append_moderation(&mut tx, record)
+            .await
+            .expect("append");
+    }
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        store.read_call_lifecycle(10).await.expect("read"),
+        vec![retained_call.clone(), old_call]
+    );
+    assert_eq!(
+        store
+            .read_moderation(&retained_moderation.space, 10)
+            .await
+            .expect("read"),
+        vec![retained_moderation.clone(), old_moderation]
+    );
+    assert_eq!(store.prune_batch_before(100, 512).await.expect("prune"), 2);
+    assert_eq!(
+        store.read_call_lifecycle(10).await.expect("read"),
+        vec![retained_call]
+    );
+    assert_eq!(
+        store
+            .read_moderation(&retained_moderation.space, 10)
+            .await
+            .expect("read"),
+        vec![retained_moderation]
+    );
+    assert_eq!(
+        store
+            .read_moderation(&other_space.space, 10)
+            .await
+            .expect("read"),
+        vec![other_space]
+    );
+    assert_eq!(
+        store
+            .prune_batch_before(100, 512)
+            .await
+            .expect("repeat prune"),
+        0
+    );
+}

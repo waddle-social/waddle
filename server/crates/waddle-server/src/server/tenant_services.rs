@@ -24,6 +24,8 @@
 //!
 //! The deployment-database outbox stores (notification candidates and
 //! outbox, call teardown, room effects) are here as well, drained per tenant.
+//! The shared call/moderation audit trail also lives here, with retention
+//! operating on the owning tenant's database only.
 //!
 //! Still on the deployment's shared objects: the room registry, the
 //! permission actor, VAPID keys, the Push Service store and its publish
@@ -40,6 +42,7 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 use crate::account_bindings::{AccountBindingStoreError, DatabaseAccountBindingStore};
+use crate::audit_trail::AuditTrailStore;
 use crate::call_binding::CallBindingStore;
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
@@ -124,6 +127,8 @@ pub struct TenantServices {
     pub call_teardown_outbox: Arc<CallTeardownOutboxStore>,
     /// Durable call incarnations and SFU provider generations of this tenant.
     pub call_bindings: CallBindingStore,
+    /// Immutable audit history, never shared with another tenant.
+    pub audit_trail: AuditTrailStore,
     /// Durable per-room mutation effects on the tenant database.
     pub room_effect_outbox: Arc<RoomEffectOutboxStore>,
     /// The tenant's ingress authority, on this database. Derived from the
@@ -181,11 +186,13 @@ impl TenantServices {
         let room_effect_outbox =
             Arc::new(RoomEffectOutboxStore::from_baseline_database(db.clone())?);
         let call_bindings = CallBindingStore::new(db.clone());
+        let audit_trail = AuditTrailStore::new(db.clone());
         Ok(Self {
             notification_outbox,
             call_teardown_outbox,
             call_bindings,
             room_effect_outbox,
+            audit_trail,
             mam_storage,
             db: Arc::new(DatabasePool::from_database(db)),
             sm_persistence,

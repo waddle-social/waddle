@@ -429,12 +429,51 @@ pub(crate) async fn clear_muji_presence_for_departure_bound(
     let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
         return WebhookEffectOutcome::Permanent("invalid_call_id");
     };
+    let durable_projection_current = || async {
+        // A provider-originated departure may have been accepted before
+        // the owning room actor became available. Revalidate its exact
+        // durable media admission before replaying the saved SID, never
+        // retarget the test to a newer binding or XMPP connection.
+        if session.is_some() || occupant.is_some() {
+            return Ok(true);
+        }
+        let (Some(manager), Some(binding_id), Some(sids)) = (
+            state.deps.app_state.call_binding_manager(),
+            binding_id,
+            observed_sids,
+        ) else {
+            return Ok(true);
+        };
+        let (Some(room_sid), Some(participant_sid)) =
+            (sids.room_sid.as_ref(), sids.participant_sid.as_ref())
+        else {
+            return Ok(true);
+        };
+        manager
+            .departure_projection_current(
+                &call_id,
+                binding_id,
+                &waddle_sfu::Identity::from_jid(full_jid.clone()),
+                room_sid,
+                participant_sid,
+                sids.media_generation,
+            )
+            .await
+    };
     let superseded = || {
         !binding_is_current(state, &call_id, binding_id)
             || session_superseded(state, room_jid, full_jid, session)
     };
     if superseded() {
         return WebhookEffectOutcome::Stale;
+    }
+    match durable_projection_current().await {
+        Ok(true) => {}
+        Ok(false) => return WebhookEffectOutcome::Stale,
+        Err(error) => {
+            warn!(%error, "failed to recheck durable departure projection");
+            return WebhookEffectOutcome::Retryable("call_participant_projection_failed");
+        }
     }
     debug!(
         room = %room_jid,
@@ -513,6 +552,14 @@ pub(crate) async fn clear_muji_presence_for_departure_bound(
     // update.
     if superseded() {
         return WebhookEffectOutcome::Stale;
+    }
+    match durable_projection_current().await {
+        Ok(true) => {}
+        Ok(false) => return WebhookEffectOutcome::Stale,
+        Err(error) => {
+            warn!(%error, "failed to recheck durable departure projection");
+            return WebhookEffectOutcome::Retryable("call_participant_projection_failed");
+        }
     }
     let clear = actor
         .ask(ClearMujiPresence {

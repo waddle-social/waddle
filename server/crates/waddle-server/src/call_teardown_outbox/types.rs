@@ -1,7 +1,8 @@
 use jid::{BareJid, FullJid};
 use thiserror::Error;
 use waddle_sfu::{
-    CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding, SfuError,
+    CallBindingId, CallGeneration, CallId, ParticipantRemovalCause, ParticipantSid, RoomSid,
+    SessionBinding, SfuError,
 };
 use waddle_xmpp::ownership::NodeIdentity;
 use waddle_xmpp_core::OccupancySessionGeneration;
@@ -74,19 +75,71 @@ impl CallTeardownProducingNode {
     }
 }
 
+/// A SID/generation-fenced retirement can be either authorized media
+/// displacement or cleanup of a confirmed voluntary departure. Provider
+/// execution is identical; the durable audit attribution is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetirementCause {
+    /// Historical intent did not persist which of the two causes applied.
+    Unattributed,
+    Displaced,
+    Departed,
+}
+
+/// The durable origin of an authorization recheck. A current non-occupant
+/// can be evicted for any recheck, but that does not prove a moderator acted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuthorizationRecheckCause {
+    Legacy,
+    VoiceConvergence,
+    Removal(ParticipantRemovalCause),
+    VoluntaryDeparture,
+}
+
+impl AuthorizationRecheckCause {
+    pub(super) const fn as_db_value(self) -> i64 {
+        match self {
+            Self::Legacy => 0,
+            Self::VoiceConvergence => 1,
+            Self::Removal(ParticipantRemovalCause::Moderation) => 2,
+            Self::Removal(ParticipantRemovalCause::AuthorizationRevoked) => 3,
+            Self::VoluntaryDeparture => 4,
+        }
+    }
+
+    pub(super) const fn from_db_value(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Legacy),
+            1 => Some(Self::VoiceConvergence),
+            2 => Some(Self::Removal(ParticipantRemovalCause::Moderation)),
+            3 => Some(Self::Removal(ParticipantRemovalCause::AuthorizationRevoked)),
+            4 => Some(Self::VoluntaryDeparture),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TeardownTarget {
     Participant {
         identity: FullJid,
         participant_sid: Option<ParticipantSid>,
     },
-    /// Retire one displaced media incarnation while its successor keeps the
-    /// same signaling identity. Successful authorized publication owns this
-    /// retirement. A captured SID or the intent's occupant generation fences
-    /// provider execution; later ownership changes do not discard it.
+    /// The same guarded participant teardown, with explicit provenance.
+    RemovedParticipant {
+        identity: FullJid,
+        participant_sid: Option<ParticipantSid>,
+        cause: ParticipantRemovalCause,
+    },
+    /// Retire one exact media incarnation without touching a successor's
+    /// signaling identity. The cause distinguishes an authorized displacement
+    /// from a confirmed voluntary departure. A captured SID or the intent's
+    /// occupant generation fences provider execution; later ownership
+    /// changes do not discard it.
     DisplacedParticipant {
         identity: FullJid,
         participant_sid: Option<ParticipantSid>,
+        cause: RetirementCause,
     },
     /// A membership or call-advertisement change could not reach its bound
     /// provider. Re-evaluate current authorization on the room owner before
@@ -94,6 +147,7 @@ pub enum TeardownTarget {
     MucAuthorizationRecheck {
         room_jid: BareJid,
         identity: FullJid,
+        cause: AuthorizationRecheckCause,
     },
     Room,
     MujiPresenceClear {
@@ -183,12 +237,22 @@ impl From<waddle_sfu::CallTeardownIntentLite> for CallTeardownIntent {
                 identity: identity.as_jid().clone(),
                 participant_sid,
             },
+            waddle_sfu::TeardownTargetLite::RemovedParticipant {
+                identity,
+                participant_sid,
+                cause,
+            } => TeardownTarget::RemovedParticipant {
+                identity: identity.as_jid().clone(),
+                participant_sid,
+                cause,
+            },
             waddle_sfu::TeardownTargetLite::DisplacedParticipant {
                 identity,
                 participant_sid,
             } => TeardownTarget::DisplacedParticipant {
                 identity: identity.as_jid().clone(),
                 participant_sid,
+                cause: RetirementCause::Displaced,
             },
             waddle_sfu::TeardownTargetLite::Room => TeardownTarget::Room,
         };
@@ -262,6 +326,7 @@ impl CallTeardownIntent {
             | TeardownTarget::MujiRoomSweep { room_jid, .. }
             | TeardownTarget::CallThreadEndRetry { room_jid, .. } => Some(room_jid.clone()),
             TeardownTarget::Participant { .. }
+            | TeardownTarget::RemovedParticipant { .. }
             | TeardownTarget::DisplacedParticipant { .. }
             | TeardownTarget::Room => {
                 // Muji uses the bare room JID verbatim as CallId. Raw 1:1
@@ -300,6 +365,8 @@ pub enum CallTeardownRetryReason {
     LiveKitExecutorUnavailable,
     LiveKitAdmin,
     LiveKitOccupied,
+    /// Missing/ambiguous media evidence for exact retirement is retryable.
+    LiveKitRetirementUncertain,
     Unknown,
 }
 
@@ -318,6 +385,7 @@ impl CallTeardownRetryReason {
             self,
             Self::LiveKitExecutorUnavailable
                 | Self::LiveKitAdmin
+                | Self::LiveKitRetirementUncertain
                 | Self::CallThreadEnd
                 | Self::MujiPresenceClearOnly
         )
@@ -331,6 +399,7 @@ impl CallTeardownRetryReason {
             Self::LiveKitExecutorUnavailable => "livekit_teardown_executor_unavailable",
             Self::LiveKitAdmin => "livekit_admin_retryable",
             Self::LiveKitOccupied => "livekit_room_occupied",
+            Self::LiveKitRetirementUncertain => "livekit_retirement_uncertain",
             Self::Unknown => "unknown",
         }
     }
@@ -343,6 +412,7 @@ impl CallTeardownRetryReason {
             "livekit_teardown_executor_unavailable" => Self::LiveKitExecutorUnavailable,
             "livekit_admin_retryable" => Self::LiveKitAdmin,
             "livekit_room_occupied" => Self::LiveKitOccupied,
+            "livekit_retirement_uncertain" => Self::LiveKitRetirementUncertain,
             _ => Self::Unknown,
         }
     }
@@ -411,6 +481,10 @@ pub struct CallTeardownQueueStats {
 pub enum CallTeardownOutboxError {
     #[error(transparent)]
     Database(#[from] DatabaseError),
+    #[error(transparent)]
+    BindingSettlement(#[from] crate::call_binding::CallBindingError),
+    #[error(transparent)]
+    Audit(#[from] crate::audit_trail::AuditTrailError),
     #[error(transparent)]
     Sfu(#[from] SfuError),
     #[error("the owning tenant teardown outbox is unavailable")]

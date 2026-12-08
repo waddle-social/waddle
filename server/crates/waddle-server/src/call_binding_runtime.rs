@@ -25,6 +25,10 @@ use waddle_xmpp_core::Stanza;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::{Action, Jingle, Reason, SessionId};
 
+use crate::audit_trail::{
+    AccountSubject, AuditActor, AuthorizedParticipant, CallParticipant, ParticipantLeaveReason,
+    ParticipantObservation, ParticipantSnapshot, RoomOccupant,
+};
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
     ProviderDescriptor, ProviderKind, ProviderState,
@@ -74,6 +78,8 @@ pub enum CallBindingManagerError {
     NoBinding,
     #[error("the accepted tenant configuration changed during call admission; retry")]
     ConfigurationChanged,
+    #[error("the authenticated participant belongs to no served account tenant")]
+    UnknownParticipantTenant,
     #[error("call binding runtime has been shut down")]
     Stopped,
 }
@@ -794,12 +800,97 @@ impl CallBindingManager {
         Ok(report)
     }
 
+    /// Snapshot the authenticated account subjects before issuing any media
+    /// credential. The participant's home and the database owner are
+    /// independent, even when both accounts are served by this deployment.
+    pub(crate) fn audit_subjects(
+        &self,
+        call_id: &CallId,
+        identities: &[Identity],
+        generation: Option<waddle_xmpp_core::OccupancySessionGeneration>,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+    ) -> Result<Vec<AuthorizedParticipant>, CallBindingManagerError> {
+        let state = self.state()?;
+        let resolver = &state.tenant_resolver;
+        let table = resolver.snapshot()?;
+        let owner = self
+            .active_owner(&state, &table, call_id)
+            .ok_or(CallBindingManagerError::UnknownOwner)?;
+        let room = match CallRoomOwner::parse(call_id.as_str()) {
+            Some(CallRoomOwner::MucRoom(room)) => Some(room),
+            Some(CallRoomOwner::Initiator(_)) => None,
+            None => return Err(CallBindingManagerError::UnknownOwner),
+        };
+        let tenants = table.served_tenants(&resolver.fallback_tenant());
+        identities
+            .iter()
+            .map(|identity| {
+                let account = identity.as_jid().to_bare();
+                let home = tenants
+                    .iter()
+                    .find(|tenant| tenant.xmpp_domain.as_str() == account.domain().as_str())
+                    .ok_or(CallBindingManagerError::UnknownParticipantTenant)?;
+                let room_occupant = room.as_ref().map(|room| RoomOccupant {
+                    room: room.clone(),
+                    occupant_id: waddle_xmpp::xep::xep0421::generate_occupant_id(
+                        &account,
+                        room,
+                        occupant_secret,
+                    ),
+                });
+                let account = AccountSubject {
+                    account,
+                    tenant: home.tenant_id.clone(),
+                    room_occupant,
+                };
+                let subject = if home.tenant_id == owner.tenant_id {
+                    CallParticipant::Member(account)
+                } else {
+                    CallParticipant::Visitor(account)
+                };
+                Ok(AuthorizedParticipant {
+                    identity: identity.clone(),
+                    generation: room.as_ref().and(generation),
+                    subject,
+                })
+            })
+            .collect()
+    }
+
+    fn audit_subject_is_current(
+        resolver: &TenantHostResolver,
+        owner: &TenantId,
+        subject: &CallParticipant,
+    ) -> bool {
+        let (account, is_member) = match subject {
+            CallParticipant::Member(account) => (account, true),
+            CallParticipant::Visitor(account) => (account, false),
+            // Guest credential issuance will supply its own grant authority.
+            CallParticipant::Guest(_) => return false,
+        };
+        resolver
+            .tenant_for_account_domain(account.account.domain().as_str())
+            .is_some_and(|home| {
+                home.xmpp_domain.as_str() == account.account.domain().as_str()
+                    && home.tenant_id == account.tenant
+                    && (home.tenant_id == *owner) == is_member
+            })
+    }
+
+    /// Fixture setup uses an explicit service actor and still commits audit.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn admit(
         &self,
         call_id: &CallId,
         allow_new: bool,
     ) -> Result<CallBinding, CallBindingManagerError> {
-        self.admit_for_participants(call_id, allow_new, &[]).await
+        self.admit_for_participants(
+            call_id,
+            allow_new,
+            &[],
+            &AuditActor::Service(crate::audit_trail::AuditService::SignalingCleanup),
+        )
+        .await
     }
 
     pub(crate) async fn admit_for_participants(
@@ -807,6 +898,7 @@ impl CallBindingManager {
         call_id: &CallId,
         allow_new: bool,
         identities: &[Identity],
+        starter: &AuditActor,
     ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
@@ -817,12 +909,17 @@ impl CallBindingManager {
         let entry = self.entry(&state, &tenant)?;
         self.sync_selection(resolver, &table, &tenant, &entry)
             .await?;
+        if let AuditActor::Participant(subject) = starter {
+            if !Self::audit_subject_is_current(resolver, &tenant.tenant_id, subject) {
+                return Err(CallBindingManagerError::ConfigurationChanged);
+            }
+        }
         let admit = || async {
             let now = crate::time::now_ms();
             if allow_new {
                 entry
                     .authority
-                    .bind_authorized_for_participants(call_id, now, identities)
+                    .bind_authorized_with_actor(call_id, now, identities, starter)
                     .await
                     .map(Some)
             } else {
@@ -892,32 +989,29 @@ impl CallBindingManager {
     /// tenant database transaction, not only a process-local router lock.
     /// An end/rebind on another replica cannot overtake these events before
     /// they are committed and returned to signaling.
-    pub async fn publish<T: Send>(
-        &self,
-        call_id: &CallId,
-        binding_id: BindingId,
-        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send,
-    ) -> Result<Option<T>, CallBindingManagerError> {
-        self.publish_for_participants(call_id, binding_id, &[], apply)
-            .await
-    }
-
     pub(crate) async fn publish_for_participants<T: Send>(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
         identities: &[Identity],
+        subjects: &[AuthorizedParticipant],
         apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send,
     ) -> Result<Option<T>, CallBindingManagerError> {
         let state = self.state()?;
-        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        let (tenant_id, entry) = self.entry_for_existing(&state, call_id)?;
+        if subjects.iter().any(|admission| {
+            !Self::audit_subject_is_current(&state.tenant_resolver, &tenant_id, &admission.subject)
+        }) {
+            return Err(CallBindingManagerError::ConfigurationChanged);
+        }
         Ok(entry
             .authority
-            .publish_for_participants(
+            .publish_for_participants_with_subjects(
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
                 identities,
+                subjects,
                 || {
                     self.router
                         .with_binding_service(call_id, binding_id, apply)
@@ -991,6 +1085,19 @@ impl CallBindingManager {
             .await?)
     }
 
+    pub(crate) async fn execute_removal(
+        &self,
+        intent: &waddle_sfu::CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+    ) -> Result<waddle_sfu::TeardownExecution, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &intent.call_id)?;
+        Ok(entry
+            .authority
+            .execute_removal_for_intent(intent, intent_id)
+            .await?)
+    }
+
     /// Recheck the host's current occupant authorization after claiming the
     /// identity-scoped durable provider reservation, before any admin RPC.
     pub(crate) async fn execute_teardown_rechecked(
@@ -1007,20 +1114,6 @@ impl CallBindingManager {
             .await?)
     }
 
-    pub(crate) async fn settle_abandoned_teardown(
-        &self,
-        call_id: &CallId,
-        id: BindingId,
-        intent_id: &CallTeardownIntentId,
-    ) -> Result<bool, CallBindingManagerError> {
-        let state = self.state()?;
-        let (_, entry) = self.entry_for_existing(&state, call_id)?;
-        Ok(entry
-            .authority
-            .settle_abandoned_teardown(call_id, id, intent_id)
-            .await?)
-    }
-
     pub async fn end_confirmed(
         &self,
         binding: &CallBinding,
@@ -1031,6 +1124,48 @@ impl CallBindingManager {
         Ok(entry
             .authority
             .end_confirmed(binding, crate::time::now_ms(), reason)
+            .await?)
+    }
+
+    pub(crate) async fn observe_participant_joined(
+        &self,
+        binding: &CallBinding,
+        identity: &Identity,
+        evidence: &waddle_sfu::ObservedCallSids,
+    ) -> Result<ParticipantObservation, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry
+            .authority
+            .observe_participant_joined(
+                &binding.call_id,
+                binding.id,
+                identity,
+                evidence,
+                crate::time::now_ms(),
+            )
+            .await?)
+    }
+
+    pub(crate) async fn observe_participant_left(
+        &self,
+        binding: &CallBinding,
+        identity: &Identity,
+        evidence: &waddle_sfu::ObservedCallSids,
+        reason: ParticipantLeaveReason,
+    ) -> Result<ParticipantObservation, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry
+            .authority
+            .observe_participant_left(
+                &binding.call_id,
+                binding.id,
+                identity,
+                evidence,
+                crate::time::now_ms(),
+                reason,
+            )
             .await?)
     }
 
@@ -1048,23 +1183,62 @@ impl CallBindingManager {
             .await?)
     }
 
-    pub async fn end_observed_room(
+    pub(crate) async fn departure_projection_current(
         &self,
         call_id: &CallId,
-        binding_id: BindingId,
+        id: BindingId,
+        identity: &Identity,
         room_sid: &RoomSid,
-        expected_last_admitted_at_ms: i64,
+        participant_sid: &waddle_sfu::ParticipantSid,
+        signed_generation: Option<waddle_xmpp_core::OccupancySessionGeneration>,
     ) -> Result<bool, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, call_id)?;
         Ok(entry
             .authority
-            .end_observed_room(
+            .departure_projection_current(
+                call_id,
+                id,
+                identity,
+                room_sid,
+                participant_sid,
+                signed_generation,
+            )
+            .await?)
+    }
+
+    pub(crate) async fn participant_snapshot_for_call(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+    ) -> Result<Option<ParticipantSnapshot>, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok(entry
+            .authority
+            .participant_snapshot_for_call(call_id, binding_id)
+            .await?)
+    }
+
+    pub(crate) async fn end_observed_room(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+        room_sid: &RoomSid,
+        expected_last_admitted_at_ms: i64,
+        snapshot: &ParticipantSnapshot,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok(entry
+            .authority
+            .end_observed_room_with_snapshot(
                 call_id,
                 binding_id,
                 room_sid,
                 expected_last_admitted_at_ms,
                 crate::time::now_ms(),
+                snapshot,
             )
             .await?)
     }

@@ -481,6 +481,47 @@ async fn refuses_tables_the_catalog_does_not_name() {
 }
 
 #[tokio::test]
+async fn refuses_audit_rows_in_the_legacy_source_even_with_a_fallback_tenant() {
+    let (dir, mut options) = fixture().await;
+    let conn = open_file(&dir.path().join("control.db")).await;
+    exec(
+        &conn,
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+         VALUES ('r1', 10, 'call', 'policy_changed', '{}', 'correlation')",
+    )
+    .await;
+    drop(conn);
+    options.unattributed_tenant = Some("a.example".to_owned());
+    let refused = migrate(&options).await.expect_err("unexpected audit rows");
+    assert!(matches!(&refused, MigrateError::Refused(reason) if reason.contains("audit_records")));
+    assert!(!options.data_dir.exists());
+}
+
+#[tokio::test]
+async fn a_destination_holding_only_audit_rows_is_not_empty() {
+    let (_dir, options) = fixture().await;
+    std::fs::create_dir_all(&options.data_dir).expect("data directory");
+    let path = options.data_dir.join("a.example.db");
+    build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("destination template");
+    let db = open_tenant(&options, "a.example").await;
+    db.execute(
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+         VALUES ('r1', 10, 'call', 'policy_changed', '{}', 'correlation')",
+        Vec::<Value>::new(),
+    )
+    .await
+    .expect("audit record");
+    db.close().await.expect("close destination");
+    let refused = migrate(&options).await.expect_err("nonempty destination");
+    assert!(matches!(&refused, MigrateError::Refused(reason) if reason.contains("audit_records")));
+    let db = open_tenant(&options, "a.example").await;
+    assert_eq!(count(&db, "audit_records").await, 1);
+    db.close().await.expect("close destination");
+}
+
+#[tokio::test]
 async fn refuses_sfu_provider_rows_in_the_legacy_source_even_with_fallback() {
     let (dir, mut options) = fixture().await;
     let conn = open_file(&dir.path().join("control.db")).await;

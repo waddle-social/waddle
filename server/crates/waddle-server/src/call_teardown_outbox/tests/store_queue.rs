@@ -16,6 +16,100 @@ async fn store_with_db(name: &str) -> (Database, CallTeardownOutboxStore) {
 }
 
 #[tokio::test]
+async fn authorization_causes_round_trip_and_deduplicate_independently() {
+    use crate::call_teardown_outbox::AuthorizationRecheckCause;
+    use waddle_sfu::ParticipantRemovalCause;
+
+    let store = store("call-teardown-authorization-provenance").await;
+    let mut intent = participant_intent();
+    let ordinary = intent.clone();
+    let ordinary_id = store.enqueue(ordinary).await.expect("ordinary");
+    let TeardownTarget::Participant {
+        identity,
+        participant_sid,
+    } = intent.target
+    else {
+        panic!("fixture uses participant removal");
+    };
+    intent.target = TeardownTarget::RemovedParticipant {
+        identity: identity.clone(),
+        participant_sid: participant_sid.clone(),
+        cause: ParticipantRemovalCause::Moderation,
+    };
+    let moderated_id = store.enqueue(intent.clone()).await.expect("moderation");
+    assert_ne!(moderated_id, ordinary_id);
+    assert_eq!(
+        store.enqueue(intent.clone()).await.expect("dedupe"),
+        moderated_id
+    );
+    assert_eq!(
+        store
+            .find(&moderated_id)
+            .await
+            .expect("lookup")
+            .expect("row")
+            .intent,
+        intent
+    );
+    intent.target = TeardownTarget::RemovedParticipant {
+        identity: identity.clone(),
+        participant_sid,
+        cause: ParticipantRemovalCause::AuthorizationRevoked,
+    };
+    let revoked_id = store
+        .enqueue(intent.clone())
+        .await
+        .expect("stale authorization");
+    assert_ne!(revoked_id, moderated_id);
+    assert_eq!(
+        store
+            .find(&revoked_id)
+            .await
+            .expect("lookup")
+            .expect("row")
+            .intent,
+        intent
+    );
+
+    let room: BareJid = "recheck@muc.example.test".parse().expect("room");
+    intent.call_id = CallId::try_new(room.to_string()).expect("call");
+    intent.target = TeardownTarget::MucAuthorizationRecheck {
+        room_jid: room.clone(),
+        identity: identity.clone(),
+        cause: AuthorizationRecheckCause::VoiceConvergence,
+    };
+    let voice_id = store.enqueue(intent.clone()).await.expect("voice");
+    assert_eq!(
+        store
+            .find(&voice_id)
+            .await
+            .expect("lookup")
+            .expect("row")
+            .intent,
+        intent
+    );
+    intent.target = TeardownTarget::MucAuthorizationRecheck {
+        room_jid: room,
+        identity,
+        cause: AuthorizationRecheckCause::Removal(ParticipantRemovalCause::Moderation),
+    };
+    let kick_id = store
+        .enqueue(intent.clone())
+        .await
+        .expect("moderation recheck");
+    assert_ne!(voice_id, kick_id);
+    assert_eq!(
+        store
+            .find(&kick_id)
+            .await
+            .expect("lookup")
+            .expect("row")
+            .intent,
+        intent
+    );
+}
+
+#[tokio::test]
 async fn enqueue_claim_and_complete_round_trip() {
     let store = store("call-teardown-round-trip").await;
     let intent_id = store.enqueue(participant_intent()).await.unwrap();
@@ -762,6 +856,7 @@ async fn dormant_terminal_sweeps_cannot_starve_regular_teardowns() {
                     target: TeardownTarget::MucAuthorizationRecheck {
                         room_jid: room,
                         identity: FullJid::from_str("alice@example.test/device").expect("identity"),
+                        cause: crate::call_teardown_outbox::AuthorizationRecheckCause::Legacy,
                     },
                     generation: None,
                     occupant: None,

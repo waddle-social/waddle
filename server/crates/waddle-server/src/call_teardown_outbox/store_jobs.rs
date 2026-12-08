@@ -5,9 +5,14 @@ use super::store::{
 use super::store_rows::decode_job;
 use super::CallTeardownOutboxError;
 use super::{
-    CallTeardownJob, CallTeardownLastError, CallTeardownOutboxStore, CallTeardownRetryOutcome,
-    CallTeardownRetryReason, CallTeardownStatus, ClaimToken, CLAIM_TIMEOUT_MS, MAX_ATTEMPTS,
+    CallTeardownIntentId, CallTeardownJob, CallTeardownLastError, CallTeardownOutboxStore,
+    CallTeardownRetryOutcome, CallTeardownRetryReason, CallTeardownStatus, ClaimToken,
+    CLAIM_TIMEOUT_MS, MAX_ATTEMPTS,
 };
+use crate::audit_trail::AuditTrailStore;
+use crate::call_binding::CallBindingStore;
+use crate::db::Transaction;
+use waddle_sfu::CallBindingId;
 
 // Terminal actor-only sweeps and authorization rechecks can remain deferred until a dormant room
 // acquires an owner again. Reserve a separate share of every batch for
@@ -19,6 +24,50 @@ const DEFERRED_ROOM_WORK: &str =
     "(action='recheck_muc_authorization' OR (action='muji_room_sweep' AND binding_id IS NOT NULL AND expected_admission_ms IS NOT NULL))";
 
 impl CallTeardownOutboxStore {
+    /// Settle only this exact provider operation after its conservative
+    /// quarantine. A still-live token and its removal marker remain a
+    /// durable obligation, even if the queue job has become terminal.
+    pub(super) async fn settle_exact_operation(
+        tx: &mut Transaction<'_>,
+        binding_id: CallBindingId,
+        intent_id: &CallTeardownIntentId,
+        now_ms: i64,
+    ) -> Result<(), CallTeardownOutboxError> {
+        if CallBindingStore::settle_abandoned_operation(tx, binding_id, intent_id, now_ms).await? {
+            AuditTrailStore::clear_participant_removal(tx, binding_id, intent_id).await?;
+        }
+        Ok(())
+    }
+
+    /// Read binding custody from the exact persisted queue row, not a
+    /// possibly stale caller snapshot. Called only after its claim CAS
+    /// succeeds in the same write transaction.
+    async fn settle_job_operation(
+        tx: &mut Transaction<'_>,
+        intent_id: &CallTeardownIntentId,
+        now_ms: i64,
+    ) -> Result<(), CallTeardownOutboxError> {
+        let binding_id = {
+            let mut rows = tx
+                .query(
+                    "SELECT binding_id FROM call_teardown_outbox WHERE intent_id=?",
+                    crate::db_params![intent_id.as_str()],
+                )
+                .await?;
+            let Some(row) = rows.next().await? else {
+                return Ok(());
+            };
+            row.get::<Option<String>>(0)?
+        };
+        let Some(binding_id) = binding_id else {
+            return Ok(());
+        };
+        let binding_id = uuid::Uuid::parse_str(&binding_id)
+            .map(CallBindingId::from_uuid)
+            .map_err(|_| CallTeardownOutboxError::InvalidBindingId(binding_id))?;
+        Self::settle_exact_operation(tx, binding_id, intent_id, now_ms).await
+    }
+
     pub async fn claim_due(
         &self,
         batch_size: usize,
@@ -177,8 +226,8 @@ impl CallTeardownOutboxStore {
         job: &CallTeardownJob,
         now_ms: i64,
     ) -> Result<bool, CallTeardownOutboxError> {
-        let connection = self.db.guard().await?;
-        let affected = connection
+        let mut tx = self.db.begin_immediate().await?;
+        let affected = tx
             .execute(
                 "UPDATE call_teardown_outbox \
                  SET status = ?, last_error = NULL, next_attempt_at_ms = NULL, \
@@ -193,6 +242,10 @@ impl CallTeardownOutboxStore {
                 ],
             )
             .await?;
+        if affected == 1 {
+            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
+        }
+        tx.commit().await?;
         Ok(affected == 1)
     }
 
@@ -211,9 +264,28 @@ impl CallTeardownOutboxStore {
         job: &CallTeardownJob,
         now_ms: i64,
     ) -> Result<bool, CallTeardownOutboxError> {
+        self.release_claim_inner(job, now_ms, false).await
+    }
+
+    /// Abandon an operation that no longer has local owner/producer custody,
+    /// without discarding a genuinely uncertain provider reservation.
+    pub(super) async fn release_abandoned_claim_at(
+        &self,
+        job: &CallTeardownJob,
+        now_ms: i64,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        self.release_claim_inner(job, now_ms, true).await
+    }
+
+    async fn release_claim_inner(
+        &self,
+        job: &CallTeardownJob,
+        now_ms: i64,
+        abandoned: bool,
+    ) -> Result<bool, CallTeardownOutboxError> {
         let next_attempt_at_ms = now_ms.saturating_add(OWNERSHIP_RETRY_DELAY_MS);
-        let connection = self.db.guard().await?;
-        let affected = connection
+        let mut tx = self.db.begin_immediate().await?;
+        let affected = tx
             .execute(
                 "UPDATE call_teardown_outbox \
                  SET status = ?, next_attempt_at_ms = ?, claimed_at_ms = NULL, \
@@ -229,6 +301,10 @@ impl CallTeardownOutboxStore {
                 ],
             )
             .await?;
+        if affected == 1 && abandoned {
+            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
+        }
+        tx.commit().await?;
         Ok(affected == 1)
     }
 
@@ -273,8 +349,8 @@ impl CallTeardownOutboxStore {
         error: CallTeardownLastError,
         now_ms: i64,
     ) -> Result<bool, CallTeardownOutboxError> {
-        let connection = self.db.guard().await?;
-        let affected = connection
+        let mut tx = self.db.begin_immediate().await?;
+        let affected = tx
             .execute(
                 "UPDATE call_teardown_outbox \
                  SET status = ?, last_error = ?, next_attempt_at_ms = NULL, \
@@ -290,6 +366,10 @@ impl CallTeardownOutboxStore {
                 ],
             )
             .await?;
+        if affected == 1 {
+            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
+        }
+        tx.commit().await?;
         Ok(affected == 1)
     }
 
@@ -313,8 +393,8 @@ impl CallTeardownOutboxStore {
         let status = if failed { STATUS_FAILED } else { STATUS_QUEUED };
         let next_attempt_at_ms =
             (!failed).then(|| now_ms.saturating_add(super::retry_delay_ms(attempt_count)));
-        let connection = self.db.guard().await?;
-        let affected = connection
+        let mut tx = self.db.begin_immediate().await?;
+        let affected = tx
             .execute(
                 "UPDATE call_teardown_outbox \
                  SET status = ?, attempt_count = ?, last_error = ?, \
@@ -334,8 +414,13 @@ impl CallTeardownOutboxStore {
             )
             .await?;
         if affected == 0 {
+            tx.rollback().await?;
             return Ok(CallTeardownRetryOutcome::ClaimLost);
         }
+        if failed {
+            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
+        }
+        tx.commit().await?;
         if failed {
             Ok(CallTeardownRetryOutcome::Failed { attempt_count })
         } else {

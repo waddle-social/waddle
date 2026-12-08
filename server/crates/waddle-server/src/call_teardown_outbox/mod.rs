@@ -29,9 +29,10 @@ pub use store::{
 };
 pub use types::CallTeardownOutboxError;
 pub use types::{
-    CallTeardownIntent, CallTeardownIntentId, CallTeardownJob, CallTeardownLastError,
-    CallTeardownProducingNode, CallTeardownQueueStats, CallTeardownRetryOutcome,
-    CallTeardownRetryReason, CallTeardownStatus, ClaimToken, TeardownTarget,
+    AuthorizationRecheckCause, CallTeardownIntent, CallTeardownIntentId, CallTeardownJob,
+    CallTeardownLastError, CallTeardownProducingNode, CallTeardownQueueStats,
+    CallTeardownRetryOutcome, CallTeardownRetryReason, CallTeardownStatus, ClaimToken,
+    RetirementCause, TeardownTarget,
 };
 
 #[cfg(test)]

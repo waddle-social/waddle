@@ -530,6 +530,18 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         let forced = matches!(key, ProviderOperationKey::Drain);
+        if let ProviderOperationKey::Teardown { intent_id, .. } = key {
+            // The durable job is the authority for ordinary provider work.
+            // A terminal/missing job must never claim a new provider operation
+            // or keep an abandoned removal marker eligible.
+            let mut jobs = tx.query(
+                "SELECT 1 FROM call_teardown_outbox j JOIN call_sfu_bindings b ON b.binding_id=j.binding_id AND b.call_id=j.call_id WHERE j.intent_id=? AND j.binding_id=? AND j.status IN ('queued','in-progress') AND j.identity IS ? AND j.action IN ('remove_participant','retire_displaced_participant','recheck_muc_authorization','delete_room')",
+                crate::db_params![intent_id.as_str(), binding_id.to_string(), key.participant_identity()],
+            ).await?;
+            if jobs.next().await?.is_none() {
+                return Ok(None);
+            }
+        }
         // Ordinary work may reclaim only its own abandoned reservation.
         // A forced drain may take over settled ordinary work because the
         // irreversible ending transition refuses further ordinary work.
@@ -555,6 +567,22 @@ impl CallBindingStore {
         PROVIDER_SETTLEMENT_MS
             .saturating_mul(1_i64 << attempt.saturating_sub(1).min(3))
             .min(600_000)
+    }
+
+    /// Check an exact operation reservation before accepting a durable
+    /// removal decision in the same writer transaction.
+    pub(crate) async fn owns_provider_operation(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        claim: ProviderOperationClaim,
+    ) -> Result<bool, CallBindingError> {
+        let mut rows = tx
+            .query(
+                "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL AND provider_operation_token=?",
+                crate::db_params![binding_id.to_string(), claim.token.to_string()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
     }
 
     /// Release only a definitively completed reservation. The write can be

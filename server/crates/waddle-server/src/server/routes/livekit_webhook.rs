@@ -19,6 +19,7 @@
 //! [`waddle_sfu::verify_webhook_signature`]; this module composes
 //! that with the MUC dispatch + SFU registry teardown.
 
+use crate::audit_trail::{ParticipantLeaveReason, ParticipantObservation};
 use crate::call_binding::CallBinding;
 use crate::call_binding_runtime::CallBindingManagerError;
 use crate::call_teardown_outbox::CallTeardownIntent;
@@ -461,9 +462,11 @@ async fn livekit_webhook_handler(
         WebhookEffectOutcome::Stale
     } else {
         match &event {
-            LiveKitWebhookEvent::ParticipantLeft(env)
-            | LiveKitWebhookEvent::ParticipantConnectionAborted(env) => {
-                process_participant_left(&state, env, bound.as_ref()).await
+            LiveKitWebhookEvent::ParticipantLeft(env) => {
+                process_participant_left(&state, env, bound.as_ref(), true).await
+            }
+            LiveKitWebhookEvent::ParticipantConnectionAborted(env) => {
+                process_participant_left(&state, env, bound.as_ref(), false).await
             }
             LiveKitWebhookEvent::RoomFinished(env) if bound.is_some() => match bound.as_ref() {
                 Some(binding) => process_bound_room_finished(&state, env, binding).await,
@@ -618,39 +621,65 @@ async fn process_participant_joined(
     binding: Option<&CallBinding>,
     call_id_field: &str,
 ) -> WebhookEffectOutcome {
+    let observed_sids = observed_sids_for_participant(env);
+    let mut reassert_only = false;
     if let (Some(binding), Some(manager)) = (binding, state.deps.app_state.call_binding_manager()) {
-        let Some(room_sid) = env.room.sid.as_ref() else {
+        if env.room.sid.is_none() {
             return WebhookEffectOutcome::Retryable("missing_room_sid");
+        }
+        let Ok(full_jid) = env.participant.identity.parse::<FullJid>() else {
+            return WebhookEffectOutcome::Permanent("invalid_participant_jid");
         };
+        let identity = waddle_sfu::Identity::from_jid(full_jid);
+        // The exact provider observation is accepted by the owning tenant's
+        // writer before any in-memory projection or acknowledged delivery.
+        // An audit write failure leaves the durable observation unapplied.
         match manager
-            .observe_room(&binding.call_id, binding.id, room_sid)
+            .observe_participant_joined(binding, &identity, &observed_sids)
             .await
         {
-            Ok(true) => {}
-            Ok(false) => {
-                // The provider may recreate its room without changing this
-                // durable call binding. Do not overwrite the original SID
-                // proof with a delayed event; an exact still-active binding
-                // may still enforce grants for its verified participant.
+            Ok(ParticipantObservation::Applied | ParticipantObservation::Duplicate) => {}
+            Ok(ParticipantObservation::Ambiguous) => {
+                // Older provider envelopes can omit event time. Preserve the
+                // existing SID-fenced registry and grant handling without
+                // accepting an unproven ordering in the durable trail;
+                // the definitive provider snapshot resolves it on reconciliation.
+            }
+            Ok(ParticipantObservation::MissingAdmission) => {
+                // A pre-migration credential has no durable subject. Keep
+                // authorization and cleanup behavior but do not invent one.
+            }
+            Ok(ParticipantObservation::Stale | ParticipantObservation::HistoricalDeparture) => {
+                // Do not repopulate the registry from a durable tombstone,
+                // but a verified current room may still contain a stale
+                // credential. Reassert current grants without treating it
+                // as a new accepted join.
                 match manager.resolve_existing(&binding.call_id).await {
                     Ok(Some(current))
                         if current.id == binding.id
-                            && current.termination_requested_at_ms.is_none() => {}
+                            && current.termination_requested_at_ms.is_none() =>
+                    {
+                        reassert_only = true;
+                    }
                     Ok(_) => return WebhookEffectOutcome::Stale,
                     Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
                 }
             }
             Err(error) => {
-                warn!(call_id = %binding.call_id, %error, "failed to persist exact observed SFU room");
-                return WebhookEffectOutcome::Retryable("call_binding_observation_failed");
+                warn!(call_id = %binding.call_id, %error, "failed to persist participant join");
+                return WebhookEffectOutcome::Retryable("call_participant_observation_failed");
             }
         }
         if manager.router().binding_id(&binding.call_id) != Some(binding.id) {
             return WebhookEffectOutcome::Stale;
         }
     }
-    let observed_sids = observed_sids_for_participant(env);
-    match register_participant_from_join(state, env, &observed_sids) {
+    let disposition = if reassert_only {
+        SidObservationDisposition::Applied
+    } else {
+        register_participant_from_join(state, env, &observed_sids)
+    };
+    match disposition {
         SidObservationDisposition::RoomRotationPending => {
             WebhookEffectOutcome::Retryable("room_sid_rotation_pending")
         }
@@ -804,6 +833,14 @@ async fn process_bound_room_finished(
     {
         return WebhookEffectOutcome::Stale;
     }
+    let snapshot = match manager
+        .participant_snapshot_for_call(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return WebhookEffectOutcome::Stale,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_participant_snapshot_failed"),
+    };
     match provider
         .teardown_executor
         .confirm_room_absent(&binding.call_id, binding.id)
@@ -832,6 +869,7 @@ async fn process_bound_room_finished(
             binding.id,
             room_sid,
             binding.last_admitted_at_ms,
+            &snapshot,
         )
         .await
     {
@@ -1055,8 +1093,47 @@ async fn process_participant_left(
     state: &WebSocketState,
     env: &ParticipantEnvelope,
     binding: Option<&CallBinding>,
+    connected: bool,
 ) -> WebhookEffectOutcome {
     let observed_sids = observed_sids_for_participant(env);
+    if let (Some(binding), Some(manager)) = (
+        binding.filter(|_| connected),
+        state.deps.app_state.call_binding_manager(),
+    ) {
+        let Ok(full_jid) = env.participant.identity.parse::<FullJid>() else {
+            return WebhookEffectOutcome::Permanent("invalid_participant_jid");
+        };
+        let identity = waddle_sfu::Identity::from_jid(full_jid);
+        // Connection-aborted events do not prove media participation.
+        // Duplicate observations can still retry the projection cleanup.
+        match manager
+            .observe_participant_left(
+                binding,
+                &identity,
+                &observed_sids,
+                ParticipantLeaveReason::Left,
+            )
+            .await
+        {
+            Ok(
+                ParticipantObservation::Applied
+                | ParticipantObservation::Duplicate
+                | ParticipantObservation::MissingAdmission
+                | ParticipantObservation::Ambiguous,
+            ) => {}
+            Ok(ParticipantObservation::Stale | ParticipantObservation::HistoricalDeparture) => {
+                // The durable authority rejected this observation or accepted it only as historical audit evidence.
+                // A replica's process-local registry may not know the
+                // current media incarnation. Do not let a stale receipt
+                // mutate either registry or room state, or end a call.
+                return WebhookEffectOutcome::Stale;
+            }
+            Err(error) => {
+                warn!(call_id = %binding.call_id, %error, "failed to persist participant departure");
+                return WebhookEffectOutcome::Retryable("call_participant_observation_failed");
+            }
+        }
+    }
     let outcome = process_participant_left_for_identity_bound(
         state,
         &env.room.name,
@@ -1078,17 +1155,20 @@ async fn process_participant_left(
     // A participant departure can also prove a natural end when the
     // exact observed provider room has already disappeared. Never infer
     // that from an empty local registry or a stale departure alone.
+    let binding = match manager.resolve_existing(&binding.call_id).await {
+        Ok(Some(current))
+            if current.id == binding.id
+                && current.last_admitted_at_ms == binding.last_admitted_at_ms =>
+        {
+            current
+        }
+        Ok(_) => return outcome,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+    };
     if binding.observed_room_sid.as_ref() != Some(room_sid)
         || !event_after_admission(env.created_at, binding.last_admitted_at_ms)
     {
         return outcome;
-    }
-    match manager.resolve_existing(&binding.call_id).await {
-        Ok(Some(current))
-            if current.id == binding.id
-                && current.last_admitted_at_ms == binding.last_admitted_at_ms => {}
-        Ok(_) => return outcome,
-        Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
     }
     let Some(provider) = manager.router().bound_sfu(&binding.call_id, binding.id) else {
         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
@@ -1100,6 +1180,14 @@ async fn process_participant_left(
     {
         return outcome;
     }
+    let snapshot = match manager
+        .participant_snapshot_for_call(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return outcome,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_participant_snapshot_failed"),
+    };
     match provider
         .teardown_executor
         .confirm_room_absent(&binding.call_id, binding.id)
@@ -1125,6 +1213,7 @@ async fn process_participant_left(
             binding.id,
             room_sid,
             binding.last_admitted_at_ms,
+            &snapshot,
         )
         .await
     {
@@ -1279,6 +1368,10 @@ async fn process_participant_left_for_identity_bound(
             &full_jid,
             DepartureEvidence {
                 observed_sids,
+                // The durable admission outcome already excludes historical
+                // media. The current provider admission may survive an XMPP
+                // reload, so use provider SID evidence rather than assuming
+                // the XMPP occupancy generation is still the same.
                 occupant: None,
                 unbound: waddle_sfu::UnboundOccupantPolicy::Keep,
                 session: None,

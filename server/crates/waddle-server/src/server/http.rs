@@ -674,6 +674,7 @@ fn promote_to_serving_and_spawn_janitors(websocket_state: &Arc<WebSocketState>) 
     spawn_pending_delivery_claim_janitor(websocket_state);
     spawn_notification_outbox_janitor(websocket_state);
     spawn_call_teardown_outbox_janitor(websocket_state);
+    crate::server::audit_retention::spawn(websocket_state);
     spawn_room_effect_outbox_janitor(websocket_state);
     spawn_push_service_publish_job_janitor(websocket_state);
     spawn_auth_state_janitor(websocket_state);

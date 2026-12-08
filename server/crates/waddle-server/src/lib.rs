@@ -9,6 +9,7 @@ pub mod account_bindings;
 pub mod account_coordinator;
 pub mod actor_telemetry;
 pub mod admin;
+pub mod audit_trail;
 pub mod auth;
 pub mod call_binding;
 pub mod call_binding_authority;

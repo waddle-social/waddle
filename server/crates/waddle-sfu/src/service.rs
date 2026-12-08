@@ -7,8 +7,8 @@ use super::SfuError;
 use super::{ApiSecret, WebsocketUrl};
 use super::{
     CallBindingId, CallId, CallTeardownIntentLite, Identity, MediaCapabilities, ObservedCallSids,
-    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
-    TeardownDisposition,
+    ParticipantRemovalCause, SessionBinding, SessionScopedTeardown, SidObservationDirection,
+    SidObservationDisposition, TeardownDisposition,
 };
 use super::{JoinToken, Jti};
 use super::{TurnCredential, TurnEndpoint, TurnHost};
@@ -80,7 +80,8 @@ impl ParticipantRegistrationExpectation {
     }
 }
 
-/// A displaced-media obligation that has not yet completed durable persistence.
+/// An exact media retirement or removal obligation that has not yet completed
+/// durable persistence.
 /// The opaque receipt prevents an older persistence acknowledgement from
 /// removing a newer report of the same intent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,17 @@ pub trait SfuService: Send + Sync + 'static {
     /// Snapshot unpersisted takeover obligations, including work currently
     /// being persisted by a background sink. Reading never consumes them.
     fn pending_media_retirements(
+        &self,
+        _call_id: &CallId,
+        _identity: &Identity,
+    ) -> Vec<PendingMediaRetirement> {
+        Vec::new()
+    }
+
+    /// Snapshot explicit authorization removals not yet durably persisted.
+    /// A room-effect producer retains its source row until these exact
+    /// receipts have committed.
+    fn pending_participant_removals(
         &self,
         _call_id: &CallId,
         _identity: &Identity,
@@ -453,6 +465,18 @@ pub trait SfuService: Send + Sync + 'static {
         identity: &Identity,
         observed_sids: Option<&ObservedCallSids>,
     ) -> TeardownDisposition;
+
+    /// Same immediate unregister and provider fences, but preserve the
+    /// explicit authorization cause through the durable teardown reporter.
+    fn unregister_call_participant_for_removal(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        observed_sids: Option<&ObservedCallSids>,
+        _cause: ParticipantRemovalCause,
+    ) -> TeardownDisposition {
+        self.unregister_call_participant(call_id, identity, observed_sids)
+    }
 
     /// Targeted revocation of ONE issued JWT for the pair (#1444):
     /// moves `jti` into the revocation set without touching the

@@ -1,5 +1,5 @@
-//! Turso 0.8.4 WAL-mode v1 schema compatibility spike for Waddle's
-//! `server/crates/waddle-tenancy/sql/tenant_baseline.sql` schema, 10 triggers,
+//! Turso 0.8.4 WAL-mode compatibility spike for Waddle's current tenant
+//! baseline schema and its declared triggers,
 //! MAM full-text search (`GLOB` vs SQLite `FTS5` vs Turso native `USING fts`),
 //! `CAST(unixepoch('subsec') * 1000 AS INTEGER)` monotonicity, and WAL
 //! checkpoint / cacheflush behavior.
@@ -73,9 +73,14 @@ async fn test_wal_mode_baseline_schema_and_checkpoint_probe() {
         "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
     )
     .await;
+    let declared_triggers = BASELINE_SQL
+        .lines()
+        .filter(|line| line.trim_start().starts_with("CREATE TRIGGER "))
+        .count();
     assert_eq!(
-        trigger_count, 10,
-        "all 10 v1 triggers must be registered in sqlite_master"
+        trigger_count,
+        i64::try_from(declared_triggers).expect("trigger count fits i64"),
+        "every trigger declared in the current baseline must be registered in sqlite_master"
     );
 
     let epoch = query_i64(
