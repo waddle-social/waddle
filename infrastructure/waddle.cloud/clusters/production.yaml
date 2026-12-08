@@ -43,7 +43,7 @@ secrets:
 # (machine identity `waddle-cloud-cli`, read/write on prod:/bootstrap/**).
 infisical:
   siteUrl: https://eu.infisical.com
-  projectId: "" # project `waddle-cloud` (slug waddle-cloud-v-jld): set its UUID
+  projectId: 48d021ef-59cc-40bb-b01c-6236bcc8dea6 # project `waddle-cloud` (slug waddle-cloud-v-jld)
   environment: prod
 
 # Only read by `secrets copy-from-1password` during the migration.
