@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AudioLines, Plus } from "lucide-vue-next";
+import { AudioLines, Compass } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { badge } from "styled-system/recipes";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
@@ -33,31 +33,51 @@ defineProps<{
 
 const emit = defineEmits<{ select: [tile: string]; browse: [] }>();
 
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+// The tooltip shows the accessible name itself, so screen readers do not
+// hear a second, different description of the same tile.
 function describe(server: RailServer): string {
   const parts = [server.label, server.caption];
-  if (server.mentions > 0) parts.push(`${server.mentions} mention${server.mentions === 1 ? "" : "s"}`);
+  if (server.mentions > 0) parts.push(plural(server.mentions, "mention"));
   else if (server.unread > 0) parts.push("unread");
   if (server.live) parts.push("a huddle is live");
   return parts.join(", ");
+}
+
+function describeHome(unread: number): string {
+  return unread > 0 ? `Home, ${plural(unread, "unread direct message")}` : "Home";
 }
 
 function count(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
+const BROWSE = "Browse and join rooms";
+
 const railClass = css({
   flex: "none",
   width: "sidebar.rail",
+  display: "flex",
+  flexDirection: "column",
+  bg: "bg.rail",
+  borderInlineEnd: "1px solid {colors.border.soft}",
+});
+// Home and the servers scroll; Browse stays pinned beneath them.
+const scrollClass = css({
+  flex: 1,
+  minHeight: 0,
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   gap: "2",
   py: "3",
   overflowY: "auto",
-  scrollbarWidth: "none",
-  bg: "bg.rail",
-  borderInlineEnd: "1px solid {colors.border.soft}",
+  scrollbarWidth: "thin",
 });
+const footClass = css({ flex: "none", display: "flex", justifyContent: "center", py: "3", borderTop: "1px solid {colors.border.soft}" });
 const slotClass = css({ position: "relative", display: "flex", justifyContent: "center", width: "100%" });
 // Unread on a tile that is not open: a short bar on the rail's edge.
 const keelClass = css({
@@ -70,8 +90,9 @@ const keelClass = css({
   bg: "fg",
   transform: "translateY(-50%)",
 });
-const tileClass = css({
+const tileStyles = css.raw({
   position: "relative",
+  flex: "none",
   width: "44px",
   height: "44px",
   display: "grid",
@@ -88,9 +109,10 @@ const tileClass = css({
   "&[data-tint=action]": { "--tile": "{colors.action.text}" },
   "&[data-tint=gold]": { "--tile": "{colors.gold.text}" },
   "&[data-tint=live]": { "--tile": "{colors.live.text}" },
-  "&[data-tint=success]": { "--tile": "{colors.success}" },
+  "&[data-tint=success]": { "--tile": "{colors.success.text}" },
 });
-const homeClass = css({ bg: "belly", "& img": { width: "30px", height: "30px" } });
+const tileClass = css(tileStyles);
+const homeClass = css(tileStyles, { bg: "belly", boxShadow: "inset 0 0 0 1px {colors.border.soft}", "& img": { width: "30px", height: "30px" } });
 const countClass = css({ position: "absolute", insetInlineEnd: "-7px", insetBlockStart: "-7px", boxShadow: "0 0 0 3px {colors.bg.rail}" });
 const liveClass = css({
   position: "absolute",
@@ -107,67 +129,63 @@ const liveClass = css({
   "& svg": { width: "12px", height: "12px" },
 });
 const ruleClass = css({ flex: "none", width: "28px", height: "1px", bg: "border.soft" });
-const browseClass = css({
-  width: "44px",
-  height: "44px",
-  flex: "none",
-  display: "grid",
-  placeItems: "center",
-  borderRadius: "control",
+const browseClass = css(tileStyles, {
   border: "1px dashed {colors.border.strong}",
   bg: "transparent",
   color: "fg.muted",
-  cursor: "pointer",
-  _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  "& svg": { width: "22px", height: "22px" },
   "&[aria-current='page']": { borderStyle: "solid", borderColor: "action", color: "fg" },
 });
 </script>
 
 <template>
   <nav :class="railClass" aria-label="Servers">
-    <div :class="slotClass">
-      <AppTooltip label="Home" placement="right">
+    <div :class="scrollClass">
+      <div :class="slotClass">
+        <AppTooltip :label="describeHome(homeUnread)" placement="right">
+          <button
+            type="button"
+            :class="homeClass"
+            :aria-current="current === 'home' ? 'true' : undefined"
+            :aria-label="describeHome(homeUnread)"
+            @click="emit('select', 'home')"
+          >
+            <img :src="brandLogoUrl()" alt="" />
+            <span v-if="homeUnread > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(homeUnread) }}</span>
+          </button>
+        </AppTooltip>
+      </div>
+      <span :class="ruleClass" aria-hidden="true" />
+      <div v-for="server in servers" :key="server.domain" :class="slotClass">
+        <span v-if="server.domain !== current && (server.unread > 0 || server.mentions > 0)" :class="keelClass" aria-hidden="true" />
+        <AppTooltip :label="describe(server)" placement="right">
+          <button
+            type="button"
+            :class="tileClass"
+            :data-tint="server.tint"
+            :aria-current="server.domain === current ? 'true' : undefined"
+            :aria-label="describe(server)"
+            @click="emit('select', server.domain)"
+          >
+            <span aria-hidden="true">{{ server.initial }}</span>
+            <span v-if="server.mentions > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.mentions) }}</span>
+            <span v-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
+          </button>
+        </AppTooltip>
+      </div>
+    </div>
+    <div :class="footClass">
+      <AppTooltip :label="BROWSE" placement="right">
         <button
           type="button"
-          :class="[tileClass, homeClass]"
-          :aria-current="current === 'home' ? 'true' : undefined"
-          :aria-label="homeUnread > 0 ? `Home, ${homeUnread} unread direct messages` : 'Home'"
-          @click="emit('select', 'home')"
+          :class="browseClass"
+          :aria-label="BROWSE"
+          :aria-current="browsing ? 'page' : undefined"
+          @click="emit('browse')"
         >
-          <img :src="brandLogoUrl()" alt="" />
-          <span v-if="homeUnread > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(homeUnread) }}</span>
+          <Compass aria-hidden="true" />
         </button>
       </AppTooltip>
     </div>
-    <span :class="ruleClass" aria-hidden="true" />
-    <div v-for="server in servers" :key="server.domain" :class="slotClass">
-      <span v-if="server.domain !== current && (server.unread > 0 || server.mentions > 0)" :class="keelClass" aria-hidden="true" />
-      <AppTooltip :label="`${server.label} · ${server.caption}`" placement="right">
-        <button
-          type="button"
-          :class="tileClass"
-          :data-tint="server.tint"
-          :aria-current="server.domain === current ? 'true' : undefined"
-          :aria-label="describe(server)"
-          @click="emit('select', server.domain)"
-        >
-          <span aria-hidden="true">{{ server.initial }}</span>
-          <span v-if="server.mentions > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.mentions) }}</span>
-          <span v-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
-        </button>
-      </AppTooltip>
-    </div>
-    <AppTooltip label="Browse and join rooms" placement="right">
-      <button
-        type="button"
-        :class="browseClass"
-        aria-label="Browse and join rooms"
-        :aria-current="browsing ? 'page' : undefined"
-        @click="emit('browse')"
-      >
-        <Plus aria-hidden="true" />
-      </button>
-    </AppTooltip>
   </nav>
 </template>

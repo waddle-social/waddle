@@ -4,9 +4,10 @@ import { useStore } from "@nanostores/vue";
 import { Popover } from "@ark-ui/vue/popover";
 import type { PopoverOpenChangeDetails, PopoverRootProps } from "@ark-ui/vue/popover";
 import { Bell, BellOff, LogOut, Settings, SlidersHorizontal, UserPlus, Volume2, VolumeX } from "lucide-vue-next";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { connectionStore } from "@/lib/connection-store";
 import { css, cx } from "styled-system/css";
-import { iconbtn } from "styled-system/recipes";
+import { badge, iconbtn } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { personLabel } from "@/lib/display-names";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
@@ -129,6 +130,31 @@ function handleSwitchAccount(tile: AccountTile) {
   void connectionStore.selectAccount(tile.key);
 }
 
+/** Unread across the other accounts, shown on the trigger so it is seen without opening the menu. */
+const otherUnread = computed(() => otherAccounts.value.reduce((sum, tile) => sum + tile.unread, 0));
+
+const signingOut = ref<AccountTile | null>(null);
+const signOutOpen = computed({
+  get: () => signingOut.value !== null,
+  set: (open: boolean) => { if (!open) signingOut.value = null; },
+});
+
+function askSignOut(tile: AccountTile) {
+  closeMenu();
+  signingOut.value = tile;
+}
+
+function confirmSignOut() {
+  const tile = signingOut.value;
+  signingOut.value = null;
+  if (tile) void connectionStore.signOutAccount(tile.key);
+}
+
+function accountLabel(tile: AccountTile): string {
+  const unread = tile.unread > 0 ? `, ${tile.unread} unread` : "";
+  return `Switch to ${tile.jid}, ${ACCOUNT_STATUS[tile.connection]}${unread}`;
+}
+
 function handleLogout() {
   closeMenu();
   emit("logout");
@@ -148,9 +174,18 @@ const caption = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden
 const separator = css({ height: "1px", bg: "border.soft", mx: "1", my: "1" });
 const row = cx(menuClasses.item, css({ _hover: { bg: "state.hover" } }));
 const dangerRow = cx(row, css({ "&, & svg": { color: "danger.text" } }));
-const accountRow = cx(row, css({ "& small": { marginInlineStart: "auto", textStyle: "caption", color: "fg.muted" }, "&[data-connection='needs-sign-in'] small": { color: "warning.text" } }));
-const accountText = css({ minWidth: 0, display: "flex", flexDirection: "column", lineHeight: 1.3, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
-const accountUnread = css({ flex: "none", minWidth: "20px", height: "20px", px: "1.5", boxSizing: "border-box", borderRadius: "pill", bg: "danger", color: "white", font: "700 12px/20px {fonts.body}", textAlign: "center" });
+const accountItem = css({ display: "flex", alignItems: "center", gap: "0.5" });
+const accountRow = cx(row, css({
+  flex: 1,
+  minWidth: 0,
+  "& .wd-badge": { flex: "none" },
+  "& small": { flex: "none", marginInlineStart: "auto", whiteSpace: "nowrap", textStyle: "caption", color: "fg.muted" },
+  "&[data-connection='needs-sign-in'] small": { color: "warning.text" },
+}));
+const accountText = css({ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const accountSignOut = cx(iconbtn(), css({ flex: "none", width: "32px", height: "32px", color: "danger.text", "& svg": { width: "16px", height: "16px" } }));
+const triggerWrap = css({ position: "relative", display: "inline-flex", flex: "none" });
+const triggerDot = css({ position: "absolute", insetInlineEnd: "-4px", insetBlockStart: "-4px", boxShadow: "0 0 0 2px {colors.bg.rail}" });
 const version = css({ px: "3", pt: "1" });
 // Footer trigger (Sidebar board): avatar + bold name + status caption.
 const footer = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0, flex: 1 });
@@ -204,8 +239,11 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
           <button v-if="compact" :class="iconButton" type="button" :aria-label="accountMenuLabel">
             <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" size="sm" />
           </button>
-          <button v-else :class="footerButton" type="button" :aria-label="accountMenuLabel">
-            <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" />
+          <button v-else :class="footerButton" type="button" :aria-label="otherUnread > 0 ? `${accountMenuLabel}, ${otherUnread} unread in your other accounts` : accountMenuLabel">
+            <span :class="triggerWrap">
+              <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" />
+              <span v-if="otherUnread > 0" :class="[badge(), triggerDot]" aria-hidden="true">{{ otherUnread > 99 ? "99+" : otherUnread }}</span>
+            </span>
             <span :class="footerText">
               <b>{{ selfName }}</b>
               <span :class="caption">{{ status.label }}</span>
@@ -227,20 +265,23 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
             </div>
             <template v-if="otherAccounts.length > 0">
               <div :class="separator" aria-hidden="true" />
-              <button
-                v-for="tile in otherAccounts"
-                :key="tile.key"
-                :class="accountRow"
-                type="button"
-                :data-connection="tile.connection"
-                :aria-label="`Switch to ${tile.jid}, ${ACCOUNT_STATUS[tile.connection]}${tile.unread > 0 ? `, ${tile.unread} unread` : ''}`"
-                @click="handleSwitchAccount(tile)"
-              >
-                <UserAvatar :name="tile.label" :jid="tile.jid" size="sm" />
-                <span :class="accountText"><span>{{ tile.jid }}</span></span>
-                <span v-if="tile.unread > 0" :class="accountUnread" aria-hidden="true">{{ tile.unread > 99 ? "99+" : tile.unread }}</span>
-                <small v-else aria-hidden="true">{{ ACCOUNT_STATUS[tile.connection] }}</small>
-              </button>
+              <div v-for="tile in otherAccounts" :key="tile.key" :class="accountItem">
+                <button
+                  :class="accountRow"
+                  type="button"
+                  :data-connection="tile.connection"
+                  :aria-label="accountLabel(tile)"
+                  @click="handleSwitchAccount(tile)"
+                >
+                  <UserAvatar :name="tile.label" :jid="tile.jid" size="sm" />
+                  <span :class="accountText">{{ tile.jid }}</span>
+                  <small aria-hidden="true">{{ ACCOUNT_STATUS[tile.connection] }}</small>
+                  <span v-if="tile.unread > 0" :class="badge()" aria-hidden="true">{{ tile.unread > 99 ? "99+" : tile.unread }}</span>
+                </button>
+                <button :class="accountSignOut" type="button" :aria-label="`Sign out of ${tile.jid}`" @click="askSignOut(tile)">
+                  <LogOut aria-hidden="true" />
+                </button>
+              </div>
             </template>
             <div :class="separator" aria-hidden="true" />
             <PresencePicker />
@@ -288,5 +329,13 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
     <button v-if="!compact" :class="iconButton" type="button" aria-label="Settings" @click="emit('open-settings')">
       <SlidersHorizontal aria-hidden="true" />
     </button>
+    <ConfirmDialog
+      v-model:open="signOutOpen"
+      :title="`Sign out of ${signingOut?.jid ?? ''}?`"
+      :message="`${signingOut?.jid ?? ''} is signed out on this device and its local data is removed. Your other accounts stay signed in.`"
+      confirm-label="Sign out"
+      destructive
+      @confirm="confirmSignOut"
+    />
   </div>
 </template>

@@ -4,7 +4,7 @@ import type { ChannelSummary, SpaceSummary } from "../src/lib/chat-types";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
 
 /** The parts of the controller AppSidebar reads, for an account that owns one space but not another. */
-function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean } = {}) {
+function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean } = {}) {
   const spaces: SpaceSummary[] = [
     { id: "mine", name: "Mine", role: "owner" },
     { id: "theirs", name: "Theirs", role: "member" },
@@ -31,7 +31,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       sortedSpaces: ref(spaces),
       sortedChannels: ref(channels),
       activeChannelId: ref("general"),
-      homeHostsRooms: ref(true),
+      homeHostsRooms: ref(!options.noHomeRooms),
       remoteRoomSuggestions: ref(options.linked ? [{ spaceId: "mine", roomJid: "lab@rooms.kelp.dev" }] : []),
       canManageChannelsIn: (id: string) => spaces.find((space) => space.id === id)?.role === "owner",
     },
@@ -52,7 +52,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
   };
 }
 
-const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean }) =>
+const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean }) =>
   renderVueComponent(
     "../src/components/community/AppSidebar.vue",
     { controller: controller(collapsed, serverNames, options) },
@@ -70,14 +70,29 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
     // Another server's room waits behind its own tile.
     expect(html).not.toContain(">jdev<");
-    // Home's views and direct messages wait behind the Home tile.
+    // Home's views and direct messages wait behind the Home tile; Inbox stays.
     expect(html).not.toContain("Direct messages");
+    expect(html).not.toContain(">Calendar<");
+    expect(html).toContain(">Inbox<");
+    // Tile switches are said in a polite status region.
+    expect(html).toContain('role="status"');
   });
 
   test("lists the own server first, then the others, each with what its rooms hold", async () => {
     const html = await render();
     expect(html.indexOf('aria-label="home.test, your server')).toBeLessThan(html.indexOf('aria-label="example.org, another server"'));
     expect(html).toContain('aria-label="home.test, your server, 2 mentions"');
+  });
+
+  test("a server that cannot host rooms and lists none has no tile", async () => {
+    const html = await render([], {}, { noHomeRooms: true });
+    expect(html).toContain('aria-label="home.test, your server');
+    const empty = controller([], {}, { noHomeRooms: true });
+    empty.waddles.sortedSpaces.value = [];
+    empty.waddles.sortedChannels.value = empty.waddles.sortedChannels.value.filter((channel) => channel.remoteHost);
+    const bare = await renderVueComponent("../src/components/community/AppSidebar.vue", { controller: empty }, import.meta.url);
+    expect(bare).not.toContain('aria-label="home.test, your server');
+    expect(bare).toContain('aria-label="example.org, another server"');
   });
 
   test("a direct message opens Home: views and conversations, no spaces", async () => {

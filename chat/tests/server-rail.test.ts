@@ -18,11 +18,11 @@ describe("server rail preference", () => {
 
 describe("resolveRailTile", () => {
   const domains = ["waddle.social", "rawkode.chat"];
-  test("keeps Home", () => expect(resolveRailTile(HOME, domains, "waddle.social")).toBe(HOME));
-  test("keeps a stored server that is still listed", () => expect(resolveRailTile("rawkode.chat", domains, "waddle.social")).toBe("rawkode.chat"));
-  test("falls back to the own server", () => {
-    expect(resolveRailTile("gone.example", domains, "waddle.social")).toBe("waddle.social");
-    expect(resolveRailTile(null, domains, "waddle.social")).toBe("waddle.social");
+  test("keeps a stored server that is still listed", () => expect(resolveRailTile("rawkode.chat", domains)).toBe("rawkode.chat"));
+  test("opens Home otherwise", () => {
+    expect(resolveRailTile(HOME, domains)).toBe(HOME);
+    expect(resolveRailTile("gone.example", domains)).toBe(HOME);
+    expect(resolveRailTile(null, domains)).toBe(HOME);
   });
 });
 

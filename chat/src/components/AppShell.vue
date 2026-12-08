@@ -5,6 +5,19 @@ import LoginScreen from "@/components/chat/LoginScreen.vue";
 import CallAudioSink from "@/components/calls/CallAudioSink.vue";
 import ChatAccountScope from "@/components/ChatAccountScope.vue";
 import { connectionStore } from "@/lib/connection-store";
+import { onBeforeUnmount, onMounted } from "vue";
+
+// Alt+Shift+1..9 shows the nth signed-in account, as listed in the profile menu.
+function onKeydown(event: KeyboardEvent) {
+  if (connectionStore.appState !== "ready" || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey) return;
+  const match = /^Digit([1-9])$/.exec(event.code);
+  const tile = match ? connectionStore.accountTiles[Number(match[1]) - 1] : undefined;
+  if (!tile || connectionStore.accountTiles.length < 2) return;
+  event.preventDefault();
+  void connectionStore.selectAccount(tile.key);
+}
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 // Adding an account opens the sign-in screen over the signed-in app, which
 // stays mounted underneath: cancelling returns to it untouched.

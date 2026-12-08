@@ -40,9 +40,7 @@ export function serverDomainsOf(origins: readonly (string | null)[], own: string
   return domains.sort((a, b) => Number(b === own) - Number(a === own) || a.localeCompare(b));
 }
 
-/** The open tile: Home or a listed server as stored, otherwise the account's own server. */
-export function resolveRailTile(stored: string | null, domains: readonly string[], own: string): string {
-  if (stored === HOME) return HOME;
-  if (stored && domains.includes(stored)) return stored;
-  return own;
+/** The open tile: a listed server as stored, otherwise Home. */
+export function resolveRailTile(stored: string | null, domains: readonly string[]): string {
+  return stored && domains.includes(stored) ? stored : HOME;
 }
