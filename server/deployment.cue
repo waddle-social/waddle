@@ -143,7 +143,7 @@ package cuenv
 }
 
 #RuntimeExternalSecret: {
-	apiVersion: "external-secrets.io/v1beta1"
+	apiVersion: "external-secrets.io/v1"
 	kind:       "ExternalSecret"
 	metadata: {
 		name: "waddle-runtime-secrets"
@@ -164,7 +164,7 @@ package cuenv
 }
 
 #ApnsExternalSecret: {
-	apiVersion: "external-secrets.io/v1beta1"
+	apiVersion: "external-secrets.io/v1"
 	kind:       "ExternalSecret"
 	metadata: {
 		name:      "waddle-apns-production"
