@@ -66,6 +66,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -327,6 +328,7 @@ private fun LazyListScope.roomSection(
                 modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.xs),
             )
         }
+        elsewhereLine(grouped.unreadElsewhere(shown, homeDomain))
     } else if ((grouped.home.isNotEmpty() || grouped.homeGroups.isNotEmpty()) && homeDomain.isNotBlank()) {
         item(key = "server:own") {
             ServerHeader(
@@ -353,6 +355,19 @@ private fun LazyListScope.roomSection(
             }
         }
         spaceGroups(server.groups, open, actions)
+    }
+}
+
+/** "N unread on other servers", under the switcher of the one-server-at-a-time list. */
+private fun LazyListScope.elsewhereLine(count: Int) {
+    if (count <= 0) return
+    item(key = "server:elsewhere") {
+        Text(
+            text = stringResource(R.string.rooms_elsewhere_unread, count),
+            style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace),
+            color = Waddle.colors.fgMuted,
+            modifier = Modifier.padding(horizontal = Waddle.space.sm, vertical = Waddle.space.xs),
+        )
     }
 }
 

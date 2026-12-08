@@ -189,6 +189,21 @@ class RoomGroupingTest {
     }
 
     @Test
+    fun `unread elsewhere counts every server but the shown one`() {
+        val grouped = groupRooms(
+            listOf(
+                home("random").copy(unread = 3),
+                remote("chat").copy(unread = 5),
+                remote("quiet").copy(unread = 2, muted = true),
+            ),
+            emptyList(),
+        )
+
+        assertEquals(5, grouped.unreadElsewhere(shown = "rawkode.chat", homeDomain = "rawkode.chat"))
+        assertEquals(3, grouped.unreadElsewhere(shown = "waddle.social", homeDomain = "rawkode.chat"))
+    }
+
+    @Test
     fun `no rooms flatten to nothing`() {
         assertTrue(roomListItemsOf(groupRooms(emptyList(), emptyList())).isEmpty())
     }
