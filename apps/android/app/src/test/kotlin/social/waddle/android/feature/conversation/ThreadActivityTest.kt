@@ -264,6 +264,7 @@ class ThreadActivityTest {
 
         // Only the two newest replies are unread, so the old mention is not counted.
         assertEquals(1, attention["t1"]?.mentions)
-        assertEquals(mapOf("t1" to ThreadAttention()), withArchivedMentions(mapOf("t1" to ThreadAttention()), items, null))
+        val quiet = mapOf("t1" to ThreadAttention())
+        assertEquals(quiet, withArchivedMentions(quiet, items, null))
     }
 }

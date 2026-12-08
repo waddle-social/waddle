@@ -140,7 +140,11 @@ internal fun ThreadAttentionStrip(threads: List<ThreadSummary>, onClick: () -> U
             .fillMaxWidth()
             .heightIn(min = Waddle.space.xxl)
             .background(colors.surface)
-            .clickable(onClickLabel = stringResource(R.string.threads_overview_title), role = Role.Button, onClick = onClick)
+            .clickable(
+                onClickLabel = stringResource(R.string.threads_overview_title),
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = Waddle.space.md, vertical = Waddle.space.xs),
     ) {
         Text(
