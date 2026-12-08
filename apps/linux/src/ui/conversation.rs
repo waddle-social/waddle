@@ -555,6 +555,7 @@ impl WaddleWindow {
                 let row = conversation_row(
                     &shown,
                     unread,
+                    self.conversation_mentioned(&conversation.key()),
                     self.is_muted(conversation),
                     picture.as_ref(),
                 );
@@ -576,6 +577,7 @@ impl WaddleWindow {
         self.withdraw_read_notifications();
         self.inbox_changed();
         self.refresh_rail();
+        self.refresh_thread_context();
     }
 
     pub(super) fn conversation_at(&self, index: i32) -> Option<Conversation> {
@@ -1035,6 +1037,7 @@ fn sidebar_title(conversation: &Conversation) -> String {
 fn conversation_row(
     conversation: &Conversation,
     unread: u32,
+    mentioned: bool,
     muted: bool,
     picture: Option<&gdk::Texture>,
 ) -> adw::ActionRow {
@@ -1059,20 +1062,26 @@ fn conversation_row(
     icon.set_valign(gtk::Align::Center);
     row.add_prefix(&icon);
     if unread > 0 {
+        let count = if unread > 99 {
+            "99+".to_string()
+        } else {
+            unread.to_string()
+        };
         let badge = gtk::Label::builder()
-            .label(if unread > 99 {
-                "99+".to_string()
-            } else {
-                unread.to_string()
-            })
+            .label(if mentioned { format!("@{count}") } else { count })
             .valign(gtk::Align::Center)
             .build();
         badge.add_css_class("unread-badge");
         badge.add_css_class("numeric");
-        super::a11y::label(&badge, &super::a11y::unread_phrase(unread));
+        let phrase = if mentioned {
+            format!("{}, you were mentioned", super::a11y::unread_phrase(unread))
+        } else {
+            super::a11y::unread_phrase(unread)
+        };
+        super::a11y::label(&badge, &phrase);
         row.add_suffix(&badge);
         row.add_css_class("unread");
-        super::a11y::describe(&row, &super::a11y::unread_phrase(unread));
+        super::a11y::describe(&row, &phrase);
     }
     if muted {
         let icon = gtk::Image::from_icon_name("notifications-disabled-symbolic");
