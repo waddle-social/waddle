@@ -29,7 +29,9 @@ use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
     ProviderDescriptor, ProviderKind, ProviderState,
 };
-use crate::call_binding_authority::{CallBindingAuthority, CallBindingAuthorityError};
+use crate::call_binding_authority::{
+    CallBindingAuthority, CallBindingAuthorityError, RecheckedProviderAction,
+};
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
 };
@@ -995,7 +997,7 @@ impl CallBindingManager {
         &self,
         intent: &waddle_sfu::CallTeardownIntentLite,
         intent_id: &CallTeardownIntentId,
-        authorize: impl Future<Output = waddle_sfu::TeardownExecution> + Send,
+        authorize: impl Future<Output = RecheckedProviderAction> + Send,
     ) -> Result<waddle_sfu::TeardownExecution, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &intent.call_id)?;

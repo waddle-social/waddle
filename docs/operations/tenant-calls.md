@@ -320,7 +320,9 @@ A successor Jingle request never performs the old sweep or receives a token
 without its current occupant's active Muji advertisement.
 Dormant-room terminal sweeps remain durable until an owner can prove cleanup;
 deferred moderation authorization checks likewise wait for authoritative room
-state and the binding's own provider. Neither can consume the entire tenant
+state and the binding's own provider. They evict non-occupants or confirm
+the current voice-derived permissions of seated occupants; a failed grant
+update remains queued instead of losing the revocation. Neither can consume the entire tenant
 teardown batch. The background queue reserves separate capacity for ordinary
 teardown and deferred room work, lends unused capacity to either class, and
 rotates deferred jobs by their next eligible time. A room owner can still

@@ -1075,7 +1075,9 @@ async fn execute_muc_authorization_recheck(
     room_jid: &BareJid,
     identity: &jid::FullJid,
 ) -> IntentExecution {
+    use crate::call_binding_authority::RecheckedProviderAction;
     use crate::server::routes::websocket::muc_call_sfu::{derive_current_voice, VoiceDerivation};
+    use waddle_sfu::MediaCapabilities;
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return IntentExecution::Stale;
     };
@@ -1108,6 +1110,7 @@ async fn execute_muc_authorization_recheck(
         occupant_session: occupant,
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
     };
+    let mut expected_voice = None;
     let authorize = async {
         let registry = state.room_registry_of(room_jid);
         let authority = || {
@@ -1118,18 +1121,26 @@ async fn execute_muc_authorization_recheck(
                 .reply_timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT)
         };
         let Ok(TerminalMujiRoomAuthority::Local(actor)) = authority().await else {
-            return TeardownExecution::Occupied;
+            return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         };
         let outcome = match derive_current_voice(state, room_jid, identity).await {
-            VoiceDerivation::NotOccupant => TeardownExecution::Executed,
+            VoiceDerivation::NotOccupant => RecheckedProviderAction::Teardown,
             VoiceDerivation::NoLocalRoomActor | VoiceDerivation::LookupFailed => {
-                TeardownExecution::Occupied
+                RecheckedProviderAction::Skip(TeardownExecution::Occupied)
             }
-            VoiceDerivation::Occupant(_) => {
+            VoiceDerivation::Occupant(voice) => {
                 let Some(expected) = occupant else {
-                    // The kicked identity returned to the room; do not
-                    // replay the old removal against legitimate new media.
-                    return TeardownExecution::StaleGeneration;
+                    // A moderation obligation also covers voice changes.
+                    // A seated (including returned) participant is entitled
+                    // to their current voice, not an old kick or grant delta.
+                    expected_voice = Some(voice);
+                    if !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
+                    {
+                        return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
+                    }
+                    return RecheckedProviderAction::UpdateCapabilities(
+                        MediaCapabilities::from_muc_voice(voice),
+                    );
                 };
                 // A voluntary Muji leave does not remove the MUC seat. The
                 // exact occupant must still have no newer advertisement.
@@ -1138,10 +1149,10 @@ async fn execute_muc_authorization_recheck(
                     .reply_timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT)
                     .await
                 else {
-                    return TeardownExecution::Occupied;
+                    return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
                 };
                 let Some(current) = snapshot.room.find_occupant_by_real_jid(identity) else {
-                    return TeardownExecution::Executed;
+                    return RecheckedProviderAction::Teardown;
                 };
                 if snapshot.room.session_generation(identity) != Some(expected)
                     || snapshot
@@ -1149,17 +1160,17 @@ async fn execute_muc_authorization_recheck(
                         .muji_for_session(&current.nick, identity)
                         .is_some()
                 {
-                    return TeardownExecution::StaleGeneration;
+                    return RecheckedProviderAction::Skip(TeardownExecution::StaleGeneration);
                 }
-                TeardownExecution::Executed
+                RecheckedProviderAction::Teardown
             }
         };
-        if outcome == TeardownExecution::Executed
+        if matches!(&outcome, RecheckedProviderAction::Teardown)
             && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
         {
-            return TeardownExecution::Occupied;
+            return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
-        if outcome == TeardownExecution::Executed {
+        if matches!(&outcome, RecheckedProviderAction::Teardown) {
             // Logical authorization has ended. Clear the exact provider's
             // local registration and revoke its locally minted credentials
             // under the same identity reservation. Do not schedule a second
@@ -1189,7 +1200,7 @@ async fn execute_muc_authorization_recheck(
                 })
                 .is_none()
             {
-                return TeardownExecution::Occupied;
+                return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
             }
         }
         outcome
@@ -1198,7 +1209,19 @@ async fn execute_muc_authorization_recheck(
         .execute_teardown_rechecked(&lite, &job.intent_id, authorize)
         .await
     {
-        Ok(TeardownExecution::Executed) => IntentExecution::Done,
+        Ok(TeardownExecution::Executed) => {
+            // A room authority can change voice during provider I/O. Never
+            // complete an old authorization obligation if a newer decision
+            // won that race; derive it again on the next pass.
+            if let Some(voice) = expected_voice {
+                if derive_current_voice(state, room_jid, identity).await
+                    != VoiceDerivation::Occupant(voice)
+                {
+                    return IntentExecution::Unattempted;
+                }
+            }
+            IntentExecution::Done
+        }
         Ok(TeardownExecution::StaleGeneration) => IntentExecution::Stale,
         Ok(TeardownExecution::Occupied)
         | Err(crate::call_binding_runtime::CallBindingManagerError::Authority(

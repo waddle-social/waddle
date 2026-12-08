@@ -13,8 +13,8 @@ use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_sfu::{
     BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, Identity,
-    LiveKitTeardownExecutor, RoomSid, SfuError, SfuRouter, TeardownExecution, TeardownTargetLite,
-    TenantSfu, MAX_TOKEN_TTL_SECONDS, RECONCILE_GRACE_SECONDS,
+    LiveKitTeardownExecutor, MediaCapabilities, RoomSid, SfuError, SfuRouter, TeardownExecution,
+    TeardownTargetLite, TenantSfu, MAX_TOKEN_TTL_SECONDS, RECONCILE_GRACE_SECONDS,
 };
 
 use crate::call_binding::{
@@ -51,6 +51,15 @@ pub enum CallBindingAuthorityError {
     ProviderOperationTimeout,
     #[error("another provider operation owns the durable binding reservation")]
     ProviderOperationBusy,
+}
+
+/// Current authorization for a durable moderation obligation, derived only
+/// after acquiring its identity-scoped reservation. It is not an old grant
+/// delta: a returned occupant receives their present voice instead.
+pub(crate) enum RecheckedProviderAction {
+    Teardown,
+    UpdateCapabilities(MediaCapabilities),
+    Skip(TeardownExecution),
 }
 
 /// A bounded drain pass. Unavailable or unconfirmed provider operations are
@@ -584,19 +593,19 @@ impl CallBindingAuthority {
         self.execute_teardown_rechecked(
             intent,
             intent_id,
-            std::future::ready(TeardownExecution::Executed),
+            std::future::ready(RecheckedProviderAction::Teardown),
         )
         .await
     }
 
     /// Current room authorization is checked with the subject's admission
-    /// excluded. Executed authorizes the provider RPC, other results reject
-    /// or defer it without leaving a false provider uncertainty reservation.
+    /// excluded. The derived action selects a confirmed provider removal or
+    /// grant update; a skipped action leaves no false uncertainty reservation.
     pub(crate) async fn execute_teardown_rechecked(
         &self,
         intent: &CallTeardownIntentLite,
         intent_id: &CallTeardownIntentId,
-        authorize: impl Future<Output = TeardownExecution> + Send,
+        authorize: impl Future<Output = RecheckedProviderAction> + Send,
     ) -> Result<TeardownExecution, CallBindingAuthorityError> {
         self.check_owner(&intent.call_id)?;
         let Some(id) = intent.binding_id else {
@@ -655,22 +664,42 @@ impl CallBindingAuthority {
             self.release_unstarted_operation(id, claim).await?;
             return Err(CallBindingAuthorityError::ProviderOperationTimeout);
         }
-        match tokio::time::timeout_at(deadline, authorize).await {
-            Ok(TeardownExecution::Executed) => {}
-            Ok(outcome) => {
+        let action = match tokio::time::timeout_at(deadline, authorize).await {
+            Ok(RecheckedProviderAction::Skip(outcome)) => {
                 self.release_unstarted_operation(id, claim).await?;
                 return Ok(outcome);
             }
+            Ok(action) => action,
             Err(_) => {
                 self.release_unstarted_operation(id, claim).await?;
                 return Err(CallBindingAuthorityError::ProviderOperationTimeout);
             }
-        }
+        };
         if tokio::time::Instant::now() >= deadline {
             self.release_unstarted_operation(id, claim).await?;
             return Err(CallBindingAuthorityError::ProviderOperationTimeout);
         }
-        let outcome = match tokio::time::timeout_at(deadline, executor.execute(intent)).await {
+        let outcome = match tokio::time::timeout_at(deadline, async {
+            match action {
+                RecheckedProviderAction::Teardown => executor.execute(intent).await,
+                RecheckedProviderAction::UpdateCapabilities(capabilities) => {
+                    let TeardownTargetLite::Participant { identity, .. } = &intent.target else {
+                        return Ok(TeardownExecution::StaleGeneration);
+                    };
+                    executor
+                        .update_bound_participant_capabilities(
+                            &intent.call_id,
+                            id,
+                            identity,
+                            capabilities,
+                        )
+                        .await
+                }
+                RecheckedProviderAction::Skip(outcome) => Ok(outcome),
+            }
+        })
+        .await
+        {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => return Err(error.into()),
             Err(_) => return Err(CallBindingAuthorityError::ProviderOperationTimeout),

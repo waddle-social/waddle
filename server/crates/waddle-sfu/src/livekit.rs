@@ -295,6 +295,8 @@ type CallBindings = Arc<DashMap<CallId, CallBindingId>>;
 /// Key identifying one participant within one call across the
 /// per-participant side tables.
 type ParticipantKey = (CallId, Identity);
+type IssuedTokens = Arc<DashMap<ParticipantKey, Vec<IssuedJti>>>;
+type RevokedTokens = Arc<DashMap<Jti, DateTime<Utc>>>;
 
 fn retirement_intent(
     call_id: &CallId,
@@ -326,6 +328,59 @@ fn retirement_intent(
 /// spawned admin tasks so only one `UpdateParticipant` per participant
 /// is ever in flight.
 type GrantLocks = Arc<DashMap<ParticipantKey, Arc<tokio::sync::Mutex<()>>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesiredGrant {
+    Inline(MediaCapabilities),
+    /// A durable executor owns the exact binding check and confirmation
+    /// for this value. A background writer must never consume it.
+    Confirmed(uuid::Uuid),
+}
+
+type DesiredGrants = Arc<DashMap<ParticipantKey, DesiredGrant>>;
+
+fn take_inline_grant(desired: &DesiredGrants, key: &ParticipantKey) -> Option<MediaCapabilities> {
+    match desired
+        .remove_if(key, |_, grant| matches!(grant, DesiredGrant::Inline(_)))
+        .map(|(_, grant)| grant)
+    {
+        Some(DesiredGrant::Inline(capabilities)) => Some(capabilities),
+        _ => None,
+    }
+}
+
+fn confirmed_grant_pending(desired: &DesiredGrants, key: &ParticipantKey) -> bool {
+    desired
+        .get(key)
+        .is_some_and(|grant| matches!(*grant, DesiredGrant::Confirmed(_)))
+}
+
+/// Remove only this durable writer's own marker, and reap its shared
+/// serialization entry on every return path (including cancellation).
+struct ConfirmedGrant {
+    key: ParticipantKey,
+    ticket: uuid::Uuid,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    locks: GrantLocks,
+    desired: DesiredGrants,
+}
+
+impl ConfirmedGrant {
+    fn is_current(&self) -> bool {
+        self.desired
+            .get(&self.key)
+            .is_some_and(|grant| *grant == DesiredGrant::Confirmed(self.ticket))
+    }
+}
+
+impl Drop for ConfirmedGrant {
+    fn drop(&mut self) {
+        self.desired.remove_if(&self.key, |_, grant| {
+            *grant == DesiredGrant::Confirmed(self.ticket)
+        });
+        reap_grant_lock(&self.locks, &self.key);
+    }
+}
 
 /// Drop a `(call, identity)` grant lock once this task is the last
 /// holder, so the map cannot grow without bound.
@@ -748,6 +803,12 @@ pub struct LiveKitTeardownExecutor {
     credentials: SfuCredentialSlot,
     calls: CallRegistry,
     bindings: CallBindings,
+    binding_changes: Arc<Mutex<()>>,
+    issued: IssuedTokens,
+    revoked: RevokedTokens,
+    desired_grants: DesiredGrants,
+    grant_locks: GrantLocks,
+    admin_permits: Arc<Semaphore>,
     reconcile_pass_completed: Arc<AtomicBool>,
     allow_missing_entry_before_reconcile: bool,
 }
@@ -755,6 +816,103 @@ pub struct LiveKitTeardownExecutor {
 impl LiveKitTeardownExecutor {
     fn binding_matches(&self, call_id: &CallId, expected: Option<CallBindingId>) -> bool {
         self.bindings.get(call_id).map(|binding| *binding) == expected
+    }
+
+    /// Converge the authoritative grant on the exact durable binding.
+    /// The caller holds that identity's admission reservation until this
+    /// operation settles. A room name or a stale local registry is not
+    /// sufficient evidence for a provider update.
+    pub async fn update_bound_participant_capabilities(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+    ) -> Result<TeardownExecution, SfuError> {
+        let grant = {
+            let _binding = self
+                .binding_changes
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+            if !self.binding_matches(call_id, Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            let key = (call_id.clone(), identity.clone());
+            let ticket = uuid::Uuid::new_v4();
+            let lock = self
+                .grant_locks
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+            self.desired_grants
+                .insert(key.clone(), DesiredGrant::Confirmed(ticket));
+            ConfirmedGrant {
+                key,
+                ticket,
+                lock,
+                locks: Arc::clone(&self.grant_locks),
+                desired: Arc::clone(&self.desired_grants),
+            }
+        };
+        let _serialized = grant.lock.lock().await;
+        let Ok(_permit) = self.admin_permits.acquire().await else {
+            return Ok(TeardownExecution::Occupied);
+        };
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        if !grant.is_current() {
+            return Ok(TeardownExecution::Occupied);
+        }
+        let admin = self.admin();
+        let occupancy = admin.room_occupancy(call_id).await?;
+        let observed = occupancy
+            .waddle
+            .iter()
+            .find(|live| &live.identity == identity);
+        {
+            // Preserve local token revocation semantics even when the
+            // participant has disappeared but outstanding tokens exist.
+            // Hold the local projection lock only for this synchronous
+            // check and revocation, never across a provider call.
+            let _binding = self
+                .binding_changes
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+            if !self.binding_matches(call_id, Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            if !grant.is_current() {
+                return Ok(TeardownExecution::Occupied);
+            }
+            if observed.is_some_and(|live| live.binding_id != Some(binding_id)) {
+                return Ok(TeardownExecution::StaleGeneration);
+            }
+            if capabilities.is_listen_only() {
+                if let Some((_, issued)) = self.issued.remove(&grant.key) {
+                    for issued in issued {
+                        self.revoked.insert(issued.jti, issued.exp);
+                    }
+                }
+                let now = Utc::now();
+                self.revoked.retain(|_, exp| *exp > now);
+            }
+        }
+        if observed.is_some() {
+            admin
+                .update_participant(call_id, identity, capabilities)
+                .await?;
+        }
+        if !self.binding_matches(call_id, Some(binding_id)) {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        // A newer local authorization arrived while the RPC was in
+        // flight. Do not settle the durable row for the obsolete value.
+        Ok(if grant.is_current() {
+            TeardownExecution::Executed
+        } else {
+            TeardownExecution::Occupied
+        })
     }
 
     /// End a binding selected by the tenant's durable ending transaction.
@@ -1249,7 +1407,7 @@ pub struct LiveKitSfu {
     calls: CallRegistry,
     bindings: CallBindings,
     // Synchronizes projection changes with asynchronous observation publication.
-    binding_changes: Mutex<()>,
+    binding_changes: Arc<Mutex<()>>,
     call_generations: Arc<DashMap<CallId, GenerationEntry>>,
     /// Live JWT identifiers per `(call, identity)`, each carrying
     /// its `exp` so revocation entries can be swept once the token
@@ -1257,7 +1415,7 @@ pub struct LiveKitSfu {
     /// [`MAX_ISSUED_PER_PARTICIPANT`] entries per key — the oldest
     /// is revoked and evicted FIFO at the cap. Its revocation remains until
     /// expiry, so trimming active history never forgets a valid credential.
-    issued: DashMap<(CallId, Identity), Vec<IssuedJti>>,
+    issued: IssuedTokens,
     /// Wall-clock instant each `(call, identity)` was last registered.
     /// Read only by the reconciliation backstop to enforce
     /// [`RECONCILE_GRACE_SECONDS`]: a participant absent from LiveKit's
@@ -1294,7 +1452,7 @@ pub struct LiveKitSfu {
     /// should actively eject a live holder must ALSO schedule a
     /// guarded admin-side convergence (`RemoveParticipant` for
     /// revoke-to-nothing, `UpdateParticipant` for downgrades).
-    revoked: DashMap<Jti, DateTime<Utc>>,
+    revoked: RevokedTokens,
     /// Participant identities that must be ejected if they become
     /// observable again before their revoked token would have expired.
     /// This closes the late-join hole where `RemoveParticipant` runs
@@ -1307,7 +1465,7 @@ pub struct LiveKitSfu {
     /// `(call, identity)`, written before a push task is spawned and
     /// consumed by whichever task wins that key's lock. Last writer
     /// wins, so a superseded push never reaches LiveKit.
-    desired_grants: Arc<DashMap<ParticipantKey, MediaCapabilities>>,
+    desired_grants: DesiredGrants,
     /// Per-`(call, identity)` lock serializing grant pushes, so two
     /// concurrent `UpdateParticipant` requests for one participant
     /// cannot race on HTTP timing (see
@@ -1718,13 +1876,13 @@ impl LiveKitSfu {
             }))),
             calls: Arc::new(DashMap::new()),
             bindings: Arc::new(DashMap::new()),
-            binding_changes: Mutex::new(()),
+            binding_changes: Arc::new(Mutex::new(())),
             call_generations: Arc::new(DashMap::new()),
-            issued: DashMap::new(),
+            issued: Arc::new(DashMap::new()),
             registered_at: DashMap::new(),
             last_minted_at: DashMap::new(),
             absent_streak: DashMap::new(),
-            revoked: DashMap::new(),
+            revoked: Arc::new(DashMap::new()),
             pending_revocation_ejects: DashMap::new(),
             desired_grants: Arc::new(DashMap::new()),
             grant_locks: Arc::new(DashMap::new()),
@@ -1783,6 +1941,12 @@ impl LiveKitSfu {
             credentials: Arc::clone(&self.credentials),
             calls: Arc::clone(&self.calls),
             bindings: Arc::clone(&self.bindings),
+            binding_changes: Arc::clone(&self.binding_changes),
+            issued: Arc::clone(&self.issued),
+            revoked: Arc::clone(&self.revoked),
+            desired_grants: Arc::clone(&self.desired_grants),
+            grant_locks: Arc::clone(&self.grant_locks),
+            admin_permits: Arc::clone(&self.admin_permits),
             reconcile_pass_completed: Arc::clone(&self.reconcile_pass_completed),
             allow_missing_entry_before_reconcile: false,
         }
@@ -1790,11 +1954,8 @@ impl LiveKitSfu {
 
     fn inline_teardown_executor(&self) -> LiveKitTeardownExecutor {
         LiveKitTeardownExecutor {
-            credentials: Arc::clone(&self.credentials),
-            calls: Arc::clone(&self.calls),
-            bindings: Arc::clone(&self.bindings),
-            reconcile_pass_completed: Arc::clone(&self.reconcile_pass_completed),
             allow_missing_entry_before_reconcile: true,
+            ..self.teardown_executor()
         }
     }
 
@@ -3024,23 +3185,23 @@ impl LiveKitSfu {
         identity: Identity,
         capabilities: MediaCapabilities,
     ) {
+        let Some(runtime) = self.runtime.as_ref() else {
+            // No runtime (plain `#[test]` fixtures): the remote leg
+            // drops. Do not disturb a durable writer using the shared
+            // map from an independently supplied async runtime.
+            return;
+        };
         let key = (call_id.clone(), identity.clone());
         // Publish the intent before spawning so a task that wins the
         // lock always observes the newest value, even one written after
         // it was spawned.
-        self.desired_grants.insert(key.clone(), capabilities);
+        self.desired_grants
+            .insert(key.clone(), DesiredGrant::Inline(capabilities));
         let lock = self
             .grant_locks
             .entry(key.clone())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone();
-        let Some(runtime) = self.runtime.as_ref() else {
-            // No runtime (plain `#[test]` fixtures): the remote leg
-            // drops, so don't leak the intent.
-            self.desired_grants.remove(&key);
-            self.grant_locks.remove(&key);
-            return;
-        };
         let credentials = Arc::clone(&self.credentials);
         let permits = Arc::clone(&self.admin_permits);
         let desired = Arc::clone(&self.desired_grants);
@@ -3064,7 +3225,7 @@ impl LiveKitSfu {
             // Claim the latest intent. Absent => a task that ran before
             // us already applied it (or the participant was cleared),
             // so there is nothing left to converge.
-            let Some((_, mut capabilities)) = desired.remove(&key) else {
+            let Some(mut capabilities) = take_inline_grant(&desired, &key) else {
                 drop(serialized);
                 reap_grant_lock(&locks, &key);
                 return;
@@ -3107,7 +3268,10 @@ impl LiveKitSfu {
                 }
                 // A fresher intent arrived; adopt it rather than
                 // retrying a value we already know is stale.
-                if let Some((_, fresher)) = desired.remove(&key) {
+                if confirmed_grant_pending(&desired, &key) {
+                    break;
+                }
+                if let Some(fresher) = take_inline_grant(&desired, &key) {
                     capabilities = fresher;
                 }
                 // Release the admin slot across the backoff so a
@@ -3117,7 +3281,10 @@ impl LiveKitSfu {
                 tokio::time::sleep(GRANT_RETRY_BACKOFF * attempt).await;
                 // And again after the sleep: the backoff window is the
                 // longest gap in which an intent can overtake us.
-                if let Some((_, fresher)) = desired.remove(&key) {
+                if confirmed_grant_pending(&desired, &key) {
+                    break;
+                }
+                if let Some(fresher) = take_inline_grant(&desired, &key) {
                     capabilities = fresher;
                 }
                 let Ok(next) = Arc::clone(&permits).acquire_owned().await else {
@@ -3126,6 +3293,12 @@ impl LiveKitSfu {
                     return;
                 };
                 permit = next;
+                if confirmed_grant_pending(&desired, &key) {
+                    break;
+                }
+                if let Some(fresher) = take_inline_grant(&desired, &key) {
+                    capabilities = fresher;
+                }
             }
             drop(serialized);
             reap_grant_lock(&locks, &key);

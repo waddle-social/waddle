@@ -18,7 +18,7 @@
 //! session in is a benign no-op.
 
 use jid::{BareJid, FullJid};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use waddle_sfu::{
@@ -80,32 +80,6 @@ pub(crate) async fn resolve_sfu_for_room(
         .map(|sfu| sfu.service.clone())
         .map(Some)
         .ok_or(crate::call_binding_runtime::CallBindingManagerError::ProviderUnavailable)
-}
-
-pub(crate) async fn existing_sfu_for_room_with_manager(
-    manager: Option<&std::sync::Arc<crate::call_binding_runtime::CallBindingManager>>,
-    legacy: Option<&std::sync::Arc<dyn waddle_sfu::SfuService>>,
-    room_jid: &BareJid,
-) -> Option<std::sync::Arc<dyn waddle_sfu::SfuService>> {
-    match resolve_sfu_for_room(manager, legacy, room_jid).await {
-        Ok(sfu) => sfu,
-        Err(error) => {
-            tracing::warn!(room = %room_jid, %error, "could not resolve call binding for room effect");
-            None
-        }
-    }
-}
-
-pub(crate) async fn existing_sfu_for_room(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-) -> Option<std::sync::Arc<dyn waddle_sfu::SfuService>> {
-    existing_sfu_for_room_with_manager(
-        state.deps.app_state.call_binding_manager(),
-        state.deps.protocol.sfu.as_ref(),
-        room_jid,
-    )
-    .await
 }
 
 /// Tear down `jid`'s SFU participant in `room_jid`, if a SFU is
@@ -453,7 +427,7 @@ async fn converge_moderation_deltas_inner(
     if removed_sessions.is_empty() && voice_changes.is_empty() {
         return Ok(());
     }
-    match resolve_sfu_for_room(manager, legacy, room_jid).await {
+    let affected: BTreeSet<_> = match resolve_sfu_for_room(manager, legacy, room_jid).await {
         Ok(sfu) => {
             converge_moderation_deltas_via_sfu(
                 sfu.as_ref(),
@@ -461,38 +435,58 @@ async fn converge_moderation_deltas_inner(
                 removed_sessions,
                 voice_changes,
             );
-            Ok(())
+            if sfu.is_none() {
+                return Ok(());
+            }
+            // Preserve the immediate update for healthy providers, but a
+            // loaded handle does not prove that its admin RPC succeeded.
+            // In strict mode retain a confirmed recovery obligation for
+            // every affected voice, including transport failures.
+            effective_voice_changes(removed_sessions, voice_changes)
+                .into_iter()
+                .map(|(identity, _)| identity)
+                .collect()
         }
         Err(error) => {
-            tracing::warn!(room = %room_jid, %error, "bound SFU unavailable; retaining moderation eviction");
-            let Some(manager) = manager else {
-                return Ok(());
-            };
-            let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
-                return Ok(());
-            };
-            let Some(binding_id) = read_deferred_binding(manager, &call_id).await else {
-                return Ok(());
-            };
-            let intents = removed_sessions
+            tracing::warn!(room = %room_jid, %error, "bound SFU unavailable; retaining moderation authorization recheck");
+            // Voice deltas are just as authoritative as removals. Persist
+            // identities, not the old voice, so recovery enforces the
+            // occupant's current authorization (including later changes).
+            removed_sessions
                 .iter()
-                .map(|identity| CallTeardownIntent {
-                    binding_id,
-                    call_id: call_id.clone(),
-                    target: TeardownTarget::MucAuthorizationRecheck {
-                        room_jid: room_jid.clone(),
-                        identity: identity.clone(),
-                    },
-                    generation: None,
-                    occupant: None,
-                    unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
-                    room_sid: None,
-                    session: None,
-                })
-                .collect();
-            persist_deferred(manager, intents, retain_inline).await
+                .chain(voice_changes.iter().map(|(identity, _)| identity))
+                .collect()
         }
+    };
+    let Some(manager) = manager else {
+        return Ok(());
+    };
+    if affected.is_empty() {
+        return Ok(());
     }
+    let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
+        return Ok(());
+    };
+    let Some(binding_id) = read_deferred_binding(manager, &call_id).await else {
+        return Ok(());
+    };
+    let intents = affected
+        .into_iter()
+        .map(|identity| CallTeardownIntent {
+            binding_id,
+            call_id: call_id.clone(),
+            target: TeardownTarget::MucAuthorizationRecheck {
+                room_jid: room_jid.clone(),
+                identity: identity.clone(),
+            },
+            generation: None,
+            occupant: None,
+            unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+            room_sid: None,
+            session: None,
+        })
+        .collect();
+    persist_deferred(manager, intents, retain_inline).await
 }
 
 /// What [`enforce_current_voice_grants`] established about one live
@@ -737,18 +731,17 @@ pub(crate) async fn enforce_current_voice_grants_bound(
 /// `not_found`, which the admin client treats as success, so
 /// over-pushing costs only a few no-op requests.
 pub(crate) async fn converge_room_voice_after_moderation_flip(
-    sfu: Option<&std::sync::Arc<dyn waddle_sfu::SfuService>>,
+    manager: Option<&Arc<CallBindingManager>>,
+    legacy: Option<&Arc<dyn waddle_sfu::SfuService>>,
     actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
     room_jid: &BareJid,
     voices_from_recovered_snapshot: Option<&[(FullJid, Voice)]>,
 ) {
-    let Some(sfu) = sfu else {
+    if manager.is_none() && legacy.is_none() {
         return;
-    };
+    }
     if let Some(voices) = voices_from_recovered_snapshot {
-        for (session, voice) in voices {
-            apply_voice_grants_via_sfu(sfu, room_jid, session, *voice);
-        }
+        let _ = converge_moderation_deltas(manager, legacy, room_jid, &[], voices).await;
         return;
     }
     let voices = match actor
@@ -771,9 +764,7 @@ pub(crate) async fn converge_room_voice_after_moderation_flip(
             return;
         }
     };
-    for (session, voice) in voices {
-        apply_voice_grants_via_sfu(sfu, room_jid, &session, voice);
-    }
+    let _ = converge_moderation_deltas(manager, legacy, room_jid, &[], &voices).await;
 }
 
 /// Mirror a members-only enforcement sweep (XEP-0045 status 322) onto
@@ -963,31 +954,26 @@ mod tests {
     }
 
     #[cfg(feature = "test-support")]
-    #[tokio::test]
-    async fn unavailable_bound_moderation_retains_eviction_and_rechecks_returned_occupant() {
+    mod durable_moderation_fixture {
+        use super::*;
         use crate::call_binding::ProviderDescriptor;
-        use crate::call_teardown_outbox::CallTeardownStatus;
-        use crate::server::tenancy_bootstrap::TenantManifestSpec;
-        use crate::test_support::{
-            drain_bound_call_teardown_at, websocket_state_with_durable_calls,
-            websocket_state_with_durable_calls_on_database,
-        };
         use std::future::Future;
         use std::pin::Pin;
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Mutex;
         use waddle_sfu::{
             ApiKey, ApiSecret, ListedRoom, LiveKitAdmin, LiveKitSfu, LiveParticipant,
             RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost, TurnSharedSecret,
             WebsocketUrl,
         };
-        use waddle_xmpp::muc::room_actor::Join;
-        use waddle_xmpp::muc::room_registry_actor::CreateRoom;
 
         type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
         #[derive(Default)]
-        struct RecoveryAdmin {
-            occupants: Mutex<Vec<LiveParticipant>>,
-            removals: Mutex<Vec<Identity>>,
+        pub(super) struct RecoveryAdmin {
+            pub(super) occupants: Mutex<Vec<LiveParticipant>>,
+            pub(super) removals: Mutex<Vec<Identity>>,
+            pub(super) updates: Mutex<Vec<(Identity, MediaCapabilities)>>,
+            pub(super) fail_updates: AtomicBool,
         }
         impl LiveKitAdmin for RecoveryAdmin {
             fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
@@ -1024,13 +1010,25 @@ mod tests {
             fn update_participant<'a>(
                 &'a self,
                 _: &'a CallId,
-                _: &'a Identity,
-                _: MediaCapabilities,
+                identity: &'a Identity,
+                capabilities: MediaCapabilities,
             ) -> AdminFuture<'a, ()> {
-                Box::pin(async { Ok(()) })
+                Box::pin(async move {
+                    self.updates
+                        .lock()
+                        .expect("updates")
+                        .push((identity.clone(), capabilities));
+                    if self.fail_updates.load(Ordering::SeqCst) {
+                        return Err(SfuError::AdminCallFailed {
+                            status: 503,
+                            body: "fixture provider unavailable".into(),
+                        });
+                    }
+                    Ok(())
+                })
             }
         }
-        fn provider(
+        pub(super) fn provider(
             endpoint: &str,
             admin: Arc<RecoveryAdmin>,
         ) -> (ProviderDescriptor, Arc<TenantSfu>) {
@@ -1058,6 +1056,22 @@ mod tests {
                 )))),
             )
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn unavailable_bound_moderation_retains_eviction_and_rechecks_returned_occupant() {
+        use self::durable_moderation_fixture::{provider, RecoveryAdmin};
+        use crate::call_teardown_outbox::CallTeardownStatus;
+        use crate::server::tenancy_bootstrap::TenantManifestSpec;
+        use crate::test_support::{
+            drain_bound_call_teardown_at, websocket_state_with_durable_calls,
+            websocket_state_with_durable_calls_on_database,
+        };
+        use waddle_sfu::LiveParticipant;
+        use waddle_xmpp::muc::room_actor::Join;
+        use waddle_xmpp::muc::room_registry_actor::CreateRoom;
+
         let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
             "tenantId":"example.com", "admins":[], "hostnames":["example.com"], "calls":{"enabled":true}
         })).expect("manifest");
@@ -1178,6 +1192,229 @@ mod tests {
                 CallTeardownStatus::Done
             );
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn unavailable_bound_voice_change_retries_current_grants_until_provider_confirms() {
+        use self::durable_moderation_fixture::{provider, RecoveryAdmin};
+        use crate::call_teardown_outbox::CallTeardownStatus;
+        use crate::server::tenancy_bootstrap::TenantManifestSpec;
+        use crate::test_support::{
+            drain_bound_call_teardown_at, websocket_state_with_durable_calls,
+            websocket_state_with_durable_calls_on_database,
+        };
+        use std::sync::atomic::Ordering;
+        use waddle_sfu::LiveParticipant;
+        use waddle_xmpp::muc::room_actor::{ConfigEffectPlan, Join, UpdateConfig};
+        use waddle_xmpp::muc::room_registry_actor::CreateRoom;
+
+        let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+            "tenantId":"example.com", "admins":[], "hostnames":["example.com"], "calls":{"enabled":true}
+        }))
+        .expect("manifest");
+        let room: BareJid = "voice-recheck@muc.example.com".parse().expect("room");
+        let call = CallId::try_new(room.to_string()).expect("call");
+        let alice: FullJid = "alice@example.com/device".parse().expect("alice");
+        let alice_identity = Identity::from_jid(alice.clone());
+        let old_admin = Arc::new(RecoveryAdmin::default());
+        let new_admin = Arc::new(RecoveryAdmin::default());
+
+        let (desc, old) = provider("wss://old.example.test/", old_admin.clone());
+        let (state, database, manager) =
+            websocket_state_with_durable_calls(desc, old, &manifest, None).await;
+        let binding = manager.admit(&call, true).await.expect("initial binding");
+        old_admin
+            .occupants
+            .lock()
+            .expect("occupants")
+            .push(LiveParticipant {
+                identity: alice_identity.clone(),
+                participant_sid: None,
+                media_generation: None,
+                binding_id: Some(binding.id),
+            });
+        drop(manager);
+        drop(state);
+
+        // Only voice changed; nobody was kicked. During the provider outage
+        // the source room effect must retain an exact authorization recheck,
+        // rather than acknowledge an empty batch of removal intents.
+        let (desc, new) = provider("wss://replacement.example.test/", new_admin.clone());
+        let (state, database, manager) = websocket_state_with_durable_calls_on_database(
+            desc,
+            new,
+            &manifest,
+            None,
+            database,
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(manager.resolve_existing(&call).await.is_err());
+        converge_moderation_deltas_from_room_effect(
+            Some(&manager),
+            state.deps.protocol.sfu.as_ref(),
+            &room,
+            &[],
+            &[(alice.clone(), Voice::Muted)],
+        )
+        .await
+        .expect("durable deferred voice change");
+        let outbox = manager.binding_outbox(&call).expect("owning outbox");
+        let rows = outbox.claim_due(16).await.expect("queued media work");
+        assert_eq!(rows.len(), 1);
+        let job = &rows[0];
+        assert_eq!(job.intent.binding_id, Some(binding.id));
+        assert_eq!(
+            job.intent.target,
+            TeardownTarget::MucAuthorizationRecheck {
+                room_jid: room.clone(),
+                identity: alice.clone(),
+            }
+        );
+        let intent_id = job.intent_id.clone();
+        outbox
+            .release_claim(job)
+            .await
+            .expect("release inspection claim");
+        drop(outbox);
+        drop(manager);
+        drop(state);
+
+        // The current room is unmoderated, so Alice's visitor role is voiced
+        // again. Recovery must derive this latest voice rather than replay
+        // the stale muted delta; a failed provider update must stay durable.
+        let (desc, old) = provider("wss://old.example.test/", old_admin.clone());
+        let (state, database, manager) = websocket_state_with_durable_calls_on_database(
+            desc,
+            old,
+            &manifest,
+            None,
+            database,
+            Duration::from_secs(60),
+        )
+        .await;
+        let config = waddle_xmpp::muc::RoomConfig::default();
+        let actor = state
+            .room_registry_of(&room)
+            .ask(CreateRoom {
+                room_jid: room.clone(),
+                waddle_id: "fixture".into(),
+                channel_id: "fixture".into(),
+                config: config.clone(),
+            })
+            .await
+            .expect("room owner");
+        actor
+            .ask(Join {
+                session: OccupancySessionGeneration::mint(),
+                nick: "alice".into(),
+                real_jid: alice.clone(),
+                role: Role::Visitor,
+                affiliation: Affiliation::Member,
+            })
+            .await
+            .expect("alice seated");
+        assert_eq!(
+            derive_current_voice(&state, &room, &alice).await,
+            VoiceDerivation::Occupant(Voice::Voiced)
+        );
+        old_admin.fail_updates.store(true, Ordering::SeqCst);
+        let outbox = manager.binding_outbox(&call).expect("owning outbox");
+        drain_bound_call_teardown_at(&state, &outbox, crate::time::now_ms() + 30_000)
+            .await
+            .expect("first voice recheck");
+        assert_eq!(
+            *old_admin.updates.lock().expect("updates"),
+            vec![(
+                alice_identity.clone(),
+                MediaCapabilities::from_muc_voice(Voice::Voiced)
+            )]
+        );
+        let failed_attempt = outbox.find(&intent_id).await.expect("row").expect("job");
+        assert_eq!(failed_attempt.status, CallTeardownStatus::Queued);
+        assert_eq!(failed_attempt.attempt_count, 1);
+
+        // Voice changes again before retry. The successful provider request
+        // must enforce the latest muted grant and only then complete the job.
+        actor
+            .ask(UpdateConfig {
+                config: waddle_xmpp::muc::RoomConfig {
+                    moderated: true,
+                    ..config
+                },
+                effect_plan: ConfigEffectPlan::DirectAudience,
+            })
+            .await
+            .expect("moderate room");
+        assert_eq!(
+            derive_current_voice(&state, &room, &alice).await,
+            VoiceDerivation::Occupant(Voice::Muted)
+        );
+        // Advance the exact provider settlement fence without sleeping
+        // through its production quarantine interval.
+        let conn = database.guard().await.expect("db");
+        conn.execute(
+            "UPDATE call_sfu_bindings SET provider_retry_after_ms=0 WHERE binding_id=?",
+            crate::db_params![binding.id.to_string()],
+        )
+        .await
+        .expect("settlement elapsed");
+        drop(conn);
+        old_admin.fail_updates.store(false, Ordering::SeqCst);
+        drain_bound_call_teardown_at(
+            &state,
+            &outbox,
+            failed_attempt.next_attempt_at_ms.expect("retry due"),
+        )
+        .await
+        .expect("confirmed voice recheck");
+        assert_eq!(
+            *old_admin.updates.lock().expect("updates"),
+            vec![
+                (
+                    alice_identity.clone(),
+                    MediaCapabilities::from_muc_voice(Voice::Voiced)
+                ),
+                (
+                    alice_identity,
+                    MediaCapabilities::from_muc_voice(Voice::Muted)
+                ),
+            ]
+        );
+        assert_eq!(
+            outbox
+                .find(&intent_id)
+                .await
+                .expect("row")
+                .expect("job")
+                .status,
+            CallTeardownStatus::Done
+        );
+        assert!(old_admin.removals.lock().expect("removals").is_empty());
+        assert!(new_admin.removals.lock().expect("removals").is_empty());
+        assert!(new_admin.updates.lock().expect("updates").is_empty());
+        // The same obligation is necessary when credentials are loaded but
+        // the provider's UpdateParticipant RPC can still fail. A successful
+        // local handle lookup is not proof of media convergence.
+        old_admin.fail_updates.store(true, Ordering::SeqCst);
+        converge_moderation_deltas_from_room_effect(
+            Some(&manager),
+            state.deps.protocol.sfu.as_ref(),
+            &room,
+            &[],
+            &[(alice, Voice::Muted)],
+        )
+        .await
+        .expect("loaded provider voice still has durable confirmation work");
+        assert_eq!(
+            outbox
+                .queue_stats()
+                .await
+                .expect("queue stats")
+                .queued_count,
+            1
+        );
     }
 
     #[test]

@@ -1363,9 +1363,8 @@ async fn converge_flip(
         return;
     }
     super::super::super::muc_call_sfu::converge_room_voice_after_moderation_flip(
-        super::super::super::muc_call_sfu::existing_sfu_for_room(state, room_jid)
-            .await
-            .as_ref(),
+        state.deps.app_state.call_binding_manager(),
+        state.deps.protocol.sfu.as_ref(),
         room_actor,
         room_jid,
         voices_from_recovered_snapshot,

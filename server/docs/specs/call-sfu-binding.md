@@ -83,6 +83,12 @@ rechecks), lending unused capacity between classes. Deferred work re-enters
 at its next due time, so dormant rooms cannot indefinitely starve provider
 teardown or later live-room work. The exact owner can still claim a pending
 sweep before fresh preparation without waiting for the periodic queue.
+Moderation rechecks include both removed sessions and voice changes. Even
+with a loaded provider handle, voice changes retain a recovery obligation
+because an asynchronous permission RPC may fail. They
+re-derive current room authorization under the identity reservation and
+confirm the corresponding provider removal or permission update before
+completing the durable obligation; old voice deltas are never replayed.
 
 Issued media tokens carry an immutable binding ID attribute. Provider
 observations must name the current exact binding; an authenticated matching

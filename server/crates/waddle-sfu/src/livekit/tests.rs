@@ -1053,6 +1053,7 @@ struct RecordingAdmin {
     delete_errors: Mutex<bool>,
     remove_gate: Mutex<Option<Arc<Semaphore>>>,
     update_calls: Mutex<Vec<(CallId, Identity, MediaCapabilities)>>,
+    update_errors: Mutex<bool>,
     /// Per-call artificial latency for `update_participant`,
     /// consumed in call order. Ordering tests queue a SLOW first
     /// delay and a FAST second one so that, without per-key
@@ -1312,6 +1313,12 @@ impl LiveKitAdmin for RecordingAdmin {
             // produce genuinely overlapping in-flight requests.
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
+            }
+            if *self.update_errors.lock().expect("recording lock") {
+                return Err(SfuError::AdminCallFailed {
+                    status: 503,
+                    body: "simulated grant update failure".into(),
+                });
             }
             self.update_calls
                 .lock()
@@ -1881,6 +1888,150 @@ async fn update_capabilities_pushes_permission_for_registered_participant() {
         admin.remove_snapshot().is_empty(),
         "a grant update must not evict"
     );
+}
+
+#[tokio::test]
+async fn confirmed_bound_grant_requires_provider_attribution_and_revokes_local_tokens() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound-grant@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let previous = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    let token = sfu
+        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .expect("token");
+    sfu.register_call_participant(&call, &alice);
+    let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
+    let executor = sfu.teardown_executor();
+    let set_live = |binding_id| {
+        admin.live.lock().expect("recording lock").insert(
+            call.clone(),
+            vec![crate::LiveParticipant {
+                identity: alice.clone(),
+                participant_sid: None,
+                media_generation: None,
+                binding_id,
+            }],
+        );
+    };
+    set_live(Some(previous));
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("stale provider observation"),
+        TeardownExecution::StaleGeneration
+    );
+    assert!(admin.update_snapshot().is_empty());
+    assert!(!sfu.is_revoked(&token.jti));
+    set_live(Some(binding));
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("confirmed grant"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(
+        admin.update_snapshot(),
+        vec![(call.clone(), alice.clone(), muted)]
+    );
+    assert!(sfu.is_revoked(&token.jti));
+    assert!(sfu.has_call_participant(&call, &alice));
+    assert!(admin.remove_snapshot().is_empty());
+
+    admin.set_live(&call, vec![]);
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("confirmed absence"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.update_snapshot().len(), 1);
+    assert!(sfu.desired_grants.is_empty());
+    assert!(sfu.grant_locks.is_empty());
+}
+
+#[tokio::test]
+async fn confirmed_bound_grant_propagates_provider_errors_for_durable_retry() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound-grant-error@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            identity: alice.clone(),
+            participant_sid: None,
+            media_generation: None,
+            binding_id: Some(binding),
+        }],
+    );
+    let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
+    let executor = sfu.teardown_executor();
+    *admin.update_errors.lock().expect("recording lock") = true;
+    assert!(executor
+        .update_bound_participant_capabilities(&call, binding, &alice, muted)
+        .await
+        .is_err());
+    assert!(admin.update_snapshot().is_empty());
+    assert!(sfu.desired_grants.is_empty());
+    assert!(sfu.grant_locks.is_empty());
+    *admin.update_errors.lock().expect("recording lock") = false;
+    assert_eq!(
+        executor
+            .update_bound_participant_capabilities(&call, binding, &alice, muted)
+            .await
+            .expect("retry succeeds"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.update_snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn confirmed_bound_grant_never_overwrites_a_newer_queued_grant() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound-grant-order@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            identity: alice.clone(),
+            participant_sid: None,
+            media_generation: None,
+            binding_id: Some(binding),
+        }],
+    );
+    let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
+    let voiced = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Voiced);
+    let executor = sfu.teardown_executor();
+    admin.hold_list();
+    let probe = {
+        let call = call.clone();
+        let alice = alice.clone();
+        tokio::spawn(async move {
+            executor
+                .update_bound_participant_capabilities(&call, binding, &alice, muted)
+                .await
+        })
+    };
+    admin.await_list_in_flight(StdDuration::from_secs(5)).await;
+    sfu.update_participant_capabilities(&call, &alice, voiced);
+    admin.release_list();
+    assert_eq!(
+        probe.await.expect("task").expect("superseded"),
+        TeardownExecution::Occupied
+    );
+    await_update_count(&admin, 1, StdDuration::from_secs(5)).await;
+    assert_eq!(admin.update_snapshot(), vec![(call, alice, voiced)]);
 }
 
 /// A downgrade must NOT be gated on local registration. Our

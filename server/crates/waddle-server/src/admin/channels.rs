@@ -5145,13 +5145,8 @@ async fn run_update(
     // every non-moderator publishing.
     if existing.moderated != updated.moderated {
         crate::server::routes::websocket::muc_call_sfu::converge_room_voice_after_moderation_flip(
-            crate::server::routes::websocket::muc_call_sfu::existing_sfu_for_room_with_manager(
-                state.call_binding_manager(),
-                sfu,
-                &args.channel_jid,
-            )
-            .await
-            .as_ref(),
+            state.call_binding_manager(),
+            sfu,
             &actor,
             &args.channel_jid,
             None,
