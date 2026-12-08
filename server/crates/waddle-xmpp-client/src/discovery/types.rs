@@ -224,7 +224,7 @@ pub struct DiscoveredSpace {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-/// The avatar and banner a space publishes, read only when their URLs are on the account's own domain.
+/// The avatar and banner a space publishes, read only when their URLs are https and on the Space's own server.
 pub struct SpaceImages {
     /// Avatar image URL.
     pub avatar_url: Option<String>,
