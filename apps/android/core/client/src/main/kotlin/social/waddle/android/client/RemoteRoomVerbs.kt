@@ -134,7 +134,8 @@ internal class RemoteRoomVerbs(
     suspend fun supportsRemoteRooms(): Boolean = activeSession.fetch { it.supportsRemoteRooms() } ?: false
 
     /** The name [domain] gives itself (its `server/im` disco#info identity); `null` offline or when it names none. */
-    suspend fun serverName(domain: String): String? = activeSession.fetch { it.serverDisplayName(domain) }
+    suspend fun serverName(domain: String): String? =
+        activeSession.fetch { it.serverDisplayName(domain).orEmpty() }?.takeIf { it.isNotBlank() }
 
     /** Join [roomJid] (a canonical bare JID, see [parseRoomAddress]) as [nick] and keep it. */
     suspend fun join(roomJid: String, nick: String, password: String? = null): RemoteRoomJoinResult {
