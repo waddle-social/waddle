@@ -17,12 +17,17 @@ use waddle_db::TxSite;
 use waddle_xmpp::ingress::ProtocolEpoch;
 use waddle_xmpp::telemetry::attributes::{IngressEntryAuthorityKind, IngressEntryOutcome};
 use waddle_xmpp::telemetry::authority::record_ingress_entry;
+use waddle_xmpp_core::xep0359::StanzaId;
 
-use super::{IngressLineage, IngressUnitOfWork, IngressUowError};
+use super::{
+    announce_recorded_candidates, IngressLineage, IngressUnitOfWork, IngressUowError,
+    RecordedCandidates,
+};
 use crate::db::{lineage, DatabaseError, WriteTransaction};
 use crate::ingress_substrate::{
     enter_ingress_write_transaction, record_entry_outcome, IngressEntryError,
 };
+use crate::notification_outbox::NotificationClass;
 
 /// The command has not started; the writer thread has not reached it.
 const QUEUED: u8 = 0;
@@ -46,6 +51,8 @@ pub struct IngressWrite<'t, 'a, 'b> {
     tx: &'t mut WriteTransaction<'a, 'b>,
     protocol_epoch: ProtocolEpoch,
     lineage: IngressLineage,
+    /// Candidates the command recorded; announced after the commit.
+    recorded_notification_candidates: RecordedCandidates,
 }
 
 impl<'a, 'b> IngressWrite<'_, 'a, 'b> {
@@ -57,6 +64,18 @@ impl<'a, 'b> IngressWrite<'_, 'a, 'b> {
     /// The lineage attestation verified on this same transaction.
     pub fn lineage(&self) -> &IngressLineage {
         &self.lineage
+    }
+
+    /// Note a notification candidate the command inserted. The outbox is
+    /// woken and the candidate logged only after the transaction commits, and
+    /// not at all when it rolls back.
+    pub(crate) fn record_notification_candidate(
+        &mut self,
+        stanza_id: StanzaId,
+        class: NotificationClass,
+    ) {
+        self.recorded_notification_candidates
+            .push((stanza_id, class));
     }
 
     /// The transaction for the command's own statements. Raw SQL stays
@@ -105,6 +124,10 @@ impl IngressUnitOfWork {
     /// [`Settle::Commit`], and rolls back on [`Settle::Rollback`], on an
     /// error and on a panic (reported as a database error). The command
     /// must not block on anything but the database.
+    ///
+    /// Notification candidates the command recorded are announced to the
+    /// outbox after the commit has returned, as for
+    /// [`super::IngressUowTransaction::commit`], and never after a rollback.
     ///
     /// Reported as a write transaction at the call site of the caller.
     #[track_caller]
@@ -164,9 +187,10 @@ impl IngressUnitOfWork {
                 tx,
                 protocol_epoch,
                 lineage,
+                recorded_notification_candidates: Vec::new(),
             };
             match command(&mut write)? {
-                Settle::Commit(value) => Ok(value),
+                Settle::Commit(value) => Ok((value, write.recorded_notification_candidates)),
                 Settle::Rollback(value) => Err(Refusal::RolledBack(value)),
             }
         });
@@ -189,7 +213,13 @@ impl IngressUnitOfWork {
             }
         };
         match outcome {
-            Ok(value) | Err(Refusal::RolledBack(value)) => Ok(value),
+            Ok((value, recorded)) => {
+                // The commit has returned: the candidates are durable, and
+                // this is no longer the writer thread.
+                announce_recorded_candidates(&self.notification_outbox_wake, recorded);
+                Ok(value)
+            }
+            Err(Refusal::RolledBack(value)) => Ok(value),
             Err(Refusal::Failed(error)) => {
                 if state.load(Ordering::Acquire) == QUEUED {
                     // The writer never reached the command: acquiring the

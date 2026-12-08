@@ -9,7 +9,7 @@ use super::{
     NotificationCandidateInsertOutcome, NotificationClass, NotificationOutboxError,
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
-use crate::db::Transaction;
+use crate::db::{Row, Transaction, WriteTransaction};
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
@@ -94,94 +94,35 @@ impl NotificationOutboxStore {
     ) -> Result<NotificationCandidateInsertOutcome, DatabaseError> {
         let inserted = tx
             .execute(
-                r#"
-                INSERT INTO notification_candidates (
-                    recipient_bare_jid,
-                    conversation_jid,
-                    sender_jid,
-                    thread_id,
-                    stanza_id_by,
-                    stanza_id,
-                    class,
-                    reason,
-                    created_at_ms,
-                    policy_error_count,
-                    next_attempt_at_ms,
-                    outboxed_at_ms,
-                    suppressed_reason,
-                    noping,
-                    no_store,
-                    no_permanent_store,
-                    last_message_body,
-                    reaction,
-                    delivery_id,
-                    call_sid,
-                    call_video
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT DO NOTHING
-                "#,
-                crate::db_params![
-                    candidate.recipient_bare_jid.to_string(),
-                    candidate.conversation_jid.to_string(),
-                    candidate.sender_jid.to_string(),
-                    candidate.thread_id.as_str(),
-                    candidate.archive_stanza_id.by.to_string(),
-                    candidate.archive_stanza_id.id.clone(),
-                    candidate.class.as_db_value(),
-                    candidate.reason.as_db_value(),
-                    created_at_ms,
-                    0_i64,
-                    i64::from(candidate.noping),
-                    i64::from(candidate.no_store),
-                    i64::from(candidate.no_permanent_store),
-                    candidate.last_message_body.clone(),
-                    i64::from(candidate.reaction),
-                    uuid::Uuid::new_v4().to_string(),
-                    candidate.call_session_id().map(|sid| sid.0.clone()),
-                    candidate.call_video().map(i64::from),
-                ],
+                INSERT_CANDIDATE_SQL,
+                insert_candidate_params(candidate, created_at_ms),
             )
             .await?;
         if inserted == 0 {
             // Adopt missing scheduling identity without changing approval.
             Self::candidate_delivery_id_in_transaction(tx, candidate).await?;
-            // UNIQUE-constraint collision. `notification_candidates`
-            // carries stanza-identity constraints and a missed-call SID
-            // constraint, all suppressed by untargeted `ON CONFLICT DO NOTHING`:
-            //
-            // 1. The PRIMARY KEY on `(recipient_bare_jid,
-            //    conversation_jid, thread_id, stanza_id_by,
-            //    stanza_id, class)` — exact-identity dedup.
-            // 2. The `idx_notification_candidates_identity` UNIQUE
-            //    index on `(recipient_bare_jid, conversation_jid,
-            //    thread_id, stanza_id, class)` — cross-archive
-            //    dedup for the same logical stanza minted under
-            //    different `by=` JIDs (XEP-0359).
-            //
-            // 3. The missed-call index on `(recipient_bare_jid,
-            //    conversation_jid, call_sid)` — repeated retracts may
-            //    have distinct stanza identities but share one alert.
-            //
-            // All are intended Duplicate triggers. Canonical callers resolve
-            // the stored SID identity before attaching scheduling custody.
-            // Any future constraint with different dedup semantics needs explicit
-            // `ON CONFLICT (cols) DO NOTHING` for each path
-            // (Greptile review on PR #758).
-            waddle_xmpp::telemetry::reliability::increment_push_candidate_coalesced();
-            tracing::info!(
-                notification_class = candidate.class().as_db_value(),
-                push_stage = "coalesced",
-                "push pipeline transition"
-            );
-            return Ok(NotificationCandidateInsertOutcome::Duplicate);
+            return Ok(record_coalesced(candidate));
         }
-        waddle_xmpp::telemetry::reliability::increment_push_candidate_created();
-        tracing::info!(
-            notification_class = candidate.class().as_db_value(),
-            push_stage = "candidate_created",
-            "push pipeline transition"
-        );
-        Ok(NotificationCandidateInsertOutcome::Inserted)
+        Ok(record_created(candidate))
+    }
+
+    /// [`Self::insert_candidate_in_transaction`] inside a synchronous write
+    /// closure: the same statements in the same order, with the same outcome
+    /// and telemetry.
+    pub(crate) fn insert_candidate_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        candidate: &NotificationCandidate,
+        created_at_ms: i64,
+    ) -> Result<NotificationCandidateInsertOutcome, DatabaseError> {
+        let inserted = tx.execute(
+            INSERT_CANDIDATE_SQL,
+            insert_candidate_params(candidate, created_at_ms),
+        )?;
+        if inserted == 0 {
+            Self::candidate_delivery_id_in_write(tx, candidate)?;
+            return Ok(record_coalesced(candidate));
+        }
+        Ok(record_created(candidate))
     }
 
     /// A new retract owns its own receipt while sharing the first alert's custody.
@@ -190,34 +131,36 @@ impl NotificationOutboxStore {
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
     ) -> Result<NotificationCandidate, IngressUowError> {
-        if candidate.class != NotificationClass::MissedCall {
+        let Some(session_id) = missed_call_session(candidate)? else {
             return Ok(candidate.clone());
-        }
-        let session_id = candidate
-            .call_session_id()
-            .ok_or(IngressUowError::EffectIntentConflict)?;
-        let query = "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND class = ? AND call_sid = ?";
+        };
         let mut rows = tx
             .query(
-                query,
-                crate::db_params![
-                    candidate.recipient_bare_jid.to_string(),
-                    candidate.conversation_jid.to_string(),
-                    candidate.class.as_db_value(),
-                    session_id.0.clone(),
-                ],
+                CANDIDATE_FOR_LINEAGE_SQL,
+                candidate_for_lineage_params(candidate, session_id),
             )
             .await
             .map_err(crate::ingress_uow::canonical_nowait_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(crate::ingress_uow::canonical_nowait_error)?
-            .ok_or(IngressUowError::EffectIntentConflict)?;
-        if row.get::<Option<i64>>(17)?.is_some() {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        decode_candidate(&row).map_err(|_| IngressUowError::EffectIntentConflict)
+        decode_lineage_candidate(
+            rows.next()
+                .await
+                .map_err(crate::ingress_uow::canonical_nowait_error)?,
+        )
+    }
+
+    /// [`Self::candidate_for_lineage_in_transaction`] inside a synchronous
+    /// write closure.
+    pub(crate) fn candidate_for_lineage_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        candidate: &NotificationCandidate,
+    ) -> Result<NotificationCandidate, IngressUowError> {
+        let Some(session_id) = missed_call_session(candidate)? else {
+            return Ok(candidate.clone());
+        };
+        decode_lineage_candidate(tx.query_one(
+            CANDIDATE_FOR_LINEAGE_SQL,
+            candidate_for_lineage_params(candidate, session_id),
+        )?)
     }
 
     /// Read the stable host identity after inserting a canonical candidate.
@@ -226,27 +169,24 @@ impl NotificationOutboxStore {
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
     ) -> Result<Option<uuid::Uuid>, DatabaseError> {
-        tx.execute(
-            "UPDATE notification_candidates SET delivery_id = ? WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND delivery_id IS NULL AND quarantined_at_ms IS NULL",
-            crate::db_params![uuid::Uuid::new_v4().to_string(), candidate.recipient_bare_jid.to_string(),
-                candidate.conversation_jid.to_string(), candidate.thread_id.as_str(),
-                candidate.archive_stanza_id.id.clone(), candidate.class.as_db_value()],
-        ).await?;
-        let mut rows = tx.query(
-            "SELECT delivery_id FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL",
-            crate::db_params![candidate.recipient_bare_jid.to_string(), candidate.conversation_jid.to_string(),
-                candidate.thread_id.as_str(), candidate.archive_stanza_id.id.clone(), candidate.class.as_db_value()],
-        ).await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        row.get::<Option<String>>(0)?
-            .map(|raw| {
-                uuid::Uuid::parse_str(&raw).map_err(|_| {
-                    DatabaseError::QueryFailed("invalid notification delivery identity".to_string())
-                })
-            })
-            .transpose()
+        tx.execute(ADOPT_DELIVERY_ID_SQL, adopt_delivery_id_params(candidate))
+            .await?;
+        let mut rows = tx
+            .query(READ_DELIVERY_ID_SQL, candidate_identity_params(candidate))
+            .await?;
+        decode_delivery_id(rows.next().await?)
+    }
+
+    /// [`Self::candidate_delivery_id_in_transaction`] inside a synchronous
+    /// write closure.
+    pub(crate) fn candidate_delivery_id_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        candidate: &NotificationCandidate,
+    ) -> Result<Option<uuid::Uuid>, DatabaseError> {
+        tx.execute(ADOPT_DELIVERY_ID_SQL, adopt_delivery_id_params(candidate))?;
+        decode_delivery_id(
+            tx.query_one(READ_DELIVERY_ID_SQL, candidate_identity_params(candidate))?,
+        )
     }
 
     /// Reused, already marked pending custody must retain the exact existing
@@ -344,62 +284,68 @@ impl NotificationOutboxStore {
         effect: &waddle_xmpp::ingress::IngressEffectKey,
         candidate: &NotificationCandidate,
     ) -> Result<(), IngressUowError> {
-        {
-            EffectDescendantRepository::lock_raw(tx, message_key).await?;
-        }
+        EffectDescendantRepository::lock_raw(tx, message_key).await?;
         if !Self::lock_unquarantined_candidate(tx, candidate).await? {
             return Err(IngressUowError::EffectIntentConflict);
         }
         let Some(id) = Self::candidate_delivery_id_in_transaction(tx, candidate).await? else {
             return Err(IngressUowError::EffectIntentConflict);
         };
-        let pending = pending_descendant_sql();
         let mut rows = tx
-            .query(
-                &format!("SELECT outboxed_at_ms, {pending}, suppressed_reason, EXISTS(SELECT 1 FROM notification_outbox_lineage WHERE candidate_delivery_id = ?) FROM notification_candidates WHERE delivery_id = ?"),
-                crate::db_params![id.to_string(), id.to_string(), id.to_string()],
-            )
+            .query(&lineage_state_sql(), lineage_state_params(id))
             .await?;
-        let Some(row) = rows.next().await? else {
-            return Err(IngressUowError::EffectIntentConflict);
-        };
-        let outboxed = row.get::<Option<i64>>(0)?.is_some();
-        let pending_bridge = row.get::<bool>(1)?;
-        let suppression = row.get::<Option<String>>(2)?;
-        if let Some(reason) = &suppression {
-            SuppressedReason::from_db_value(reason)
-                .map_err(|_| IngressUowError::EffectIntentConflict)?;
-        }
-        let established_history = suppression.is_some() || row.get::<bool>(3)?;
+        let state = lineage_state(rows.next().await?)?;
         drop(rows);
-        {
-            EffectDescendantRepository::attach_raw(tx, message_key, effect, id).await?;
-        }
-        if !outboxed {
+        EffectDescendantRepository::attach_raw(tx, message_key, effect, id).await?;
+        if !state.outboxed {
             return Ok(());
         }
-        let lineage_sql = "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL ORDER BY job_id";
         let mut rows = tx
-            .query(lineage_sql, crate::db_params![id.to_string()])
+            .query(LINEAGE_JOBS_SQL, crate::db_params![id.to_string()])
             .await?;
         let mut jobs = Vec::new();
         while let Some(row) = rows.next().await? {
-            let job: String = row.get(0)?;
-            jobs.push(
-                uuid::Uuid::parse_str(&job).map_err(|_| IngressUowError::EffectIntentConflict)?,
-            );
+            jobs.push(lineage_job(&row)?);
         }
         for job in jobs {
-            {
-                EffectDescendantRepository::copy_raw(tx, id, job).await?;
-            }
+            EffectDescendantRepository::copy_raw(tx, id, job).await?;
         }
-        // Existing unresolved bridges are durable unknown fanout, including
-        // legacy history. Copying known children cannot discharge that proof.
-        if !pending_bridge && established_history {
-            {
-                EffectDescendantRepository::settle_all_raw(tx, id, chrono::Utc::now()).await?;
-            }
+        if state.settles_history() {
+            EffectDescendantRepository::settle_all_raw(tx, id, chrono::Utc::now()).await?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::attach_candidate_lineage`] inside a synchronous write closure:
+    /// the same statements in the same order, with the same refusals.
+    pub(crate) fn attach_candidate_lineage_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: waddle_xmpp::ingress::MessageKey,
+        effect: &waddle_xmpp::ingress::IngressEffectKey,
+        candidate: &NotificationCandidate,
+    ) -> Result<(), IngressUowError> {
+        EffectDescendantRepository::lock_raw_in_write(tx, message_key)?;
+        if !Self::lock_unquarantined_candidate_in_write(tx, candidate)? {
+            return Err(IngressUowError::EffectIntentConflict);
+        }
+        let Some(id) = Self::candidate_delivery_id_in_write(tx, candidate)? else {
+            return Err(IngressUowError::EffectIntentConflict);
+        };
+        let state = lineage_state(tx.query_one(&lineage_state_sql(), lineage_state_params(id))?)?;
+        EffectDescendantRepository::attach_raw_in_write(tx, message_key, effect, id)?;
+        if !state.outboxed {
+            return Ok(());
+        }
+        let mut rows = tx.query(LINEAGE_JOBS_SQL, crate::db_params![id.to_string()])?;
+        let mut jobs = Vec::new();
+        while let Some(row) = rows.next_row() {
+            jobs.push(lineage_job(&row)?);
+        }
+        for job in jobs {
+            EffectDescendantRepository::copy_raw_in_write(tx, id, job)?;
+        }
+        if state.settles_history() {
+            EffectDescendantRepository::settle_all_raw_in_write(tx, id, chrono::Utc::now())?;
         }
         Ok(())
     }
@@ -410,30 +356,24 @@ impl NotificationOutboxStore {
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
     ) -> Result<bool, IngressUowError> {
-        let query = "SELECT quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ?";
         let mut rows = tx
-            .query(
-                query,
-                crate::db_params![
-                    candidate.recipient_bare_jid.to_string(),
-                    candidate.conversation_jid.to_string(),
-                    candidate.thread_id.as_str(),
-                    candidate.archive_stanza_id.id.clone(),
-                    candidate.class.as_db_value()
-                ],
-            )
+            .query(LOCK_CANDIDATE_SQL, candidate_identity_params(candidate))
             .await
             .map_err(crate::ingress_uow::canonical_nowait_error)?;
-        Ok(
-            match rows
-                .next()
+        unquarantined(
+            rows.next()
                 .await
-                .map_err(crate::ingress_uow::canonical_nowait_error)?
-            {
-                Some(row) => row.get::<Option<i64>>(0)?.is_none(),
-                None => false,
-            },
+                .map_err(crate::ingress_uow::canonical_nowait_error)?,
         )
+    }
+
+    /// [`Self::lock_unquarantined_candidate`] inside a synchronous write
+    /// closure.
+    pub(crate) fn lock_unquarantined_candidate_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        candidate: &NotificationCandidate,
+    ) -> Result<bool, IngressUowError> {
+        unquarantined(tx.query_one(LOCK_CANDIDATE_SQL, candidate_identity_params(candidate))?)
     }
 
     /// Test/diagnostic helper: total count of `notification_candidates`
@@ -475,6 +415,227 @@ fn pending_descendant_sql() -> String {
     {
         "EXISTS(SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL)".to_owned()
     }
+}
+
+/// UNIQUE-constraint collision. `notification_candidates`
+/// carries stanza-identity constraints and a missed-call SID
+/// constraint, all suppressed by untargeted `ON CONFLICT DO NOTHING`:
+///
+/// 1. The PRIMARY KEY on `(recipient_bare_jid,
+///    conversation_jid, thread_id, stanza_id_by,
+///    stanza_id, class)` — exact-identity dedup.
+/// 2. The `idx_notification_candidates_identity` UNIQUE
+///    index on `(recipient_bare_jid, conversation_jid,
+///    thread_id, stanza_id, class)` — cross-archive
+///    dedup for the same logical stanza minted under
+///    different `by=` JIDs (XEP-0359).
+///
+/// 3. The missed-call index on `(recipient_bare_jid,
+///    conversation_jid, call_sid)` — repeated retracts may
+///    have distinct stanza identities but share one alert.
+///
+/// All are intended Duplicate triggers. Canonical callers resolve
+/// the stored SID identity before attaching scheduling custody.
+/// Any future constraint with different dedup semantics needs explicit
+/// `ON CONFLICT (cols) DO NOTHING` for each path
+/// (Greptile review on PR #758).
+const INSERT_CANDIDATE_SQL: &str = r#"
+                INSERT INTO notification_candidates (
+                    recipient_bare_jid,
+                    conversation_jid,
+                    sender_jid,
+                    thread_id,
+                    stanza_id_by,
+                    stanza_id,
+                    class,
+                    reason,
+                    created_at_ms,
+                    policy_error_count,
+                    next_attempt_at_ms,
+                    outboxed_at_ms,
+                    suppressed_reason,
+                    noping,
+                    no_store,
+                    no_permanent_store,
+                    last_message_body,
+                    reaction,
+                    delivery_id,
+                    call_sid,
+                    call_video
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                "#;
+
+fn insert_candidate_params(
+    candidate: &NotificationCandidate,
+    created_at_ms: i64,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        candidate.recipient_bare_jid.to_string(),
+        candidate.conversation_jid.to_string(),
+        candidate.sender_jid.to_string(),
+        candidate.thread_id.as_str(),
+        candidate.archive_stanza_id.by.to_string(),
+        candidate.archive_stanza_id.id.clone(),
+        candidate.class.as_db_value(),
+        candidate.reason.as_db_value(),
+        created_at_ms,
+        0_i64,
+        i64::from(candidate.noping),
+        i64::from(candidate.no_store),
+        i64::from(candidate.no_permanent_store),
+        candidate.last_message_body.clone(),
+        i64::from(candidate.reaction),
+        uuid::Uuid::new_v4().to_string(),
+        candidate.call_session_id().map(|sid| sid.0.clone()),
+        candidate.call_video().map(i64::from),
+    ]
+}
+
+/// An insert that collided with a stored candidate coalesced into it.
+fn record_coalesced(candidate: &NotificationCandidate) -> NotificationCandidateInsertOutcome {
+    waddle_xmpp::telemetry::reliability::increment_push_candidate_coalesced();
+    tracing::info!(
+        notification_class = candidate.class().as_db_value(),
+        push_stage = "coalesced",
+        "push pipeline transition"
+    );
+    NotificationCandidateInsertOutcome::Duplicate
+}
+
+fn record_created(candidate: &NotificationCandidate) -> NotificationCandidateInsertOutcome {
+    waddle_xmpp::telemetry::reliability::increment_push_candidate_created();
+    tracing::info!(
+        notification_class = candidate.class().as_db_value(),
+        push_stage = "candidate_created",
+        "push pipeline transition"
+    );
+    NotificationCandidateInsertOutcome::Inserted
+}
+
+const CANDIDATE_FOR_LINEAGE_SQL: &str = "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND class = ? AND call_sid = ?";
+
+/// The session a missed-call candidate resolves its scheduling custody by;
+/// `None` for any other class, which is its own scheduling candidate.
+fn missed_call_session(
+    candidate: &NotificationCandidate,
+) -> Result<Option<&SessionId>, IngressUowError> {
+    if candidate.class != NotificationClass::MissedCall {
+        return Ok(None);
+    }
+    candidate
+        .call_session_id()
+        .map(Some)
+        .ok_or(IngressUowError::EffectIntentConflict)
+}
+
+fn candidate_for_lineage_params(
+    candidate: &NotificationCandidate,
+    session_id: &SessionId,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        candidate.recipient_bare_jid.to_string(),
+        candidate.conversation_jid.to_string(),
+        candidate.class.as_db_value(),
+        session_id.0.clone(),
+    ]
+}
+
+fn decode_lineage_candidate(row: Option<Row>) -> Result<NotificationCandidate, IngressUowError> {
+    let row = row.ok_or(IngressUowError::EffectIntentConflict)?;
+    if row.get::<Option<i64>>(17)?.is_some() {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    decode_candidate(&row).map_err(|_| IngressUowError::EffectIntentConflict)
+}
+
+const ADOPT_DELIVERY_ID_SQL: &str = "UPDATE notification_candidates SET delivery_id = ? WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND delivery_id IS NULL AND quarantined_at_ms IS NULL";
+
+const READ_DELIVERY_ID_SQL: &str = "SELECT delivery_id FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL";
+
+const LOCK_CANDIDATE_SQL: &str = "SELECT quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ?";
+
+/// The stanza identity every candidate lookup by logical identity binds.
+fn candidate_identity_params(candidate: &NotificationCandidate) -> Vec<crate::db::Value> {
+    crate::db_params![
+        candidate.recipient_bare_jid.to_string(),
+        candidate.conversation_jid.to_string(),
+        candidate.thread_id.as_str(),
+        candidate.archive_stanza_id.id.clone(),
+        candidate.class.as_db_value(),
+    ]
+}
+
+fn adopt_delivery_id_params(candidate: &NotificationCandidate) -> Vec<crate::db::Value> {
+    let mut params = crate::db_params![uuid::Uuid::new_v4().to_string()];
+    params.extend(candidate_identity_params(candidate));
+    params
+}
+
+fn decode_delivery_id(row: Option<Row>) -> Result<Option<uuid::Uuid>, DatabaseError> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    row.get::<Option<String>>(0)?
+        .map(|raw| {
+            uuid::Uuid::parse_str(&raw).map_err(|_| {
+                DatabaseError::QueryFailed("invalid notification delivery identity".to_string())
+            })
+        })
+        .transpose()
+}
+
+/// A candidate row that exists and was not quarantined.
+fn unquarantined(row: Option<Row>) -> Result<bool, IngressUowError> {
+    Ok(match row {
+        Some(row) => row.get::<Option<i64>>(0)?.is_none(),
+        None => false,
+    })
+}
+
+const LINEAGE_JOBS_SQL: &str = "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL ORDER BY job_id";
+
+/// What a candidate's scheduling row says about its custody.
+struct LineageState {
+    outboxed: bool,
+    pending_bridge: bool,
+    established_history: bool,
+}
+
+impl LineageState {
+    /// Existing unresolved bridges are durable unknown fanout, including
+    /// legacy history. Copying known children cannot discharge that proof.
+    fn settles_history(&self) -> bool {
+        !self.pending_bridge && self.established_history
+    }
+}
+
+fn lineage_state_sql() -> String {
+    let pending = pending_descendant_sql();
+    format!("SELECT outboxed_at_ms, {pending}, suppressed_reason, EXISTS(SELECT 1 FROM notification_outbox_lineage WHERE candidate_delivery_id = ?) FROM notification_candidates WHERE delivery_id = ?")
+}
+
+fn lineage_state_params(id: uuid::Uuid) -> Vec<crate::db::Value> {
+    crate::db_params![id.to_string(), id.to_string(), id.to_string()]
+}
+
+fn lineage_state(row: Option<Row>) -> Result<LineageState, IngressUowError> {
+    let row = row.ok_or(IngressUowError::EffectIntentConflict)?;
+    let suppression = row.get::<Option<String>>(2)?;
+    if let Some(reason) = &suppression {
+        SuppressedReason::from_db_value(reason)
+            .map_err(|_| IngressUowError::EffectIntentConflict)?;
+    }
+    Ok(LineageState {
+        outboxed: row.get::<Option<i64>>(0)?.is_some(),
+        pending_bridge: row.get::<bool>(1)?,
+        established_history: suppression.is_some() || row.get::<bool>(3)?,
+    })
+}
+
+fn lineage_job(row: &Row) -> Result<uuid::Uuid, IngressUowError> {
+    let job: String = row.get(0)?;
+    uuid::Uuid::parse_str(&job).map_err(|_| IngressUowError::EffectIntentConflict)
 }
 
 #[cfg(test)]

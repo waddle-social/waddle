@@ -187,16 +187,10 @@ impl EffectDescendantRepository {
         {
             return Err(IngressUowError::EffectIntentConflict);
         }
-        let query = "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING";
         let inserted = tx
             .execute(
-                query,
-                crate::db_params![
-                    message_key.to_storage().to_string(),
-                    effect.storage_kind(),
-                    identity_hash(effect).to_vec(),
-                    descendant.to_string()
-                ],
+                ATTACH_DESCENDANT_SQL,
+                attach_params(message_key, effect, descendant),
             )
             .await?;
         if inserted > 0 {
@@ -232,10 +226,8 @@ impl EffectDescendantRepository {
         }
         Self::lock_all_nowait_on(tx, source).await?;
         let keys = ancestor_keys(tx, source).await?;
-        tx.execute(
-            "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) SELECT message_key, kind, semantic_identity_hash, ? FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL ON CONFLICT DO NOTHING",
-            crate::db_params![target.to_string(), source.to_string()],
-        ).await?;
+        tx.execute(COPY_DESCENDANTS_SQL, copy_params(source, target))
+            .await?;
         for key in keys {
             crate::ingress_substrate::invalidate_retention(tx, key).await?;
         }
@@ -253,12 +245,8 @@ impl EffectDescendantRepository {
         }
         Self::lock_all_on(tx, descendant).await?;
         let keys = ancestor_keys(tx, descendant).await?;
-        let query = "UPDATE ingress_effect_descendants SET settled_at = ? WHERE descendant_key = ? AND settled_at IS NULL";
-        tx.execute(
-            query,
-            crate::db_params![now.to_rfc3339(), descendant.to_string()],
-        )
-        .await?;
+        tx.execute(SETTLE_DESCENDANTS_SQL, settle_params(descendant, now))
+            .await?;
         for key in keys {
             crate::ingress_substrate::refresh_retention(tx, key, now).await?;
         }
@@ -326,6 +314,106 @@ impl EffectDescendantRepository {
     }
 }
 
+/// The scheduler-facing descendant operations inside a synchronous write
+/// closure: the same statements in the same order as the `*_raw` forms, with
+/// the same refusals. They need no entered transaction because the closure's
+/// entry has already locked the epoch.
+impl EffectDescendantRepository {
+    /// [`Self::lock_raw`] inside a synchronous write closure.
+    pub(crate) fn lock_raw_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<(), IngressUowError> {
+        install_epoch_proof_in_write(tx)?;
+        tx.query_one(
+            LOCK_NOWAIT_SQL,
+            crate::db_params![message_key.to_storage().to_string()],
+        )
+        .map_err(canonical_nowait_error)?
+        .map(drop)
+        .ok_or(IngressUowError::EffectIntentMessageMissing)
+    }
+
+    /// [`Self::attach_raw`] inside a synchronous write closure.
+    pub(crate) fn attach_raw_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        effect: &IngressEffectKey,
+        descendant: Uuid,
+    ) -> Result<(), IngressUowError> {
+        if Self::bind_effect_in_write(tx, message_key, effect)?
+            == EffectDeliveryBinding::AwaitingDurableOwner
+        {
+            return Err(IngressUowError::EffectIntentConflict);
+        }
+        let inserted = tx.execute(
+            ATTACH_DESCENDANT_SQL,
+            attach_params(message_key, effect, descendant),
+        )?;
+        if inserted > 0 {
+            crate::ingress_substrate::invalidate_retention_in_write(tx, message_key)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::copy_raw`] inside a synchronous write closure.
+    pub(crate) fn copy_raw_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        source: Uuid,
+        target: Uuid,
+    ) -> Result<(), IngressUowError> {
+        if !table_exists_in_write(tx)? {
+            return Ok(());
+        }
+        Self::lock_all_in_write(tx, source)?;
+        let keys = ancestor_keys_in_write(tx, source)?;
+        tx.execute(COPY_DESCENDANTS_SQL, copy_params(source, target))?;
+        for key in keys {
+            crate::ingress_substrate::invalidate_retention_in_write(tx, key)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::settle_all_raw`] inside a synchronous write closure.
+    pub(crate) fn settle_all_raw_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        descendant: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<(), IngressUowError> {
+        if !table_exists_in_write(tx)? {
+            return Ok(());
+        }
+        Self::lock_all_in_write(tx, descendant)?;
+        let keys = ancestor_keys_in_write(tx, descendant)?;
+        tx.execute(SETTLE_DESCENDANTS_SQL, settle_params(descendant, now))?;
+        for key in keys {
+            crate::ingress_substrate::refresh_retention_in_write(tx, key, now)?;
+        }
+        Ok(())
+    }
+
+    /// Lock every ancestor of `descendant` without waiting, in canonical
+    /// order. The awaited `lock_all_on` and `lock_all_nowait_on` take the
+    /// same locks the same way.
+    fn lock_all_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        descendant: Uuid,
+    ) -> Result<(), IngressUowError> {
+        if !table_exists_in_write(tx)? {
+            return Ok(());
+        }
+        install_epoch_proof_in_write(tx)?;
+        for key in ancestor_keys_in_write(tx, descendant)? {
+            Self::lock_raw_in_write(tx, key)?;
+        }
+        Ok(())
+    }
+}
+
+fn table_exists_in_write(tx: &mut WriteTransaction<'_, '_>) -> Result<bool, IngressUowError> {
+    Ok(tx.query_one(DESCENDANT_FOUNDATION_SQL, ())?.is_some())
+}
+
 async fn ensure_intent(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
@@ -365,9 +453,7 @@ async fn table_exists(tx: &mut Transaction<'_>) -> Result<bool, IngressUowError>
 }
 
 async fn descendant_foundation_exists(tx: &mut Transaction<'_>) -> Result<bool, IngressUowError> {
-    let query =
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
-    let mut rows = tx.query(query, ()).await?;
+    let mut rows = tx.query(DESCENDANT_FOUNDATION_SQL, ()).await?;
     Ok(rows.next().await?.is_some())
 }
 
@@ -394,20 +480,34 @@ async fn ancestor_keys_in_prepared(
     tx: &mut EnteredTransaction<'_>,
     descendant: Uuid,
 ) -> Result<Vec<MessageKey>, IngressUowError> {
-    let query = "SELECT DISTINCT message_key FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL ORDER BY message_key";
     let mut rows = tx
-        .query(query, crate::db_params![descendant.to_string()])
+        .query(ANCESTOR_KEYS_SQL, crate::db_params![descendant.to_string()])
         .await?;
     let mut keys = Vec::new();
     while let Some(row) = rows.next().await? {
-        let value: String = row.get(0)?;
-        keys.push(MessageKey::from_storage(
-            value
-                .parse()
-                .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)?,
-        ));
+        keys.push(decode_ancestor_key(&row)?);
     }
     Ok(keys)
+}
+
+/// [`ancestor_keys`] inside a synchronous write closure.
+fn ancestor_keys_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    descendant: Uuid,
+) -> Result<Vec<MessageKey>, IngressUowError> {
+    let mut rows = tx.query(ANCESTOR_KEYS_SQL, crate::db_params![descendant.to_string()])?;
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next_row() {
+        keys.push(decode_ancestor_key(&row)?);
+    }
+    Ok(keys)
+}
+
+fn decode_ancestor_key(row: &crate::db::Row) -> Result<MessageKey, IngressUowError> {
+    let value: String = row.get(0)?;
+    Ok(MessageKey::from_storage(value.parse().map_err(|_| {
+        IngressSubstrateError::InvalidStoredMessageKey
+    })?))
 }
 
 async fn ensure_intent_in_prepared(
@@ -422,6 +522,38 @@ async fn ensure_intent_in_prepared(
         return Err(IngressUowError::EffectIntentConflict);
     }
     Ok(())
+}
+
+const DESCENDANT_FOUNDATION_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
+
+const ANCESTOR_KEYS_SQL: &str = "SELECT DISTINCT message_key FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL ORDER BY message_key";
+
+const ATTACH_DESCENDANT_SQL: &str = "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING";
+
+const COPY_DESCENDANTS_SQL: &str = "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) SELECT message_key, kind, semantic_identity_hash, ? FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL ON CONFLICT DO NOTHING";
+
+const SETTLE_DESCENDANTS_SQL: &str = "UPDATE ingress_effect_descendants SET settled_at = ? WHERE descendant_key = ? AND settled_at IS NULL";
+
+fn attach_params(
+    message_key: MessageKey,
+    effect: &IngressEffectKey,
+    descendant: Uuid,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        message_key.to_storage().to_string(),
+        effect.storage_kind(),
+        identity_hash(effect).to_vec(),
+        descendant.to_string()
+    ]
+}
+
+fn copy_params(source: Uuid, target: Uuid) -> Vec<crate::db::Value> {
+    crate::db_params![target.to_string(), source.to_string()]
+}
+
+fn settle_params(descendant: Uuid, now: DateTime<Utc>) -> Vec<crate::db::Value> {
+    crate::db_params![now.to_rfc3339(), descendant.to_string()]
 }
 
 const LOCK_NOWAIT_SQL: &str = "SELECT 1 FROM ingress_messages WHERE message_key = ?";

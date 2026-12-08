@@ -16,7 +16,8 @@ pub use maintenance::{
     unreceipted_nonterminal_candidates, RecoveryCandidate, RecoveryEvidence,
 };
 pub(crate) use retention::{
-    invalidate_retention, invalidate_retention_in_prepared_transaction, refresh_retention,
+    invalidate_retention, invalidate_retention_in_prepared_transaction,
+    invalidate_retention_in_write, refresh_retention, refresh_retention_in_write,
     refresh_retention_with_db_clock,
 };
 #[cfg(test)]
@@ -97,7 +98,6 @@ mod tests;
 mod substrate;
 use substrate::decode_stored_alias;
 pub use substrate::gc_expired_aliases;
-use substrate::gc_retained_child_sql;
 pub use substrate::insert_sm_ref;
 pub use substrate::record_delivery;
 pub use substrate::record_message;
@@ -125,6 +125,7 @@ pub(crate) use substrate::{
     record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
     terminalize_message_in_prepared_transaction,
 };
+use substrate::{gc_retained_child_sql, gc_retained_child_sql_in_write};
 pub use waddle_db::ingress_epoch::discard_database_error;
 pub use waddle_db::ingress_epoch::supported_protocol_epoch;
 pub use waddle_db::ingress_epoch::IngressSubstrateError;

@@ -310,6 +310,26 @@ pub enum IngressLineage {
     Ephemeral,
 }
 
+/// Candidates a transaction recorded, handed to the outbox once it commits.
+type RecordedCandidates = Vec<(StanzaId, NotificationClass)>;
+
+/// Hand candidates recorded by a transaction that has committed to the
+/// notification outbox: wake it for a call and log each one. Must run only
+/// after the commit returned, never for a transaction that rolled back, so a
+/// candidate that is not durable is never announced.
+fn announce_recorded_candidates(wake: &Notify, recorded: RecordedCandidates) {
+    for (stanza_id, notification_class) in recorded {
+        if notification_class == NotificationClass::Call {
+            wake.notify_one();
+        }
+        tracing::info!(
+            stanza_id = stanza_id.id.as_str(),
+            notification_class = notification_class.as_db_value(),
+            "notification candidate recorded"
+        );
+    }
+}
+
 /// An ingress transaction carrying the locked epoch and verified lineage.
 ///
 /// There is intentionally no rollback method: dropping this value without
@@ -318,7 +338,7 @@ pub struct IngressUowTransaction<'a> {
     notification_outbox_wake: Arc<Notify>,
     observations: bool,
     /// Emit candidate hand-offs only after the owning transaction commits.
-    recorded_notification_candidates: Vec<(StanzaId, NotificationClass)>,
+    recorded_notification_candidates: RecordedCandidates,
     /// The transaction as the typed ingress entry returned it: the proven
     /// epoch and, on an attested pool, the receipt-writer evidence captured
     /// while only the epoch relation prelock was held. Receipt operations
@@ -358,16 +378,10 @@ impl<'a> IngressUowTransaction<'a> {
     /// Commit all ingress and related durable writes atomically.
     pub async fn commit(self) -> Result<(), IngressUowError> {
         self.entry.commit().await?;
-        for (stanza_id, notification_class) in self.recorded_notification_candidates {
-            if notification_class == NotificationClass::Call {
-                self.notification_outbox_wake.notify_one();
-            }
-            tracing::info!(
-                stanza_id = stanza_id.id.as_str(),
-                notification_class = notification_class.as_db_value(),
-                "notification candidate recorded"
-            );
-        }
+        announce_recorded_candidates(
+            &self.notification_outbox_wake,
+            self.recorded_notification_candidates,
+        );
         Ok(())
     }
 

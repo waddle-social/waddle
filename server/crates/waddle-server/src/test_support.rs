@@ -1022,6 +1022,13 @@ pub fn quiescent_pinned_receipt_ingress(
     IngressAuthority::for_pinned_receipt_test(database, lineage)
 }
 
+/// The hand-off `uow` raises for the notification outbox once a call
+/// candidate commits, for tests that observe when it fires.
+#[cfg(feature = "test-support")]
+pub fn notification_outbox_wake_for_test(uow: &IngressUnitOfWork) -> Arc<tokio::sync::Notify> {
+    uow.notification_outbox_wake()
+}
+
 /// Attach an existing notification candidate through the normal owner path.
 #[cfg(feature = "test-support")]
 pub async fn attach_notification_candidate_lineage_for_test(

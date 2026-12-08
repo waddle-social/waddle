@@ -1338,23 +1338,35 @@ pub(in crate::ingress_substrate) fn retained_child_unions(
     unions
 }
 
+const PENDING_DELIVERY_TABLE_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_delivery'";
+
 pub(in crate::ingress_substrate) async fn gc_retained_child_sql(
     tx: &mut Transaction<'_>,
     sqlite: &'static str,
 ) -> Result<String, DatabaseError> {
-    let base = sqlite;
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_delivery'",
-            (),
-        )
-        .await?;
+    let mut rows = tx.query(PENDING_DELIVERY_TABLE_SQL, ()).await?;
     let has_pending = rows.next().await?.is_some();
     drop(rows);
-    if !has_pending {
-        return Ok(base.to_owned());
-    }
+    Ok(retained_child_sql(sqlite, has_pending))
+}
+
+/// [`gc_retained_child_sql`] inside a synchronous write closure.
+pub(in crate::ingress_substrate) fn gc_retained_child_sql_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    sqlite: &'static str,
+) -> Result<String, DatabaseError> {
+    let has_pending = tx.query_one(PENDING_DELIVERY_TABLE_SQL, ())?.is_some();
+    Ok(retained_child_sql(sqlite, has_pending))
+}
+
+/// `base`, extended to retain a message a pending-delivery row still points at
+/// when the pending-delivery relation exists.
+fn retained_child_sql(base: &str, has_pending: bool) -> String {
     let mut sql = base.to_owned();
+    if !has_pending {
+        return sql;
+    }
     for alias in ["m", "child"] {
         let reference =
             format!("SELECT 1 FROM ingress_sm_refs r WHERE r.message_key = {alias}.message_key");
@@ -1363,7 +1375,7 @@ pub(in crate::ingress_substrate) async fn gc_retained_child_sql(
             &format!("{reference}{}", retained_child_unions(alias, has_pending)),
         );
     }
-    Ok(sql)
+    sql
 }
 
 /// A mapped child is never an independent GC candidate. A source and its
