@@ -5,6 +5,7 @@
 use crate::db::DatabaseError;
 use crate::db::Row;
 use crate::db::Transaction;
+use crate::db::WriteTransaction;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::ALIAS_RETENTION;
 use crate::ingress_uow::DbRetryClass;
@@ -671,6 +672,14 @@ pub(super) async fn prune_publish_jobs_tx(
     Ok(())
 }
 
+const HAS_PROVIDER_QUEUE_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'";
+
+const COMPLETED_OWNER_SQL: &str = "SELECT job_id FROM push_publish_jobs WHERE ancestry_job_id = ? AND acceptance_scope = 'canonical' AND EXISTS (SELECT 1 FROM notification_outbox AS owner WHERE owner.job_id = push_publish_jobs.ancestry_job_id AND owner.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND owner.push_service_jid = push_publish_jobs.push_service_jid AND owner.node = push_publish_jobs.node AND owner.job_id = push_publish_jobs.item_id AND owner.approved_payload_xml = push_publish_jobs.payload_xml AND (owner.approved_publish_options_xml = push_publish_jobs.publish_options_xml OR (owner.approved_publish_options_xml IS NULL AND push_publish_jobs.publish_options_xml IS NULL)) AND (owner.status = 'published' OR (owner.status = 'failed' AND owner.queue_acceptance_may_exist = 0)))";
+
+const MARK_UPSTREAM_COMPLETED_SQL: &str =
+    "UPDATE push_publish_jobs SET upstream_completed = 1 WHERE job_id = ?";
+
 /// Transfer completed upstream ownership while that exact owner row still exists.
 /// Canonical locks and the upstream child lock are held by the caller; take the
 /// provider row NOWAIT so reversed scheduler ordering cannot wait in a cycle.
@@ -679,30 +688,46 @@ pub(crate) async fn acknowledge_completed_outbox_tx(
     job_id: &str,
 ) -> Result<(), IngressUowError> {
     let has_provider = {
-        let mut rows = tx
-            .query(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'",
-                (),
-            )
-            .await?;
+        let mut rows = tx.query(HAS_PROVIDER_QUEUE_SQL, ()).await?;
         rows.next().await?.is_some()
     };
     if !has_provider {
         return Ok(());
     }
-    let lock = "";
-    let mut rows = tx.query(&format!("SELECT job_id FROM push_publish_jobs WHERE ancestry_job_id = ? AND acceptance_scope = 'canonical' AND EXISTS (SELECT 1 FROM notification_outbox AS owner WHERE owner.job_id = push_publish_jobs.ancestry_job_id AND owner.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND owner.push_service_jid = push_publish_jobs.push_service_jid AND owner.node = push_publish_jobs.node AND owner.job_id = push_publish_jobs.item_id AND owner.approved_payload_xml = push_publish_jobs.payload_xml AND (owner.approved_publish_options_xml = push_publish_jobs.publish_options_xml OR (owner.approved_publish_options_xml IS NULL AND push_publish_jobs.publish_options_xml IS NULL)) AND (owner.status = 'published' OR (owner.status = 'failed' AND owner.queue_acceptance_may_exist = 0))){lock}"), crate::db_params![job_id]).await.map_err(crate::ingress_uow::canonical_nowait_error)?;
+    let mut rows = tx
+        .query(COMPLETED_OWNER_SQL, crate::db_params![job_id])
+        .await
+        .map_err(crate::ingress_uow::canonical_nowait_error)?;
     let mut accepted = Vec::new();
     while let Some(row) = rows.next().await? {
         accepted.push(row.get::<String>(0)?);
     }
     drop(rows);
     for id in accepted {
-        tx.execute(
-            "UPDATE push_publish_jobs SET upstream_completed = 1 WHERE job_id = ?",
-            crate::db_params![id],
-        )
-        .await?;
+        tx.execute(MARK_UPSTREAM_COMPLETED_SQL, crate::db_params![id])
+            .await?;
+    }
+    Ok(())
+}
+
+/// [`acknowledge_completed_outbox_tx`] inside a synchronous write closure: the
+/// same statements in the same order.
+pub(crate) fn acknowledge_completed_outbox_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job_id: &str,
+) -> Result<(), IngressUowError> {
+    if tx.query_one(HAS_PROVIDER_QUEUE_SQL, ())?.is_none() {
+        return Ok(());
+    }
+    let mut rows = tx
+        .query(COMPLETED_OWNER_SQL, crate::db_params![job_id])
+        .map_err(crate::ingress_uow::canonical_nowait_error)?;
+    let mut accepted = Vec::new();
+    while let Some(row) = rows.next_row() {
+        accepted.push(row.get::<String>(0)?);
+    }
+    for id in accepted {
+        tx.execute(MARK_UPSTREAM_COMPLETED_SQL, crate::db_params![id])?;
     }
     Ok(())
 }

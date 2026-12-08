@@ -54,6 +54,7 @@ pub(crate) use settlement::settle_recorded_in_write;
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 mod write_command;
+pub(crate) use write_command::write_within;
 pub use write_command::{IngressWrite, Settle};
 
 pub use extension_grants::{

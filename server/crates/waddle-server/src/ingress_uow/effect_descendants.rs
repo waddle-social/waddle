@@ -276,14 +276,6 @@ impl EffectDescendantRepository {
         Self::lock_all_nowait_on(writer, descendant).await
     }
 
-    /// Lock all ancestors in canonical order before touching a scheduler row.
-    pub(crate) async fn lock_all_raw(
-        writer: &mut EnteredTransaction<'_>,
-        descendant: Uuid,
-    ) -> Result<(), IngressUowError> {
-        Self::lock_all_on(writer, descendant).await
-    }
-
     /// Bind scheduling custody to one recorded canonical effect and its target.
     pub(crate) async fn attach_raw(
         writer: &mut EnteredTransaction<'_>,
@@ -296,6 +288,7 @@ impl EffectDescendantRepository {
 
     /// Copy ancestry during candidate fanout/coalescing; the source stays live
     /// until its caller has copied every target and explicitly settles it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn copy_raw(
         writer: &mut EnteredTransaction<'_>,
         source: Uuid,
@@ -403,7 +396,7 @@ impl EffectDescendantRepository {
     /// Lock every ancestor of `descendant` without waiting, in canonical
     /// order. The awaited `lock_all_on` and `lock_all_nowait_on` take the
     /// same locks the same way.
-    fn lock_all_in_write(
+    pub(crate) fn lock_all_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         descendant: Uuid,
     ) -> Result<(), IngressUowError> {
