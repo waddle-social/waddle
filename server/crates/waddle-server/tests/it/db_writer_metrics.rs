@@ -367,6 +367,75 @@ async fn a_command_that_cannot_reach_the_writer_in_time_never_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_command_is_one_write_transaction_with_the_entry_of_a_bounded_one() {
+    let guard = test_support::acquire().await;
+    install_db_writer_observer();
+    let (_directory, db, uow) = durable_uow("command-default").await;
+
+    // One line, so `here` and the call share a location.
+    let (site, value) = (here(), uow.write_command_default(commit_two).await);
+    assert_eq!(value.expect("command"), 7);
+    assert!(
+        site.starts_with("server/tests/it/db_writer_metrics.rs:"),
+        "label names the caller of the command: {site}"
+    );
+
+    assert_eq!(guard.writer_hold_count(site, "commit").await, 1);
+    assert_eq!(guard.writer_statements(site), Some(5.0));
+    assert_eq!(row_count(&db).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_command_rolls_back_like_a_bounded_one() {
+    let guard = test_support::acquire().await;
+    install_db_writer_observer();
+    let (_directory, db, uow) = durable_uow("command-default-settle").await;
+    let site = waddle_db::TxSite::caller();
+    let value = uow
+        .write_command_default_at(site, |write| {
+            write
+                .test_transaction_mut()
+                .execute("INSERT INTO command_rows (id, note) VALUES (1, 'a')", ())?;
+            Ok(Settle::Rollback("refused"))
+        })
+        .await
+        .expect("command");
+    assert_eq!(value, "refused");
+    let failed = uow
+        .write_command_default_at(site, |write| {
+            write
+                .test_transaction_mut()
+                .execute("INSERT INTO command_rows (id, note) VALUES (2, 'b')", ())?;
+            Err::<Settle<()>, _>(IngressUowError::EffectIntentConflict)
+        })
+        .await;
+    assert!(matches!(failed, Err(IngressUowError::EffectIntentConflict)));
+    assert_eq!(row_count(&db).await, 0);
+    assert_eq!(guard.writer_hold_count(site.label(), "rollback").await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_command_waits_for_the_writer_as_begin_does() {
+    let _guard = test_support::acquire().await;
+    install_db_writer_observer();
+    let (_directory, db, uow) = durable_uow("command-default-wait").await;
+    let held = db.begin().await.expect("hold the writer");
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        held.rollback().await.expect("release the writer");
+    };
+    let started = std::time::Instant::now();
+    let (value, ()) = tokio::join!(uow.write_command_default(commit_two), release);
+    assert_eq!(value.expect("no bound of its own ends the wait"), 7);
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "the command waited for the holder: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(row_count(&db).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn statement_cache_activity_is_exported_by_role_and_result() {
     let guard = test_support::acquire().await;
     install_db_writer_observer();

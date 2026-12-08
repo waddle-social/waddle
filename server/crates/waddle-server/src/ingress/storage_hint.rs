@@ -4,6 +4,7 @@ use crate::ingress_uow::CanonicalMessageRepository;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::IngressUowError;
 use crate::ingress_uow::IngressUowTransaction;
+use crate::ingress_uow::Settle;
 use jid::FullJid;
 use waddle_xmpp::xep::xep0334::{add_hint, has_hint, Hint};
 use xmpp_parsers::message::Message;
@@ -94,10 +95,12 @@ pub(super) async fn received_at(
     uow: &IngressUnitOfWork,
     key: waddle_xmpp::ingress::MessageKey,
 ) -> Result<chrono::DateTime<chrono::Utc>, IngressUowError> {
-    let mut tx = uow.begin().await?;
-    let received_at = CanonicalMessageRepository::created_at(&mut tx, key).await?;
-    tx.commit().await?;
-    Ok(received_at)
+    uow.write_command_default(move |write| {
+        Ok(Settle::Commit(
+            CanonicalMessageRepository::created_at_in_write(write.transaction_mut(), key)?,
+        ))
+    })
+    .await
 }
 
 /// A caller must pass the frozen audience, not a current reachability snapshot.

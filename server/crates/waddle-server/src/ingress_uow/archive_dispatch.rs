@@ -162,27 +162,8 @@ impl ArchiveDispatchRepository {
         Ok(true)
     }
 
-    pub(crate) async fn positions(
-        tx: &mut IngressUowTransaction<'_>,
-        key: MessageKey,
-        receipt: &EffectReceiptKey,
-    ) -> Result<Vec<waddle_xmpp::stream_management::ArchiveDispatchPosition>, IngressUowError> {
-        let transaction = tx.transaction_mut();
-        let query = positions_query();
-        let rows = transaction
-            .query(
-                query,
-                crate::db_params![
-                    key.to_storage().to_string(),
-                    receipt.kind.to_storage(),
-                    receipt.semantic_identity_hash.to_vec()
-                ],
-            )
-            .await?;
-        decode_positions(rows).await
-    }
-
-    /// [`Self::positions`] inside a synchronous write closure.
+    /// The archive positions registered for a receipt, inside a synchronous
+    /// write closure.
     pub(crate) fn positions_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,
@@ -283,6 +264,10 @@ impl ArchiveDispatchRepository {
     /// also conflicts with archive-wide predecessors. Non-archive receipts
     /// have no registrations and are ready. This is an admission check, not an
     /// I/O lease: delivery must use the exact idempotent append identity.
+    ///
+    /// The awaited form, for a test that holds an awaited transaction;
+    /// production reads through [`Self::readiness_in_write`].
+    #[cfg(test)]
     pub(crate) async fn readiness(
         tx: &mut IngressUowTransaction<'_>,
         key: MessageKey,
@@ -303,8 +288,36 @@ impl ArchiveDispatchRepository {
         predecessors(tx, key, receipt, resource, stream).await
     }
 
+    /// [`Self::readiness`] inside a synchronous write closure.
+    pub(crate) fn readiness_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        key: MessageKey,
+        receipt: &EffectReceiptKey,
+        resource: Option<&FullJid>,
+        stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+    ) -> Result<DispatchReadiness, IngressUowError> {
+        if EffectReceiptRepository::contains_in_write(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )? {
+            return Ok(DispatchReadiness::Completed);
+        }
+        if let Some(resource) = resource {
+            if resource_completed_in_write(tx, key, receipt, resource)? {
+                return Ok(DispatchReadiness::Completed);
+            }
+        }
+        predecessors_in_write(tx, key, receipt, resource, stream)
+    }
+
     /// A flush has already completed its enqueue receipt, but must still obey
     /// earlier archive positions. Its own row is never its predecessor.
+    ///
+    /// The awaited form, for a test that holds an awaited transaction;
+    /// production reads through [`Self::readiness_pending_in_write`].
+    #[cfg(test)]
     pub(crate) async fn readiness_pending(
         tx: &mut IngressUowTransaction<'_>,
         resource: &FullJid,
@@ -314,10 +327,12 @@ impl ArchiveDispatchRepository {
         let recipient = resource.to_bare();
         let transaction = tx.transaction_mut();
         let mut positions = {
-            let mut rows = transaction.query(
-                "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE archive_jid = ? AND pending_row_id = ?",
-                crate::db_params![recipient.to_string(), row_id.as_str()],
-            ).await?;
+            let mut rows = transaction
+                .query(
+                    PENDING_POSITIONS_SQL,
+                    pending_position_params(&recipient, row_id),
+                )
+                .await?;
             let mut positions = Vec::new();
             while let Some(row) = rows.next().await? {
                 positions.push(decode_position(&row)?);
@@ -328,27 +343,102 @@ impl ArchiveDispatchRepository {
         if positions.is_empty() && pending_store_exists(tx).await? {
             // SM detach promotion is an independent pending producer; recover
             // its position directly from its typed archive pointer.
-            let sql = format!(
-                "SELECT p.archive_stanza_by, {PENDING_ORDINAL}, '' FROM pending_delivery p WHERE p.row_id = ? AND p.recipient_jid = ? AND p.payload_kind = 'archived' AND {PENDING_ORDINAL} IS NOT NULL"
-            );
             let mut rows = tx
                 .transaction_mut()
                 .query(
-                    &sql,
-                    crate::db_params![row_id.as_str(), recipient.to_string()],
+                    &promoted_position_sql(),
+                    promoted_position_params(&recipient, row_id),
                 )
                 .await?;
             if let Some(row) = rows.next().await? {
                 positions.push(decode_position(&row)?);
             }
         }
-        // The flush has selected its actual destination. Copies owed only to
-        // another resource are outside this ordering chain; earlier pending
-        // rows retain their wildcard registrations and still block this copy.
-        for position in &mut positions {
-            position.resource = Some(resource.clone());
-        }
+        select_resource(&mut positions, resource);
         positions_ready(tx, positions, stream).await
+    }
+
+    /// [`Self::readiness_pending`] inside a synchronous write closure.
+    pub(crate) fn readiness_pending_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        resource: &FullJid,
+        row_id: &PendingRowId,
+        stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+    ) -> Result<DispatchReadiness, IngressUowError> {
+        let recipient = resource.to_bare();
+        let mut rows = tx.query(
+            PENDING_POSITIONS_SQL,
+            pending_position_params(&recipient, row_id),
+        )?;
+        let mut positions = Vec::new();
+        while let Some(row) = rows.next_row() {
+            positions.push(decode_position(&row)?);
+        }
+        if positions.is_empty() && pending_store_exists_in_write(tx)? {
+            if let Some(row) = tx.query_one(
+                &promoted_position_sql(),
+                promoted_position_params(&recipient, row_id),
+            )? {
+                positions.push(decode_position(&row)?);
+            }
+        }
+        select_resource(&mut positions, resource);
+        positions_ready_in_write(tx, positions, stream)
+    }
+}
+
+const PENDING_POSITIONS_SQL: &str = "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE archive_jid = ? AND pending_row_id = ?";
+
+fn pending_position_params(recipient: &BareJid, row_id: &PendingRowId) -> Vec<crate::db::Value> {
+    crate::db_params![recipient.to_string(), row_id.as_str()]
+}
+
+fn promoted_position_sql() -> String {
+    format!(
+        "SELECT p.archive_stanza_by, {PENDING_ORDINAL}, '' FROM pending_delivery p WHERE p.row_id = ? AND p.recipient_jid = ? AND p.payload_kind = 'archived' AND {PENDING_ORDINAL} IS NOT NULL"
+    )
+}
+
+fn promoted_position_params(recipient: &BareJid, row_id: &PendingRowId) -> Vec<crate::db::Value> {
+    crate::db_params![row_id.as_str(), recipient.to_string()]
+}
+
+/// The flush has selected its actual destination. Copies owed only to
+/// another resource are outside this ordering chain; earlier pending
+/// rows retain their wildcard registrations and still block this copy.
+fn select_resource(positions: &mut [DispatchPosition], resource: &FullJid) {
+    for position in positions {
+        position.resource = Some(resource.clone());
+    }
+}
+
+/// The recorded predecessors that block a copy, without duplicates, and
+/// whether anything blocks it at all: an independently promoted pending copy
+/// blocks without being a recorded canonical predecessor.
+#[derive(Default)]
+struct Blockers {
+    blocked: bool,
+    keys: Vec<MessageKey>,
+}
+
+impl Blockers {
+    fn add(&mut self, key: MessageKey) {
+        self.blocked = true;
+        push_unique(&mut self.keys, key);
+    }
+
+    fn readiness(self) -> DispatchReadiness {
+        if self.blocked {
+            DispatchReadiness::Blocked(self.keys)
+        } else {
+            DispatchReadiness::Ready
+        }
+    }
+}
+
+fn push_unique(keys: &mut Vec<MessageKey>, key: MessageKey) {
+    if !keys.contains(&key) {
+        keys.push(key);
     }
 }
 
@@ -641,6 +731,24 @@ fn decode_position(row: &Row) -> Result<DispatchPosition, IngressUowError> {
     })
 }
 
+const PREDECESSOR_POSITIONS_SQL: &str = "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND (? = '' OR resource = '' OR resource = ?)";
+
+fn predecessor_position_params(
+    key: MessageKey,
+    receipt: &EffectReceiptKey,
+    resource: Option<&FullJid>,
+) -> Vec<crate::db::Value> {
+    let target = resource.map(ToString::to_string).unwrap_or_default();
+    crate::db_params![
+        key.to_storage().to_string(),
+        receipt.kind.to_storage(),
+        receipt.semantic_identity_hash.to_vec(),
+        target.clone(),
+        target
+    ]
+}
+
+#[cfg(test)]
 async fn predecessors(
     tx: &mut IngressUowTransaction<'_>,
     key: MessageKey,
@@ -648,20 +756,11 @@ async fn predecessors(
     resource: Option<&FullJid>,
     stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
 ) -> Result<DispatchReadiness, IngressUowError> {
-    let _transaction = tx.transaction_mut();
-    let query = "SELECT DISTINCT archive_jid, archive_seq, resource FROM ingress_archive_dispatch WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND (? = '' OR resource = '' OR resource = ?)";
-    let target = resource.map(ToString::to_string).unwrap_or_default();
     let mut rows = tx
         .transaction_mut()
         .query(
-            query,
-            crate::db_params![
-                key.to_storage().to_string(),
-                receipt.kind.to_storage(),
-                receipt.semantic_identity_hash.to_vec(),
-                target.clone(),
-                target
-            ],
+            PREDECESSOR_POSITIONS_SQL,
+            predecessor_position_params(key, receipt, resource),
         )
         .await?;
     let mut positions = Vec::new();
@@ -672,89 +771,173 @@ async fn predecessors(
     positions_ready(tx, positions, stream).await
 }
 
+/// [`predecessors`] inside a synchronous write closure.
+fn predecessors_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    receipt: &EffectReceiptKey,
+    resource: Option<&FullJid>,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Result<DispatchReadiness, IngressUowError> {
+    let mut rows = tx.query(
+        PREDECESSOR_POSITIONS_SQL,
+        predecessor_position_params(key, receipt, resource),
+    )?;
+    let mut positions = Vec::new();
+    while let Some(row) = rows.next_row() {
+        positions.push(decode_position(&row)?);
+    }
+    positions_ready_in_write(tx, positions, stream)
+}
+
+#[cfg(test)]
 async fn positions_ready(
     tx: &mut IngressUowTransaction<'_>,
     positions: Vec<DispatchPosition>,
     stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
 ) -> Result<DispatchReadiness, IngressUowError> {
     let has_pending_store = !positions.is_empty() && pending_store_exists(tx).await?;
-    let mut blocked = false;
-    let mut blockers = Vec::new();
+    let mut blockers = Blockers::default();
     for position in positions {
         for key in recorded_predecessors(tx, &position, stream).await? {
-            blocked = true;
-            if !blockers.contains(&key) {
-                blockers.push(key);
-            }
+            blockers.add(key);
         }
         if has_pending_store && pending_predecessor(tx, &position, stream).await? {
-            blocked = true;
+            blockers.blocked = true;
         }
     }
-    Ok(if blocked {
-        DispatchReadiness::Blocked(blockers)
-    } else {
-        DispatchReadiness::Ready
+    Ok(blockers.readiness())
+}
+
+/// [`positions_ready`] inside a synchronous write closure.
+fn positions_ready_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    positions: Vec<DispatchPosition>,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Result<DispatchReadiness, IngressUowError> {
+    let has_pending_store = !positions.is_empty() && pending_store_exists_in_write(tx)?;
+    let mut blockers = Blockers::default();
+    for position in positions {
+        for key in recorded_predecessors_in_write(tx, &position, stream)? {
+            blockers.add(key);
+        }
+        if has_pending_store && pending_predecessor_in_write(tx, &position, stream)? {
+            blockers.blocked = true;
+        }
+    }
+    Ok(blockers.readiness())
+}
+
+/// A recorded predecessor of a position: its message, the pending row it
+/// owns if any, and whether its aggregate receipt exists.
+struct Candidate {
+    key: MessageKey,
+    pending: Option<PendingRowId>,
+    receipted: bool,
+}
+
+fn decode_candidate(row: &Row) -> Result<Candidate, IngressUowError> {
+    let stored: String = row.get(0)?;
+    let pending: String = row.get(2)?;
+    let receipted: i64 = row.get(3)?;
+    Ok(Candidate {
+        key: decode_message(&stored)?,
+        pending: if pending.is_empty() {
+            None
+        } else {
+            Some(PendingRowId::new(pending))
+        },
+        receipted: receipted != 0,
     })
 }
 
-async fn recorded_predecessors(
-    tx: &mut IngressUowTransaction<'_>,
-    position: &DispatchPosition,
-    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
-) -> Result<Vec<MessageKey>, IngressUowError> {
+fn predecessor_params(position: &DispatchPosition) -> Vec<crate::db::Value> {
     let target = position
         .resource
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    let predecessors = PREDECESSORS;
+    crate::db_params![
+        position.archive.to_string(),
+        position.ordinal.to_storage(),
+        target.clone(),
+        target
+    ]
+}
+
+/// A receipted pending predecessor blocks only while its row is still held
+/// and not yet flushed in this stream.
+const UNFLUSHED_PENDING_SQL: &str = "SELECT row_id FROM pending_delivery WHERE row_id = ? AND NOT (COALESCE(flushed_in_session = NULLIF(?, ''), FALSE) AND outbound_sequence IS NOT NULL)";
+
+fn unflushed_pending_params(
+    pending: &PendingRowId,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        pending.as_str(),
+        stream.map(|stream| stream.as_str()).unwrap_or("")
+    ]
+}
+
+#[cfg(test)]
+async fn recorded_predecessors(
+    tx: &mut IngressUowTransaction<'_>,
+    position: &DispatchPosition,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Result<Vec<MessageKey>, IngressUowError> {
     let mut candidates = Vec::new();
-    let transaction = tx.transaction_mut();
-    {
-        let mut rows = transaction
-            .query(
-                predecessors,
-                crate::db_params![
-                    position.archive.to_string(),
-                    position.ordinal.to_storage(),
-                    target.clone(),
-                    target
-                ],
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            let stored: String = row.get(0)?;
-            let pending: String = row.get(2)?;
-            let receipted: i64 = row.get(3)?;
-            candidates.push((
-                decode_message(&stored)?,
-                if pending.is_empty() {
-                    None
-                } else {
-                    Some(PendingRowId::new(pending))
-                },
-                receipted != 0,
-            ));
-        }
+    let mut rows = tx
+        .transaction_mut()
+        .query(PREDECESSORS, predecessor_params(position))
+        .await?;
+    while let Some(row) = rows.next().await? {
+        candidates.push(decode_candidate(&row)?);
     }
+    drop(rows);
     let mut blockers = Vec::new();
-    for (key, pending, receipted) in candidates {
-        if let Some(pending) = pending.filter(|_| receipted) {
+    for candidate in candidates {
+        if let Some(pending) = candidate.pending.filter(|_| candidate.receipted) {
             let mut rows = tx
                 .transaction_mut()
                 .query(
-                    "SELECT row_id FROM pending_delivery WHERE row_id = ? AND NOT (COALESCE(flushed_in_session = NULLIF(?, ''), FALSE) AND outbound_sequence IS NOT NULL)",
-                    crate::db_params![pending.as_str(), stream.map(|stream| stream.as_str()).unwrap_or("")],
+                    UNFLUSHED_PENDING_SQL,
+                    unflushed_pending_params(&pending, stream),
                 )
                 .await?;
             if rows.next().await?.is_none() {
                 continue;
             }
         }
-        if !blockers.contains(&key) {
-            blockers.push(key);
+        push_unique(&mut blockers, candidate.key);
+    }
+    Ok(blockers)
+}
+
+/// [`recorded_predecessors`] inside a synchronous write closure.
+fn recorded_predecessors_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    position: &DispatchPosition,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Result<Vec<MessageKey>, IngressUowError> {
+    let mut candidates = Vec::new();
+    let mut rows = tx.query(PREDECESSORS, predecessor_params(position))?;
+    while let Some(row) = rows.next_row() {
+        candidates.push(decode_candidate(&row)?);
+    }
+    let mut blockers = Vec::new();
+    for candidate in candidates {
+        if let Some(pending) = candidate.pending.filter(|_| candidate.receipted) {
+            if tx
+                .query_one(
+                    UNFLUSHED_PENDING_SQL,
+                    unflushed_pending_params(&pending, stream),
+                )?
+                .is_none()
+            {
+                continue;
+            }
         }
+        push_unique(&mut blockers, candidate.key);
     }
     Ok(blockers)
 }
@@ -764,66 +947,126 @@ async fn recorded_predecessors(
 // by the existing materializer.
 const PENDING_ORDINAL: &str = "(SELECT MAX(archive_seq) FROM mam_messages m WHERE m.room_jid = p.archive_stanza_by AND (m.id = p.archive_stanza_id OR m.stanza_id = p.archive_stanza_id))";
 
+const PENDING_STORE_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_delivery'";
+
+#[cfg(test)]
 async fn pending_store_exists(tx: &mut IngressUowTransaction<'_>) -> Result<bool, IngressUowError> {
-    let query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_delivery'";
-    let mut rows = tx.transaction_mut().query(query, ()).await?;
+    let mut rows = tx.transaction_mut().query(PENDING_STORE_SQL, ()).await?;
     Ok(rows.next().await?.is_some())
 }
 
-async fn pending_predecessor(
-    tx: &mut IngressUowTransaction<'_>,
+/// [`pending_store_exists`] inside a synchronous write closure.
+fn pending_store_exists_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<bool, IngressUowError> {
+    Ok(tx.query_one(PENDING_STORE_SQL, ())?.is_some())
+}
+
+fn pending_predecessor_sql() -> String {
+    format!(
+        "SELECT p.row_id FROM pending_delivery p WHERE p.payload_kind = 'archived' AND p.archive_stanza_by = ? AND (? = '' OR p.recipient_jid = ?) AND {PENDING_ORDINAL} < ? AND NOT (COALESCE(p.flushed_in_session = NULLIF(?, ''), FALSE) AND p.outbound_sequence IS NOT NULL) LIMIT 1"
+    )
+}
+
+fn pending_predecessor_params(
     position: &DispatchPosition,
     stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
-) -> Result<bool, IngressUowError> {
+) -> Vec<crate::db::Value> {
     let recipient = position
         .resource
         .as_ref()
         .map(|target| target.to_bare().to_string())
         .unwrap_or_default();
-    let query = format!(
-        "SELECT p.row_id FROM pending_delivery p WHERE p.payload_kind = 'archived' AND p.archive_stanza_by = ? AND (? = '' OR p.recipient_jid = ?) AND {PENDING_ORDINAL} < ? AND NOT (COALESCE(p.flushed_in_session = NULLIF(?, ''), FALSE) AND p.outbound_sequence IS NOT NULL) LIMIT 1"
-    );
+    crate::db_params![
+        position.archive.to_string(),
+        recipient.clone(),
+        recipient,
+        position.ordinal.to_storage(),
+        stream.map(|stream| stream.as_str()).unwrap_or("")
+    ]
+}
+
+#[cfg(test)]
+async fn pending_predecessor(
+    tx: &mut IngressUowTransaction<'_>,
+    position: &DispatchPosition,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Result<bool, IngressUowError> {
     let mut rows = tx
         .transaction_mut()
         .query(
-            &query,
-            crate::db_params![
-                position.archive.to_string(),
-                recipient.clone(),
-                recipient,
-                position.ordinal.to_storage(),
-                stream.map(|stream| stream.as_str()).unwrap_or("")
-            ],
+            &pending_predecessor_sql(),
+            pending_predecessor_params(position, stream),
         )
         .await?;
     Ok(rows.next().await?.is_some())
 }
 
+/// [`pending_predecessor`] inside a synchronous write closure.
+fn pending_predecessor_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    position: &DispatchPosition,
+    stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
+) -> Result<bool, IngressUowError> {
+    Ok(tx
+        .query_one(
+            &pending_predecessor_sql(),
+            pending_predecessor_params(position, stream),
+        )?
+        .is_some())
+}
+
+const RESOURCE_COMPLETED_SQL: &str = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? UNION ALL SELECT recipient FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ? LIMIT 1";
+
+fn resource_completed_params(
+    key: MessageKey,
+    receipt: &EffectReceiptKey,
+    resource: &FullJid,
+) -> Vec<crate::db::Value> {
+    // The delivery and the carbon receipts are scoped by the same identity.
+    (0..2)
+        .flat_map(|_| {
+            crate::db_params![
+                key.to_storage().to_string(),
+                receipt.kind.to_storage(),
+                receipt.semantic_identity_hash.to_vec(),
+                resource.to_string()
+            ]
+        })
+        .collect()
+}
+
+#[cfg(test)]
 async fn resource_completed(
     tx: &mut IngressUowTransaction<'_>,
     key: MessageKey,
     receipt: &EffectReceiptKey,
     resource: &FullJid,
 ) -> Result<bool, IngressUowError> {
-    let _transaction = tx.transaction_mut();
-    let query = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ? UNION ALL SELECT recipient FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ? LIMIT 1";
     let mut rows = tx
         .transaction_mut()
         .query(
-            query,
-            crate::db_params![
-                key.to_storage().to_string(),
-                receipt.kind.to_storage(),
-                receipt.semantic_identity_hash.to_vec(),
-                resource.to_string(),
-                key.to_storage().to_string(),
-                receipt.kind.to_storage(),
-                receipt.semantic_identity_hash.to_vec(),
-                resource.to_string()
-            ],
+            RESOURCE_COMPLETED_SQL,
+            resource_completed_params(key, receipt, resource),
         )
         .await?;
     Ok(rows.next().await?.is_some())
+}
+
+/// [`resource_completed`] inside a synchronous write closure.
+fn resource_completed_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    receipt: &EffectReceiptKey,
+    resource: &FullJid,
+) -> Result<bool, IngressUowError> {
+    Ok(tx
+        .query_one(
+            RESOURCE_COMPLETED_SQL,
+            resource_completed_params(key, receipt, resource),
+        )?
+        .is_some())
 }
 
 #[cfg(test)]

@@ -421,6 +421,16 @@ impl CanonicalMessageRepository {
         .await
         .map_err(Into::into)
     }
+
+    /// [`Self::terminalize`] inside a synchronous write closure.
+    pub(crate) fn terminalize_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        proven_terminal_at: DateTime<Utc>,
+    ) -> Result<TerminalizeOutcome, IngressUowError> {
+        ingress_substrate::terminalize_message_in_write(tx, message_key, proven_terminal_at)
+            .map_err(Into::into)
+    }
 }
 
 /// Repository for exact stream-management ingress references.
@@ -826,6 +836,14 @@ impl EffectReceiptRepository {
         ingress_substrate::receipts_complete(transaction.transaction_mut(), message_key)
             .await
             .map_err(Into::into)
+    }
+
+    /// [`Self::receipts_complete`] inside a synchronous write closure.
+    pub(crate) fn receipts_complete_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+    ) -> Result<bool, IngressUowError> {
+        ingress_substrate::receipts_complete_in_write(tx, message_key).map_err(Into::into)
     }
 
     pub(crate) async fn receipts_complete_on_transaction(

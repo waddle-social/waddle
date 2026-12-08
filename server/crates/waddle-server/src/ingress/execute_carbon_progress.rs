@@ -8,6 +8,7 @@ use crate::ingress_uow::ArchiveDispatchRepository;
 use crate::ingress_uow::CanonicalMessageRepository;
 use crate::ingress_uow::CarbonReceiptRepository;
 use crate::ingress_uow::EffectIntentRepository;
+use crate::ingress_uow::Settle;
 use waddle_xmpp::ingress::IngressEffectIntent;
 
 /// Stamp the exact recorded carbon obligation onto every resulting socket copy.
@@ -52,15 +53,19 @@ pub(super) async fn append_context(
     if !receipts.contains(&receipt) {
         return Err(IngressUowError::EffectIntentConflict);
     }
-    let mut tx = uow.begin().await?;
-    let recorded = EffectIntentRepository::load(&mut tx, message_key).await?;
-    if !recorded.contains(&intent) {
-        return Err(IngressUowError::EffectIntentConflict);
-    }
-    let received_at = CanonicalMessageRepository::created_at(&mut tx, message_key).await?;
-    let archive_positions =
-        ArchiveDispatchRepository::positions(&mut tx, message_key, &receipt).await?;
-    tx.commit().await?;
+    let proof = receipt.clone();
+    let (received_at, archive_positions) = uow
+        .write_command_default(move |write| {
+            let tx = write.transaction_mut();
+            let recorded = EffectIntentRepository::load_in_write(tx, message_key)?;
+            if !recorded.contains(&intent) {
+                return Err(IngressUowError::EffectIntentConflict);
+            }
+            let received_at = CanonicalMessageRepository::created_at_in_write(tx, message_key)?;
+            let positions = ArchiveDispatchRepository::positions_in_write(tx, message_key, &proof)?;
+            Ok(Settle::Commit((received_at, positions)))
+        })
+        .await?;
     Ok(Some(SmIngressAppendContext {
         message_key,
         receipt,
