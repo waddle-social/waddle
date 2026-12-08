@@ -5,7 +5,7 @@ metadata:
   namespace: flux-system
 spec:
   dependsOn:
-    - name: infra-onepassword-connect
+    - name: infra-infisical
     - name: infra-external-secrets
     - name: infra-cilium-gateway
     - name: infra-external-dns

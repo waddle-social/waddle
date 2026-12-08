@@ -8,7 +8,7 @@ spec:
     - name: infra-waddle-operator
     - name: infra-waddle-next-server-image
     - name: infra-external-secrets
-    - name: infra-onepassword-connect
+    - name: infra-infisical
     - name: infra-cilium-gateway
     - name: openebs-postinstall
   interval: 10m

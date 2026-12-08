@@ -71,13 +71,11 @@ kubectl -n waddle-next get waddleserver waddle -o jsonpath='{.spec.image.digest}
 
 ## Secrets
 
-External Secrets Operator reads from two `ClusterSecretStore`s while the
-migration from 1Password runs:
-
-- `onepassword`: 1Password Connect, vault `waddle-infra`.
-- `infisical`: Infisical Cloud EU, project `waddle-cloud`, environment
-  `prod`, scoped to `/cluster`. Reference keys relative to that folder
-  (`key: livekit/API_KEY`). A leading `/` makes a key absolute.
+Every ExternalSecret reads from the `infisical` `ClusterSecretStore`:
+Infisical Cloud EU, project `waddle-cloud`, environment `prod`, scoped to
+`/cluster`. Reference keys relative to that folder (`key: livekit/API_KEY`).
+A leading `/` makes a key absolute. The `onepassword` store stays deployed
+until 1Password Connect is removed.
 
 `waddle.cloud` bootstrap copies `INFISICAL_ESO_CLIENT_ID` and
 `INFISICAL_ESO_CLIENT_SECRET` from the bootstrap secret path into
