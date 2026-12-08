@@ -214,6 +214,7 @@ fun RoomsContent(
                     is RoomListItem.GroupHeading -> SpaceTitle(
                         name = item.name ?: stringResource(R.string.rooms_group_other),
                         count = item.count,
+                        avatarUrl = item.avatarUrl,
                         modifier = Modifier.padding(
                             top = Waddle.space.md,
                             bottom = Waddle.space.xs,

@@ -149,6 +149,46 @@ class RoomGroupingTest {
     }
 
     @Test
+    fun `the account's own rooms that a Space lists sit under it, Spaces by name`() {
+        val studio = HomeSpace("studio", "Studio", avatarUrl = "https://rawkode.chat/a.png")
+        val planning = HomeSpace("planning", "planning")
+        fun inSpace(name: String, space: HomeSpace) = home(name).copy(space = space)
+
+        val grouped = groupRooms(
+            listOf(inSpace("general", studio), home("loose"), inSpace("roadmap", planning), inSpace("design", studio)),
+            emptyList(),
+        )
+
+        assertEquals(listOf("loose"), grouped.home.map { it.name })
+        assertEquals(listOf("planning", "Studio"), grouped.homeGroups.map { it.name })
+        assertEquals(listOf("general", "design"), grouped.homeGroups.last().rooms.map { it.name })
+        assertEquals("https://rawkode.chat/a.png", grouped.homeGroups.last().avatarUrl)
+        assertTrue(grouped.isGrouped)
+
+        val items = roomListItemsOf(grouped, homeDomain = "rawkode.chat")
+        assertEquals(
+            listOf(
+                "server:rawkode.chat",
+                "room:loose@muc.rawkode.chat",
+                "group:space:planning",
+                "room:roadmap@muc.rawkode.chat",
+                "group:space:studio",
+                "room:general@muc.rawkode.chat",
+                "room:design@muc.rawkode.chat",
+            ),
+            items.map { it.key },
+        )
+        assertEquals("https://rawkode.chat/a.png", items.filterIsInstance<RoomListItem.GroupHeading>().last().avatarUrl)
+    }
+
+    @Test
+    fun `a Space of the account's own server heads its server even when no room is loose`() {
+        val grouped = groupRooms(listOf(home("general").copy(space = HomeSpace("studio", "Studio"))), emptyList())
+
+        assertEquals("server:rawkode.chat", roomListItemsOf(grouped, homeDomain = "rawkode.chat").first().key)
+    }
+
+    @Test
     fun `no rooms flatten to nothing`() {
         assertTrue(roomListItemsOf(groupRooms(emptyList(), emptyList())).isEmpty())
     }
