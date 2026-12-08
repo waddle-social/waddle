@@ -577,11 +577,13 @@ class XmppSessionManager(
         val listing = (remoteSpaces.browse(domain) as? RemoteSpaceResult.Done)?.value ?: return
         val spaces = listing.spaces.mapNotNull { space ->
             val hosted = space.rooms?.filter { it.joinable }.orEmpty()
-            if (hosted.isEmpty()) null else FollowedSpaceView(
-                key = space.key,
-                name = space.title,
-                rooms = hosted.map { FollowedRoom(jid = it.jid, name = it.name) },
-            )
+            hosted.takeIf { it.isNotEmpty() }?.let { rooms ->
+                FollowedSpaceView(
+                    key = space.key,
+                    name = space.title,
+                    rooms = rooms.map { FollowedRoom(jid = it.jid, name = it.name) },
+                )
+            }
         }
         stores.remoteSpacesStore.setListed(domain, spaces)
     }
