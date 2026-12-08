@@ -75,7 +75,7 @@ External Secrets Operator reads from two `ClusterSecretStore`s while the
 migration from 1Password runs:
 
 - `onepassword`: 1Password Connect, vault `waddle-infra`.
-- `infisical`: Infisical Cloud EU, project `waddle-cloud`, environment
+- `infisical`: Infisical Cloud EU, project `waddle-cloud` (slug `waddle-cloud-v-jld`), environment
   `prod`, scoped to `/cluster`. Reference keys relative to that folder
   (`key: livekit/API_KEY`). A leading `/` makes a key absolute.
 
