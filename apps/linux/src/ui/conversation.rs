@@ -485,6 +485,7 @@ impl WaddleWindow {
                 window.apply_inbox_entry(entry, true);
             }
             window.render_conversations();
+            window.load_listed_spaces(session.clone(), generation);
             window.refresh_composer();
             window.bootstrap_cursors(generation, connect_epoch);
             window.flush_outbox();

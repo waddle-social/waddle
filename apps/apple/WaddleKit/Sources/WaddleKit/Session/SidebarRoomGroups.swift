@@ -176,7 +176,7 @@ public struct SidebarRoomGroups: Sendable {
         let spaceIDs = Set(spaces.map(\.id))
         let inboxThreads = session.inbox.roomThreadEntries()
         let placement = RemotePlacement(home: session.account.jid, directory: session.directory)
-        let followed = session.remoteServers.followed
+        let followed = session.remoteServers.grouping
         var rooms: [Group.ID: [Room]] = [:]
         var activity: [Group.ID: Activity] = [:]
         var remoteGroups: [Group.ID: Group.Remote] = [:]

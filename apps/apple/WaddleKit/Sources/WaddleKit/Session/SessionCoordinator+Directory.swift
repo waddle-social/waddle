@@ -59,6 +59,7 @@ extension SessionCoordinator {
                 rooms: Set(topology.channels.map(\.roomJID)), readOwnBookmarks: topology.ownBookmarksLoaded)
             lookup = found
             directory.apply(topology)
+            Task { await self.loadListedSpaces() }
             newestLookupApplied = (lookupNumber, found)
             // A room that outlived its space is listed again.
             roomsOfDeletedSpaces.subtract(topology.channels.map(\.roomJID))

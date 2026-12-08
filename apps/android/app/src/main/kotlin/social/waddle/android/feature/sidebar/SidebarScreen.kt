@@ -77,6 +77,7 @@ import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.client.FollowedSpaceView
 import social.waddle.android.client.prefs.ServersView
+import social.waddle.android.client.serverDomainForHost
 import social.waddle.android.feature.account.AccountSheet
 import social.waddle.android.feature.dm.DmListItem
 import social.waddle.android.feature.dm.DmListRow
@@ -159,7 +160,7 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
     val session by graph.currentSession.collectAsStateWithLifecycle()
     val vcard by graph.sessionManager.profileStore.selfVcard.collectAsStateWithLifecycle()
     val connection by graph.sessionManager.connectionState.collectAsStateWithLifecycle()
-    val followed by graph.sessionManager.followedSpaces.collectAsStateWithLifecycle()
+    val followed by graph.sessionManager.groupingSpaces.collectAsStateWithLifecycle(emptyList())
     val serversView by graph.userPrefs.serversView.collectAsStateWithLifecycle(ServersView.TOGETHER)
     val activeServer by graph.userPrefs.activeServer.collectAsStateWithLifecycle(null)
     val serverNames by graph.sessionManager.serverNames.collectAsStateWithLifecycle()
@@ -170,6 +171,11 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
     val serverDomains = listOfNotNull(jid?.substringAfter('@')) + followed.map { it.server }
     LaunchedEffect(serverDomains, connection) {
         serverDomains.distinct().forEach { graph.sessionManager.loadServerName(it) }
+    }
+    // Which Spaces each other server lists its rooms under, for rooms joined on their own.
+    val remoteDomains = homeState.rooms.mapNotNull { it.server }.map(::serverDomainForHost).distinct().sorted()
+    LaunchedEffect(remoteDomains, connection) {
+        remoteDomains.forEach { graph.sessionManager.loadListedSpaces(it) }
     }
     val name = vcard?.fullName?.takeIf { it.isNotBlank() }
         ?: vcard?.nickname?.takeIf { it.isNotBlank() }

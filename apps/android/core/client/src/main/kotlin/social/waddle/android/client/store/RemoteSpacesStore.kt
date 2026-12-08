@@ -1,8 +1,10 @@
 package social.waddle.android.client.store
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import social.waddle.android.client.FollowedRoom
 import social.waddle.android.client.FollowedSpaceView
@@ -22,6 +24,26 @@ class RemoteSpacesStore {
     val spaces: StateFlow<List<FollowedSpaceView>> = _spaces.asStateFlow()
 
     private val images = MutableStateFlow<Map<SpaceKey, SpaceImages>>(emptyMap())
+    private val listed = MutableStateFlow<Map<String, List<FollowedSpaceView>>>(emptyMap())
+    private val asked = HashSet<String>()
+
+    /**
+     * The followed Spaces, then the Spaces other servers list their rooms
+     * under that none of the followed ones duplicates: what groups the room
+     * list, so a room joined on its own shows under its real Space.
+     */
+    val grouping: Flow<List<FollowedSpaceView>> = combine(_spaces, listed) { followed, found ->
+        val keys = followed.mapTo(HashSet()) { it.key }
+        followed + found.values.flatten().filter { it.key !in keys }
+    }
+
+    /** True the first time `domain` is asked about this session. */
+    @Synchronized
+    fun beginListing(domain: String): Boolean = asked.add(domain)
+
+    fun setListed(domain: String, spaces: List<FollowedSpaceView>) {
+        listed.update { it + (domain to spaces) }
+    }
 
     /** The avatar and banner a followed Space published, once read. */
     data class SpaceImages(val avatarUrl: String?, val bannerUrl: String?)
@@ -53,6 +75,8 @@ class RemoteSpacesStore {
 
     fun clear() {
         images.value = emptyMap()
+        listed.value = emptyMap()
+        synchronized(this) { asked.clear() }
         _spaces.value = emptyList()
     }
 }

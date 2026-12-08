@@ -111,7 +111,7 @@ struct RevealSidebarRoom: ViewModifier {
         guard let conversation = navigation.selection,
             let group = SidebarRoomGroups.groupID(
                 for: conversation, in: session.directory, home: session.account.jid,
-                followed: session.remoteServers.followed)
+                followed: session.remoteServers.grouping)
         else { return nil }
         return Selection(conversation: conversation, group: group)
     }

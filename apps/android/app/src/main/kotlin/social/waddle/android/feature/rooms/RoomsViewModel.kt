@@ -65,7 +65,7 @@ class RoomsViewModel(
     val uiState: StateFlow<RoomsUiState> = combine(
         roomActivityFlow(sessionManager, liveParticipants, accountDomain),
         topologySettledFlow(sessionManager),
-        sessionManager.followedSpaces,
+        sessionManager.groupingSpaces,
         sessionManager.serverNames,
     ) { rooms, settled, followed, serverNames ->
         RoomsUiState(
@@ -80,7 +80,7 @@ class RoomsViewModel(
     init {
         // Each listed server is asked once for the name it gives itself.
         viewModelScope.launch {
-            combine(sessionManager.followedSpaces, sessionManager.connectionState) { followed, _ ->
+            combine(sessionManager.groupingSpaces, sessionManager.connectionState) { followed, _ ->
                 listOfNotNull(accountDomain) + followed.map { it.server }
             }.distinctUntilChanged().collect { domains ->
                 domains.distinct().forEach { sessionManager.loadServerName(it) }

@@ -564,6 +564,28 @@ class XmppSessionManager(
     /** The Spaces on other servers this account follows, with the rooms each lists. */
     val followedSpaces: StateFlow<List<FollowedSpaceView>> = stores.remoteSpacesStore.spaces
 
+    /** What groups the room list: followed Spaces plus the Spaces other servers list their rooms under. */
+    val groupingSpaces: Flow<List<FollowedSpaceView>> = stores.remoteSpacesStore.grouping
+
+    /**
+     * Read once which Spaces `domain` lists its rooms under, so rooms joined
+     * on their own show under their real Space. Display only: nothing is
+     * followed. A server that cannot be read leaves its rooms ungrouped.
+     */
+    suspend fun loadListedSpaces(domain: String) {
+        if (!stores.remoteSpacesStore.beginListing(domain)) return
+        val listing = (remoteSpaces.browse(domain) as? RemoteSpaceResult.Done)?.value ?: return
+        val spaces = listing.spaces.mapNotNull { space ->
+            val hosted = space.rooms?.filter { it.joinable }.orEmpty()
+            if (hosted.isEmpty()) null else FollowedSpaceView(
+                key = space.key,
+                name = space.title,
+                rooms = hosted.map { FollowedRoom(jid = it.jid, name = it.name) },
+            )
+        }
+        stores.remoteSpacesStore.setListed(domain, spaces)
+    }
+
     /** Browse another server: its Spaces with their rooms, and its rooms in no Space. */
     suspend fun browseServer(domain: String): RemoteSpaceResult<ServerListing> = remoteSpaces.browse(domain)
 

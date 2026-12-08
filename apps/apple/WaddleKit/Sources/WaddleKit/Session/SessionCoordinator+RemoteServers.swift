@@ -17,6 +17,26 @@ extension SessionCoordinator {
         }
     }
 
+    /// Reads which Spaces each other server lists its rooms under, once per
+    /// server, so a room joined on its own still shows under its real Space.
+    /// A server that cannot be read leaves its rooms ungrouped.
+    func loadListedSpaces() async {
+        let placement = RemotePlacement(home: account.jid, directory: directory)
+        let domains = Set(directory.channels.compactMap { placement.server(of: $0) })
+        for domain in domains.sorted() where remoteServers.listed[domain] == nil && !listedSpacesAsked.contains(domain) {
+            listedSpacesAsked.insert(domain)
+            guard let listing = try? await port.browseServer(domain: domain), !isStopped, !Task.isCancelled else {
+                continue
+            }
+            let spaces = listing.spaces.compactMap { space -> FollowedRemoteSpace? in
+                guard let rooms = space.rooms else { return nil }
+                let hosted = rooms.filter(\.joinable).map { FollowedRemoteRoom(jid: $0.jid, name: $0.name) }
+                return hosted.isEmpty ? nil : FollowedRemoteSpace(address: space.address, name: space.title, rooms: hosted)
+            }
+            remoteServers.setListed(spaces, for: domain)
+        }
+    }
+
     /// The name `domain` gives itself, once read; nil until then or when it names none.
     public func serverName(for domain: String) -> String? {
         remoteServers.names[domain]
