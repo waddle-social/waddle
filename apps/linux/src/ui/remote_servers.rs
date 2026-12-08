@@ -27,6 +27,8 @@ use crate::session::{Conversation, Flavor, Kind, Session};
 #[derive(Default)]
 pub struct RemoteState {
     followed: Vec<Followed>,
+    /// The account's own server's Spaces, with their rooms.
+    home_spaces: Vec<Followed>,
 }
 
 fn failure_message(failure: &Failure, subject: &str) -> String {
@@ -63,20 +65,33 @@ impl WaddleWindow {
         self.imp().remote.borrow_mut().followed = followed;
     }
 
+    pub(super) fn set_home_spaces(&self, spaces: Vec<Followed>) {
+        self.imp().remote.borrow_mut().home_spaces = spaces;
+    }
+
+    fn home_spaces(&self) -> Vec<Followed> {
+        self.imp().remote.borrow().home_spaces.clone()
+    }
+
     fn followed(&self) -> Vec<Followed> {
         self.imp().remote.borrow().followed.clone()
     }
 
     /// Read the followed Spaces again and regroup the sidebar.
     async fn load_followed(&self, session: Session, generation: u64) {
-        let followed = session.followed_spaces().await;
+        let home = session.me.bare.domain().to_string();
+        let (followed, home_listing) =
+            tokio::join!(session.followed_spaces(), session.browse_server(&home));
         if self.imp().generation.get() != generation {
             return;
         }
+        if let Ok(listing) = home_listing {
+            self.set_home_spaces(remote::spaces_of_listing(&listing));
+        }
         if let Ok(followed) = followed {
             self.set_followed(followed);
-            self.render_conversations();
         }
+        self.render_conversations();
     }
 
     fn reload_followed(&self, session: Session, generation: u64) {
@@ -90,6 +105,7 @@ impl WaddleWindow {
         &self,
         conversation: &Conversation,
         home: &str,
+        home_spaces: &[Followed],
         followed: &[Followed],
     ) -> Section {
         let tier = match (conversation.kind, conversation.flavor) {
@@ -97,24 +113,26 @@ impl WaddleWindow {
             (Kind::Room, Flavor::Group) => Tier::GroupChat,
             (Kind::Room, _) => Tier::Room,
         };
-        remote::section_of(tier, &conversation.jid, home, followed)
+        remote::section_of(tier, &conversation.jid, home, home_spaces, followed)
     }
 
     /// Put the sidebar's rooms under their server and Space.
     pub(super) fn sort_conversations(&self) {
-        let (home, followed) = (self.home_domain(), self.followed());
+        let (home, home_spaces, followed) =
+            (self.home_domain(), self.home_spaces(), self.followed());
         let mut all = self.imp().conversations.borrow_mut();
         remote::sort_by_section(&mut all, |conversation| {
-            self.section_of(conversation, &home, &followed)
+            self.section_of(conversation, &home, &home_spaces, &followed)
         });
     }
 
     /// The header above the sidebar row at `index`, if one starts there.
     pub(super) fn sidebar_header(&self, index: i32, previous: Option<i32>) -> Option<Header> {
-        let (home, followed) = (self.home_domain(), self.followed());
+        let (home, home_spaces, followed) =
+            (self.home_domain(), self.home_spaces(), self.followed());
         let section = |index: i32| {
             self.conversation_at(index)
-                .map(|conversation| self.section_of(&conversation, &home, &followed))
+                .map(|conversation| self.section_of(&conversation, &home, &home_spaces, &followed))
         };
         remote::header_for(&section(index)?, previous.and_then(section).as_ref())
     }
