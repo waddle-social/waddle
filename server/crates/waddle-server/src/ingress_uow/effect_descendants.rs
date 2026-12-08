@@ -393,7 +393,6 @@ impl EffectDescendantRepository {
     }
 
     /// [`Self::lock_all_nowait`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn lock_all_nowait_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         descendant: Uuid,

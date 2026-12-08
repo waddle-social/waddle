@@ -65,7 +65,6 @@ impl EffectReceiptRepository {
     ///
     /// Called only by the equivalence suite until the commit transaction
     /// runs as one closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn record_policy_discard_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,

@@ -2,7 +2,6 @@
 use super::decision::EffectReceiptKey;
 use crate::ingress_substrate::EffectReceiptKind;
 use crate::ingress_uow::CapturedRoomSource;
-#[cfg(feature = "test-support")]
 use crate::ingress_uow::IngressWrite;
 use crate::ingress_uow::RoomObservationRepository;
 use crate::ingress_uow::RoomPublication;
@@ -334,7 +333,6 @@ pub(crate) async fn apply_durable(
 
 /// [`apply_durable`] inside a synchronous write closure: the same statements
 /// in the same order, sharing the loop's decisions.
-#[cfg(feature = "test-support")]
 pub(crate) fn apply_durable_in_write(
     write: &mut IngressWrite<'_, '_, '_>,
     key: MessageKey,
@@ -707,7 +705,6 @@ pub(crate) async fn recovery_completed(
 }
 
 /// [`recovery_completed`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn recovery_completed_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: MessageKey,

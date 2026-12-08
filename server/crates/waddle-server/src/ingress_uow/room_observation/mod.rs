@@ -14,7 +14,6 @@ mod publications;
 mod retention;
 mod schema;
 mod sources;
-#[cfg(feature = "test-support")]
 mod sources_write;
 mod work;
 
@@ -171,7 +170,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::capture`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn capture_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         source: CapturedRoomSource<'_>,
@@ -180,7 +178,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::retract`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn retract_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         room: &jid::BareJid,
@@ -191,7 +188,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::assert_publication`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn assert_publication_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         publication: &RoomPublication,
@@ -200,7 +196,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::mark_published`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn mark_published_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         id: &Uuid,

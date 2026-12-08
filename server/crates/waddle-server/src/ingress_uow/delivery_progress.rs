@@ -199,7 +199,6 @@ impl DeliveryProgressRepository {
     ///
     /// Called only by the equivalence suite until the commit transaction
     /// runs as one closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn load_all_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         message: MessageKey,

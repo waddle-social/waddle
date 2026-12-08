@@ -324,7 +324,6 @@ pub(crate) async fn assert_admission(
 /// decisions and the same reads in the same order, with the host-grant gate
 /// read at the same point of the transaction. Called only by the equivalence
 /// suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn assert_admission_in_write(
     write: &mut crate::ingress_uow::IngressWrite<'_, '_, '_>,
     submission: &super::submission::IngressSubmission,

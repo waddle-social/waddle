@@ -1,7 +1,6 @@
 //! Additional plan-mode projections composed into the ingress transaction.
 use super::{InboxRepository, IngressUowError, IngressUowTransaction, MamArchiveRepository};
 use crate::db::Row;
-#[cfg(feature = "test-support")]
 use crate::db::WriteTransaction;
 use jid::BareJid;
 use waddle_xmpp::inbox::{ConversationKind, InboxEntry, ReadThrough};
@@ -87,7 +86,6 @@ impl InboxRepository {
     }
 
     /// [`Self::mark_read`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn mark_read_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,
@@ -125,7 +123,6 @@ impl InboxRepository {
     }
 
     /// [`Self::apply_call_thread`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn apply_call_thread_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,
@@ -326,7 +323,6 @@ impl MamArchiveRepository {
     }
 
     /// [`Self::replace_with_tombstone`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn replace_with_tombstone_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         archive: &BareJid,

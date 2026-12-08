@@ -186,7 +186,6 @@ pub(crate) async fn settle(
 /// [`settle`] inside a synchronous write closure: the same reads in the same
 /// order and the same settlement. Called only by the equivalence suite until
 /// the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn settle_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: waddle_xmpp::ingress::MessageKey,

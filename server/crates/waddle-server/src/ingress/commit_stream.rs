@@ -105,7 +105,6 @@ pub(crate) async fn lock_stream(
 /// [`lock_stream`] inside a synchronous write closure: the same reads and
 /// writes in the same order and the same attempt. Called only by the
 /// equivalence suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn lock_stream_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     identity: &IngressStreamIdentity,
@@ -174,7 +173,6 @@ pub(crate) async fn finish_stream(
 
 /// [`finish_stream`] inside a synchronous write closure. Called only by the
 /// equivalence suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn finish_stream_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     stream: Option<&StreamAttempt>,

@@ -22,7 +22,6 @@ use super::{
     GroupchatNotificationRecovery, GroupchatNotificationRecoveryKey, InboxCounts, InboxStorage,
     InboxStorageError,
 };
-#[cfg(feature = "test-support")]
 use crate::db::WriteTransaction;
 
 pub(in crate::inbox) const GROUPCHAT_NOTIFICATION_RECOVERY_SELECT_COLS: &str = "message_key, recipient_bare_jid, room_jid, thread_id, stanza_id_by, stanza_id, sender_jid, is_live_occupant, room_members_only, sender_can_broadcast_channel_mention, created_at_ms";
@@ -308,7 +307,6 @@ pub(crate) async fn upsert_in_prepared_transaction(
 }
 
 /// [`upsert_in_prepared_transaction`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn upsert_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     user: &BareJid,
@@ -366,7 +364,6 @@ pub(crate) async fn mark_read_through_in_transaction(
 }
 
 /// [`mark_read_through_in_transaction`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn mark_read_through_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
@@ -442,7 +439,6 @@ pub(crate) async fn find_in_transaction(
 }
 
 /// [`find_in_transaction`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn find_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
@@ -481,7 +477,6 @@ pub(crate) async fn get_in_prepared_transaction(
 }
 
 /// [`get_in_prepared_transaction`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn get_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     user: &BareJid,
@@ -526,7 +521,6 @@ pub(crate) async fn insert_groupchat_notification_recovery_in_transaction(
 
 /// [`insert_groupchat_notification_recovery_in_transaction`] inside a
 /// synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn insert_groupchat_notification_recovery_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     recovery: GroupchatNotificationRecovery,

@@ -45,7 +45,6 @@ pub(crate) use implementation::upsert_in_transaction;
 pub use implementation::DatabaseInboxStorage;
 pub use implementation::InboxDecodeError;
 pub use implementation::InboxTxError;
-#[cfg(feature = "test-support")]
 pub(crate) use implementation::{
     find_in_write, get_in_write, insert_groupchat_notification_recovery_in_write,
     mark_read_through_in_write, upsert_in_write,

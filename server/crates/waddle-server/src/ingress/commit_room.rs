@@ -47,7 +47,6 @@ pub(crate) async fn assert_snapshot_coordinates(
 }
 
 /// [`assert_snapshot_coordinates`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn assert_snapshot_coordinates_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     submission: &IngressSubmission,

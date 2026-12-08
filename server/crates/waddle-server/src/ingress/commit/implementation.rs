@@ -1153,7 +1153,6 @@ pub(crate) async fn reconcile_invitation_delivery_receipts(
 /// [`reconcile_invitation_delivery_receipts`] inside a synchronous write
 /// closure: the same receipts in the same order. Called only by the
 /// equivalence suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn reconcile_invitation_delivery_receipts_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: waddle_xmpp::ingress::MessageKey,

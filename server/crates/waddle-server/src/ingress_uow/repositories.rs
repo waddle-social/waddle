@@ -127,7 +127,6 @@ impl MamArchiveRepository {
     }
 
     /// [`Self::lock_sequences`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn lock_sequences_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         archives: &[BareJid],
@@ -225,7 +224,6 @@ impl InboxRepository {
     }
 
     /// [`Self::apply_projection`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     fn apply_projection_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         message_key: MessageKey,
@@ -267,7 +265,6 @@ impl InboxRepository {
     }
 
     /// [`Self::record_projection`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(super) fn record_projection_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         message_key: MessageKey,
@@ -308,7 +305,6 @@ impl InboxRepository {
     }
 
     /// [`Self::apply_once`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn apply_once_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         message_key: MessageKey,
@@ -322,7 +318,6 @@ impl InboxRepository {
 
     /// [`Self::upsert_with_groupchat_notification_recovery`] inside a
     /// synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn upsert_with_groupchat_notification_recovery_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         message_key: MessageKey,
@@ -438,7 +433,6 @@ impl CanonicalMessageRepository {
     }
 
     /// [`Self::assert_room_snapshot`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn assert_room_snapshot_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         room: &BareJid,
@@ -1876,7 +1870,6 @@ impl DeliveryEffectRepository {
     }
 
     /// [`Self::record`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn record_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         delivery_key: DeliveryKey,

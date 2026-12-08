@@ -239,7 +239,6 @@ pub(super) async fn mark_published(
 
 /// The synchronous twins serve the commit transaction once it runs as one
 /// writer closure; until then their only caller is `test_support`.
-#[cfg(feature = "test-support")]
 mod in_write {
     use super::{
         decode_publication, publication_asserted, publication_params, settled_at,
@@ -306,5 +305,4 @@ mod in_write {
     }
 }
 
-#[cfg(feature = "test-support")]
 pub(super) use in_write::{assert_publication_in_write, mark_published_in_write};

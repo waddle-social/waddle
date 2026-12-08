@@ -82,7 +82,6 @@ impl RemoteRecipientRepository {
     /// [`Self::assert_recipient`] inside a synchronous write closure: the
     /// same reads in the same order and the same answer. Called only by the
     /// equivalence suite until the commit transaction runs as one closure.
-    #[cfg(feature = "test-support")]
     pub fn assert_recipient_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         recipient: &BareJid,
