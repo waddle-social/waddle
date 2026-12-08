@@ -1,24 +1,31 @@
 //! Keep a frozen invitation's live fanout mutually exclusive with its fallback.
-use std::time::Duration;
-
+use jid::FullJid;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, PendingDeliveryMutation};
-use waddle_xmpp::pending_delivery::{InsertOutcome, PendingPayload, QuotaPolicy};
+use waddle_xmpp::pending_delivery::{
+    InsertOutcome, PendingPayload, PendingRow, PendingRowId, QuotaPolicy,
+};
 use waddle_xmpp::Stanza;
 
+use crate::db::WriteTransaction;
 use crate::ingress::append_authority::AppendAuthority;
 use crate::ingress::decision::IngressDecision;
 use crate::ingress::live_delivery;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    settle_recorded, ArchiveDispatchRepository, CanonicalMessageRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUowError, IngressUowTransaction, PendingReceiptRepository,
-    SendAttemptRepository, SendObligation,
+    settle_recorded_in_write, ArchiveDispatchRepository, CanonicalMessageRepository,
+    EffectIntentRepository, EffectReceiptRepository, IngressUowError, PendingReceiptRepository,
+    SendAttemptRepository, SendObligation, Settle,
 };
 use crate::server::routes::interpret::effects::invite::MucUserRoute;
 use crate::server::routes::interpret::effects::{EffectOutcome, SettledCompletion, SettledOutcome};
 use crate::server::routes::interpret::{
     deliver_frozen_invitation_resource, Deps, FullJidDeliveryOutcome, SmIngressAppendContext,
 };
+
+/// How long a command waits for the tenant's writer before it gives up and
+/// never runs: the lock bound each of this effect's transactions was opened
+/// with.
+const WRITER_ACQUISITION: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 enum StoreError {
@@ -28,6 +35,7 @@ enum StoreError {
     Pending(#[from] waddle_xmpp::pending_delivery::storage::PendingStorageError),
 }
 
+#[derive(Clone)]
 struct Invitation {
     key: MessageKey,
     evidence: [IngressEffectIntent; 2],
@@ -123,11 +131,32 @@ async fn execute_inner(
     finish(uow, &invitation, route, quota, uncertain).await
 }
 
-async fn transaction(
-    uow: &IngressUnitOfWork,
-) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-    uow.begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-        .await
+/// End a command's transaction by how its store went: it commits with its
+/// value, and a pending-storage refusal rolls it back and is returned as the
+/// value's own error, as it was when the dropped transaction rolled back.
+fn settle<T>(
+    stored: Result<T, StoreError>,
+) -> Result<
+    Settle<Result<T, waddle_xmpp::pending_delivery::storage::PendingStorageError>>,
+    IngressUowError,
+> {
+    match stored {
+        Ok(value) => Ok(Settle::Commit(Ok(value))),
+        Err(StoreError::Pending(error)) => Ok(Settle::Rollback(Err(error))),
+        Err(StoreError::Ingress(error)) => Err(error),
+    }
+}
+
+/// The frozen inputs of the preparation, owned so the writer closure can
+/// carry them.
+struct Preparation {
+    key: MessageKey,
+    evidence: [IngressEffectIntent; 2],
+    receipts: Vec<crate::ingress::decision::EffectReceiptKey>,
+    message: Box<xmpp_parsers::message::Message>,
+    fallback_id: PendingRowId,
+    received_at: chrono::DateTime<chrono::Utc>,
+    occupant_id_secret: Option<waddle_xmpp::xep::xep0421::OccupantIdSecret>,
 }
 
 async fn prepare(
@@ -180,49 +209,83 @@ async fn prepare(
             .map_err(IngressUowError::from)?
             .map_err(IngressUowError::from)?;
     }
-    let mut tx = transaction(uow).await?;
-    let recorded = EffectIntentRepository::load(&mut tx, key).await?;
-    for intent in &evidence {
-        if !recorded.contains(intent)
-            || !decision.external_receipts[index].contains(&crate::ingress::receipt_key(intent)?)
-        {
+    let frozen = Preparation {
+        key,
+        evidence,
+        receipts: decision.external_receipts[index].clone(),
+        message: route.message.clone(),
+        fallback_id: route.fallback.id.clone(),
+        received_at: route.fallback.original_receipt_at,
+        occupant_id_secret: uow.occupant_id_secret().cloned(),
+    };
+    // One write transaction with no await while the writer is held.
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        settle(prepare_in_write(write.transaction_mut(), &frozen))
+    })
+    .await?
+    .map_err(StoreError::Pending)
+}
+
+fn prepare_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    frozen: &Preparation,
+) -> Result<Prepared, StoreError> {
+    let Preparation {
+        key,
+        evidence,
+        receipts,
+        message,
+        fallback_id,
+        received_at,
+        occupant_id_secret,
+    } = frozen;
+    let key = *key;
+    let recorded = EffectIntentRepository::load_in_write(tx, key)?;
+    for intent in evidence {
+        if !recorded.contains(intent) || !receipts.contains(&crate::ingress::receipt_key(intent)?) {
             return Err(IngressUowError::EffectIntentConflict.into());
         }
     }
     let receipt = crate::ingress::receipt_key(&evidence[0])?;
-    let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-        .await?
+    let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, key)?
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
     if let Some(expected) = crate::ingress::invitation_authority::recorded_message(
         &envelope,
         &recorded,
         &receipt,
-        uow.occupant_id_secret(),
+        occupant_id_secret.as_ref(),
     )? {
-        if !crate::ingress::append_authority::same_message_content(&expected, &route.message) {
+        if !crate::ingress::append_authority::same_message_content(&expected, message) {
             return Err(IngressUowError::EffectIntentConflict.into());
         }
     }
-    let archive_positions = ArchiveDispatchRepository::positions(&mut tx, key, &receipt).await?;
+    let archive_positions = ArchiveDispatchRepository::positions_in_write(tx, key, &receipt)?;
     let invitation = Invitation {
         key,
-        evidence,
+        evidence: evidence.clone(),
         context: SmIngressAppendContext {
             message_key: key,
             receipt,
-            received_at: Some(route.fallback.original_receipt_at),
+            received_at: Some(*received_at),
             archive_positions,
             dispatch_stream: None,
             authority: AppendAuthority::Verified,
         },
     };
-    if already_resolved(&mut tx, &invitation, route).await? {
-        let persisted = settle_pair(&mut tx, &invitation).await?;
-        tx.commit().await?;
-        return Ok(Prepared::Settled(persisted));
+    if already_resolved_in_write(tx, &invitation, fallback_id)? {
+        return Ok(Prepared::Settled(settle_pair_in_write(tx, &invitation)?));
     }
-    tx.commit().await?;
     Ok(Prepared::Pending(Box::new(invitation)))
+}
+
+/// The frozen inputs of the settlement, owned so the writer closure can
+/// carry them.
+struct Finishing {
+    invitation: Invitation,
+    resources: Vec<FullJid>,
+    fallback: PendingRow,
+    quota: QuotaPolicy,
+    uncertain: bool,
 }
 
 async fn finish(
@@ -232,59 +295,83 @@ async fn finish(
     quota: QuotaPolicy,
     uncertain: bool,
 ) -> Result<Finished, StoreError> {
-    let mut tx = transaction(uow).await?;
-    // Take the same canonical lock as live claims before inspecting any
-    // resource, including the absent-row case. Keep it through fallback and
-    // pair settlement, so no live attempt can race a pending insertion.
-    EffectIntentRepository::load(&mut tx, invitation.key).await?;
-    if already_resolved(&mut tx, invitation, route).await? {
-        let persisted = settle_pair(&mut tx, invitation).await?;
-        tx.commit().await?;
-        return Ok(Finished::Settled(persisted));
-    }
-    let mut accepted = 0;
-    let mut blocked = false;
-    let mut expired_ambiguity = false;
-    for recipient in &route.resources {
-        expired_ambiguity |= SendAttemptRepository::has_expired_attempt(
-            &mut tx,
-            &SendObligation {
-                message: invitation.key,
-                receipt: invitation.context.receipt.clone(),
-                recipient: recipient.clone(),
-            },
-        )
-        .await?;
-        match live_delivery::delivery_status(
-            &mut tx,
-            &SendObligation {
-                message: invitation.key,
-                receipt: invitation.context.receipt.clone(),
-                recipient: recipient.clone(),
-            },
-        )
-        .await?
-        {
+    let frozen = Finishing {
+        invitation: invitation.clone(),
+        resources: route.resources.clone(),
+        fallback: route.fallback.clone(),
+        quota,
+        uncertain,
+    };
+    // One write transaction with no await while the writer is held.
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        settle(finish_in_write(write.transaction_mut(), &frozen))
+    })
+    .await?
+    .map_err(StoreError::Pending)
+}
+
+/// How the live attempts of the invitation's resources stand.
+#[derive(Default)]
+struct ResourceStates {
+    accepted: usize,
+    blocked: bool,
+    expired_ambiguity: bool,
+}
+
+fn resource_states_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    invitation: &Invitation,
+    resources: &[FullJid],
+) -> Result<ResourceStates, IngressUowError> {
+    let mut states = ResourceStates::default();
+    for recipient in resources {
+        let obligation = SendObligation {
+            message: invitation.key,
+            receipt: invitation.context.receipt.clone(),
+            recipient: recipient.clone(),
+        };
+        states.expired_ambiguity |=
+            SendAttemptRepository::has_expired_attempt_in_write(tx, &obligation)?;
+        match live_delivery::delivery_status_in_write(tx, &obligation)? {
             Some(FullJidDeliveryOutcome::Delivered | FullJidDeliveryOutcome::QueuedDetached) => {
-                accepted += 1;
+                states.accepted += 1;
             }
-            Some(_) => blocked = true,
+            Some(_) => states.blocked = true,
             None => {}
         }
     }
-    if accepted > 0 && accepted == route.resources.len() {
-        let persisted = settle_pair(&mut tx, invitation).await?;
-        tx.commit().await?;
-        return Ok(Finished::Settled(persisted));
+    Ok(states)
+}
+
+fn finish_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    frozen: &Finishing,
+) -> Result<Finished, StoreError> {
+    let Finishing {
+        invitation,
+        resources,
+        fallback,
+        quota,
+        uncertain,
+    } = frozen;
+    // Take the same canonical lock as live claims before inspecting any
+    // resource, including the absent-row case. Keep it through fallback and
+    // pair settlement, so no live attempt can race a pending insertion.
+    EffectIntentRepository::load_in_write(tx, invitation.key)?;
+    if already_resolved_in_write(tx, invitation, &fallback.id)? {
+        return Ok(Finished::Settled(settle_pair_in_write(tx, invitation)?));
+    }
+    let states = resource_states_in_write(tx, invitation, resources)?;
+    if states.accepted > 0 && states.accepted == resources.len() {
+        return Ok(Finished::Settled(settle_pair_in_write(tx, invitation)?));
     }
     // Bound unknown outcomes before whole-invitation fallback. Once an old
     // start expires, pending custody may duplicate an already accepted sibling;
     // it must not leave the missing resource unresolved indefinitely.
-    if (accepted > 0 && !expired_ambiguity) || blocked || uncertain {
-        tx.commit().await?;
+    if (states.accepted > 0 && !states.expired_ambiguity) || states.blocked || *uncertain {
         return Ok(Finished::Uncertain);
     }
-    let inserted = PendingReceiptRepository::insert(&mut tx, &route.fallback, quota).await?;
+    let inserted = PendingReceiptRepository::insert_in_write(tx, fallback, *quota)?;
     if inserted == InsertOutcome::QuotaExceeded {
         // Canonical acceptance already authorized the membership and ledger.
         // Their best-effort rollback is neither durable nor generation-fenced:
@@ -292,56 +379,53 @@ async fn finish(
         // on a crash, while replaying compensation can revoke a newer grant.
         // Keep delivery retryable until quota is available, just as for an
         // uncertain send. Do not report a terminal refusal or roll back grants.
-        tx.commit().await?;
         return Ok(Finished::Uncertain);
     }
     // A retired recipient's store keeps nothing, now or later
     // (`InsertOutcome::RecipientRetired`): the invitation is settled
     // without a row, as no retry could store it.
-    for recipient in &route.resources {
-        SendAttemptRepository::retire_expired_attempt(
-            &mut tx,
+    for recipient in resources {
+        SendAttemptRepository::retire_expired_attempt_in_write(
+            tx,
             &SendObligation {
                 message: invitation.key,
                 receipt: invitation.context.receipt.clone(),
                 recipient: recipient.clone(),
             },
-        )
-        .await?;
+        )?;
     }
-    let persisted = settle_pair(&mut tx, invitation).await?;
-    tx.commit().await?;
-    Ok(Finished::Settled(persisted))
+    Ok(Finished::Settled(settle_pair_in_write(tx, invitation)?))
 }
 
-async fn already_resolved(
-    tx: &mut IngressUowTransaction<'_>,
+fn already_resolved_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     invitation: &Invitation,
-    route: &MucUserRoute,
+    fallback_id: &PendingRowId,
 ) -> Result<bool, StoreError> {
     for intent in &invitation.evidence {
         let receipt = crate::ingress::receipt_key(intent)?;
-        if EffectReceiptRepository::contains(
+        if EffectReceiptRepository::contains_in_write(
             tx,
             invitation.key,
             receipt.kind,
             &receipt.semantic_identity_hash,
-        )
-        .await?
-        {
+        )? {
             return Ok(true);
         }
     }
     // Repair an older insert-before-receipt crash before attempting any live
     // delivery. New fallback inserts and both receipts now commit together.
-    Ok(PendingReceiptRepository::contains(tx, &route.fallback.id).await?)
+    Ok(PendingReceiptRepository::contains_in_write(
+        tx,
+        fallback_id,
+    )?)
 }
 
-async fn settle_pair(
-    tx: &mut IngressUowTransaction<'_>,
+fn settle_pair_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     invitation: &Invitation,
 ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
-    let persisted = settle_recorded(tx, invitation.key, &invitation.evidence).await?;
+    let persisted = settle_recorded_in_write(tx, invitation.key, &invitation.evidence)?;
     if !invitation
         .evidence
         .iter()

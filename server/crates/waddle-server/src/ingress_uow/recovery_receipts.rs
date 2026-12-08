@@ -6,6 +6,7 @@ use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, NotificationActivity
 use waddle_xmpp::xep::xep0424::is_retraction_message;
 
 use super::{IngressUowError, IngressUowTransaction, IngressWrite};
+use crate::db::WriteTransaction;
 use crate::notification_outbox::{
     selected_message_body, NotificationCandidate, NotificationCandidateInsertOutcome,
     NotificationOutboxStore,
@@ -297,6 +298,7 @@ pub(crate) enum PendingNotificationPreparation {
 }
 
 impl RecoveryReceiptRepository {
+    #[cfg(any(test, feature = "test-support"))]
     async fn attach_existing_candidate_lineage(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
@@ -326,6 +328,7 @@ impl RecoveryReceiptRepository {
             .await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn attach_existing_pending_notification(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
@@ -345,6 +348,28 @@ impl RecoveryReceiptRepository {
             selected_message_body(envelope.message()),
         )
         .await
+    }
+
+    /// [`Self::attach_existing_pending_notification`] inside a synchronous
+    /// write closure.
+    pub(crate) fn attach_existing_pending_notification_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message: MessageKey,
+        intent: &IngressEffectIntent,
+        envelope: &MessageEnvelope,
+        row: &waddle_xmpp::pending_delivery::PendingRow,
+    ) -> Result<bool, IngressUowError> {
+        let Some(candidate) = pending_candidate_from_envelope(envelope, row)? else {
+            // The canonical retraction itself proves suppression for this parent.
+            return Ok(is_retraction_message(envelope.message()));
+        };
+        NotificationOutboxStore::attach_existing_candidate_lineage_in_write(
+            tx,
+            message,
+            &intent.semantic_key(),
+            &candidate,
+            selected_message_body(envelope.message()),
+        )
     }
 
     /// Resolve host-owned pending provenance before taking any pending or

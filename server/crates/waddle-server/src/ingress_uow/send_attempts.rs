@@ -165,41 +165,41 @@ impl SendAttemptRepository {
         Ok(delay.map(|delay| Duration::from_millis(u64::try_from(delay).unwrap_or(0))))
     }
 
-    /// An expired start or an expired never-started reservation. Both have
-    /// expired send authority: eligible for offline handoff subject to the
-    /// custody and active-sibling checks, not proof that nothing was sent.
-    pub(crate) async fn has_expired_attempt(
-        tx: &mut IngressUowTransaction<'_>,
+    /// An expired start or an expired never-started reservation, inside a
+    /// synchronous write closure. Both have expired send authority: eligible
+    /// for offline handoff subject to the custody and active-sibling checks,
+    /// not proof that nothing was sent.
+    pub(crate) fn has_expired_attempt_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         obligation: &SendObligation,
     ) -> Result<bool, IngressUowError> {
         Ok(matches!(
-            Self::status(tx, obligation).await?,
+            Self::status_in_write(tx, obligation)?,
             Some(SendAttemptStatus::ExpiredStarted | SendAttemptStatus::ExpiredLease)
         ))
     }
 
     /// Revoke an expired reservation or started token only while committing its replacement
     /// custody/settlement. This is not evidence that the old socket never sent.
+    #[cfg(test)]
     pub(crate) async fn retire_expired_attempt(
         tx: &mut IngressUowTransaction<'_>,
         obligation: &SendObligation,
     ) -> Result<(), IngressUowError> {
         lock(tx, obligation).await?;
-        let (key, clock) = dialect(tx);
-        let sql = format!(
-            "DELETE FROM ingress_send_attempts WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ? AND state IN (0, 1) AND expires_at_ms <= {clock}"
-        );
         tx.transaction_mut()
-            .execute(
-                &sql,
-                crate::db_params![
-                    obligation.message.to_storage().to_string(),
-                    obligation.receipt.kind.to_storage(),
-                    obligation.receipt.semantic_identity_hash.to_vec(),
-                    obligation.recipient.to_string()
-                ],
-            )
+            .execute(&retire_sql(), obligation_params(obligation))
             .await?;
+        Ok(())
+    }
+
+    /// [`Self::retire_expired_attempt`] inside a synchronous write closure.
+    pub(crate) fn retire_expired_attempt_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        obligation: &SendObligation,
+    ) -> Result<(), IngressUowError> {
+        lock_in_write(tx, obligation)?;
+        tx.execute(&retire_sql(), obligation_params(obligation))?;
         Ok(())
     }
 
@@ -426,6 +426,13 @@ fn decode_status(row: Option<Row>) -> Result<Option<SendAttemptStatus>, IngressU
         2 => Ok(Some(SendAttemptStatus::Completed)),
         _ => Err(IngressUowError::InvalidStoredSendAttempt),
     }
+}
+
+fn retire_sql() -> String {
+    let (key, clock) = dialect_sql();
+    format!(
+        "DELETE FROM {ATTEMPTS} WHERE message_key = {key} AND kind = ? AND semantic_identity_hash = ? AND recipient = ? AND state IN (0, 1) AND expires_at_ms <= {clock}"
+    )
 }
 
 fn complete_transition() -> (String, &'static str) {

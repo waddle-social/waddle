@@ -30,7 +30,7 @@ mod pending_receipts;
 mod policy_discard;
 pub(crate) use policy_discard::PolicyDiscardReason;
 mod recovery_receipts;
-pub(crate) use pending_receipts::PendingReceiptRepository;
+pub(crate) use pending_receipts::{ArchivedPendingCustody, PendingReceiptRepository};
 mod archive_ordinal;
 mod repositories;
 mod retry;
