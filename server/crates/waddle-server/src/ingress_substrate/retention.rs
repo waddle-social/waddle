@@ -103,6 +103,7 @@ pub(crate) async fn refresh_retention_in_prepared_transaction(
     refresh_retention(tx, message_key, now).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn refresh_retention_with_db_clock(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
@@ -110,6 +111,7 @@ pub(crate) async fn refresh_retention_with_db_clock(
     refresh_retention_in_prepared_transaction_with_db_clock(tx, message_key).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn refresh_retention_in_prepared_transaction_with_db_clock(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,

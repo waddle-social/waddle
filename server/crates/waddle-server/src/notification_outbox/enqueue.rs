@@ -10,6 +10,7 @@ use super::{
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
 use crate::db::{Row, Transaction, WriteTransaction};
+#[cfg(any(test, feature = "test-support"))]
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
@@ -262,6 +263,7 @@ impl NotificationOutboxStore {
         Self::attach_candidate_lineage(tx, message_key, effect, candidate).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn attach_candidate_lineage(
         tx: &mut EnteredTransaction<'_>,
         message_key: waddle_xmpp::ingress::MessageKey,

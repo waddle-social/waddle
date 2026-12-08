@@ -2027,6 +2027,7 @@ const LOOKUP_DELIVERY_SQL: &str =
 #[path = "reconciliation_authority_tests.rs"]
 mod reconciliation_authority_tests;
 
+#[cfg(any(test, feature = "test-support"))]
 async fn lookup_message_key(
     transaction: &mut IngressUowTransaction<'_>,
     sql: &str,
