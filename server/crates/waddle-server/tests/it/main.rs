@@ -66,6 +66,7 @@ pub mod ingress_support;
 pub mod isr_conformance_ws;
 pub mod migrate_control_db;
 pub mod multi_tenant_domain_routing;
+pub mod notification_effect_writer;
 #[path = "notification_outbox/main.rs"]
 pub mod notification_outbox;
 pub mod notifications_restart_durability_ws;
@@ -160,6 +161,7 @@ pub mod wasm_fuel_epoch_bounds;
 pub mod wasm_memory_fuel_boundaries;
 pub mod websocket_admission_live;
 pub mod websocket_transport;
+pub mod writer_support;
 pub mod ws_pubsub_service_dispatch;
 pub mod xep0012_0202_ws;
 pub mod xep0030_account_disco_privacy_ws;

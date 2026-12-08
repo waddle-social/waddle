@@ -5,7 +5,7 @@ use waddle_xmpp::inbox::storage::GroupchatNotificationRecoveryKey;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, NotificationActivityMutation};
 use waddle_xmpp::xep::xep0424::is_retraction_message;
 
-use super::{IngressUowError, IngressUowTransaction};
+use super::{IngressUowError, IngressUowTransaction, IngressWrite};
 use crate::notification_outbox::{
     selected_message_body, NotificationCandidate, NotificationCandidateInsertOutcome,
     NotificationOutboxStore,
@@ -234,6 +234,38 @@ fn pending_candidate_from_envelope(
     }
 }
 
+/// The recorded intent that authorizes `candidate`, which must exist before
+/// the candidate is written.
+fn candidate_authority<'a>(
+    intents: &'a [IngressEffectIntent],
+    candidate: &NotificationCandidate,
+) -> Result<&'a IngressEffectIntent, IngressUowError> {
+    intents
+        .iter()
+        .find(|intent| match intent {
+            IngressEffectIntent::NotificationActivityPreview { owner, mutation } => {
+                owner == candidate.recipient_bare_jid()
+                    && match mutation {
+                        NotificationActivityMutation::NotificationCandidate {
+                            archive_stanza_id,
+                            ..
+                        }
+                        | NotificationActivityMutation::OfflineDelivery {
+                            archive_stanza_id, ..
+                        } => archive_stanza_id == candidate.archive_stanza_id(),
+                        _ => false,
+                    }
+            }
+            IngressEffectIntent::GroupchatNotificationRecovery { mutation } => {
+                &mutation.recipient == candidate.recipient_bare_jid()
+                    && &mutation.room == candidate.conversation_jid()
+                    && &mutation.archive_stanza_id == candidate.archive_stanza_id()
+            }
+            _ => false,
+        })
+        .ok_or(IngressUowError::EffectIntentConflict)
+}
+
 pub(crate) struct RecoveryReceiptRepository;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,31 +472,7 @@ impl RecoveryReceiptRepository {
             return Err(IngressUowError::EffectIntentMessageMissing);
         }
         let intents = super::EffectIntentRepository::load(tx, message_key).await?;
-        let authority = intents
-            .iter()
-            .find(|intent| match intent {
-                IngressEffectIntent::NotificationActivityPreview { owner, mutation } => {
-                    owner == candidate.recipient_bare_jid()
-                        && match mutation {
-                            NotificationActivityMutation::NotificationCandidate {
-                                archive_stanza_id,
-                                ..
-                            }
-                            | NotificationActivityMutation::OfflineDelivery {
-                                archive_stanza_id,
-                                ..
-                            } => archive_stanza_id == candidate.archive_stanza_id(),
-                            _ => false,
-                        }
-                }
-                IngressEffectIntent::GroupchatNotificationRecovery { mutation } => {
-                    &mutation.recipient == candidate.recipient_bare_jid()
-                        && &mutation.room == candidate.conversation_jid()
-                        && &mutation.archive_stanza_id == candidate.archive_stanza_id()
-                }
-                _ => false,
-            })
-            .ok_or(IngressUowError::EffectIntentConflict)?;
+        let authority = candidate_authority(&intents, candidate)?;
         let outcome = NotificationOutboxStore::insert_candidate_in_transaction(
             tx.transaction_mut(),
             candidate,
@@ -486,6 +494,41 @@ impl RecoveryReceiptRepository {
         if outcome == NotificationCandidateInsertOutcome::Inserted {
             tx.recorded_notification_candidates
                 .push((candidate.archive_stanza_id().clone(), candidate.class()));
+        }
+        Ok(outcome)
+    }
+
+    /// [`Self::insert_candidate`] inside a synchronous write closure: the
+    /// same statements in the same order, with the same refusals. An inserted
+    /// candidate is handed to the outbox only after the closure's transaction
+    /// commits.
+    pub(crate) fn insert_candidate_in_write(
+        write: &mut IngressWrite<'_, '_, '_>,
+        message_key: MessageKey,
+        candidate: &NotificationCandidate,
+        created_at_ms: i64,
+    ) -> Result<NotificationCandidateInsertOutcome, IngressUowError> {
+        let tx = write.transaction_mut();
+        if !super::CanonicalMessageRepository::lock_in_write(tx, message_key)? {
+            return Err(IngressUowError::EffectIntentMessageMissing);
+        }
+        let intents = super::EffectIntentRepository::load_in_write(tx, message_key)?;
+        let authority = candidate_authority(&intents, candidate)?;
+        let outcome =
+            NotificationOutboxStore::insert_candidate_in_write(tx, candidate, created_at_ms)?;
+        let scheduling_candidate =
+            NotificationOutboxStore::candidate_for_lineage_in_write(tx, candidate)?;
+        NotificationOutboxStore::attach_candidate_lineage_in_write(
+            tx,
+            message_key,
+            &authority.semantic_key(),
+            &scheduling_candidate,
+        )?;
+        if outcome == NotificationCandidateInsertOutcome::Inserted {
+            write.record_notification_candidate(
+                candidate.archive_stanza_id().clone(),
+                candidate.class(),
+            );
         }
         Ok(outcome)
     }

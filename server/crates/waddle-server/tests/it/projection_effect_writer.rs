@@ -22,6 +22,7 @@ use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
 use waddle_xmpp::telemetry::test_support;
 
 use crate::ingress_support::IngressFixture;
+use crate::writer_support::writer_transactions;
 use s2s_inbound_muc_support::{
     local_groupchat, local_join, local_receives, local_set, Hosted, ARRIVES, ROOM,
 };
@@ -57,36 +58,6 @@ async fn commit(fixture: &IngressFixture, origin: &str) -> IngressDecision {
         .expect("commit the activity plan")
 }
 
-/// The writer transactions the projection effect ran, with outcome counts.
-struct ProjectionTransactions {
-    commits: u64,
-    rollbacks: u64,
-    statements: f64,
-}
-
-fn projection_transactions(guard: &test_support::MetricsTestGuard) -> ProjectionTransactions {
-    let sites = guard.writer_sites(PROJECTION_SITE);
-    assert_eq!(
-        sites.len(),
-        1,
-        "the effect's writer transactions are labelled with one call site: {sites:?}"
-    );
-    let site = sites[0].as_str();
-    let count = |outcome: &str| {
-        guard
-            .histogram_count(
-                "waddle.db.writer.hold",
-                &[("site", site), ("outcome", outcome)],
-            )
-            .unwrap_or(0)
-    };
-    ProjectionTransactions {
-        commits: count("commit"),
-        rollbacks: count("rollback"),
-        statements: guard.writer_statements(site).expect("statements"),
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_projection_effect_is_one_committed_write_transaction() {
     let guard = test_support::acquire().await;
@@ -103,7 +74,7 @@ async fn the_projection_effect_is_one_committed_write_transaction() {
     assert_eq!(fixture.count("notification_activity").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
     assert_eq!(fixture.count("ingress_deliveries").await, 1);
-    let transaction = projection_transactions(&guard);
+    let transaction = writer_transactions(&guard, PROJECTION_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (1, 0));
     // The entry's statements, the canonical lock, intent load and acceptance
     // time, the binding's epoch lock, intent check and delivery record, the
@@ -143,7 +114,7 @@ async fn a_replayed_projection_does_not_apply_twice() {
         "the receipted projection is not applied again"
     );
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    let transaction = projection_transactions(&guard);
+    let transaction = writer_transactions(&guard, PROJECTION_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (2, 0));
     assert_eq!(transaction.statements, 38.0);
     fixture.close().await;
@@ -189,7 +160,7 @@ async fn a_delivery_key_bound_to_another_message_rolls_everything_back() {
     assert_eq!(fixture.count("notification_activity").await, 0);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
     assert_eq!(fixture.count("ingress_deliveries").await, 1);
-    let transaction = projection_transactions(&guard);
+    let transaction = writer_transactions(&guard, PROJECTION_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (0, 1));
     // Up to the conflicting delivery record, exactly the statements the
     // awaited transaction ran before it was dropped.
@@ -218,7 +189,7 @@ async fn an_effect_the_commit_did_not_record_conflicts_and_changes_nothing() {
     assert_eq!(fixture.count("notification_activity").await, 0);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
     assert_eq!(fixture.count("ingress_deliveries").await, 0);
-    let transaction = projection_transactions(&guard);
+    let transaction = writer_transactions(&guard, PROJECTION_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (0, 1));
     assert_eq!(transaction.statements, 7.0);
     fixture.close().await;

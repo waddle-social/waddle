@@ -21,6 +21,7 @@ use waddle_xmpp::telemetry::test_support;
 use waddle_xmpp_core::xep0359::StanzaId;
 
 use crate::ingress_support::IngressFixture;
+use crate::writer_support::writer_transactions;
 
 const ARCHIVE_SITE: &str = "ingress/execute_archive.rs";
 
@@ -134,36 +135,6 @@ async fn replace_with_tombstone(
     .expect("tombstone the row");
 }
 
-/// The one writer transaction the archive effect ran, with its outcome counts.
-struct ArchiveTransaction {
-    commits: u64,
-    rollbacks: u64,
-    statements: f64,
-}
-
-fn archive_transaction(guard: &test_support::MetricsTestGuard) -> ArchiveTransaction {
-    let sites = guard.writer_sites(ARCHIVE_SITE);
-    assert_eq!(
-        sites.len(),
-        1,
-        "the effect's writer transactions are labelled with one call site: {sites:?}"
-    );
-    let site = sites[0].as_str();
-    let count = |outcome: &str| {
-        guard
-            .histogram_count(
-                "waddle.db.writer.hold",
-                &[("site", site), ("outcome", outcome)],
-            )
-            .unwrap_or(0)
-    };
-    ArchiveTransaction {
-        commits: count("commit"),
-        rollbacks: count("rollback"),
-        statements: guard.writer_statements(site).expect("statements"),
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_archive_effect_is_one_committed_write_transaction() {
     let guard = test_support::acquire().await;
@@ -180,7 +151,7 @@ async fn the_archive_effect_is_one_committed_write_transaction() {
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    let transaction = archive_transaction(&guard);
+    let transaction = writer_transactions(&guard, ARCHIVE_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (1, 0));
     // The entry's statements, the canonical lock and intent loads, the MAM
     // lookup, allocation and insert, the ordinal record, the settlement and its
@@ -205,7 +176,7 @@ async fn an_existing_identical_row_is_adopted_without_a_second_insert() {
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    let transaction = archive_transaction(&guard);
+    let transaction = writer_transactions(&guard, ARCHIVE_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (1, 0));
     fixture.close().await;
 }
@@ -226,7 +197,7 @@ async fn a_tombstoned_archive_rolls_back_and_keeps_the_obligation() {
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
-    let transaction = archive_transaction(&guard);
+    let transaction = writer_transactions(&guard, ARCHIVE_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (0, 1));
     fixture.close().await;
 }
@@ -252,7 +223,7 @@ async fn a_contradicting_row_fails_the_effect_and_changes_nothing() {
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
-    let transaction = archive_transaction(&guard);
+    let transaction = writer_transactions(&guard, ARCHIVE_SITE);
     assert_eq!((transaction.commits, transaction.rollbacks), (0, 1));
     fixture.close().await;
 }
