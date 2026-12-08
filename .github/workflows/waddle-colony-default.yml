@@ -232,6 +232,10 @@ jobs:
           exit 0
         fi
         cuenv cache status || true
+    - name: Install Bun dependencies
+      run: cuenv exec -- bun install --frozen-lockfile
+    - name: cuenv:contributor:bun.workspace.setup
+      run: 'true'
     - name: Get GitHub OIDC token for Infisical
       run: |-
         set -eu
@@ -280,10 +284,6 @@ jobs:
         INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
         INFISICAL_ORGANIZATION_SLUG: ${{ secrets.INFISICAL_ORGANIZATION_SLUG }}
         INFISICAL_TOKEN: ${{ secrets.INFISICAL_TOKEN }}
-    - name: Install Bun dependencies
-      run: cuenv exec -- bun install --frozen-lockfile
-    - name: cuenv:contributor:bun.workspace.setup
-      run: 'true'
     - name: 'Run pipeline: default'
       run: cuenv ci --pipeline default --path colony
       env:

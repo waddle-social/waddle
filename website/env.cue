@@ -22,8 +22,8 @@ schema.#Project & {
 		wc.#Hestia,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
-		c.#Infisical,
-		c.#InfisicalOidc,
+		wc.#Infisical,
+		wc.#InfisicalOidc,
 		c.#BunWorkspace,
 	]
 

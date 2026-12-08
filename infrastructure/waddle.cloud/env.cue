@@ -2,7 +2,6 @@ package cuenv
 
 import (
 	"github.com/cuenv/cuenv/schema"
-	c "github.com/cuenv/cuenv/contrib/contributors"
 	wc "github.com/waddle-social/waddle/ci/contributors"
 )
 
@@ -19,7 +18,7 @@ schema.#Project & {
 	cache: remote: wc.#NamespaceRemoteCache
 
 	ci: providers: ["github"]
-	ci: contributors: [wc.#Nix, wc.#Hestia, wc.#NamespaceBazelCache, wc.#CuenvRelease, c.#Infisical, c.#InfisicalOidc]
+	ci: contributors: [wc.#Nix, wc.#Hestia, wc.#NamespaceBazelCache, wc.#CuenvRelease, wc.#Infisical, wc.#InfisicalOidc]
 
 	// Grafana Cloud ruler credentials for rulesSync (#1324). Resolved
 	// from Infisical project waddle-ci, folder /grafana-cloud, on main-push CI (the Infisical
