@@ -63,6 +63,7 @@ pub(super) async fn reconcile_voice_grants(
     state: &WebSocketState,
     reconciler: &dyn SfuReconciler,
     non_occupant_streaks: &mut NonOccupantStreaks,
+    includes: impl Fn(&CallId) -> bool,
 ) {
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
         return;
@@ -95,14 +96,20 @@ pub(super) async fn reconcile_voice_grants(
             Ok(listed) => rooms.extend(listed),
             Err(error) => {
                 warn!(error = ?error, "could not list locally-claimed rooms for voice reconciliation");
-                return;
+                continue;
             }
         }
     }
+    // A failed binding refresh breaks the consecutive observation
+    // streak. Exclude its rooms even if they retain a local projection.
+    non_occupant_streaks.retain(|(id, _, _), _| includes(id));
     for room_jid in rooms {
         let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
             continue;
         };
+        if !includes(&call_id) {
+            continue;
+        }
         let Ok(Some(actor)) =
             crate::server::routes::websocket::get_room_actor_result(state, &room_jid).await
         else {

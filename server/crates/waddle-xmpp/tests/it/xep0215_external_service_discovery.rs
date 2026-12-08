@@ -327,10 +327,11 @@ fn xep0215_disabled_calls_policy_refuses_all_discovery_and_credentials() {
             &[("turn.waddle.social", "turn", None)],
         ),
     ] {
-        assert_eq!(
-            error_condition(reply_with_handler(&handler, &request, &ctx)),
-            DefinedCondition::Forbidden
-        );
+        let Iq::Error { error, .. } = reply_with_handler(&handler, &request, &ctx) else {
+            panic!("disabled calls must return an error");
+        };
+        assert_eq!(error.defined_condition, DefinedCondition::Forbidden);
+        assert_eq!(error.type_, ErrorType::Auth);
     }
 }
 

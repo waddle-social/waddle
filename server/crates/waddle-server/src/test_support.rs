@@ -222,6 +222,23 @@ pub async fn websocket_state_with_durable_calls(
     (state, binding_database, manager)
 }
 
+/// Start real call maintenance for an in-process WebSocket fixture, including
+/// the same notification path that production startup binds to the manager.
+#[cfg(feature = "test-support")]
+pub fn spawn_durable_call_maintenance(
+    state: &Arc<WebSocketState>,
+    manager: &Arc<crate::call_binding_runtime::CallBindingManager>,
+) -> tokio_util::sync::CancellationToken {
+    state.deps.app_state.bind_notifications(state);
+    let stop = tokio_util::sync::CancellationToken::new();
+    crate::call_binding_runtime::CallBindingManager::spawn(
+        manager,
+        stop.clone(),
+        Arc::new(std::collections::HashSet::new()),
+    );
+    stop
+}
+
 /// Mount the real LiveKit webhook route in a manager-enabled fixture.
 #[cfg(feature = "test-support")]
 pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {

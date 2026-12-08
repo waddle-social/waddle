@@ -90,12 +90,21 @@ impl TenantSfuEnvironment {
         let slot = Arc::clone(&self.teardown_failure_sink);
         Arc::new(move |intent| match slot.get() {
             Some(sink) => sink(intent),
-            None => Box::pin(async move {
-                tracing::warn!(
-                    call_id = %intent.call_id,
-                    "a dedicated SFU reported a teardown before the outbox was bound; it is not persisted"
-                );
-            }),
+            None => {
+                let slot = Arc::clone(&slot);
+                Box::pin(async move {
+                    tracing::warn!(
+                        call_id = %intent.call_id,
+                        "a dedicated SFU reported a teardown before the outbox was bound; waiting for persistence"
+                    );
+                    loop {
+                        if let Some(sink) = slot.get() {
+                            return sink(intent).await;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                })
+            }
         })
     }
 }

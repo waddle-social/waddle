@@ -1515,3 +1515,115 @@ async fn direct_end_notice_cannot_publish_after_successor_admission() {
         .expect("fenced"));
     assert_eq!(published, 1);
 }
+
+#[tokio::test]
+async fn unavailable_drain_executor_does_not_create_an_uncertain_operation() {
+    for confirm_destroyed in [false, true] {
+        let db = Database::in_memory("binding-missing-drain-executor")
+            .await
+            .expect("db");
+        let room = call("missing@muc.example.test");
+        let old_admin = Arc::new(DrainAdmin::new(room.clone(), false));
+        let (old_descriptor, old) =
+            provider_with_admin("wss://old.example.test/", old_admin.clone());
+        let (new_descriptor, new) = provider("wss://new.example.test/");
+        let writer = authority(
+            db.clone(),
+            Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated))),
+        );
+        writer
+            .select_current(Some((&old_descriptor, old.clone())), 10, 50)
+            .await
+            .expect("select old");
+        let binding = writer.bind_authorized(&room, 11).await.expect("bind");
+        writer
+            .select_current(Some((&new_descriptor, new.clone())), 20, 50)
+            .await
+            .expect("select replacement");
+        // A restarted replica has only the accepting provider, not the
+        // retained credentials needed to construct the old executor.
+        let replica = authority(
+            db.clone(),
+            Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated))),
+        );
+        replica
+            .recover(|record| {
+                (record.descriptor.endpoint() == new_descriptor.endpoint()).then(|| new.clone())
+            })
+            .await
+            .expect("recover only new provider");
+
+        let pending = replica.drain_due(50).await.expect("missing executor");
+        assert_eq!(pending.pending, 1);
+        assert_eq!(pending.attempted, 0);
+        assert_eq!(old_admin.attempts(), 0);
+        assert_eq!(provider_retry_after(&db, binding.id).await, 0);
+        let conn = db.guard().await.expect("database");
+        let mut rows = conn
+            .query(
+                "SELECT provider_operation_token FROM call_sfu_bindings WHERE binding_id=?",
+                waddle_server::db_params![binding.id.to_string()],
+            )
+            .await
+            .expect("query token");
+        assert!(rows
+            .next()
+            .await
+            .expect("query row")
+            .expect("binding row")
+            .get::<Option<String>>(0)
+            .expect("operation token")
+            .is_none());
+        drop(rows);
+        drop(conn);
+        assert!(matches!(
+            replica.bind_authorized(&room, 51).await,
+            Err(CallBindingAuthorityError::Store(
+                CallBindingError::TerminationInProgress
+            ))
+        ));
+
+        let ended = if confirm_destroyed {
+            replica
+                .drain_due_with_confirmed_absent(51, &std::collections::HashSet::from([binding.id]))
+                .await
+                .expect("operator-confirmed absence")
+        } else {
+            replica
+                .recover(|record| {
+                    if record.descriptor.endpoint() == old_descriptor.endpoint() {
+                        Some(old.clone())
+                    } else {
+                        Some(new.clone())
+                    }
+                })
+                .await
+                .expect("restore retained executor");
+            replica.drain_due(51).await.expect("immediate retry")
+        };
+        assert_eq!(ended.ended, 1);
+        assert_eq!(old_admin.attempts(), usize::from(!confirm_destroyed));
+    }
+}
+
+#[tokio::test]
+async fn detached_maintenance_checks_attachment_before_querying_closed_database() {
+    let db = Database::in_memory("binding-detached-maintenance")
+        .await
+        .expect("db");
+    let (_, provider) = provider("wss://example.test/");
+    let authority = authority(
+        db.clone(),
+        Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated))),
+    );
+    authority.detach().await;
+    db.close().await.expect("close tenant database");
+    assert!(matches!(
+        authority.drain_due(50).await,
+        Err(CallBindingAuthorityError::Detached)
+    ));
+    assert!(matches!(
+        authority.reconcile_media_bindings(50).await,
+        Err(CallBindingAuthorityError::Detached)
+    ));
+}

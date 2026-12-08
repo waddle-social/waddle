@@ -32,7 +32,7 @@ impl TakeoverFixture {
                 .with_teardown_failure_sink(Arc::new(move |intent| {
                     sink.lock().expect("sink").push(intent);
                     signal.notify_one();
-                    Box::pin(async {})
+                    Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
                 })),
         );
         let call = CallId::try_new("prepared-takeover@muc.waddle.social").expect("call");

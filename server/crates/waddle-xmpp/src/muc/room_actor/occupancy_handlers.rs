@@ -1022,6 +1022,49 @@ pub struct UpsertMujiPresence {
     pub occupant: Option<OccupancySessionGeneration>,
 }
 
+/// Admission of a call advertisement may require a durable external fence.
+/// Run the check in the actor turn so a terminal sweep cannot overtake
+/// the authorization of a new advertisement in the mailbox.
+pub struct UpsertMujiPresenceGuardedAsync {
+    pub upsert: UpsertMujiPresence,
+    pub authorize: Box<dyn FnOnce() -> futures::future::BoxFuture<'static, bool> + Send>,
+}
+
+#[derive(Debug)]
+pub enum GuardedMujiPresenceOutcome {
+    Applied(Box<MujiPresenceUpdateOutcome>),
+    Superseded,
+    Refused,
+}
+
+impl kameo::message::Message<UpsertMujiPresenceGuardedAsync> for RoomActor {
+    type Reply = Result<GuardedMujiPresenceOutcome, Infallible>;
+
+    async fn handle(
+        &mut self,
+        msg: UpsertMujiPresenceGuardedAsync,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if !self.effectful_work_is_permitted().await
+            || self.session_is_superseded(&msg.upsert.sender_jid, msg.upsert.occupant)
+            || self
+                .room
+                .find_occupant_by_real_jid(&msg.upsert.sender_jid)
+                .is_none()
+        {
+            return Ok(GuardedMujiPresenceOutcome::Superseded);
+        }
+        if !(msg.authorize)().await {
+            return Ok(GuardedMujiPresenceOutcome::Refused);
+        }
+        Ok(self
+            .upsert_muji_presence(msg.upsert)
+            .map_or(GuardedMujiPresenceOutcome::Superseded, |outcome| {
+                GuardedMujiPresenceOutcome::Applied(Box::new(outcome))
+            }))
+    }
+}
+
 pub struct ClearMujiPresence {
     pub sender_jid: FullJid,
     pub occupant: Option<OccupancySessionGeneration>,
@@ -1093,9 +1136,16 @@ impl kameo::message::Message<UpsertMujiPresence> for RoomActor {
         if self.session_is_superseded(&msg.sender_jid, msg.occupant) {
             return Ok(None);
         }
-        let Some(sender_occupant) = self.room.find_occupant_by_real_jid(&msg.sender_jid) else {
-            return Ok(None);
-        };
+        Ok(self.upsert_muji_presence(msg))
+    }
+}
+
+impl RoomActor {
+    fn upsert_muji_presence(
+        &mut self,
+        msg: UpsertMujiPresence,
+    ) -> Option<MujiPresenceUpdateOutcome> {
+        let sender_occupant = self.room.find_occupant_by_real_jid(&msg.sender_jid)?;
         let sender_nick = sender_occupant.nick.clone();
         let sender_real_jid = sender_occupant.real_jid.clone();
         let sender_role = sender_occupant.role;
@@ -1114,7 +1164,7 @@ impl kameo::message::Message<UpsertMujiPresence> for RoomActor {
         let muji_state =
             self.room
                 .upsert_muji_presence(&sender_nick, msg.sender_jid.clone(), msg.muji);
-        Ok(Some(MujiPresenceUpdateOutcome {
+        Some(MujiPresenceUpdateOutcome {
             update: PresenceUpdateOutcome {
                 sender_nick,
                 sender_real_jid,
@@ -1127,7 +1177,7 @@ impl kameo::message::Message<UpsertMujiPresence> for RoomActor {
             active_muji: muji_state.room_muji,
             session_mujis: muji_state.session_mujis,
             active_call_started: muji_state.active_call_started,
-        }))
+        })
     }
 }
 

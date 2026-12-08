@@ -3,6 +3,7 @@
 
 use crate::server::routes::call_thread_end::CallThreadCompletionFence;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use jid::BareJid;
 use kameo::actor::ActorRef;
@@ -86,14 +87,14 @@ pub(crate) async fn drain_terminal_muji_for_call(
     let Some(store) = manager.binding_outbox(call_id) else {
         return Ok(());
     };
-    let now_ms = crate::time::now_ms();
-    let Some(job) = store.claim_terminal_muji_for_call(call_id, now_ms).await? else {
+    let Some(mut claim) = claim_terminal_sweep(Arc::clone(&store), call_id.clone()).await? else {
         return Ok(());
     };
+    let job = &claim.job;
     let execution = tokio::time::timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT, async {
         match classify_binding(state, &job.intent).await {
             BoundIntentDisposition::TerminalRoomSweep => {
-                execute_intent(state, &store, None, &job, true).await
+                execute_intent(state, &store, None, job, true).await
             }
             BoundIntentDisposition::Stale => IntentExecution::Stale,
             _ => IntentExecution::Unattempted,
@@ -102,13 +103,58 @@ pub(crate) async fn drain_terminal_muji_for_call(
     .await;
     match execution {
         Ok(IntentExecution::Done | IntentExecution::Stale) => {
-            store.mark_done(&job).await?;
+            store.mark_done(job).await?;
         }
         _ => {
-            store.release_claim(&job).await?;
+            store.release_claim(job).await?;
         }
     }
+    claim.armed = false;
     Ok(())
+}
+
+/// The acquisition itself can commit just before a caller is cancelled.
+/// Keep it in an independently running task whose returned guard releases
+/// the exact claim on drop, including if nobody receives its result.
+async fn claim_terminal_sweep(
+    store: Arc<CallTeardownOutboxStore>,
+    call_id: CallId,
+) -> Result<Option<TerminalSweepClaim>, CallTeardownOutboxError> {
+    tokio::spawn(async move {
+        let job = store
+            .claim_terminal_muji_for_call(&call_id, crate::time::now_ms())
+            .await?;
+        Ok(job.map(|job| TerminalSweepClaim {
+            store,
+            job,
+            armed: true,
+        }))
+    })
+    .await
+    .map_err(CallTeardownOutboxError::TerminalClaimWorkerStopped)?
+}
+
+struct TerminalSweepClaim {
+    store: Arc<CallTeardownOutboxStore>,
+    job: CallTeardownJob,
+    armed: bool,
+}
+
+impl Drop for TerminalSweepClaim {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let store = Arc::clone(&self.store);
+        let job = self.job.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = store.release_claim(&job).await {
+                    tracing::warn!(%error, intent_id = %job.intent_id.as_str(), "could not release cancelled terminal Muji claim; stale claim recovery will retry");
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,13 +238,18 @@ pub(crate) async fn drain_store_at(
                     None
                 }
                 None => {
+                    // An uncertain provider request is fenced for its own
+                    // settlement interval, not the 24-hour custody retention
+                    // of the outbox row. Settle the exact abandoned operation
+                    // as soon as its quarantine allows, even if the row must
+                    // remain queued for a producer on another replica.
+                    if !settle_abandoned_binding_operation(state, &job).await {
+                        store.release_claim_at(&job, now_ms).await?;
+                        continue;
+                    }
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
-                        if !settle_abandoned_binding_operation(state, &job).await {
-                            store.release_claim_at(&job, now_ms).await?;
-                            continue;
-                        }
                         tracing::warn!(
                             call_id = %job.intent.call_id,
                             intent_id = %job.intent_id.as_str(),
@@ -251,13 +302,13 @@ pub(crate) async fn drain_store_at(
                 if executes_without_room_owner(&job.intent) {
                     // fall through to execution below
                 } else {
+                    if !settle_abandoned_binding_operation(state, &job).await {
+                        store.release_claim_at(&job, now_ms).await?;
+                        continue;
+                    }
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
-                        if !settle_abandoned_binding_operation(state, &job).await {
-                            store.release_claim_at(&job, now_ms).await?;
-                            continue;
-                        }
                         tracing::warn!(
                             call_id = %job.intent.call_id,
                             intent_id = %job.intent_id.as_str(),
@@ -963,5 +1014,84 @@ async fn execute_intent(
             );
             IntentExecution::Retryable(CallTeardownRetryReason::LiveKitAdmin)
         }
+    }
+}
+
+#[cfg(test)]
+mod terminal_claim_tests {
+    use super::*;
+    use crate::call_teardown_outbox::CallTeardownStatus;
+    use crate::db::Database;
+    use waddle_sfu::{CallBindingId, UnboundOccupantPolicy};
+
+    #[tokio::test]
+    async fn cancelling_owner_cleanup_releases_exact_claim_for_immediate_retry() {
+        let database = Database::in_memory("cancel-terminal-muji-claim")
+            .await
+            .expect("database");
+        let store = Arc::new(
+            CallTeardownOutboxStore::try_new(database)
+                .await
+                .expect("store"),
+        );
+        let room: BareJid = "room@muc.example.test".parse().expect("room");
+        let call_id = CallId::try_new(room.to_string()).expect("call");
+        let intent_id = store
+            .enqueue(CallTeardownIntent {
+                call_id: call_id.clone(),
+                binding_id: Some(CallBindingId::from_uuid(uuid::Uuid::new_v4())),
+                target: TeardownTarget::MujiRoomSweep {
+                    room_jid: room,
+                    expected_admission_ms: Some(10),
+                },
+                generation: None,
+                occupant: None,
+                unbound_occupant: UnboundOccupantPolicy::Keep,
+                room_sid: None,
+                session: None,
+            })
+            .await
+            .expect("terminal job");
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let task = {
+            let store = Arc::clone(&store);
+            let call_id = call_id.clone();
+            let ready = Arc::clone(&ready);
+            tokio::spawn(async move {
+                let _claim = claim_terminal_sweep(store, call_id)
+                    .await
+                    .expect("claim")
+                    .expect("job");
+                ready.notify_one();
+                std::future::pending::<()>().await;
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), ready.notified())
+            .await
+            .expect("claimed");
+        assert_eq!(
+            store.find(&intent_id).await.unwrap().unwrap().status,
+            CallTeardownStatus::InProgress
+        );
+        task.abort();
+        assert!(task.await.expect_err("cancelled").is_cancelled());
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if store.find(&intent_id).await.unwrap().unwrap().status
+                    == CallTeardownStatus::Queued
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled claim released without five-minute expiry");
+        let mut retry = claim_terminal_sweep(store.clone(), call_id)
+            .await
+            .unwrap()
+            .expect("owner retries immediately");
+        assert!(store.mark_done(&retry.job).await.unwrap());
+        retry.armed = false;
     }
 }

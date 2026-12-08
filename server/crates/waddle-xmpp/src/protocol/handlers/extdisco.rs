@@ -365,11 +365,16 @@ fn record_turn_credential_outcome(outcome: RequestOutcome) {
 }
 
 fn error_reply(original: &Iq, cond: DefinedCondition, text: &str) -> Vec<OutboundEvent> {
+    let error_type = if cond == DefinedCondition::Forbidden {
+        ErrorType::Auth
+    } else {
+        ErrorType::Cancel
+    };
     let err = Iq::Error {
         from: original.to().cloned(),
         to: original.from().cloned(),
         id: original.id().to_string(),
-        error: StanzaError::new(ErrorType::Cancel, cond, "en", text),
+        error: StanzaError::new(error_type, cond, "en", text),
         payload: None,
     };
     vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(

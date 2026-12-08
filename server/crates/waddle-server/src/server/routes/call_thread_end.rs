@@ -33,6 +33,42 @@ fn call_thread_end_lock(state: &WebSocketState, room_jid: &BareJid) -> Arc<tokio
         .clone()
 }
 
+/// Serialize a call start's actor mutation and thread registration against
+/// thread completion. On cancellation release the lock and remove the map
+/// entry just as on successful completion.
+pub(crate) struct CallThreadRoomGuard<'a> {
+    state: &'a WebSocketState,
+    room_jid: &'a BareJid,
+    room_lock: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl<'a> CallThreadRoomGuard<'a> {
+    pub(crate) async fn acquire(state: &'a WebSocketState, room_jid: &'a BareJid) -> Self {
+        let mut acquired = Self {
+            state,
+            room_jid,
+            room_lock: call_thread_end_lock(state, room_jid),
+            guard: None,
+        };
+        acquired.guard = Some(Arc::clone(&acquired.room_lock).lock_owned().await);
+        acquired
+    }
+}
+
+impl Drop for CallThreadRoomGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.state
+            .deps
+            .protocol
+            .call_thread_end_locks
+            .remove_if(self.room_jid, |_, current| {
+                Arc::ptr_eq(current, &self.room_lock) && Arc::strong_count(current) == 2
+            });
+    }
+}
+
 /// Persist the completion fence for a FIRST-attempt retryable failure,
 /// while still holding the per-room completion lock — a replacement
 /// call cannot swap `call_threads` between the failure and this
@@ -174,9 +210,8 @@ async fn complete_thread(
     // final call-thread effect so overlapping attempts cannot both clone the
     // active entry and emit duplicate ended messages. On a retryable persist
     // failure the entry remains in the map for the next waiter to retry.
-    let room_lock = call_thread_end_lock(state, room_jid);
-    let end_guard = room_lock.lock().await;
-    let outcome = async {
+    let _end_guard = CallThreadRoomGuard::acquire(state, room_jid).await;
+    async {
         let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
             // A restarted process without a working SFU service must
             // still honor a persisted completion fence — the payload
@@ -334,16 +369,7 @@ async fn complete_thread(
         remove_completed_call_thread(state, room_jid, &active);
         WebhookEffectOutcome::Completed
     }
-    .await;
-    drop(end_guard);
-    state
-        .deps
-        .protocol
-        .call_thread_end_locks
-        .remove_if(room_jid, |_, current| {
-            Arc::ptr_eq(current, &room_lock) && Arc::strong_count(current) == 2
-        });
-    outcome
+    .await
 }
 
 pub(crate) fn remove_completed_call_thread(

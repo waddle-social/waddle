@@ -903,12 +903,17 @@ async fn reconcile_once(
 ) {
     let started = std::time::Instant::now();
     let manager = state.deps.app_state.call_binding_manager();
-    if let Some(manager) = manager {
-        if let Err(error) = manager.refresh().await {
-            warn!(%error, "could not refresh durable call bindings for reconciliation");
-            return;
+    let scope = if let Some(manager) = manager {
+        match manager.refresh_reconciliation_scope().await {
+            Ok(scope) => Some(Arc::new(scope)),
+            Err(error) => {
+                warn!(%error, "could not refresh durable call bindings for reconciliation");
+                return;
+            }
         }
-    }
+    } else {
+        None
+    };
     let bindings_at_start: std::collections::HashMap<_, _> = manager
         .map(|manager| {
             use waddle_sfu::SfuService;
@@ -925,7 +930,16 @@ async fn reconcile_once(
                 .collect()
         })
         .unwrap_or_default();
-    let summary = reconciler.reconcile_active_calls(grace).await;
+    // Never sweep a failed tenant's stale projection. Successful refresh
+    // of other tenants is sufficient for their scoped provider pass.
+    let summary = match scope.as_ref() {
+        Some(scope) => {
+            reconciler
+                .reconcile_active_calls_matching(grace, scope.clone())
+                .await
+        }
+        None => reconciler.reconcile_active_calls(grace).await,
+    };
     waddle_xmpp::telemetry::call::record_reconcile_pass_duration(started.elapsed().as_secs_f64());
     waddle_xmpp::telemetry::call::add_reconcile_rooms_examined(summary.rooms_examined);
     waddle_xmpp::telemetry::call::add_reconcile_rooms_adopted(summary.rooms_adopted);
@@ -964,8 +978,13 @@ async fn reconcile_once(
             }
         }
     }
-    super::sfu_voice_reconcile::reconcile_voice_grants(state, reconciler, non_occupant_streaks)
-        .await;
+    super::sfu_voice_reconcile::reconcile_voice_grants(
+        state,
+        reconciler,
+        non_occupant_streaks,
+        |call_id| scope.as_ref().is_none_or(|scope| scope(call_id)),
+    )
+    .await;
 }
 
 async fn process_participant_left(
@@ -1457,6 +1476,126 @@ mod tests {
                 "webhook series ({event}, {outcome}) missing from startup zero-registration"
             );
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn failed_tenant_refresh_does_not_skip_healthy_voice_reconciliation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ScopeProbe {
+            healthy: CallId,
+            unavailable: CallId,
+            scans: AtomicUsize,
+            voices: AtomicUsize,
+        }
+
+        impl waddle_sfu::SfuReconciler for ScopeProbe {
+            fn reconcile_active_calls(
+                &self,
+                _: chrono::Duration,
+            ) -> waddle_sfu::ReconcileFuture<'_> {
+                panic!("strict bindings require scoped reconciliation");
+            }
+
+            fn reconcile_active_calls_matching<'a>(
+                &'a self,
+                _: chrono::Duration,
+                includes: Arc<dyn Fn(&CallId) -> bool + Send + Sync>,
+            ) -> waddle_sfu::ReconcileFuture<'a> {
+                Box::pin(async move {
+                    assert!(includes(&self.healthy));
+                    assert!(!includes(&self.unavailable));
+                    self.scans.fetch_add(1, Ordering::SeqCst);
+                    waddle_sfu::ReconcilePassSummary::default()
+                })
+            }
+
+            fn live_participants<'a>(
+                &'a self,
+                call_id: &'a CallId,
+            ) -> waddle_sfu::LiveParticipantsFuture<'a> {
+                Box::pin(async move {
+                    assert_eq!(call_id, &self.healthy);
+                    self.voices.fetch_add(1, Ordering::SeqCst);
+                    Some(Vec::new())
+                })
+            }
+        }
+
+        let manifest = |tenant: &str| {
+            serde_json::from_value(serde_json::json!({
+                "tenantId": tenant,
+                "hostnames": [tenant],
+                "admins": [],
+                "calls": {"enabled": true},
+            }))
+            .expect("tenant manifest")
+        };
+        let config = webhook_sfu_config();
+        let descriptor =
+            crate::call_binding::ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key)
+                .expect("provider descriptor");
+        let provider = Arc::new(waddle_sfu::TenantSfu::new(Arc::new(
+            waddle_sfu::LiveKitSfu::with_admin(config, Arc::new(EmptyCallAdmin)),
+        )));
+        let (state, _, manager) = crate::test_support::websocket_state_with_durable_calls(
+            descriptor,
+            provider,
+            &manifest("example.com"),
+            None,
+        )
+        .await;
+        let healthy = CallId::try_new("healthy@muc.example.com").expect("call");
+        let unavailable = CallId::try_new("unavailable@muc.unavailable.example").expect("call");
+        let room_jid = healthy.as_str().parse().expect("room");
+        let alice: FullJid = "alice@example.com/web".parse().expect("JID");
+        let session = create_test_server_owner_session(state.as_ref(), "alice").await;
+        crate::server::routes::websocket::handlers::presence::handle_muc_join(
+            state.as_ref(),
+            "example.com",
+            &room_jid,
+            &alice,
+            "alice",
+            None,
+            crate::server::routes::websocket::handlers::presence::MucJoinConnectionContext {
+                occupancy_session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
+                authenticated_session: Some(&session),
+                registry_owner: None,
+            },
+        )
+        .await;
+        manager
+            .admit(&healthy, true)
+            .await
+            .expect("healthy binding");
+        // Only the original tenant has its own services/database. The
+        // second manifest therefore fails refresh without affecting it.
+        crate::test_support::reload_tenants(
+            state.as_ref(),
+            &[manifest("example.com"), manifest("unavailable.example")],
+        );
+        assert!(
+            manager.refresh().await.is_err(),
+            "unavailable tenant storage"
+        );
+
+        let probe = ScopeProbe {
+            healthy,
+            unavailable,
+            scans: AtomicUsize::new(0),
+            voices: AtomicUsize::new(0),
+        };
+        let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
+        reconcile_once(
+            state.as_ref(),
+            &probe,
+            chrono::Duration::zero(),
+            &mut streaks,
+        )
+        .await;
+        assert_eq!(probe.scans.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.voices.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -53,7 +53,8 @@ pub use correlation::{CallCorrelationId, CORRELATION_ID_HEX_LEN};
 pub use error::SfuError;
 pub use livekit::{
     LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation, TeardownExecution,
-    TeardownFailureSink, RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
+    TeardownFailureSink, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
+    RECONCILE_GRACE_SECONDS,
 };
 pub use tenant_calls::{
     call_belongs_to_tenant, CallRoomOwner, CallsDenial, TenantCallsPolicy,

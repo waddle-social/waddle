@@ -9,13 +9,15 @@ use std::time::Duration;
 
 use jid::FullJid;
 use minidom::Element;
-use waddle_server::call_binding::{CallBindingStore, ProviderDescriptor, ProviderState};
+use waddle_server::call_binding::{
+    BindingEndReason, CallBindingStore, ProviderDescriptor, ProviderState,
+};
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
     dispatch_bound_iq, make_deployment_owner, register_test_connection, reload_tenants,
-    seed_local_account, websocket_state_with_durable_calls, DurableCallTestConnection,
-    WebSocketState,
+    seed_local_account, spawn_durable_call_maintenance, websocket_state_with_durable_calls,
+    DurableCallTestConnection, WebSocketState,
 };
 use waddle_sfu::{
     ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
@@ -241,6 +243,155 @@ fn assert_rejected(frames: &[String]) {
             })
         }),
         "expected IQ error; got {frames:?}"
+    );
+}
+
+#[tokio::test]
+async fn forced_direct_drain_sends_xep0166_expired_to_both_local_peers() {
+    use waddle_xmpp::xep::xep0166::NS_JINGLE;
+
+    let (descriptor, provider, admin) = provider();
+    let (state, database, manager) = websocket_state_with_durable_calls(
+        descriptor,
+        Arc::clone(&provider),
+        &manifest(true),
+        None,
+    )
+    .await;
+    let store = CallBindingStore::new(database.clone());
+    seed_local_account(&state, "alice").await;
+    seed_local_account(&state, "bob").await;
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let bob: FullJid = "bob@example.com/web".parse().expect("bob");
+    let sid = "forced-direct-drain";
+    let call = call_id(sid);
+    let binding_id = assert_forwarded_bound_token(
+        &state,
+        &store,
+        &alice,
+        &bob,
+        jingle_iq(
+            &alice,
+            bob.clone().into(),
+            sid,
+            Action::SessionInitiate,
+            None,
+        ),
+        &call,
+        (PROVIDER_URL, SECRET),
+    )
+    .await;
+    assert_eq!(
+        assert_forwarded_bound_token(
+            &state,
+            &store,
+            &bob,
+            &alice,
+            jingle_iq(&bob, alice.clone().into(), sid, Action::SessionAccept, None),
+            &call,
+            (PROVIDER_URL, SECRET),
+        )
+        .await,
+        binding_id
+    );
+    let participants = provider.service.participants_for_call(&call);
+    assert_eq!(participants.len(), 2);
+    assert!(participants.contains(&Identity::from_jid(alice.clone())));
+    assert!(participants.contains(&Identity::from_jid(bob.clone())));
+
+    // Install live outbound endpoints after forwarding the two handshakes.
+    // The drain has to notify these exact, locally hosted resources.
+    let (alice_tx, mut alice_rx) = tokio::sync::mpsc::channel(8);
+    let (bob_tx, mut bob_rx) = tokio::sync::mpsc::channel(8);
+    register_test_connection(&state, &alice, alice_tx).await;
+    register_test_connection(&state, &bob, bob_tx).await;
+
+    reload_tenants(&state, &[manifest(false)]);
+    manager
+        .refresh()
+        .await
+        .expect("begin draining the shared SFU");
+    let binding = store
+        .binding(binding_id)
+        .await
+        .expect("read binding")
+        .expect("live binding");
+    assert!(matches!(
+        store
+            .provider(binding.provider_id)
+            .await
+            .expect("provider")
+            .expect("provider record")
+            .state,
+        ProviderState::Draining { .. }
+    ));
+    // Make the fixture's drain deadline due without waiting the configured
+    // minute. The maintenance pass still proves provider absence and commits
+    // the real terminal binding before it publishes the wire notifications.
+    database.guard().await.expect("database").execute(
+        "UPDATE call_sfu_providers SET drain_deadline_ms=created_at_ms WHERE provider_id=? AND state='draining'",
+        waddle_server::db_params![binding.provider_id.to_string()],
+    ).await.expect("advance drain deadline");
+    let lookups_before = admin.counts()[1];
+    let _stop = spawn_durable_call_maintenance(&state, &manager).drop_guard();
+
+    async fn receive_termination(
+        receiver: &mut tokio::sync::mpsc::Receiver<OutboundStanza>,
+        from: &FullJid,
+        to: &FullJid,
+        sid: &str,
+    ) {
+        let frame = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let outbound = receiver.recv().await.expect("peer connection open");
+                if let waddle_xmpp::Stanza::Iq(iq) = outbound.stanza {
+                    let element = Element::from(*iq);
+                    if element.get_child("jingle", NS_JINGLE).is_some() {
+                        break String::from(&element);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("drained peer receives Jingle termination");
+        let element: Element = frame.parse().expect("wire IQ parses");
+        assert_eq!(element.attr("type"), Some("set"));
+        assert_eq!(element.attr("from"), Some(from.as_str()));
+        assert_eq!(element.attr("to"), Some(to.as_str()));
+        let jingle = element
+            .get_child("jingle", NS_JINGLE)
+            .expect("XEP-0166 Jingle");
+        assert_eq!(jingle.attr("action"), Some("session-terminate"));
+        assert_eq!(jingle.attr("sid"), Some(sid));
+        let reason = jingle
+            .get_child("reason", NS_JINGLE)
+            .expect("termination reason");
+        assert!(reason.get_child("expired", NS_JINGLE).is_some());
+        assert_eq!(
+            reason
+                .get_child("text", NS_JINGLE)
+                .expect("drain reason text")
+                .text(),
+            "sfu_drained"
+        );
+    }
+
+    tokio::join!(
+        receive_termination(&mut alice_rx, &bob, &alice, sid),
+        receive_termination(&mut bob_rx, &alice, &bob, sid)
+    );
+    let terminal = store
+        .binding(binding_id)
+        .await
+        .expect("read terminal binding")
+        .expect("binding history");
+    assert_eq!(
+        terminal.end.expect("durable termination").reason,
+        BindingEndReason::SfuDrained
+    );
+    assert!(
+        admin.counts()[1] > lookups_before,
+        "provider absence was actually checked"
     );
 }
 
@@ -715,4 +866,184 @@ async fn occupied_muji_policy_and_rate_refusals_do_not_prepare_or_bind_provider(
     assert!(!provider
         .service
         .has_call_participant(&denied_call, &alice_identity));
+}
+
+#[tokio::test]
+async fn prior_terminal_sweep_finishes_before_next_muji_advertisement_not_jingle() {
+    use waddle_server::call_binding::BindingEndReason;
+    use waddle_xmpp::muc::room_actor::GetSnapshot;
+    use waddle_xmpp::muc::room_registry_actor::GetRoom;
+    use waddle_xmpp::xep::xep0167::MediaKind;
+    use waddle_xmpp::xep::xep0272::MujiContent;
+
+    let (descriptor, provider, _) = provider();
+    let (state, database, manager) =
+        websocket_state_with_durable_calls(descriptor, provider, &manifest(true), None).await;
+    seed_local_account(&state, "alice").await;
+    make_deployment_owner(&state, "alice").await;
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let room: jid::BareJid = "terminal-before-presence@muc.example.com"
+        .parse()
+        .expect("room");
+    let call = CallId::try_new(room.as_str()).expect("call");
+    let mut connection = DurableCallTestConnection::bind(Arc::clone(&state), alice.clone()).await;
+    join_and_unlock_room(&state, &mut connection, &alice, &room).await;
+    let actor = state
+        .deps
+        .protocol
+        .room_registry
+        .ask(GetRoom {
+            room_jid: room.clone(),
+        })
+        .await
+        .expect("registry")
+        .expect("room actor");
+    let muji_presence = |muji: Muji| {
+        Element::builder("presence", waddle_xmpp::ns::JABBER_CLIENT)
+            .attr(
+                minidom::rxml::xml_ncname!("to").to_owned(),
+                format!("{room}/alice"),
+            )
+            .append(muji.to_element())
+            .build()
+    };
+    let contents = || {
+        Muji::with_contents(vec![MujiContent::new(
+            "audio",
+            Creator::Initiator,
+            MediaKind::Audio,
+        )])
+    };
+    let thread_id = || {
+        state
+            .deps
+            .protocol
+            .call_threads
+            .get(&room)
+            .map(|entry| entry.thread_id.clone())
+    };
+    let previous = manager.admit(&call, true).await.expect("previous call");
+    // Model its previously published advertisement/thread, then terminalize
+    // the binding without delivering the queued actor cleanup yet.
+    let old_frames = connection.dispatch(muji_presence(contents())).await;
+    assert!(
+        old_frames
+            .iter()
+            .any(|frame| frame.contains("<muji") && !frame.contains("type=\"error\"")),
+        "old Muji echo: {old_frames:?}"
+    );
+    let old_thread = thread_id().expect("old active thread");
+    assert!(manager
+        .end_confirmed(&previous, BindingEndReason::Completed)
+        .await
+        .expect("end prior binding"));
+    assert!(
+        manager.admit(&call, true).await.is_err(),
+        "terminal cleanup remains owed"
+    );
+
+    // Exercise XEP-0272's production sequence: preparing echo, Step 2
+    // content presence, then Step 3 Jingle. The previous thread must finish
+    // before the first fresh advertisement is accepted.
+    let preparing = connection.dispatch(muji_presence(Muji::preparing())).await;
+    assert!(
+        preparing
+            .iter()
+            .any(|frame| frame.contains("preparing") && !frame.contains("type=\"error\"")),
+        "preparing echo: {preparing:?}"
+    );
+    assert!(
+        thread_id().is_none(),
+        "old active thread must be finished before preparation"
+    );
+    let step_two = connection.dispatch(muji_presence(contents())).await;
+    assert!(
+        step_two
+            .iter()
+            .any(|frame| frame.contains("<muji") && !frame.contains("type=\"error\"")),
+        "Step 2 echo: {step_two:?}"
+    );
+    let new_thread = thread_id().expect("fresh active thread");
+    assert_ne!(new_thread, old_thread);
+    let mixer: jid::Jid = "calls.example.com".parse().expect("mixer");
+    let initiate = |sid: &str| {
+        jingle_iq(
+            &alice,
+            mixer.clone(),
+            sid,
+            Action::SessionInitiate,
+            Some(room.as_str()),
+        )
+        .into()
+    };
+    let accepted = connection.dispatch(initiate("successor-step-three")).await;
+    assert!(
+        accepted
+            .iter()
+            .any(|frame| frame.contains("session-accept") && frame.contains("<token")),
+        "Step 3 credentials: {accepted:?}"
+    );
+    let successor = CallBindingStore::new(database)
+        .active_binding(&call)
+        .await
+        .expect("binding lookup")
+        .expect("successor binding");
+    assert_ne!(previous.id, successor.id);
+    assert_eq!(
+        thread_id(),
+        Some(new_thread.clone()),
+        "Step 3 must not end the freshly advertised call thread"
+    );
+    let snapshot = actor.ask(GetSnapshot).await.expect("room snapshot");
+    assert!(
+        snapshot
+            .room
+            .muji_for_session("alice", &alice)
+            .is_some_and(|muji| muji.is_active()),
+        "Step 3 must preserve the Step 2 advertisement"
+    );
+
+    // If a terminal transition races after an allowed Step 2 and before
+    // Step 3, the client must restart preparation rather than receiving a
+    // token for an advertisement that a Jingle-triggered sweep erased.
+    assert!(manager
+        .end_confirmed(&successor, BindingEndReason::Completed)
+        .await
+        .expect("terminal race"));
+    let rejected = connection
+        .dispatch(initiate("terminal-after-step-two"))
+        .await;
+    assert_rejected(&rejected);
+    assert!(
+        manager.admit(&call, true).await.is_err(),
+        "Jingle must not consume the terminal sweep"
+    );
+    assert_eq!(thread_id(), Some(new_thread));
+    assert!(actor
+        .ask(GetSnapshot)
+        .await
+        .expect("snapshot")
+        .room
+        .muji_for_session("alice", &alice)
+        .is_some());
+
+    // A delayed background sweep may settle before the rejected client
+    // retries its next IQ. The pending-row check alone is insufficient once
+    // its row is done: a successor requires a fresh active advertisement.
+    waddle_server::test_support::drain_terminal_muji_at_admission(&state, &call)
+        .await
+        .expect("terminal cleanup settled");
+    assert!(thread_id().is_none());
+    let rejected_without_presence = connection
+        .dispatch(initiate("retry-without-step-two"))
+        .await;
+    assert_rejected(&rejected_without_presence);
+    assert!(
+        manager
+            .resolve_existing(&call)
+            .await
+            .expect("lookup")
+            .is_none(),
+        "no successor without fresh active Muji"
+    );
 }

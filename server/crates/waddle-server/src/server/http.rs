@@ -1,4 +1,5 @@
 use crate::auth::directory::ACCOUNT_KEY_BACKFILL_INTERVAL;
+use crate::call_binding_runtime::CallBindingManagerError;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
@@ -74,9 +75,11 @@ use axum::{middleware, Router};
 use rustls_acme::tower::TowerHttp01ChallengeService;
 use std::future::IntoFuture as _;
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
+use waddle_sfu::TeardownPersistenceOutcome;
 use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::registry::ConnectionRegistry;
 
@@ -1317,26 +1320,53 @@ async fn create_websocket_state(
         let weak_state = weak_state.clone();
         Box::pin(async move {
             if !durable_calls {
-                sink_persistence.retry_batch(vec![intent]);
-                return;
+                return if sink_persistence.persist_batch(vec![intent]).await {
+                    TeardownPersistenceOutcome::Persisted
+                } else {
+                    TeardownPersistenceOutcome::Abandoned
+                };
             }
             if intent.binding_id.is_none() {
                 warn!("refusing an unbound provider teardown in durable call mode");
-                return;
+                return TeardownPersistenceOutcome::Abandoned;
             }
-            let Some(state) = weak_state.upgrade() else {
-                return;
-            };
-            if let Some(supervisor) = state
-                .call_binding_manager()
-                .and_then(|manager| manager.binding_persistence(&intent.call_id))
-            {
-                // The serial SFU reporter must never wait for a tenant's
-                // database. Its own cancellable persistence supervisor
-                // coalesces and retries without blocking other tenants.
-                supervisor.retry_batch(vec![intent]);
-            } else {
-                warn!("dropping reported call teardown for an unavailable owning tenant");
+            let mut retry_delay = Duration::from_secs(5);
+            loop {
+                // Do not keep the app alive while a tenant's storage is
+                // unavailable. Resolve the current owner again when a
+                // supervisor is detached or its persistence is cancelled.
+                let supervisor = {
+                    let Some(state) = weak_state.upgrade() else {
+                        return TeardownPersistenceOutcome::Abandoned;
+                    };
+                    state
+                        .call_binding_manager()
+                        .map(|manager| manager.binding_persistence(&intent.call_id))
+                };
+                match supervisor {
+                    Some(Ok(supervisor)) => {
+                        // The reporter polls independent sink futures. A
+                        // batch handoff alone does not acknowledge its receipt;
+                        // wait for the supervisor's actual SQL commit.
+                        if supervisor.persist_batch(vec![intent.clone()]).await {
+                            return TeardownPersistenceOutcome::Persisted;
+                        }
+                    }
+                    Some(Err(
+                        CallBindingManagerError::UnknownOwner | CallBindingManagerError::Stopped,
+                    )) => {
+                        warn!("abandoning a reported teardown whose owning tenant is no longer served");
+                        return TeardownPersistenceOutcome::Abandoned;
+                    }
+                    Some(Err(error)) => {
+                        warn!(%error, "call teardown owning storage temporarily unavailable; retaining receipt");
+                    }
+                    None => {
+                        warn!("call teardown binding manager unavailable; retaining receipt");
+                    }
+                }
+                tokio::time::sleep(retry_delay).await;
+                retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(60));
             }
         })
     });

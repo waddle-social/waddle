@@ -1,10 +1,11 @@
 //! Single-supervisor retry handoff for producer-side database outages.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::{CallTeardownIntent, CallTeardownOutboxStore};
@@ -12,7 +13,7 @@ use super::{CallTeardownIntent, CallTeardownOutboxStore};
 #[derive(Default)]
 struct RetryState {
     running: bool,
-    pending: HashSet<Vec<CallTeardownIntent>>,
+    pending: HashMap<Vec<CallTeardownIntent>, watch::Sender<bool>>,
 }
 
 /// Coalesces related teardown batches behind one retry task. Producers use
@@ -45,20 +46,42 @@ impl CallTeardownPersistenceSupervisor {
     }
 
     pub(crate) fn retry_batch(&self, intents: Vec<CallTeardownIntent>) {
+        let _ = self.track_batch(intents);
+    }
+
+    /// A durable media-retirement receipt must outlive even a successful
+    /// in-memory handoff. All waiters on an identical batch share its commit
+    /// notification. A cancelled supervisor closes it without confirmation.
+    pub(crate) async fn persist_batch(&self, intents: Vec<CallTeardownIntent>) -> bool {
+        let Some(mut completion) = self.track_batch(intents) else {
+            return false;
+        };
+        completion.wait_for(|persisted| *persisted).await.is_ok()
+    }
+
+    fn track_batch(&self, intents: Vec<CallTeardownIntent>) -> Option<watch::Receiver<bool>> {
         if self.stop.is_cancelled() {
-            return;
+            return None;
         }
-        {
+        let completion = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-            state.pending.insert(intents);
+            if self.stop.is_cancelled() {
+                return None;
+            }
+            let completion = state
+                .pending
+                .entry(intents)
+                .or_insert_with(|| watch::channel(false).0)
+                .subscribe();
             if state.running {
-                return;
+                return Some(completion);
             }
             state.running = true;
-        }
+            completion
+        };
 
         let store = Arc::clone(&self.store);
         let state = Arc::clone(&self.state);
@@ -77,7 +100,7 @@ impl CallTeardownPersistenceSupervisor {
                     // Keep the in-flight batch in the set until successful
                     // persistence, so identical redeliveries during backoff
                     // don't create separate retry work or duplicate rows.
-                    let Some(batch) = state.pending.iter().next().cloned() else {
+                    let Some(batch) = state.pending.keys().next().cloned() else {
                         state.running = false;
                         break;
                     };
@@ -92,9 +115,12 @@ impl CallTeardownPersistenceSupervisor {
                     state.running = false;
                     break;
                 }
-                state.pending.remove(&batch);
+                if let Some(completion) = state.pending.remove(&batch) {
+                    completion.send_replace(true);
+                }
             }
         });
+        Some(completion)
     }
 
     #[cfg(test)]
@@ -152,7 +178,7 @@ pub(crate) async fn enqueue_for_call(
             .binding_outbox(&intent.call_id)
             .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
         if let Err(error) = store.enqueue(intent.clone()).await {
-            if let Some(supervisor) = manager.binding_persistence(&intent.call_id) {
+            if let Ok(supervisor) = manager.binding_persistence(&intent.call_id) {
                 supervisor.retry_batch(vec![intent]);
             }
             return Err(error);
@@ -190,7 +216,7 @@ pub(crate) async fn enqueue_batch_for_call(
             .binding_outbox(&first.call_id)
             .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
         if let Err(error) = store.enqueue_batch(&intents).await {
-            if let Some(supervisor) = manager.binding_persistence(&first.call_id) {
+            if let Ok(supervisor) = manager.binding_persistence(&first.call_id) {
                 supervisor.retry_batch(intents);
             }
             return Err(error);

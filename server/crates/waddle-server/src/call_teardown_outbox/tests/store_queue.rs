@@ -552,6 +552,54 @@ async fn producer_retry_supervisor_coalesces_duplicate_batches() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn persistence_completion_waits_for_sql_commit_and_other_tenants_stay_live() {
+    let (db, blocked_store) = store_with_db("call-teardown-delayed-commit").await;
+    let blocked_store = Arc::new(blocked_store);
+    let held = db.begin_immediate().await.expect("hold tenant writer");
+    let supervisor = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&blocked_store),
+        tokio::runtime::Handle::current(),
+    );
+    let batch = vec![participant_intent()];
+    let mut first = Box::pin(supervisor.persist_batch(batch.clone()));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut first)
+            .await
+            .is_err(),
+        "an in-memory handoff is not SQL confirmation"
+    );
+    let mut duplicate = Box::pin(supervisor.persist_batch(batch));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut duplicate)
+            .await
+            .is_err(),
+        "duplicate waiter must share the original commit barrier"
+    );
+    assert_eq!(supervisor.state_snapshot(), (true, 1));
+
+    let healthy_store = Arc::new(store("call-teardown-independent-commit").await);
+    let healthy = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&healthy_store),
+        tokio::runtime::Handle::current(),
+    );
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        healthy.persist_batch(vec![participant_intent()])
+    )
+    .await
+    .expect("a healthy tenant persists independently"));
+    assert_eq!(healthy_store.queue_stats().await.unwrap().queued_count, 1);
+    held.commit().await.expect("release tenant writer");
+    let (first, duplicate) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(first, duplicate)
+    })
+    .await
+    .expect("both waiters observe committed storage");
+    assert!(first && duplicate);
+    assert_eq!(blocked_store.queue_stats().await.unwrap().queued_count, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn failed_tenant_persistence_does_not_delay_another_tenant() {
     let (failed_db, failed_store) = store_with_db("call-teardown-failed-tenant").await;
     failed_db
@@ -572,7 +620,13 @@ async fn failed_tenant_persistence_does_not_delay_another_tenant() {
 
     // A shared SFU reporter hands each intent to its owner's supervisor.
     // The failed tenant cannot block the subsequent handoff.
-    failed.retry_batch(vec![participant_intent()]);
+    let mut failed_commit = Box::pin(failed.persist_batch(vec![participant_intent()]));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut failed_commit)
+            .await
+            .is_err(),
+        "a failed tenant must not report a durable commit"
+    );
     healthy.retry_batch(vec![participant_intent()]);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while healthy.state_snapshot() != (false, 0) {
@@ -584,6 +638,11 @@ async fn failed_tenant_persistence_does_not_delay_another_tenant() {
     assert_eq!(healthy_store.queue_stats().await.unwrap().queued_count, 1);
     assert_eq!(failed.state_snapshot(), (true, 1));
     stop.cancel();
+    assert!(
+        !tokio::time::timeout(std::time::Duration::from_secs(2), failed_commit)
+            .await
+            .expect("cancelled tenant releases commit waiter")
+    );
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while failed.state_snapshot() != (false, 0) {
             tokio::task::yield_now().await;

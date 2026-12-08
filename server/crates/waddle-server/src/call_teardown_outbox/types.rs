@@ -400,6 +400,8 @@ pub enum CallTeardownOutboxError {
     Sfu(#[from] SfuError),
     #[error("the owning tenant teardown outbox is unavailable")]
     OwningTenantUnavailable,
+    #[error("terminal Muji claim worker stopped: {0}")]
+    TerminalClaimWorkerStopped(#[source] tokio::task::JoinError),
     #[error("invalid durable call binding ID in teardown outbox: {0}")]
     InvalidBindingId(String),
     #[error("invalid full JID in call teardown outbox: {0}")]

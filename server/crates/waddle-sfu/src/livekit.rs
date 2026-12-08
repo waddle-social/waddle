@@ -23,9 +23,9 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use dashmap::DashMap;
-use futures::{stream, StreamExt};
+use futures::{stream, stream::FuturesUnordered, StreamExt};
 use tokio::runtime::Handle;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::admin::{
@@ -452,14 +452,29 @@ impl SessionGate<'_> {
     }
 }
 
-pub type TeardownFailureSink =
-    Arc<dyn Fn(CallTeardownIntentLite) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// A sink reports completion only after the authoritative durable insert
+/// succeeds. The alternative is a definitively abandoned report (for example,
+/// because the owner was removed), never a transient storage failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeardownPersistenceOutcome {
+    Persisted,
+    Abandoned,
+}
+
+pub type TeardownFailureSink = Arc<
+    dyn Fn(
+            CallTeardownIntentLite,
+        ) -> Pin<Box<dyn Future<Output = TeardownPersistenceOutcome> + Send>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone)]
 struct TeardownReporter {
     runtime: Option<Handle>,
     sink: Option<TeardownFailureSink>,
     state: Arc<Mutex<TeardownReporterState>>,
+    wake: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -532,9 +547,20 @@ impl TeardownReporter {
         Self::acknowledge(&mut state, receipt);
     }
 
-    fn take_dispatch_batch(state: &mut TeardownReporterState) -> Vec<PendingMediaRetirement> {
-        let pending = state.pending.drain().collect::<Vec<_>>();
-        pending
+    fn take_dispatch_batch(
+        state: &mut TeardownReporterState,
+        in_flight: &HashSet<CallTeardownIntentLite>,
+    ) -> Vec<PendingMediaRetirement> {
+        let ready = state
+            .pending
+            .iter()
+            .filter(|intent| !in_flight.contains(*intent))
+            .cloned()
+            .collect::<Vec<_>>();
+        for intent in &ready {
+            state.pending.remove(intent);
+        }
+        ready
             .into_iter()
             .filter_map(|intent| {
                 state
@@ -580,34 +606,62 @@ impl TeardownReporter {
                 .state
                 .lock()
                 .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-            if state.running || state.pending.is_empty() {
+            if state.running {
+                self.wake.notify_one();
+                return;
+            }
+            if state.pending.is_empty() {
                 return;
             }
             state.running = true;
         }
         let state = Arc::clone(&self.state);
         let sink = Arc::clone(sink);
+        let wake = Arc::clone(&self.wake);
         runtime.spawn(async move {
+            // Drive one future per distinct in-flight intent in a single
+            // worker, not one spawned task per intent. A blocked tenant's
+            // persistence supervisor cannot delay another tenant on this SFU.
+            let mut in_flight = HashSet::new();
+            let mut attempts = FuturesUnordered::new();
             loop {
                 let batch = {
                     let mut state = state
                         .lock()
                         .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                    Self::take_dispatch_batch(&mut state)
+                    if state.pending.is_empty() && attempts.is_empty() {
+                        state.running = false;
+                        break;
+                    }
+                    Self::take_dispatch_batch(&mut state, &in_flight)
                 };
                 for receipt in batch {
-                    sink(receipt.intent.clone()).await;
-                    let mut state = state
-                        .lock()
-                        .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                    Self::acknowledge(&mut state, &receipt);
+                    in_flight.insert(receipt.intent.clone());
+                    let attempt = sink(receipt.intent.clone());
+                    attempts.push(async move { (receipt, attempt.await) });
                 }
-                let mut state = state
-                    .lock()
-                    .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                if state.pending.is_empty() {
-                    state.running = false;
-                    break;
+                tokio::select! {
+                    Some((receipt, outcome)) = attempts.next(), if !attempts.is_empty() => {
+                        in_flight.remove(&receipt.intent);
+                        let mut state = state
+                            .lock()
+                            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+                        match outcome {
+                            TeardownPersistenceOutcome::Persisted => Self::acknowledge(&mut state, &receipt),
+                            TeardownPersistenceOutcome::Abandoned => {
+                                // A removed owner cannot publish a token, but
+                                // ordinary eviction is reversible. Preserve
+                                // displaced-media receipts for a later direct
+                                // publication barrier, even on abandonment.
+                                if !matches!(&receipt.intent.target, TeardownTargetLite::DisplacedParticipant { .. })
+                                    && state.unpersisted.get(&receipt.intent) == Some(&receipt.receipt_id)
+                                {
+                                    state.unpersisted.remove(&receipt.intent);
+                                }
+                            }
+                        }
+                    }
+                    () = wake.notified() => {}
                 }
             }
         });
@@ -1678,6 +1732,7 @@ impl LiveKitSfu {
                 runtime,
                 sink: None,
                 state: Arc::new(Mutex::new(TeardownReporterState::default())),
+                wake: Arc::new(Notify::new()),
             },
             reconcile_pass_completed: Arc::new(AtomicBool::new(false)),
         }

@@ -563,4 +563,114 @@ mod webhook {
             StatusCode::UNAUTHORIZED
         );
     }
+    #[tokio::test]
+    async fn abandoned_unowned_provider_reservations_settle_before_custody_dead_letter() {
+        use waddle_server::call_teardown_outbox::{
+            CallTeardownIntent, CallTeardownStatus, TeardownTarget,
+        };
+        use waddle_server::test_support::drain_bound_call_teardown_at;
+        use waddle_sfu::UnboundOccupantPolicy;
+        let config = SfuConfig {
+            api_key: ApiKey::new(KEY),
+            api_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            webhook_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
+                .expect("endpoint"),
+            turn_host: TurnHost::new("turn.example.test"),
+            turn_tls_port: 443,
+            turn_udp_port: 3478,
+            turn_shared_secret: TurnSharedSecret::from_text("test-only-turn"),
+            token_ttl: chrono::Duration::seconds(60),
+            turn_ttl: chrono::Duration::seconds(60),
+        };
+        let descriptor =
+            ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key).expect("descriptor");
+        let provider = Arc::new(TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
+            config,
+            Arc::new(EmptyAdmin),
+        ))));
+        let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+            "tenantId": "example.com", "admins": [], "hostnames": ["example.com"], "calls": {"enabled": true}
+        })).expect("manifest");
+        let (state, database, manager) =
+            websocket_state_with_durable_calls(descriptor, provider, &manifest, None).await;
+        for (name, raw) in [
+            ("alice@example.com::abandoned", true),
+            ("unloaded@muc.example.com", false),
+        ] {
+            let call = CallId::try_new(name).expect("call id");
+            let binding = manager.admit(&call, true).await.expect("binding");
+            let store = manager.binding_outbox(&call).expect("outbox");
+            let intent_id = store
+                .enqueue(CallTeardownIntent {
+                    binding_id: Some(binding.id),
+                    call_id: call.clone(),
+                    target: TeardownTarget::Room,
+                    generation: None,
+                    room_sid: None,
+                    occupant: None,
+                    unbound_occupant: UnboundOccupantPolicy::Keep,
+                    session: None,
+                })
+                .await
+                .expect("persist unfenced intent");
+            let created = store.find(&intent_id).await.unwrap().unwrap().created_at_ms;
+            let connection = database.guard().await.expect("database");
+            if raw {
+                let departed = serde_json::to_string(&("dead-producer", "old-epoch"))
+                    .expect("producer identity");
+                connection
+                    .execute(
+                        "UPDATE call_teardown_outbox SET producing_node=? WHERE intent_id=?",
+                        waddle_server::db_params![departed, intent_id.as_str()],
+                    )
+                    .await
+                    .expect("simulate replacement replica");
+            }
+            connection.execute("UPDATE call_sfu_bindings SET provider_operation_token='crashed-rpc', provider_operation_key=?, provider_retry_after_ms=?, provider_operation_attempt=1 WHERE binding_id=?", waddle_server::db_params![intent_id.as_str(), chrono::Utc::now().timestamp_millis() + 60_000, binding.id.to_string()]).await.expect("abandoned provider operation");
+            drop(connection);
+            drain_bound_call_teardown_at(&state, &store, created)
+                .await
+                .expect("defer uncertain operation");
+            assert!(
+                manager.admit(&call, true).await.is_err(),
+                "quarantine still fences admission"
+            );
+            let connection = database.guard().await.expect("database");
+            connection
+                .execute(
+                    "UPDATE call_sfu_bindings SET provider_retry_after_ms=? WHERE binding_id=?",
+                    waddle_server::db_params![
+                        chrono::Utc::now().timestamp_millis() - 1,
+                        binding.id.to_string()
+                    ],
+                )
+                .await
+                .expect("settlement elapsed");
+            drop(connection);
+            let next = store
+                .find(&intent_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .next_attempt_at_ms
+                .expect("next due");
+            drain_bound_call_teardown_at(&state, &store, next)
+                .await
+                .expect("settle without custody");
+            assert_eq!(
+                store.find(&intent_id).await.unwrap().unwrap().status,
+                CallTeardownStatus::Queued,
+                "outbox custody retention remains independent"
+            );
+            assert_eq!(
+                manager
+                    .admit(&call, true)
+                    .await
+                    .expect("admission reopened")
+                    .id,
+                binding.id
+            );
+        }
+    }
 }

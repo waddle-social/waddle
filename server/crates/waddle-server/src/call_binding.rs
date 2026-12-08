@@ -13,6 +13,13 @@ use crate::db::{Database, DatabaseError, Row, Rows, Transaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_sfu::{validate_dedicated_sfu_spec, validate_sfu_endpoint};
 
+/// The terminal advertisement fence applies equally to the first Muji
+/// presence and to a successor's media admission.
+pub(crate) const TERMINAL_MUJI_PENDING_SQL: &str = "SELECT 1 FROM call_teardown_outbox AS sweep \
+    JOIN call_sfu_bindings AS previous ON previous.binding_id=sweep.binding_id AND previous.call_id=sweep.call_id \
+    WHERE sweep.call_id=? AND sweep.action='muji_room_sweep' AND sweep.status IN ('queued','in-progress') \
+      AND previous.ended_at_ms IS NOT NULL LIMIT 1";
+
 /// Tenant-local, non-secret identity of a physical SFU endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProviderId(Uuid);
@@ -344,13 +351,12 @@ impl CallBindingStore {
         // Keep the room name reserved until actor cleanup completes so a
         // successor cannot admit occupants between the worker's durable
         // no-successor check and its ClearMujiPresence actor operation.
-        let mut pending_cleanup = tx.query(
-            "SELECT 1 FROM call_teardown_outbox AS sweep \
-             JOIN call_sfu_bindings AS previous ON previous.binding_id=sweep.binding_id AND previous.call_id=sweep.call_id \
-             WHERE sweep.call_id=? AND sweep.action='muji_room_sweep' AND sweep.status IN ('queued','in-progress') \
-               AND previous.ended_at_ms IS NOT NULL LIMIT 1",
-            crate::db_params![call_id.as_str()],
-        ).await?;
+        let mut pending_cleanup = tx
+            .query(
+                TERMINAL_MUJI_PENDING_SQL,
+                crate::db_params![call_id.as_str()],
+            )
+            .await?;
         if pending_cleanup.next().await?.is_some() {
             return Err(CallBindingError::TerminalCleanupPending);
         }

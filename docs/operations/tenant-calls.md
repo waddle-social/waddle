@@ -235,6 +235,13 @@ Uncertain operations retain their reservation, with a conservative settlement
 interval and per-binding retry backoff. Do not shorten the provider settlement
 contract by redirecting a retained endpoint to unrelated media.
 
+In a MUC with an outstanding terminal advertisement sweep, the room owner
+finishes that sweep before accepting the next Muji preparing or active-content
+presence. If cleanup is still held by another owner, or the incumbent ends
+while a new participant prepares, restart the XEP-0272 preparation sequence.
+A successor Jingle request never performs the old sweep or receives a token
+without its current occupant's active Muji advertisement.
+
 If the previous provider has been **permanently destroyed**, and the operator
 has confirmed that it cannot serve media or execute outstanding admin requests,
 set `WADDLE_CONFIRMED_DESTROYED_CALL_BINDINGS` to the exact comma-separated

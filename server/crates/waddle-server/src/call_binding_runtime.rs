@@ -6,7 +6,8 @@
 //! persisted nonsecret descriptors and credential files; failure to reconstruct
 //! one reserves an unavailable route instead of choosing today's provider.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use std::time::Duration;
 use dashmap::DashMap;
 use jid::DomainPart;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{CallId, CallRoomOwner, RoomSid, SfuRouter, TenantSfu, WebsocketUrl};
 use waddle_xmpp::registry::OutboundStanza;
@@ -241,11 +243,73 @@ struct TenantBindingEntry {
     store: CallBindingStore,
     authority: Arc<CallBindingAuthority>,
     selection: Mutex<TenantSelection>,
+    maintenance: TenantMaintenance,
 }
 
 impl Drop for TenantBindingEntry {
     fn drop(&mut self) {
         self.persistence_stop.cancel();
+    }
+}
+
+/// The pass belongs to one exact entry/authority, not to a tenant-ID
+/// slot that a later storage generation can reuse. Detach cancels and
+/// joins it before dropping the old database and projection.
+#[derive(Default)]
+struct TenantMaintenance {
+    state: Mutex<MaintenanceState>,
+}
+
+#[derive(Default)]
+struct MaintenanceState {
+    pending_media: bool,
+    pass: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl TenantMaintenance {
+    async fn schedule<F>(
+        &self,
+        media_due: bool,
+        entry_stop: CancellationToken,
+        server_stop: CancellationToken,
+        run: impl FnOnce(bool) -> F,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let mut state = self.state.lock().await;
+        if entry_stop.is_cancelled() || server_stop.is_cancelled() {
+            return;
+        }
+        state.pending_media |= media_due;
+        if let Some(pass) = state.pass.as_mut() {
+            if !pass.is_finished() {
+                return;
+            }
+            if let Err(error) = pass.await {
+                tracing::warn!(%error, "tenant call maintenance task stopped");
+            }
+        }
+        let pass = run(std::mem::take(&mut state.pending_media));
+        state.pass = Some(tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = entry_stop.cancelled() => {},
+                () = server_stop.cancelled() => {},
+                () = pass => {},
+            }
+        }));
+    }
+
+    async fn join_cancelled(&self) {
+        let mut state = self.state.lock().await;
+        // Poll by reference: a cancelled detach cannot lose the handle
+        // and let a later detach race the still-running provider future.
+        if let Some(pass) = state.pass.as_mut() {
+            if let Err(error) = pass.await {
+                tracing::warn!(%error, "tenant call maintenance task stopped");
+            }
+            state.pass = None;
+        }
     }
 }
 
@@ -276,6 +340,12 @@ impl TenantSelection {
             self.dedicated.push(provider);
         }
     }
+}
+
+#[derive(Default)]
+struct RefreshReport {
+    healthy: Vec<(ResolvedTenant, CancellationToken)>,
+    first_error: Option<CallBindingManagerError>,
 }
 
 pub struct CallBindingManager {
@@ -379,6 +449,7 @@ impl CallBindingManager {
                     muc.clone(),
                 )),
                 selection: Mutex::new(TenantSelection::default()),
+                maintenance: TenantMaintenance::default(),
             })
         });
         if entry.persistence_stop.is_cancelled()
@@ -438,6 +509,9 @@ impl CallBindingManager {
         entry: &TenantBindingEntry,
     ) -> Result<(), CallBindingManagerError> {
         let mut selection = entry.selection.lock().await;
+        if entry.persistence_stop.is_cancelled() {
+            return Err(CallBindingAuthorityError::Detached.into());
+        }
         if !Arc::ptr_eq(table, &resolver.snapshot()?) {
             return Err(CallBindingManagerError::ConfigurationChanged);
         }
@@ -539,6 +613,9 @@ impl CallBindingManager {
         entry: &TenantBindingEntry,
     ) -> Result<(), CallBindingManagerError> {
         let mut selection = entry.selection.lock().await;
+        if entry.persistence_stop.is_cancelled() {
+            return Err(CallBindingAuthorityError::Detached.into());
+        }
         let table = resolver.snapshot()?;
         // Accepting providers use only handles already authorized by the
         // routing table. Historical credentials are recovered from the
@@ -633,6 +710,26 @@ impl CallBindingManager {
     /// Initial recovery and periodic projection reconciliation across replicas.
     /// Never use a deployment database when the owner has no own services.
     pub async fn refresh(&self) -> Result<(), CallBindingManagerError> {
+        self.refresh_report().await?.first_error.map_or(Ok(()), Err)
+    }
+
+    /// Failed tenants must not suppress healthy reconciliation, and a
+    /// stale projection of a failed tenant must not be reconciled as if
+    /// its durable bindings had been successfully refreshed.
+    pub(crate) async fn refresh_reconciliation_scope(
+        &self,
+    ) -> Result<impl Fn(&CallId) -> bool + Send + Sync + 'static, CallBindingManagerError> {
+        let healthy = self.refresh_report().await?.healthy;
+        Ok(move |call| {
+            CallRoomOwner::parse(call.as_str()).is_some_and(|owner| {
+                healthy
+                    .iter()
+                    .any(|(tenant, stop)| !stop.is_cancelled() && Self::matches(tenant, &owner))
+            })
+        })
+    }
+
+    async fn refresh_report(&self) -> Result<RefreshReport, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
         if !self.retained_shared.specs.is_empty() {
@@ -647,19 +744,23 @@ impl CallBindingManager {
         }
         let table = resolver.snapshot()?;
         let tenants = table.served_tenants(&resolver.fallback_tenant());
-        let mut first_error = None;
+        let mut report = RefreshReport::default();
         for tenant in &tenants {
             let result = async {
                 let entry = self.entry(&state, tenant)?;
                 self.sync_selection(resolver, &table, tenant, &entry)
                     .await?;
                 self.recover_entry(resolver, &tenant.tenant_id, &entry)
-                    .await
+                    .await?;
+                Ok::<_, CallBindingManagerError>(entry.persistence_stop.clone())
             }
             .await;
-            if let Err(error) = result {
-                tracing::warn!(tenant_id=%tenant.tenant_id, %error, "call binding recovery failed");
-                first_error.get_or_insert(error);
+            match result {
+                Ok(stop) => report.healthy.push((tenant.clone(), stop)),
+                Err(error) => {
+                    tracing::warn!(tenant_id=%tenant.tenant_id, %error, "call binding recovery failed");
+                    report.first_error.get_or_insert(error);
+                }
             }
         }
         // Whole-tenant eviction/purge is an existing storage operation,
@@ -680,7 +781,7 @@ impl CallBindingManager {
                 self.detach_tenant(&tenant_id).await;
             }
         }
-        first_error.map_or(Ok(()), Err)
+        Ok(report)
     }
 
     pub async fn admit(
@@ -901,10 +1002,23 @@ impl CallBindingManager {
     pub(crate) fn binding_persistence(
         &self,
         call_id: &CallId,
-    ) -> Option<CallTeardownPersistenceSupervisor> {
-        let state = self.state().ok()?;
-        let (_, entry) = self.entry_for_existing(&state, call_id).ok()?;
-        Some(entry.persistence.clone())
+    ) -> Result<CallTeardownPersistenceSupervisor, CallBindingManagerError> {
+        let state = self.state()?;
+        let resolver = &state.tenant_resolver;
+        let table = resolver.snapshot()?;
+        let owner = self.active_owner(&state, &table, call_id);
+        if !Arc::ptr_eq(&table, &resolver.snapshot()?) {
+            return Err(CallBindingManagerError::ConfigurationChanged);
+        }
+        let tenant = owner.ok_or(CallBindingManagerError::UnknownOwner)?;
+        // The owner existed at the routing snapshot. If it changes while we
+        // look up storage, retry against the new snapshot rather than
+        // treating a racing rebuild/eviction as permanent loss of ownership.
+        let entry = self.entry(&state, &tenant).map_err(|error| match error {
+            CallBindingManagerError::UnknownOwner => CallBindingManagerError::ConfigurationChanged,
+            other => other,
+        })?;
+        Ok(entry.persistence.clone())
     }
 
     pub(crate) fn binding_webhook_deliveries(
@@ -949,6 +1063,10 @@ impl CallBindingManager {
             // installing a projection the old authority can still remove.
             Arc::clone(entry.value())
         };
+        // A cancelled provider future may leave an uncertain operation
+        // reservation; durable recovery will settle it. Do not allow the
+        // retiring pass to hold database clones across storage removal.
+        entry.maintenance.join_cancelled().await;
         let _selection = entry.selection.lock().await;
         entry.authority.detach().await;
         self.entries
@@ -974,26 +1092,12 @@ impl CallBindingManager {
         let mut media_tick = tokio::time::interval(MEDIA_RECONCILE_INTERVAL);
         media_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tokio::spawn(async move {
-            let mut passes = tokio::task::JoinSet::new();
-            let mut running = HashMap::new();
-            let mut media_pending = HashSet::new();
             loop {
                 let media_due = tokio::select! {
                     () = stop.cancelled() => break,
                     _ = tick.tick() => false,
                     _ = media_tick.tick() => true,
                     changed = updates.changed() => { if changed.is_err() { break; } false },
-                    result = passes.join_next_with_id(), if !passes.is_empty() => {
-                        match result {
-                            Some(Ok((id, ()))) => { running.remove(&id); }
-                            Some(Err(error)) => {
-                                running.remove(&error.id());
-                                tracing::warn!(%error, "tenant call maintenance task stopped");
-                            }
-                            None => {}
-                        }
-                        continue;
-                    }
                 };
                 let Some(manager) = weak.upgrade() else {
                     break;
@@ -1001,44 +1105,43 @@ impl CallBindingManager {
                 if let Err(error) = manager.refresh().await {
                     tracing::warn!(%error, "call binding projection refresh failed; retrying on next scan");
                 }
-                let authorities = manager.authorities().await;
-                media_pending.retain(|id| authorities.iter().any(|(tenant_id, _)| tenant_id == id));
-                for (tenant_id, authority) in authorities {
-                    if media_due {
-                        media_pending.insert(tenant_id.clone());
-                    }
-                    if running.values().any(|id| id == &tenant_id) {
-                        continue;
-                    }
-                    let media_due = media_pending.remove(&tenant_id);
+                let entries: Vec<_> = manager
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
+                    .collect();
+                for (tenant_id, entry) in entries {
                     let confirmed_destroyed = Arc::clone(&confirmed_destroyed);
                     let weak = weak.clone();
-                    let task_tenant = tenant_id.clone();
-                    let task = passes.spawn(async move {
-                        match authority.drain_due_with_confirmed_absent(crate::time::now_ms(), &confirmed_destroyed).await {
-                            Ok(summary) => {
-                                if summary.pending != 0 {
-                                    tracing::warn!(tenant_id = %task_tenant, pending=summary.pending, "SFU drain work remains pending");
+                    let authority = Arc::clone(&entry.authority);
+                    entry.maintenance.schedule(
+                        media_due,
+                        entry.persistence_stop.clone(),
+                        stop.clone(),
+                        move |media_due| async move {
+                            match authority.drain_due_with_confirmed_absent(crate::time::now_ms(), &confirmed_destroyed).await {
+                                Ok(summary) => {
+                                    if summary.pending != 0 {
+                                        tracing::warn!(%tenant_id, pending=summary.pending, "SFU drain work remains pending");
+                                    }
+                                    if let Some(manager) = weak.upgrade() {
+                                        manager.notify_direct_drains(&authority, &summary).await;
+                                    }
                                 }
-                                if let Some(manager) = weak.upgrade() {
-                                    manager.notify_direct_drains(&authority, &summary).await;
+                                Err(CallBindingAuthorityError::Detached) => return,
+                                Err(error) => {
+                                    tracing::warn!(%tenant_id, %error, "SFU drain pass failed; retrying");
                                 }
                             }
-                            Err(error) => {
-                                tracing::warn!(tenant_id = %task_tenant, %error, "SFU drain pass failed; retrying");
+                            if media_due {
+                                if let Err(error) = authority.reconcile_media_bindings(crate::time::now_ms()).await {
+                                    tracing::warn!(%tenant_id, %error, "bound media reconciliation failed; preserving unconfirmed bindings");
+                                }
                             }
-                        }
-                        if media_due {
-                            if let Err(error) = authority.reconcile_media_bindings(crate::time::now_ms()).await {
-                                tracing::warn!(tenant_id = %task_tenant, %error, "bound media reconciliation failed; preserving unconfirmed bindings");
-                            }
-                        }
-                    });
-                    running.insert(task.id(), tenant_id);
+                        },
+                    ).await;
                 }
             }
-            // Dropping the JoinSet cancels the remaining passes. Any uncertain
-            // external operation retains its durable claim for recovery.
         });
     }
 
@@ -1123,4 +1226,66 @@ pub(crate) fn confirmed_destroyed_bindings_from_env() -> anyhow::Result<HashSet<
                 .map_err(|_| anyhow::anyhow!("{ENV} must contain comma-separated binding UUIDs"))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_entry_joins_its_pass_before_replacement_maintenance() {
+        let stop = CancellationToken::new();
+        let server_stop = CancellationToken::new();
+        let maintenance = TenantMaintenance::default();
+        let database_owner = Arc::new(());
+        let retained = Arc::clone(&database_owner);
+        let (started, running) = tokio::sync::oneshot::channel();
+        maintenance
+            .schedule(false, stop.clone(), server_stop.clone(), |_| async move {
+                let _owner = retained;
+                started.send(()).expect("pass started");
+                std::future::pending::<()>().await;
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .expect("scheduled pass")
+            .expect("pass started");
+        assert_eq!(Arc::strong_count(&database_owner), 2);
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(2), maintenance.join_cancelled())
+            .await
+            .expect("old pass was joined");
+        assert_eq!(
+            Arc::strong_count(&database_owner),
+            1,
+            "the old pass may not retain its database across tenant eviction"
+        );
+        maintenance
+            .schedule(true, stop, server_stop.clone(), |_| async {
+                panic!("cancelled entry cannot schedule work again");
+            })
+            .await;
+
+        // A re-created entry has its own independent scheduling slot.
+        let replacement = TenantMaintenance::default();
+        let replacement_stop = CancellationToken::new();
+        let (started, running) = tokio::sync::oneshot::channel();
+        replacement
+            .schedule(
+                true,
+                replacement_stop.clone(),
+                server_stop,
+                |media_due| async move {
+                    started.send(media_due).expect("replacement started");
+                },
+            )
+            .await;
+        assert!(tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .expect("replacement scheduled")
+            .expect("replacement started"));
+        replacement_stop.cancel();
+        replacement.join_cancelled().await;
+    }
 }

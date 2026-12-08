@@ -192,79 +192,62 @@ async fn publish_prepared_binding(
     }
     // Once an incumbent was observed, never use fresh admission: if that
     // incarnation ended meanwhile, this request must not create a successor.
-    let mut admission = match existing_id {
-        Some(expected) => manager.admit_exact(&call_id, expected).await,
-        None => manager.admit(&call_id, allow_new).await,
-    };
-    if allow_new
-        && existing_id.is_none()
-        && matches!(
-            &admission,
-            Err(
-                crate::call_binding_runtime::CallBindingManagerError::Authority(
-                    crate::call_binding_authority::CallBindingAuthorityError::Store(
-                        crate::call_binding::CallBindingError::TerminalCleanupPending
-                    )
-                )
-            )
-        )
-    {
-        if let Some(room) = room.as_ref() {
-            // This request has already passed rate, occupancy and policy
-            // admission. Its exact room owner can finish terminal actor
-            // cleanup immediately, even if a non-owner deferred the row.
-            if let Err(error) =
-                crate::call_teardown_outbox::drain_terminal_muji_for_call(state, &call_id).await
-            {
-                warn!(%error, "could not finish previous terminal Muji cleanup at admission");
-            }
-            match revalidate_prepared_muji(state, iq, &ctx, room).await {
-                Ok(capabilities) => ctx.media_capabilities = capabilities,
-                Err(error) => {
-                    return Err(fail_prepared(
-                        prepared,
-                        CallSetupFailureReason::MembershipCheckFailed,
-                        reply,
-                        *error,
-                    ))
+    let admission = {
+        let _successor_guard = if let Some(room) = room.as_ref().filter(|_| existing_id.is_none()) {
+            // A Step 2 refused during old-call cleanup might be followed
+            // immediately by Jingle from a fire-and-forget client. After
+            // terminal history exists, require the exact occupant to have
+            // successfully advertised active contents. The completion lock
+            // prevents the old sweep from finishing between this check and
+            // the binding CAS. Never carry it across provider preparation.
+            let guard =
+                crate::server::routes::call_thread_end::CallThreadRoomGuard::acquire(state, room)
+                    .await;
+            let advertised = async {
+                let store = manager.binding_outbox(&call_id)?;
+                if !store.has_terminal_binding(&call_id).await.ok()? {
+                    return Some(true);
                 }
+                let actor = crate::server::routes::websocket::get_room_actor_result(state, room)
+                    .await
+                    .ok()??;
+                let snapshot = actor
+                    .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
+                    .await
+                    .ok()?;
+                let occupant = snapshot.room.find_occupant_by_real_jid(ctx.full_jid)?;
+                Some(
+                    snapshot.room.session_generation(ctx.full_jid) == ctx.occupant_session
+                        && snapshot
+                            .room
+                            .muji_for_session(&occupant.nick, ctx.full_jid)
+                            .is_some_and(|muji| muji.is_active()),
+                )
             }
-            if !permit.is_active() {
+            .await;
+            if advertised != Some(true) {
                 return Err(fail_prepared(
                     prepared,
-                    CallSetupFailureReason::NotAuthorized,
+                    CallSetupFailureReason::MembershipCheckFailed,
                     reply,
-                    forbidden_iq_error("resource binding changed during terminal call cleanup"),
+                    service_unavailable_iq_error(
+                        "restart Muji preparation before retrying the call",
+                    ),
                 ));
             }
-            let (current_domain, current_policy) = match manager.current_owner_policy(&call_id) {
-                Ok(policy) => policy,
-                Err(_) => {
-                    return Err(fail_prepared(
-                        prepared,
-                        CallSetupFailureReason::MediaPreparationFailed,
-                        reply,
-                        service_unavailable_iq_error("call policy unavailable; please retry"),
-                    ))
-                }
-            };
-            let policy_ctx = ProtocolStanzaContext {
-                domain: current_domain.as_str(),
-                calls: &current_policy,
-                ..ctx
-            };
-            if let Some(denial) = prepared.policy_denial(&policy_ctx, false) {
-                return Ok(BoundPublication {
-                    events: prepared.reject_policy(denial),
-                    registration: None,
-                    capabilities: ctx.media_capabilities,
-                    muji_completion: None,
-                    muji_binding: None,
-                });
-            }
-            admission = manager.admit(&call_id, true).await;
+            Some(guard)
+        } else {
+            None
+        };
+        match existing_id {
+            Some(expected) => manager.admit_exact(&call_id, expected).await,
+            None => manager.admit(&call_id, allow_new).await,
         }
-    }
+    };
+    // Terminal cleanup belongs before the XEP-0272 preparing/active
+    // advertisement. Never consume it here: a predecessor which ended
+    // between that advertisement and Jingle initiation would otherwise
+    // erase the sender's presence and still return a successor token.
     let binding = match admission {
         Ok(binding) => binding,
         Err(error) => {

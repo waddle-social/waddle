@@ -56,6 +56,15 @@ or fails minting leaves an incumbent recoverable for a retry; a conservative
 provider-absence reaper handles abandoned bindings without canceling another
 participant's admission.
 
+For a reused MUC call name, owner-side terminal cleanup precedes the XEP-0272
+preparing and active-content advertisements (Steps 1 and 2). The room actor
+rechecks the durable terminal reservation in its mailbox turn, and thread
+registration is serialized with completion. Jingle never drives terminal
+cleanup after an advertisement; if the incumbent ends during preparation,
+restart the Muji sequence. A fresh successor requires the current occupant's
+active advertisement, even if a background sweep has already finished before
+its Jingle request arrives.
+
 Issued media tokens carry an immutable binding ID attribute. Provider
 observations must name the current exact binding; an authenticated matching
 participant observation records the room SID durably. The ordinary finish path

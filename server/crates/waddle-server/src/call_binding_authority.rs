@@ -18,7 +18,8 @@ use waddle_sfu::{
 
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
-    ProviderDescriptor, ProviderId, ProviderOperationKey, ProviderRecord, ProviderState,
+    ProviderDescriptor, ProviderId, ProviderOperationClaim, ProviderOperationKey, ProviderRecord,
+    ProviderState,
 };
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxError, CallTeardownOutboxStore,
@@ -560,6 +561,9 @@ impl CallBindingAuthority {
         // remote request did not execute. Leave its token for a later retry;
         // a successor cannot be admitted just because the retry time passes.
         if tokio::time::Instant::now() >= deadline {
+            // The future has not been polled: no provider request can
+            // have escaped. Do not retain a false uncertainty fence.
+            self.release_unstarted_operation(id, claim).await?;
             return Err(CallBindingAuthorityError::ProviderOperationTimeout);
         }
         let outcome = match tokio::time::timeout_at(deadline, executor.execute(intent)).await {
@@ -577,6 +581,21 @@ impl CallBindingAuthority {
             return Err(CallBindingAuthorityError::ProviderOperationBusy);
         }
         Ok(outcome)
+    }
+
+    /// Release a reservation only when its provider future was never
+    /// polled. A timeout after polling still requires quarantine.
+    async fn release_unstarted_operation(
+        &self,
+        binding_id: BindingId,
+        claim: ProviderOperationClaim,
+    ) -> Result<(), CallBindingAuthorityError> {
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let mut tx = self.db.begin_immediate().await?;
+        CallBindingStore::release_provider_operation(&mut tx, binding_id, claim, None).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The outbox has determined that this exact intent is no longer
@@ -721,66 +740,91 @@ impl CallBindingAuthority {
                 i64::try_from(pass_started.elapsed().as_millis()).unwrap_or(i64::MAX),
             )
         };
-        for candidate in self.store.due_bindings(now_ms).await? {
+        let candidates = {
+            let projection = self.projection.lock().await;
+            projection.ensure_attached()?;
+            self.store.due_bindings(now_ms).await?
+        };
+        for candidate in candidates {
             self.check_owner(&candidate.call_id)?;
             let deadline = tokio::time::Instant::now() + DRAIN_OPERATION_TIMEOUT;
-            let (binding, claim, executor, destroyed, participants) =
-                {
-                    let mut projection = self.projection.lock().await;
-                    projection.ensure_attached()?;
-                    let mut tx = self.db.begin_immediate().await?;
-                    CallBindingStore::begin_due_drain(&mut tx, candidate.id, now_ms).await?;
-                    let binding = CallBindingStore::binding_in(&mut tx, candidate.id)
-                        .await?
-                        .ok_or(CallBindingError::InvalidRecord)?;
-                    if binding.end.is_some() {
-                        tx.rollback().await?;
-                        self.release_projection(&binding, &mut projection);
-                        continue;
-                    }
-                    if binding.termination_requested_at_ms.is_none() {
-                        tx.rollback().await?;
-                        continue;
-                    }
-                    let claim = CallBindingStore::claim_provider_operation(
-                        &mut tx,
-                        candidate.id,
-                        ProviderOperationKey::Drain,
-                        attempt_now(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    let Some(claim) = claim else {
-                        continue;
-                    };
-                    self.project(&binding, &mut projection).await?;
-                    let executor = self
-                        .router
-                        .teardown_executors()
-                        .for_binding(&binding.call_id, binding.id);
-                    let destroyed =
-                        confirmed_destroyed.contains(&binding.id)
-                            && self.store.provider(binding.provider_id).await?.is_some_and(
-                                |record| matches!(record.state, ProviderState::Draining { .. }),
-                            );
-                    let participants = if matches!(
-                        CallRoomOwner::parse(binding.call_id.as_str()),
-                        Some(CallRoomOwner::Initiator(_))
-                    ) {
-                        self.router
-                            .bound_sfu(&binding.call_id, binding.id)
-                            .map(|sfu| sfu.service.participants_for_call(&binding.call_id))
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    (binding, claim, executor, destroyed, participants)
+            let (binding, claim, executor, destroyed, participants) = {
+                let mut projection = self.projection.lock().await;
+                projection.ensure_attached()?;
+                let mut tx = self.db.begin_immediate().await?;
+                CallBindingStore::begin_due_drain(&mut tx, candidate.id, now_ms).await?;
+                let binding = CallBindingStore::binding_in(&mut tx, candidate.id)
+                    .await?
+                    .ok_or(CallBindingError::InvalidRecord)?;
+                if binding.end.is_some() {
+                    tx.rollback().await?;
+                    self.release_projection(&binding, &mut projection);
+                    continue;
+                }
+                if binding.termination_requested_at_ms.is_none() {
+                    tx.rollback().await?;
+                    continue;
+                }
+                // Commit the irreversible drain fence independently
+                // of any provider operation. Missing credentials do
+                // not imply that a destructive request was issued.
+                tx.commit().await?;
+                self.project(&binding, &mut projection).await?;
+                let executor = self
+                    .router
+                    .teardown_executors()
+                    .for_binding(&binding.call_id, binding.id);
+                let mut tx = self.db.begin_immediate().await?;
+                // Another replica may have ended this incarnation
+                // while we projected its route.
+                let current = CallBindingStore::binding_in(&mut tx, binding.id)
+                    .await?
+                    .ok_or(CallBindingError::InvalidRecord)?;
+                if current.end.is_some() {
+                    tx.rollback().await?;
+                    self.release_projection(&binding, &mut projection);
+                    continue;
+                }
+                let destroyed = confirmed_destroyed.contains(&binding.id)
+                    && CallBindingStore::provider_draining_in(&mut tx, binding.provider_id).await?;
+                if (!destroyed && executor.is_none()) || tokio::time::Instant::now() >= deadline {
+                    tx.rollback().await?;
+                    summary.pending += 1;
+                    continue;
+                }
+                // The exact executor (or explicit absence attestation)
+                // exists. Only now reserve the potentially mutating
+                // operation before releasing the writer and projection.
+                let claim = CallBindingStore::claim_provider_operation(
+                    &mut tx,
+                    binding.id,
+                    ProviderOperationKey::Drain,
+                    attempt_now(),
+                )
+                .await?;
+                tx.commit().await?;
+                let Some(claim) = claim else {
+                    continue;
                 };
+                let participants = if matches!(
+                    CallRoomOwner::parse(binding.call_id.as_str()),
+                    Some(CallRoomOwner::Initiator(_))
+                ) {
+                    self.router
+                        .bound_sfu(&binding.call_id, binding.id)
+                        .map(|sfu| sfu.service.participants_for_call(&binding.call_id))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                (binding, claim, executor, destroyed, participants)
+            };
             summary.attempted += 1;
             let outcome = if destroyed {
                 Ok(Ok(TeardownExecution::Executed))
             } else if let Some(executor) = executor {
                 if tokio::time::Instant::now() >= deadline {
+                    self.release_unstarted_operation(binding.id, claim).await?;
                     summary.pending += 1;
                     continue;
                 }
@@ -790,9 +834,9 @@ impl CallBindingAuthority {
                 )
                 .await
             } else {
-                // There is no provider evidence on which to release an
-                // earlier uncertain claim. Preserve the reservation and
-                // allow its durable backoff to make other calls runnable.
+                // No provider future was polled. Any prior operation
+                // had already passed settlement before this claim.
+                self.release_unstarted_operation(binding.id, claim).await?;
                 summary.pending += 1;
                 continue;
             };
@@ -805,7 +849,13 @@ impl CallBindingAuthority {
                         && !CallBindingStore::provider_draining_in(&mut tx, binding.provider_id)
                             .await?
                     {
-                        tx.rollback().await?;
+                        // Attestation is no longer applicable; no RPC
+                        // was sent, so release this unstarted operation.
+                        CallBindingStore::release_provider_operation(
+                            &mut tx, binding.id, claim, None,
+                        )
+                        .await?;
+                        tx.commit().await?;
                         summary.pending += 1;
                         continue;
                     }
@@ -899,7 +949,12 @@ impl CallBindingAuthority {
         }
         let mut summary = MediaBindingReconcileSummary::default();
         let cutoff_ms = now_ms.saturating_sub(MEDIA_ABSENCE_GRACE_MS);
-        for candidate in self.store.active_bindings().await? {
+        let candidates = {
+            let projection = self.projection.lock().await;
+            projection.ensure_attached()?;
+            self.store.active_bindings().await?
+        };
+        for candidate in candidates {
             if candidate.termination_requested_at_ms.is_some() {
                 continue;
             }
@@ -933,7 +988,12 @@ impl CallBindingAuthority {
         // Reap a never-used admission only after any token minted at the
         // latest admission has expired, again after exact provider absence.
         let cutoff_ms = now_ms.saturating_sub(UNUSED_BINDING_GRACE_MS);
-        for candidate in self.store.absence_candidates_before(cutoff_ms).await? {
+        let candidates = {
+            let projection = self.projection.lock().await;
+            projection.ensure_attached()?;
+            self.store.absence_candidates_before(cutoff_ms).await?
+        };
+        for candidate in candidates {
             if let Some(terminal) = self
                 .end_after_provider_absence(&candidate, cutoff_ms, now_ms)
                 .await?

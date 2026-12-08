@@ -89,6 +89,38 @@ impl CallTeardownOutboxStore {
         Ok(intent_ids)
     }
 
+    /// The same durable reservation used for Jingle admission must first
+    /// admit the XEP-0272 advertisement. Query it inside the room actor's
+    /// mailbox turn, immediately before upserting non-empty Muji.
+    pub(crate) async fn terminal_muji_pending(
+        &self,
+        call_id: &CallId,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let connection = self.db.guard().await?;
+        let mut rows = connection
+            .query(
+                crate::call_binding::TERMINAL_MUJI_PENDING_SQL,
+                crate::db_params![call_id.as_str()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    /// Whether a new MUC media binding would reuse a terminal call name.
+    /// Initial/incumbent Jingle requests retain their compatibility path;
+    /// successors must prove an active advertisement after the terminal fence.
+    pub(crate) async fn has_terminal_binding(
+        &self,
+        call_id: &CallId,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let connection = self.db.guard().await?;
+        let mut rows = connection.query(
+            "SELECT 1 FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NOT NULL LIMIT 1",
+            crate::db_params![call_id.as_str()],
+        ).await?;
+        Ok(rows.next().await?.is_some())
+    }
+
     /// Append pure actor cleanup inside the same owning-tenant terminal
     /// transaction. The durable binding and the owed advertisement cleanup
     /// commit together, including forced drains where no webhook arrives.

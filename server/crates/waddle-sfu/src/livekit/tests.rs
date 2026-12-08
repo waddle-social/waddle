@@ -634,7 +634,7 @@ fn revoke_issued_token_reports_a_guarded_eject_intent() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-bounce-eject").expect("call id");
@@ -688,7 +688,7 @@ fn targeted_revocation_requeues_eject_when_the_holder_joins_late() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-bounce-late-join").expect("call id");
@@ -736,7 +736,7 @@ fn targeted_revocation_keeps_other_live_issuances_authorized() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-targeted-authorized").expect("call id");
@@ -927,7 +927,7 @@ fn observe_path_requeues_pending_revocation_eject_without_deadlocking() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-observe-pending-eject").expect("call id");
@@ -1407,7 +1407,7 @@ fn teardown_without_runtime_reports_typed_intents() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("r-no-runtime").expect("call id");
@@ -1436,7 +1436,7 @@ async fn failed_admin_effects_are_independently_reported() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("r-admin-fail").expect("call id");
     let alice = fixture_identity("alice");
@@ -1468,7 +1468,7 @@ async fn saturated_teardown_gate_reports_without_spawning_admin_work() {
     let mut sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     sfu.admin_permits = Arc::new(Semaphore::new(0));
     let call = CallId::try_new("r-saturated").expect("call id");
@@ -1498,7 +1498,7 @@ async fn teardown_burst_reserves_before_spawn_and_defers_excess_work() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let excess = 32;
     for index in 0..(ADMIN_CONCURRENCY + excess) {
@@ -1537,6 +1537,7 @@ async fn saturated_teardown_reports_use_one_supervised_persistence_task() {
             Box::pin(async move {
                 started.fetch_add(1, Ordering::SeqCst);
                 let _permit = gate.acquire().await.expect("report gate remains open");
+                crate::TeardownPersistenceOutcome::Persisted
             })
         }),
     );
@@ -1549,22 +1550,36 @@ async fn saturated_teardown_reports_use_one_supervised_persistence_task() {
         sfu.register_call_participant(&call, &alice);
         let _ = sfu.unregister_call_participant(&call, &alice, None);
     }
-    for _ in 0..100 {
-        if started.load(Ordering::SeqCst) == 1 {
-            break;
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while started.load(Ordering::SeqCst) != calls * 2 {
+            tokio::task::yield_now().await;
         }
-        tokio::task::yield_now().await;
+    })
+    .await
+    .expect("all distinct sinks begin without a shared reporter head-of-line block");
+    {
+        let state = sfu.teardown_reporter.state.lock().expect("reporter state");
+        assert!(state.running);
+        assert_eq!(state.unpersisted.len(), calls * 2);
     }
-    assert_eq!(started.load(Ordering::SeqCst), 1);
 
     gate.add_permits(calls * 2);
-    for _ in 0..100 {
-        if started.load(Ordering::SeqCst) == calls * 2 {
-            break;
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        loop {
+            if !sfu
+                .teardown_reporter
+                .state
+                .lock()
+                .expect("reporter state")
+                .running
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(started.load(Ordering::SeqCst), calls * 2);
+    })
+    .await
+    .expect("reporter settles every confirmed receipt");
 }
 
 #[tokio::test]
@@ -1794,7 +1809,7 @@ async fn inline_teardown_reports_participant_and_room_intents_before_admin_work_
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
         .with_teardown_failure_sink(Arc::new(move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         }));
     let call = CallId::try_new("r-inline-report-first").expect("call id");
     let alice = fixture_identity("alice");
@@ -2297,7 +2312,7 @@ fn unregister_requeues_eject_when_a_revoked_holder_rejoins_late() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("r-late-rejoin").expect("call id");
@@ -3209,7 +3224,7 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("r-adopted-empty-bucket").expect("call id");
@@ -3744,7 +3759,7 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             sink_values.lock().expect("sink lock").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("c-reconcile-rearm-eject").expect("call id");
@@ -4686,7 +4701,7 @@ fn occupancy_replacement_reports_the_displaced_participant_for_retry() {
     let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
         move |intent| {
             reported.lock().expect("reported intents").push(intent);
-            Box::pin(async {})
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
         },
     ));
     let call = CallId::try_new("displaced-retry@muc.waddle.social").expect("call");
