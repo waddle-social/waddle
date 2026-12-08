@@ -989,16 +989,6 @@ impl CallBindingManager {
     /// tenant database transaction, not only a process-local router lock.
     /// An end/rebind on another replica cannot overtake these events before
     /// they are committed and returned to signaling.
-    pub async fn publish<T: Send>(
-        &self,
-        call_id: &CallId,
-        binding_id: BindingId,
-        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send,
-    ) -> Result<Option<T>, CallBindingManagerError> {
-        self.publish_for_participants(call_id, binding_id, &[], &[], apply)
-            .await
-    }
-
     pub(crate) async fn publish_for_participants<T: Send>(
         &self,
         call_id: &CallId,

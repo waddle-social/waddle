@@ -77,7 +77,7 @@ pub(crate) enum RecheckedProviderAction {
 }
 
 enum RemovalPreparation {
-    Proceed,
+    Proceed(Option<ObservedCallSids>),
     Retry,
     Settled(TeardownExecution),
 }
@@ -769,12 +769,12 @@ impl CallBindingAuthority {
         // Keep an exact authorized removal decision durable before
         // sending an RPC: a provider webhook can arrive during the operation.
         let removal = matches!(&action, RecheckedProviderAction::RemoveParticipant);
-        if removal {
+        let audited_evidence = if removal {
             match self
                 .prepare_participant_removal(intent, intent_id, claim, &executor, deadline)
                 .await?
             {
-                RemovalPreparation::Proceed => {}
+                RemovalPreparation::Proceed(evidence) => evidence,
                 RemovalPreparation::Retry => {
                     // No provider mutation was attempted. Retry with fresh
                     // authorization; preserve any prior uncertainty marker.
@@ -783,7 +783,35 @@ impl CallBindingAuthority {
                 }
                 RemovalPreparation::Settled(outcome) => return Ok(outcome),
             }
-        }
+        } else {
+            None
+        };
+        // Carry the exact sampled media fences into execution. Never use
+        // a marker for one SID to authorize an identity-only removal of
+        // another SID. Keep the original logical occupancy generation for
+        // local authorization; the executor separately checks the signed
+        // provider generation from audited evidence.
+        let audited_intent = audited_evidence.as_ref().map(|evidence| {
+            let mut exact = intent.clone();
+            exact.room_sid = evidence.room_sid.clone();
+            match &mut exact.target {
+                TeardownTargetLite::Participant {
+                    participant_sid, ..
+                }
+                | TeardownTargetLite::DisplacedParticipant {
+                    participant_sid, ..
+                } => {
+                    *participant_sid = evidence.participant_sid.clone();
+                }
+                TeardownTargetLite::Room => {}
+            }
+            exact
+        });
+        let tightened_fence = audited_intent.as_ref().is_some_and(|exact| {
+            exact.room_sid != intent.room_sid
+                || exact.target != intent.target
+                || intent.occupant_session.is_none()
+        });
         // The durable marker may have taken the remainder of the RPC
         // budget. This is definitely unstarted, so clear the decision.
         if tokio::time::Instant::now() >= deadline {
@@ -792,9 +820,18 @@ impl CallBindingAuthority {
         }
         let outcome = match tokio::time::timeout_at(deadline, async {
             match action {
-                RecheckedProviderAction::Teardown
-                | RecheckedProviderAction::VoluntaryTeardown
-                | RecheckedProviderAction::RemoveParticipant => executor.execute(intent).await,
+                RecheckedProviderAction::Teardown | RecheckedProviderAction::VoluntaryTeardown => {
+                    executor.execute(intent).await
+                }
+                RecheckedProviderAction::RemoveParticipant => {
+                    if let (Some(exact), Some(evidence)) = (&audited_intent, &audited_evidence) {
+                        executor
+                            .execute_audited_removal(exact, intent, evidence)
+                            .await
+                    } else {
+                        executor.execute(intent).await
+                    }
+                }
                 RecheckedProviderAction::UpdateCapabilities(capabilities) => {
                     let TeardownTargetLite::Participant { identity, .. } = &intent.target else {
                         return Ok(TeardownExecution::StaleGeneration);
@@ -842,7 +879,16 @@ impl CallBindingAuthority {
             AuditTrailStore::clear_participant_removal(&mut tx, id, intent_id).await?;
         }
         tx.commit().await?;
-        Ok(outcome)
+        // An audit-only exact SID fence may have caught a replacement
+        // which the original logical eviction still needs to reauthorize.
+        // Clear the old marker above and retry instead of losing that job.
+        Ok(
+            if tightened_fence && outcome == TeardownExecution::StaleGeneration {
+                TeardownExecution::Occupied
+            } else {
+                outcome
+            },
+        )
     }
 
     /// A true removal of an audited participant requires exact, durable
@@ -886,7 +932,7 @@ impl CallBindingAuthority {
         if !before.has_admission_for(identity) {
             // No authenticated typed subject exists for a migrated token.
             // Never invent one, and retain the provider's existing fences.
-            return Ok(RemovalPreparation::Proceed);
+            return Ok(RemovalPreparation::Proceed(None));
         }
         if matches!(
             intent.target,
@@ -1070,7 +1116,7 @@ impl CallBindingAuthority {
                     return Ok(RemovalPreparation::Retry);
                 }
                 tx.commit().await?;
-                Ok(RemovalPreparation::Proceed)
+                Ok(RemovalPreparation::Proceed(Some(evidence)))
             }
             RemovalSample::Ambiguous => {
                 tx.rollback().await?;

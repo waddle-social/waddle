@@ -1029,7 +1029,18 @@ impl LiveKitTeardownExecutor {
         intent: &CallTeardownIntentLite,
         identity: &Identity,
         participant_sid: Option<&ParticipantSid>,
+        audit: Option<(&CallTeardownIntentLite, &ObservedCallSids)>,
     ) -> Result<TeardownExecution, SfuError> {
+        let (guard_intent, audited) = match audit {
+            Some((original, evidence)) => (original, Some(evidence)),
+            None => (intent, None),
+        };
+        let guard_participant_sid = match &guard_intent.target {
+            TeardownTargetLite::Participant {
+                participant_sid, ..
+            } => participant_sid.as_ref(),
+            _ => return Ok(TeardownExecution::StaleGeneration),
+        };
         let call_id = &intent.call_id;
         let generation = intent.generation;
         let room_sid = intent.room_sid.as_ref();
@@ -1048,8 +1059,8 @@ impl LiveKitTeardownExecutor {
         match self.guard(
             call_id,
             generation,
-            room_sid,
-            Some((identity, participant_sid)),
+            guard_intent.room_sid.as_ref(),
+            Some((identity, guard_participant_sid)),
             intent.occupant_session.is_some(),
         ) {
             TeardownGuard::Proceed => {}
@@ -1057,7 +1068,7 @@ impl LiveKitTeardownExecutor {
             TeardownGuard::Unresolved => return Ok(TeardownExecution::Occupied),
         }
         if let Some(fence) = participant_sid {
-            if participant_fence_unresolved_locally {
+            if participant_fence_unresolved_locally && audited.is_none() {
                 let occupancy = self.admin().room_occupancy(call_id).await?;
                 match occupancy
                     .waddle
@@ -1092,20 +1103,45 @@ impl LiveKitTeardownExecutor {
                 }
             }
         }
+        if let Some(evidence) = audited {
+            match self.live_room_sid(call_id).await? {
+                None => return Ok(TeardownExecution::Occupied),
+                Some(live) if evidence.room_sid.as_ref() != Some(&live) => {
+                    return Ok(TeardownExecution::StaleGeneration)
+                }
+                Some(_) => {}
+            }
+        }
         if intent.binding_id.is_some() {
             let occupancy = self.admin().room_occupancy(call_id).await?;
-            match occupancy
+            let mut matching = occupancy
                 .waddle
                 .iter()
-                .find(|live| &live.identity == identity)
-            {
-                None => return Ok(TeardownExecution::Executed),
+                .filter(|live| &live.identity == identity);
+            match matching.next() {
+                None => {
+                    return Ok(if audited.is_some() {
+                        TeardownExecution::Occupied
+                    } else {
+                        TeardownExecution::Executed
+                    })
+                }
+                Some(_) if audited.is_some() && matching.next().is_some() => {
+                    return Ok(TeardownExecution::Occupied)
+                }
                 Some(live) if live.binding_id != intent.binding_id => {
                     return Ok(TeardownExecution::StaleGeneration)
                 }
                 Some(live)
                     if participant_sid.is_some_and(|expected| {
                         live.participant_sid.as_ref() != Some(expected)
+                    }) =>
+                {
+                    return Ok(TeardownExecution::StaleGeneration)
+                }
+                Some(live)
+                    if audited.is_some_and(|evidence| {
+                        live.media_generation != evidence.media_generation
                     }) =>
                 {
                     return Ok(TeardownExecution::StaleGeneration)
@@ -1187,6 +1223,7 @@ impl LiveKitTeardownExecutor {
         intent: &CallTeardownIntentLite,
         identity: &Identity,
         participant_sid: Option<&ParticipantSid>,
+        audited: Option<&ObservedCallSids>,
     ) -> Result<TeardownExecution, SfuError> {
         let finish = |execution, reason: &'static str| {
             tracing::info!(
@@ -1202,7 +1239,16 @@ impl LiveKitTeardownExecutor {
         }
         if let Some(expected) = intent.room_sid.as_ref() {
             match self.live_room_sid(&intent.call_id).await? {
-                None => return finish(TeardownExecution::Executed, "room_absent"),
+                None => {
+                    return finish(
+                        if audited.is_some() {
+                            TeardownExecution::Occupied
+                        } else {
+                            TeardownExecution::Executed
+                        },
+                        "room_absent",
+                    )
+                }
                 Some(live) if &live != expected => {
                     return finish(TeardownExecution::StaleGeneration, "room_changed")
                 }
@@ -1211,20 +1257,33 @@ impl LiveKitTeardownExecutor {
         }
         let probe_started = Utc::now();
         let occupancy = self.admin().room_occupancy(&intent.call_id).await?;
-        let Some(live) = occupancy
+        let mut matching = occupancy
             .waddle
             .iter()
-            .find(|live| &live.identity == identity)
-        else {
-            return finish(TeardownExecution::Executed, "participant_absent");
+            .filter(|live| &live.identity == identity);
+        let Some(live) = matching.next() else {
+            return finish(
+                if audited.is_some() {
+                    TeardownExecution::Occupied
+                } else {
+                    TeardownExecution::Executed
+                },
+                "participant_absent",
+            );
         };
+        if audited.is_some() && matching.next().is_some() {
+            return finish(TeardownExecution::Occupied, "ambiguous_participant");
+        }
         if live.binding_id != intent.binding_id {
             return finish(
                 TeardownExecution::StaleGeneration,
                 "binding_unattributed_or_changed",
             );
         }
-        if intent.occupant_session.is_some() && live.media_generation != intent.occupant_session {
+        if audited.is_some_and(|evidence| live.media_generation != evidence.media_generation)
+            || (intent.occupant_session.is_some()
+                && live.media_generation != intent.occupant_session)
+        {
             // Unknown legacy media is deliberately outside the attributed
             // takeover contract. A missing tag never proves old authority.
             if live.media_generation.is_none() {
@@ -1343,14 +1402,14 @@ impl LiveKitTeardownExecutor {
                 identity,
                 participant_sid,
             } => {
-                self.retire_displaced_participant(intent, identity, participant_sid.as_ref())
+                self.retire_displaced_participant(intent, identity, participant_sid.as_ref(), None)
                     .await
             }
             TeardownTargetLite::Participant {
                 identity,
                 participant_sid,
             } => {
-                self.remove_participant(intent, identity, participant_sid.as_ref())
+                self.remove_participant(intent, identity, participant_sid.as_ref(), None)
                     .await
             }
             TeardownTargetLite::Room => {
@@ -1363,6 +1422,86 @@ impl LiveKitTeardownExecutor {
                 )
                 .await
             }
+        }
+    }
+
+    /// Execute an audited participant removal with the exact room, SID and
+    /// signed media generation sampled by the durable removal decision.
+    /// Ordinary voluntary retirement keeps its existing provider semantics.
+    pub async fn execute_audited_removal(
+        &self,
+        intent: &CallTeardownIntentLite,
+        original: &CallTeardownIntentLite,
+        evidence: &ObservedCallSids,
+    ) -> Result<TeardownExecution, SfuError> {
+        // Use the exact cloned intent for provider checks, but retain the
+        // original local authorization fences. A missing local SID after
+        // restart must not invalidate an otherwise exact provider proof.
+        if original
+            .room_sid
+            .as_ref()
+            .is_some_and(|sid| evidence.room_sid.as_ref() != Some(sid))
+            || original
+                .occupant_session
+                .is_some_and(|generation| evidence.media_generation != Some(generation))
+        {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        let mut expected = original.clone();
+        expected.room_sid = evidence.room_sid.clone();
+        match &mut expected.target {
+            TeardownTargetLite::Participant {
+                participant_sid, ..
+            }
+            | TeardownTargetLite::DisplacedParticipant {
+                participant_sid, ..
+            } => {
+                if participant_sid
+                    .as_ref()
+                    .is_some_and(|sid| evidence.participant_sid.as_ref() != Some(sid))
+                {
+                    return Ok(TeardownExecution::StaleGeneration);
+                }
+                *participant_sid = evidence.participant_sid.clone();
+            }
+            TeardownTargetLite::Room => return Ok(TeardownExecution::StaleGeneration),
+        }
+        if &expected != intent
+            || !self.binding_matches(&intent.call_id, intent.binding_id)
+            || evidence.binding_id.is_none()
+            || evidence.binding_id != intent.binding_id
+            || evidence.room_sid.is_none()
+            || evidence.room_sid != intent.room_sid
+            || evidence.participant_sid.is_none()
+        {
+            return Ok(TeardownExecution::StaleGeneration);
+        }
+        match &intent.target {
+            TeardownTargetLite::Participant {
+                identity,
+                participant_sid,
+            } if participant_sid == &evidence.participant_sid => {
+                self.remove_participant(
+                    intent,
+                    identity,
+                    participant_sid.as_ref(),
+                    Some((original, evidence)),
+                )
+                .await
+            }
+            TeardownTargetLite::DisplacedParticipant {
+                identity,
+                participant_sid,
+            } if participant_sid == &evidence.participant_sid => {
+                self.retire_displaced_participant(
+                    intent,
+                    identity,
+                    participant_sid.as_ref(),
+                    Some(evidence),
+                )
+                .await
+            }
+            _ => Ok(TeardownExecution::StaleGeneration),
         }
     }
 

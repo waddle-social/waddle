@@ -90,6 +90,7 @@ struct DrainAdminState {
     fail_next: bool,
     binding_id: Option<CallBindingId>,
     participant_sid: Option<ParticipantSid>,
+    replacement_after_occupancy: Option<ParticipantSid>,
 }
 
 impl DrainAdmin {
@@ -102,6 +103,7 @@ impl DrainAdmin {
                 fail_next,
                 binding_id: None,
                 participant_sid: None,
+                replacement_after_occupancy: None,
             }),
             delete_gate: Mutex::new(None),
             failed_remove_gate: Mutex::new(None),
@@ -138,6 +140,13 @@ impl DrainAdmin {
 
     fn set_participant_sid(&self, sid: ParticipantSid) {
         self.state.lock().expect("admin state").participant_sid = Some(sid);
+    }
+
+    fn replace_after_next_occupancy(&self, sid: ParticipantSid) {
+        self.state
+            .lock()
+            .expect("admin state")
+            .replacement_after_occupancy = Some(sid);
     }
 
     fn participant_departed(&self) {
@@ -214,7 +223,7 @@ impl LiveKitAdmin for DrainAdmin {
 
     fn room_occupancy<'a>(&'a self, room: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async move {
-            let state = self.state.lock().expect("admin state");
+            let mut state = self.state.lock().expect("admin state");
             let present = state.room.as_ref() == Some(room);
             let waddle = if present && state.binding_id.is_some() {
                 vec![LiveParticipant {
@@ -226,14 +235,18 @@ impl LiveKitAdmin for DrainAdmin {
             } else {
                 Vec::new()
             };
-            Ok(RoomOccupancy {
+            let snapshot = RoomOccupancy {
                 waddle,
                 foreign: if present && state.binding_id.is_none() {
                     1
                 } else {
                     0
                 },
-            })
+            };
+            if let Some(replacement) = state.replacement_after_occupancy.take() {
+                state.participant_sid = Some(replacement);
+            }
+            Ok(snapshot)
         })
     }
 }
@@ -872,6 +885,121 @@ async fn explicit_removal_retries_ambiguous_media_then_recovers_missed_join_befo
         .expect("binding")
         .observed_room_sid
         .is_some());
+}
+
+#[tokio::test]
+async fn audited_identity_removal_retries_if_provider_replaces_sampled_sid_before_execution() {
+    let db = Database::in_memory("binding-audit-removal-sid-race")
+        .await
+        .expect("db");
+    let room = call("alice@example.test::direct-session");
+    let admin = Arc::new(DrainAdmin::new(room.clone(), false));
+    let (descriptor, service) =
+        provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
+    let owner = authority(
+        db.clone(),
+        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+    );
+    owner
+        .select_current(Some((&descriptor, service)), 10, 50)
+        .await
+        .expect("select");
+    let admission = alice_direct_admission();
+    let binding = owner
+        .bind_authorized_with_actor(
+            &room,
+            11,
+            std::slice::from_ref(&admission.identity),
+            &AuditActor::Participant(admission.subject.clone()),
+        )
+        .await
+        .expect("start");
+    owner
+        .publish_for_participants_with_subjects(
+            &room,
+            binding.id,
+            12,
+            std::slice::from_ref(&admission.identity),
+            std::slice::from_ref(&admission),
+            || Some(()),
+        )
+        .await
+        .expect("publish")
+        .expect("publication");
+    let old_sid = ParticipantSid::try_new("old-sampled-sid").expect("old SID");
+    let new_sid = ParticipantSid::try_new("new-provider-sid").expect("new SID");
+    let room_sid = RoomSid::try_new("room-sid").expect("room SID");
+    admin.attribute_to(binding.id);
+    admin.set_participant_sid(old_sid.clone());
+    admin.replace_after_next_occupancy(new_sid);
+    let intent = CallTeardownIntentLite {
+        call_id: room.clone(),
+        binding_id: Some(binding.id),
+        target: TeardownTargetLite::Participant {
+            identity: admission.identity.clone(),
+            participant_sid: None,
+        },
+        generation: None,
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let intent_id = persist_intent(&db, &intent).await;
+    assert_eq!(
+        owner
+            .execute_removal_for_intent(&intent, &intent_id)
+            .await
+            .expect("retry current identity authorization"),
+        TeardownExecution::Occupied
+    );
+    assert_eq!(
+        admin.remove_attempts(),
+        0,
+        "the successor's media must not be removed"
+    );
+    let store = AuditTrailStore::new(db);
+    assert_eq!(store.read_call_lifecycle(10).await.expect("audit").len(), 2);
+    let observed_old = ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(room_sid),
+        participant_sid: Some(old_sid),
+        media_generation: None,
+        observed_event_at: None,
+    };
+    assert_eq!(
+        owner
+            .observe_participant_left(
+                &room,
+                binding.id,
+                &admission.identity,
+                &observed_old,
+                chrono::Utc::now().timestamp_millis(),
+                ParticipantLeaveReason::Left,
+            )
+            .await
+            .expect("old voluntary departure after stale removal"),
+        ParticipantObservation::Applied
+    );
+    let records = store.read_call_lifecycle(10).await.expect("audit");
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().any(|record| matches!(
+        record.event(),
+        CallAuditEvent::ParticipantLeft {
+            reason: ParticipantLeaveReason::Left,
+            ..
+        }
+    )));
+    assert!(
+        !records.iter().any(|record| matches!(
+            record.event(),
+            CallAuditEvent::ParticipantLeft {
+                reason: ParticipantLeaveReason::Removed,
+                ..
+            }
+        )),
+        "a stale removal must clear its marker and cannot fabricate Removed"
+    );
 }
 
 #[tokio::test]
