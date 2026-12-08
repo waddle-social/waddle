@@ -1,6 +1,8 @@
 //! Publishing a Space's avatar and banner (XEP-0503 0.3.0). The host uploads
 //! the image through an XEP-0363 slot first and passes what it uploaded.
 
+use jid::BareJid;
+use waddle_xmpp_client::discovery::{DiscoveryExt, SpaceNode};
 use waddle_xmpp_client::space_images::{
     build_space_image_publish_iq, build_space_image_retract_iq, SpaceImageInfo, SpaceImageKind,
 };
@@ -22,6 +24,14 @@ impl From<WaddleSpaceImageKind> for SpaceImageKind {
             WaddleSpaceImageKind::Banner => Self::Banner,
         }
     }
+}
+
+/// The avatar and banner a Space published, each only when it is an `https:`
+/// URL on the Space's own server.
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq, Eq)]
+pub struct WaddleSpaceImages {
+    pub avatar_url: Option<String>,
+    pub banner_url: Option<String>,
 }
 
 /// An uploaded image to publish as a Space's avatar or banner.
@@ -65,6 +75,30 @@ impl WaddleClient {
             .await
             .map(|_| ())
             .map_err(|error| client_error_to_waddle(&error))
+    }
+
+    /// Read the avatar and banner of the Space `node` on the Spaces service
+    /// `service`, on this server or another. Nothing is fetched here: the
+    /// URLs come back for the host to load, and only those on the Space's
+    /// own server survive.
+    pub async fn space_images(
+        &self,
+        service: String,
+        node: String,
+    ) -> Result<WaddleSpaceImages, WaddleError> {
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        let service: BareJid = service.parse().map_err(|_| WaddleError::InvalidJid)?;
+        let images = handle
+            .discover_space_images(
+                &service,
+                &SpaceNode::try_new(node).ok_or(WaddleError::InvalidArgument)?,
+            )
+            .await
+            .map_err(|error| client_error_to_waddle(&error))?;
+        Ok(WaddleSpaceImages {
+            avatar_url: images.avatar_url,
+            banner_url: images.banner_url,
+        })
     }
 
     /// Remove the avatar or banner of the Space `node` on `service`.
