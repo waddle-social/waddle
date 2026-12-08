@@ -560,6 +560,78 @@ fn authorize_resource(
     Ok(intents)
 }
 
+enum PinVerdict {
+    NotPin,
+    Matches,
+    Mismatch,
+}
+
+fn pin_mutation_verdict(
+    envelope: &crate::ingress_substrate::MessageEnvelope,
+    intents: &[IngressEffectIntent],
+    stanza_id: &waddle_xmpp_core::xep0359::StanzaId,
+    message: &xmpp_parsers::message::Message,
+) -> Result<PinVerdict, IngressUowError> {
+    let mut pin_owned = false;
+    for intent in intents {
+        let IngressEffectIntent::DmPinMutation {
+            pair,
+            target_stanza_id,
+            action,
+        } = intent
+        else {
+            continue;
+        };
+        pin_owned = true;
+        let mutation = DmPinMutation {
+            pair: DmPairKey::new(pair.0.clone(), pair.1.clone()),
+            target_stanza_id: target_stanza_id.clone(),
+            action: action.clone(),
+        };
+        let expected =
+            crate::server::routes::websocket::handlers::message::dm_pin::recorded_pin_message(
+                envelope, &mutation, stanza_id,
+            )?;
+        if expected == *message {
+            return Ok(PinVerdict::Matches);
+        }
+    }
+    Ok(if pin_owned {
+        PinVerdict::Mismatch
+    } else {
+        PinVerdict::NotPin
+    })
+}
+
+fn rebuilt_recipient_copy_matches(
+    envelope: &crate::ingress_substrate::MessageEnvelope,
+    intents: &[IngressEffectIntent],
+    target: &FullJid,
+    message: &xmpp_parsers::message::Message,
+) -> bool {
+    let mut expected = envelope.message().clone();
+    let recipient = target.to_bare();
+    super::recorded::withhold_sender_archive_stamp(&mut expected, &recipient);
+    let mut archived_recipient = false;
+    for intent in intents {
+        if let IngressEffectIntent::ArchiveAuthoritative {
+            archive, stanza_id, ..
+        } = intent
+        {
+            if *archive == recipient {
+                archived_recipient = true;
+                waddle_xmpp_core::xep0359::add_stanza_id(&mut expected, stanza_id);
+            }
+        }
+    }
+    super::append_authority::recipient_copy_matches(
+        &expected,
+        message,
+        &recipient,
+        archived_recipient,
+    )
+}
+
 fn authorize_direct_stanza(
     tx: &mut WriteTransaction<'_, '_>,
     context: &SmIngressAppendContext,
@@ -607,32 +679,10 @@ fn authorize_direct_stanza(
         };
     }
     if let waddle_xmpp::ingress::EffectMessageIdentity::StanzaId(stanza_id) = route_identity {
-        let mut pin_owned = false;
-        for intent in intents {
-            let IngressEffectIntent::DmPinMutation {
-                pair,
-                target_stanza_id,
-                action,
-            } = intent
-            else {
-                continue;
-            };
-            pin_owned = true;
-            let mutation = DmPinMutation {
-                pair: DmPairKey::new(pair.0.clone(), pair.1.clone()),
-                target_stanza_id: target_stanza_id.clone(),
-                action: action.clone(),
-            };
-            let expected =
-                crate::server::routes::websocket::handlers::message::dm_pin::recorded_pin_message(
-                    &envelope, &mutation, stanza_id,
-                )?;
-            if expected == *message {
-                return Ok(());
-            }
-        }
-        if pin_owned {
-            return Err(IngressUowError::EffectIntentConflict);
+        match pin_mutation_verdict(&envelope, intents, stanza_id, message)? {
+            PinVerdict::NotPin => {}
+            PinVerdict::Matches => return Ok(()),
+            PinVerdict::Mismatch => return Err(IngressUowError::EffectIntentConflict),
         }
     }
     if !message.to.as_ref().is_some_and(|to| {
@@ -642,27 +692,7 @@ fn authorize_direct_stanza(
         return Err(IngressUowError::EffectIntentConflict);
     }
     if super::recovery_rebuild::rebuildable_direct_route(&envelope, intents, intent) {
-        let mut expected = envelope.message().clone();
-        let recipient = target.to_bare();
-        super::recorded::withhold_sender_archive_stamp(&mut expected, &recipient);
-        let mut archived_recipient = false;
-        for intent in intents {
-            if let IngressEffectIntent::ArchiveAuthoritative {
-                archive, stanza_id, ..
-            } = intent
-            {
-                if *archive == recipient {
-                    archived_recipient = true;
-                    waddle_xmpp_core::xep0359::add_stanza_id(&mut expected, stanza_id);
-                }
-            }
-        }
-        if !super::append_authority::recipient_copy_matches(
-            &expected,
-            message,
-            &recipient,
-            archived_recipient,
-        ) {
+        if !rebuilt_recipient_copy_matches(&envelope, intents, target, message) {
             return Err(IngressUowError::EffectIntentConflict);
         }
     } else if matches!(

@@ -11,7 +11,7 @@ use waddle_server::ingress_uow::{
     DbRetryClass, IngressUnitOfWork, IngressUowError, IngressWrite, Settle,
 };
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
-use waddle_xmpp::telemetry::test_support::{self, MetricsTestGuard};
+use waddle_xmpp::telemetry::test_support;
 
 /// The label of the line this is called on.
 #[track_caller]
@@ -27,14 +27,7 @@ async fn ingress_transaction_is_labelled_with_its_outer_caller() {
     let db = Database::from_config("writer-metrics", &config)
         .await
         .expect("database");
-    let lineage_config = LineageConfig {
-        deployment_uuid: Some(lineage::DeploymentUuid(uuid::Uuid::new_v4())),
-        action: None,
-    };
-    lineage::enroll(&db, &lineage_config)
-        .await
-        .expect("lineage");
-    let uow = IngressUnitOfWork::open(db, lineage_config).expect("uow");
+    let uow = enrolled_uow(db).await;
     let bounds = (Duration::from_millis(100), Duration::from_millis(250));
 
     let (site, tx) = (here(), uow.begin_with_timeouts(bounds.0, bounds.1).await);
@@ -63,6 +56,18 @@ async fn ingress_transaction_is_labelled_with_its_outer_caller() {
     panic!("no writer hold sample for {site}");
 }
 
+/// A unit of work over `db` after enrolling a fresh deployment lineage.
+async fn enrolled_uow(db: Database) -> IngressUnitOfWork {
+    let lineage_config = LineageConfig {
+        deployment_uuid: Some(lineage::DeploymentUuid(uuid::Uuid::new_v4())),
+        action: None,
+    };
+    lineage::enroll(&db, &lineage_config)
+        .await
+        .expect("lineage");
+    IngressUnitOfWork::open(db, lineage_config).expect("uow")
+}
+
 /// A durable database, so the command attests its lineage, with a scratch
 /// table the commands write to.
 async fn durable_uow(name: &str) -> (tempfile::TempDir, Database, IngressUnitOfWork) {
@@ -71,13 +76,7 @@ async fn durable_uow(name: &str) -> (tempfile::TempDir, Database, IngressUnitOfW
     let db = Database::from_config(name, &DatabaseConfig::new(path.to_string_lossy()))
         .await
         .expect("database");
-    let lineage_config = LineageConfig {
-        deployment_uuid: Some(lineage::DeploymentUuid(uuid::Uuid::new_v4())),
-        action: None,
-    };
-    lineage::enroll(&db, &lineage_config)
-        .await
-        .expect("lineage");
+    let uow = enrolled_uow(db.clone()).await;
     db.guard()
         .await
         .expect("guard")
@@ -87,7 +86,6 @@ async fn durable_uow(name: &str) -> (tempfile::TempDir, Database, IngressUnitOfW
         )
         .await
         .expect("table");
-    let uow = IngressUnitOfWork::open(db.clone(), lineage_config).expect("uow");
     (directory, db, uow)
 }
 
@@ -105,24 +103,6 @@ async fn row_count(db: &Database) -> i64 {
         .expect("row")
         .get::<i64>(0)
         .expect("decode")
-}
-
-async fn hold_count(guard: &MetricsTestGuard, site: &str, outcome: &str) -> u64 {
-    for _ in 0..200 {
-        let found = guard.histogram_count(
-            "waddle.db.writer.hold",
-            &[("site", site), ("outcome", outcome)],
-        );
-        if let Some(count) = found.filter(|count| *count > 0) {
-            return count;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    0
-}
-
-fn statements(guard: &MetricsTestGuard, site: &str) -> Option<f64> {
-    guard.histogram_sum("waddle.db.tx.statements", &[("site", site)])
 }
 
 const COMMAND_WAIT: Duration = Duration::from_secs(1);
@@ -148,10 +128,10 @@ async fn write_command_is_one_write_transaction_at_its_caller() {
         "label names the caller of the command: {site}"
     );
 
-    assert_eq!(hold_count(&guard, site, "commit").await, 1);
+    assert_eq!(guard.writer_hold_count(site, "commit").await, 1);
     // The epoch lock, the lineage row-shape and row reads, and the two inserts:
     // the entry's statements run inside the same transaction as the command's.
-    assert_eq!(statements(&guard, site), Some(5.0));
+    assert_eq!(guard.writer_statements(site), Some(5.0));
     assert_eq!(row_count(&db).await, 2);
 }
 
@@ -180,8 +160,8 @@ async fn a_private_in_memory_command_locks_the_epoch_but_attests_no_lineage() {
     })
     .await
     .expect("command");
-    assert_eq!(hold_count(&guard, site.label(), "commit").await, 1);
-    assert_eq!(statements(&guard, site.label()), Some(1.0));
+    assert_eq!(guard.writer_hold_count(site.label(), "commit").await, 1);
+    assert_eq!(guard.writer_statements(site.label()), Some(1.0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -200,7 +180,7 @@ async fn an_err_rolls_the_command_back() {
         .await;
     assert!(matches!(result, Err(IngressUowError::EffectIntentConflict)));
     assert_eq!(row_count(&db).await, 0, "the insert rolled back");
-    assert_eq!(hold_count(&guard, site.label(), "rollback").await, 1);
+    assert_eq!(guard.writer_hold_count(site.label(), "rollback").await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -253,7 +233,7 @@ async fn a_rollback_settle_returns_its_value_without_committing() {
         .expect("command");
     assert_eq!(value, "refused");
     assert_eq!(row_count(&db).await, 0);
-    assert_eq!(hold_count(&guard, site.label(), "rollback").await, 1);
+    assert_eq!(guard.writer_hold_count(site.label(), "rollback").await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -324,8 +304,8 @@ async fn an_unsupported_epoch_refuses_before_the_command_runs() {
         Err(IngressUowError::EpochUnsupported { .. })
     ));
     assert!(!ran.load(Ordering::SeqCst));
-    assert_eq!(hold_count(&guard, site.label(), "rollback").await, 1);
-    assert_eq!(statements(&guard, site.label()), Some(1.0));
+    assert_eq!(guard.writer_hold_count(site.label(), "rollback").await, 1);
+    assert_eq!(guard.writer_statements(site.label()), Some(1.0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -350,7 +330,7 @@ async fn a_missing_lineage_refuses_before_the_command_runs() {
         .await;
     assert!(matches!(result, Err(IngressUowError::Lineage(_))));
     assert!(!ran.load(Ordering::SeqCst));
-    assert_eq!(hold_count(&guard, site.label(), "rollback").await, 1);
+    assert_eq!(guard.writer_hold_count(site.label(), "rollback").await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

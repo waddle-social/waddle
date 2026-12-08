@@ -8,7 +8,7 @@ use jid::FullJid;
 use waddle_xmpp::ingress::EffectMessageIdentity;
 use waddle_xmpp::ownership::NodeIdentity;
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
-use waddle_xmpp::telemetry::test_support::{self, MetricsTestGuard};
+use waddle_xmpp::telemetry::test_support;
 use waddle_xmpp::Stanza;
 
 use super::{
@@ -155,24 +155,6 @@ impl<'a> Steps<'a> {
     }
 }
 
-async fn hold_count(guard: &MetricsTestGuard, site: &str, outcome: &str) -> u64 {
-    for _ in 0..200 {
-        let found = guard.histogram_count(
-            "waddle.db.writer.hold",
-            &[("site", site), ("outcome", outcome)],
-        );
-        if let Some(count) = found.filter(|count| *count > 0) {
-            return count;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    0
-}
-
-fn statements(guard: &MetricsTestGuard, site: &str) -> Option<f64> {
-    guard.histogram_sum("waddle.db.tx.statements", &[("site", site)])
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claim_start_and_settle_are_each_one_write_transaction_at_their_site() {
     let guard = test_support::acquire().await;
@@ -195,16 +177,16 @@ async fn claim_start_and_settle_are_each_one_write_transaction_at_their_site() {
             site.starts_with("server/src/ingress/live_delivery_command_tests.rs:"),
             "{site}"
         );
-        assert_eq!(hold_count(&guard, site, "commit").await, 1);
+        assert_eq!(guard.writer_hold_count(site, "commit").await, 1);
     }
     // Claim: authorize (intents 2, envelope 1, archive positions 1), envelope 1,
     // direct-stanza envelope 1, status (custody 2, receipt 1, progress 2,
     // carbon receipt 1, attempt 2), claim (attempt 2, upsert 1).
-    assert_eq!(statements(&guard, claim_site), Some(ENTRY + 17.0));
+    assert_eq!(guard.writer_statements(claim_site), Some(ENTRY + 17.0));
     // Start: authorize 4, accepted status 6, lock and start 2.
-    assert_eq!(statements(&guard, start_site), Some(ENTRY + 12.0));
+    assert_eq!(guard.writer_statements(start_site), Some(ENTRY + 12.0));
     // Settle: lock and complete.
-    assert_eq!(statements(&guard, settle_site), Some(ENTRY + 2.0));
+    assert_eq!(guard.writer_statements(settle_site), Some(ENTRY + 2.0));
     assert_eq!(steps.attempt_state().await, Some(2));
     fixture.close().await;
 }
@@ -228,9 +210,9 @@ async fn status_is_one_write_transaction_and_reports_what_the_steps_recorded() {
         steps.status().await.expect("status"),
         Some(FullJidDeliveryOutcome::Delivered)
     );
-    assert_eq!(hold_count(&guard, site, "commit").await, 1);
+    assert_eq!(guard.writer_hold_count(site, "commit").await, 1);
     // Authorize 4, accepted status 6, attempt status 2.
-    assert_eq!(statements(&guard, site), Some(ENTRY + 12.0));
+    assert_eq!(guard.writer_statements(site), Some(ENTRY + 12.0));
     fixture.close().await;
 }
 
@@ -270,13 +252,13 @@ async fn an_unauthorized_claim_or_a_stopped_authority_rolls_the_claim_back() {
     };
     let (site, result) = (here(), steps.claim(&stopped).await);
     assert!(matches!(result, Err(IngressUowError::AuthorityStopped)));
-    assert_eq!(hold_count(&guard, site, "rollback").await, 1);
+    assert_eq!(guard.writer_hold_count(site, "rollback").await, 1);
     assert_eq!(fixture.count("ingress_send_attempts").await, 0);
 
     steps.context.receipt.semantic_identity_hash = [42; 32];
     let (site, result) = (here(), steps.claim(&open()).await);
     assert!(matches!(result, Err(IngressUowError::EffectIntentConflict)));
-    assert_eq!(hold_count(&guard, site, "rollback").await, 1);
+    assert_eq!(guard.writer_hold_count(site, "rollback").await, 1);
     assert_eq!(fixture.count("ingress_send_attempts").await, 0);
     fixture.close().await;
 }
@@ -296,7 +278,7 @@ async fn a_lost_lease_refuses_the_start_and_the_settlement_without_writing() {
     // rolls back, as it did when the caller dropped it.
     let (site, started) = (here(), steps.start(&lease).await);
     assert!(matches!(started, Ok(Started::Refused)));
-    assert_eq!(hold_count(&guard, site, "rollback").await, 1);
+    assert_eq!(guard.writer_hold_count(site, "rollback").await, 1);
 
     for delivered in [true, false] {
         let result = steps.settle(&lease, delivered).await;

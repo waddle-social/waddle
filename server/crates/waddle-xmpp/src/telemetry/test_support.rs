@@ -277,6 +277,29 @@ pub struct MetricsTestGuard {
 }
 
 impl MetricsTestGuard {
+    /// Samples recorded in `waddle.db.writer.hold` for a writer site and
+    /// outcome, waiting up to two seconds for the exporter. Zero when none
+    /// arrive.
+    pub async fn writer_hold_count(&self, site: &str, outcome: &str) -> u64 {
+        for _ in 0..200 {
+            let found = self.histogram_count(
+                "waddle.db.writer.hold",
+                &[("site", site), ("outcome", outcome)],
+            );
+            if let Some(count) = found.filter(|count| *count > 0) {
+                return count;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        0
+    }
+
+    /// Statements the writer transaction at `site` ran
+    /// (`waddle.db.tx.statements`).
+    pub fn writer_statements(&self, site: &str) -> Option<f64> {
+        self.histogram_sum("waddle.db.tx.statements", &[("site", site)])
+    }
+
     /// Clone the process-wide provider for testing provider lifecycle helpers.
     pub fn provider(&self) -> SdkMeterProvider {
         pipeline().provider.clone()
