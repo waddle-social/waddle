@@ -466,17 +466,13 @@ impl PendingMembersOnlyEnforcement {
                 .await
             {
                 Ok(applied) => {
-                    super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
-                        super::super::super::muc_call_sfu::existing_sfu_for_room_with_manager(
-                            binding_manager.as_ref(),
-                            sfu.as_ref(),
-                            &room_jid,
-                        )
-                        .await
-                        .as_ref(),
+                    super::super::super::muc_call_sfu::converge_members_only_sweep(
+                        binding_manager.as_ref(),
+                        sfu.as_ref(),
                         &room_jid,
                         &applied,
-                    );
+                    )
+                    .await;
                     if let Some(reservation) = applied.outbox_reservation.as_ref() {
                         arm_supervisor.arm(reservation.clone());
                     } else {
@@ -499,17 +495,13 @@ impl PendingMembersOnlyEnforcement {
             PendingMembersOnlyEnforcementRequest::Unmanaged => {
                 match actor.ask(EnforceMembersOnly).await {
                     Ok(applied) => {
-                        super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
-                            super::super::super::muc_call_sfu::existing_sfu_for_room_with_manager(
-                                binding_manager.as_ref(),
-                                sfu.as_ref(),
-                                &room_jid,
-                            )
-                            .await
-                            .as_ref(),
+                        super::super::super::muc_call_sfu::converge_members_only_sweep(
+                            binding_manager.as_ref(),
+                            sfu.as_ref(),
                             &room_jid,
                             &applied,
-                        );
+                        )
+                        .await;
                         for (recipient, presence) in applied.presence_updates {
                             let _ = connections.try_send_to(&recipient, Stanza::Presence(presence));
                         }
@@ -1103,13 +1095,13 @@ async fn apply_muc_owner_config_form(
             config_reservation.clear_members_only_enforcement();
             let applied = enforcement
                 .map_err(|error| format!("members-only enforcement failed: {error:?}"))?;
-            super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
-                super::super::super::muc_call_sfu::existing_sfu_for_room(state, room_jid)
-                    .await
-                    .as_ref(),
+            super::super::super::muc_call_sfu::converge_members_only_sweep(
+                state.deps.app_state.call_binding_manager(),
+                state.deps.protocol.sfu.as_ref(),
                 room_jid,
                 &applied,
-            );
+            )
+            .await;
             for (recipient, presence) in applied.presence_updates {
                 crate::server::routes::websocket::handlers::presence::route_room_presence_to_occupant(
                     state,
@@ -1243,13 +1235,13 @@ async fn apply_muc_owner_config_form(
         if applied.outbox_reservation.is_some() {
             let _ = config_reservation.replace(applied.outbox_reservation.clone());
         }
-        super::super::super::muc_call_sfu::converge_members_only_sweep_via_sfu(
-            super::super::super::muc_call_sfu::existing_sfu_for_room(state, room_jid)
-                .await
-                .as_ref(),
+        super::super::super::muc_call_sfu::converge_members_only_sweep(
+            state.deps.app_state.call_binding_manager(),
+            state.deps.protocol.sfu.as_ref(),
             room_jid,
             &applied,
-        );
+        )
+        .await;
         if applied.outbox_reservation.is_none() {
             for (recipient, presence) in applied.presence_updates {
                 crate::server::routes::websocket::handlers::presence::route_room_presence_to_occupant(

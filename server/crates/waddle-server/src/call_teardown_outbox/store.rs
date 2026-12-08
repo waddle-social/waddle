@@ -416,6 +416,25 @@ impl CallTeardownOutboxStore {
         rows.next().await?.map(|row| decode_job(&row)).transpose()
     }
 
+    /// An authorization recheck may have been queued while even the durable
+    /// binding lookup was unavailable. Its first successful read pins the
+    /// exact incumbent to the claimed row before any provider operation can
+    /// reserve it. A retry never re-targets an already-pinned incarnation.
+    pub(super) async fn pin_recheck_binding(
+        &self,
+        job: &CallTeardownJob,
+        binding_id: CallBindingId,
+    ) -> Result<bool, CallTeardownOutboxError> {
+        let connection = self.db.guard().await?;
+        Ok(connection.execute(
+            "UPDATE call_teardown_outbox SET binding_id = ? WHERE intent_id = ? AND status = ? AND claim_token = ? AND action = 'recheck_muc_authorization' AND binding_id IS NULL",
+            crate::db_params![
+                binding_id.as_uuid().to_string(), job.intent_id.as_str(), STATUS_IN_PROGRESS,
+                job.claim_token.as_ref().map(|token| token.as_str())
+            ],
+        ).await? == 1)
+    }
+
     /// Wrap a tenant database whose schema is the consolidated baseline
     /// (ADR-0022): no schema DDL runs.
     pub fn from_baseline_database(
@@ -515,6 +534,14 @@ impl<'a> EncodedTarget<'a> {
 
 fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
     match target {
+        TeardownTarget::MucAuthorizationRecheck { room_jid, identity } => {
+            EncodedTarget::without_thread(
+                "recheck_muc_authorization",
+                Some(identity.to_string()),
+                Some(room_jid.to_string()),
+                None,
+            )
+        }
         TeardownTarget::Participant {
             identity,
             participant_sid,

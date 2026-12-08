@@ -717,6 +717,166 @@ async fn ownership_release_defers_old_row_so_later_work_can_be_claimed() {
 }
 
 #[tokio::test]
+async fn dormant_terminal_sweeps_cannot_starve_regular_teardowns() {
+    use super::super::store::OWNERSHIP_RETRY_DELAY_MS;
+    use waddle_sfu::CallBindingId;
+
+    let store = store("call-teardown-terminal-sweep-fairness").await;
+    // More than four whole batches of old actor-only sweeps. A dormant
+    // clustered room defers its sweep without consuming a retry attempt,
+    // so these rows can become due indefinitely.
+    for index in 0..20 {
+        let room: BareJid = format!("dormant-{index}@conference.example.test")
+            .parse()
+            .expect("room");
+        store
+            .enqueue_at(
+                CallTeardownIntent {
+                    binding_id: Some(CallBindingId::from_uuid(uuid::Uuid::new_v4())),
+                    call_id: CallId::try_new(room.to_string()).expect("room call id"),
+                    target: TeardownTarget::MujiRoomSweep {
+                        expected_admission_ms: Some(10),
+                        room_jid: room,
+                    },
+                    generation: None,
+                    occupant: None,
+                    unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+                    room_sid: None,
+                    session: None,
+                },
+                100 + index,
+            )
+            .await
+            .expect("enqueue dormant room sweep");
+    }
+
+    for index in 0..20 {
+        let room: BareJid = format!("recheck-{index}@muc.example.test")
+            .parse()
+            .expect("room");
+        store
+            .enqueue_at(
+                CallTeardownIntent {
+                    binding_id: None,
+                    call_id: CallId::try_new(room.to_string()).expect("call"),
+                    target: TeardownTarget::MucAuthorizationRecheck {
+                        room_jid: room,
+                        identity: FullJid::from_str("alice@example.test/device").expect("identity"),
+                    },
+                    generation: None,
+                    occupant: None,
+                    unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+                    room_sid: None,
+                    session: None,
+                },
+                100 + index,
+            )
+            .await
+            .expect("enqueue dormant recheck");
+    }
+
+    let mut now = 200;
+    // When only sweeps are due they get the whole batch, not just their
+    // usual quota, and a later claim must rotate past these jobs.
+    let first = store.claim_due_at(4, now).await.expect("first batch");
+    assert_eq!(first.len(), 4);
+    let mut attempted = Vec::new();
+    for job in first {
+        assert!(matches!(
+            job.intent.target,
+            TeardownTarget::MujiRoomSweep { .. } | TeardownTarget::MucAuthorizationRecheck { .. }
+        ));
+        attempted.push(job.intent_id.clone());
+        assert!(store
+            .release_claim_at(&job, now)
+            .await
+            .expect("defer dormant"));
+    }
+
+    // At every pass the old rows are due again, not just temporarily
+    // hidden by backoff. Every newly queued actionable removal gets a
+    // slot, and the sweep quota still rotates through other rooms.
+    for pass in 0..3 {
+        now += OWNERSHIP_RETRY_DELAY_MS + 1;
+        let mut actionable = Vec::new();
+        for index in 0..3 {
+            let intent = CallTeardownIntent {
+                call_id: CallId::try_new(format!("alice@example.test::fair-{pass}-{index}"))
+                    .expect("call id"),
+                ..participant_intent()
+            };
+            actionable.push(
+                store
+                    .enqueue_at(intent, now)
+                    .await
+                    .expect("enqueue participant"),
+            );
+        }
+        let jobs = store.claim_due_at(4, now).await.expect("mixed batch");
+        assert_eq!(jobs.len(), 4);
+        for job in jobs {
+            if matches!(
+                job.intent.target,
+                TeardownTarget::MujiRoomSweep { .. }
+                    | TeardownTarget::MucAuthorizationRecheck { .. }
+            ) {
+                assert!(
+                    !attempted.contains(&job.intent_id),
+                    "an old deferred sweep overtook a never-attempted sweep"
+                );
+                attempted.push(job.intent_id.clone());
+                assert!(store
+                    .release_claim_at(&job, now)
+                    .await
+                    .expect("defer dormant"));
+            } else {
+                assert!(actionable.contains(&job.intent_id));
+                assert!(store
+                    .mark_done_at(&job, now)
+                    .await
+                    .expect("complete participant"));
+            }
+        }
+        for id in actionable {
+            let row = store.find(&id).await.expect("read").expect("intent");
+            assert_eq!(row.status, CallTeardownStatus::Done);
+        }
+    }
+    assert_eq!(attempted.len(), 7, "one sweep per busy four-job batch");
+
+    // Even a one-job budget cannot be monopolized by dormant rooms.
+    let actionable = store
+        .enqueue_at(
+            CallTeardownIntent {
+                call_id: CallId::try_new("alice@example.test::last").expect("call id"),
+                ..participant_intent()
+            },
+            now,
+        )
+        .await
+        .expect("enqueue singleton");
+    let job = store
+        .claim_due_at(1, now)
+        .await
+        .expect("singleton")
+        .remove(0);
+    assert_eq!(job.intent_id, actionable);
+    assert!(store
+        .mark_done_at(&job, now)
+        .await
+        .expect("complete participant"));
+    let job = store
+        .claim_due_at(1, now)
+        .await
+        .expect("sweep fallback")
+        .remove(0);
+    assert!(matches!(
+        job.intent.target,
+        TeardownTarget::MujiRoomSweep { .. }
+    ));
+}
+
+#[tokio::test]
 async fn participant_waits_for_pending_muji_presence_clear() {
     let store = store("call-teardown-muji-dependency").await;
     let room = BareJid::from_str("room@conference.example.test").expect("room");

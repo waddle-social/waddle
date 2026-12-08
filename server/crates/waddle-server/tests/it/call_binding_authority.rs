@@ -64,6 +64,7 @@ type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Sen
 struct DrainAdmin {
     state: Mutex<DrainAdminState>,
     delete_gate: Mutex<Option<Arc<DeleteGate>>>,
+    failed_remove_gate: Mutex<Option<Arc<DeleteGate>>>,
 }
 
 #[derive(Default)]
@@ -89,12 +90,19 @@ impl DrainAdmin {
                 binding_id: None,
             }),
             delete_gate: Mutex::new(None),
+            failed_remove_gate: Mutex::new(None),
         }
     }
 
     fn pause_next_delete(&self) -> Arc<DeleteGate> {
         let gate = Arc::new(DeleteGate::default());
         *self.delete_gate.lock().expect("delete gate") = Some(gate.clone());
+        gate
+    }
+
+    fn pause_next_failed_remove(&self) -> Arc<DeleteGate> {
+        let gate = Arc::new(DeleteGate::default());
+        *self.failed_remove_gate.lock().expect("remove gate") = Some(gate.clone());
         gate
     }
 
@@ -130,7 +138,18 @@ impl LiveKitAdmin for DrainAdmin {
     }
 
     fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            let gate = self.failed_remove_gate.lock().expect("remove gate").take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                return Err(SfuError::AdminCallFailed {
+                    status: 503,
+                    body: "temporary removal outage".to_owned(),
+                });
+            }
+            Ok(())
+        })
     }
 
     fn delete_room<'a>(&'a self, room: &'a CallId) -> AdminFuture<'a, ()> {
@@ -1267,7 +1286,15 @@ async fn held_forced_delete_does_not_hold_writer_or_allow_competing_completion()
             .await
             .expect("competing end"));
         assert!(matches!(
-            replica.bind_authorized(&room, 52).await,
+            replica
+                .bind_authorized_for_participants(
+                    &room,
+                    52,
+                    &[Identity::from_jid(
+                        "bob@example.test/device".parse().expect("jid")
+                    )]
+                )
+                .await,
             Err(CallBindingAuthorityError::Store(
                 CallBindingError::TerminationInProgress
             ))
@@ -1346,7 +1373,15 @@ async fn ordinary_teardown_reservation_fences_admission_and_end_without_holding_
             .await
             .expect("competing end"));
         assert!(matches!(
-            first.bind_authorized(&room, 13).await,
+            first
+                .bind_authorized_for_participants(
+                    &room,
+                    13,
+                    &[Identity::from_jid(
+                        "bob@example.test/device".parse().expect("jid")
+                    )]
+                )
+                .await,
             Err(CallBindingAuthorityError::Store(
                 CallBindingError::TerminationInProgress
             ))
@@ -1364,6 +1399,155 @@ async fn ordinary_teardown_reservation_fences_admission_and_end_without_holding_
             .bind_authorized(&room, 14)
             .await
             .expect("admission reopened")
+            .id,
+        binding.id
+    );
+}
+
+#[tokio::test]
+async fn uncertain_participant_removal_fences_only_its_subject_across_authorities() {
+    let db = Database::in_memory("binding-participant-scoped-fence")
+        .await
+        .expect("db");
+    let room = call("participant-fence@muc.example.test");
+    let alice = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
+    let bob = Identity::from_jid("bob@example.test/device".parse().expect("jid"));
+    let admin = Arc::new(DrainAdmin::new(room.clone(), false));
+    let gate = admin.pause_next_failed_remove();
+    let (descriptor, provider) = provider_with_admin("wss://example.test/", admin.clone());
+    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let first = Arc::new(authority(db.clone(), router));
+    first
+        .select_current(Some((&descriptor, provider)), 10, 50)
+        .await
+        .expect("provider");
+    let binding = first.bind_authorized(&room, 11).await.expect("binding");
+    admin.attribute_to(binding.id);
+    let (_descriptor, other_provider) = provider_with_admin("wss://example.test/", admin.clone());
+    let other_router = Arc::new(SfuRouter::new(
+        (*other_provider).clone(),
+        Arc::new(NoDedicated),
+    ));
+    let replica = authority(db.clone(), other_router);
+    replica
+        .recover(|_| Some(other_provider.clone()))
+        .await
+        .expect("replica recovery");
+    let intent = CallTeardownIntentLite {
+        call_id: room.clone(),
+        binding_id: Some(binding.id),
+        target: TeardownTargetLite::Participant {
+            identity: alice.clone(),
+            participant_sid: None,
+        },
+        generation: None,
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let intent_id = persist_intent(&db, &intent).await;
+    let worker = {
+        let first = first.clone();
+        let intent = intent.clone();
+        let intent_id = intent_id.clone();
+        tokio::spawn(async move { first.execute_teardown_for_intent(&intent, &intent_id).await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), gate.entered.notified())
+        .await
+        .expect("removal issued");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        assert_eq!(
+            replica
+                .admit_exact_for_participants(&room, binding.id, 12, std::slice::from_ref(&bob))
+                .await
+                .expect("Bob not fenced")
+                .expect("incumbent")
+                .id,
+            binding.id
+        );
+        assert_eq!(
+            replica
+                .publish_for_participants(&room, binding.id, 13, std::slice::from_ref(&bob), || {
+                    Some("token")
+                })
+                .await
+                .expect("Bob publication"),
+            Some("token")
+        );
+        assert!(matches!(
+            replica
+                .admit_exact_for_participants(&room, binding.id, 14, std::slice::from_ref(&alice))
+                .await,
+            Err(CallBindingAuthorityError::Store(
+                CallBindingError::TerminationInProgress
+            ))
+        ));
+        assert!(matches!(
+            replica
+                .publish_for_participants::<()>(
+                    &room,
+                    binding.id,
+                    14,
+                    &[bob.clone(), alice.clone()],
+                    || panic!("Alice must not be published")
+                )
+                .await,
+            Err(CallBindingAuthorityError::Store(
+                CallBindingError::TerminationInProgress
+            ))
+        ));
+        assert!(matches!(
+            replica.bind_authorized(&room, 15).await,
+            Err(CallBindingAuthorityError::Store(
+                CallBindingError::TerminationInProgress
+            ))
+        ));
+        assert!(!replica
+            .end_confirmed(&binding, 16, BindingEndReason::Completed)
+            .await
+            .expect("end fence"));
+    })
+    .await
+    .expect("no DB lock during RPC");
+    gate.release.notify_one();
+    assert!(matches!(
+        worker.await.expect("worker"),
+        Err(CallBindingAuthorityError::Provider(
+            SfuError::AdminCallFailed { .. }
+        ))
+    ));
+    assert_eq!(
+        replica
+            .admit_existing_for_participants(&room, 17, std::slice::from_ref(&bob))
+            .await
+            .expect("Bob admitted during quarantine")
+            .expect("binding")
+            .id,
+        binding.id
+    );
+    assert!(!replica
+        .settle_abandoned_teardown(&room, binding.id, &intent_id)
+        .await
+        .expect("uncertain operation still fenced"));
+    let conn = db.guard().await.expect("db");
+    conn.execute(
+        "UPDATE call_sfu_bindings SET provider_retry_after_ms=0 WHERE binding_id=?",
+        waddle_server::db_params![binding.id.to_string()],
+    )
+    .await
+    .expect("settlement elapsed");
+    drop(conn);
+    assert!(replica
+        .settle_abandoned_teardown(&room, binding.id, &intent_id)
+        .await
+        .expect("settled exact operation"));
+    assert_eq!(
+        replica
+            .admit_exact_for_participants(&room, binding.id, 18, std::slice::from_ref(&alice))
+            .await
+            .expect("Alice reopens")
+            .expect("binding")
             .id,
         binding.id
     );

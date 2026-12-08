@@ -427,15 +427,13 @@ pub(crate) async fn try_handle_muc_presence_update(
         // registry just like full MUC leave / unclean disconnect do,
         // otherwise a hard-refreshed tab can clear the room indicator
         // while its LiveKit participant and issued token JTIs linger.
-        let _ =
-            super::super::super::muc_call_sfu::unregister_participant_from_room_if_occupant_matches(
-                state,
-                room_jid,
-                sender_jid,
-                occupancy_session,
-                waddle_sfu::UnboundOccupantPolicy::TearDown,
-                None,
-            ).await;
+        super::super::super::muc_call_sfu::unregister_after_muji_clear(
+            state,
+            room_jid,
+            sender_jid,
+            occupancy_session,
+        )
+        .await;
     }
 
     // XEP-0045 §7.7: a user may change their *own* in-room presence

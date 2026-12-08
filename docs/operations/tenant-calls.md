@@ -22,7 +22,7 @@ already in progress.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | `false` refuses every call join of the tenant. |
+| `enabled` | `true` | `false` refuses new call bindings; existing bound calls may join while their provider drains. |
 | `maxConcurrentRooms` | none | Most rooms of the tenant with a participant at once. At least 1. |
 | `maxParticipantsPerRoom` | none | Most participants registered in one room. At least 2: a call has two parties. |
 | `tokenTtlSeconds` | the SFU's lifetime | Join-token lifetime, 30 to 3600 seconds. |
@@ -37,7 +37,7 @@ other tenants are unaffected.
 
 | Condition | Stanza error |
 | --- | --- |
-| `enabled: false` | `cancel` `service-unavailable` |
+| `enabled: false` (new call, or incumbent past its drain deadline) | `cancel` `service-unavailable` |
 | Room belongs to another tenant's domain | `auth` `forbidden` |
 | `maxConcurrentRooms` reached by a new room | `wait` `resource-constraint` |
 | `maxParticipantsPerRoom` reached by a new participant | `wait` `resource-constraint` |
@@ -61,6 +61,76 @@ no participant is registered. Call-setup metrics count it as
 Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
 key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
 sets `calls.sfu`, below.
+
+## Upgrade to durable call bindings (tenant schema v6)
+
+This is a call-service cutover, not an uninterrupted rolling upgrade from a
+binary predating durable bindings. The v5→v6 migration preserves existing
+teardown rows, but their bindings are absent; it neither synthesizes bindings
+for open provider rooms nor grants authority to old tokens. The new server
+rejects unbound provider webhooks with `401`, will not manipulate such rooms
+using a guessed current provider, and cannot recover their old teardown intents
+as bound work. A legacy connected participant can continue exchanging media
+even after the token used to join expires, so token expiry alone is not a
+successful drain.
+
+### Before switching binaries
+
+1. Schedule a maintenance window. Record the accepted call settings and
+   credentials for each tenant, the shared SFU, and any dedicated SFUs affected.
+   Disable calls for the affected tenants in the **old** release (for
+   operator-managed manifests, set `WaddleTenant.spec.calls.enabled: false`
+   without discarding other settings). Wait until all serving replicas have
+   accepted those manifests and confirm fresh media-token issuance is refused.
+   If the old release cannot reliably fence issuance, suspend call traffic
+   during the window instead. Do not allow an old replica to keep minting.
+2. Let existing calls finish while the old server still owns their media
+   state and can process its teardown intents. Check each actual LiveKit
+   provider for remaining Waddle rooms/participants and the teardown queue
+   for unsettled work (see Metrics below). If calls cannot finish naturally,
+   the operator must explicitly terminate their media using the provider's
+   normal administrative controls during the maintenance window. Wait for
+   the longest lifetime of any token minted before admission closed (up to
+   3600 seconds, plus clock-skew margin) and confirm absence again. Do not
+   treat an unavailable provider or a zero in-memory registry gauge after a
+   restart as confirmation of absence. Do not shut the old provider down or
+   switch its credentials before this drain is verified.
+3. Stop all old server replicas, including any worker opening tenant files.
+   Take a consistent offline backup of the tenant data directory (tenant
+   databases and any associated WAL/SHM state, provisioning template and
+   lineage metadata) and the matching deployment configuration. Ensure that
+   sufficient space is available both for that backup and for the in-transaction
+   teardown-table rebuild. Do not run `migrate-control-db` again for already
+   provisioned tenant databases.
+4. Start only the new image, with calls still disabled. Tenant files migrate
+   forward from v5 to v6 when opened, atomically per file. No separate owner
+   Job is needed for this migration. Check successful tenant opening and
+   readiness before restoring service; a failed migration must not be
+   worked around by editing the schema-version marker. Ensure all replicas
+   use the same accepted manifests.
+5. Restore the recorded call policy as a live manifest update. Check actual
+   new 1:1 and MUC setup and observe provider and teardown health. In both the
+   web and Apple clients, start and end a room call, then start a second call
+   in the same room. Confirm that each preparation and subsequent join
+   completes, the new active call thread remains open, a second participant
+   can join, and ending the second call clears its own presence and media.
+   Only newly admitted calls receive durable binding IDs. Retain the offline
+   backup and any old provider credentials still required by the deployment.
+
+### Schema rollback
+
+An old v5 binary refuses a v6 file, even if calls are disabled. There is no
+down migration, and a binary-only rollback after any tenant file has migrated
+is not safe. Prefer a forward fix or an image compatible with schema v6. A
+rollback to the v5 image is possible without restoring data only if **no**
+tenant database or template has been migrated. Otherwise stop all writers,
+keep the v6 files intact, and use the pre-upgrade consistent backup under
+the deployment's explicitly authorized restore procedure and lineage checks
+([database lineage runbook](../../server/docs/operations/db-lineage.md)).
+Restoring that backup discards all writes made since the backup; this must be
+an explicit recovery decision, not an automatic fallback. Never decrement
+`schema_version`, delete the new binding tables, or point the old release at a
+partially upgraded directory to bypass the version check.
 
 ## Dedicated SFU
 
@@ -234,6 +304,13 @@ provider does not hold the tenant's writer or another tenant's drain loop.
 Uncertain operations retain their reservation, with a conservative settlement
 interval and per-binding retry backoff. Do not shorten the provider settlement
 contract by redirecting a retained endpoint to unrelated media.
+When the operation targets an exact participant identity, that identity's
+admission remains fenced until the operation is settled; unrelated identities
+may still join the incumbent call. Room-wide removal, forced drain and
+unscoped provider operations continue to fence the whole binding. An
+admission without a proven participant scope is conservatively refused while
+any reservation is live. Terminal transitions cannot pass an outstanding
+reservation.
 
 In a MUC with an outstanding terminal advertisement sweep, the room owner
 finishes that sweep before accepting the next Muji preparing or active-content
@@ -241,6 +318,14 @@ presence. If cleanup is still held by another owner, or the incumbent ends
 while a new participant prepares, restart the XEP-0272 preparation sequence.
 A successor Jingle request never performs the old sweep or receives a token
 without its current occupant's active Muji advertisement.
+Dormant-room terminal sweeps remain durable until an owner can prove cleanup;
+deferred moderation authorization checks likewise wait for authoritative room
+state and the binding's own provider. Neither can consume the entire tenant
+teardown batch. The background queue reserves separate capacity for ordinary
+teardown and deferred room work, lends unused capacity to either class, and
+rotates deferred jobs by their next eligible time. A room owner can still
+claim its own exact sweep before fresh preparation, without waiting behind
+the background queue.
 
 If the previous provider has been **permanently destroyed**, and the operator
 has confirmed that it cannot serve media or execute outstanding admin requests,
@@ -287,6 +372,42 @@ outage, first start with the previous disabled/replacement selection and then
 publish the re-enable as a live accepted manifest transition. A replica
 starting from stale disabled configuration may conservatively drain an
 accepting provider; do not start replicas with superseded manifests.
+
+#### Rolling back the shared SFU URL
+
+`LIVEKIT_WS_URL` and the other shared-provider environment values are read at
+process startup, not live-reloaded. Changing the URL back to a previously
+draining or retired shared endpoint by restarting pods alone does **not**
+make it accepting again. From a process's initial snapshot, intentional URL
+rollback is indistinguishable from a stale replica; bypassing this guard would
+allow an older pod to undo the durable provider selection.
+
+For a planned shared endpoint rollback:
+
+1. Disable calls for **all affected shared-provider tenants** in a coordinated
+   manifest update (for operator-managed manifests, update their `WaddleTenant`
+   resources rather than editing generated files). Preserve their other
+   policy values. Wait until all replicas have observed the disabled state.
+   This temporarily refuses fresh calls; already bound calls drain on their
+   own providers under the ordinary deadline rules.
+2. Keep the provider being displaced available along with its original
+   credentials. Deploy every replica with the intended previous shared SFU's
+   `LIVEKIT_WS_URL` and matching `LIVEKIT_*` values, plus a retained shared
+   descriptor and credential files for the displaced endpoint if its bound
+   calls have not drained. The affected tenants must still be disabled at
+   startup. Do not substitute credentials or a new provider at an old URL
+   whose physical provider still owes outstanding room operations.
+3. Once no replica with the superseded shared configuration remains, restore
+   the affected tenants' recorded `calls.enabled` policy **while the new
+   processes are running**. Each accepted disabled→enabled transition can
+   reactivate the intended provider's durable row. Check new calls on that
+   SFU and ongoing drains on the displaced one. Keep the retained descriptor
+   and credentials until its bindings have settled.
+
+This procedure is intentionally per affected tenant (it may be performed as
+one coordinated manifest update); there is no deployment-wide bypass or
+operator flag to re-accept an old endpoint at startup. Dedicated tenants on
+independent providers need not be disabled for this shared URL rollback.
 
 The call binding ID is present in server-issued LiveKit participant attributes,
 so stale media observations cannot be attributed to a successor binding. LiveKit
@@ -348,6 +469,14 @@ also return `401`, so an unauthenticated sender cannot distinguish them from
 an invalid signature. Server logs and the bounded `tenant="unknown"` counters
 preserve the distinction between permanent verification failures
 (`signature_failed`) and temporary routing failures (`retryable_failure`).
+
+The webhook router bounds syntactically valid requests before performing any
+tenant or binding lookup: a shared per-router fixed window permits 512
+requests per second and at most 32 deliveries in progress. Excess requests
+receive `429` without tenant lookup or an acknowledgement; LiveKit can retry
+them after the overload clears. This is a capacity bound shared across all
+tenants on that router, not an authenticated tenant quota. It keeps no
+per-caller state keyed by an unverified token, room name or client address.
 
 Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
 own database, rows keyed by tenant). A delivery is deduplicated against its own

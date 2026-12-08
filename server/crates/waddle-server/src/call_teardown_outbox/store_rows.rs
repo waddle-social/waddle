@@ -109,6 +109,19 @@ fn decode_target(
     thread: ThreadPayloadColumns,
 ) -> Result<TeardownTarget, CallTeardownOutboxError> {
     match action {
+        "recheck_muc_authorization" => match (identity, room_jid, participant_sid) {
+            (Some(identity), Some(room_jid), None) if !identity.is_empty() => {
+                Ok(TeardownTarget::MucAuthorizationRecheck {
+                    identity: FullJid::from_str(&identity)
+                        .map_err(|_| CallTeardownOutboxError::InvalidFullJid(identity))?,
+                    room_jid: BareJid::from_str(&room_jid)
+                        .map_err(|_| CallTeardownOutboxError::InvalidBareJid(room_jid))?,
+                })
+            }
+            _ => Err(CallTeardownOutboxError::InvalidTargetShape(
+                action.to_owned(),
+            )),
+        },
         "retire_displaced_participant" => match (identity, room_jid, participant_sid) {
             (Some(identity), None, participant_sid) if !identity.is_empty() => {
                 Ok(TeardownTarget::DisplacedParticipant {

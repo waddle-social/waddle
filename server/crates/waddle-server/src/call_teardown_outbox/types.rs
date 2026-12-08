@@ -88,6 +88,13 @@ pub enum TeardownTarget {
         identity: FullJid,
         participant_sid: Option<ParticipantSid>,
     },
+    /// A membership or call-advertisement change could not reach its bound
+    /// provider. Re-evaluate current authorization on the room owner before
+    /// touching media; the historical delta alone is not eviction evidence.
+    MucAuthorizationRecheck {
+        room_jid: BareJid,
+        identity: FullJid,
+    },
     Room,
     MujiPresenceClear {
         room_jid: BareJid,
@@ -237,11 +244,19 @@ impl CallTeardownIntent {
                 "retire_displaced_participant".into(),
             ));
         }
+        if let TeardownTarget::MucAuthorizationRecheck { room_jid, .. } = &self.target {
+            if self.call_id.as_str() != room_jid.as_str() {
+                return Err(CallTeardownOutboxError::InvalidTargetShape(
+                    "recheck_muc_authorization".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn room_scope(&self) -> Option<BareJid> {
         match &self.target {
+            TeardownTarget::MucAuthorizationRecheck { room_jid, .. } => Some(room_jid.clone()),
             TeardownTarget::MujiPresenceClear { room_jid, .. }
             | TeardownTarget::MujiPresenceClearOnly { room_jid, .. }
             | TeardownTarget::MujiRoomSweep { room_jid, .. }

@@ -24,13 +24,14 @@ use crate::call_binding_runtime::CallBindingManagerError;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
-use std::sync::Arc;
-use std::time::Duration as StdDuration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration as StdDuration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::Extension;
+use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use jid::{BareJid, FullJid};
@@ -62,6 +63,69 @@ pub fn router(websocket_state: Arc<WebSocketState>) -> Router {
     Router::new()
         .route("/api/v1/livekit/webhook", post(livekit_webhook_handler))
         .layer(Extension(websocket_state))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(WebhookIngressBudget::new(512, 32)),
+            admit_webhook_ingress,
+        ))
+}
+
+/// A bounded per-router ingress budget, independent of the untrusted room
+/// name or remote identity. Key selection needs a durable binding read before
+/// signature verification, so do not let arbitrary JWT-shaped requests queue
+/// unbounded lookup work or allocate per-caller rate-limit entries.
+struct WebhookIngressBudget {
+    per_second: usize,
+    window: Mutex<(Instant, usize)>,
+    concurrent: tokio::sync::Semaphore,
+}
+
+impl WebhookIngressBudget {
+    fn new(per_second: usize, concurrent: usize) -> Self {
+        Self {
+            per_second,
+            window: Mutex::new((Instant::now(), 0)),
+            concurrent: tokio::sync::Semaphore::new(concurrent),
+        }
+    }
+
+    fn try_enter_at(&self, now: Instant) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        let permit = self.concurrent.try_acquire().ok()?;
+        let mut window = self
+            .window
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        if now.saturating_duration_since(window.0) >= StdDuration::from_secs(1) {
+            *window = (now, 0);
+        }
+        if window.1 >= self.per_second {
+            return None;
+        }
+        window.1 += 1;
+        Some(permit)
+    }
+}
+
+async fn admit_webhook_ingress(
+    State(budget): State<Arc<WebhookIngressBudget>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let auth = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if validate_webhook_authorization_header(auth).is_err() {
+        return reject_unverified_webhook(WebhookOutcome::SignatureFailed).into_response();
+    }
+    let Some(_permit) = budget.try_enter_at(Instant::now()) else {
+        record_webhook_outcome(
+            TenantLabel::UNKNOWN,
+            WebhookEventType::Unknown,
+            WebhookOutcome::RetryableFailure,
+        );
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    next.run(request).await
 }
 
 /// Why a delivery has no tenant ledger to run against.
@@ -1283,6 +1347,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::io;
     use std::sync::Mutex;
+
     use waddle_sfu::{
         Identity, MediaCapabilities, ObservedCallSids, ParticipantInfo, ParticipantSid, RoomInfo,
         RoomSid, SfuService, TeardownDisposition,
@@ -1291,6 +1356,79 @@ mod tests {
     use waddle_xmpp::protocol::ConnectionPhase;
     use waddle_xmpp::xep::xep0167::MediaKind;
     use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent};
+
+    #[test]
+    fn webhook_ingress_budget_bounds_both_rate_and_concurrent_lookups() {
+        let budget = WebhookIngressBudget::new(2, 1);
+        let now = Instant::now();
+        let first = budget.try_enter_at(now).expect("first request");
+        assert!(budget.try_enter_at(now).is_none(), "in-flight bound");
+        drop(first);
+        drop(budget.try_enter_at(now).expect("second request"));
+        assert!(budget.try_enter_at(now).is_none(), "per-window bound");
+        assert!(budget
+            .try_enter_at(now + StdDuration::from_secs(1))
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn webhook_ingress_rejects_overload_before_dispatching_lookup_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tower::ServiceExt;
+
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        let budget = Arc::new(WebhookIngressBudget::new(1, 1));
+        let calls = Arc::clone(&dispatched);
+        let app = Router::new()
+            .route(
+                "/",
+                post(move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                budget,
+                admit_webhook_ingress,
+            ));
+        let request = |auth: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/")
+                .header(axum::http::header::AUTHORIZATION, auth)
+                .body(axum::body::Body::empty())
+                .expect("fixture request")
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(request("malformed"))
+                .await
+                .expect("reply")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        // A compact, syntactically valid fixture JWT reaches the handler;
+        // this test does not authenticate it or select a real room.
+        assert_eq!(
+            app.clone()
+                .oneshot(request("Bearer a.b.c"))
+                .await
+                .expect("reply")
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app.oneshot(request("Bearer d.e.f"))
+                .await
+                .expect("reply")
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(dispatched.load(Ordering::SeqCst), 1);
+    }
 
     #[derive(Clone, Default)]
     struct CaptureWriter(Arc<Mutex<Vec<u8>>>);

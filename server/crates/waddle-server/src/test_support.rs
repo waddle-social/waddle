@@ -139,16 +139,42 @@ pub async fn websocket_state_with_durable_calls(
     crate::db::Database,
     Arc<crate::call_binding_runtime::CallBindingManager>,
 ) {
+    let database = crate::db::Database::in_memory("global")
+        .await
+        .expect("fixture DB");
+    websocket_state_with_durable_calls_on_database(
+        descriptor,
+        provider,
+        manifest,
+        secrets_dir,
+        database,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+}
+
+/// The same strict binding fixture over an explicitly opened tenant database.
+/// This allows a cold manager/router/dispatcher restart with a new database
+/// owner thread and a caller-selected drain deadline, without global env edits.
+#[cfg(feature = "test-support")]
+pub async fn websocket_state_with_durable_calls_on_database(
+    descriptor: crate::call_binding::ProviderDescriptor,
+    provider: Arc<waddle_sfu::TenantSfu>,
+    manifest: &crate::server::tenancy_bootstrap::TenantManifestSpec,
+    secrets_dir: Option<std::path::PathBuf>,
+    database: crate::db::Database,
+    drain_max: std::time::Duration,
+) -> (
+    Arc<WebSocketState>,
+    crate::db::Database,
+    Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
     use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
     use crate::server::tenant_services::TenantServices;
     use waddle_broker_core::identity::TenantId;
     use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 
-    let db_pool = Arc::new(
-        DatabasePool::try_new(crate::db::DatabaseConfig::default())
-            .await
-            .expect("fixture DB"),
-    );
+    let db_pool = Arc::new(DatabasePool::from_database(database));
     let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
     let tenant_id = TenantId::parse("example.com").expect("fixture tenant");
     let domain: jid::DomainPart = tenant_id.as_str().parse().expect("fixture domain");
@@ -204,7 +230,7 @@ pub async fn websocket_state_with_durable_calls(
         &app_state,
         Arc::clone(&provider_router),
         Some((descriptor, provider)),
-        std::time::Duration::from_secs(60),
+        drain_max,
     )
     .await
     .expect("fixture binding manager");

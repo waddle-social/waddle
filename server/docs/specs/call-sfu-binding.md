@@ -31,9 +31,12 @@ provides the transaction boundary for #1569.
 
 The tenant DB schema stores provider descriptors and call incarnations. The
 caller-owned transaction API is the binding transition boundary for #1569.
-This PR introduces the previously unshipped v4 schema as one migration from
-the shipped v3 baseline; development databases built from earlier revisions
-of this draft must be recreated before testing the final migration.
+The durable bindings and binding-aware teardown columns land in schema v6
+via the atomic v5→v6 migration, preserving existing teardown rows and the
+shipped v3→v4 inbox and v4→v5 PubSub steps. It applies when a tenant file is
+opened; no additional owner Job is needed. Development databases built from
+earlier unmerged revisions of this draft must be recreated before testing
+the final migration.
 Production startup enables strict binding-only routing, selects each served
 tenant's accepting provider on its own database, and rehydrates active
 bindings and retained providers before admitting call traffic. Missing
@@ -42,6 +45,16 @@ The manager refreshes durable projections across replicas and retains old
 provider handles while their bindings remain active. Whole-tenant eviction
 or purge detaches the local authority; this is distinct from replacing or
 disabling an SFU in a live tenant.
+
+The migration does not adopt media already in progress before strict binding
+admission was enabled. Such a call has no exact provider binding or binding
+ID in its old token, and its existing teardown rows cannot supply that
+identity. This deliberately fails closed rather than guessing a provider or
+weakening incarnation checks. The first deployment of this schema requires
+draining calls under the old release before switching, stopping old writers,
+and taking a consistent v5 backup. The v5 binary refuses v6 files; after
+migration, a binary-only downgrade is not supported. See the [tenant calls
+operations runbook](../../../docs/operations/tenant-calls.md#upgrade-to-durable-call-bindings-tenant-schema-v6).
 
 The pure Jingle handler validates negotiation and charges its limiter once,
 then returns a typed prepared continuation. The WebSocket adapter checks the
@@ -64,6 +77,12 @@ cleanup after an advertisement; if the incumbent ends during preparation,
 restart the Muji sequence. A fresh successor requires the current occupant's
 active advertisement, even if a background sweep has already finished before
 its Jingle request arrives.
+The background outbox partitions its bounded batch between ordinary teardown
+and deferred room work (exact terminal Muji sweeps and moderation authorization
+rechecks), lending unused capacity between classes. Deferred work re-enters
+at its next due time, so dormant rooms cannot indefinitely starve provider
+teardown or later live-room work. The exact owner can still claim a pending
+sweep before fresh preparation without waiting for the periodic queue.
 
 Issued media tokens carry an immutable binding ID attribute. Provider
 observations must name the current exact binding; an authenticated matching
@@ -74,6 +93,12 @@ The periodic provider reconciliation repairs missed joined/finished webhooks
 with stable attributed room proof and confirmed absence. Durable teardown
 intents carry exact binding IDs; the provider operation runs behind an exact
 durable operation reservation and never falls back to the current manifest.
+Participant removal and retirement reservations record the affected full JID.
+Admission with proven disjoint participant identities may pass that quarantine
+while admission affecting the reserved identity cannot. Room-wide operations,
+forced drain and unscoped provider operations remain binding-wide fences.
+Unscoped admissions cannot pass any outstanding token. Any live
+provider-operation reservation still fences terminal transitions.
 Network I/O does not hold a tenant writer or projection mutex.
 
 ## Drain operation
@@ -121,6 +146,16 @@ stopped consequently requires a live accepted transition after startup. A
 stale disabled replica can conservatively drain the durable accepting row;
 deployment rollouts must keep the manifest snapshots consistent until an
 authoritative configuration generation is available.
+
+The shared SFU environment configuration is immutable for a running process.
+Consequently, rolling `LIVEKIT_WS_URL` back to a previously non-accepting
+endpoint requires a coordinated live disabled→enabled manifest transition
+after every affected replica has switched to the intended environment. The
+rollout must retain credentials for the displaced provider while its bindings
+remain alive. The [shared URL rollback
+procedure](../../../docs/operations/tenant-calls.md#rolling-back-the-shared-sfu-url)
+documents the required sequence; automatic startup reactivation is not a
+safe alternative to that transition.
 
 For a permanently destroyed media provider, deployment operators may attest
 exact immutable call binding UUIDs using

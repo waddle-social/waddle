@@ -133,7 +133,14 @@ update the fixture to the previous baseline with each bump.
 | 1 | consolidated baseline |
 | 2 | drops `channels.federated` and `s2s_federated_spaces` (federated room setting removed, #3284) |
 | 3 | adds `channels.room_secret_hash` (password-protected rooms, XEP-0045 §7.2.1) |
-| 4 | adds `call_sfu_providers` and `call_sfu_bindings` (durable SFU identity and call incarnations, #3302) |
+| 4 | adds `inbox_entry_moves` (resumable stranded inbox-row moves) |
+| 5 | adds `pubsub_item_moves` (resumable stranded PubSub-item moves) |
+| 6 | adds `call_sfu_providers` and `call_sfu_bindings` and extends `call_teardown_outbox` without discarding v5 rows (durable SFU identity and call incarnations, #3302) |
+
+The v5→v6 step migrates on open and does not require a separate owner Job.
+It does not adopt calls started by binaries predating durable bindings; drain
+those calls before deployment. A v5 binary cannot open migrated tenant files.
+See the [call cutover and rollback runbook](../../../docs/operations/tenant-calls.md#upgrade-to-durable-call-bindings-tenant-schema-v6).
 
 ## Gate results (turso 0.8.4, `waddle-tenancy/tests/turso_gate.rs`)
 

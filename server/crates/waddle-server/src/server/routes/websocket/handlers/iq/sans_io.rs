@@ -66,7 +66,7 @@ async fn revalidate_prepared_muji(
         super::jingle_muji_gate::GateOutcome::RoomNotLocal { .. } => {
             return Err(Box::new(internal_server_error_iq_error(
                 "room ownership changed during call authorization; please retry",
-            )))
+            )));
         }
     };
     let generation = ctx
@@ -106,6 +106,7 @@ async fn publish_prepared_binding(
         ));
     };
     let call_id = prepared.call_id().clone();
+    let admission_identities = prepared.admission_identities();
     let room = prepared.muji_room().cloned();
     let allow_new = prepared.allow_new();
     let expected_accept = prepared.expected_accept_binding();
@@ -141,7 +142,7 @@ async fn publish_prepared_binding(
                     CallSetupFailureReason::MembershipCheckFailed,
                     reply,
                     *error,
-                ))
+                ));
             }
         }
     }
@@ -240,8 +241,16 @@ async fn publish_prepared_binding(
             None
         };
         match existing_id {
-            Some(expected) => manager.admit_exact(&call_id, expected).await,
-            None => manager.admit(&call_id, allow_new).await,
+            Some(expected) => {
+                manager
+                    .admit_exact_for_participants(&call_id, expected, &admission_identities)
+                    .await
+            }
+            None => {
+                manager
+                    .admit_for_participants(&call_id, allow_new, &admission_identities)
+                    .await
+            }
         }
     };
     // Terminal cleanup belongs before the XEP-0272 preparing/active
@@ -277,7 +286,7 @@ async fn publish_prepared_binding(
                     CallSetupFailureReason::MembershipCheckFailed,
                     reply,
                     *error,
-                ))
+                ));
             }
         }
         if !permit.is_active() || manager.router().binding_id(&call_id) != Some(binding.id) {
@@ -334,7 +343,7 @@ async fn publish_prepared_binding(
                         CallSetupFailureReason::MediaPreparationFailed,
                         reply,
                         *error,
-                    ))
+                    ));
                 }
             };
         match revalidate_prepared_muji(state, iq, &ctx, room).await {
@@ -345,7 +354,7 @@ async fn publish_prepared_binding(
                     CallSetupFailureReason::MembershipCheckFailed,
                     reply,
                     *error,
-                ))
+                ));
             }
         }
     } else {
@@ -403,7 +412,7 @@ async fn publish_prepared_binding(
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.
     let published = manager
-        .publish(&call_id, binding.id, |sfu| {
+        .publish_for_participants(&call_id, binding.id, &admission_identities, |sfu| {
             permit.start_if_current(|| prepared.resume(&ctx, binding.id, sfu))
         })
         .await;
@@ -464,7 +473,14 @@ async fn confirm_held_muji_binding(
     registration: Option<ParticipantRegistrationExpectation>,
 ) -> Result<(), Box<StanzaError>> {
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
-        match manager.admit_exact(call_id, binding_id).await {
+        match manager
+            .admit_exact_for_participants(
+                call_id,
+                binding_id,
+                &[Identity::from_jid(full_jid.clone())],
+            )
+            .await
+        {
             Ok(binding) => {
                 binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
             }
@@ -967,7 +983,7 @@ async fn handle_sans_io_iq_with_relay_override(
                         response_from,
                         response_to,
                         *error,
-                    )])
+                    )]);
                 }
             };
             match super::jingle_muji_gate::verify_muji_jingle_request(
@@ -1044,7 +1060,7 @@ async fn handle_sans_io_iq_with_relay_override(
                         response_from,
                         response_to,
                         *error,
-                    )])
+                    )]);
                 }
             };
             match followup {
@@ -1567,7 +1583,7 @@ async fn fallback_muji_terminate_owner_cleanup_ack(
                 internal_server_error_iq_error(
                     "the leave could not be durably accepted; please retry",
                 ),
-            )]
+            )];
         }
     }
     muji_terminate_ack_frames(reply.id, reply.response_from, reply.response_to)

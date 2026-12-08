@@ -7,6 +7,7 @@
 //! one reserves an unavailable route instead of choosing today's provider.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -17,7 +18,7 @@ use jid::DomainPart;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
-use waddle_sfu::{CallId, CallRoomOwner, RoomSid, SfuRouter, TenantSfu, WebsocketUrl};
+use waddle_sfu::{CallId, CallRoomOwner, Identity, RoomSid, SfuRouter, TenantSfu, WebsocketUrl};
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0166;
 use waddle_xmpp_core::Stanza;
@@ -98,40 +99,7 @@ impl RetainedSharedSfus {
         }
     }
     pub(crate) fn from_env(resolver: &TenantHostResolver) -> anyhow::Result<Self> {
-        let (root, specs) = match std::env::var_os(RETAINED_SHARED_FILE) {
-            Some(path) => {
-                let path = PathBuf::from(path);
-                if !path.is_absolute() {
-                    anyhow::bail!("{RETAINED_SHARED_FILE} must be an absolute path");
-                }
-                let root = path
-                    .parent()
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("{RETAINED_SHARED_FILE} has no parent directory")
-                    })?
-                    .to_path_buf();
-                let contents = std::fs::read(&path).map_err(|error| {
-                    anyhow::anyhow!("cannot read {RETAINED_SHARED_FILE}: {error}")
-                })?;
-                // Do not echo candidate JSON or serde's input values into logs.
-                let specs =
-                    serde_json::from_slice::<Vec<TenantSfuSpec>>(&contents).map_err(|_| {
-                        anyhow::anyhow!(
-                            "invalid retained shared SFU configuration in {RETAINED_SHARED_FILE}"
-                        )
-                    })?;
-                (Some(root), specs)
-            }
-            None => (None, Vec::new()),
-        };
-        let mut endpoints = Vec::new();
-        for spec in &specs {
-            let endpoint = validate_sfu_endpoint(&spec.ws_url, true)?;
-            if endpoints.contains(&endpoint) {
-                anyhow::bail!("duplicate retained shared SFU endpoint in {RETAINED_SHARED_FILE}");
-            }
-            endpoints.push(endpoint);
-        }
+        let (root, specs) = read_retained_shared_specs(std::env::var_os(RETAINED_SHARED_FILE))?;
         let retained = Self {
             specs,
             environment: TenantSfuEnvironment::new(root),
@@ -194,6 +162,42 @@ impl RetainedSharedSfus {
     }
 }
 
+fn read_retained_shared_specs(
+    path: Option<OsString>,
+) -> anyhow::Result<(Option<PathBuf>, Vec<TenantSfuSpec>)> {
+    let (root, specs) = match path {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                anyhow::bail!("{RETAINED_SHARED_FILE} must be an absolute path");
+            }
+            let root = path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("{RETAINED_SHARED_FILE} has no parent directory"))?
+                .to_path_buf();
+            let contents = std::fs::read(&path)
+                .map_err(|error| anyhow::anyhow!("cannot read {RETAINED_SHARED_FILE}: {error}"))?;
+            // Do not echo candidate JSON or serde's input values into logs.
+            let specs = serde_json::from_slice::<Vec<TenantSfuSpec>>(&contents).map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid retained shared SFU configuration in {RETAINED_SHARED_FILE}"
+                )
+            })?;
+            (Some(root), specs)
+        }
+        None => (None, Vec::new()),
+    };
+    let mut endpoints = Vec::new();
+    for spec in &specs {
+        let endpoint = validate_sfu_endpoint(&spec.ws_url, true)?;
+        if endpoints.contains(&endpoint) {
+            anyhow::bail!("duplicate retained shared SFU endpoint in {RETAINED_SHARED_FILE}");
+        }
+        endpoints.push(endpoint);
+    }
+    Ok((root, specs))
+}
+
 /// Install the production manager over a fixture's real tenant databases,
 /// without reading deployment environment variables or starting background
 /// work. Tests drive refresh and drain passes explicitly.
@@ -217,7 +221,11 @@ pub async fn install_call_binding_manager_for_test(
 }
 
 pub(crate) fn drain_max_from_env() -> anyhow::Result<Duration> {
-    let seconds = match std::env::var(DRAIN_MAX_ENV) {
+    parse_drain_max(std::env::var(DRAIN_MAX_ENV))
+}
+
+fn parse_drain_max(value: Result<String, std::env::VarError>) -> anyhow::Result<Duration> {
+    let seconds = match value {
         Ok(value) => value.parse::<u64>().map_err(|_| {
             anyhow::anyhow!("{DRAIN_MAX_ENV} must be a nonnegative number of seconds")
         })?,
@@ -789,6 +797,15 @@ impl CallBindingManager {
         call_id: &CallId,
         allow_new: bool,
     ) -> Result<CallBinding, CallBindingManagerError> {
+        self.admit_for_participants(call_id, allow_new, &[]).await
+    }
+
+    pub(crate) async fn admit_for_participants(
+        &self,
+        call_id: &CallId,
+        allow_new: bool,
+        identities: &[Identity],
+    ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
         let table = resolver.snapshot()?;
@@ -803,11 +820,14 @@ impl CallBindingManager {
             if allow_new {
                 entry
                     .authority
-                    .bind_authorized(call_id, now)
+                    .bind_authorized_for_participants(call_id, now, identities)
                     .await
                     .map(Some)
             } else {
-                entry.authority.admit_existing(call_id, now).await
+                entry
+                    .authority
+                    .admit_existing_for_participants(call_id, now, identities)
+                    .await
             }
         };
         let binding = match admit().await {
@@ -828,6 +848,16 @@ impl CallBindingManager {
         call_id: &CallId,
         binding_id: BindingId,
     ) -> Result<CallBinding, CallBindingManagerError> {
+        self.admit_exact_for_participants(call_id, binding_id, &[])
+            .await
+    }
+
+    pub(crate) async fn admit_exact_for_participants(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+        identities: &[Identity],
+    ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
         let table = resolver.snapshot()?;
@@ -838,9 +868,12 @@ impl CallBindingManager {
         self.sync_selection(resolver, &table, &tenant, &entry)
             .await?;
         let admit = || {
-            entry
-                .authority
-                .admit_exact(call_id, binding_id, crate::time::now_ms())
+            entry.authority.admit_exact_for_participants(
+                call_id,
+                binding_id,
+                crate::time::now_ms(),
+                identities,
+            )
         };
         let binding = match admit().await {
             Err(CallBindingAuthorityError::ProviderUnavailable) => {
@@ -863,15 +896,32 @@ impl CallBindingManager {
         binding_id: BindingId,
         apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send,
     ) -> Result<Option<T>, CallBindingManagerError> {
+        self.publish_for_participants(call_id, binding_id, &[], apply)
+            .await
+    }
+
+    pub(crate) async fn publish_for_participants<T: Send>(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+        identities: &[Identity],
+        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send,
+    ) -> Result<Option<T>, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, call_id)?;
         Ok(entry
             .authority
-            .publish(call_id, binding_id, crate::time::now_ms(), || {
-                self.router
-                    .with_binding_service(call_id, binding_id, apply)
-                    .flatten()
-            })
+            .publish_for_participants(
+                call_id,
+                binding_id,
+                crate::time::now_ms(),
+                identities,
+                || {
+                    self.router
+                        .with_binding_service(call_id, binding_id, apply)
+                        .flatten()
+                },
+            )
             .await?)
     }
 
@@ -886,6 +936,15 @@ impl CallBindingManager {
             .ok_or(CallBindingManagerError::UnknownOwner)?;
         let entry = self.entry(state, &tenant)?;
         Ok((tenant.tenant_id, entry))
+    }
+
+    pub(crate) async fn read_active_binding(
+        &self,
+        call_id: &CallId,
+    ) -> Result<Option<CallBinding>, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok(entry.authority.read_active_binding(call_id).await?)
     }
 
     pub async fn resolve_existing(
@@ -927,6 +986,22 @@ impl CallBindingManager {
         Ok(entry
             .authority
             .execute_teardown_for_intent(intent, intent_id)
+            .await?)
+    }
+
+    /// Recheck the host's current occupant authorization after claiming the
+    /// identity-scoped durable provider reservation, before any admin RPC.
+    pub(crate) async fn execute_teardown_rechecked(
+        &self,
+        intent: &waddle_sfu::CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+        authorize: impl Future<Output = waddle_sfu::TeardownExecution> + Send,
+    ) -> Result<waddle_sfu::TeardownExecution, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &intent.call_id)?;
+        Ok(entry
+            .authority
+            .execute_teardown_rechecked(intent, intent_id, authorize)
             .await?)
     }
 
@@ -1208,8 +1283,14 @@ impl CallBindingManager {
 /// Deployment-only attestation for exact immutable bindings on permanently
 /// destroyed providers. Never infer destruction from connection failures.
 pub(crate) fn confirmed_destroyed_bindings_from_env() -> anyhow::Result<HashSet<BindingId>> {
+    parse_confirmed_destroyed_bindings(std::env::var_os("WADDLE_CONFIRMED_DESTROYED_CALL_BINDINGS"))
+}
+
+fn parse_confirmed_destroyed_bindings(
+    value: Option<OsString>,
+) -> anyhow::Result<HashSet<BindingId>> {
     const ENV: &str = "WADDLE_CONFIRMED_DESTROYED_CALL_BINDINGS";
-    let Some(value) = std::env::var_os(ENV) else {
+    let Some(value) = value else {
         return Ok(HashSet::new());
     };
     let value = value
@@ -1226,6 +1307,105 @@ pub(crate) fn confirmed_destroyed_bindings_from_env() -> anyhow::Result<HashSet<
                 .map_err(|_| anyhow::anyhow!("{ENV} must contain comma-separated binding UUIDs"))
         })
         .collect()
+}
+
+// Test the exact startup parsing paths without changing global environment
+// variables in the parallel server unit-test process.
+#[cfg(test)]
+mod startup_config_tests {
+    use super::*;
+
+    #[test]
+    fn drain_max_accepts_default_zero_and_explicit_seconds_but_rejects_invalid_ranges() {
+        assert_eq!(
+            parse_drain_max(Err(std::env::VarError::NotPresent)).expect("default"),
+            Duration::from_secs(3600)
+        );
+        for seconds in [0, 17, 7200, i64::MAX as u64 / 1000] {
+            assert_eq!(
+                parse_drain_max(Ok(seconds.to_string())).expect("valid duration"),
+                Duration::from_secs(seconds)
+            );
+        }
+        for invalid in ["", "-1", "1.5", "forever", "18446744073709551615"] {
+            assert!(parse_drain_max(Ok(invalid.into())).is_err());
+        }
+        assert!(parse_drain_max(Err(std::env::VarError::NotUnicode(OsString::new()))).is_err());
+    }
+
+    fn retained_spec(endpoint: &str) -> serde_json::Value {
+        serde_json::json!({
+            "wsUrl": endpoint,
+            "apiKey": "retained-api-key",
+            "apiSecretFile": "retained-api-secret",
+            "turnHost": "turn.example.test",
+            "turnSharedSecretFile": "retained-turn-secret"
+        })
+    }
+
+    #[test]
+    fn retained_shared_configuration_requires_absolute_readable_file_and_distinct_tls_endpoints() {
+        let (root, specs) = read_retained_shared_specs(None).expect("no retained configuration");
+        assert!(root.is_none());
+        assert!(specs.is_empty());
+        assert!(read_retained_shared_specs(Some("relative.json".into())).is_err());
+
+        let directory = tempfile::tempdir().expect("retained config directory");
+        let file = directory.path().join("retained.json");
+        let read = || read_retained_shared_specs(Some(file.clone().into_os_string()));
+        assert!(
+            read().is_err(),
+            "an explicitly configured absent file is not empty configuration"
+        );
+        let write = |value: serde_json::Value| {
+            std::fs::write(&file, serde_json::to_vec(&value).expect("JSON"))
+                .expect("retained file");
+        };
+        write(serde_json::json!([
+            retained_spec("wss://old.example.test"),
+            retained_spec("wss://second.example.test")
+        ]));
+        let (root, specs) = read().expect("valid retained configuration");
+        assert_eq!(root.as_deref(), Some(directory.path()));
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].api_secret_file, "retained-api-secret");
+        assert_eq!(specs[1].ws_url, "wss://second.example.test");
+
+        write(serde_json::json!([
+            retained_spec("wss://old.example.test"),
+            retained_spec("wss://old.example.test/")
+        ]));
+        assert!(read().is_err(), "canonical aliases are duplicate providers");
+        write(serde_json::json!([retained_spec("ws://old.example.test")]));
+        assert!(read().is_err(), "retained providers require TLS");
+        std::fs::write(&file, "invalid JSON").expect("invalid file");
+        assert!(read().is_err());
+    }
+
+    #[test]
+    fn destroyed_binding_attestation_requires_exact_uuids() {
+        for absent in [None, Some("".into()), Some("   ".into())] {
+            assert!(parse_confirmed_destroyed_bindings(absent)
+                .expect("empty attestation")
+                .is_empty());
+        }
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        assert_eq!(
+            parse_confirmed_destroyed_bindings(Some(
+                format!(" {first}, {second}, {first} ").into()
+            ))
+            .expect("exact binding IDs"),
+            HashSet::from([BindingId::from_uuid(first), BindingId::from_uuid(second)])
+        );
+        for invalid in [
+            "*".to_owned(),
+            format!("{first},"),
+            format!("{first}, invalid"),
+        ] {
+            assert!(parse_confirmed_destroyed_bindings(Some(invalid.into())).is_err());
+        }
+    }
 }
 
 #[cfg(test)]

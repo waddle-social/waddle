@@ -52,7 +52,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jid::{BareJid, FullJid};
+use jid::BareJid;
 use kameo::actor::WeakActorRef;
 use tokio::sync::mpsc;
 use waddle_xmpp::muc::room_actor::{
@@ -316,29 +316,32 @@ impl Sweep {
             );
         }
         let app_state = self.app_state.upgrade();
-        let bound_sfu =
-            crate::server::routes::websocket::muc_call_sfu::existing_sfu_for_room_with_manager(
-                app_state
-                    .as_ref()
-                    .and_then(|state| state.call_binding_manager()),
-                self.sfu.as_ref(),
-                room,
-            )
-            .await;
+        let manager = app_state
+            .as_ref()
+            .and_then(|state| state.call_binding_manager());
         match outbox_reservation {
             // The actor committed the effects with the change; the outbox
             // delivers them, on whichever replica holds each session.
             Some(reservation) => {
-                end_media(bound_sfu.as_ref(), room, &removed_by_moderation);
+                let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+                    manager,
+                    self.sfu.as_ref(),
+                    room,
+                    &removed_by_moderation,
+                    &[],
+                )
+                .await;
                 self.effects.spawn_reservation_drain(reservation);
             }
             None => {
-                crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
-                    bound_sfu.as_ref(),
+                let _ = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
+                    manager,
+                    self.sfu.as_ref(),
                     room,
                     &removed_by_moderation,
                     &voice_changes,
-                );
+                )
+                .await;
                 for (recipient, presence) in presence_updates {
                     let _ = self
                         .connections
@@ -461,15 +464,4 @@ async fn ask<T, E>(reply: impl std::future::IntoFuture<Output = Result<T, E>>) -
         .await
         .ok()
         .and_then(Result::ok)
-}
-
-fn end_media(sfu: Option<&Arc<dyn waddle_sfu::SfuService>>, room: &BareJid, removed: &[FullJid]) {
-    let Some(sfu) = sfu else {
-        return;
-    };
-    for session in removed {
-        crate::server::routes::websocket::muc_call_sfu::unregister_participant_via_sfu_ungated(
-            sfu, room, session,
-        );
-    }
 }

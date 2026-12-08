@@ -183,6 +183,7 @@ pub(crate) async fn drain_store_at(
         !matches!(
             job.intent.target,
             TeardownTarget::DisplacedParticipant { .. }
+                | TeardownTarget::MucAuthorizationRecheck { .. }
         ) && !is_bound_terminal_sweep(&job.intent)
             && job.intent.room_scope().is_some()
     });
@@ -193,7 +194,41 @@ pub(crate) async fn drain_store_at(
     };
     let mut summary = CallTeardownDrainSummary::default();
 
-    for job in jobs {
+    for mut job in jobs {
+        // A recheck is a current-authorization obligation, not a historical
+        // eviction. If its producer could not read the incumbent, pin it to
+        // the first exact durable binding read, before any provider I/O.
+        if matches!(
+            job.intent.target,
+            TeardownTarget::MucAuthorizationRecheck { .. }
+        ) && job.intent.binding_id.is_none()
+        {
+            let Some(manager) = state.deps.app_state.call_binding_manager() else {
+                store.mark_done(&job).await?;
+                continue;
+            };
+            match manager.read_active_binding(&job.intent.call_id).await {
+                Ok(Some(binding)) => {
+                    if !store.pin_recheck_binding(&job, binding.id).await? {
+                        continue;
+                    }
+                    job.intent.binding_id = Some(binding.id);
+                }
+                Ok(None)
+                | Err(crate::call_binding_runtime::CallBindingManagerError::UnknownOwner) => {
+                    if store.mark_done(&job).await? {
+                        summary.drained += 1;
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(call_id = %job.intent.call_id, %error,
+                        "could not pin authorization recheck to durable binding");
+                    store.release_claim_at(&job, now_ms).await?;
+                    continue;
+                }
+            }
+        }
         // Only an authorized successful publication can create retirement
         // work. Its receipt travels across room owners; provider generation
         // and SID checks fence execution without a live room dependency.
@@ -279,7 +314,13 @@ pub(crate) async fn drain_store_at(
         // A terminal sweep consults its tenant's exact registry and claim
         // authority below. The generic local-room list cannot distinguish
         // a remote owner from an unloaded durable room.
-        if let Some(room_jid) = room_scope.filter(|_| !is_bound_terminal_sweep(&job.intent)) {
+        if let Some(room_jid) = room_scope.filter(|_| {
+            !is_bound_terminal_sweep(&job.intent)
+                && !matches!(
+                    job.intent.target,
+                    TeardownTarget::MucAuthorizationRecheck { .. }
+                )
+        }) {
             let owned = match &local_rooms {
                 Ok(rooms) => rooms.contains(&room_jid),
                 Err(()) => {
@@ -465,6 +506,7 @@ async fn settle_abandoned_binding_operation(state: &WebSocketState, job: &CallTe
         job.intent.target,
         TeardownTarget::Participant { .. }
             | TeardownTarget::DisplacedParticipant { .. }
+            | TeardownTarget::MucAuthorizationRecheck { .. }
             | TeardownTarget::Room
     ) {
         return true;
@@ -608,6 +650,7 @@ fn stale_superseded_by_live_participant(
         TeardownTarget::Room
         | TeardownTarget::MujiPresenceClearOnly { .. }
         | TeardownTarget::DisplacedParticipant { .. }
+        | TeardownTarget::MucAuthorizationRecheck { .. }
         | TeardownTarget::MujiRoomSweep { .. }
         | TeardownTarget::CallThreadEndRetry { .. } => return false,
     };
@@ -681,6 +724,7 @@ fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
         TeardownTarget::MujiPresenceClear { .. } | TeardownTarget::MujiPresenceClearOnly { .. } => {
             false
         }
+        TeardownTarget::MucAuthorizationRecheck { .. } => false,
     }
 }
 
@@ -732,6 +776,9 @@ async fn execute_intent(
     terminal_room_sweep: bool,
 ) -> IntentExecution {
     let intent = &job.intent;
+    if let TeardownTarget::MucAuthorizationRecheck { room_jid, identity } = &intent.target {
+        return execute_muc_authorization_recheck(state, job, room_jid, identity).await;
+    }
     if terminal_room_sweep {
         let (TeardownTarget::MujiRoomSweep { room_jid, .. }, Some(binding_id)) =
             (&intent.target, intent.binding_id)
@@ -965,6 +1012,7 @@ async fn execute_intent(
         },
         TeardownTarget::Room => TeardownTargetLite::Room,
         TeardownTarget::MujiPresenceClear { .. }
+        | TeardownTarget::MucAuthorizationRecheck { .. }
         | TeardownTarget::MujiPresenceClearOnly { .. }
         | TeardownTarget::MujiRoomSweep { .. }
         | TeardownTarget::CallThreadEndRetry { .. } => {
@@ -1012,6 +1060,153 @@ async fn execute_intent(
                 %error,
                 "durable LiveKit teardown attempt failed; scheduling retry"
             );
+            IntentExecution::Retryable(CallTeardownRetryReason::LiveKitAdmin)
+        }
+    }
+}
+
+/// A historical kick is not evidence that the same identity is still absent.
+/// Check the authoritative actor only after acquiring the per-identity
+/// provider reservation, which refuses a newer credential for that identity
+/// until this check and its bounded provider operation have finished.
+async fn execute_muc_authorization_recheck(
+    state: &WebSocketState,
+    job: &CallTeardownJob,
+    room_jid: &BareJid,
+    identity: &jid::FullJid,
+) -> IntentExecution {
+    use crate::server::routes::websocket::muc_call_sfu::{derive_current_voice, VoiceDerivation};
+    let Some(manager) = state.deps.app_state.call_binding_manager() else {
+        return IntentExecution::Stale;
+    };
+    // Without a bound provider, absence of a registry entry proves nothing.
+    // The caller normally resolves it before reaching this executor.
+    let Some(binding_id) = job.intent.binding_id else {
+        return IntentExecution::Unattempted;
+    };
+    let occupant = job.intent.occupant;
+    let target = if occupant.is_some() {
+        // A confirmed media advertisement clear carries the media generation.
+        // Require LiveKit to echo that exact generation, not just its identity.
+        TeardownTargetLite::DisplacedParticipant {
+            identity: Identity::from_jid(identity.clone()),
+            participant_sid: None,
+        }
+    } else {
+        TeardownTargetLite::Participant {
+            identity: Identity::from_jid(identity.clone()),
+            participant_sid: None,
+        }
+    };
+    let lite = CallTeardownIntentLite {
+        call_id: job.intent.call_id.clone(),
+        binding_id: Some(binding_id),
+        target,
+        generation: None,
+        room_sid: job.intent.room_sid.clone(),
+        session: None,
+        occupant_session: occupant,
+        unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+    };
+    let authorize = async {
+        let registry = state.room_registry_of(room_jid);
+        let authority = || {
+            registry
+                .ask(GetTerminalMujiRoomAuthority {
+                    room_jid: room_jid.clone(),
+                })
+                .reply_timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT)
+        };
+        let Ok(TerminalMujiRoomAuthority::Local(actor)) = authority().await else {
+            return TeardownExecution::Occupied;
+        };
+        let outcome = match derive_current_voice(state, room_jid, identity).await {
+            VoiceDerivation::NotOccupant => TeardownExecution::Executed,
+            VoiceDerivation::NoLocalRoomActor | VoiceDerivation::LookupFailed => {
+                TeardownExecution::Occupied
+            }
+            VoiceDerivation::Occupant(_) => {
+                let Some(expected) = occupant else {
+                    // The kicked identity returned to the room; do not
+                    // replay the old removal against legitimate new media.
+                    return TeardownExecution::StaleGeneration;
+                };
+                // A voluntary Muji leave does not remove the MUC seat. The
+                // exact occupant must still have no newer advertisement.
+                let Ok(snapshot) = actor
+                    .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
+                    .reply_timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT)
+                    .await
+                else {
+                    return TeardownExecution::Occupied;
+                };
+                let Some(current) = snapshot.room.find_occupant_by_real_jid(identity) else {
+                    return TeardownExecution::Executed;
+                };
+                if snapshot.room.session_generation(identity) != Some(expected)
+                    || snapshot
+                        .room
+                        .muji_for_session(&current.nick, identity)
+                        .is_some()
+                {
+                    return TeardownExecution::StaleGeneration;
+                }
+                TeardownExecution::Executed
+            }
+        };
+        if outcome == TeardownExecution::Executed
+            && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
+        {
+            return TeardownExecution::Occupied;
+        }
+        if outcome == TeardownExecution::Executed {
+            // Logical authorization has ended. Clear the exact provider's
+            // local registration and revoke its locally minted credentials
+            // under the same identity reservation. Do not schedule a second
+            // provider RPC: the durable intent immediately below owns that.
+            let media_identity = Identity::from_jid(identity.clone());
+            let mut observed = ObservedCallSids::new(job.intent.room_sid.clone(), None);
+            observed.binding_id = Some(binding_id);
+            if manager
+                .router()
+                .with_binding_service(&job.intent.call_id, binding_id, |sfu| {
+                    if let Some(expected) = occupant {
+                        let _ = sfu.note_participant_left_if_occupant_matches(
+                            &job.intent.call_id,
+                            &media_identity,
+                            Some(&observed),
+                            expected,
+                            waddle_sfu::UnboundOccupantPolicy::Keep,
+                            waddle_sfu::SidEvidence::NotSignaling,
+                        );
+                    } else {
+                        let _ = sfu.note_participant_left(
+                            &job.intent.call_id,
+                            &media_identity,
+                            Some(&observed),
+                        );
+                    }
+                })
+                .is_none()
+            {
+                return TeardownExecution::Occupied;
+            }
+        }
+        outcome
+    };
+    match manager
+        .execute_teardown_rechecked(&lite, &job.intent_id, authorize)
+        .await
+    {
+        Ok(TeardownExecution::Executed) => IntentExecution::Done,
+        Ok(TeardownExecution::StaleGeneration) => IntentExecution::Stale,
+        Ok(TeardownExecution::Occupied)
+        | Err(crate::call_binding_runtime::CallBindingManagerError::Authority(
+            crate::call_binding_authority::CallBindingAuthorityError::ProviderOperationBusy,
+        )) => IntentExecution::Unattempted,
+        Err(error) => {
+            tracing::warn!(call_id = %job.intent.call_id, %error,
+                "bound authorization recheck could not reach media; retaining obligation");
             IntentExecution::Retryable(CallTeardownRetryReason::LiveKitAdmin)
         }
     }

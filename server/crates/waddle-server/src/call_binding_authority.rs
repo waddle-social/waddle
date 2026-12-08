@@ -5,6 +5,7 @@
 //! provider observation.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +13,8 @@ use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_sfu::{
     BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, Identity,
-    LiveKitTeardownExecutor, RoomSid, SfuError, SfuRouter, TeardownExecution, TenantSfu,
-    MAX_TOKEN_TTL_SECONDS, RECONCILE_GRACE_SECONDS,
+    LiveKitTeardownExecutor, RoomSid, SfuError, SfuRouter, TeardownExecution, TeardownTargetLite,
+    TenantSfu, MAX_TOKEN_TTL_SECONDS, RECONCILE_GRACE_SECONDS,
 };
 
 use crate::call_binding::{
@@ -339,11 +340,22 @@ impl CallBindingAuthority {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<CallBinding, CallBindingAuthorityError> {
+        self.bind_authorized_for_participants(call_id, now_ms, &[])
+            .await
+    }
+
+    pub async fn bind_authorized_for_participants(
+        &self,
+        call_id: &CallId,
+        now_ms: i64,
+        identities: &[Identity],
+    ) -> Result<CallBinding, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let mut tx = self.db.begin_immediate().await?;
-        let binding = CallBindingStore::bind(&mut tx, call_id, now_ms).await?;
+        let binding =
+            CallBindingStore::bind_for_participants(&mut tx, call_id, now_ms, identities).await?;
         if !projection.providers.contains_key(&binding.provider_id) {
             tx.rollback().await?;
             // Only an incumbent that survived rollback gets projected. A
@@ -369,11 +381,23 @@ impl CallBindingAuthority {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        self.admit_existing_for_participants(call_id, now_ms, &[])
+            .await
+    }
+
+    pub async fn admit_existing_for_participants(
+        &self,
+        call_id: &CallId,
+        now_ms: i64,
+        identities: &[Identity],
+    ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let mut tx = self.db.begin_immediate().await?;
-        let incumbent = CallBindingStore::admit_existing(&mut tx, call_id, now_ms).await?;
+        let incumbent =
+            CallBindingStore::admit_existing_for_participants(&mut tx, call_id, now_ms, identities)
+                .await?;
         tx.commit().await?;
         let Some(binding) = incumbent else {
             self.clear_cached(call_id).await?;
@@ -396,6 +420,17 @@ impl CallBindingAuthority {
         id: BindingId,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        self.admit_exact_for_participants(call_id, id, now_ms, &[])
+            .await
+    }
+
+    pub async fn admit_exact_for_participants(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+        identities: &[Identity],
+    ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
@@ -412,7 +447,9 @@ impl CallBindingAuthority {
             self.release_projection(&exact, &mut projection);
             return Ok(None);
         }
-        let incumbent = CallBindingStore::admit_existing(&mut tx, call_id, now_ms).await?;
+        let incumbent =
+            CallBindingStore::admit_existing_for_participants(&mut tx, call_id, now_ms, identities)
+                .await?;
         let Some(incumbent) = incumbent.filter(|binding| binding.id == id) else {
             tx.rollback().await?;
             return Ok(None);
@@ -436,11 +473,25 @@ impl CallBindingAuthority {
         now_ms: i64,
         apply: impl FnOnce() -> Option<T> + Send,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
+        self.publish_for_participants(call_id, id, now_ms, &[], apply)
+            .await
+    }
+
+    pub async fn publish_for_participants<T>(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+        identities: &[Identity],
+        apply: impl FnOnce() -> Option<T> + Send,
+    ) -> Result<Option<T>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::admit_existing(&mut tx, call_id, now_ms).await?
+        let Some(binding) =
+            CallBindingStore::admit_existing_for_participants(&mut tx, call_id, now_ms, identities)
+                .await?
         else {
             tx.rollback().await?;
             return Ok(None);
@@ -458,6 +509,18 @@ impl CallBindingAuthority {
         };
         tx.commit().await?;
         Ok(Some(output))
+    }
+
+    /// Read an exact current binding even when its provider handle cannot
+    /// load. This is evidence for retry custody, never a provider route.
+    pub(crate) async fn read_active_binding(
+        &self,
+        call_id: &CallId,
+    ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        self.check_owner(call_id)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        Ok(self.store.active_binding(call_id).await?)
     }
 
     /// Resolve an incumbent from durable state before an existing action.
@@ -518,6 +581,23 @@ impl CallBindingAuthority {
         intent: &CallTeardownIntentLite,
         intent_id: &CallTeardownIntentId,
     ) -> Result<TeardownExecution, CallBindingAuthorityError> {
+        self.execute_teardown_rechecked(
+            intent,
+            intent_id,
+            std::future::ready(TeardownExecution::Executed),
+        )
+        .await
+    }
+
+    /// Current room authorization is checked with the subject's admission
+    /// excluded. Executed authorizes the provider RPC, other results reject
+    /// or defer it without leaving a false provider uncertainty reservation.
+    pub(crate) async fn execute_teardown_rechecked(
+        &self,
+        intent: &CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+        authorize: impl Future<Output = TeardownExecution> + Send,
+    ) -> Result<TeardownExecution, CallBindingAuthorityError> {
         self.check_owner(&intent.call_id)?;
         let Some(id) = intent.binding_id else {
             return Ok(TeardownExecution::StaleGeneration);
@@ -546,7 +626,16 @@ impl CallBindingAuthority {
             let claim = CallBindingStore::claim_provider_operation(
                 &mut tx,
                 id,
-                ProviderOperationKey::Teardown(intent_id),
+                ProviderOperationKey::Teardown {
+                    intent_id,
+                    identity: match &intent.target {
+                        TeardownTargetLite::Participant { identity, .. }
+                        | TeardownTargetLite::DisplacedParticipant { identity, .. } => {
+                            Some(identity)
+                        }
+                        TeardownTargetLite::Room => None,
+                    },
+                },
                 crate::time::now_ms(),
             )
             .await?;
@@ -563,6 +652,21 @@ impl CallBindingAuthority {
         if tokio::time::Instant::now() >= deadline {
             // The future has not been polled: no provider request can
             // have escaped. Do not retain a false uncertainty fence.
+            self.release_unstarted_operation(id, claim).await?;
+            return Err(CallBindingAuthorityError::ProviderOperationTimeout);
+        }
+        match tokio::time::timeout_at(deadline, authorize).await {
+            Ok(TeardownExecution::Executed) => {}
+            Ok(outcome) => {
+                self.release_unstarted_operation(id, claim).await?;
+                return Ok(outcome);
+            }
+            Err(_) => {
+                self.release_unstarted_operation(id, claim).await?;
+                return Err(CallBindingAuthorityError::ProviderOperationTimeout);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
             self.release_unstarted_operation(id, claim).await?;
             return Err(CallBindingAuthorityError::ProviderOperationTimeout);
         }

@@ -365,6 +365,20 @@ impl PreparedJingle {
         }
     }
 
+    /// Every participant whose registration or join token this prepared
+    /// publication will touch. Direct signaling registers the authenticated
+    /// sender and mints for its peer; neither identity can safely pass a
+    /// pending provider removal targeting it.
+    pub fn admission_identities(&self) -> Vec<Identity> {
+        match self.kind.as_ref() {
+            Some(PreparedJingleKind::Direct(direct)) => {
+                vec![direct.self_identity.clone(), direct.peer_identity.clone()]
+            }
+            Some(PreparedJingleKind::Muji(room)) => vec![room.identity.clone()],
+            None => Vec::new(),
+        }
+    }
+
     fn mint_identity(&self) -> Option<&Identity> {
         match self.kind.as_ref() {
             Some(PreparedJingleKind::Direct(direct)) => Some(&direct.peer_identity),

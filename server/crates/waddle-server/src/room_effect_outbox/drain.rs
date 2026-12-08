@@ -484,32 +484,31 @@ async fn drain_claimed(
         .iter()
         .map(|change| (change.session.clone(), change.voice))
         .collect();
-    if !removed_sessions.is_empty() || !voice_changes.is_empty() {
-        match crate::server::routes::websocket::muc_call_sfu::resolve_sfu_for_room(
+    if let Err(error) =
+        crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_from_room_effect(
             state.deps.app_state.call_binding_manager(),
             state.deps.protocol.sfu.as_ref(),
             &claimed.row.room_jid,
+            removed_sessions,
+            &voice_changes,
         )
         .await
-        {
-            Ok(sfu) => {
-                crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas_via_sfu(
-                    sfu.as_ref(),
-                    &claimed.row.room_jid,
-                    removed_sessions,
-                    &voice_changes,
-                )
-            }
-            Err(error) => {
-                // Media grants and non-occupant eviction are periodically
-                // re-derived from live provider participants against the
-                // current owning room actor (sfu_voice_reconcile). Do not
-                // hold the durable XMPP effect FIFO behind an unavailable
-                // provider, or replay obsolete moderation deltas against a
-                // successor call after recovery.
-                tracing::warn!(room = %claimed.row.room_jid, %error, "room effect's bound SFU unavailable; media convergence deferred to reconciliation");
-            }
-        }
+    {
+        // The tenant's authorization-recheck obligation must be durable
+        // before this source row is completed. Provider unavailability is
+        // handled by the separate call queue, so only a storage failure
+        // delays this FIFO, not slow provider I/O.
+        tracing::warn!(room = %claimed.row.room_jid, %error,
+            "could not commit deferred media work; retaining room effect");
+        store
+            .release_unattempted(
+                &claimed.row.key,
+                &claimed.lease_token,
+                actual_release_base_ms(now_ms),
+                OWNERSHIP_RETRY_DELAY_MS,
+            )
+            .await?;
+        return Ok(ClaimDisposition::Requeued);
     }
     let rendered = rebuild_effect(
         &claimed.row.room_jid,

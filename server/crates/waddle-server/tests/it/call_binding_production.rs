@@ -17,7 +17,7 @@ use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
     dispatch_bound_iq, make_deployment_owner, register_test_connection, reload_tenants,
     seed_local_account, spawn_durable_call_maintenance, websocket_state_with_durable_calls,
-    DurableCallTestConnection, WebSocketState,
+    websocket_state_with_durable_calls_on_database, DurableCallTestConnection, WebSocketState,
 };
 use waddle_sfu::{
     ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
@@ -483,6 +483,292 @@ async fn assert_forwarded_bound_token(
         "forwarded request failed: {replies:?}"
     );
     binding
+}
+
+#[tokio::test]
+async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configured_drain_deadline()
+{
+    use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions};
+    use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+
+    let fixture = tempfile::tempdir().expect("fixture directory");
+    let path = fixture.path().join("tenant.db");
+    build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("tenant baseline");
+    let options = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let secrets = fixture.path().join("secrets");
+    let tenant_secrets = secrets.join("example.com");
+    std::fs::create_dir_all(&tenant_secrets).expect("dedicated secrets directory");
+    std::fs::write(tenant_secrets.join("api-secret"), REPLACEMENT_SECRET)
+        .expect("dedicated API secret");
+    std::fs::write(tenant_secrets.join("turn-secret"), "fixture-turn-secret")
+        .expect("dedicated TURN secret");
+    let configured_drain = Duration::from_secs(137);
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let bob: FullJid = "bob@example.com/web".parse().expect("bob");
+    let sid = "cold-restart-incumbent";
+    let call = call_id(sid);
+
+    let (old_binding, old_provider) = {
+        let db = Database::from_tenant_db(
+            "cold-call-manager",
+            TenantDb::open(&path, options.clone())
+                .await
+                .expect("open tenant"),
+        );
+        let (descriptor, shared, _) = provider();
+        let (state, database, manager) = websocket_state_with_durable_calls_on_database(
+            descriptor,
+            Arc::clone(&shared),
+            &replacement_manifest(),
+            Some(secrets.clone()),
+            db,
+            configured_drain,
+        )
+        .await;
+        seed_local_account(&state, "alice").await;
+        seed_local_account(&state, "bob").await;
+        let store = CallBindingStore::new(database.clone());
+        let binding = assert_forwarded_bound_token(
+            &state,
+            &store,
+            &alice,
+            &bob,
+            jingle_iq(
+                &alice,
+                bob.clone().into(),
+                sid,
+                Action::SessionInitiate,
+                None,
+            ),
+            &call,
+            (REPLACEMENT_URL, REPLACEMENT_SECRET),
+        )
+        .await;
+        let binding = store
+            .binding(binding)
+            .await
+            .expect("lookup")
+            .expect("binding");
+        let before = waddle_server::time::now_ms();
+        reload_tenants(&state, &[manifest(true)]);
+        manager.refresh().await.expect("switch to shared provider");
+        let after = waddle_server::time::now_ms();
+        let historical = store
+            .provider(binding.provider_id)
+            .await
+            .expect("lookup")
+            .expect("provider");
+        let ProviderState::Draining { deadline_ms } = historical.state else {
+            panic!("old dedicated endpoint must drain");
+        };
+        let configured_ms = i64::try_from(configured_drain.as_millis()).expect("duration");
+        assert!(
+            (before + configured_ms..=after + configured_ms).contains(&deadline_ms),
+            "the manager must persist the configured drain interval, not its default: {deadline_ms}"
+        );
+        let concrete = manager
+            .router()
+            .bound_sfu(&call, binding.id)
+            .expect("retained route");
+        assert_eq!(concrete.service.ws_url().as_str(), REPLACEMENT_URL);
+        assert!(!Arc::ptr_eq(&concrete, &shared));
+
+        // End the first runtime and close its database owner, rather than
+        // opening another handle to an in-process cached owner. The next
+        // fixture constructs a new resolver, router, manager, and dispatcher.
+        drop(concrete);
+        drop(store);
+        drop(manager);
+        drop(state);
+        database.close().await.expect("close first database owner");
+        (binding, historical)
+    };
+
+    let reopened = Database::from_tenant_db(
+        "cold-call-manager-restarted",
+        TenantDb::open(&path, options)
+            .await
+            .expect("reopen same tenant file"),
+    );
+    let (descriptor, fresh_shared, _) = provider();
+    let (state, database, manager) = websocket_state_with_durable_calls_on_database(
+        descriptor,
+        Arc::clone(&fresh_shared),
+        &manifest(true),
+        Some(secrets),
+        reopened,
+        Duration::from_secs(911),
+    )
+    .await;
+    let store = CallBindingStore::new(database);
+    assert_eq!(
+        manager
+            .resolve_existing(&call)
+            .await
+            .expect("rehydrate binding"),
+        Some(old_binding.clone())
+    );
+    assert_eq!(
+        store
+            .provider(old_binding.provider_id)
+            .await
+            .expect("provider lookup"),
+        Some(old_provider),
+        "reboot with a changed drain duration cannot reset an existing deadline"
+    );
+    let retained = manager
+        .router()
+        .bound_sfu(&call, old_binding.id)
+        .expect("recovered concrete route");
+    assert_eq!(retained.service.ws_url().as_str(), REPLACEMENT_URL);
+    assert!(!Arc::ptr_eq(&retained, &fresh_shared));
+
+    // Pending invite state is process-local, so let the client initiate again
+    // with the same call identity. The real WebSocket Jingle continuation
+    // must mint with the rehydrated provider key and original binding UUID.
+    assert_eq!(
+        assert_forwarded_bound_token(
+            &state,
+            &store,
+            &alice,
+            &bob,
+            jingle_iq(
+                &alice,
+                bob.clone().into(),
+                sid,
+                Action::SessionInitiate,
+                None
+            ),
+            &call,
+            (REPLACEMENT_URL, REPLACEMENT_SECRET),
+        )
+        .await,
+        old_binding.id
+    );
+    let fresh = call_id("cold-restart-fresh");
+    let fresh_id = assert_forwarded_bound_token(
+        &state,
+        &store,
+        &alice,
+        &bob,
+        jingle_iq(
+            &alice,
+            bob.clone().into(),
+            "cold-restart-fresh",
+            Action::SessionInitiate,
+            None,
+        ),
+        &fresh,
+        (PROVIDER_URL, SECRET),
+    )
+    .await;
+    assert_ne!(fresh_id, old_binding.id);
+    assert!(Arc::ptr_eq(
+        &manager
+            .router()
+            .bound_sfu(&fresh, fresh_id)
+            .expect("fresh route"),
+        &fresh_shared
+    ));
+}
+
+#[tokio::test]
+async fn direct_policy_and_rate_refusals_do_not_probe_or_bind_provider() {
+    use waddle_xmpp::protocol::handlers::session_initiate_rate_limit::DEFAULT_MAX_INITIATES;
+
+    let (descriptor, provider, admin) = provider();
+    let (state, database, manager) = websocket_state_with_durable_calls(
+        descriptor,
+        Arc::clone(&provider),
+        &manifest(true),
+        None,
+    )
+    .await;
+    seed_local_account(&state, "alice").await;
+    seed_local_account(&state, "bob").await;
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let bob: FullJid = "bob@example.com/web".parse().expect("bob");
+    let store = CallBindingStore::new(database.clone());
+    let control = call_id("direct-control");
+    let control_binding = assert_forwarded_bound_token(
+        &state,
+        &store,
+        &alice,
+        &bob,
+        jingle_iq(
+            &alice,
+            bob.clone().into(),
+            "direct-control",
+            Action::SessionInitiate,
+            None,
+        ),
+        &control,
+        (PROVIDER_URL, SECRET),
+    )
+    .await;
+    assert!(manager
+        .router()
+        .bound_sfu(&control, control_binding)
+        .is_some());
+    assert!(provider
+        .service
+        .has_call_participant(&control, &Identity::from_jid(alice.clone())));
+    let provider_counts = admin.counts();
+
+    reload_tenants(&state, &[manifest(false)]);
+    manager.refresh().await.expect("disable calls");
+    for n in 1..DEFAULT_MAX_INITIATES {
+        let sid = format!("direct-policy-denied-{n}");
+        let call = call_id(&sid);
+        let frames = dispatch_bound_iq(
+            &state,
+            &alice,
+            jingle_iq(
+                &alice,
+                bob.clone().into(),
+                &sid,
+                Action::SessionInitiate,
+                None,
+            ),
+        )
+        .await;
+        assert_rejected(&frames);
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame.contains("calls are not available on this server")),
+            "must reach owning-tenant policy denial: {frames:?}"
+        );
+        assert_never_bound(&database, &call).await;
+        assert!(provider.service.participants_for_call(&call).is_empty());
+        assert_eq!(admin.counts(), provider_counts);
+    }
+    reload_tenants(&state, &[manifest(true)]);
+    manager.refresh().await.expect("enable calls");
+    let sid = "direct-rate-denied";
+    let call = call_id(sid);
+    let frames = dispatch_bound_iq(
+        &state,
+        &alice,
+        jingle_iq(&alice, bob.into(), sid, Action::SessionInitiate, None),
+    )
+    .await;
+    assert_rejected(&frames);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains("session-initiate rate limit exceeded")),
+        "must exhaust the real direct initiate budget: {frames:?}"
+    );
+    assert_never_bound(&database, &call).await;
+    assert!(provider.service.participants_for_call(&call).is_empty());
+    assert_eq!(
+        admin.counts(),
+        provider_counts,
+        "rejected direct calls cannot touch provider admin APIs"
+    );
 }
 
 #[tokio::test]
