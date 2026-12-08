@@ -75,29 +75,39 @@ External Secrets Operator reads from two `ClusterSecretStore`s while the
 migration from 1Password runs:
 
 - `onepassword`: 1Password Connect, vault `waddle-infra`.
-- `infisical`: Infisical Cloud EU, project `waddle-cloud` (slug `waddle-cloud-v-jld`), environment
-  `prod`, scoped to `/cluster`. Reference keys relative to that folder
-  (`key: livekit/API_KEY`). A leading `/` makes a key absolute.
+- `infisical`: Infisical Cloud EU, project `waddle-cloud` (slug
+  `waddle-cloud-v-jld`), environment `prod`. Reference keys by folder
+  (`key: livekit/API_KEY`).
+
+Infisical uses one project per audience. Each machine identity is a member of
+exactly one project, so a leaked credential never reaches another project's
+secrets. This holds on every Infisical plan, because it doesn't depend on
+path-scoped roles.
+
+| Project | Identity | Reads |
+| --- | --- | --- |
+| `waddle-cloud` | `eso-production` (Universal Auth, Viewer) | External Secrets Operator |
+| `waddle-bootstrap` | `waddle-cloud-cli` (Universal Auth, Member) | `waddle.cloud` CLI |
+| `waddle-ci` | `github-actions` (OIDC Auth, Viewer) | cuenv in GitHub Actions |
 
 `waddle.cloud` bootstrap copies `INFISICAL_ESO_CLIENT_ID` and
-`INFISICAL_ESO_CLIENT_SECRET` from the bootstrap secret path into
+`INFISICAL_ESO_CLIENT_SECRET` from the bootstrap store into
 `external-secrets/infisical-universal-auth`.
 
-Infisical layout. Folders are per upstream provider, so a shared value is
-rotated in one place:
+`waddle-cloud` layout, environment `prod`. Folders are per upstream provider,
+so a shared value is rotated in one place:
 
 ```
-prod/
-├── bootstrap/       CLI identity only: INFISICAL_ESO_CLIENT_ID/SECRET,
-│                    TELEPORT_GITHUB_CLIENT_ID/SECRET, NETBIRD_SETUP_KEY
-└── cluster/         ESO identity `eso-production`, read-only
-    ├── cloudflare/      API_TOKEN
-    ├── cloudflare-r2/   ACCESS_KEY_ID, SECRET_ACCESS_KEY
-    ├── grafana-cloud/   OTLP_ENDPOINT, OTLP_USERNAME, OTLP_PASSWORD
-    ├── livekit/         API_KEY, API_SECRET, WEBHOOK_KEY, WEBHOOK_SECRET, TURN_SHARED_SECRET
-    ├── apple/           APNS_KEY_P8
-    ├── github/          APP_WEBHOOK_SECRET
-    ├── scaleway/        KMS_AUTH_TOKEN
-    ├── openfga/         PRESHARED_KEY
-    └── waddle-server/   SESSION_KEY, OCCUPANT_ID_SECRET
+├── cloudflare/      API_TOKEN
+├── cloudflare-r2/   ACCESS_KEY_ID, SECRET_ACCESS_KEY
+├── grafana-cloud/   OTLP_ENDPOINT, OTLP_USERNAME, OTLP_PASSWORD
+├── livekit/         API_KEY, API_SECRET, WEBHOOK_KEY, WEBHOOK_SECRET, TURN_SHARED_SECRET
+├── apple/           APNS_KEY_P8
+├── github/          APP_WEBHOOK_SECRET
+├── scaleway/        KMS_AUTH_TOKEN
+├── openfga/         PRESHARED_KEY
+└── waddle-server/   SESSION_KEY, OCCUPANT_ID_SECRET
 ```
+
+Set multi-line values (for example `APNS_KEY_P8`) from a file, not the shell:
+`infisical secrets set APNS_KEY_P8=@key.p8 --env prod --path /apple`.
