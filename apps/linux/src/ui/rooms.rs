@@ -29,10 +29,11 @@ pub struct RoomsState {
     standing: HashMap<String, Standing>,
 }
 
-/// The sidebar tile: `#` for a room, a forum or group icon for the others.
+/// The sidebar tile: an empty slot for a room (no `#` glyph, per the approved
+/// navigation design), a forum or group icon for the others.
 pub(super) fn room_tile(flavor: Flavor) -> gtk::Widget {
     let tile: gtk::Widget = match flavor {
-        Flavor::Plain => gtk::Label::builder().label("#").build().upcast(),
+        Flavor::Plain => gtk::Label::builder().label("").build().upcast(),
         Flavor::Forum => gtk::Image::from_icon_name("chat-bubbles-text-symbolic").upcast(),
         Flavor::Group => gtk::Image::from_icon_name("system-users-symbolic").upcast(),
     };
