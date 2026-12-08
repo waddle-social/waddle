@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import social.waddle.android.client.FollowedRoom
 import social.waddle.android.client.FollowedSpaceView
+import social.waddle.android.client.SpaceKey
 import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.toKey
 import social.waddle.client.ffi.WaddleRemoteSpaceEvent
@@ -20,8 +21,22 @@ class RemoteSpacesStore {
     private val _spaces = MutableStateFlow<List<FollowedSpaceView>>(emptyList())
     val spaces: StateFlow<List<FollowedSpaceView>> = _spaces.asStateFlow()
 
+    private val images = MutableStateFlow<Map<SpaceKey, SpaceImages>>(emptyMap())
+
+    /** The avatar and banner a followed Space published, once read. */
+    data class SpaceImages(val avatarUrl: String?, val bannerUrl: String?)
+
     fun replace(spaces: List<FollowedSpaceView>) {
-        _spaces.value = spaces
+        val known = images.value
+        _spaces.value = spaces.map { it.withImages(known[it.key]) }
+    }
+
+    /** Followed Spaces whose images have not been read yet. */
+    fun withoutImages(): List<SpaceKey> = _spaces.value.map { it.key }.filterNot { images.value.containsKey(it) }
+
+    fun setImages(space: SpaceKey, read: SpaceImages) {
+        images.update { it + (space to read) }
+        _spaces.update { all -> all.map { if (it.key == space) it.withImages(read) else it } }
     }
 
     /** Apply one room change of a followed Space; a Space not followed here is ignored. */
@@ -37,9 +52,13 @@ class RemoteSpacesStore {
     }
 
     fun clear() {
+        images.value = emptyMap()
         _spaces.value = emptyList()
     }
 }
+
+private fun FollowedSpaceView.withImages(read: RemoteSpacesStore.SpaceImages?): FollowedSpaceView =
+    if (read == null) this else copy(avatarUrl = read.avatarUrl, bannerUrl = read.bannerUrl)
 
 private fun FollowedSpaceView.withEvent(event: WaddleRemoteSpaceEvent): FollowedSpaceView = when (event) {
     is WaddleRemoteSpaceEvent.RoomAdded -> {

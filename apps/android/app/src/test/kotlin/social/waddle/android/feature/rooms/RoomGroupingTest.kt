@@ -23,6 +23,17 @@ class RoomGroupingTest {
         )
 
     @Test
+    fun `a followed space carries the images its server published`() {
+        val followed = space("eng", "Engineering", "dev@muc.waddle.social")
+            .copy(avatarUrl = "https://waddle.social/a.png", bannerUrl = "https://waddle.social/b.png")
+
+        val group = groupRooms(listOf(remote("dev")), listOf(followed)).servers.single().groups.single()
+
+        assertEquals("https://waddle.social/a.png", group.avatarUrl)
+        assertEquals("https://waddle.social/b.png", group.bannerUrl)
+    }
+
+    @Test
     fun `the account's own rooms stay ungrouped, in the order they came`() {
         val grouped = groupRooms(listOf(home("zeta"), home("alpha")), emptyList())
 
