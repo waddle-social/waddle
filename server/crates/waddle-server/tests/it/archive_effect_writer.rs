@@ -8,17 +8,14 @@ use jid::BareJid;
 use waddle_server::ingress::commit::commit_submission;
 use waddle_server::ingress::effects::room::{ExternalRoomEffect, RoomFenceRequirement};
 use waddle_server::ingress::effects::Effect;
-use waddle_server::ingress::execute::execute_effects;
 use waddle_server::ingress::{
-    Deps, ExternalEffect, ExternalOutcome, ImmediateSink, IngressDecision, IngressSubmission,
-    PlannedEffect,
+    ExternalEffect, ExternalOutcome, IngressDecision, IngressSubmission, PlannedEffect,
 };
 use waddle_server::ingress_uow::{IngressUowError, MamArchiveRepository, Settle};
 use waddle_xmpp::ingress::IngressEffectIntent;
 use waddle_xmpp::mam::{
     store_archived_message_sync, ArchiveExpectation, ArchivedMessage, ArchivedTombstone,
 };
-use waddle_xmpp::registry::ConnectionRegistry;
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
 use waddle_xmpp::telemetry::test_support;
 use waddle_xmpp_core::xep0359::StanzaId;
@@ -102,22 +99,6 @@ async fn commit(fixture: &IngressFixture, message: &ArchivedMessage) -> IngressD
         .expect("commit the pin archive plan")
 }
 
-async fn execute(fixture: &IngressFixture, decision: &IngressDecision) -> ExternalOutcome {
-    let registry = ConnectionRegistry::new();
-    let deps = Deps::new(&registry, "example.com");
-    let report = execute_effects(
-        &fixture.uow,
-        &fixture.db,
-        decision,
-        &ImmediateSink,
-        &deps,
-        Duration::from_secs(5),
-    )
-    .await;
-    assert!(report.receipt_failures.is_empty());
-    report.outcomes[0].1
-}
-
 /// Store `message` in the room's archive through an awaited transaction.
 async fn seed(fixture: &IngressFixture, message: &ArchivedMessage, tombstone: bool) {
     let room = room();
@@ -192,7 +173,10 @@ async fn the_archive_effect_is_one_committed_write_transaction() {
     let decision = commit(&fixture, &message).await;
     assert_eq!(fixture.count("mam_messages").await, 0);
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Done);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Done
+    );
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
@@ -214,7 +198,10 @@ async fn an_existing_identical_row_is_adopted_without_a_second_insert() {
     seed(&fixture, &message, false).await;
     let decision = commit(&fixture, &message).await;
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Done);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Done
+    );
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
@@ -232,7 +219,10 @@ async fn a_tombstoned_archive_rolls_back_and_keeps_the_obligation() {
     seed(&fixture, &message, true).await;
     let decision = commit(&fixture, &message).await;
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Failed);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Failed
+    );
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
@@ -255,7 +245,10 @@ async fn a_contradicting_row_fails_the_effect_and_changes_nothing() {
     .await;
     let decision = commit(&fixture, &archived("pin-archive-4", "different body", at)).await;
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Failed);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Failed
+    );
 
     assert_eq!(fixture.count("mam_messages").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);

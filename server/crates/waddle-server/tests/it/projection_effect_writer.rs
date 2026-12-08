@@ -14,13 +14,10 @@ use jid::BareJid;
 use waddle_server::ingress::commit::commit_submission;
 use waddle_server::ingress::effects::direct::ExternalDirectEffect;
 use waddle_server::ingress::effects::Effect;
-use waddle_server::ingress::execute::execute_effects;
 use waddle_server::ingress::{
-    Deps, ExternalEffect, ExternalOutcome, ImmediateSink, IngressDecision, IngressSubmission,
-    PlannedEffect,
+    ExternalEffect, ExternalOutcome, IngressDecision, IngressSubmission, PlannedEffect,
 };
 use waddle_xmpp::ingress::{DeliveryKey, IngressEffectIntent, NotificationActivityMutation};
-use waddle_xmpp::registry::ConnectionRegistry;
 use waddle_xmpp::telemetry::db_writer::install_db_writer_observer;
 use waddle_xmpp::telemetry::test_support;
 
@@ -58,22 +55,6 @@ async fn commit(fixture: &IngressFixture, origin: &str) -> IngressDecision {
     commit_submission(&fixture.uow, &activity_plan(fixture, origin), 5)
         .await
         .expect("commit the activity plan")
-}
-
-async fn execute(fixture: &IngressFixture, decision: &IngressDecision) -> ExternalOutcome {
-    let registry = ConnectionRegistry::new();
-    let deps = Deps::new(&registry, "example.com");
-    let report = execute_effects(
-        &fixture.uow,
-        &fixture.db,
-        decision,
-        &ImmediateSink,
-        &deps,
-        Duration::from_secs(5),
-    )
-    .await;
-    assert!(report.receipt_failures.is_empty());
-    report.outcomes[0].1
 }
 
 /// The writer transactions the projection effect ran, with outcome counts.
@@ -114,7 +95,10 @@ async fn the_projection_effect_is_one_committed_write_transaction() {
     let decision = commit(&fixture, "projection-origin").await;
     assert_eq!(fixture.count("notification_activity").await, 0);
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Done);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Done
+    );
 
     assert_eq!(fixture.count("notification_activity").await, 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
@@ -136,14 +120,20 @@ async fn a_replayed_projection_does_not_apply_twice() {
     let fixture = IngressFixture::sqlite().await;
     let decision = commit(&fixture, "projection-replay").await;
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Done);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Done
+    );
     fixture
         .execute(
             "UPDATE notification_activity SET updated_at_ms = 1, last_active_at_ms = 1",
             (),
         )
         .await;
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Done);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Done
+    );
 
     assert_eq!(
         fixture
@@ -191,7 +181,10 @@ async fn a_delivery_key_bound_to_another_message_rolls_everything_back() {
         )
         .await;
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Failed);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Failed
+    );
 
     assert_eq!(fixture.count("notification_activity").await, 0);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
@@ -217,7 +210,10 @@ async fn an_effect_the_commit_did_not_record_conflicts_and_changes_nothing() {
     };
     *owner = "other@example.com".parse().expect("foreign owner");
 
-    assert_eq!(execute(&fixture, &decision).await, ExternalOutcome::Failed);
+    assert_eq!(
+        fixture.first_effect_outcome(&decision).await,
+        ExternalOutcome::Failed
+    );
 
     assert_eq!(fixture.count("notification_activity").await, 0);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);

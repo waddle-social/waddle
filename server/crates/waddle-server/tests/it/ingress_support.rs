@@ -134,6 +134,29 @@ impl IngressFixture {
         }
     }
 
+    /// Execute `decision`'s effects against a fresh registry and return the
+    /// first effect's outcome. Receipt recording must not fail.
+    // This file is also included by path in modules that do not execute effects.
+    #[allow(dead_code)]
+    pub async fn first_effect_outcome(
+        &self,
+        decision: &waddle_server::ingress::IngressDecision,
+    ) -> waddle_server::ingress::ExternalOutcome {
+        let registry = waddle_xmpp::registry::ConnectionRegistry::new();
+        let deps = waddle_server::ingress::Deps::new(&registry, "example.com");
+        let report = waddle_server::ingress::execute::execute_effects(
+            &self.uow,
+            &self.db,
+            decision,
+            &waddle_server::ingress::ImmediateSink,
+            &deps,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(report.receipt_failures.is_empty());
+        report.outcomes[0].1
+    }
+
     pub async fn execute(&self, sql: &str, params: impl IntoParams) {
         self.db
             .guard()
