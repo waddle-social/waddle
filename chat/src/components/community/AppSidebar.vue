@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
-import { computed, useId } from "vue";
+import { computed, ref, useId } from "vue";
+import { resolveActiveServer } from "@/lib/servers-view-preference";
+import { useServersView } from "@/preferences/servers-view";
 import {
   CalendarDays,
   ChevronRight,
@@ -163,6 +165,30 @@ const serverGroups = computed(() => {
   }
   return [...byDomain.values()].sort((a, b) => Number(b.own) - Number(a.own) || a.domain.localeCompare(b.domain));
 });
+
+const { view: serversView, activeServer, setActiveServer } = useServersView();
+const isolated = computed(() => serversView.value === "isolated");
+const switcherOpen = ref(false);
+
+/** In the isolated view, the one server whose spaces and rooms are listed. */
+const shownServer = computed(() =>
+  resolveActiveServer(activeServer.value, serverGroups.value.map((group) => group.domain), selfDomain.value),
+);
+const visibleServerGroups = computed(() =>
+  isolated.value ? serverGroups.value.filter((group) => group.domain === shownServer.value) : serverGroups.value,
+);
+/** Servers with a room needing attention, other than the one shown. */
+const elsewhere = computed(() => {
+  if (!isolated.value) return 0;
+  return serverGroups.value
+    .filter((group) => group.domain !== shownServer.value)
+    .reduce((sum, group) => sum + group.entries.reduce((n, entry) => n + (entry.kind === "room" ? entry.room.unread : entry.rooms.reduce((m, row) => m + row.unread, 0)), 0), 0);
+});
+
+function chooseServer(domain: string) {
+  setActiveServer(domain);
+  switcherOpen.value = false;
+}
 
 function toggleSpace(id: string) {
   const next = new Set(ui.collapsedSpaceGroupIds.value);
@@ -344,6 +370,29 @@ const originMarkClass = css({
 });
 const originTextClass = css({ flex: "none", maxWidth: "45%", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const srOnlyClass = css({ srOnly: true });
+const switcherClass = css({
+  display: "flex",
+  flexDirection: "column",
+  margin: "{spacing.1} {spacing.2.5}",
+  border: "1px solid {colors.border.soft}",
+  borderRadius: "10px",
+  overflow: "hidden",
+});
+const switcherItemClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  padding: "{spacing.2} {spacing.3}",
+  border: 0,
+  bg: "transparent",
+  color: "fg",
+  font: "600 14px/1.3 {fonts.body}",
+  textAlign: "start",
+  cursor: "pointer",
+  "&[aria-current='true']": { bg: "bg.rail" },
+  "& small": { marginInlineStart: "auto", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" },
+});
+const elsewhereClass = css({ margin: "{spacing.1} {spacing.3}", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" });
 const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "12", fontSize: "sm", color: "fg.muted" });
 const emptySpaceActionClass = css({ padding: 0, border: 0, bg: "transparent", color: "fg", font: "inherit", textDecoration: "underline", cursor: "pointer" });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
@@ -371,12 +420,38 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         @click="go(openHome)"
       >
         <span :class="markClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
-        <span :class="communityNameClass">{{ communityName }}</span>
+        <span :class="communityNameClass">{{ isolated ? shownServer : communityName }}</span>
+      </button>
+      <button
+        v-if="isolated && serverGroups.length > 1"
+        type="button"
+        :class="iconbtn()"
+        aria-label="Switch server"
+        aria-haspopup="true"
+        :aria-expanded="switcherOpen"
+        @click="switcherOpen = !switcherOpen"
+      >
+        <ChevronRight aria-hidden="true" />
       </button>
       <button type="button" :class="iconbtn()" aria-label="New message" @click="ui.showNewDm.value = true">
         <SquarePen aria-hidden="true" />
       </button>
     </div>
+    <div v-if="isolated && switcherOpen" :class="switcherClass" role="menu" aria-label="Servers">
+      <button
+        v-for="server in serverGroups"
+        :key="server.domain"
+        type="button"
+        role="menuitemradio"
+        :aria-checked="server.domain === shownServer"
+        :aria-current="server.domain === shownServer ? 'true' : undefined"
+        :class="switcherItemClass"
+        @click="chooseServer(server.domain)"
+      >
+        {{ server.domain }}<small>{{ server.own ? "your server" : "remote" }}</small>
+      </button>
+    </div>
+    <p v-if="elsewhere > 0" :class="elsewhereClass">{{ elsewhere }} unread on other servers</p>
     <div :class="jumpWrapClass">
       <button
         type="button"
@@ -419,7 +494,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         </a>
       </div>
       <p v-if="entries.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
-      <section v-for="server in serverGroups" :key="server.domain" :class="serverClass" :aria-label="server.domain">
+      <section v-for="server in visibleServerGroups" :key="server.domain" :class="serverClass" :aria-label="server.domain">
       <div :class="serverHeadClass">
         <strong>{{ server.domain }}</strong>
         <small>{{ server.own ? "your server" : "remote" }}</small>
