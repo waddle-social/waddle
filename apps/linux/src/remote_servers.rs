@@ -528,7 +528,7 @@ pub enum Section {
     Remote {
         server: String,
         space: Option<SpaceKey>,
-        /// The Space's title, or "Channels" for the loose group.
+        /// The Space's title; unused for the loose group, which has no heading.
         label: String,
     },
     Direct,
@@ -686,7 +686,7 @@ pub fn listed_servers(
 pub struct Header {
     /// A top-level heading: "Rooms", "Direct Messages", or a server.
     pub heading: Option<String>,
-    /// The Space (or "Channels") under a server heading.
+    /// The Space under a server heading; none for rooms no Space lists.
     pub subheading: Option<String>,
     /// The heading names a server rather than a kind of room.
     pub server: bool,
@@ -771,14 +771,24 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 banner: None,
             })
         }
-        Section::Remote { server, label, .. } => {
+        Section::Remote {
+            server,
+            space,
+            label,
+        } => {
             let new_server = !matches!(
                 previous,
                 Some(Section::Remote { server: before, .. }) if before == server
             );
+            // Rooms no Space lists sit under the server with no heading of
+            // their own: Spaces are the only categories.
+            let subheading = space.as_ref().map(|_| label.clone());
+            if !new_server && subheading.is_none() {
+                return None;
+            }
             Some(Header {
                 heading: new_server.then(|| server.clone()),
-                subheading: Some(label.clone()),
+                subheading,
                 server: new_server,
                 detail: None,
                 avatar: None,
@@ -1465,6 +1475,24 @@ mod tests {
         assert!(visible_on(&Section::Rooms, "rawkode.chat", home));
         assert!(!visible_on(&Section::Rooms, "b.example", home));
         assert!(visible_on(&Section::Direct, "b.example", home));
+    }
+
+    #[test]
+    fn rooms_in_no_space_get_no_made_up_heading() {
+        let loose = Section::Remote {
+            server: "b.example".into(),
+            space: None,
+            label: LOOSE_LABEL.into(),
+        };
+        let first = header_for(&loose, None).expect("server heading");
+        assert_eq!(first.heading.as_deref(), Some("b.example"));
+        assert_eq!(first.subheading, None);
+        let other = Section::Remote {
+            server: "b.example".into(),
+            space: None,
+            label: LOOSE_LABEL.into(),
+        };
+        assert_eq!(header_for(&loose, Some(&other)), None);
     }
 
     #[test]

@@ -617,7 +617,6 @@
     <string name="rooms_join_remote_failed">Couldn\'t join the room.</string>
     <!-- Browse another server (#2993) -->
     <string name="rooms_browse_server">Browse another server</string>
-    <string name="rooms_group_other">Channels</string>
     <plurals name="rooms_elsewhere_unread">
         <item quantity="one">%1$d unread on another server</item>
         <item quantity="other">%1$d unread on other servers</item>

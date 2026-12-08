@@ -144,7 +144,7 @@ sealed interface RoomListItem {
      */
     data class GroupHeading(
         val groupId: String,
-        val name: String?,
+        val name: String,
         val count: Int,
         val avatarUrl: String? = null,
         val bannerUrl: String? = null,
@@ -168,13 +168,16 @@ fun roomListItemsOf(grouped: GroupedRooms, homeDomain: String? = null): List<Roo
     }
     addCard(grouped.home)
     for (group in grouped.homeGroups) {
-        add(RoomListItem.GroupHeading(group.id, group.name, group.rooms.size, group.avatarUrl, group.bannerUrl))
+        group.name?.let {
+            add(RoomListItem.GroupHeading(group.id, it, group.rooms.size, group.avatarUrl, group.bannerUrl))
+        }
         addCard(group.rooms)
     }
     for (server in grouped.servers) {
         add(RoomListItem.ServerHeading(server.domain))
         for (group in server.groups) {
-            add(RoomListItem.GroupHeading(group.id, group.name, group.rooms.size))
+            // Rooms no Space lists sit under the server with no category title of their own.
+            group.name?.let { add(RoomListItem.GroupHeading(group.id, it, group.rooms.size)) }
             addCard(group.rooms)
         }
     }

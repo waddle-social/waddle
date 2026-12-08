@@ -36,9 +36,11 @@ struct ChannelListSection: View {
                 ServerHeading(domain: server.domain, own: false)
             }
             ForEach(server.groups) { group in
-                SpaceCategoryTitle(name: group.title, count: group.rooms.count, avatarURL: group.avatarURL)
-                    .padding(.horizontal, Theme.Spacing.m)
-                    .navigationListRow(top: Theme.Spacing.m)
+                if group.hasTitle {
+                    SpaceCategoryTitle(name: group.title, count: group.rooms.count, avatarURL: group.avatarURL)
+                        .padding(.horizontal, Theme.Spacing.m)
+                        .navigationListRow(top: Theme.Spacing.m)
+                }
                 ForEach(group.rooms) { room in
                     ChannelNavigationRow(channel: room.channel, style: .phone)
                 }

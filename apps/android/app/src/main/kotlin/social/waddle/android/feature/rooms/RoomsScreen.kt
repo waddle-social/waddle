@@ -213,7 +213,7 @@ fun RoomsContent(
                     )
                     is RoomListItem.GroupHeading -> Column {
                         SpaceTitle(
-                            name = item.name ?: stringResource(R.string.rooms_group_other),
+                            name = item.name,
                             count = item.count,
                             avatarUrl = item.avatarUrl,
                             modifier = Modifier.padding(

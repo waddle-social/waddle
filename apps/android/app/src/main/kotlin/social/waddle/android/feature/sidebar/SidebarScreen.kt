@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -381,16 +382,23 @@ private fun LazyListScope.elsewhereLine(count: Int) {
 /** Each Space's title, then the rooms it lists. */
 private fun LazyListScope.spaceGroups(groups: List<RoomGroup>, open: String?, actions: SidebarActions) {
     for (group in groups) {
-        item(key = "group:" + group.id) {
-            Column {
-                SpaceTitle(
-                    name = group.name ?: stringResource(R.string.rooms_group_other),
-                    count = group.rooms.size,
-                    avatarUrl = group.avatarUrl,
-                    modifier = Modifier.padding(start = Waddle.space.sm, end = Waddle.space.xs, top = Waddle.space.sm),
-                )
-                group.bannerUrl?.let {
-                    SpaceBanner(it, Modifier.padding(horizontal = Waddle.space.sm, vertical = Waddle.space.xs))
+        // Rooms no Space lists have no title of their own: only a real Space is a category.
+        group.name?.let { name ->
+            item(key = "group:" + group.id) {
+                Column {
+                    SpaceTitle(
+                        name = name,
+                        count = group.rooms.size,
+                        avatarUrl = group.avatarUrl,
+                        modifier = Modifier.padding(
+                            start = Waddle.space.sm,
+                            end = Waddle.space.xs,
+                            top = Waddle.space.sm,
+                        ),
+                    )
+                    group.bannerUrl?.let {
+                        SpaceBanner(it, Modifier.padding(horizontal = Waddle.space.sm, vertical = Waddle.space.xs))
+                    }
                 }
             }
         }
@@ -436,7 +444,7 @@ private fun LazyListScope.roomRows(rooms: List<RoomActivity>, open: String?, act
         NavRow(
             // Plain channels carry no # glyph (the approved navigation design); an empty slot keeps names aligned.
             icon = if (room.forum) Icons.AutoMirrored.Outlined.Chat else null,
-            leading = if (room.forum) null else ({}),
+            reserveIcon = true,
             label = room.name,
             current = room.roomJid == open,
             modifier = Modifier.testTag(SidebarTestTags.ROOM_PREFIX + room.roomJid),
@@ -630,6 +638,8 @@ private fun NavRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    /** Keep the icon's width when there is no icon, so names stay aligned. */
+    reserveIcon: Boolean = false,
     unread: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
@@ -657,6 +667,7 @@ private fun NavRow(
                 tint = if (emphasis) colors.fg else colors.fgSoft,
                 modifier = Modifier.size(ICON),
             )
+            reserveIcon -> Spacer(Modifier.size(ICON))
         }
         Text(
             text = label,
