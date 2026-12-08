@@ -1,17 +1,18 @@
 //! Atomic ordinary pending delivery and frozen notification settlement.
 use crate::server::routes::interpret::effects::SettledRefusal;
 use waddle_xmpp::ingress::{
-    IngressEffectIntent, NotificationActivityMutation, NotificationCandidateOutcome,
+    IngressEffectIntent, MessageKey, NotificationActivityMutation, NotificationCandidateOutcome,
     PendingDeliveryMutation,
 };
 use waddle_xmpp::pending_delivery::{InsertOutcome, PendingPayload, PendingRow, QuotaPolicy};
 
+use crate::db::WriteTransaction;
 use crate::ingress::decision::{EffectReceiptKey, IngressDecision};
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    run_with_retry, settle_recorded, CanonicalMessageRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUowError, IngressUowTransaction, PendingReceiptRepository,
-    RecoveryReceiptRepository,
+    run_with_retry, settle_recorded_in_write, CanonicalMessageRepository, EffectIntentRepository,
+    EffectReceiptRepository, IngressUowError, IngressWrite, PendingReceiptRepository,
+    RecoveryReceiptRepository, Settle,
 };
 use crate::notification_outbox::NotificationCandidateInsertOutcome;
 use crate::server::routes::interpret::effects::delivery::{
@@ -19,6 +20,10 @@ use crate::server::routes::interpret::effects::delivery::{
 };
 use crate::server::routes::interpret::effects::{EffectOutcome, SettledCompletion, SettledOutcome};
 use crate::server::routes::interpret::Deps;
+
+/// How long a settlement waits for the tenant's writer before it gives up and
+/// never runs: the lock bound this effect's transaction was opened with.
+const WRITER_ACQUISITION: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 enum StoreError {
@@ -130,6 +135,16 @@ pub(super) async fn execute(
     }
 }
 
+/// The frozen inputs of one settlement, owned so the writer closure can
+/// carry them.
+struct Frozen {
+    key: MessageKey,
+    row: PendingRow,
+    prepared: PreparedOfflineNotification,
+    receipts: Vec<EffectReceiptKey>,
+    quota: QuotaPolicy,
+}
+
 async fn store(
     uow: &IngressUnitOfWork,
     decision: &IngressDecision,
@@ -138,71 +153,68 @@ async fn store(
     prepared: &PreparedOfflineNotification,
     quota: QuotaPolicy,
 ) -> Result<StoreOutcome, StoreError> {
-    let key = decision
-        .message_key
-        .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-    let mut tx = uow
-        .begin_with_timeouts(
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(250),
-        )
-        .await?;
-    if !CanonicalMessageRepository::lock(&mut tx, key).await? {
+    let frozen = Frozen {
+        key: decision
+            .message_key
+            .ok_or(IngressUowError::EffectIntentMessageMissing)?,
+        row: row.clone(),
+        prepared: prepared.clone(),
+        receipts: decision.external_receipts[index].clone(),
+        quota,
+    };
+    // One write transaction with no await while the writer is held. Any
+    // refusal rolls the pending row and its candidate back, and a candidate
+    // is handed to the outbox only after the commit.
+    uow.write_command(WRITER_ACQUISITION, move |write| {
+        Ok(match settle_in_write(write, &frozen) {
+            Ok(outcome) => Settle::Commit(Ok(outcome)),
+            Err(StoreError::Pending(error)) => Settle::Rollback(Err(error)),
+            Err(StoreError::Ingress(error)) => return Err(error),
+        })
+    })
+    .await?
+    .map_err(StoreError::Pending)
+}
+
+fn settle_in_write(
+    write: &mut IngressWrite<'_, '_, '_>,
+    frozen: &Frozen,
+) -> Result<StoreOutcome, StoreError> {
+    let Frozen {
+        key,
+        row,
+        receipts,
+        quota,
+        ..
+    } = frozen;
+    let key = *key;
+    if !CanonicalMessageRepository::lock_in_write(write.transaction_mut(), key)? {
         return Err(IngressUowError::EffectIntentMessageMissing.into());
     }
     let pending = pending_intent(row);
     let receipt = crate::ingress::receipt_key(&pending)?;
-    let already_receipted = EffectReceiptRepository::contains(
-        &mut tx,
+    let already_receipted = EffectReceiptRepository::contains_in_write(
+        write.transaction_mut(),
         key,
         receipt.kind,
         &receipt.semantic_identity_hash,
-    )
-    .await?;
-    if already_receipted
-        && owned_receipts_complete(&mut tx, key, &decision.external_receipts[index]).await?
-    {
+    )?;
+    if already_receipted && owned_receipts_complete(write.transaction_mut(), key, receipts)? {
         // A settled refusal has no pending row or candidate to recreate.
-        tx.commit().await?;
-        return Ok(StoreOutcome::Settled(SettledOutcome {
-            refusal: None,
-            persisted: Vec::new(),
-            completion: SettledCompletion::Complete,
-            detached: None,
-        }));
+        return Ok(StoreOutcome::Settled(complete(Vec::new())));
     }
-    if !already_receipted && !PendingReceiptRepository::contains(&mut tx, &row.id).await? {
-        match PendingReceiptRepository::insert(&mut tx, row, quota).await? {
+    if !already_receipted
+        && !PendingReceiptRepository::contains_in_write(write.transaction_mut(), &row.id)?
+    {
+        match PendingReceiptRepository::insert_in_write(write.transaction_mut(), row, *quota)? {
             InsertOutcome::Inserted => {}
             refused @ (InsertOutcome::QuotaExceeded | InsertOutcome::RecipientRetired) => {
-                let mut evidence = Vec::new();
-                for intent in EffectIntentRepository::load(&mut tx, key).await? {
-                    if decision.external_receipts[index]
-                        .contains(&crate::ingress::receipt_key(&intent)?)
-                    {
-                        evidence.push(intent);
-                    }
-                }
-                let persisted = settle_recorded(&mut tx, key, &evidence).await?;
-                // Refusal resolves the pending delivery and its notification previews.
-                // Commit before the keyless sender bounce: a crash between commit and
-                // bounce loses the bounce (at-most-once), the RFC's trade for keyless
-                // sinks. Bouncing first would repeat the refusal on every retry.
-                tx.commit().await?;
-                let settled = SettledOutcome {
-                    refusal: None,
-                    persisted,
-                    completion: SettledCompletion::Complete,
-                    detached: None,
-                };
-                // A retired recipient's message is discarded unanswered
-                // (RFC 6121 §8.5.1 lets a server ignore a message to an
-                // account that does not exist); only a full store bounces.
-                return Ok(if refused == InsertOutcome::QuotaExceeded {
-                    StoreOutcome::QuotaExceeded(settled)
-                } else {
-                    StoreOutcome::Settled(settled)
-                });
+                return Ok(settle_refusal(
+                    write.transaction_mut(),
+                    key,
+                    receipts,
+                    refused,
+                )?);
             }
         }
     }
@@ -211,7 +223,7 @@ async fn store(
     } else {
         vec![pending.clone()]
     };
-    notification_evidence(&mut tx, decision, index, row, prepared, &mut evidence).await?;
+    notification_evidence(write, key, frozen, &mut evidence)?;
     #[cfg(test)]
     if let Some(error) = FAIL_BEFORE_SETTLEMENT
         .lock()
@@ -220,39 +232,70 @@ async fn store(
     {
         return Err(error.into());
     }
-    let persisted = settle_recorded(&mut tx, key, &evidence).await?;
+    let persisted = settle_recorded_in_write(write.transaction_mut(), key, &evidence)?;
     if !already_receipted && !persisted.contains(&pending) {
         return Err(IngressUowError::EffectIntentConflict.into());
     }
-    let complete =
-        owned_receipts_complete(&mut tx, key, &decision.external_receipts[index]).await?;
-    tx.commit().await?;
+    let complete = owned_receipts_complete(write.transaction_mut(), key, receipts)?;
     Ok(StoreOutcome::Settled(SettledOutcome {
-        refusal: None,
-        persisted,
         completion: if complete {
             SettledCompletion::Complete
         } else {
             SettledCompletion::Incomplete
         },
-        detached: None,
+        ..self::complete(persisted)
     }))
 }
 
-async fn owned_receipts_complete(
-    tx: &mut IngressUowTransaction<'_>,
-    key: waddle_xmpp::ingress::MessageKey,
+fn complete(persisted: Vec<IngressEffectIntent>) -> SettledOutcome {
+    SettledOutcome {
+        refusal: None,
+        persisted,
+        completion: SettledCompletion::Complete,
+        detached: None,
+    }
+}
+
+/// Refusal resolves the pending delivery and its notification previews.
+/// The caller commits before the keyless sender bounce: a crash between
+/// commit and bounce loses the bounce (at-most-once), the RFC's trade for
+/// keyless sinks. Bouncing first would repeat the refusal on every retry.
+///
+/// A retired recipient's message is discarded unanswered (RFC 6121 §8.5.1
+/// lets a server ignore a message to an account that does not exist); only a
+/// full store bounces.
+fn settle_refusal(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    receipts: &[EffectReceiptKey],
+    refused: InsertOutcome,
+) -> Result<StoreOutcome, IngressUowError> {
+    let mut evidence = Vec::new();
+    for intent in EffectIntentRepository::load_in_write(tx, key)? {
+        if receipts.contains(&crate::ingress::receipt_key(&intent)?) {
+            evidence.push(intent);
+        }
+    }
+    let settled = complete(settle_recorded_in_write(tx, key, &evidence)?);
+    Ok(if refused == InsertOutcome::QuotaExceeded {
+        StoreOutcome::QuotaExceeded(settled)
+    } else {
+        StoreOutcome::Settled(settled)
+    })
+}
+
+fn owned_receipts_complete(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
     receipts: &[EffectReceiptKey],
 ) -> Result<bool, IngressUowError> {
     for receipt in receipts {
-        if !EffectReceiptRepository::contains(
+        if !EffectReceiptRepository::contains_in_write(
             tx,
             key,
             receipt.kind,
             &receipt.semantic_identity_hash,
-        )
-        .await?
-        {
+        )? {
             return Ok(false);
         }
     }
@@ -275,14 +318,18 @@ fn pending_intent(row: &PendingRow) -> IngressEffectIntent {
     }
 }
 
-async fn notification_evidence(
-    tx: &mut IngressUowTransaction<'_>,
-    decision: &IngressDecision,
-    index: usize,
-    row: &PendingRow,
-    prepared: &PreparedOfflineNotification,
+fn notification_evidence(
+    write: &mut IngressWrite<'_, '_, '_>,
+    key: MessageKey,
+    frozen: &Frozen,
     evidence: &mut Vec<IngressEffectIntent>,
 ) -> Result<(), StoreError> {
+    let Frozen {
+        row,
+        prepared,
+        receipts,
+        ..
+    } = frozen;
     let PendingPayload::Archived(archive_stanza_id) = &row.payload else {
         return Ok(());
     };
@@ -293,16 +340,12 @@ async fn notification_evidence(
             {
                 return Err(IngressUowError::EffectIntentConflict.into());
             }
-            let outcome = match RecoveryReceiptRepository::insert_candidate(
-                tx,
-                decision
-                    .message_key
-                    .ok_or(IngressUowError::EffectIntentMessageMissing)?,
+            let outcome = match RecoveryReceiptRepository::insert_candidate_in_write(
+                write,
+                key,
                 candidate,
                 row.original_receipt_at.timestamp_millis(),
-            )
-            .await?
-            {
+            )? {
                 NotificationCandidateInsertOutcome::Inserted => {
                     NotificationCandidateOutcome::Inserted
                 }
@@ -329,8 +372,11 @@ async fn notification_evidence(
             archive_stanza_id: archive_stanza_id.clone(),
         },
     };
-    if decision.external_receipts[index].contains(&crate::ingress::receipt_key(&marker)?) {
-        PendingReceiptRepository::mark_notification_outboxed(tx, &row.id).await?;
+    if receipts.contains(&crate::ingress::receipt_key(&marker)?) {
+        PendingReceiptRepository::mark_notification_outboxed_in_write(
+            write.transaction_mut(),
+            &row.id,
+        )?;
         evidence.push(marker);
     }
     Ok(())

@@ -142,8 +142,23 @@ impl IngressFixture {
         &self,
         decision: &waddle_server::ingress::IngressDecision,
     ) -> waddle_server::ingress::ExternalOutcome {
+        self.first_effect_outcome_with(decision, None).await
+    }
+
+    /// [`Self::first_effect_outcome`] for effects that store offline custody
+    /// in `pending`.
+    // This file is also included by path in modules that do not execute effects.
+    #[allow(dead_code)]
+    pub async fn first_effect_outcome_with(
+        &self,
+        decision: &waddle_server::ingress::IngressDecision,
+        pending: Option<
+            &std::sync::Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
+        >,
+    ) -> waddle_server::ingress::ExternalOutcome {
         let registry = waddle_xmpp::registry::ConnectionRegistry::new();
-        let deps = waddle_server::ingress::Deps::new(&registry, "example.com");
+        let mut deps = waddle_server::ingress::Deps::new(&registry, "example.com");
+        deps.pending_delivery_storage = pending;
         let report = waddle_server::ingress::execute::execute_effects(
             &self.uow,
             &self.db,

@@ -30,6 +30,7 @@ use jid::BareJid;
 
 use super::{PendingStorageError, Transaction};
 use waddle_db::retirement::retirement_key_of;
+use waddle_db::WriteTransaction;
 
 fn storage_error(error: waddle_db::DatabaseError) -> PendingStorageError {
     PendingStorageError::Other(error.to_string())
@@ -49,24 +50,52 @@ pub(crate) struct RetiredLedger {
     seen: AtomicBool,
 }
 
+const LEDGER_PRESENT_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_account_jids'";
+const RETIRED_SQL: &str = "SELECT 1 FROM retired_account_jids WHERE jid_key = ?";
+
 impl RetiredLedger {
-    async fn present(&self, tx: &mut Transaction<'_>) -> Result<bool, PendingStorageError> {
-        if self.seen.load(Ordering::Acquire) {
-            return Ok(true);
-        }
-        let present = ledger_present(tx).await?;
+    fn seen(&self) -> bool {
+        self.seen.load(Ordering::Acquire)
+    }
+
+    /// Keep only a positive answer, as the type's contract requires.
+    fn note(&self, present: bool) -> bool {
         if present {
             self.seen.store(true, Ordering::Release);
         }
-        Ok(present)
+        present
+    }
+
+    async fn present(&self, tx: &mut Transaction<'_>) -> Result<bool, PendingStorageError> {
+        if self.seen() {
+            return Ok(true);
+        }
+        Ok(self.note(ledger_present(tx).await?))
+    }
+
+    fn present_in_write(
+        &self,
+        tx: &mut WriteTransaction<'_, '_>,
+    ) -> Result<bool, PendingStorageError> {
+        if self.seen() {
+            return Ok(true);
+        }
+        let present = tx
+            .query_one(LEDGER_PRESENT_SQL, ())
+            .map_err(storage_error)?
+            .is_some();
+        Ok(self.note(present))
     }
 }
 
 /// Whether the transaction's database holds the ledger of retired account
 /// JIDs.
 async fn ledger_present(tx: &mut Transaction<'_>) -> Result<bool, PendingStorageError> {
-    let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_account_jids'";
-    let mut rows = tx.query(sql, ()).await.map_err(storage_error)?;
+    let mut rows = tx
+        .query(LEDGER_PRESENT_SQL, ())
+        .await
+        .map_err(storage_error)?;
     Ok(rows.next().await.map_err(storage_error)?.is_some())
 }
 
@@ -85,11 +114,26 @@ pub(super) async fn recipient_retired_in(
         return Ok(false);
     }
     let mut rows = tx
-        .query(
-            "SELECT 1 FROM retired_account_jids WHERE jid_key = ?",
-            waddle_db::db_params![key],
-        )
+        .query(RETIRED_SQL, waddle_db::db_params![key])
         .await
         .map_err(storage_error)?;
     Ok(rows.next().await.map_err(storage_error)?.is_some())
+}
+
+/// [`recipient_retired_in`] inside a synchronous write closure.
+pub(super) fn recipient_retired_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    ledger: &RetiredLedger,
+    recipient: &BareJid,
+) -> Result<bool, PendingStorageError> {
+    let Some(key) = retirement_key_of(recipient) else {
+        return Ok(false);
+    };
+    if !ledger.present_in_write(tx)? {
+        return Ok(false);
+    }
+    Ok(tx
+        .query_one(RETIRED_SQL, waddle_db::db_params![key])
+        .map_err(storage_error)?
+        .is_some())
 }
