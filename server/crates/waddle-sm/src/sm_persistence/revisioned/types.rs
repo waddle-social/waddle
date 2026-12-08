@@ -148,19 +148,19 @@ enum OwnedMutation {
     Create {
         generation: Uuid,
         principal: AuthenticatedPrincipalRef,
-        session: PersistedSession,
+        session: Box<PersistedSession>,
         unacked: Vec<PersistedUnackedStanza>,
         drained: Vec<PersistedIngressAppend>,
     },
     Snapshot {
         revision: Revision,
-        session: PersistedSession,
+        session: Box<PersistedSession>,
         unacked: Vec<PersistedUnackedStanza>,
         drained: Vec<PersistedIngressAppend>,
     },
     Append {
         revision: Revision,
-        append: PersistedDetachedAppend,
+        append: Box<PersistedDetachedAppend>,
     },
     Expose {
         revision: Revision,
@@ -193,7 +193,7 @@ impl OwnedRequest {
             } => OwnedMutation::Create {
                 generation: *generation,
                 principal: (*principal).clone(),
-                session: (*session).clone(),
+                session: Box::new((*session).clone()),
                 unacked: unacked.to_vec(),
                 drained: drained.to_vec(),
             },
@@ -204,13 +204,13 @@ impl OwnedRequest {
                 drained,
             } => OwnedMutation::Snapshot {
                 revision: (*revision).clone(),
-                session: (*session).clone(),
+                session: Box::new((*session).clone()),
                 unacked: unacked.to_vec(),
                 drained: drained.to_vec(),
             },
             Mutation::Append { revision, append } => OwnedMutation::Append {
                 revision: (*revision).clone(),
-                append: (*append).clone(),
+                append: Box::new((*append).clone()),
             },
             Mutation::Expose { revision, ordinal } => OwnedMutation::Expose {
                 revision: (*revision).clone(),

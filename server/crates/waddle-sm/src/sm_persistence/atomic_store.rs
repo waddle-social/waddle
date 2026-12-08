@@ -346,18 +346,6 @@ pub(super) fn upsert_session_in_write(
     Ok(())
 }
 
-/// [`upsert_session_in_write`] inside a caller-owned async transaction.
-pub(super) async fn upsert_session_row(
-    tx: &mut waddle_db::Transaction<'_>,
-    prepared: &PreparedSnapshot,
-) -> Result<(), SmPersistenceError> {
-    let (sql, params) = upsert_statement(prepared);
-    tx.execute(sql, params)
-        .await
-        .map_err(|e| SmPersistenceError::Other(e.to_string()))?;
-    Ok(())
-}
-
 /// Apply the existing portable snapshot SQL in the caller's transaction.
 /// The caller must authorize any new delivery before entering this function;
 /// this body never acquires a canonical-source lock after the session gate.

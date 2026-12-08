@@ -44,15 +44,13 @@ use waddle_xmpp::stream_management::persistence::{PersistedUnackedStanza, SmPers
 use waddle_xmpp::Stanza;
 
 use crate::sm_persistence::durable_rows;
+use crate::writer::{write_staged, Settle};
 use waddle_db::blocking::{BlockingStorageError, DatabaseBlockingStorage};
-use waddle_db::typed_entry::{begin_guarded_store_writer, EnteredTransaction};
-use waddle_db::{Database, DatabaseError};
+use waddle_db::{Database, DatabaseError, WriteTransaction};
 
 /// Sessions listed per scan. Each listed session is drained before the next
 /// scan, so the scan always starts from the remaining sessions.
 const SCAN_LIMIT: i64 = 64;
-const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const STATEMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What one drain committed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -138,8 +136,9 @@ pub async fn drain_legacy_sm_sessions(
 }
 
 async fn legacy_streams(db: &Database) -> Result<Vec<String>, LegacyDrainError> {
-    let mut tx = db.begin_read().await?;
-    let mut rows = tx
+    let mut rows = db
+        .guard()
+        .await?
         .query(
             "SELECT l.stream_id FROM \
                  (SELECT stream_id FROM sm_sessions UNION SELECT stream_id FROM sm_unacked) l \
@@ -150,11 +149,9 @@ async fn legacy_streams(db: &Database) -> Result<Vec<String>, LegacyDrainError> 
         )
         .await?;
     let mut streams = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         streams.push(row.get::<String>(0)?);
     }
-    drop(rows);
-    tx.rollback().await?;
     Ok(streams)
 }
 
@@ -165,12 +162,7 @@ async fn drain_one(
 ) -> Result<(), LegacyDrainError> {
     // The blocklists are read on their own connections before the write
     // transaction, which on SQLite holds the only writer.
-    let preview = {
-        let mut tx = db.begin_read().await?;
-        let frames = durable_rows::load_unacked(&mut tx, stream).await?;
-        tx.rollback().await?;
-        frames
-    };
+    let preview = durable_rows::load_unacked(db, stream).await?;
     let blocking = DatabaseBlockingStorage::new(db.clone());
     let mut blocklists = HashMap::new();
     for recipient in preview.iter().filter_map(frame_recipient) {
@@ -187,28 +179,79 @@ async fn drain_one(
         blocklists.insert(recipient, Blocklist::new(entries));
     }
 
-    let mut tx = begin_guarded_store_writer(db, LOCK_TIMEOUT, STATEMENT_TIMEOUT)
-        .await
-        .map_err(|source| LegacyDrainError::Begin {
-            stream: stream.as_str().to_owned(),
-            source: Box::new(source.into()),
-        })?;
-    if has_durable_record(&mut tx, stream).await? {
+    let stream_name = stream.as_str().to_owned();
+    let owned_stream = stream.clone();
+    let committed = write_staged(
+        db,
+        DrainFailure::NotBegun,
+        |error| DrainFailure::Drain(LegacyDrainError::Database(error)),
+        move |tx| drain_in_write(tx, &owned_stream, &blocklists),
+    )
+    .await
+    .map_err(|error: DrainFailure| match error {
+        DrainFailure::NotBegun(source) => LegacyDrainError::Begin {
+            stream: stream_name,
+            source: Box::new(super::DurableSmError::Database(source)),
+        },
+        DrainFailure::Drain(error) => error,
+    })?;
+    if let Some(committed) = committed {
+        report.sessions += committed.sessions;
+        report.stored += committed.stored;
+        report.released += committed.released;
+        report.acknowledged += committed.acknowledged;
+        report.dropped += committed.dropped;
+    }
+    Ok(())
+}
+
+/// Why the drain transaction did not commit.
+enum DrainFailure {
+    /// The transaction could not begin; nothing changed.
+    NotBegun(DatabaseError),
+    Drain(LegacyDrainError),
+}
+
+impl From<LegacyDrainError> for DrainFailure {
+    fn from(error: LegacyDrainError) -> Self {
+        Self::Drain(error)
+    }
+}
+
+impl From<DatabaseError> for DrainFailure {
+    fn from(error: DatabaseError) -> Self {
+        Self::Drain(error.into())
+    }
+}
+
+impl From<SmPersistenceError> for DrainFailure {
+    fn from(error: SmPersistenceError) -> Self {
+        Self::Drain(error.into())
+    }
+}
+
+/// One session's drain as a writer command: the report it committed, or
+/// `None` when the authority adopted the stream id and nothing was touched.
+fn drain_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    stream: &SmSessionId,
+    blocklists: &HashMap<BareJid, Blocklist>,
+) -> Result<Settle<Option<LegacyDrainReport>>, DrainFailure> {
+    if has_durable_record(tx, stream)? {
         // The authority adopted the stream id after it was listed; its rows
         // are the authority's.
-        tx.rollback().await?;
-        return Ok(());
+        return Ok(Settle::Rollback(None));
     }
-    let mut frames = durable_rows::load_unacked(&mut tx, stream).await?;
+    let mut frames = durable_rows::load_unacked_in_write(tx, stream)?;
     if frames
         .iter()
         .filter_map(frame_recipient)
         .any(|recipient| !blocklists.contains_key(&recipient))
     {
-        tx.rollback().await?;
         return Err(LegacyDrainError::Changed {
             stream: stream.as_str().to_owned(),
-        });
+        }
+        .into());
     }
     // Stored sequences wrap; receipt time is the order the frames were
     // accepted in, and the sequence breaks ties.
@@ -218,10 +261,10 @@ async fn drain_one(
         sessions: 1,
         ..LegacyDrainReport::default()
     };
-    committed.acknowledged = settle_acknowledged(&mut tx, stream).await?;
-    let replay_copies = claimed_sequences(&mut tx, stream).await?;
-    committed.released = release_claims(&mut tx, stream).await?;
-    let transferred = promotion_receipts(&mut tx, stream).await?;
+    committed.acknowledged = settle_acknowledged(tx, stream)?;
+    let replay_copies = claimed_sequences(tx, stream)?;
+    committed.released = release_claims(tx, stream)?;
+    let transferred = promotion_receipts(tx, stream)?;
 
     for frame in &frames {
         if replay_copies.contains(&frame.sequence) || transferred.contains(&frame.sequence) {
@@ -237,12 +280,11 @@ async fn drain_one(
                     flushed_in_session: None,
                     outbound_sequence: None,
                 };
-                let outcome = crate::pending_delivery::database::insert_in_transaction(
-                    &mut tx,
+                let outcome = crate::pending_delivery::database::insert_in_write(
+                    tx,
                     &row,
                     QuotaPolicy::Unlimited,
                 )
-                .await
                 .map_err(|source| LegacyDrainError::Offline {
                     stream: stream.as_str().to_owned(),
                     source,
@@ -255,7 +297,8 @@ async fn drain_one(
                     InsertOutcome::QuotaExceeded => {
                         return Err(LegacyDrainError::OfflineRefused {
                             stream: stream.as_str().to_owned(),
-                        });
+                        }
+                        .into());
                     }
                 }
             }
@@ -271,8 +314,7 @@ async fn drain_one(
             "UPDATE sm_ingress_appends SET disposition = 2 \
              WHERE accepting_stream_id = ? AND sequence = ? AND disposition = 0",
             waddle_db::db_params![stream_id.clone(), i64::from(frame.sequence)],
-        )
-        .await?;
+        )?;
     }
     for statement in [
         "DELETE FROM sm_unacked WHERE stream_id = ?",
@@ -280,48 +322,37 @@ async fn drain_one(
         "DELETE FROM sm_acknowledged_windows WHERE stream_id = ?",
         "DELETE FROM pending_delivery_sm_promotions WHERE origin_stream_id = ?",
     ] {
-        tx.execute(statement, waddle_db::db_params![stream_id.clone()])
-            .await?;
+        tx.execute(statement, waddle_db::db_params![stream_id.clone()])?;
     }
-    tx.commit().await?;
 
-    report.sessions += committed.sessions;
-    report.stored += committed.stored;
-    report.released += committed.released;
-    report.acknowledged += committed.acknowledged;
-    report.dropped += committed.dropped;
-    Ok(())
+    Ok(Settle::Commit(Some(committed)))
 }
 
-async fn has_durable_record(
-    tx: &mut EnteredTransaction<'_>,
+fn has_durable_record(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
 ) -> Result<bool, DatabaseError> {
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM sm_durable_sessions WHERE session_id = ?",
-            waddle_db::db_params![stream.as_str().to_owned()],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+    let mut rows = tx.query(
+        "SELECT 1 FROM sm_durable_sessions WHERE session_id = ?",
+        waddle_db::db_params![stream.as_str().to_owned()],
+    )?;
+    Ok(rows.next_row().is_some())
 }
 
 /// Delete the claimed offline rows inside each acknowledgement window the
 /// session recorded, and return how many were deleted.
-async fn settle_acknowledged(
-    tx: &mut EnteredTransaction<'_>,
+fn settle_acknowledged(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
 ) -> Result<u64, DatabaseError> {
     let mut windows = Vec::new();
     {
-        let mut rows = tx
-            .query(
-                "SELECT from_exclusive, to_inclusive FROM sm_acknowledged_windows \
+        let mut rows = tx.query(
+            "SELECT from_exclusive, to_inclusive FROM sm_acknowledged_windows \
                  WHERE stream_id = ?",
-                waddle_db::db_params![stream.as_str().to_owned()],
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
+            waddle_db::db_params![stream.as_str().to_owned()],
+        )?;
+        while let Some(row) = rows.next_row() {
             windows.push((row.get::<i64>(0)?, row.get::<i64>(1)?));
         }
     }
@@ -337,31 +368,27 @@ async fn settle_acknowledged(
              AND outbound_sequence IS NOT NULL \
              AND (outbound_sequence > ? OR outbound_sequence <= ?)"
         };
-        removed += tx
-            .execute(
-                sql,
-                waddle_db::db_params![stream.as_str().to_owned(), from_exclusive, to_inclusive],
-            )
-            .await?;
+        removed += tx.execute(
+            sql,
+            waddle_db::db_params![stream.as_str().to_owned(), from_exclusive, to_inclusive],
+        )?;
     }
     Ok(removed)
 }
 
 /// Outbound sequences of the offline rows the session claimed: the retained
 /// frames at these sequences are replay copies of those rows.
-async fn claimed_sequences(
-    tx: &mut EnteredTransaction<'_>,
+fn claimed_sequences(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
 ) -> Result<HashSet<u32>, DatabaseError> {
-    let mut rows = tx
-        .query(
-            "SELECT outbound_sequence FROM pending_delivery \
+    let mut rows = tx.query(
+        "SELECT outbound_sequence FROM pending_delivery \
              WHERE flushed_in_session = ? AND outbound_sequence IS NOT NULL",
-            waddle_db::db_params![stream.as_str().to_owned()],
-        )
-        .await?;
+        waddle_db::db_params![stream.as_str().to_owned()],
+    )?;
     let mut sequences = HashSet::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         if let Ok(sequence) = u32::try_from(row.get::<i64>(0)?) {
             sequences.insert(sequence);
         }
@@ -369,8 +396,8 @@ async fn claimed_sequences(
     Ok(sequences)
 }
 
-async fn release_claims(
-    tx: &mut EnteredTransaction<'_>,
+fn release_claims(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
 ) -> Result<u64, DatabaseError> {
     tx.execute(
@@ -379,21 +406,18 @@ async fn release_claims(
          WHERE flushed_in_session = ?",
         waddle_db::db_params![stream.as_str().to_owned()],
     )
-    .await
 }
 
-async fn promotion_receipts(
-    tx: &mut EnteredTransaction<'_>,
+fn promotion_receipts(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
 ) -> Result<HashSet<u32>, DatabaseError> {
-    let mut rows = tx
-        .query(
-            "SELECT sequence FROM pending_delivery_sm_promotions WHERE origin_stream_id = ?",
-            waddle_db::db_params![stream.as_str().to_owned()],
-        )
-        .await?;
+    let mut rows = tx.query(
+        "SELECT sequence FROM pending_delivery_sm_promotions WHERE origin_stream_id = ?",
+        waddle_db::db_params![stream.as_str().to_owned()],
+    )?;
     let mut sequences = HashSet::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         if let Ok(sequence) = u32::try_from(row.get::<i64>(0)?) {
             sequences.insert(sequence);
         }

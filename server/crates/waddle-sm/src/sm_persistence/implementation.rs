@@ -782,18 +782,16 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     }
 }
 
-/// Persist a replay frame inside a caller-owned transaction. Kept beside the
-/// existing autocommit writer so both paths share the same serialization, SQL,
-/// and parameters. The durable session authority and the dark recipient-route
+/// Persist a replay frame inside a writer command. Kept beside the existing
+/// autocommit writer so both paths share the same serialization, SQL, and
+/// parameters. The durable session authority and the dark recipient-route
 /// candidate append through it.
-pub(crate) async fn append_unacked_in_transaction(
-    tx: &mut waddle_db::Transaction<'_>,
+pub(crate) fn insert_unacked_in_write(
+    tx: &mut waddle_db::WriteTransaction<'_, '_>,
     stanza: &PersistedUnackedStanza,
 ) -> Result<(), SmPersistenceError> {
     let (sql, params) = unacked_insert_statement(stanza)?;
-    tx.execute(sql, params)
-        .await
-        .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
+    tx.execute(sql, params).map_err(storage_error)?;
     Ok(())
 }
 
