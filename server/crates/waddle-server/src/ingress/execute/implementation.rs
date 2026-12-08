@@ -1297,6 +1297,22 @@ pub(in crate::ingress::execute) async fn terminalize_if_complete_outcome_in_tran
     Ok(Some(outcome))
 }
 
+/// [`terminalize_if_complete_in_transaction`] inside a synchronous write
+/// closure.
+pub(in crate::ingress) fn terminalize_if_complete_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    phase: IngressEffectExecutionPhase,
+) -> Result<bool, IngressUowError> {
+    Ok(matches!(
+        terminalize_if_complete_outcome_in_write(tx, message_key, phase)?,
+        Some(
+            crate::ingress_substrate::TerminalizeOutcome::Terminalized
+                | crate::ingress_substrate::TerminalizeOutcome::AlreadyTerminal
+        )
+    ))
+}
+
 /// [`terminalize_if_complete_outcome_in_transaction`] inside a synchronous
 /// write closure: the same statements in the same order.
 fn terminalize_if_complete_outcome_in_write(

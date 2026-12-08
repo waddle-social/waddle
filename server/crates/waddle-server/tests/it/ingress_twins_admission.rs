@@ -1,6 +1,6 @@
-//! The synchronous twins of the ingress admission and the stream-management
-//! stream steps leave the same outcomes and the same rows as their awaited
-//! functions, on separate fresh databases, including every refusal.
+//! The synchronous ingress admission and stream-management stream steps of the
+//! commit leave the expected outcomes and rows on fresh databases, including
+//! every refusal.
 #![cfg(feature = "test-support")]
 
 use jid::BareJid;
@@ -25,7 +25,7 @@ use waddle_xmpp::ingress::{NormalizedTarget, SmIngressId, TransportGeneration, W
 use waddle_xmpp::pending_delivery::SmSessionId;
 
 use crate::ingress_support::IngressFixture;
-use crate::ingress_twins::{digest, envelope, equivalent, key, nothing};
+use crate::ingress_twins::{digest, envelope, key, nothing, run};
 
 fn sql(statement: &str) -> Step {
     Step::Sql {
@@ -55,18 +55,18 @@ async fn a_session_principal_is_admitted_until_its_session_expires() {
     let session = |expires: &'static str| {
         move |_: &IngressFixture| vec![sql(&format!("UPDATE sessions SET expires_at = {expires}"))]
     };
-    equivalent(|f| admit(f, |_| {}), nothing)
+    run(|f| admit(f, |_| {}), nothing)
         .await
         .expect("a session without an expiry");
-    equivalent(|f| admit(f, |_| {}), session("'2999-01-01T00:00:00+00:00'"))
+    run(|f| admit(f, |_| {}), session("'2999-01-01T00:00:00+00:00'"))
         .await
         .expect("a session that has not expired");
     refused(
-        equivalent(|f| admit(f, |_| {}), session("'2000-01-01T00:00:00+00:00'")).await,
+        run(|f| admit(f, |_| {}), session("'2000-01-01T00:00:00+00:00'")).await,
         "PrincipalAssertionFailed",
     );
     refused(
-        equivalent(|f| admit(f, |_| {}), session("'not a time'")).await,
+        run(|f| admit(f, |_| {}), session("'not a time'")).await,
         "InvalidStoredPrincipalExpiry",
     );
 }
@@ -82,7 +82,7 @@ async fn a_session_principal_without_a_matching_session_or_identity_is_refused()
         )
     };
     refused(
-        equivalent(
+        run(
             |f| {
                 let stale = other_epoch(f);
                 admit(f, move |submission| {
@@ -96,7 +96,7 @@ async fn a_session_principal_without_a_matching_session_or_identity_is_refused()
         "PrincipalAssertionFailed",
     );
     refused(
-        equivalent(
+        run(
             |f| {
                 let stale = other_epoch(f);
                 admit(f, move |submission| {
@@ -109,7 +109,7 @@ async fn a_session_principal_without_a_matching_session_or_identity_is_refused()
         "PrincipalAssertionFailed",
     );
     refused(
-        equivalent(
+        run(
             |f| {
                 admit(f, |submission| {
                     submission.identity = IngressStreamIdentity::Extension {
@@ -179,7 +179,7 @@ fn extension(
 #[tokio::test]
 async fn an_extension_grant_is_asserted_against_its_durable_row() {
     let send = |_: &IngressFixture| vec![insert_grant(0, "")];
-    equivalent(
+    run(
         |f| {
             extension(
                 f,
@@ -192,7 +192,7 @@ async fn an_extension_grant_is_asserted_against_its_durable_row() {
     )
     .await
     .expect("a live grant and an existing requester");
-    equivalent(
+    run(
         |f| extension(f, ExtensionGrantScope::Send, None, None),
         send,
     )
@@ -201,7 +201,7 @@ async fn an_extension_grant_is_asserted_against_its_durable_row() {
 
     let room = "room@rooms.example.com";
     let provider = |_: &IngressFixture| vec![insert_grant(1, room)];
-    equivalent(
+    run(
         |f| {
             extension(
                 f,
@@ -215,7 +215,7 @@ async fn an_extension_grant_is_asserted_against_its_durable_row() {
     .await
     .expect("a provider-room grant addressed to its room");
     refused(
-        equivalent(
+        run(
             |f| {
                 extension(
                     f,
@@ -234,7 +234,7 @@ async fn an_extension_grant_is_asserted_against_its_durable_row() {
 #[tokio::test]
 async fn an_extension_grant_that_is_missing_revoked_or_different_is_refused() {
     refused(
-        equivalent(
+        run(
             |f| extension(f, ExtensionGrantScope::Send, None, None),
             nothing,
         )
@@ -242,7 +242,7 @@ async fn an_extension_grant_that_is_missing_revoked_or_different_is_refused() {
         "Missing",
     );
     refused(
-        equivalent(
+        run(
             |f| extension(f, ExtensionGrantScope::Send, None, None),
             |_| {
                 vec![
@@ -256,7 +256,7 @@ async fn an_extension_grant_that_is_missing_revoked_or_different_is_refused() {
     );
     let room = "room@rooms.example.com";
     refused(
-        equivalent(
+        run(
             |f| {
                 extension(
                     f,
@@ -285,7 +285,7 @@ async fn an_extension_grant_that_is_missing_revoked_or_different_is_refused() {
         })
     };
     refused(
-        equivalent(wrong_plugin, |_| vec![insert_grant(0, "")]).await,
+        run(wrong_plugin, |_| vec![insert_grant(0, "")]).await,
         "PrincipalAssertionFailed",
     );
 }
@@ -294,7 +294,7 @@ async fn an_extension_grant_that_is_missing_revoked_or_different_is_refused() {
 async fn an_extension_requester_must_still_be_an_account() {
     let send = |_: &IngressFixture| vec![insert_grant(0, "")];
     refused(
-        equivalent(
+        run(
             |f| {
                 extension(
                     f,
@@ -308,7 +308,7 @@ async fn an_extension_requester_must_still_be_an_account() {
         .await,
         "RequesterGone",
     );
-    equivalent(
+    run(
         |f| extension(f, ExtensionGrantScope::Send, Some("native@example.com"), None),
         |_| {
             vec![
@@ -375,14 +375,14 @@ fn remote_direct(
 
 #[tokio::test]
 async fn a_remote_occupant_of_a_room_is_admitted_while_no_host_grant_store_is_attached() {
-    equivalent(remote_room, nothing)
+    run(remote_room, nothing)
         .await
         .expect("no attachment means the room keeps its own checks");
 }
 
 #[tokio::test]
 async fn a_remote_direct_message_is_admitted_for_an_account_that_is_held_and_not_retired() {
-    equivalent(
+    run(
         |f| remote_direct(f, "rawkode.chat", "romeo@example.com", true),
         nothing,
     )
@@ -391,7 +391,7 @@ async fn a_remote_direct_message_is_admitted_for_an_account_that_is_held_and_not
     let native = |_: &IngressFixture| {
         vec![sql("INSERT INTO native_users (username, domain, password_hash, salt, stored_key, server_key, jid_key) VALUES ('native', 'example.com', 'h', 's', x'00', x'00', 'native@example.com')")]
     };
-    equivalent(
+    run(
         |f| remote_direct(f, "rawkode.chat", "native@example.com", true),
         native,
     )
@@ -407,7 +407,7 @@ async fn a_remote_direct_message_is_admitted_for_an_account_that_is_held_and_not
         ("rawkode.chat", "romeo@example.com", false),
     ] {
         refused(
-            equivalent(|f| remote_direct(f, home, recipient, co_hosted), nothing).await,
+            run(|f| remote_direct(f, home, recipient, co_hosted), nothing).await,
             "PrincipalAssertionFailed",
         );
     }
@@ -415,7 +415,7 @@ async fn a_remote_direct_message_is_admitted_for_an_account_that_is_held_and_not
     let retired = waddle_db::retirement::retirement_key_of(&jid("romeo@example.com"))
         .expect("a retirement key");
     refused(
-        equivalent(
+        run(
             |f| remote_direct(f, "rawkode.chat", "romeo@example.com", true),
             |_| {
                 vec![sql(&format!(
@@ -479,7 +479,7 @@ fn messages(count: u128) -> impl Fn(&IngressFixture) -> Vec<Step> {
 
 #[tokio::test]
 async fn a_stream_is_minted_locked_and_advanced_one_ordinal_at_a_time() {
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 lock(77, 1, 1),
@@ -497,7 +497,7 @@ async fn a_stream_is_minted_locked_and_advanced_one_ordinal_at_a_time() {
     assert!(outcome[0].contains("ordinal"), "{outcome:?}");
     assert!(outcome[4].contains("bound: Some"), "{outcome:?}");
 
-    let none = equivalent(
+    let none = run(
         |f| {
             vec![
                 Step::LockStream {
@@ -518,7 +518,7 @@ async fn a_stream_is_minted_locked_and_advanced_one_ordinal_at_a_time() {
 #[tokio::test]
 async fn the_wire_generation_follows_the_checkpoint_across_a_counter_wrap() {
     let positions = [0x4000_0000, 0x8000_0000, 0xC000_0000, u32::MAX, 0];
-    equivalent(
+    run(
         |_| {
             let mut steps = Vec::new();
             for (n, position) in positions.into_iter().enumerate() {
@@ -536,7 +536,7 @@ async fn the_wire_generation_follows_the_checkpoint_across_a_counter_wrap() {
 #[tokio::test]
 async fn a_stream_step_that_conflicts_with_stored_state_is_refused() {
     refused(
-        equivalent(
+        run(
             |_| vec![lock(78, 1, 1)],
             |f| {
                 let mut steps = messages(1)(f);
@@ -548,11 +548,11 @@ async fn a_stream_step_that_conflicts_with_stored_state_is_refused() {
         "InvalidStoredSmIngressId",
     );
     refused(
-        equivalent(|_| vec![lock(77, 1, 1), finish(9)], messages(1)).await,
+        run(|_| vec![lock(77, 1, 1), finish(9)], messages(1)).await,
         "EffectIntentMessageMissing",
     );
     refused(
-        equivalent(
+        run(
             |_| vec![lock(77, 51, 51), finish(2)],
             |f| {
                 let mut steps = messages(2)(f);
@@ -576,7 +576,7 @@ async fn a_frontier_that_moved_is_idempotent_or_stale() {
         steps.extend([lock(77, 1, 1), finish(1), lock(77, 2, 2), finish(2)]);
         steps
     };
-    equivalent(
+    run(
         |_| {
             vec![
                 lock(77, 3, 3),
@@ -589,7 +589,7 @@ async fn a_frontier_that_moved_is_idempotent_or_stale() {
     .await
     .expect("a frontier already past the ordinal is idempotent");
     refused(
-        equivalent(
+        run(
             |_| {
                 vec![
                     lock(77, 3, 3),

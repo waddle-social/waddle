@@ -1,9 +1,7 @@
 use super::identity::IngressStreamIdentity;
 use crate::db::WriteTransaction;
 use crate::ingress_substrate::{FrontierOutcome, MessageWriteOutcome};
-use crate::ingress_uow::{
-    IngressUowError, IngressUowTransaction, SmIngressRepository, SmIngressStreamRepository,
-};
+use crate::ingress_uow::{IngressUowError, SmIngressRepository, SmIngressStreamRepository};
 use waddle_xmpp::ingress::{IngressOrdinal, MessageKey, SmIngressId, WireHandledCount};
 use waddle_xmpp::pending_delivery::SmSessionId;
 
@@ -80,32 +78,8 @@ fn attempt_for(
     })
 }
 
-pub(crate) async fn lock_stream(
-    tx: &mut IngressUowTransaction<'_>,
-    identity: &IngressStreamIdentity,
-) -> Result<Option<StreamAttempt>, IngressUowError> {
-    let Some(parts) = stream_parts(identity) else {
-        return Ok(None);
-    };
-    let locked = SmIngressStreamRepository::lock_single_node(tx, parts.stream_id).await?;
-    let (id, handled) = match locked {
-        Some(locked) => locked,
-        None => {
-            SmIngressStreamRepository::mint_reserved(tx, parts.stream_id, parts.sm_ingress_id)
-                .await?;
-            (parts.sm_ingress_id, 0)
-        }
-    };
-    stored_identity_matches(id, parts.sm_ingress_id)?;
-    let bound =
-        SmIngressRepository::lookup_wire_binding(tx, id, parts.reserved_wire_position).await?;
-    attempt_for(&parts, id, handled, bound).map(Some)
-}
-
-/// [`lock_stream`] inside a synchronous write closure: the same reads and
-/// writes in the same order and the same attempt. Called only by the
-/// equivalence suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
+/// Lock the stream `identity` names and mint or find its attempt, in the
+/// commit's write closure.
 pub(crate) fn lock_stream_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     identity: &IngressStreamIdentity,
@@ -149,32 +123,8 @@ fn frontier_advanced(outcome: FrontierOutcome) -> Result<(), IngressUowError> {
     }
 }
 
-pub(crate) async fn finish_stream(
-    tx: &mut IngressUowTransaction<'_>,
-    stream: Option<&StreamAttempt>,
-    key: MessageKey,
-) -> Result<(), IngressUowError> {
-    let Some(stream) = stream else {
-        return Ok(());
-    };
-    let checkpoint = stream.checkpoint;
-    reference_recorded(
-        SmIngressRepository::insert_sm_ref(tx, stream.id, stream.ordinal, stream.wire, key).await?,
-    )?;
-    if stream.bound.is_some() {
-        SmIngressStreamRepository::flush_checkpoint(tx, stream.id, checkpoint).await?;
-        Ok(())
-    } else {
-        frontier_advanced(
-            SmIngressStreamRepository::advance_frontier(tx, stream.id, stream.ordinal, checkpoint)
-                .await?,
-        )
-    }
-}
-
-/// [`finish_stream`] inside a synchronous write closure. Called only by the
-/// equivalence suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
+/// Bind the committed message to the stream attempt and advance the stream's
+/// frontier and checkpoint, in the commit's write closure.
 pub(crate) fn finish_stream_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     stream: Option<&StreamAttempt>,

@@ -30,7 +30,6 @@ mod implementation;
 use crate::ingress_uow::IngressUnitOfWork;
 pub use implementation::classify_failure;
 pub use implementation::commit_submission;
-pub(crate) use implementation::commit_transaction;
 pub(super) use implementation::live_recipient_delegated;
 #[cfg(test)]
 use implementation::missing_planned_archive_authority;

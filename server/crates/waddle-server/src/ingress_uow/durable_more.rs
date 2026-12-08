@@ -1,7 +1,8 @@
 //! Additional plan-mode projections composed into the ingress transaction.
-use super::{InboxRepository, IngressUowError, IngressUowTransaction, MamArchiveRepository};
+#[cfg(any(test, feature = "test-support"))]
+use super::IngressUowTransaction;
+use super::{InboxRepository, IngressUowError, MamArchiveRepository};
 use crate::db::Row;
-#[cfg(feature = "test-support")]
 use crate::db::WriteTransaction;
 use jid::BareJid;
 use waddle_xmpp::inbox::{ConversationKind, InboxEntry, ReadThrough};
@@ -61,6 +62,7 @@ fn call_thread_write(
 impl InboxRepository {
     /// Apply this message's chat-marker read cursor once; retries return the
     /// current row.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn mark_read(
         tx: &mut IngressUowTransaction<'_>,
         key: MessageKey,
@@ -87,7 +89,6 @@ impl InboxRepository {
     }
 
     /// [`Self::mark_read`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn mark_read_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,
@@ -105,6 +106,7 @@ impl InboxRepository {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn apply_call_thread(
         tx: &mut IngressUowTransaction<'_>,
         key: MessageKey,
@@ -125,7 +127,6 @@ impl InboxRepository {
     }
 
     /// [`Self::apply_call_thread`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn apply_call_thread_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,
@@ -267,6 +268,7 @@ fn correction_updates(
 }
 
 impl MamArchiveRepository {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn replace_with_tombstone(
         tx: &mut IngressUowTransaction<'_>,
         archive: &BareJid,
@@ -326,7 +328,6 @@ impl MamArchiveRepository {
     }
 
     /// [`Self::replace_with_tombstone`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn replace_with_tombstone_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         archive: &BareJid,

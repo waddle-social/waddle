@@ -3,7 +3,9 @@
 
 use jid::BareJid;
 
-use super::{IngressUowError, IngressUowTransaction};
+use super::IngressUowError;
+#[cfg(test)]
+use super::IngressUowTransaction;
 use crate::db::WriteTransaction;
 use crate::permissions::host_grant::{ServedAccountDomains, SubjectHome};
 
@@ -44,6 +46,7 @@ impl RemoteRecipientRepository {
     /// the account after the acceptance committed. SQLite runs one writing
     /// transaction at a time. A native account without an account row is an
     /// account too, as for an extension's requester.
+    #[cfg(test)]
     pub async fn assert_recipient(
         tx: &mut IngressUowTransaction<'_>,
         recipient: &BareJid,
@@ -79,10 +82,8 @@ impl RemoteRecipientRepository {
         Ok(recipient_assertion(rows.next().await?.is_some()))
     }
 
-    /// [`Self::assert_recipient`] inside a synchronous write closure: the
-    /// same reads in the same order and the same answer. Called only by the
-    /// equivalence suite until the commit transaction runs as one closure.
-    #[cfg(feature = "test-support")]
+    /// Whether the remote recipient is currently admitted, inside a write
+    /// closure.
     pub fn assert_recipient_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         recipient: &BareJid,

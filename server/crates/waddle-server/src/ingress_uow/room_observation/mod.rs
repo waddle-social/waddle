@@ -14,7 +14,6 @@ mod publications;
 mod retention;
 mod schema;
 mod sources;
-#[cfg(feature = "test-support")]
 mod sources_write;
 mod work;
 
@@ -154,6 +153,7 @@ impl RoomObservationRepository {
         sources::sync_configured(tx, muc_domain, configured, now_ms).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn capture(
         tx: &mut super::IngressUowTransaction<'_>,
         source: CapturedRoomSource<'_>,
@@ -161,6 +161,7 @@ impl RoomObservationRepository {
         sources::capture(tx, source).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn retract(
         tx: &mut super::IngressUowTransaction<'_>,
         room: &jid::BareJid,
@@ -171,7 +172,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::capture`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn capture_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         source: CapturedRoomSource<'_>,
@@ -180,7 +180,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::retract`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn retract_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         room: &jid::BareJid,
@@ -191,7 +190,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::assert_publication`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn assert_publication_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         publication: &RoomPublication,
@@ -200,7 +198,6 @@ impl RoomObservationRepository {
     }
 
     /// [`Self::mark_published`] inside a synchronous write closure.
-    #[cfg(feature = "test-support")]
     pub(crate) fn mark_published_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         id: &Uuid,
@@ -268,6 +265,7 @@ impl RoomObservationRepository {
         publications::publication(tx, subscription, now_ms).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn assert_publication(
         tx: &mut super::IngressUowTransaction<'_>,
         publication: &RoomPublication,
@@ -275,6 +273,7 @@ impl RoomObservationRepository {
         publications::assert_publication(tx, publication).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn mark_published(
         tx: &mut super::IngressUowTransaction<'_>,
         id: &Uuid,

@@ -35,17 +35,21 @@ pub use open::build_inbox_storage;
 mod tests;
 
 mod implementation;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use implementation::find_in_transaction;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use implementation::get_in_prepared_transaction;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use implementation::insert_groupchat_notification_recovery_in_transaction;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use implementation::mark_read_through_in_transaction;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use implementation::upsert_in_prepared_transaction;
 #[cfg(test)]
 pub(crate) use implementation::upsert_in_transaction;
 pub use implementation::DatabaseInboxStorage;
 pub use implementation::InboxDecodeError;
 pub use implementation::InboxTxError;
-#[cfg(feature = "test-support")]
 pub(crate) use implementation::{
     find_in_write, get_in_write, insert_groupchat_notification_recovery_in_write,
     mark_read_through_in_write, upsert_in_write,

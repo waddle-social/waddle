@@ -61,11 +61,7 @@ impl EffectReceiptRepository {
         Ok(())
     }
 
-    /// [`Self::record_policy_discard`] inside a synchronous write closure.
-    ///
-    /// Called only by the equivalence suite until the commit transaction
-    /// runs as one closure.
-    #[cfg(feature = "test-support")]
+    /// Record a policy discard receipt inside a write closure.
     pub(crate) fn record_policy_discard_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         key: MessageKey,

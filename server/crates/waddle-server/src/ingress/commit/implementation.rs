@@ -18,6 +18,8 @@ use super::{
 };
 use super::{AliasOutcome, AliasResolution, IngressEffectIntent, MessageKey};
 use super::{AliasOutcomeClass, IngressDecision, IngressDecisionClass};
+use crate::ingress_uow::{IngressWrite, Settle};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 #[error("ingress commit failed ({class:?})")]
@@ -38,6 +40,8 @@ pub async fn commit_submission(
     attempts: usize,
 ) -> Result<IngressDecision, IngressCommitFailure> {
     let started = Instant::now();
+    // The transaction runs on the writer thread, which needs its own handle.
+    let submission = &std::sync::Arc::new(submission.clone());
     let count = std::sync::atomic::AtomicUsize::new(0);
     let result = run_with_retry(attempts.max(1), || {
         if count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0 {
@@ -114,9 +118,18 @@ pub fn classify_failure(error: &IngressUowError) -> IngressDecisionClass {
     }
 }
 
+/// One attempt of the commit: the whole transaction is a single synchronous
+/// closure on the tenant's writer thread, so the writer is held only for the
+/// statements themselves and never across an await. The wait for the writer is
+/// bounded by the 100 ms the interactive transaction used as its lock bound.
+/// (Its 250 ms statement bound did nothing on SQLite and is not carried over.)
+///
+/// A failed COMMIT that is not a serialization failure or a deadlock is
+/// reported as [`IngressUowError::AmbiguousCommit`]: the outcome is unknown and
+/// the caller must not retry or treat it as a clean failure.
 pub(in crate::ingress::commit) async fn commit_attempt(
     uow: &IngressUnitOfWork,
-    submission: &IngressSubmission,
+    submission: &Arc<IngressSubmission>,
 ) -> Result<IngressDecision, IngressUowError> {
     if let Some(failure) = submission.plan.failure {
         return Err(failure.into());
@@ -124,22 +137,34 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     super::super::storage_hint::validate_capture(&submission.plan)?;
     #[cfg(test)]
     commit_race_gate::before_admission(submission.digest_input.origin()).await;
-    let bounds = (
-        std::time::Duration::from_millis(100),
-        std::time::Duration::from_millis(250),
-    );
+    // Task-local fault hooks are invisible on the writer thread: read them here.
+    let faults = commit_hooks::Faults::capture();
+    let occupant_id_secret = uow.occupant_id_secret().cloned();
+    let owned = Arc::clone(submission);
+    let attempt_faults = faults.clone();
+    let result = uow
+        .write_command_unknown_outcome(std::time::Duration::from_millis(100), move |write| {
+            commit_in_write(write, &owned, occupant_id_secret.as_ref(), &attempt_faults)
+                .map(Settle::Commit)
+        })
+        .await;
+    faults.restore();
+    let decision = result?;
+    if faults.ambiguous_commit() {
+        return Err(IngressUowError::AmbiguousCommit);
+    }
+    Ok(decision)
+}
+
+fn commit_in_write(
+    write: &mut IngressWrite<'_, '_, '_>,
+    submission: &IngressSubmission,
+    occupant_id_secret: Option<&waddle_xmpp::xep::xep0421::OccupantIdSecret>,
+    faults: &commit_hooks::Faults,
+) -> Result<IngressDecision, IngressUowError> {
+    super::super::principal::assert_admission_in_write(write, submission)?;
     #[cfg(test)]
-    let bounds = commit_hooks::ALIAS_TEST_BOUNDS
-        .try_with(|bounds| *bounds)
-        .unwrap_or(bounds);
-    let mut tx = uow.begin_with_timeouts(bounds.0, bounds.1).await?;
-    #[cfg(test)]
-    commit_hooks::observe_alias_bounds(&mut tx).await?;
-    #[cfg(test)]
-    commit_hooks::apply_search_path(&mut tx).await?;
-    super::super::principal::assert_admission(&mut tx, submission).await?;
-    #[cfg(test)]
-    commit_race_gate::after_admission(submission.digest_input.origin()).await;
+    commit_race_gate::after_admission(submission.digest_input.origin());
     if let IngressStreamIdentity::Relayed { canonical, .. } = &submission.identity {
         if canonical.sender_bare != *submission.principal.bare_jid()
             || canonical.origin_id.as_ref() != submission.digest_input.origin()
@@ -147,10 +172,13 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             return Err(IngressUowError::PrincipalAssertionFailed);
         }
     }
-    if let Some(error) = commit_hooks::take_failure() {
+    if let Some(error) = faults.take_failure() {
         return Err(error);
     }
-    let stream = super::super::commit_stream::lock_stream(&mut tx, &submission.identity).await?;
+    let stream = super::super::commit_stream::lock_stream_in_write(
+        write.transaction_mut(),
+        &submission.identity,
+    )?;
     let digest = waddle_xmpp::ingress::digest::v1::digest(&submission.digest_input);
     let relayed_alias = match (&submission.identity, submission.digest_input.origin()) {
         (
@@ -167,15 +195,14 @@ pub(in crate::ingress::commit) async fn commit_attempt(
                     crate::ingress_substrate::IngressSubstrateError::RelayedAliasUnproven.into(),
                 );
             }
-            CanonicalMessageRepository::assert_relayed_alias(
-                &mut tx,
+            CanonicalMessageRepository::assert_relayed_alias_in_write(
+                write.transaction_mut(),
                 canonical.message_key,
                 &canonical.sender_bare,
                 &submission.target,
                 origin,
                 &digest,
-            )
-            .await?;
+            )?;
             Some(canonical.message_key)
         }
         _ => None,
@@ -199,15 +226,14 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         // recorded authority instead of re-deciding under today's policy.
         match submission.digest_input.origin() {
             Some(origin) => {
-                let resolution = CanonicalMessageRepository::resolve_and_record_alias(
-                    &mut tx,
+                let resolution = CanonicalMessageRepository::resolve_and_record_alias_in_write(
+                    write.transaction_mut(),
                     submission.principal.bare_jid(),
                     &submission.target,
                     origin,
                     &digest,
                     MessageKey::new,
-                )
-                .await?;
+                )?;
                 match resolution {
                     AliasResolution::Aliased(AliasOutcome::Existing(key)) => {
                         (key, AliasOutcomeClass::Existing)
@@ -227,15 +253,14 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     } else if let IngressStreamIdentity::Relayed { canonical, .. } = &submission.identity {
         (canonical.message_key, AliasOutcomeClass::Existing)
     } else if let Some(origin) = submission.digest_input.origin() {
-        let resolution = CanonicalMessageRepository::resolve_and_record_alias(
-            &mut tx,
+        let resolution = CanonicalMessageRepository::resolve_and_record_alias_in_write(
+            write.transaction_mut(),
             submission.principal.bare_jid(),
             &submission.target,
             origin,
             &digest,
             MessageKey::new,
-        )
-        .await?;
+        )?;
         match resolution {
             AliasResolution::Aliased(AliasOutcome::Existing(key)) => {
                 (key, AliasOutcomeClass::Existing)
@@ -253,27 +278,37 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         (MessageKey::new(), AliasOutcomeClass::NoOrigin)
     };
     if alias != AliasOutcomeClass::Existing {
-        CanonicalMessageRepository::record_message(&mut tx, key, &digest, Some(&envelope)).await?;
+        CanonicalMessageRepository::record_message_in_write(
+            write.transaction_mut(),
+            key,
+            &digest,
+            Some(&envelope),
+        )?;
     }
-    if !CanonicalMessageRepository::lock(&mut tx, key).await? {
+    if !CanonicalMessageRepository::lock_in_write(write.transaction_mut(), key)? {
         return Err(IngressUowError::EffectIntentMessageMissing);
     }
     if stream.as_ref().is_some_and(|stream| stream.bound.is_some())
         || (alias == AliasOutcomeClass::Existing
             && matches!(submission.identity, IngressStreamIdentity::Relayed { .. }))
     {
-        CanonicalMessageRepository::record_message(&mut tx, key, &digest, None).await?;
+        CanonicalMessageRepository::record_message_in_write(
+            write.transaction_mut(),
+            key,
+            &digest,
+            None,
+        )?;
     }
-    if commit_hooks::consume_serialization_failure() {
+    if faults.consume_serialization_failure() {
         return Err(IngressUowError::Database {
             retry_class: DbRetryClass::SerializationFailure,
             cause: None,
         });
     }
-    let recorded = EffectIntentRepository::load(&mut tx, key).await?;
-    let sealed_manifest = CanonicalMessageRepository::load_envelope(&mut tx, key)
-        .await?
-        .and_then(|envelope| envelope.room_manifest().cloned());
+    let recorded = EffectIntentRepository::load_in_write(write.transaction_mut(), key)?;
+    let sealed_manifest =
+        CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+            .and_then(|envelope| envelope.room_manifest().cloned());
 
     let bound = stream.as_ref().is_some_and(|stream| stream.bound.is_some());
     // A policy change cannot replace an already committed acceptance with a
@@ -313,16 +348,19 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     // transaction may seal a new one.
     let can_seal = sealed_manifest.is_some() || alias != AliasOutcomeClass::Existing || owner_first;
     if can_seal && sealed_manifest.is_none() && rejection.is_none() {
-        super::super::commit_room::assert_snapshot_coordinates(&mut tx, submission).await?;
+        super::super::commit_room::assert_snapshot_coordinates_in_write(
+            write.transaction_mut(),
+            submission,
+        )?;
     }
     // A recorded denial is authority: any retransmission that resolves to it
     // re-emits the committed reply, whatever today's policy would decide.
     let mut plan = if alias == AliasOutcomeClass::Existing
         && super::super::rejection::is_recorded_rejection(&recorded)
     {
-        let recorded_envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let recorded_envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         rejection = Some(IngressDecisionClass::ExistingCommitted);
         super::super::rejection::recorded_rejection_plan(&recorded_envelope, &recorded)?
     } else if discard_new_denial {
@@ -343,37 +381,41 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     let mut unreceipted = Vec::new();
     for intent in &recorded {
         let receipt = super::super::durable::receipt_key(intent)?;
-        if !EffectReceiptRepository::contains(
-            &mut tx,
+        if !EffectReceiptRepository::contains_in_write(
+            write.transaction_mut(),
             key,
             receipt.kind,
             &receipt.semantic_identity_hash,
-        )
-        .await?
-        {
+        )? {
             unreceipted.push(intent.clone());
         }
     }
-    reconcile_invitation_delivery_receipts(&mut tx, key, &recorded, &mut unreceipted).await?;
+    reconcile_invitation_delivery_receipts_in_write(
+        write.transaction_mut(),
+        key,
+        &recorded,
+        &mut unreceipted,
+    )?;
     // Recorded work this commit rebuilt from the canonical envelope. Such a
     // repair is not a duplicate fan-out: today's plan could not produce it.
     let mut reconstructed = false;
     if alias == AliasOutcomeClass::Existing {
         super::super::restore_offline::retain_recorded_delivery_mode(&mut plan, &recorded);
         retain_live_recipient_plan(submission, &recorded, &mut plan);
-        let recorded_envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let recorded_envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         reconstructed = crate::server::routes::websocket::handlers::message::dm_pin::restore_recorded_dm_pin_effects(
             &mut plan, &recorded, &recorded_envelope,
         )?;
         reconstructed |= crate::server::routes::websocket::handlers::message::group_dm_invite::restore_recorded_group_dm_invite(
             &mut plan, &submission.plan, &recorded, &unreceipted, &recorded_envelope,
         )?;
-        let created_at = CanonicalMessageRepository::created_at(&mut tx, key).await?;
+        let created_at =
+            CanonicalMessageRepository::created_at_in_write(write.transaction_mut(), key)?;
         reconstructed |= crate::server::routes::websocket::handlers::message::muc_direct::restore_recorded_muc_decline(
             &mut plan, &recorded, &unreceipted, &recorded_envelope, created_at,
-            uow.occupant_id_secret(),
+            occupant_id_secret,
         )?;
         if recorded
             .iter()
@@ -426,18 +468,17 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         plan = super::super::recorded::apply_recorded_intents(&plan, &recorded);
         plan.intents = recorded.clone();
     }
-    let verdict = EffectIntentRepository::reconcile(
-        &mut tx,
+    let verdict = EffectIntentRepository::reconcile_in_write(
+        write.transaction_mut(),
         key,
         &plan.intents,
         alias == AliasOutcomeClass::Existing,
-    )
-    .await?;
+    )?;
     let verdict = replay_verdict.unwrap_or(verdict);
     if matches!(verdict, ReconcileVerdict::Contradiction { .. }) {
         return Err(IngressUowError::EffectIntentConflict);
     }
-    let mut intents = EffectIntentRepository::load(&mut tx, key).await?;
+    let mut intents = EffectIntentRepository::load_in_write(write.transaction_mut(), key)?;
     if intents.iter().any(|intent| {
         matches!(
             intent,
@@ -447,9 +488,9 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             }
         )
     }) {
-        let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         for intent in &intents {
             if matches!(
                 intent,
@@ -466,7 +507,7 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     // Divergent and initially empty plans can also insert omitted obligations.
     // Reopen under the canonical lock before committing any newly pending work.
     if intents.len() > recorded.len() {
-        CanonicalMessageRepository::clear_terminal(&mut tx, key).await?;
+        CanonicalMessageRepository::clear_terminal_in_write(write.transaction_mut(), key)?;
     }
     let mut plan = super::super::recorded::apply_recorded_intents(&plan, &intents);
     reconstructed |=
@@ -489,17 +530,20 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     }
     if !has_recorded_muc_authority {
         if let Some(envelope) = super::super::recorded::room_canonical_envelope(&plan, &recorded) {
-            CanonicalMessageRepository::record_room_canonical_envelope(&mut tx, key, &envelope)
-                .await?;
+            CanonicalMessageRepository::record_room_canonical_envelope_in_write(
+                write.transaction_mut(),
+                key,
+                &envelope,
+            )?;
         }
     }
     if intents
         .iter()
         .any(|intent| matches!(intent, IngressEffectIntent::RoomObserver { .. }))
     {
-        let mut recorded_envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let mut recorded_envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         if recorded_envelope.room_observer_request().is_none() {
             use crate::server::routes::interpret::effects::room::ExternalRoomEffect;
             use crate::server::routes::interpret::effects::{Effect, ExternalEffect};
@@ -516,12 +560,11 @@ pub(in crate::ingress::commit) async fn commit_attempt(
                     recorded_envelope.message().clone(),
                     request.clone(),
                 );
-                CanonicalMessageRepository::record_room_canonical_envelope(
-                    &mut tx,
+                CanonicalMessageRepository::record_room_canonical_envelope_in_write(
+                    write.transaction_mut(),
                     key,
                     &recorded_envelope,
-                )
-                .await?;
+                )?;
             }
         }
         super::super::recorded::restore_room_observer_envelope(
@@ -535,9 +578,9 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         .iter()
         .any(|intent| matches!(intent, IngressEffectIntent::RoomSubjectMutation { .. }))
     {
-        let recorded_envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let recorded_envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         super::super::recorded::restore_subject_rejection_replies(&mut plan, &recorded_envelope)?;
     }
     // Actor handles retained during planning are replay context, not authority.
@@ -553,13 +596,13 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         }
     });
     if alias == AliasOutcomeClass::Existing {
-        let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         super::super::recorded::restore_archive_projections(&mut plan, &envelope)?;
     }
-    let applied = super::super::durable::apply_durable(
-        &mut tx,
+    let applied = super::super::durable::apply_durable_in_write(
+        write,
         key,
         &plan,
         &recorded,
@@ -568,8 +611,7 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             super::super::IngressPrincipal::RoomResult(result) => Some(result.as_ref()),
             _ => None,
         },
-    )
-    .await?;
+    )?;
     // Storage policy is immutable authority, independent of socket presence.
     // Retain only receipt metadata; the original decision still owns its one
     // in-memory delivery attempt and any accepted SM stream owns its own replay.
@@ -586,7 +628,12 @@ pub(in crate::ingress::commit) async fn commit_attempt(
                     | IngressEffectIntent::ErrorReply { .. }
             ) {
                 let receipt = super::super::durable::receipt_key(intent)?;
-                super::super::storage_hint::settle(&mut tx, key, intent, &receipt).await?;
+                super::super::storage_hint::settle_in_write(
+                    write.transaction_mut(),
+                    key,
+                    intent,
+                    &receipt,
+                )?;
                 transient_receipts.push(receipt);
             }
         }
@@ -626,12 +673,17 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             .filter_map(super::super::reflection_dispatch::original_intent)
         {
             let receipt = super::super::receipt_key(&reflection)?;
-            super::super::storage_hint::settle(&mut tx, key, &reflection, &receipt).await?;
+            super::super::storage_hint::settle_in_write(
+                write.transaction_mut(),
+                key,
+                &reflection,
+                &receipt,
+            )?;
             transient_room_reflections.push(receipt);
         }
     }
     let sealed_manifest = if can_seal && rejection.is_none() {
-        super::super::commit_room::seal(&mut tx, key, submission).await?
+        super::super::commit_room::seal_in_write(write.transaction_mut(), key, submission)?
     } else {
         sealed_manifest
     };
@@ -644,11 +696,15 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             &transient_room_reflections,
         );
     }
-    if sealed_manifest.is_some() && commit_hooks::fail_after_manifest() {
+    if sealed_manifest.is_some() && faults.fail_after_manifest() {
         return Err(IngressUowError::Timeout);
     }
     let ordinal = stream.as_ref().map(|stream| stream.ordinal);
-    super::super::commit_stream::finish_stream(&mut tx, stream.as_ref(), key).await?;
+    super::super::commit_stream::finish_stream_in_write(
+        write.transaction_mut(),
+        stream.as_ref(),
+        key,
+    )?;
     let class = rejection.unwrap_or_else(|| {
         decision_class(
             submission,
@@ -676,8 +732,9 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     // The canonical receipt time travels with every route obligation so a
     // detached append made by a later replay (or by recovery) is stamped with
     // the acceptance, not with the retransmission.
-    let received_at = CanonicalMessageRepository::created_at(&mut tx, key).await?;
-    let all_progress = DeliveryProgressRepository::load_all(&mut tx, key).await?;
+    let received_at =
+        CanonicalMessageRepository::created_at_in_write(write.transaction_mut(), key)?;
+    let all_progress = DeliveryProgressRepository::load_all_in_write(write.transaction_mut(), key)?;
     if sealed_manifest.is_none() {
         super::super::recorded::prepare_attempt_reflections(&mut plan, &submission.sender);
     }
@@ -694,14 +751,12 @@ pub(in crate::ingress::commit) async fn commit_attempt(
             continue;
         };
         super::super::reflection_dispatch::classify_progress(&mut progress, &intents);
-        if EffectReceiptRepository::contains(
-            &mut tx,
+        if EffectReceiptRepository::contains_in_write(
+            write.transaction_mut(),
             key,
             progress.receipt.kind,
             &progress.receipt.semantic_identity_hash,
-        )
-        .await?
-        {
+        )? {
             continue;
         }
         if sealed_manifest.is_none()
@@ -723,33 +778,33 @@ pub(in crate::ingress::commit) async fn commit_attempt(
                 .iter()
                 .all(|target| progress.completed.contains(target))
         {
-            crate::ingress_uow::settle_recorded(&mut tx, key, &[progress.settle_evidence()])
-                .await?;
+            crate::ingress_uow::settle_recorded_in_write(
+                write.transaction_mut(),
+                key,
+                &[progress.settle_evidence()],
+            )?;
             empty_muc = true;
         } else {
             route_progress.push(progress);
         }
     }
     if empty_muc || transient_direct {
-        super::super::execute::terminalize_if_complete_in_transaction(
-            &mut tx,
+        super::super::execute::terminalize_if_complete_in_write(
+            write.transaction_mut(),
             key,
             DeliveryExecutionContext::Live.into(),
-        )
-        .await?;
+        )?;
     }
     if let Some(manifest) = &sealed_manifest {
         let mut complete = Vec::new();
         for intent in manifest.recorded_intents() {
             let receipt = super::super::receipt_key(intent)?;
-            if EffectReceiptRepository::contains(
-                &mut tx,
+            if EffectReceiptRepository::contains_in_write(
+                write.transaction_mut(),
                 key,
                 receipt.kind,
                 &receipt.semantic_identity_hash,
-            )
-            .await?
-            {
+            )? {
                 complete.push(receipt);
             }
         }
@@ -810,9 +865,9 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     if alias == AliasOutcomeClass::Existing
         || !matches!(filter_verdict, ReconcileVerdict::FirstCommit)
     {
-        let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+        let envelope =
+            CanonicalMessageRepository::load_envelope_in_write(write.transaction_mut(), key)?
+                .ok_or(IngressUowError::EffectIntentMessageMissing)?;
         super::super::recorded::restore_delivery_payloads(
             &mut plan,
             &envelope,
@@ -842,14 +897,12 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     let mut pending = Vec::new();
     for intent in &intents {
         let receipt = super::super::durable::receipt_key(intent)?;
-        if !EffectReceiptRepository::contains(
-            &mut tx,
+        if !EffectReceiptRepository::contains_in_write(
+            write.transaction_mut(),
             key,
             receipt.kind,
             &receipt.semantic_identity_hash,
-        )
-        .await?
-        {
+        )? {
             pending.push(receipt);
         }
     }
@@ -880,7 +933,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         route_progress,
         receipts_pending: pending,
     };
-    super::commit_transaction(tx).await?;
     Ok(decision)
 }
 
@@ -903,24 +955,6 @@ pub(in crate::ingress::commit) fn owner_acceptance_pending(
         })
 }
 
-pub(crate) async fn commit_transaction(
-    tx: IngressUowTransaction<'_>,
-) -> Result<(), IngressUowError> {
-    let result = tx.commit().await;
-    if result.is_ok() && commit_hooks::ambiguous_commit() {
-        return Err(IngressUowError::AmbiguousCommit);
-    }
-    result.map_err(|error| {
-        if matches!(
-            error.retry_class(),
-            DbRetryClass::SerializationFailure | DbRetryClass::Deadlock
-        ) {
-            error
-        } else {
-            IngressUowError::AmbiguousCommit
-        }
-    })
-}
 /// Whether the recorded route delegated recipient preparation to a live connection.
 pub(in crate::ingress) fn live_recipient_delegated(
     target: &waddle_xmpp::ingress::NormalizedTarget,
@@ -1116,10 +1150,8 @@ pub(crate) async fn reconcile_invitation_delivery_receipts(
     Ok(())
 }
 
-/// [`reconcile_invitation_delivery_receipts`] inside a synchronous write
-/// closure: the same receipts in the same order. Called only by the
-/// equivalence suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
+/// [`reconcile_invitation_delivery_receipts`] inside the commit's write
+/// closure: the same receipts in the same order.
 pub(crate) fn reconcile_invitation_delivery_receipts_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: waddle_xmpp::ingress::MessageKey,

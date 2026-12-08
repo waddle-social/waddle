@@ -280,6 +280,7 @@ use implementation::proven_receipts;
 pub(super) use implementation::supplies_dependency;
 pub use implementation::terminalize_if_complete;
 pub(super) use implementation::terminalize_if_complete_in_transaction;
+pub(super) use implementation::terminalize_if_complete_in_write;
 pub(crate) use implementation::terminalize_if_complete_outcome;
 pub use implementation::ExecutionPersistenceFailure;
 pub use implementation::ExecutionReport;

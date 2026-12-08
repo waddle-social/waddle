@@ -126,6 +126,7 @@ impl ExtensionGrantRepository {
     }
 
     /// Hold the exact durable grant against revocation until this UoW commits.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn assert_grant(
         tx: &mut IngressUowTransaction<'_>,
         grant: &ExtensionGrantRef,
@@ -146,6 +147,7 @@ impl ExtensionGrantRepository {
     }
 
     /// Hold the requester's account against deletion for this admission.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn assert_requester(
         tx: &mut IngressUowTransaction<'_>,
         requester: &BareJid,

@@ -1,6 +1,5 @@
 //! Durable authority asserted for each ingress producer.
 use crate::ingress_uow::IngressUowError;
-use crate::ingress_uow::IngressUowTransaction;
 use crate::ingress_uow::RoomPublication;
 use crate::permissions::host_grant::{PrincipalEvidence, StreamEvidence};
 use jid::BareJid;
@@ -287,44 +286,8 @@ fn recipient_admitted(
     }
 }
 
-pub(crate) async fn assert_admission(
-    tx: &mut IngressUowTransaction<'_>,
-    submission: &super::submission::IngressSubmission,
-) -> Result<(), IngressUowError> {
-    use crate::ingress_uow::{
-        ExtensionGrantRepository, PrincipalRepository, RemoteRecipientRepository,
-    };
-    match plan_admission(submission)? {
-        Admission::Session(principal) => {
-            session_admitted(PrincipalRepository::assert_principal(tx, principal).await?)
-        }
-        Admission::Grant { grant, requester } => {
-            ExtensionGrantRepository::assert_grant(tx, grant).await?;
-            if let Some(requester) = requester {
-                ExtensionGrantRepository::assert_requester(tx, requester).await?;
-            }
-            Ok(())
-        }
-        Admission::RoomResult => Ok(()),
-        Admission::RemoteRoom(principal) => host_gate_admits(tx.host_grant_attachment(), principal),
-        Admission::RemoteDirect {
-            principal,
-            admission,
-        } => {
-            let recipient = remote_direct_recipient(submission, principal, admission)?;
-            recipient_admitted(
-                RemoteRecipientRepository::assert_recipient(tx, &recipient, admission.served())
-                    .await?,
-            )
-        }
-    }
-}
-
-/// [`assert_admission`] inside a synchronous write closure: the same
-/// decisions and the same reads in the same order, with the host-grant gate
-/// read at the same point of the transaction. Called only by the equivalence
-/// suite until the commit transaction runs as one closure.
-#[cfg(feature = "test-support")]
+/// Admission of the submission's principal inside the commit's write closure,
+/// with the host-grant gate read at the point of the transaction that needs it.
 pub(crate) fn assert_admission_in_write(
     write: &mut crate::ingress_uow::IngressWrite<'_, '_, '_>,
     submission: &super::submission::IngressSubmission,

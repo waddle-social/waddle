@@ -21,7 +21,7 @@ use waddle_xmpp::telemetry::authority::record_ingress_entry;
 use waddle_xmpp_core::xep0359::StanzaId;
 
 use super::{
-    announce_recorded_candidates, IngressLineage, IngressUnitOfWork, IngressUowError,
+    announce_recorded_candidates, DbRetryClass, IngressLineage, IngressUnitOfWork, IngressUowError,
     RecordedCandidates,
 };
 use crate::db::{lineage, DatabaseError, WriteTransaction};
@@ -36,6 +36,20 @@ const QUEUED: u8 = 0;
 const ENTERED: u8 = 1;
 /// The caller's acquisition deadline passed first; the command must not run.
 const WITHDRAWN: u8 = 2;
+/// The command returned [`Settle::Commit`] and the writer thread is committing.
+/// A transaction failure seen in this state is a failure of the COMMIT itself.
+const COMMITTING: u8 = 3;
+
+/// How a failure of the COMMIT statement itself is reported, as opposed to a
+/// failure of the command's own statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitFailure {
+    /// The database error, like [`super::IngressUowTransaction::commit`].
+    Database,
+    /// A failure that is neither a serialization failure nor a deadlock leaves
+    /// the outcome unknown, like `commit_transaction` of the ingress commit.
+    Ambiguous,
+}
 
 /// How a command that returned a value ends its transaction.
 #[derive(Debug)]
@@ -115,15 +129,20 @@ impl<'a, 'b> IngressWrite<'_, 'a, 'b> {
 
 /// Why a command's closure did not commit.
 enum Refusal<T> {
-    /// The command, the entry or the commit failed.
+    /// The command or its entry failed.
     Failed(IngressUowError),
+    /// The transaction around the command failed: acquiring it, committing
+    /// it, or the command panicked.
+    Transaction(IngressUowError),
     /// The command asked for a rollback and returned this value.
     RolledBack(T),
 }
 
+/// Only the database's own transaction handling converts a bare
+/// [`DatabaseError`]; the command's errors arrive as [`IngressUowError`].
 impl<T> From<DatabaseError> for Refusal<T> {
     fn from(error: DatabaseError) -> Self {
-        Self::Failed(error.into())
+        Self::Transaction(error.into())
     }
 }
 
@@ -180,8 +199,35 @@ impl IngressUnitOfWork {
             + Send
             + 'static,
     {
-        self.run_write_command(site, Some(acquisition), command)
+        self.run_write_command(site, Some(acquisition), CommitFailure::Database, command)
             .await
+    }
+
+    /// [`Self::write_command`] for a command whose caller must not treat a
+    /// failed COMMIT as a clean failure: when the writer's COMMIT fails with
+    /// anything but a serialization failure or a deadlock, the answer is
+    /// [`IngressUowError::AmbiguousCommit`] (the transaction may or may not
+    /// have become durable). Failures of the command's own statements, of
+    /// acquiring the transaction, and a panic are reported as by
+    /// [`Self::write_command`].
+    #[track_caller]
+    pub fn write_command_unknown_outcome<T, F>(
+        &self,
+        acquisition: Duration,
+        command: F,
+    ) -> impl Future<Output = Result<T, IngressUowError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IngressWrite<'_, '_, '_>) -> Result<Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        self.run_write_command(
+            TxSite::caller(),
+            Some(acquisition),
+            CommitFailure::Ambiguous,
+            command,
+        )
     }
 
     /// The closure counterpart of [`Self::begin`]: [`Self::write_command`]
@@ -213,7 +259,8 @@ impl IngressUnitOfWork {
             + Send
             + 'static,
     {
-        self.run_write_command(site, None, command).await
+        self.run_write_command(site, None, CommitFailure::Database, command)
+            .await
     }
 
     /// `acquisition` of `None` waits for the writer without a bound of its
@@ -222,6 +269,7 @@ impl IngressUnitOfWork {
         &self,
         site: TxSite,
         acquisition: Option<Duration>,
+        commit_failure: CommitFailure,
         command: F,
     ) -> Result<T, IngressUowError>
     where
@@ -266,7 +314,11 @@ impl IngressUnitOfWork {
                 recorded_notification_candidates: Vec::new(),
             };
             match command(&mut write)? {
-                Settle::Commit(value) => Ok((value, write.recorded_notification_candidates)),
+                Settle::Commit(value) => {
+                    // The writer commits as soon as this closure returns.
+                    started.store(COMMITTING, Ordering::Release);
+                    Ok((value, write.recorded_notification_candidates))
+                }
                 Settle::Rollback(value) => Err(Refusal::RolledBack(value)),
             }
         });
@@ -299,7 +351,13 @@ impl IngressUnitOfWork {
                 Ok(value)
             }
             Err(Refusal::RolledBack(value)) => Ok(value),
-            Err(Refusal::Failed(error)) => {
+            Err(Refusal::Transaction(error))
+                if commit_failure == CommitFailure::Ambiguous
+                    && state.load(Ordering::Acquire) == COMMITTING =>
+            {
+                Err(ambiguous_unless_retryable(error))
+            }
+            Err(Refusal::Failed(error) | Refusal::Transaction(error)) => {
                 if state.load(Ordering::Acquire) == QUEUED {
                     // The writer never reached the command: acquiring the
                     // transaction itself failed.
@@ -312,5 +370,19 @@ impl IngressUnitOfWork {
                 Err(error)
             }
         }
+    }
+}
+
+/// The answer for a failed COMMIT whose outcome is unknown: a serialization
+/// failure or deadlock is a clean failure the caller may retry, anything else
+/// may have committed.
+fn ambiguous_unless_retryable(error: IngressUowError) -> IngressUowError {
+    if matches!(
+        error.retry_class(),
+        DbRetryClass::SerializationFailure | DbRetryClass::Deadlock
+    ) {
+        error
+    } else {
+        IngressUowError::AmbiguousCommit
     }
 }

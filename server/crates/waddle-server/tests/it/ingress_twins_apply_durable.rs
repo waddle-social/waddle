@@ -1,6 +1,5 @@
-//! `apply_durable_in_write`, the synchronous twin of the commit's durable
-//! effect loop, leaves the same outcomes and the same rows as `apply_durable`
-//! on separate fresh databases: a room message that is archived and captured
+//! `apply_durable_in_write`, the commit's durable effect loop, leaves the
+//! expected outcomes and rows on fresh databases: a room message that is archived and captured
 //! for observation, a retraction, a direct message with its inbox projection,
 //! a replay, and a refused publication.
 #![cfg(feature = "test-support")]
@@ -23,14 +22,14 @@ use waddle_xmpp_core::xep0359::{add_origin_id, add_stanza_id, StanzaId};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
 use crate::ingress_support::IngressFixture;
-use crate::ingress_twins::{digest, equivalent_rows, key, RECEIPTS, SOURCES, WORK};
+use crate::ingress_twins::{digest, key, run_rows, RECEIPTS, SOURCES, WORK};
 
 const ROOM: &str = "room@muc.example.com";
 const OWNER: &str = "romeo@example.com";
 const PEER: &str = "juliet@example.com";
 const IDENTITY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-/// Positions in the dump `equivalent_rows` returns, after the observation
+/// Positions in the dump `run_rows` returns, after the observation
 /// tables.
 const MAM: usize = 7;
 const INBOX: usize = 9;
@@ -204,7 +203,7 @@ fn room_message_applied(f: &IngressFixture) -> Vec<Step> {
 
 #[tokio::test]
 async fn a_room_message_is_archived_receipted_and_captured_for_observation() {
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| {
             let mut steps = recorded(f, 1, &room_intents("m1"));
             steps.push(apply(1, room_plan(f, "m1"), None, "author@example.com"));
@@ -227,7 +226,7 @@ async fn a_room_message_is_archived_receipted_and_captured_for_observation() {
 
     // Without the observers enabled the archive is stored and nothing is
     // captured.
-    let (_, rows) = equivalent_rows(
+    let (_, rows) = run_rows(
         |f| {
             let mut steps = recorded(f, 1, &room_intents("m1"));
             steps.push(apply(1, room_plan(f, "m1"), None, "author@example.com"));
@@ -242,7 +241,7 @@ async fn a_room_message_is_archived_receipted_and_captured_for_observation() {
 
 #[tokio::test]
 async fn applying_the_effects_again_is_a_no_op() {
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| vec![reapply(1, room_plan(f, "m1"), "author@example.com")],
         room_message_applied,
     )
@@ -284,7 +283,7 @@ fn retraction(f: &IngressFixture, target: &str) -> IngressPlan {
 
 #[tokio::test]
 async fn a_retraction_tombstones_the_archive_and_retracts_the_observed_source() {
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| {
             let plan = retraction(f, "m1");
             let mut steps = recorded(f, 2, &plan.intents);
@@ -343,7 +342,7 @@ fn direct_plan(f: &IngressFixture, id: &str, unread: bool) -> IngressPlan {
 
 #[tokio::test]
 async fn a_direct_message_is_archived_and_projected_into_the_inbox() {
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| {
             let plan = direct_plan(f, "d1", true);
             let mut steps = recorded(f, 1, &plan.intents);
@@ -368,7 +367,7 @@ async fn a_direct_message_is_archived_and_projected_into_the_inbox() {
     );
 
     // A replay changes nothing, and an unread count is not incremented twice.
-    let (_, replayed) = equivalent_rows(
+    let (_, replayed) = run_rows(
         |f| vec![reapply(1, direct_plan(f, "d1", true), OWNER)],
         |f| {
             let plan = direct_plan(f, "d1", true);
@@ -407,7 +406,7 @@ async fn a_publication_that_is_no_longer_current_refuses_the_whole_application()
         source: publication.source.clone(),
         payload: publication.payload.clone(),
     };
-    let (outcome, rows) = equivalent_rows(
+    let (outcome, rows) = run_rows(
         |f| {
             let mut steps = recorded(f, 1, &room_intents("m1"));
             steps.push(apply(

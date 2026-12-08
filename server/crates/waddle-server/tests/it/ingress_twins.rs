@@ -1,6 +1,6 @@
 //! The synchronous twins of the canonical message, alias, effect intent and
-//! receipt repositories leave the same outcomes and the same rows as their
-//! awaited functions, on separate fresh databases, including the conflict and
+//! receipt repositories, which the ingress commit is built from, leave the
+//! expected outcomes and rows on fresh databases, including the conflict and
 //! rollback paths.
 #![cfg(feature = "test-support")]
 
@@ -8,7 +8,7 @@ use jid::BareJid;
 use uuid::Uuid;
 use waddle_server::ingress_substrate::MessageEnvelope;
 use waddle_server::ingress_uow::initialize_room_observations;
-use waddle_server::test_support::ingress_twins::{run_steps_for_test, Step, Via};
+use waddle_server::test_support::ingress_twins::{run_steps_for_test, Step};
 use waddle_xmpp::ingress::{
     EffectMessageIdentity, IngressEffectIntent, MessageKey, NormalizedTarget,
     PendingDeliveryMutation, SemanticDigest,
@@ -81,67 +81,44 @@ fn route(recipient: &str) -> IngressEffectIntent {
     }
 }
 
-/// The rows of the room observation tables in [`equivalent_rows`]'s dump.
+/// The rows of the room observation tables in [`run_rows`]'s dump.
 pub(crate) const SOURCES: usize = 13;
 pub(crate) const REVISIONS: usize = 14;
 pub(crate) const WORK: usize = 15;
 pub(crate) const PUBLICATIONS: usize = 16;
 pub(crate) const RECEIPTS: usize = 17;
 
-/// Run the scenario through both paths on fresh databases and require the
-/// same outcome and the same rows. The scenario may differ between runs only
-/// in what the fixture derives, so it is built per fixture.
-pub(crate) async fn equivalent(
+/// Run the scenario on a fresh database: `setup`, then `scenario`, each as one
+/// writer closure. The answer is the outcome of the scenario.
+pub(crate) async fn run(
     scenario: impl Fn(&IngressFixture) -> Vec<Step>,
     setup: impl Fn(&IngressFixture) -> Vec<Step>,
 ) -> Result<Vec<String>, String> {
-    equivalent_rows(scenario, setup).await.0
+    run_rows(scenario, setup).await.0
 }
 
-/// [`equivalent`], and the rows both paths left, one list per entry of
-/// [`DUMPS`].
-pub(crate) async fn equivalent_rows(
+/// [`run`], and the rows the scenario left, one list per entry of [`DUMPS`],
+/// with wall-clock readings masked.
+pub(crate) async fn run_rows(
     scenario: impl Fn(&IngressFixture) -> Vec<Step>,
     setup: impl Fn(&IngressFixture) -> Vec<Step>,
 ) -> (Result<Vec<String>, String>, Vec<Vec<String>>) {
-    let mut results = Vec::new();
-    for via in [Via::Awaited, Via::Closure] {
-        let fixture = IngressFixture::sqlite().await;
-        initialize_room_observations(&fixture.db)
-            .await
-            .expect("room observation schema");
-        run_steps_for_test(&fixture.uow, via, setup(&fixture))
-            .await
-            .expect("setup");
-        let outcome = run_steps_for_test(&fixture.uow, via, scenario(&fixture))
-            .await
-            .map_err(|error| format!("{error:?}"));
-        let mut rows = Vec::new();
-        for dump in DUMPS {
-            rows.push(text_rows(&fixture, dump).await);
-        }
-        results.push((outcome, rows));
-        fixture.close().await;
+    let fixture = IngressFixture::sqlite().await;
+    initialize_room_observations(&fixture.db)
+        .await
+        .expect("room observation schema");
+    run_steps_for_test(&fixture.uow, setup(&fixture))
+        .await
+        .expect("setup");
+    let outcome = run_steps_for_test(&fixture.uow, scenario(&fixture))
+        .await
+        .map_err(|error| format!("{error:?}"));
+    let mut rows = Vec::new();
+    for dump in DUMPS {
+        rows.push(without_wall_clock(&text_rows(&fixture, dump).await));
     }
-    let (closure, awaited) = (
-        results.pop().expect("closure"),
-        results.pop().expect("awaited"),
-    );
-    assert_eq!(awaited.0, closure.0, "outcomes differ");
-    assert_eq!(
-        awaited
-            .1
-            .iter()
-            .map(|rows| without_wall_clock(rows))
-            .collect::<Vec<_>>(),
-        closure
-            .1
-            .iter()
-            .map(|rows| without_wall_clock(rows))
-            .collect::<Vec<_>>(),
-        "rows differ"
-    );
-    awaited
+    fixture.close().await;
+    (outcome, rows)
 }
 
 /// `apply_durable` stamps retractions with the wall clock, which two runs
@@ -166,7 +143,7 @@ pub(crate) fn nothing(_: &IngressFixture) -> Vec<Step> {
 
 #[tokio::test]
 async fn record_message_inserts_completes_and_rejects_a_changed_digest() {
-    let outcome = equivalent(
+    let outcome = run(
         |f| {
             vec![
                 Step::RecordMessage {
@@ -191,7 +168,7 @@ async fn record_message_inserts_completes_and_rejects_a_changed_digest() {
     .await;
     assert_eq!(outcome.expect("committed").len(), 3);
 
-    let conflict = equivalent(
+    let conflict = run(
         |f| {
             vec![
                 Step::RecordMessage {
@@ -214,7 +191,7 @@ async fn record_message_inserts_completes_and_rejects_a_changed_digest() {
         "a changed digest conflicts and rolls the first record back"
     );
 
-    let envelope_conflict = equivalent(
+    let envelope_conflict = run(
         |f| {
             vec![
                 Step::RecordMessage {
@@ -244,7 +221,7 @@ async fn alias_resolution_inserts_finds_and_conflicts() {
         digest: digest(f, "origin-1", body),
         mint: key(mint),
     };
-    let outcome = equivalent(
+    let outcome = run(
         |f| vec![alias(f, 1, "one"), alias(f, 2, "one"), alias(f, 3, "two")],
         nothing,
     )
@@ -273,13 +250,13 @@ async fn relayed_alias_proves_only_the_recorded_parent_and_digest() {
         origin: OriginId::new("origin-1".to_owned()),
         digest: digest(f, "origin-1", body),
     };
-    equivalent(|f| vec![assert_alias(f, 1, "one")], setup)
+    run(|f| vec![assert_alias(f, 1, "one")], setup)
         .await
         .expect("the recorded parent is proven");
-    assert!(equivalent(|f| vec![assert_alias(f, 1, "two")], setup)
+    assert!(run(|f| vec![assert_alias(f, 1, "two")], setup)
         .await
         .is_err());
-    assert!(equivalent(|f| vec![assert_alias(f, 9, "one")], setup)
+    assert!(run(|f| vec![assert_alias(f, 9, "one")], setup)
         .await
         .is_err());
 }
@@ -293,7 +270,7 @@ async fn room_envelope_and_terminal_reopening_match() {
             envelope: Some(envelope(f, "one")),
         }]
     };
-    equivalent(
+    run(
         |f| {
             vec![
                 Step::RecordRoomEnvelope {
@@ -311,7 +288,7 @@ async fn room_envelope_and_terminal_reopening_match() {
     )
     .await
     .expect("committed");
-    assert!(equivalent(
+    assert!(run(
         |f| vec![Step::RecordRoomEnvelope {
             key: key(9),
             envelope: envelope(f, "one")
@@ -320,11 +297,9 @@ async fn room_envelope_and_terminal_reopening_match() {
     )
     .await
     .is_err());
-    assert!(
-        equivalent(|_| vec![Step::ClearTerminal { key: key(9) }], setup)
-            .await
-            .is_err()
-    );
+    assert!(run(|_| vec![Step::ClearTerminal { key: key(9) }], setup)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -338,7 +313,7 @@ async fn reconcile_inserts_omissions_and_reports_each_verdict() {
     };
     let first = carbons(CarbonKind::Sent, "phone");
     let second = carbons(CarbonKind::Received, "tablet");
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 Step::Reconcile {
@@ -372,7 +347,7 @@ async fn reconcile_inserts_omissions_and_reports_each_verdict() {
     assert!(outcome[2].contains("Repaired"), "{outcome:?}");
     assert!(outcome[3].contains("Divergent"), "{outcome:?}");
 
-    assert!(equivalent(
+    assert!(run(
         |_| vec![Step::Reconcile {
             key: key(9),
             planned: vec![first.clone()],
@@ -402,7 +377,7 @@ async fn receipts_policy_discard_progress_and_storage_hint_settlement_match() {
         ]
     };
     let discarded = route("mercutio@example.com");
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 Step::ReceiptsComplete { key: key(1) },
@@ -430,7 +405,7 @@ async fn receipts_policy_discard_progress_and_storage_hint_settlement_match() {
     assert_eq!(outcome[4], "true");
 
     // An empty fan-out proves nothing, so the hint records a policy discard.
-    equivalent(
+    run(
         |_| {
             vec![Step::StorageHintSettle {
                 key: key(1),
@@ -478,7 +453,7 @@ async fn invitation_receipts_repair_only_a_half_persisted_pair() {
     };
     let both = vec![route("mercutio@example.com"), fallback.clone()];
     let half = vec![fallback];
-    let outcome = equivalent(
+    let outcome = run(
         |_| {
             vec![
                 Step::RepairInvitation {

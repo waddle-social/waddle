@@ -1,6 +1,6 @@
 use super::submission::IngressSubmission;
 use crate::ingress_uow::CanonicalMessageRepository;
-use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
+use crate::ingress_uow::IngressUowError;
 
 /// What the admission coordinates ask of the stored room generation.
 enum SnapshotFence<'a> {
@@ -33,21 +33,6 @@ fn snapshot_fence(submission: &IngressSubmission) -> SnapshotFence<'_> {
 
 /// Admission coordinates fence the snapshot once. Later revisions do not revoke
 /// the children of an already accepted manifest.
-pub(crate) async fn assert_snapshot_coordinates(
-    tx: &mut IngressUowTransaction<'_>,
-    submission: &IngressSubmission,
-) -> Result<(), IngressUowError> {
-    match snapshot_fence(submission) {
-        SnapshotFence::Unfenced => Ok(()),
-        SnapshotFence::Stale => Err(IngressUowError::RoomGenerationStale),
-        SnapshotFence::Check { room, coordinates } => {
-            CanonicalMessageRepository::assert_room_snapshot(tx, room, coordinates).await
-        }
-    }
-}
-
-/// [`assert_snapshot_coordinates`] inside a synchronous write closure.
-#[cfg(feature = "test-support")]
 pub(crate) fn assert_snapshot_coordinates_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     submission: &IngressSubmission,
@@ -84,16 +69,15 @@ fn manifest_stamp(
     })
 }
 
-pub(super) async fn seal(
-    tx: &mut IngressUowTransaction<'_>,
+pub(super) fn seal_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: waddle_xmpp::ingress::MessageKey,
     submission: &IngressSubmission,
 ) -> Result<Option<super::FrozenRoomManifest>, IngressUowError> {
     use crate::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
     use crate::server::routes::interpret::effects::room::RoomFenceRequirement;
     use crate::server::routes::interpret::effects::RoomExecutionPath;
-    let envelope = CanonicalMessageRepository::load_envelope(tx, key)
-        .await?
+    let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, key)?
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
     if let Some(manifest) = envelope.room_manifest() {
         return Ok(Some(manifest.clone()));
@@ -107,7 +91,7 @@ pub(super) async fn seal(
     else {
         return Ok(None);
     };
-    let intents = EffectIntentRepository::load(tx, key).await?;
+    let intents = EffectIntentRepository::load_in_write(tx, key)?;
     let Some(stamp) = manifest_stamp(&intents, room) else {
         return Ok(None);
     };
@@ -136,7 +120,7 @@ pub(super) async fn seal(
         &intents,
     )?;
     let envelope = envelope.with_room_manifest(manifest.clone())?;
-    CanonicalMessageRepository::record_room_canonical_envelope(tx, key, &envelope).await?;
+    CanonicalMessageRepository::record_room_canonical_envelope_in_write(tx, key, &envelope)?;
     Ok(Some(manifest))
 }
 
