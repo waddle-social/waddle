@@ -1,0 +1,56 @@
+# Throw-away: checks the Infisical `github-actions` OIDC identity before the
+# CI switchover. Prints status only, never secret values. Do not merge.
+name: infisical-oidc-smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/infisical-oidc-smoke.yml
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  smoke:
+    runs-on: namespace-profile-linux-x86
+    # Same environment as the cuenv jobs, so the token subject is
+    # repo:waddle-social/waddle:environment:production.
+    environment: production
+    env:
+      API: https://eu.infisical.com/api
+      IDENTITY_ID: ${{ secrets.INFISICAL_MACHINE_IDENTITY_ID }}
+    steps:
+      - name: Log in and check access
+        run: |
+          set -euo pipefail
+          # No audience parameter, like the cuenv OIDC step: GitHub uses the default.
+          jwt="$(curl -fsS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}" | jq -r '.value')"
+          echo "::add-mask::$jwt"
+          jq -R 'split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson | {sub, aud, iss}' <<<"$jwt" 2>/dev/null \
+            || echo "(could not decode claims)"
+
+          login="$(curl -sS -w '\n%{http_code}' -X POST "$API/v1/auth/oidc-auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "$(jq -n --arg id "$IDENTITY_ID" --arg jwt "$jwt" '{identityId: $id, jwt: $jwt}')")"
+          code="$(tail -n1 <<<"$login")"
+          if [ "$code" != 200 ]; then
+            echo "::error::OIDC login failed with HTTP $code: $(head -n -1 <<<"$login" | jq -c '{message, error}' 2>/dev/null)"
+            exit 1
+          fi
+          token="$(head -n -1 <<<"$login" | jq -r '.accessToken')"
+          echo "::add-mask::$token"
+          echo "ok    OIDC login as github-actions"
+
+          status() { # project-id path key -> HTTP status of reading that secret
+            curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+              "$API/v3/secrets/raw/$3?workspaceId=$1&environment=prod&secretPath=$2"
+          }
+          fail=0
+          s="$(status efcfb667-9a1b-4f00-bb8e-1b490aa6e262 /cloudflare API_TOKEN)"
+          if [ "$s" = 200 ]; then echo "ok    reads waddle-ci"; else echo "::error::cannot read waddle-ci (HTTP $s)"; fail=1; fi
+          s="$(status 48d021ef-59cc-40bb-b01c-6236bcc8dea6 /cloudflare API_TOKEN)"
+          if [ "$s" = 200 ]; then echo "::error::CAN read waddle-cloud"; fail=1; else echo "ok    denied on waddle-cloud (HTTP $s)"; fi
+          s="$(status 0182b245-58a5-49f5-a319-2191077e24e2 / TELEPORT_GITHUB_CLIENT_ID)"
+          if [ "$s" = 200 ]; then echo "::error::CAN read waddle-bootstrap"; fail=1; else echo "ok    denied on waddle-bootstrap (HTTP $s)"; fi
+          exit "$fail"
