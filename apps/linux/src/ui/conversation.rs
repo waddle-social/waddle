@@ -527,7 +527,7 @@ impl WaddleWindow {
         }
         self.sort_conversations();
         let current = imp.current.borrow().clone();
-        let shown = self.shown_server();
+        let only_server = self.shown_server();
         {
             let unread = imp.unread.borrow();
             for conversation in imp.conversations.borrow().iter() {
@@ -557,7 +557,7 @@ impl WaddleWindow {
                 }
                 // The rows keep their place; a one-at-a-time list hides the
                 // other servers' rows, so row and conversation indexes agree.
-                row.set_visible(self.listed_on(conversation, shown.as_deref()));
+                row.set_visible(self.listed_on(conversation, only_server.as_deref()));
                 imp.room_list.append(&row);
                 if current.as_deref() == Some(conversation.key().as_str()) {
                     imp.room_list.select_row(Some(&row));
