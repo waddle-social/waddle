@@ -340,6 +340,7 @@ const tileClass = css({
   "&[data-tint=live]": { "--tile": "{colors.live.text}" },
   "&[data-tint=success]": { "--tile": "{colors.success}" },
 });
+const tileImageClass = css({ objectFit: "cover", bg: "transparent" });
 const serverTileClass = css({ gridRow: "1 / span 2", width: "36px", height: "36px", borderRadius: "10px", fontSize: "16px" });
 const serverHeadClass = css({
   display: "grid",
@@ -548,7 +549,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             @click="toggleSpace(entry.id)"
           >
             <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
-            <span :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
+            <img v-if="entry.avatarUrl" :class="cx(tileClass, tileImageClass)" :src="entry.avatarUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
+            <span v-else :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
             <span :class="spaceRuleClass" aria-hidden="true" />
             <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length }}</span>

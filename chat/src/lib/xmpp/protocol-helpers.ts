@@ -1,5 +1,6 @@
 import type { WaddleClient } from "@waddle/xmpp-client-wasm";
 import type { PinPermission } from "@/lib/chat-types";
+import { NS_AVATAR_METADATA, spaceImageItemId, type SpaceImageKind } from "./space-images";
 import { buildIqXml, type XmlElementSpec } from "./xml-build";
 
 const NS_DATAFORM = "jabber:x:data";
@@ -222,6 +223,73 @@ export async function createSpaceNode(client: HybridClient, spacesServiceJid: st
     ],
   }, spacesServiceJid);
   return { node: nodeId, serviceJid: spacesServiceJid };
+}
+
+/** The image a Space's avatar or banner item names (XEP-0503 0.3.0, XEP-0084 `<info/>`). */
+interface SpaceImageInfo {
+  url: string;
+  /** `image/*` content type. */
+  type: string;
+  bytes: number;
+  /** Hex SHA-1 of the image, XEP-0084's item and image id. */
+  id: string;
+  width?: number;
+  height?: number;
+}
+
+/** Publish a Space's avatar or banner. Only the Space's owner may; the server refuses anyone else. */
+export async function publishSpaceImage(
+  client: HybridClient,
+  spacesServiceJid: string,
+  spaceNode: string,
+  kind: SpaceImageKind,
+  image: SpaceImageInfo,
+): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB,
+    children: [{
+      name: "publish",
+      attrs: { node: spaceNode },
+      children: [{
+        name: "item",
+        attrs: { id: spaceImageItemId(kind) },
+        children: [{
+          name: "metadata",
+          ns: NS_AVATAR_METADATA,
+          children: [{
+            name: "info",
+            attrs: {
+              bytes: String(image.bytes),
+              id: image.id,
+              type: image.type,
+              url: image.url,
+              ...(image.width ? { width: String(image.width) } : {}),
+              ...(image.height ? { height: String(image.height) } : {}),
+            },
+          }],
+        }],
+      }],
+    }],
+  }, spacesServiceJid);
+}
+
+/** Remove a Space's avatar or banner: XEP-0503 removes an image by retracting its item. */
+export async function retractSpaceImage(
+  client: HybridClient,
+  spacesServiceJid: string,
+  spaceNode: string,
+  kind: SpaceImageKind,
+): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB,
+    children: [{
+      name: "retract",
+      attrs: { node: spaceNode },
+      children: [{ name: "item", attrs: { id: spaceImageItemId(kind) } }],
+    }],
+  }, spacesServiceJid);
 }
 
 async function publishMucToSpace(client: HybridClient, spacesServiceJid: string, spaceNode: string, mucJid: string, params: PublishMucToSpaceParams): Promise<void> {
