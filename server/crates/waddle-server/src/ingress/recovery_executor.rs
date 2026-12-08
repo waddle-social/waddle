@@ -12,11 +12,11 @@ use tokio::time::Instant;
 use waddle_xmpp::ingress::{IngressEffectIntent, IngressEffectKind, MessageKey};
 use waddle_xmpp::protocol::Blocklist;
 
-use crate::db::Database;
+use crate::db::{Database, WriteTransaction};
 use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::{
     CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUowError, IngressUowTransaction,
+    EffectReceiptRepository, IngressUowError, IngressUowTransaction, Settle,
 };
 
 use super::{recovery_rebuild, Deps, EffectReceiptKey, ImmediateSink, RouteProgress};
@@ -395,37 +395,42 @@ async fn record_discarded_receipts(
     if discarded.is_empty() {
         return Ok(());
     }
-    let mut tx = uow
-        .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-        .await?;
-    if !CanonicalMessageRepository::lock(&mut tx, key).await? {
-        return Err(IngressUowError::EffectIntentMessageMissing);
-    }
-    let intents = EffectIntentRepository::load(&mut tx, key).await?;
-    for receipt in discarded {
-        if intents.iter().any(|intent| {
-            matches!(intent, IngressEffectIntent::RouteDirect { recipient, .. } if blocked_recipients.contains(recipient))
-                && super::receipt_key(intent).ok().as_ref() == Some(receipt)
-        }) {
-            EffectReceiptRepository::record_policy_discard(&mut tx, key, receipt,
-                PolicyDiscardReason::RecipientBlocked).await?;
-            continue;
+    let discarded = discarded.to_vec();
+    let blocked_recipients = blocked_recipients.to_vec();
+    uow.write_command(Duration::from_millis(100), move |write| {
+        let tx = write.transaction_mut();
+        if !CanonicalMessageRepository::lock_in_write(tx, key)? {
+            return Err(IngressUowError::EffectIntentMessageMissing);
         }
-        EffectReceiptRepository::record_receipt(
-            &mut tx,
+        let intents = EffectIntentRepository::load_in_write(tx, key)?;
+        for receipt in &discarded {
+            if intents.iter().any(|intent| {
+                matches!(intent, IngressEffectIntent::RouteDirect { recipient, .. } if blocked_recipients.contains(recipient))
+                    && super::receipt_key(intent).ok().as_ref() == Some(receipt)
+            }) {
+                EffectReceiptRepository::record_policy_discard_in_write(
+                    tx,
+                    key,
+                    receipt,
+                    PolicyDiscardReason::RecipientBlocked,
+                )?;
+                continue;
+            }
+            EffectReceiptRepository::record_receipt_in_write(
+                tx,
+                key,
+                receipt.kind,
+                &receipt.semantic_identity_hash,
+            )?;
+        }
+        super::execute::terminalize_if_complete_in_write(
+            tx,
             key,
-            receipt.kind,
-            &receipt.semantic_identity_hash,
-        )
-        .await?;
-    }
-    super::execute::terminalize_if_complete_in_transaction(
-        &mut tx,
-        key,
-        DeliveryExecutionContext::MaintenanceRecovery.into(),
-    )
-    .await?;
-    tx.commit().await
+            DeliveryExecutionContext::MaintenanceRecovery.into(),
+        )?;
+        Ok(Settle::Commit(()))
+    })
+    .await
 }
 
 /// Effects whose only completion path is a frame to the original sender.
@@ -444,24 +449,29 @@ async fn freeze(
     uow: &IngressUnitOfWork,
     key: MessageKey,
 ) -> Result<Option<FrozenRecovery>, IngressUowError> {
-    let mut tx = uow
-        .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-        .await?;
-    if !CanonicalMessageRepository::lock(&mut tx, key).await?
-        || CanonicalMessageRepository::is_terminal(&mut tx, key).await?
+    uow.write_command(Duration::from_millis(100), move |write| {
+        freeze_in_write(write.transaction_mut(), key).map(Settle::Commit)
+    })
+    .await
+}
+
+fn freeze_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+) -> Result<Option<FrozenRecovery>, IngressUowError> {
+    if !CanonicalMessageRepository::lock_in_write(tx, key)?
+        || CanonicalMessageRepository::is_terminal_in_write(tx, key)?
     {
-        tx.commit().await?;
         return Ok(None);
     }
-    let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-        .await?
+    let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, key)?
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-    let created_at = CanonicalMessageRepository::created_at(&mut tx, key).await?;
-    let recorded = EffectIntentRepository::load(&mut tx, key).await?;
+    let created_at = CanonicalMessageRepository::created_at_in_write(tx, key)?;
+    let recorded = EffectIntentRepository::load_in_write(tx, key)?;
     // One bulk read of receipt identities: a groupchat row can carry one
     // intent per occupant, and a per-intent lookup would spend the whole row
     // deadline before anything recoverable on it could run.
-    let receipted = EffectReceiptRepository::keys(&mut tx, key).await?;
+    let receipted = EffectReceiptRepository::keys_in_write(tx, key)?;
     let mut unreceipted = Vec::new();
     for intent in &recorded {
         if !receipted.contains(&super::receipt_key(intent)?) {
@@ -470,15 +480,14 @@ async fn freeze(
     }
     // A live invitation delivery and its offline fallback are mutually
     // exclusive: one committed receipt proves both, exactly as alias replay.
-    super::commit::reconcile_invitation_delivery_receipts(
-        &mut tx,
+    super::commit::reconcile_invitation_delivery_receipts_in_write(
+        tx,
         key,
         &recorded,
         &mut unreceipted,
-    )
-    .await?;
+    )?;
     // One bulk read of delivery progress for the same reason as the receipts.
-    let progress = DeliveryProgressRepository::load_all(&mut tx, key).await?;
+    let progress = DeliveryProgressRepository::load_all_in_write(tx, key)?;
     let mut route_progress = Vec::new();
     let mut settled_routes = Vec::new();
     for intent in &unreceipted {
@@ -504,7 +513,7 @@ async fn freeze(
                 .iter()
                 .all(|target| route.completed.contains(target));
         if (!route.is_direct() && route.fanout.is_empty()) || prepared_complete {
-            crate::ingress_uow::settle_recorded(&mut tx, key, &[route.settle_evidence()]).await?;
+            crate::ingress_uow::settle_recorded_in_write(tx, key, &[route.settle_evidence()])?;
             settled_routes.push(route.settle_evidence());
         } else {
             route_progress.push(route);
@@ -512,14 +521,12 @@ async fn freeze(
     }
     if !settled_routes.is_empty() {
         unreceipted.retain(|intent| !settled_routes.contains(intent));
-        super::execute::terminalize_if_complete_in_transaction(
-            &mut tx,
+        super::execute::terminalize_if_complete_in_write(
+            tx,
             key,
             DeliveryExecutionContext::MaintenanceRecovery.into(),
-        )
-        .await?;
+        )?;
     }
-    tx.commit().await?;
     Ok(Some(FrozenRecovery {
         envelope,
         created_at,
@@ -543,7 +550,8 @@ async fn missing_receipts(
     key: MessageKey,
     pending: &[EffectReceiptKey],
 ) -> Result<Vec<EffectReceiptKey>, IngressUowError> {
-    let mut tx = uow.begin().await?;
+    // A read: it does not wait for the writer.
+    let mut tx = uow.begin_read().await?;
     let mut missing = Vec::new();
     for receipt in pending {
         if !contains(&mut tx, key, receipt).await? {

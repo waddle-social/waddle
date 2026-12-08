@@ -15,9 +15,11 @@ pub use maintenance::{
     receipt_complete_nonterminal_keys, recovery_evidence_pooled,
     unreceipted_nonterminal_candidates, RecoveryCandidate, RecoveryEvidence,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use retention::refresh_retention_with_db_clock;
 pub(crate) use retention::{
     invalidate_retention, invalidate_retention_in_write, refresh_retention,
-    refresh_retention_in_write, refresh_retention_with_db_clock,
+    refresh_retention_in_write, refresh_retention_with_db_clock_in_write,
 };
 #[cfg(test)]
 mod authority_tests;

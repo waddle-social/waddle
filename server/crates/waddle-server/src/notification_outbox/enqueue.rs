@@ -10,6 +10,7 @@ use super::{
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
 use crate::db::{Row, Transaction, WriteTransaction};
+#[cfg(any(test, feature = "test-support"))]
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
@@ -127,6 +128,7 @@ impl NotificationOutboxStore {
 
     /// A new retract owns its own receipt while sharing the first alert's custody.
     /// Keep the incoming archive authority outside this scheduling-only resolution.
+    #[cfg(test)]
     pub(crate) async fn candidate_for_lineage_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
@@ -148,8 +150,7 @@ impl NotificationOutboxStore {
         )
     }
 
-    /// [`Self::candidate_for_lineage_in_transaction`] inside a synchronous
-    /// write closure.
+    /// Resolve the scheduling candidate inside a synchronous write closure.
     pub(crate) fn candidate_for_lineage_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         candidate: &NotificationCandidate,
@@ -262,6 +263,7 @@ impl NotificationOutboxStore {
         Self::attach_candidate_lineage(tx, message_key, effect, candidate).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn attach_candidate_lineage(
         tx: &mut EnteredTransaction<'_>,
         message_key: waddle_xmpp::ingress::MessageKey,

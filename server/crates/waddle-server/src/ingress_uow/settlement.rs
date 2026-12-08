@@ -7,9 +7,9 @@ use waddle_xmpp::ingress::{
 use crate::db::WriteTransaction;
 use crate::ingress::EffectReceiptKey;
 
-use super::{
-    EffectIntentRepository, EffectReceiptRepository, IngressUowError, IngressUowTransaction,
-};
+#[cfg(test)]
+use super::IngressUowTransaction;
+use super::{EffectIntentRepository, EffectReceiptRepository, IngressUowError};
 
 #[cfg(test)]
 tokio::task_local! {
@@ -21,6 +21,7 @@ tokio::task_local! {
 /// calling this function, following epoch → canonical → effects → receipts.
 /// Returned intents are the recorded values, whose receipts become durable
 /// only when the caller commits this transaction.
+#[cfg(test)]
 pub(crate) async fn settle_recorded(
     tx: &mut IngressUowTransaction<'_>,
     key: MessageKey,

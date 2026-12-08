@@ -30,12 +30,11 @@ fn horizon(at: DateTime<Utc>) -> i64 {
 }
 
 async fn collect(fixture: &IngressFixture, now_ms: i64, limit: u32) -> ObserverRetentionBatch {
-    let mut tx = fixture.db.begin_immediate().await.expect("retention tx");
-    let batch = Repo::collect_expired(&mut tx, now_ms, limit)
+    fixture
+        .db
+        .write(move |tx| Repo::collect_expired(tx, now_ms, limit))
         .await
-        .expect("collect expired history");
-    tx.commit().await.expect("retention commit");
-    batch
+        .expect("collect expired history")
 }
 
 async fn seed(
