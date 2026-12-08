@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945409,
+    "build": 29945436,
     "version": "0.1.0",
-    "length": 56111042,
-    "edSignature": "uCp3dNkctzO6HDZeZkvpNEYJ7lKJZTK6POSQ/33xK5hz0TkyPHe0M25wxYXblvac2z1URDuCXEj9KBdQaizQCw==",
+    "length": 55546564,
+    "edSignature": "i6Gz7Owt9wwd3qBI0tVoyylYIr1XeskEvrYE0WWNY2zSQjok7xdUelxOlixzkSQpqN8+VmCQwM4EGoBZXluRBg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945409-d7ad833/waddle-macos.dmg",
-    "notes": "fix(apple/ui): compile the plain-channel check in the sidebar row",
-    "publishedAt": "2026-12-08T10:16:54.240Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945436-bc93f04/waddle-macos.dmg",
+    "notes": "fix(apps): drop the made-up Channels category from native sidebars",
+    "publishedAt": "2026-12-08T10:44:54.336Z"
   }
 }
