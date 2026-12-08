@@ -34,5 +34,7 @@ pub(crate) use implementation::commit_transaction;
 pub(super) use implementation::live_recipient_delegated;
 #[cfg(test)]
 use implementation::missing_planned_archive_authority;
-pub(super) use implementation::reconcile_invitation_delivery_receipts;
+pub(crate) use implementation::reconcile_invitation_delivery_receipts;
+#[cfg(feature = "test-support")]
+pub(crate) use implementation::reconcile_invitation_delivery_receipts_in_write;
 pub use implementation::IngressCommitFailure;

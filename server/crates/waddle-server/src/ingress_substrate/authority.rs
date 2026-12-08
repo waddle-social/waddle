@@ -1,4 +1,6 @@
-use super::substrate::lock_message_for_child_in_prepared_transaction;
+use super::substrate::{
+    lock_message_for_child_in_prepared_transaction, lock_message_for_child_in_write,
+};
 use super::{
     acquire_supported_epoch_lock_first, acquire_supported_epoch_lock_first_in_write,
     decode_stored_alias, discard_database_error, Database, IngressOrdinal, IngressSubstrateError,
@@ -299,6 +301,64 @@ pub(crate) async fn record_room_envelope_in_prepared_transaction(
     let stored = load_envelope_in_prepared_transaction(tx, key)
         .await?
         .ok_or(IngressSubstrateError::MessageContentConflict)?;
+    let Some(updated) = room_envelope_update(key, &stored, envelope)? else {
+        return Ok(());
+    };
+    tx.execute(
+        ROOM_ENVELOPE_UPDATE_SQLITE,
+        room_envelope_params(key, &updated)?,
+    )
+    .await
+    .map_err(discard_database_error)?;
+    Ok(())
+}
+
+/// [`record_room_envelope_in_prepared_transaction`] inside a synchronous
+/// write closure: the same statements and the same decision.
+pub(crate) fn record_room_envelope_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    envelope: &MessageEnvelope,
+) -> Result<(), IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    if !lock_message_for_child_in_write(tx, key)? {
+        return Err(IngressSubstrateError::MessageContentConflict);
+    }
+    let stored =
+        load_envelope_in_write(tx, key)?.ok_or(IngressSubstrateError::MessageContentConflict)?;
+    let Some(updated) = room_envelope_update(key, &stored, envelope)? else {
+        return Ok(());
+    };
+    tx.execute(
+        ROOM_ENVELOPE_UPDATE_SQLITE,
+        room_envelope_params(key, &updated)?,
+    )
+    .map_err(discard_database_error)?;
+    Ok(())
+}
+
+const ROOM_ENVELOPE_UPDATE_SQLITE: &str =
+    "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ?";
+
+fn room_envelope_params(
+    key: MessageKey,
+    updated: &MessageEnvelope,
+) -> Result<Vec<crate::db::Value>, IngressSubstrateError> {
+    Ok(crate::db_params![
+        updated.version().to_storage(),
+        serialize_envelope(updated)?,
+        key.to_storage().to_string()
+    ])
+}
+
+/// The envelope a room attachment leaves stored, or `None` when the stored one
+/// already is it. Existing observer-only context and a sealed manifest stay
+/// immutable across retries.
+fn room_envelope_update(
+    key: MessageKey,
+    stored: &MessageEnvelope,
+    envelope: &MessageEnvelope,
+) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
     if stored.room_manifest().is_some() && envelope.message() != stored.message() {
         return Err(IngressSubstrateError::MessageContentConflict);
     }
@@ -316,24 +376,9 @@ pub(crate) async fn record_room_envelope_in_prepared_transaction(
     } else {
         envelope.clone()
     };
-    updated.preserve_archive_contexts(&stored)?;
-    updated.preserve_room_manifest(&stored)?;
-    if updated == stored {
-        return Ok(());
-    }
-    const SQLITE: &str =
-        "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ?";
-    tx.execute(
-        SQLITE,
-        crate::db_params![
-            updated.version().to_storage(),
-            serialize_envelope(&updated)?,
-            key.to_storage().to_string()
-        ],
-    )
-    .await
-    .map_err(discard_database_error)?;
-    Ok(())
+    updated.preserve_archive_contexts(stored)?;
+    updated.preserve_room_manifest(stored)?;
+    Ok((updated != *stored).then_some(updated))
 }
 
 #[cfg(test)]
@@ -913,43 +958,102 @@ pub(super) async fn complete_message_envelope(
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
 ) -> Result<(), IngressSubstrateError> {
-    const SQLITE: &str =
-        "SELECT message_key, digest_version, digest FROM ingress_messages WHERE message_key = ?";
     let mut rows = tx
-        .query(SQLITE, crate::db_params![key.to_storage().to_string()])
+        .query(
+            MESSAGE_DIGEST_SQLITE,
+            crate::db_params![key.to_storage().to_string()],
+        )
         .await
         .map_err(discard_database_error)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::MessageContentConflict)?;
+    let row = rows.next().await.map_err(discard_database_error)?;
     drop(rows);
-    if &decode_stored_alias(&row)?.digest != digest {
-        return Err(IngressSubstrateError::MessageContentConflict);
-    }
+    check_stored_digest(row, digest)?;
     let Some(envelope) = envelope else {
         return Ok(());
     };
-    if let Some(stored) = load_envelope_in_prepared_transaction(tx, key).await? {
-        return if stored.version() == envelope.version()
-            && serialize_envelope(&stored)? == serialize_envelope(envelope)?
-        {
-            Ok(())
-        } else {
-            Err(IngressSubstrateError::MessageContentConflict)
-        };
+    let stored = load_envelope_in_prepared_transaction(tx, key).await?;
+    if !envelope_unset(stored.as_ref(), envelope)? {
+        return Ok(());
     }
-    const WRITE_SQLITE: &str = "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ? AND envelope IS NULL";
     tx.execute(
-        WRITE_SQLITE,
-        crate::db_params![
-            envelope.version().to_storage(),
-            serialize_envelope(envelope)?,
-            key.to_storage().to_string()
-        ],
+        COMPLETE_ENVELOPE_SQLITE,
+        complete_envelope_params(key, envelope)?,
     )
     .await
     .map_err(discard_database_error)?;
     Ok(())
+}
+
+/// [`complete_message_envelope`] inside a synchronous write closure.
+pub(super) fn complete_message_envelope_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    digest: &SemanticDigest,
+    envelope: Option<&MessageEnvelope>,
+) -> Result<(), IngressSubstrateError> {
+    let row = tx
+        .query_one(
+            MESSAGE_DIGEST_SQLITE,
+            crate::db_params![key.to_storage().to_string()],
+        )
+        .map_err(discard_database_error)?;
+    check_stored_digest(row, digest)?;
+    let Some(envelope) = envelope else {
+        return Ok(());
+    };
+    let stored = load_envelope_in_write(tx, key)?;
+    if !envelope_unset(stored.as_ref(), envelope)? {
+        return Ok(());
+    }
+    tx.execute(
+        COMPLETE_ENVELOPE_SQLITE,
+        complete_envelope_params(key, envelope)?,
+    )
+    .map_err(discard_database_error)?;
+    Ok(())
+}
+
+const MESSAGE_DIGEST_SQLITE: &str =
+    "SELECT message_key, digest_version, digest FROM ingress_messages WHERE message_key = ?";
+const COMPLETE_ENVELOPE_SQLITE: &str = "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ? AND envelope IS NULL";
+
+fn complete_envelope_params(
+    key: MessageKey,
+    envelope: &MessageEnvelope,
+) -> Result<Vec<crate::db::Value>, IngressSubstrateError> {
+    Ok(crate::db_params![
+        envelope.version().to_storage(),
+        serialize_envelope(envelope)?,
+        key.to_storage().to_string()
+    ])
+}
+
+/// The stored row must exist and carry the offered digest.
+fn check_stored_digest(
+    row: Option<Row>,
+    digest: &SemanticDigest,
+) -> Result<(), IngressSubstrateError> {
+    let row = row.ok_or(IngressSubstrateError::MessageContentConflict)?;
+    if &decode_stored_alias(&row)?.digest != digest {
+        return Err(IngressSubstrateError::MessageContentConflict);
+    }
+    Ok(())
+}
+
+/// Whether the offered envelope still has to be written: `false` when the
+/// stored one is identical, a conflict when it differs.
+fn envelope_unset(
+    stored: Option<&MessageEnvelope>,
+    envelope: &MessageEnvelope,
+) -> Result<bool, IngressSubstrateError> {
+    let Some(stored) = stored else {
+        return Ok(true);
+    };
+    if stored.version() == envelope.version()
+        && serialize_envelope(stored)? == serialize_envelope(envelope)?
+    {
+        Ok(false)
+    } else {
+        Err(IngressSubstrateError::MessageContentConflict)
+    }
 }

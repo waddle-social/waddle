@@ -131,8 +131,24 @@ pub(super) fn protects_intent(
             && forbids_direct_handoff(message, fanout))
 }
 
+/// The send obligation of each resource a direct route fans out to.
+fn route_obligations(
+    key: waddle_xmpp::ingress::MessageKey,
+    receipt: &super::EffectReceiptKey,
+    fanout: &[FullJid],
+) -> Vec<crate::ingress_uow::SendObligation> {
+    fanout
+        .iter()
+        .map(|resource| crate::ingress_uow::SendObligation {
+            message: key,
+            receipt: receipt.clone(),
+            recipient: resource.clone(),
+        })
+        .collect()
+}
+
 /// Preserve actual delivery/custody evidence before recording policy completion.
-pub(super) async fn settle(
+pub(crate) async fn settle(
     tx: &mut IngressUowTransaction<'_>,
     key: waddle_xmpp::ingress::MessageKey,
     intent: &waddle_xmpp::ingress::IngressEffectIntent,
@@ -140,18 +156,13 @@ pub(super) async fn settle(
 ) -> Result<(), IngressUowError> {
     use crate::ingress_uow::{
         DeliveryProgressRepository, EffectReceiptRepository, PolicyDiscardReason,
-        SendAttemptRepository, SendAttemptStatus, SendObligation,
+        SendAttemptRepository, SendAttemptStatus,
     };
     if let waddle_xmpp::ingress::IngressEffectIntent::RouteDirect { fanout, .. } = intent {
         let completed = DeliveryProgressRepository::load(tx, key, receipt).await?;
         let mut proven = !fanout.is_empty();
-        for resource in fanout {
-            let obligation = SendObligation {
-                message: key,
-                receipt: receipt.clone(),
-                recipient: resource.clone(),
-            };
-            proven &= completed.contains(resource)
+        for obligation in route_obligations(key, receipt, fanout) {
+            proven &= completed.contains(&obligation.recipient)
                 || SendAttemptRepository::has_custody(tx, &obligation).await?
                 || matches!(
                     SendAttemptRepository::status(tx, &obligation).await?,
@@ -170,6 +181,44 @@ pub(super) async fn settle(
         PolicyDiscardReason::StorageHintForbidsHandoff,
     )
     .await
+}
+
+/// [`settle`] inside a synchronous write closure: the same reads in the same
+/// order and the same settlement. Called only by the equivalence suite until
+/// the commit transaction runs as one closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn settle_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    key: waddle_xmpp::ingress::MessageKey,
+    intent: &waddle_xmpp::ingress::IngressEffectIntent,
+    receipt: &super::EffectReceiptKey,
+) -> Result<(), IngressUowError> {
+    use crate::ingress_uow::{
+        DeliveryProgressRepository, EffectReceiptRepository, PolicyDiscardReason,
+        SendAttemptRepository, SendAttemptStatus,
+    };
+    if let waddle_xmpp::ingress::IngressEffectIntent::RouteDirect { fanout, .. } = intent {
+        let completed = DeliveryProgressRepository::load_in_write(tx, key, receipt)?;
+        let mut proven = !fanout.is_empty();
+        for obligation in route_obligations(key, receipt, fanout) {
+            proven &= completed.contains(&obligation.recipient)
+                || SendAttemptRepository::has_custody_in_write(tx, &obligation)?
+                || matches!(
+                    SendAttemptRepository::status_in_write(tx, &obligation)?,
+                    Some(SendAttemptStatus::Completed)
+                );
+        }
+        if proven {
+            crate::ingress_uow::settle_recorded_in_write(tx, key, std::slice::from_ref(intent))?;
+            return Ok(());
+        }
+    }
+    EffectReceiptRepository::record_policy_discard_in_write(
+        tx,
+        key,
+        receipt,
+        PolicyDiscardReason::StorageHintForbidsHandoff,
+    )
 }
 
 /// These effects carry only the original in-memory copy. Its policy receipt

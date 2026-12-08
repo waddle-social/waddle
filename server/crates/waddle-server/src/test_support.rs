@@ -6,6 +6,8 @@
 #[cfg(feature = "test-support")]
 pub(crate) mod call_candidate_effects;
 #[cfg(feature = "test-support")]
+pub mod ingress_twins;
+#[cfg(feature = "test-support")]
 pub mod iq_forward;
 #[cfg(feature = "test-support")]
 pub use waddle_permissions::test_support::{activate_host_grant_marker, spicedb_wire};

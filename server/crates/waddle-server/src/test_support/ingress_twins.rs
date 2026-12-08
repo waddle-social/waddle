@@ -1,0 +1,354 @@
+//! Runs one scenario of repository steps through the awaited ingress
+//! repositories or through their synchronous twins, so a suite can assert
+//! that both leave the same outcomes and the same rows.
+//!
+//! The twins serve the commit transaction once it runs as one writer closure;
+//! until then this is their only caller.
+
+use jid::BareJid;
+use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, NormalizedTarget, SemanticDigest};
+use waddle_xmpp_core::xep0359::OriginId;
+
+use crate::db::WriteTransaction;
+use crate::ingress::EffectReceiptKey;
+use crate::ingress_substrate::MessageEnvelope;
+use crate::ingress_uow::{
+    CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
+    EffectReceiptRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
+    PolicyDiscardReason, Settle,
+};
+
+/// Which implementation a scenario runs through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// An interactive transaction and the awaited repository functions.
+    Awaited,
+    /// One writer closure and the synchronous twins.
+    Closure,
+}
+
+/// One repository call of a scenario.
+pub enum Step {
+    RecordMessage {
+        key: MessageKey,
+        digest: SemanticDigest,
+        envelope: Option<MessageEnvelope>,
+    },
+    ResolveAlias {
+        sender: BareJid,
+        target: NormalizedTarget,
+        origin: OriginId,
+        digest: SemanticDigest,
+        mint: MessageKey,
+    },
+    AssertRelayedAlias {
+        key: MessageKey,
+        sender: BareJid,
+        target: NormalizedTarget,
+        origin: OriginId,
+        digest: SemanticDigest,
+    },
+    RecordRoomEnvelope {
+        key: MessageKey,
+        envelope: MessageEnvelope,
+    },
+    ClearTerminal {
+        key: MessageKey,
+    },
+    Reconcile {
+        key: MessageKey,
+        planned: Vec<IngressEffectIntent>,
+        existing_authority: bool,
+    },
+    RecordReceipt {
+        key: MessageKey,
+        intent: IngressEffectIntent,
+    },
+    ReceiptsComplete {
+        key: MessageKey,
+    },
+    PolicyDiscard {
+        key: MessageKey,
+        intent: IngressEffectIntent,
+    },
+    LoadProgress {
+        key: MessageKey,
+    },
+    StorageHintSettle {
+        key: MessageKey,
+        intent: IngressEffectIntent,
+    },
+    RepairInvitation {
+        key: MessageKey,
+        recorded: Vec<IngressEffectIntent>,
+        pending: Vec<IngressEffectIntent>,
+    },
+}
+
+/// Run `steps` in one transaction through `via`, and commit. The answer is
+/// one rendering of each step's outcome; the first error rolls everything back
+/// and is the answer.
+pub async fn run_steps_for_test(
+    uow: &IngressUnitOfWork,
+    via: Via,
+    steps: Vec<Step>,
+) -> Result<Vec<String>, IngressUowError> {
+    match via {
+        Via::Awaited => {
+            let mut tx = uow.begin().await?;
+            let mut outcomes = Vec::new();
+            for step in &steps {
+                outcomes.push(step_awaited(&mut tx, step).await?);
+            }
+            tx.commit().await?;
+            Ok(outcomes)
+        }
+        Via::Closure => {
+            uow.write_command_default(move |write| {
+                let tx = write.transaction_mut();
+                let mut outcomes = Vec::new();
+                for step in &steps {
+                    outcomes.push(step_in_write(tx, step)?);
+                }
+                Ok(Settle::Commit(outcomes))
+            })
+            .await
+        }
+    }
+}
+
+fn receipt_of(intent: &IngressEffectIntent) -> Result<EffectReceiptKey, IngressUowError> {
+    crate::ingress::receipt_key(intent)
+}
+
+async fn step_awaited(
+    tx: &mut IngressUowTransaction<'_>,
+    step: &Step,
+) -> Result<String, IngressUowError> {
+    Ok(match step {
+        Step::RecordMessage {
+            key,
+            digest,
+            envelope,
+        } => {
+            CanonicalMessageRepository::record_message(tx, *key, digest, envelope.as_ref()).await?;
+            "recorded".to_owned()
+        }
+        Step::ResolveAlias {
+            sender,
+            target,
+            origin,
+            digest,
+            mint,
+        } => {
+            let mint = *mint;
+            let resolution = CanonicalMessageRepository::resolve_and_record_alias(
+                tx,
+                sender,
+                target,
+                origin,
+                digest,
+                move || mint,
+            )
+            .await?;
+            format!("{resolution:?}")
+        }
+        Step::AssertRelayedAlias {
+            key,
+            sender,
+            target,
+            origin,
+            digest,
+        } => {
+            CanonicalMessageRepository::assert_relayed_alias(
+                tx, *key, sender, target, origin, digest,
+            )
+            .await?;
+            "asserted".to_owned()
+        }
+        Step::RecordRoomEnvelope { key, envelope } => {
+            CanonicalMessageRepository::record_room_canonical_envelope(tx, *key, envelope).await?;
+            "recorded".to_owned()
+        }
+        Step::ClearTerminal { key } => {
+            CanonicalMessageRepository::clear_terminal(tx, *key).await?;
+            "cleared".to_owned()
+        }
+        Step::Reconcile {
+            key,
+            planned,
+            existing_authority,
+        } => format!(
+            "{:?}",
+            EffectIntentRepository::reconcile(tx, *key, planned, *existing_authority).await?
+        ),
+        Step::RecordReceipt { key, intent } => {
+            let receipt = receipt_of(intent)?;
+            EffectReceiptRepository::record_receipt(
+                tx,
+                *key,
+                receipt.kind,
+                &receipt.semantic_identity_hash,
+            )
+            .await?;
+            "receipted".to_owned()
+        }
+        Step::ReceiptsComplete { key } => EffectReceiptRepository::receipts_complete(tx, *key)
+            .await?
+            .to_string(),
+        Step::PolicyDiscard { key, intent } => {
+            let receipt = receipt_of(intent)?;
+            EffectReceiptRepository::record_policy_discard(
+                tx,
+                *key,
+                &receipt,
+                PolicyDiscardReason::StorageHintForbidsHandoff,
+            )
+            .await?;
+            "discarded".to_owned()
+        }
+        Step::LoadProgress { key } => {
+            format!(
+                "{:?}",
+                DeliveryProgressRepository::load_all(tx, *key).await?
+            )
+        }
+        Step::StorageHintSettle { key, intent } => {
+            let receipt = receipt_of(intent)?;
+            crate::ingress::storage_hint::settle(tx, *key, intent, &receipt).await?;
+            "settled".to_owned()
+        }
+        Step::RepairInvitation {
+            key,
+            recorded,
+            pending,
+        } => {
+            let mut pending = pending.clone();
+            crate::ingress::commit::reconcile_invitation_delivery_receipts(
+                tx,
+                *key,
+                recorded,
+                &mut pending,
+            )
+            .await?;
+            format!("{pending:?}")
+        }
+    })
+}
+
+fn step_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    step: &Step,
+) -> Result<String, IngressUowError> {
+    Ok(match step {
+        Step::RecordMessage {
+            key,
+            digest,
+            envelope,
+        } => {
+            CanonicalMessageRepository::record_message_in_write(
+                tx,
+                *key,
+                digest,
+                envelope.as_ref(),
+            )?;
+            "recorded".to_owned()
+        }
+        Step::ResolveAlias {
+            sender,
+            target,
+            origin,
+            digest,
+            mint,
+        } => {
+            let mint = *mint;
+            let resolution = CanonicalMessageRepository::resolve_and_record_alias_in_write(
+                tx,
+                sender,
+                target,
+                origin,
+                digest,
+                move || mint,
+            )?;
+            format!("{resolution:?}")
+        }
+        Step::AssertRelayedAlias {
+            key,
+            sender,
+            target,
+            origin,
+            digest,
+        } => {
+            CanonicalMessageRepository::assert_relayed_alias_in_write(
+                tx, *key, sender, target, origin, digest,
+            )?;
+            "asserted".to_owned()
+        }
+        Step::RecordRoomEnvelope { key, envelope } => {
+            CanonicalMessageRepository::record_room_canonical_envelope_in_write(
+                tx, *key, envelope,
+            )?;
+            "recorded".to_owned()
+        }
+        Step::ClearTerminal { key } => {
+            CanonicalMessageRepository::clear_terminal_in_write(tx, *key)?;
+            "cleared".to_owned()
+        }
+        Step::Reconcile {
+            key,
+            planned,
+            existing_authority,
+        } => format!(
+            "{:?}",
+            EffectIntentRepository::reconcile_in_write(tx, *key, planned, *existing_authority)?
+        ),
+        Step::RecordReceipt { key, intent } => {
+            let receipt = receipt_of(intent)?;
+            EffectReceiptRepository::record_receipt_in_write(
+                tx,
+                *key,
+                receipt.kind,
+                &receipt.semantic_identity_hash,
+            )?;
+            "receipted".to_owned()
+        }
+        Step::ReceiptsComplete { key } => {
+            EffectReceiptRepository::receipts_complete_in_write(tx, *key)?.to_string()
+        }
+        Step::PolicyDiscard { key, intent } => {
+            let receipt = receipt_of(intent)?;
+            EffectReceiptRepository::record_policy_discard_in_write(
+                tx,
+                *key,
+                &receipt,
+                PolicyDiscardReason::StorageHintForbidsHandoff,
+            )?;
+            "discarded".to_owned()
+        }
+        Step::LoadProgress { key } => {
+            format!(
+                "{:?}",
+                DeliveryProgressRepository::load_all_in_write(tx, *key)?
+            )
+        }
+        Step::StorageHintSettle { key, intent } => {
+            let receipt = receipt_of(intent)?;
+            crate::ingress::storage_hint::settle_in_write(tx, *key, intent, &receipt)?;
+            "settled".to_owned()
+        }
+        Step::RepairInvitation {
+            key,
+            recorded,
+            pending,
+        } => {
+            let mut pending = pending.clone();
+            crate::ingress::commit::reconcile_invitation_delivery_receipts_in_write(
+                tx,
+                *key,
+                recorded,
+                &mut pending,
+            )?;
+            format!("{pending:?}")
+        }
+    })
+}

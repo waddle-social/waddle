@@ -30,6 +30,50 @@ impl DeliveryPolicyDiscardReason {
     }
 }
 
+const LOAD_ALL_SQL: &str = "SELECT kind, semantic_identity_hash, resource FROM ingress_delivery_receipts WHERE message_key = ? ORDER BY kind, semantic_identity_hash, resource";
+
+/// A stored delivery receipt row: kind, semantic identity hash and resource.
+type StoredProgress = (i64, Vec<u8>, String);
+
+/// Group the stored rows by obligation and add the room-host children that
+/// settle without transport, in a stable order.
+fn assemble_progress(
+    stored_rows: Vec<StoredProgress>,
+    no_transport: Vec<(EffectReceiptKey, FullJid)>,
+) -> Result<Vec<(EffectReceiptKey, Vec<FullJid>)>, IngressUowError> {
+    let mut progress: Vec<(EffectReceiptKey, Vec<FullJid>)> = Vec::new();
+    for (kind, hash, resource) in stored_rows {
+        let receipt = EffectReceiptKey {
+            kind: EffectReceiptKind::from_storage(
+                i32::try_from(kind).map_err(|_| IngressUowError::InvalidStoredReceiptHash)?,
+            ),
+            semantic_identity_hash: hash
+                .try_into()
+                .map_err(|_| IngressUowError::InvalidStoredReceiptHash)?,
+        };
+        let recipient = resource
+            .parse()
+            .map_err(|_| IngressUowError::InvalidStoredDeliveryResource)?;
+        match progress.last_mut() {
+            Some((last, recipients)) if *last == receipt => recipients.push(recipient),
+            _ => progress.push((receipt, vec![recipient])),
+        }
+    }
+    for (receipt, target) in no_transport {
+        match progress.iter_mut().find(|(stored, _)| *stored == receipt) {
+            Some((_, recipients)) => recipients.push(target),
+            None => progress.push((receipt, vec![target])),
+        }
+    }
+    progress
+        .sort_by_key(|(receipt, _)| (receipt.kind.to_storage(), receipt.semantic_identity_hash));
+    for (_, recipients) in &mut progress {
+        recipients.sort();
+        recipients.dedup();
+    }
+    Ok(progress)
+}
+
 const LOAD_RESOURCES_SQL: &str = "SELECT resource FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? ORDER BY resource";
 
 fn load_resources_params(message: MessageKey, receipt: &EffectReceiptKey) -> Vec<crate::db::Value> {
@@ -134,49 +178,42 @@ impl DeliveryProgressRepository {
     ) -> Result<Vec<(EffectReceiptKey, Vec<FullJid>)>, IngressUowError> {
         let stored_rows = {
             let transaction = tx.transaction_mut();
-            let sql = "SELECT kind, semantic_identity_hash, resource FROM ingress_delivery_receipts WHERE message_key = ? ORDER BY kind, semantic_identity_hash, resource";
             let mut rows = transaction
-                .query(sql, crate::db_params![message.to_storage().to_string()])
+                .query(
+                    LOAD_ALL_SQL,
+                    crate::db_params![message.to_storage().to_string()],
+                )
                 .await?;
-            let mut stored_rows: Vec<(i64, Vec<u8>, String)> = Vec::new();
+            let mut stored_rows: Vec<StoredProgress> = Vec::new();
             while let Some(row) = rows.next().await? {
                 stored_rows.push((row.get(0)?, row.get(1)?, row.get(2)?));
             }
             drop(rows);
             stored_rows
         };
-        let mut progress: Vec<(EffectReceiptKey, Vec<FullJid>)> = Vec::new();
-        for (kind, hash, resource) in stored_rows {
-            let receipt = EffectReceiptKey {
-                kind: EffectReceiptKind::from_storage(
-                    i32::try_from(kind).map_err(|_| IngressUowError::InvalidStoredReceiptHash)?,
-                ),
-                semantic_identity_hash: hash
-                    .try_into()
-                    .map_err(|_| IngressUowError::InvalidStoredReceiptHash)?,
-            };
-            let recipient = resource
-                .parse()
-                .map_err(|_| IngressUowError::InvalidStoredDeliveryResource)?;
-            match progress.last_mut() {
-                Some((last, recipients)) if *last == receipt => recipients.push(recipient),
-                _ => progress.push((receipt, vec![recipient])),
-            }
+        let children = Self::no_transport_children(tx, message).await?;
+        assemble_progress(stored_rows, children)
+    }
+
+    /// [`Self::load_all`] inside a synchronous write closure.
+    ///
+    /// Called only by the equivalence suite until the commit transaction
+    /// runs as one closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn load_all_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message: MessageKey,
+    ) -> Result<Vec<(EffectReceiptKey, Vec<FullJid>)>, IngressUowError> {
+        let mut rows = tx.query(
+            LOAD_ALL_SQL,
+            crate::db_params![message.to_storage().to_string()],
+        )?;
+        let mut stored_rows: Vec<StoredProgress> = Vec::new();
+        while let Some(row) = rows.next_row() {
+            stored_rows.push((row.get(0)?, row.get(1)?, row.get(2)?));
         }
-        for (receipt, target) in Self::no_transport_children(tx, message).await? {
-            match progress.iter_mut().find(|(stored, _)| *stored == receipt) {
-                Some((_, recipients)) => recipients.push(target),
-                None => progress.push((receipt, vec![target])),
-            }
-        }
-        progress.sort_by_key(|(receipt, _)| {
-            (receipt.kind.to_storage(), receipt.semantic_identity_hash)
-        });
-        for (_, recipients) in &mut progress {
-            recipients.sort();
-            recipients.dedup();
-        }
-        Ok(progress)
+        let envelope = super::CanonicalMessageRepository::load_envelope_in_write(tx, message)?;
+        assemble_progress(stored_rows, no_transport_children_of(envelope))
     }
 
     async fn no_transport_children(

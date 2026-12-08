@@ -267,3 +267,15 @@ pub async fn relay_carbons(
     let receipt = decision.external_receipts[0][0].clone();
     (decision, receipt)
 }
+
+/// Every row of `sql`, each rendered as one string with `quote()`d columns, so
+/// two databases can be compared row for row.
+pub async fn text_rows(fixture: &IngressFixture, sql: &str) -> Vec<String> {
+    let conn = fixture.db.guard().await.expect("database guard");
+    let mut rows = conn.query(sql, ()).await.expect("text rows query");
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await.expect("text row") {
+        out.push(row.get::<String>(0).expect("text column"));
+    }
+    out
+}

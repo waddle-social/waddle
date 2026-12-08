@@ -1096,13 +1096,59 @@ pub(in crate::ingress::commit) fn decision_class(
 
 /// Live invitation delivery and its offline fallback are mutually exclusive.
 /// Repair a partially persisted pair before rebuilding any delivery effects.
-pub(in crate::ingress) async fn reconcile_invitation_delivery_receipts(
+pub(crate) async fn reconcile_invitation_delivery_receipts(
     tx: &mut IngressUowTransaction<'_>,
     key: waddle_xmpp::ingress::MessageKey,
     recorded: &[IngressEffectIntent],
     pending: &mut Vec<IngressEffectIntent>,
 ) -> Result<(), IngressUowError> {
+    for intent in invitation_pairs_to_repair(recorded, pending) {
+        let receipt = super::super::durable::receipt_key(&intent)?;
+        EffectReceiptRepository::record_receipt(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )
+        .await?;
+        pending.retain(|candidate| candidate != &intent);
+    }
+    Ok(())
+}
+
+/// [`reconcile_invitation_delivery_receipts`] inside a synchronous write
+/// closure: the same receipts in the same order. Called only by the
+/// equivalence suite until the commit transaction runs as one closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn reconcile_invitation_delivery_receipts_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    key: waddle_xmpp::ingress::MessageKey,
+    recorded: &[IngressEffectIntent],
+    pending: &mut Vec<IngressEffectIntent>,
+) -> Result<(), IngressUowError> {
+    for intent in invitation_pairs_to_repair(recorded, pending) {
+        let receipt = super::super::durable::receipt_key(&intent)?;
+        EffectReceiptRepository::record_receipt_in_write(
+            tx,
+            key,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )?;
+        pending.retain(|candidate| candidate != &intent);
+    }
+    Ok(())
+}
+
+/// The route and fallback intents whose receipts a partially persisted
+/// invitation pair is missing, in the order they are repaired. A pair with
+/// both halves pending is left to be delivered, not repaired.
+fn invitation_pairs_to_repair(
+    recorded: &[IngressEffectIntent],
+    pending: &[IngressEffectIntent],
+) -> Vec<IngressEffectIntent> {
     use waddle_xmpp::ingress::PendingDeliveryMutation;
+    let mut pending = pending.to_vec();
+    let mut repairs = Vec::new();
     for recipient in recorded.iter().filter_map(|intent| match intent {
         IngressEffectIntent::GroupDmMembershipGrant { grant } => Some(&grant.invitee),
         IngressEffectIntent::MucInviteLedger { mutation }
@@ -1130,17 +1176,10 @@ pub(in crate::ingress) async fn reconcile_invitation_delivery_receipts(
         }
         for intent in [route, fallback] {
             if pending.contains(intent) {
-                let receipt = super::super::durable::receipt_key(intent)?;
-                EffectReceiptRepository::record_receipt(
-                    tx,
-                    key,
-                    receipt.kind,
-                    &receipt.semantic_identity_hash,
-                )
-                .await?;
+                repairs.push(intent.clone());
                 pending.retain(|candidate| candidate != intent);
             }
         }
     }
-    Ok(())
+    repairs
 }
