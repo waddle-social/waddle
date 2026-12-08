@@ -499,16 +499,24 @@ pub(super) fn header_widget(header: &Header) -> gtk::Widget {
         column.append(&label);
     }
     if let Some(sub) = &header.subheading {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.set_margin_start(16);
+        row.set_margin_top(if header.heading.is_some() { 0 } else { 8 });
+        row.set_margin_bottom(4);
+        let (initial, tint) = remote::generated_tile(sub);
+        let tile = gtk::Label::new(Some(&initial));
+        tile.add_css_class("name-tile");
+        tile.add_css_class(&format!("name-tile-{tint}"));
+        row.append(&tile);
         let label = gtk::Label::builder()
             .label(sub)
             .xalign(0.0)
-            .margin_start(16)
-            .margin_top(if header.heading.is_some() { 0 } else { 8 })
-            .margin_bottom(4)
+            .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         label.add_css_class("space-heading");
-        column.append(&label);
+        row.append(&label);
+        column.append(&row);
     }
     column.upcast()
 }

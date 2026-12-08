@@ -620,6 +620,21 @@ pub fn sort_by_section<T>(items: &mut [T], section: impl Fn(&T) -> Section) {
     items.sort_by_cached_key(|item| order_key(&section(item)));
 }
 
+/// The tile a server or Space shows until it has an image of its own: its
+/// first letter, and one of four tints (0 to 3) chosen by the name so
+/// neighbours tell apart. The same rule as the web, Apple and Android.
+pub fn generated_tile(name: &str) -> (String, u8) {
+    let name = name.trim();
+    let hash = name.to_lowercase().chars().fold(0u32, |hash, c| {
+        hash.wrapping_mul(31).wrapping_add(c as u32) & 0x7fff_ffff
+    });
+    let initial = name
+        .chars()
+        .next()
+        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect());
+    (initial, (hash % 4) as u8)
+}
+
 /// The server a one-at-a-time sidebar shows: the stored choice while it is
 /// still listed, else the account's own, else the first listed.
 pub fn shown_server(stored: Option<&str>, domains: &[String], home: &str) -> String {
@@ -1330,6 +1345,20 @@ mod tests {
             heading(header_for(&Section::Direct, Some(&b1))),
             Some((Some("Direct Messages".into()), None, false))
         );
+    }
+
+    #[test]
+    fn a_generated_tile_is_the_first_letter_on_a_stable_tint() {
+        assert_eq!(generated_tile("  studio").0, "S");
+        assert_eq!(generated_tile("éclair").0, "É");
+        assert_eq!(generated_tile("   ").0, "?");
+        assert_eq!(generated_tile("Studio").1, generated_tile(" STUDIO ").1);
+        let tints: HashSet<u8> = ["Studio", "Planning", "Ops", "General", "Lounge"]
+            .iter()
+            .map(|name| generated_tile(name).1)
+            .collect();
+        assert!(tints.len() > 1);
+        assert!(tints.iter().all(|tint| *tint < 4));
     }
 
     #[test]

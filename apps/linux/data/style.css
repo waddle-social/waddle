@@ -193,6 +193,19 @@ headerbar {
   color: var(--wd-fg-soft);
 }
 
+/* The tile a Space shows until it has an image of its own. */
+.name-tile {
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 5px;
+  font-size: 0.7em;
+  font-weight: 800;
+}
+.name-tile-0 { color: var(--wd-action-text); background-color: alpha(var(--wd-action-text), 0.2); }
+.name-tile-1 { color: var(--wd-warning-text); background-color: alpha(var(--wd-warning), 0.2); }
+.name-tile-2 { color: var(--wd-live-text); background-color: alpha(var(--wd-live), 0.2); }
+.name-tile-3 { color: var(--wd-success-text); background-color: alpha(var(--wd-success), 0.2); }
+
 .section-heading {
   font-size: 0.78em;
   font-weight: 700;
