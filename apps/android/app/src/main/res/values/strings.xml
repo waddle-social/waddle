@@ -607,7 +607,10 @@
     <!-- Browse another server (#2993) -->
     <string name="rooms_browse_server">Browse another server</string>
     <string name="rooms_group_other">Channels</string>
-    <string name="rooms_elsewhere_unread">%1$d unread on other servers</string>
+    <plurals name="rooms_elsewhere_unread">
+        <item quantity="one">%1$d unread on another server</item>
+        <item quantity="other">%1$d unread on other servers</item>
+    </plurals>
     <string name="browse_title">Browse a server</string>
     <string name="browse_server_label">Server</string>
     <string name="browse_server_hint">waddle.social</string>
