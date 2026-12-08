@@ -147,9 +147,9 @@ impl WaddleWindow {
                 return;
             };
             match window.sidebar_header(row.index(), before.map(|row| row.index())) {
-                Some(header) => {
-                    row.set_header(Some(&super::remote_servers::header_widget(&header)))
-                }
+                Some(header) => row.set_header(Some(&super::remote_servers::header_widget(
+                    &window, &header,
+                ))),
                 None => row.set_header(None::<&gtk::Widget>),
             }
         });
@@ -429,7 +429,13 @@ impl WaddleWindow {
         let window = self.clone();
         glib::MainContext::default().spawn_local(async move {
             let home = session.me.bare.domain().to_string();
-            let ((rooms, members_only), inbox, (bookmarks, directs), followed, home_listing) = tokio::join!(
+            let (
+                (rooms, members_only, space_avatars),
+                inbox,
+                (bookmarks, directs),
+                followed,
+                home_listing,
+            ) = tokio::join!(
                 session.rooms(),
                 session.inbox(),
                 session.notify_bookmarks(),
@@ -443,6 +449,7 @@ impl WaddleWindow {
             {
                 return;
             }
+            window.set_space_avatars(space_avatars);
             if let Ok(followed) = followed {
                 window.set_followed(followed);
             }

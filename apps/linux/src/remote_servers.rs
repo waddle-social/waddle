@@ -692,6 +692,9 @@ pub struct Header {
     pub server: bool,
     /// The server's domain, in a quiet line under a name it gave itself.
     pub detail: Option<String>,
+    /// The avatar URL of the Space under the heading, only for a Space on
+    /// the account's own server (ADR-0020 D4).
+    pub avatar: Option<String>,
 }
 
 impl Header {
@@ -713,6 +716,19 @@ impl Header {
     }
 }
 
+/// The avatar the account's own server published for the Space `section`
+/// names, by the Space's name. A Space on another server has none: its
+/// images are never fetched.
+pub fn avatar_for(
+    section: &Section,
+    avatars: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    match section {
+        Section::Home { label, .. } => avatars.get(label).cloned(),
+        _ => None,
+    }
+}
+
 /// What to draw above a row in `section` that follows one in `previous`
 /// (`None` for the first row). `None`: no header.
 pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Header> {
@@ -725,12 +741,14 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
             subheading: None,
             server: false,
             detail: None,
+            avatar: None,
         }),
         Section::Direct => Some(Header {
             heading: Some("Direct Messages".to_string()),
             subheading: None,
             server: false,
             detail: None,
+            avatar: None,
         }),
         Section::Home { server, label, .. } => {
             let new_server = !matches!(
@@ -742,6 +760,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 subheading: Some(label.clone()),
                 server: new_server,
                 detail: None,
+                avatar: None,
             })
         }
         Section::Remote { server, label, .. } => {
@@ -754,6 +773,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 subheading: Some(label.clone()),
                 server: new_server,
                 detail: None,
+                avatar: None,
             })
         }
     }
@@ -1348,6 +1368,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_home_space_shows_an_avatar() {
+        let avatars = std::collections::HashMap::from([(
+            "Studio".to_string(),
+            "https://x/a.png".to_string(),
+        )]);
+        let home = Section::Home {
+            server: "waddle.social".into(),
+            space: key("spaces.waddle.social", "studio"),
+            label: "Studio".into(),
+        };
+        let remote = Section::Remote {
+            server: "a.example".into(),
+            space: Some(key("spaces.a.example", "studio")),
+            label: "Studio".into(),
+        };
+        assert_eq!(
+            avatar_for(&home, &avatars).as_deref(),
+            Some("https://x/a.png")
+        );
+        assert_eq!(avatar_for(&remote, &avatars), None);
+        assert_eq!(avatar_for(&Section::Rooms, &avatars), None);
+    }
+
+    #[test]
     fn a_generated_tile_is_the_first_letter_on_a_stable_tint() {
         assert_eq!(generated_tile("  studio").0, "S");
         assert_eq!(generated_tile("éclair").0, "É");
@@ -1405,6 +1449,7 @@ mod tests {
             subheading: Some("Studio".into()),
             server: true,
             detail: None,
+            avatar: None,
         };
         let names = |domain: &str| (domain == "rawkode.chat").then(|| "Rawkode Chat".to_string());
         let named = heading.clone().named(names);
@@ -1419,6 +1464,7 @@ mod tests {
             subheading: None,
             server: false,
             detail: None,
+            avatar: None,
         };
         assert_eq!(rooms.clone().named(|_| Some("X".into())), rooms);
     }

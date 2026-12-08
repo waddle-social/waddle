@@ -730,7 +730,7 @@ impl WaddleWindow {
         };
         let (window, rt, run) = (self.clone(), rt.clone(), rt.run.get());
         glib::spawn_future_local(async move {
-            let ((rooms, members_only), inbox, (bookmarks, directs)) =
+            let ((rooms, members_only, _), inbox, (bookmarks, directs)) =
                 tokio::join!(session.rooms(), session.inbox(), session.notify_bookmarks());
             // Shown meanwhile: the view's own bootstrap covers it.
             if rt.run.get() != run || window.shows(&rt) {

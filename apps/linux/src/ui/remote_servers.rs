@@ -31,6 +31,12 @@ pub struct RemoteState {
     home_spaces: Vec<Followed>,
     /// What each server calls itself, by domain, once asked.
     server_names: std::collections::HashMap<String, String>,
+    /// The avatar each of the account's own Spaces published, by name.
+    space_avatars: std::collections::HashMap<String, String>,
+    /// Avatars fetched so far, by URL.
+    avatar_textures: std::collections::HashMap<String, gtk::gdk::Texture>,
+    /// Avatar URLs already asked for, so a redraw does not ask again.
+    avatar_requests: std::collections::HashSet<String>,
 }
 
 fn failure_message(failure: &Failure, subject: &str) -> String {
@@ -65,6 +71,48 @@ impl WaddleWindow {
 
     pub(super) fn set_followed(&self, followed: Vec<Followed>) {
         self.imp().remote.borrow_mut().followed = followed;
+    }
+
+    pub(super) fn set_space_avatars(&self, avatars: std::collections::HashMap<String, String>) {
+        self.imp().remote.borrow_mut().space_avatars = avatars;
+        self.imp().room_list.invalidate_headers();
+    }
+
+    /// The texture of an own-server Space avatar, asking for it the first
+    /// time and redrawing the headers when it arrives.
+    fn space_avatar(&self, url: &str) -> Option<gtk::gdk::Texture> {
+        let imp = self.imp();
+        {
+            let mut remote = imp.remote.borrow_mut();
+            if let Some(texture) = remote.avatar_textures.get(url) {
+                return Some(texture.clone());
+            }
+            if !remote.avatar_requests.insert(url.to_string()) {
+                return None;
+            }
+        }
+        let session = imp.session.borrow().clone()?;
+        let (window, url) = (self.clone(), url.to_string());
+        let generation = imp.generation.get();
+        glib::spawn_future_local(async move {
+            let Ok(bytes) = session.fetch_public(url.clone()).await else {
+                return;
+            };
+            let Ok(decoded) = super::images::decode_off_main(bytes).await else {
+                return;
+            };
+            if window.imp().generation.get() != generation {
+                return;
+            }
+            window
+                .imp()
+                .remote
+                .borrow_mut()
+                .avatar_textures
+                .insert(url, decoded.texture());
+            window.imp().room_list.invalidate_headers();
+        });
+        None
     }
 
     pub(super) fn set_home_spaces(&self, spaces: Vec<Followed>) {
@@ -270,8 +318,12 @@ impl WaddleWindow {
             self.conversation_at(index)
                 .map(|conversation| self.section_of(&conversation, &home, &home_spaces, &followed))
         };
-        remote::header_for(&section(index)?, previous.and_then(section).as_ref())
-            .map(|header| header.named(|domain| self.server_name(domain)))
+        let section_here = section(index)?;
+        remote::header_for(&section_here, previous.and_then(section).as_ref()).map(|header| {
+            let avatar =
+                remote::avatar_for(&section_here, &self.imp().remote.borrow().space_avatars);
+            Header { avatar, ..header }.named(|domain| self.server_name(domain))
+        })
     }
 
     /// Show the rooms the account joined that the sidebar does not have.
@@ -467,7 +519,7 @@ impl WaddleWindow {
 }
 
 /// The header widget above a sidebar row.
-pub(super) fn header_widget(header: &Header) -> gtk::Widget {
+pub(super) fn header_widget(window: &WaddleWindow, header: &Header) -> gtk::Widget {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     if let Some(heading) = &header.heading {
         let label = gtk::Label::builder()
@@ -507,7 +559,21 @@ pub(super) fn header_widget(header: &Header) -> gtk::Widget {
         let tile = gtk::Label::new(Some(&initial));
         tile.add_css_class("name-tile");
         tile.add_css_class(&format!("name-tile-{tint}"));
-        row.append(&tile);
+        match header
+            .avatar
+            .as_deref()
+            .and_then(|url| window.space_avatar(url))
+        {
+            Some(texture) => {
+                let picture = gtk::Picture::for_paintable(&texture);
+                picture.set_content_fit(gtk::ContentFit::Cover);
+                picture.set_size_request(18, 18);
+                picture.set_can_shrink(true);
+                picture.add_css_class("name-tile");
+                row.append(&picture);
+            }
+            None => row.append(&tile),
+        }
         let label = gtk::Label::builder()
             .label(sub)
             .xalign(0.0)
