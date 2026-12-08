@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29944848,
+    "build": 29945008,
     "version": "0.1.0",
-    "length": 55313962,
-    "edSignature": "kcz41FAiK907LUmc3PwyaBZD3yg4BcZRPynXr2U7JFcuSYWLT2AQN9U1H5XVUZGiCkuVtaASjTct9Nnpiz0GBg==",
+    "length": 55311215,
+    "edSignature": "UY7JXnTP/WejqqJR0roQ3b0exVNL5pSfShiNJxwsPGxbxU35dFSgWCA6E4sr06KMmWhsekjXP9YysaxCKkX6BA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29944848-6154ee0/waddle-macos.dmg",
-    "notes": "feat(apple/ui): add a servers view setting with a one-server-at-a-time sidebar (#3487)",
-    "publishedAt": "2026-12-08T00:56:49.118Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945008-fb21259/waddle-macos.dmg",
+    "notes": "feat(apple/android): show the name a server gives itself in its server heading (#3496)",
+    "publishedAt": "2026-12-08T03:36:16.606Z"
   }
 }
