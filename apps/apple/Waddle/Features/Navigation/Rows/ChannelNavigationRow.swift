@@ -29,10 +29,10 @@ struct ChannelRowLabel: View {
     var body: some View {
         NavigationRowLabel(title: channel.name, isEmphasised: attention.isUnread, isDimmed: attention.isDimmed) {
             // Plain channels carry no # glyph (the approved navigation design); the slot keeps names aligned.
-            Image(systemName: channel.kind == .text || channel.kind == .other ? "circle" : ChannelSymbol.name(for: channel))
+            Image(systemName: isPlain ? "circle" : ChannelSymbol.name(for: channel))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(attention.isUnread ? Theme.Colors.fgMuted : Theme.Colors.fgSoft)
-                .opacity(channel.kind == .text || channel.kind == .other ? 0 : 1)
+                .opacity(isPlain ? 0 : 1)
         } trailing: {
             if huddleParticipantCount > 0 {
                 HStack(spacing: Theme.Spacing.xs) {
@@ -45,6 +45,14 @@ struct ChannelRowLabel: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(accessibilityLabel))
+    }
+
+    /// A plain text channel: no glyph is drawn for it.
+    private var isPlain: Bool {
+        switch channel.kind {
+        case .text, .other: return !channel.isGroupDM
+        case .forum, .voice: return false
+        }
     }
 
     private var accessibilityLabel: String {
