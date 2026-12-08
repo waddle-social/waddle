@@ -56,12 +56,8 @@ vcs: {
 
 env: {
 	environment: production: {
-		CLOUDFLARE_ACCOUNT_ID: schema.#OnePasswordRef & {
-			ref: "op://waddle-production/Cloudflare/username"
-		}
-		CLOUDFLARE_API_TOKEN: schema.#OnePasswordRef & {
-			ref: "op://waddle-production/Cloudflare/password"
-		}
+		CLOUDFLARE_ACCOUNT_ID: wc.#InfisicalSecret & {secretPath: "/ci/cloudflare", secretName: "ACCOUNT_ID"}
+		CLOUDFLARE_API_TOKEN: wc.#InfisicalSecret & {secretPath: "/ci/cloudflare", secretName: "API_TOKEN"}
 
 		// Public Grafana Cloud Faro collector for waddle.chat RUM. These are
 		// runtime Worker vars, passed by the chat `deploy` task with
@@ -78,8 +74,6 @@ env: {
 		FARO_SOURCEMAP_APP_NAME: "waddle-chat"
 		FARO_SOURCEMAP_ENABLED:  "true"
 		FARO_SOURCEMAP_STACK_ID: "1602000"
-		FARO_SOURCEMAP_API_KEY: schema.#OnePasswordRef & {
-			ref: "op://waddle-production/Grafana-Faro/source-maps"
-		}
+		FARO_SOURCEMAP_API_KEY: wc.#InfisicalSecret & {secretPath: "/ci/grafana-faro", secretName: "SOURCEMAP_API_KEY"}
 	}
 }

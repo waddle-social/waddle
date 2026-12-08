@@ -19,35 +19,21 @@ schema.#Project & {
 	cache: remote: wc.#NamespaceRemoteCache
 
 	ci: providers: ["github"]
-	ci: contributors: [wc.#Nix, wc.#Hestia, wc.#NamespaceBazelCache, wc.#CuenvRelease, c.#OnePassword]
+	ci: contributors: [wc.#Nix, wc.#Hestia, wc.#NamespaceBazelCache, wc.#CuenvRelease, c.#Infisical, c.#InfisicalOidc]
 
 	// Grafana Cloud ruler credentials for rulesSync (#1324). Resolved
-	// via 1Password on main-push CI (the OnePassword contributor +
-	// pipeline environment), mirroring chat's Cloudflare/Faro pattern.
-	// The operator creates the item once; see rules/README.md.
+	// from Infisical prod:/ci/grafana-cloud on main-push CI (the Infisical
+	// contributors + pipeline environment), mirroring chat's Cloudflare/Faro
+	// pattern. See rules/README.md.
 	env: {
 		environment: production: {
-			GRAFANA_CLOUD_MIMIR_ADDRESS: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Alerting/mimir-address"
-			}
-			GRAFANA_CLOUD_MIMIR_TENANT_ID: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Alerting/mimir-tenant-id"
-			}
-			GRAFANA_CLOUD_LOKI_ADDRESS: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Alerting/loki-address"
-			}
-			GRAFANA_CLOUD_LOKI_TENANT_ID: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Alerting/loki-tenant-id"
-			}
-			GRAFANA_CLOUD_RULER_TOKEN: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Alerting/ruler-token"
-			}
-			GRAFANA_CLOUD_URL: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Dashboards/url"
-			}
-			GRAFANA_CLOUD_DASHBOARDS_TOKEN: schema.#OnePasswordRef & {
-				ref: "op://waddle-production/Grafana-Cloud-Dashboards/service-account-token"
-			}
+			GRAFANA_CLOUD_MIMIR_ADDRESS: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "MIMIR_ADDRESS"}
+			GRAFANA_CLOUD_MIMIR_TENANT_ID: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "MIMIR_TENANT_ID"}
+			GRAFANA_CLOUD_LOKI_ADDRESS: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "LOKI_ADDRESS"}
+			GRAFANA_CLOUD_LOKI_TENANT_ID: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "LOKI_TENANT_ID"}
+			GRAFANA_CLOUD_RULER_TOKEN: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "RULER_TOKEN"}
+			GRAFANA_CLOUD_URL: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "URL"}
+			GRAFANA_CLOUD_DASHBOARDS_TOKEN: wc.#InfisicalSecret & {secretPath: "/ci/grafana-cloud", secretName: "DASHBOARDS_TOKEN"}
 		}
 	}
 
@@ -223,8 +209,8 @@ schema.#Project & {
 			command: "bash"
 			args: ["-c", #"""
 					set -euo pipefail
-					: "${GRAFANA_CLOUD_URL:?missing — create the Grafana-Cloud-Dashboards 1Password item (see dashboards/README.md)}"
-					: "${GRAFANA_CLOUD_DASHBOARDS_TOKEN:?missing 1Password field service-account-token}"
+					: "${GRAFANA_CLOUD_URL:?missing Infisical prod:/ci/grafana-cloud/URL (see dashboards/README.md)}"
+					: "${GRAFANA_CLOUD_DASHBOARDS_TOKEN:?missing Infisical prod:/ci/grafana-cloud/DASHBOARDS_TOKEN}"
 					grafana_url="${GRAFANA_CLOUD_URL%/}"
 					revision="$(git rev-parse --short HEAD)"
 					timestamp_ms="$(( $(date +%s) * 1000 ))"
@@ -354,11 +340,11 @@ schema.#Project & {
 			command: "bash"
 			args: ["-c", #"""
 					set -euo pipefail
-					: "${GRAFANA_CLOUD_MIMIR_ADDRESS:?missing — create the Grafana-Cloud-Alerting 1Password item (see rules/README.md)}"
-					: "${GRAFANA_CLOUD_MIMIR_TENANT_ID:?missing 1Password field mimir-tenant-id}"
-					: "${GRAFANA_CLOUD_LOKI_ADDRESS:?missing 1Password field loki-address}"
-					: "${GRAFANA_CLOUD_LOKI_TENANT_ID:?missing 1Password field loki-tenant-id}"
-					: "${GRAFANA_CLOUD_RULER_TOKEN:?missing 1Password field ruler-token}"
+					: "${GRAFANA_CLOUD_MIMIR_ADDRESS:?missing Infisical prod:/ci/grafana-cloud/MIMIR_ADDRESS (see rules/README.md)}"
+					: "${GRAFANA_CLOUD_MIMIR_TENANT_ID:?missing Infisical prod:/ci/grafana-cloud/MIMIR_TENANT_ID}"
+					: "${GRAFANA_CLOUD_LOKI_ADDRESS:?missing Infisical prod:/ci/grafana-cloud/LOKI_ADDRESS}"
+					: "${GRAFANA_CLOUD_LOKI_TENANT_ID:?missing Infisical prod:/ci/grafana-cloud/LOKI_TENANT_ID}"
+					: "${GRAFANA_CLOUD_RULER_TOKEN:?missing Infisical prod:/ci/grafana-cloud/RULER_TOKEN}"
 					mimirtool rules sync \
 					  --address="${GRAFANA_CLOUD_MIMIR_ADDRESS}" \
 					  --id="${GRAFANA_CLOUD_MIMIR_TENANT_ID}" \
@@ -381,8 +367,8 @@ schema.#Project & {
 			command: "bash"
 			args: ["-c", #"""
 					set -euo pipefail
-					: "${GRAFANA_CLOUD_URL:?missing — create the Grafana-Cloud-Dashboards 1Password item (see dashboards/README.md)}"
-					: "${GRAFANA_CLOUD_DASHBOARDS_TOKEN:?missing 1Password field service-account-token}"
+					: "${GRAFANA_CLOUD_URL:?missing Infisical prod:/ci/grafana-cloud/URL (see dashboards/README.md)}"
+					: "${GRAFANA_CLOUD_DASHBOARDS_TOKEN:?missing Infisical prod:/ci/grafana-cloud/DASHBOARDS_TOKEN}"
 					grafana_url="${GRAFANA_CLOUD_URL%/}"
 					folder_response="$(mktemp)"
 					trap 'rm -f "${folder_response}"' EXIT

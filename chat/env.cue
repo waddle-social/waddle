@@ -72,7 +72,8 @@ schema.#Project & {
 		wc.#Hestia,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
-		c.#OnePassword,
+		c.#Infisical,
+		c.#InfisicalOidc,
 		c.#BunWorkspace,
 	]
 

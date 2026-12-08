@@ -148,7 +148,8 @@ schema.#Project & {
 		wc.#Cachix,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
-		c.#OnePassword,
+		c.#Infisical,
+		c.#InfisicalOidc,
 	]
 
 	ci: provider: github: {
