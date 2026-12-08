@@ -15,6 +15,8 @@ mod retention;
 mod schema;
 mod sources;
 mod sources_write;
+#[cfg(any(test, feature = "test-support"))]
+mod test_store;
 mod work;
 mod work_write;
 
@@ -30,6 +32,8 @@ use waddle_xmpp::ingress::{DeliveryKey, IngressEffectKey, MessageKey};
 
 pub(crate) use retention::ObserverRetentionBatch;
 pub use schema::initialize_room_observations;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_store::{ObservationRepo, ObservationTx};
 
 /// No provider body, message text, key, JID, or raw SQL diagnostic is exposed
 /// through this error's `Display` or `Debug` representation.
@@ -142,37 +146,8 @@ pub struct RoomPublication {
 pub struct RoomObservationRepository;
 
 impl RoomObservationRepository {
-    /// Reconcile the observers of the tenant whose MUC service is
-    /// `muc_domain`, the domain of every room they may observe. Observers of
-    /// other tenants are left as they are.
-    pub async fn sync_configured(
-        tx: &mut super::IngressUowTransaction<'_>,
-        muc_domain: &jid::DomainPart,
-        configured: &[ConfiguredRoomObserver],
-        now_ms: i64,
-    ) -> Result<(), ObservationError> {
-        sources::sync_configured(tx, muc_domain, configured, now_ms).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn capture(
-        tx: &mut super::IngressUowTransaction<'_>,
-        source: CapturedRoomSource<'_>,
-    ) -> Result<(), ObservationError> {
-        sources::capture(tx, source).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn retract(
-        tx: &mut super::IngressUowTransaction<'_>,
-        room: &jid::BareJid,
-        target: &waddle_xmpp_core::xep0359::StanzaId,
-        now_ms: i64,
-    ) -> Result<(), ObservationError> {
-        sources::retract(tx, room, target, now_ms).await
-    }
-
-    /// [`Self::capture`] inside a synchronous write closure.
+    /// Capture a room message as an observable source, and schedule its work for
+    /// each active observer.
     pub(crate) fn capture_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         source: CapturedRoomSource<'_>,
@@ -180,7 +155,7 @@ impl RoomObservationRepository {
         sources_write::capture_in_write(tx, source)
     }
 
-    /// [`Self::retract`] inside a synchronous write closure.
+    /// Retract the source of `target` and settle its pending work.
     pub(crate) fn retract_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         room: &jid::BareJid,
@@ -190,7 +165,8 @@ impl RoomObservationRepository {
         sources_write::retract_in_write(tx, room, target, now_ms)
     }
 
-    /// [`Self::assert_publication`] inside a synchronous write closure.
+    /// Whether `publication` is still the pending result of the current source,
+    /// holding the config, source and publication locks.
     pub(crate) fn assert_publication_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         publication: &RoomPublication,
@@ -198,51 +174,14 @@ impl RoomObservationRepository {
         publications::assert_publication_in_write(tx, publication)
     }
 
-    /// [`Self::mark_published`] inside a synchronous write closure.
+    /// Mark a publication published and settle its descendants. Must run in the
+    /// same transaction that archives the result, after `assert_publication_in_write`.
     pub(crate) fn mark_published_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         id: &Uuid,
         now_ms: i64,
     ) -> Result<bool, ObservationError> {
         publications::mark_published_in_write(tx, id, now_ms)
-    }
-
-    pub async fn claim(
-        tx: &mut super::IngressUowTransaction<'_>,
-        subscription: &RoomObservationSubscription,
-        now_ms: i64,
-    ) -> Result<Option<ObservationWork>, ObservationError> {
-        work::claim(tx, subscription, now_ms).await
-    }
-
-    /// Commit a successful start before invoking the callback. Started work
-    /// may be reclaimed after lease expiry with a fresh token. A repeated
-    /// guest effect is possible; stale tokens cannot publish results.
-    pub async fn start(
-        tx: &mut super::IngressUowTransaction<'_>,
-        work: &ObservationWork,
-        now_ms: i64,
-    ) -> Result<bool, ObservationError> {
-        work::start(tx, work, now_ms).await
-    }
-
-    /// Every guest operation and its returned result rechecks the exact started
-    /// lease, current node incarnation, configured subscription, and source.
-    pub async fn validate_started(
-        tx: &mut super::IngressUowTransaction<'_>,
-        work: &ObservationWork,
-        now_ms: i64,
-    ) -> Result<bool, ObservationError> {
-        work::validate_started(tx, work, now_ms).await
-    }
-
-    pub async fn finish(
-        tx: &mut super::IngressUowTransaction<'_>,
-        work: &ObservationWork,
-        outcome: &waddle_extensions::RoomObservationOutcome,
-        now_ms: i64,
-    ) -> Result<bool, ObservationError> {
-        work::finish(tx, work, outcome, now_ms).await
     }
 
     /// The rooms of the tenant whose MUC service is `muc_domain` where
@@ -258,32 +197,9 @@ impl RoomObservationRepository {
         work::due_rooms(tx, muc_domain, observer, after, now_ms, limit).await
     }
 
-    pub async fn publication(
-        tx: &mut super::IngressUowTransaction<'_>,
-        subscription: &RoomObservationSubscription,
-        now_ms: i64,
-    ) -> Result<Option<RoomPublication>, ObservationError> {
-        publications::publication(tx, subscription, now_ms).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn assert_publication(
-        tx: &mut super::IngressUowTransaction<'_>,
-        publication: &RoomPublication,
-    ) -> Result<bool, ObservationError> {
-        publications::assert_publication(tx, publication).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn mark_published(
-        tx: &mut super::IngressUowTransaction<'_>,
-        id: &Uuid,
-        now_ms: i64,
-    ) -> Result<bool, ObservationError> {
-        publications::mark_published(tx, id, now_ms).await
-    }
-
-    /// [`Self::sync_configured`] inside a synchronous write closure.
+    /// Reconcile the observers of the tenant whose MUC service is `muc_domain`,
+    /// the domain of every room they may observe. Observers of other tenants
+    /// are left as they are.
     pub(crate) fn sync_configured_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         muc_domain: &jid::DomainPart,
@@ -293,7 +209,7 @@ impl RoomObservationRepository {
         observers_write::sync_configured_in_write(tx, muc_domain, configured, now_ms)
     }
 
-    /// [`Self::claim`] inside a synchronous write closure.
+    /// Lease the next due work of `subscription`.
     pub(crate) fn claim_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         subscription: &RoomObservationSubscription,
@@ -302,7 +218,10 @@ impl RoomObservationRepository {
         work_write::claim_in_write(tx, subscription, now_ms)
     }
 
-    /// [`Self::start`] inside a synchronous write closure.
+    /// Mark leased work started. The started marker must commit before the
+    /// callback runs. Started work may be reclaimed after lease expiry with a
+    /// fresh token. A repeated guest effect is possible; stale tokens cannot
+    /// publish results.
     pub(crate) fn start_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         work: &ObservationWork,
@@ -311,7 +230,8 @@ impl RoomObservationRepository {
         work_write::start_in_write(tx, work, now_ms)
     }
 
-    /// [`Self::validate_started`] inside a synchronous write closure.
+    /// Every guest operation and its returned result rechecks the exact started
+    /// lease, current node incarnation, configured subscription, and source.
     pub(crate) fn validate_started_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         work: &ObservationWork,
@@ -320,7 +240,8 @@ impl RoomObservationRepository {
         work_write::validate_started_in_write(tx, work, now_ms)
     }
 
-    /// [`Self::finish`] inside a synchronous write closure.
+    /// Settle started work with the observer's outcome and store its approved
+    /// payloads as pending publications.
     pub(crate) fn finish_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         work: &ObservationWork,
@@ -330,7 +251,8 @@ impl RoomObservationRepository {
         work_write::finish_in_write(tx, work, outcome, now_ms)
     }
 
-    /// [`Self::publication`] inside a synchronous write closure.
+    /// The next pending publication of `subscription` that is still the result of
+    /// the current source; stale ones are settled.
     pub(crate) fn publication_in_write(
         tx: &mut crate::db::WriteTransaction<'_, '_>,
         subscription: &RoomObservationSubscription,

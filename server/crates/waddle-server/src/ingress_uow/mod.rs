@@ -26,6 +26,8 @@ pub use room_observation::{
     initialize_room_observations, CapturedRoomSource, ObservationWork, RoomObservationRepository,
 };
 pub use room_observation::{ObservationError, RoomPublication};
+#[cfg(any(test, feature = "test-support"))]
+pub use room_observation::{ObservationRepo, ObservationTx};
 mod pending_receipts;
 mod policy_discard;
 pub(crate) use policy_discard::PolicyDiscardReason;

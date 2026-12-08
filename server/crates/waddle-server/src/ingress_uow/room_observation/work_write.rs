@@ -228,7 +228,9 @@ fn lease(
     decode_work(&row, subscription, lease, owner.clone()).map(Some)
 }
 
-/// [`super::work::claim`] inside a synchronous write closure.
+/// Lease the next due work of `subscription`: its candidates are listed
+/// without a lock, then their canonical rows and observer configuration are
+/// locked before any work row.
 pub(super) fn claim_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     subscription: &RoomObservationSubscription,
@@ -257,7 +259,8 @@ pub(super) fn claim_in_write(
     Ok(None)
 }
 
-/// [`super::work::current_work`] inside a synchronous write closure.
+/// The work row of `work` when its lease, source and subscription are still
+/// current, under the canonical, configuration and source locks.
 fn current_work_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     work: &ObservationWork,
@@ -288,7 +291,7 @@ fn current_work_in_write(
     CurrentRow::decode(&row, source_key)?.accept(work, expected_status, start_at_ms)
 }
 
-/// [`super::work::validate_started`] inside a synchronous write closure.
+/// Whether the started work is current and bound to its delivery.
 pub(super) fn validate_started_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     work: &ObservationWork,
@@ -303,7 +306,7 @@ pub(super) fn validate_started_in_write(
     Ok(key == EffectDeliveryBinding::Bound(work.delivery_key()))
 }
 
-/// [`super::work::start`] inside a synchronous write closure.
+/// Mark leased work started and bind its delivery.
 pub(super) fn start_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     work: &ObservationWork,
@@ -432,7 +435,7 @@ fn persist_publications(
     Ok(())
 }
 
-/// [`super::work::finish`] inside a synchronous write closure.
+/// Settle started work with the observer's outcome.
 pub(super) fn finish_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     work: &ObservationWork,

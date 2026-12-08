@@ -266,7 +266,8 @@ fn reconcile_observer_in_write(
     )
 }
 
-/// [`super::sources::sync_configured`] inside a synchronous write closure.
+/// Reconcile the observers of the tenant whose MUC service is `muc_domain`.
+/// Observers of other tenants are left as they are.
 pub(super) fn sync_configured_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     muc_domain: &DomainPart,

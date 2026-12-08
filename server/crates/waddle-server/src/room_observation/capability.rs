@@ -103,7 +103,7 @@ mod tests {
     use crate::ingress::test_support::IngressFixture;
     use crate::ingress_uow::{
         initialize_room_observations, CanonicalMessageRepository, CapturedRoomSource,
-        EffectIntentRepository,
+        EffectIntentRepository, ObservationRepo, ObservationTx,
     };
 
     async fn fixture() -> (
@@ -150,48 +150,53 @@ mod tests {
         };
         let key = MessageKey::new();
         let now = Utc::now();
-        let mut tx = fixture.uow.begin().await.expect("seed");
-        CanonicalMessageRepository::record_message(
-            &mut tx,
-            key,
-            &SemanticDigest::from_storage(1, Sha256::digest(b"body").into()).expect("digest"),
-            None,
-        )
-        .await
-        .expect("canonical");
-        RoomObservationRepository::sync_configured(
-            &mut tx,
-            &subscription.room.domain().to_owned(),
-            &[observer],
-            now.timestamp_millis(),
-        )
-        .await
-        .expect("config");
-        EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
+        let (capture_room, capture_subscription) = (message, subscription.clone());
+        fixture
+            .uow
+            .write_command_default(move |write| {
+                let tx = write.transaction_mut();
+                CanonicalMessageRepository::record_message_in_write(
+                    tx,
+                    key,
+                    &SemanticDigest::from_storage(1, Sha256::digest(b"body").into())
+                        .expect("digest"),
+                    None,
+                )?;
+                RoomObservationRepository::sync_configured_in_write(
+                    tx,
+                    &capture_subscription.room.domain().to_owned(),
+                    &[observer],
+                    now.timestamp_millis(),
+                )?;
+                EffectIntentRepository::reconcile_in_write(
+                    tx,
+                    key,
+                    std::slice::from_ref(&intent),
+                    false,
+                )?;
+                RoomObservationRepository::capture_in_write(
+                    tx,
+                    CapturedRoomSource {
+                        key,
+                        room: &capture_subscription.room,
+                        message: &capture_room,
+                        sender: &sender,
+                        intents: &[intent],
+                        observed_at: now,
+                        correction_target: None,
+                    },
+                )?;
+                Ok(Settle::Commit(()))
+            })
             .await
-            .expect("intent");
-        RoomObservationRepository::capture(
-            &mut tx,
-            CapturedRoomSource {
-                key,
-                room: &subscription.room,
-                message: &message,
-                sender: &sender,
-                intents: &[intent],
-                observed_at: now,
-                correction_target: None,
-            },
-        )
-        .await
-        .expect("capture");
-        tx.commit().await.expect("seed commit");
-        let mut tx = fixture.uow.begin().await.expect("start");
-        let work = RoomObservationRepository::claim(&mut tx, &subscription, now.timestamp_millis())
+            .expect("seed");
+        let mut tx = ObservationTx::begin(&fixture.uow).await.expect("start");
+        let work = ObservationRepo::claim(&mut tx, &subscription, now.timestamp_millis())
             .await
             .expect("claim")
             .expect("work");
         assert!(
-            RoomObservationRepository::start(&mut tx, &work, now.timestamp_millis())
+            ObservationRepo::start(&mut tx, &work, now.timestamp_millis())
                 .await
                 .expect("start")
         );
