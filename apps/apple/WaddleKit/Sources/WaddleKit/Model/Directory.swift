@@ -9,12 +9,20 @@ public struct Space: Hashable, Sendable, Identifiable {
     public let serviceJID: BareJID?
     public let name: String
     public let summary: String?
+    /// The avatar the Space's owner published, only when it is on the account's own server.
+    public let avatarURL: URL?
+    public let bannerURL: URL?
 
-    public init(id: String, serviceJID: BareJID?, name: String, summary: String?) {
+    public init(
+        id: String, serviceJID: BareJID?, name: String, summary: String?,
+        avatarURL: URL? = nil, bannerURL: URL? = nil
+    ) {
         self.id = id
         self.serviceJID = serviceJID
         self.name = name
         self.summary = summary
+        self.avatarURL = avatarURL
+        self.bannerURL = bannerURL
     }
 }
 

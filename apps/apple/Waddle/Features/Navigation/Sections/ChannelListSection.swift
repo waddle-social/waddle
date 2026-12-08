@@ -35,7 +35,7 @@ struct ChannelListSection: View {
                 ServerHeading(domain: server.domain, own: false)
             }
             ForEach(server.groups) { group in
-                SpaceCategoryTitle(name: group.title, count: group.rooms.count)
+                SpaceCategoryTitle(name: group.title, count: group.rooms.count, avatarURL: group.space?.avatarURL)
                     .padding(.horizontal, Theme.Spacing.m)
                     .navigationListRow(top: Theme.Spacing.m)
                 ForEach(group.rooms) { room in

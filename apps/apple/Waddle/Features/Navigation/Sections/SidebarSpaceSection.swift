@@ -44,7 +44,7 @@ struct SidebarSpaceSection: View {
                             .font(.caption.weight(.semibold))
                             .frame(width: Theme.Spacing.m)
                             .accessibilityHidden(true)
-                        SpaceCategoryTitle(name: group.title, count: group.rooms.count)
+                        SpaceCategoryTitle(name: group.title, count: group.rooms.count, avatarURL: group.space?.avatarURL)
                         if !isExpanded {
                             activity
                         }
@@ -256,10 +256,11 @@ struct ServerHeading: View {
 struct SpaceCategoryTitle: View {
     let name: String
     let count: Int
+    var avatarURL: URL?
 
     var body: some View {
         HStack(spacing: Theme.Spacing.s) {
-            GeneratedTile(name: name, size: 18, radius: 5, fontSize: 11)
+            SpaceTile(name: name, avatarURL: avatarURL)
             Text(name)
                 .huddleText(Theme.Typography.sidebarSection)
                 .foregroundStyle(Theme.Colors.fg)
@@ -270,6 +271,30 @@ struct SpaceCategoryTitle: View {
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(Theme.Colors.fgMuted)
                 .monospacedDigit()
+        }
+    }
+}
+
+/// A Space's avatar when its owner published one, else its generated tile.
+struct SpaceTile: View {
+    let name: String
+    let avatarURL: URL?
+
+    var body: some View {
+        if let avatarURL {
+            RemoteImageDataView(url: avatarURL) { phase in
+                switch phase {
+                case let .success(data):
+                    AnimatedImageView(data: data, maxPixelSize: 72)
+                        .frame(width: 18, height: 18)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .accessibilityHidden(true)
+                case .failure, .empty:
+                    GeneratedTile(name: name, size: 18, radius: 5, fontSize: 11)
+                }
+            }
+        } else {
+            GeneratedTile(name: name, size: 18, radius: 5, fontSize: 11)
         }
     }
 }
