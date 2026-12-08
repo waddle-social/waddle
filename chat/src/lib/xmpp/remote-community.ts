@@ -12,6 +12,7 @@
 // parsed content records only whether such an item exists, and keeps no URL.
 
 import { canonicalDomain, canonicalRoomJid, parseSpaceNodeIri, type CommunityAddress } from "./remote-address";
+import { parseSpaceImages, spaceImagesDomain } from "./space-images";
 import { stanzaErrorContext } from "./stanza-error-context";
 import {
   buildIqXml,
@@ -83,13 +84,17 @@ interface RemoteSpaceRoom {
 }
 
 /**
- * A Space's content. Images are recorded only as present or absent: the
- * type has no field that could carry their URLs.
+ * A Space's content. An image URL is kept only when it is https on the
+ * Space's own server (see `spaceImagesDomain`); otherwise the image is
+ * recorded as present or absent.
  */
 export interface RemoteSpaceContent {
   rooms: RemoteSpaceRoom[];
   hasAvatar: boolean;
   hasBanner: boolean;
+  /** https URLs on the Space's own server, when it publishes them. */
+  avatarUrl?: string;
+  bannerUrl?: string;
   /** Items that are neither rooms nor images, which this client ignores. */
   otherItems: number;
 }
@@ -282,10 +287,13 @@ export async function describeCommunityAddress(
 }
 
 /** Parse a Space's `<items/>`, keeping rooms and the presence of images. */
-export function parseSpaceContent(doc: Document | Element): RemoteSpaceContent {
+export function parseSpaceContent(doc: Document | Element, serviceJid = ""): RemoteSpaceContent {
   const content: RemoteSpaceContent = { rooms: [], hasAvatar: false, hasBanner: false, otherItems: 0 };
   const items = firstElementNS(doc, NS_PUBSUB, "items");
   if (!items) return content;
+  const images = serviceJid ? parseSpaceImages(items, spaceImagesDomain(serviceJid)) : {};
+  if (images.avatarUrl) content.avatarUrl = images.avatarUrl;
+  if (images.bannerUrl) content.bannerUrl = images.bannerUrl;
   const seen = new Set<string>();
   for (const item of childElements(items, "item", NS_PUBSUB)) {
     const id = item.getAttribute("id") ?? "";
@@ -323,7 +331,7 @@ export async function fetchSpaceContent(xmpp: RawIqClient, serviceJid: string, n
     to: serviceJid,
     payload: { name: "pubsub", ns: NS_PUBSUB, children: [{ name: "items", attrs: { node } }] },
   });
-  return parseSpaceContent(await remoteIq(xmpp, xml, id, serviceJid, node));
+  return parseSpaceContent(await remoteIq(xmpp, xml, id, serviceJid, node), serviceJid);
 }
 
 /** The state and optional ID a `<subscribe/>` result reports. */
