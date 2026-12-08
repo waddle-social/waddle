@@ -42,7 +42,7 @@ waddle-xmpp-client-ffi = { path = "../../server/crates/waddle-xmpp-client-ffi" }
 waddle-xmpp-core = { path = "../../server/crates/waddle-xmpp-core" }
 # Call media: LiveKit (the SFU the server hands out join tokens for) with
 # libwebrtc's platform audio device for the microphone and speakers.
-livekit = { version = "0.12", default-features = false, features = ["tokio", "rustls-tls-native-roots"] }
+livekit = { version = "0.13", default-features = false, features = ["tokio", "rustls-tls-native-roots"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]

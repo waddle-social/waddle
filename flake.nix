@@ -394,16 +394,16 @@
           # points it at the unpacked copy instead. The tag is the
           # WEBRTC_TAG of the locked webrtc-sys-build, so bump the tag and
           # both hashes together whenever `cargo update` moves webrtc-sys.
-          webrtcTag = "webrtc-a545de4";
+          webrtcTag = "webrtc-a6e4448";
           webrtcArchive =
             {
               "x86_64-linux" = {
                 triple = "linux-x64-release";
-                hash = "sha256-Ls5zuacqLKzXPQxirDpBTiAvN4hcPI9J3dtDwUQ6wL0=";
+                hash = "sha256-8TK1dE3Fs9Ckpc9eBrgzGgpx/JVec5AcrLnwygJwMfo=";
               };
               "aarch64-linux" = {
                 triple = "linux-arm64-release";
-                hash = "sha256-6H3/cUIsXLFHD2zwDsxK1pZOdGxQOYMbcga5RrXRPF8=";
+                hash = "sha256-pk0vFOEl5RzreoVVJ0Ad8NP84hdyxn4q75Wv/wyuvfM=";
               };
             }
             .${pkgs.stdenv.hostPlatform.system};
