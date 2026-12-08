@@ -63,6 +63,27 @@ class UserPrefsTest {
     }
 
     @Test
+    fun `servers view defaults to together and round trips`() = runBlocking {
+        val prefs = newPrefs()
+        assertEquals(ServersView.TOGETHER, prefs.serversView.first())
+
+        prefs.setServersView(ServersView.ISOLATED)
+        prefs.setActiveServer("rawkode.chat")
+
+        assertEquals(ServersView.ISOLATED, prefs.serversView.first())
+        assertEquals("rawkode.chat", prefs.activeServer.first())
+    }
+
+    @Test
+    fun `an isolated list keeps a listed server, else own, else the first`() {
+        val domains = listOf("waddle.social", "rawkode.chat")
+        assertEquals("rawkode.chat", ServersView.shownServer("rawkode.chat", domains, "waddle.social"))
+        assertEquals("waddle.social", ServersView.shownServer("gone.example", domains, "waddle.social"))
+        assertEquals("a.example", ServersView.shownServer(null, listOf("a.example"), "waddle.social"))
+        assertEquals("waddle.social", ServersView.shownServer(null, emptyList(), "waddle.social"))
+    }
+
+    @Test
     fun `nothing stored and unknown values follow the system`() {
         assertEquals(ThemeMode.SYSTEM, ThemeMode.fromStorage("system"))
         assertEquals(ThemeMode.SYSTEM, ThemeMode.fromStorage(null))

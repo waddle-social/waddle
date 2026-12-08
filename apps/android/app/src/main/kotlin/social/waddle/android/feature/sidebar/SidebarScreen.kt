@@ -37,6 +37,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,9 +70,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.client.FollowedSpaceView
+import social.waddle.android.client.prefs.ServersView
 import social.waddle.android.feature.account.AccountSheet
 import social.waddle.android.feature.dm.DmListItem
 import social.waddle.android.feature.dm.DmListRow
@@ -108,6 +113,10 @@ internal data class SidebarState(
     val live: List<RoomActivity> = emptyList(),
     /** Spaces on other servers this account follows: their rooms group under them. */
     val followed: List<FollowedSpaceView> = emptyList(),
+    /** Every server's rooms in one list, or one server at a time. */
+    val serversView: ServersView = ServersView.TOGETHER,
+    /** The server an isolated list shows, when chosen. */
+    val activeServer: String? = null,
 )
 
 /** Where the sidebar sends the user. */
@@ -124,6 +133,8 @@ class SidebarActions(
     val onJoinHuddle: (RoomActivity) -> Unit = {},
     /** Opens the account switcher (the community header). */
     val onOpenAccounts: (() -> Unit)? = null,
+    /** Picks the server an isolated list shows. */
+    val onSelectServer: (String) -> Unit = {},
 )
 
 /**
@@ -143,6 +154,9 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
     val vcard by graph.sessionManager.profileStore.selfVcard.collectAsStateWithLifecycle()
     val connection by graph.sessionManager.connectionState.collectAsStateWithLifecycle()
     val followed by graph.sessionManager.followedSpaces.collectAsStateWithLifecycle()
+    val serversView by graph.userPrefs.serversView.collectAsStateWithLifecycle(ServersView.TOGETHER)
+    val activeServer by graph.userPrefs.activeServer.collectAsStateWithLifecycle(null)
+    val scope = rememberCoroutineScope()
     var showAccounts by rememberSaveable { mutableStateOf(false) }
     if (showAccounts) AccountSheet(onDismiss = { showAccounts = false })
     val jid = session?.jid?.let(::bareJidOf)
@@ -158,6 +172,8 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
             dms = dms,
             live = if (tab) homeSectionsOf(homeState.rooms).live else emptyList(),
             followed = followed,
+            serversView = serversView,
+            activeServer = activeServer,
         ),
         actions = SidebarActions(
             onOpenPage = actions.onOpenPage,
@@ -170,6 +186,7 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
             onOpenSettings = actions.onOpenSettings,
             onJoinHuddle = rememberHuddleJoiner(onJoined = { room -> actions.onOpenRoom(room.roomJid, room.name) }),
             onOpenAccounts = { showAccounts = true },
+            onSelectServer = { domain -> scope.launch { graph.userPrefs.setActiveServer(domain) } },
         ),
         current = current,
         tab = tab,
@@ -252,7 +269,7 @@ internal fun SidebarContent(
                     )
                 }
             }
-            roomSection(state.rooms.filter { match(it.name) }, state.followed, state.community, open, actions)
+            roomSection(state, state.rooms.filter { match(it.name) }, open, actions)
             dmSection(state.dms.filter { match(nameOf(it.row)) }, open, actions)
         }
         if (!tab) {
@@ -263,9 +280,8 @@ internal fun SidebarContent(
 }
 
 private fun LazyListScope.roomSection(
+    state: SidebarState,
     rooms: List<RoomActivity>,
-    followed: List<FollowedSpaceView>,
-    homeDomain: String,
     open: String?,
     actions: SidebarActions,
 ) {
@@ -281,8 +297,22 @@ private fun LazyListScope.roomSection(
         }
     }
     // The account's own rooms, then each other server and the Spaces that list its rooms.
-    val grouped = groupRooms(rooms, followed)
-    if (grouped.home.isNotEmpty() && homeDomain.isNotBlank()) {
+    val homeDomain = state.community
+    val grouped = groupRooms(rooms, state.followed)
+    val domains = listOf(homeDomain) + grouped.servers.map { it.domain }
+    val isolated = state.serversView == ServersView.ISOLATED && grouped.servers.isNotEmpty() && homeDomain.isNotBlank()
+    val shown = ServersView.shownServer(state.activeServer, domains, homeDomain)
+    if (isolated) {
+        item(key = "server:switcher") {
+            ServerSwitcher(
+                domains = domains,
+                shown = shown,
+                own = homeDomain,
+                onSelect = actions.onSelectServer,
+                modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.xs),
+            )
+        }
+    } else if (grouped.home.isNotEmpty() && homeDomain.isNotBlank()) {
         item(key = "server:own") {
             ServerHeader(
                 domain = homeDomain,
@@ -291,14 +321,16 @@ private fun LazyListScope.roomSection(
             )
         }
     }
-    roomRows(grouped.home, open, actions)
-    for (server in grouped.servers) {
-        item(key = "server:" + server.domain) {
-            ServerHeader(
-                domain = server.domain,
-                own = false,
-                modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.lg),
-            )
+    if (!isolated || shown == homeDomain) roomRows(grouped.home, open, actions)
+    for (server in grouped.servers.filter { !isolated || it.domain == shown }) {
+        if (!isolated) {
+            item(key = "server:" + server.domain) {
+                ServerHeader(
+                    domain = server.domain,
+                    own = false,
+                    modifier = Modifier.padding(horizontal = Waddle.space.xs).padding(top = Waddle.space.lg),
+                )
+            }
         }
         for (group in server.groups) {
             item(key = "group:" + group.id) {
@@ -309,6 +341,37 @@ private fun LazyListScope.roomSection(
                 )
             }
             roomRows(group.rooms, open, actions)
+        }
+    }
+}
+
+/** The shown server's heading as a menu of the listed servers, for the one-server-at-a-time list. */
+@Composable
+private fun ServerSwitcher(
+    domains: List<String>,
+    shown: String,
+    own: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        ServerHeader(
+            domain = shown,
+            own = shown == own,
+            modifier = Modifier.clickable { open = true },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (domain in domains) {
+                DropdownMenuItem(
+                    text = { Text(text = domain, style = Waddle.type.body, color = Waddle.colors.fg) },
+                    onClick = {
+                        open = false
+                        onSelect(domain)
+                    },
+                    modifier = Modifier.semantics { selected = domain == shown },
+                )
+            }
         }
     }
 }

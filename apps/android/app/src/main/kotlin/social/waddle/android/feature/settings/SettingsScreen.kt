@@ -25,10 +25,12 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerticalAlignBottom
 import androidx.compose.material.icons.outlined.VerticalAlignTop
@@ -67,6 +69,7 @@ import social.waddle.android.R
 import social.waddle.android.avatar.PeerAvatar
 import social.waddle.android.client.prefs.PushEndpointKind
 import social.waddle.android.client.prefs.ThemeMode
+import social.waddle.android.client.prefs.ServersView
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.push.PushStatus
 import social.waddle.android.theme.Waddle
@@ -117,6 +120,7 @@ fun SettingsScreen(
             onOpenCommunityUsers = onOpenCommunityUsers,
             onSetTheme = viewModel::setTheme,
             onSetTimelineDirection = viewModel::setTimelineDirection,
+            onSetServersView = viewModel::setServersView,
             onSetWallpaperColors = viewModel::setWallpaperColors,
             onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
             onSetMessageSoundsEnabled = viewModel::setMessageSoundsEnabled,
@@ -150,6 +154,7 @@ internal data class SettingsActions(
     val onUseFcm: () -> Unit = {},
     val onSetWallpaperColors: (Boolean) -> Unit = {},
     val onSetTimelineDirection: (TimelineDirection) -> Unit = {},
+    val onSetServersView: (ServersView) -> Unit = {},
 )
 
 /** Stateless settings surface: Huddle card groups on the screen ground. */
@@ -200,6 +205,9 @@ internal fun SettingsContent(
                     onCheckedChange = actions.onSetWallpaperColors,
                     toggleTestTag = SettingsScreenTestTags.WALLPAPER_COLORS_TOGGLE,
                 )
+            }
+            GroupedSection(title = stringResource(R.string.settings_navigation)) {
+                ServersViewSelector(selected = state.serversView, onSelect = actions.onSetServersView)
             }
             GroupedSection(title = stringResource(R.string.settings_notifications)) {
                 ToggleRow(
@@ -553,6 +561,50 @@ private fun TimelineDirectionSelector(selected: TimelineDirection, onSelect: (Ti
     }
 }
 
+/** All servers in one list, or one server at a time, with what the choice does. */
+@Composable
+private fun ServersViewSelector(selected: ServersView, onSelect: (ServersView) -> Unit) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(Waddle.space.sm),
+        modifier = Modifier.padding(Waddle.space.md),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Waddle.space.xxs)) {
+            Text(
+                text = stringResource(R.string.settings_servers_view),
+                style = Waddle.type.body,
+                color = Waddle.colors.fg,
+            )
+            Text(
+                text = stringResource(
+                    when (selected) {
+                        ServersView.TOGETHER -> R.string.settings_servers_view_together_detail
+                        ServersView.ISOLATED -> R.string.settings_servers_view_isolated_detail
+                    },
+                ),
+                style = Waddle.type.control.copy(fontWeight = null),
+                color = Waddle.colors.fgMuted,
+            )
+        }
+        SegmentedChoice(
+            options = listOf(
+                ChoiceOption(
+                    ServersView.TOGETHER,
+                    stringResource(R.string.settings_servers_view_together),
+                    Icons.Outlined.Dns,
+                ),
+                ChoiceOption(
+                    ServersView.ISOLATED,
+                    stringResource(R.string.settings_servers_view_isolated),
+                    Icons.Outlined.Storage,
+                ),
+            ),
+            selected = selected,
+            onSelect = onSelect,
+            modifier = Modifier.testTag(SettingsScreenTestTags.SERVERS_VIEW),
+        )
+    }
+}
+
 @Composable
 private fun ToggleRow(
     title: String,
@@ -586,6 +638,7 @@ object SettingsScreenTestTags {
     const val STAY_CONNECTED_TOGGLE = "settings-stay-connected-toggle"
     const val WALLPAPER_COLORS_TOGGLE = "settings-wallpaper-colors-toggle"
     const val TIMELINE_DIRECTION = "settings-timeline-direction"
+    const val SERVERS_VIEW = "settings-servers-view"
 }
 
 @Composable

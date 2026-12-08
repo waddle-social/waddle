@@ -19,6 +19,7 @@ import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.prefs.PushEndpointKind
 import social.waddle.android.client.prefs.ThemeMode
+import social.waddle.android.client.prefs.ServersView
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.push.PushStatus
@@ -34,6 +35,7 @@ data class SettingsUiState(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     /** Newest message at the bottom (chat) or the top (social). */
     val timelineDirection: TimelineDirection = TimelineDirection.CHAT,
+    val serversView: ServersView = ServersView.TOGETHER,
     val notificationsEnabled: Boolean = true,
     val messageSoundsEnabled: Boolean = true,
     val readReceiptsEnabled: Boolean = true,
@@ -156,9 +158,10 @@ class SettingsViewModel(
         combine(userPrefs.theme, userPrefs.wallpaperColors, userPrefs.timelineDirection, ::Triple),
         userPrefs.notificationsEnabled,
         userPrefs.messageSoundsEnabled,
-        userPrefs.readReceiptsEnabled,
-    ) { (session, names), appearance, notificationsEnabled, messageSoundsEnabled, readReceiptsEnabled ->
+        combine(userPrefs.readReceiptsEnabled, userPrefs.serversView, ::Pair),
+    ) { (session, names), appearance, notificationsEnabled, messageSoundsEnabled, receiptsAndView ->
         val (theme, wallpaperColors, timelineDirection) = appearance
+        val (readReceiptsEnabled, serversView) = receiptsAndView
         SettingsUiState(
             username = session?.username,
             displayName = names.nameOf(session?.jid),
@@ -166,6 +169,7 @@ class SettingsViewModel(
             avatarUrl = session?.avatarUrl,
             theme = theme,
             timelineDirection = timelineDirection,
+            serversView = serversView,
             notificationsEnabled = notificationsEnabled,
             messageSoundsEnabled = messageSoundsEnabled,
             readReceiptsEnabled = readReceiptsEnabled,
@@ -185,6 +189,10 @@ class SettingsViewModel(
 
     fun setTheme(mode: ThemeMode) {
         viewModelScope.launch { userPrefs.setTheme(mode) }
+    }
+
+    fun setServersView(view: ServersView) {
+        viewModelScope.launch { userPrefs.setServersView(view) }
     }
 
     fun setTimelineDirection(direction: TimelineDirection) {
