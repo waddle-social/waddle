@@ -200,6 +200,7 @@
 		21B9BAC1E5BCE50F534E3F14 /* ConversationToolbarLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 864C9DFCA1FF7A45C3BA11AD /* ConversationToolbarLayoutTests.swift */; };
 		21C63C0D1B0AAC30414042C6 /* RemoteServerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A871311370494C044C613BA /* RemoteServerSheet.swift */; };
 		21FA8832C73478FB9A43161D /* AdminSpaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D404A9D4843D4946D805FF /* AdminSpaceSheet.swift */; };
+		5A1C0DE2B9D34F7A8E6C1D02 /* AdminSpaceImagesSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1C0DE2B9D34F7A8E6C1D01 /* AdminSpaceImagesSection.swift */; };
 		2249B7B36FAA4F00143D870B /* ComposerFormattingBubbleContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 570D50F134E9BF6BC2721DDF /* ComposerFormattingBubbleContent.swift */; };
 		229C3BD35C2C2CDDCDCE6F87 /* OFL-bricolage-grotesque.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9048D2908092599D2D5A9825 /* OFL-bricolage-grotesque.txt */; };
 		22ADEBFF31BC738E7F5E5567 /* FFIXmppPort+Admin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E46B5A0FEAF7B3651DDA5BC0 /* FFIXmppPort+Admin.swift */; };
@@ -344,6 +345,7 @@
 		38A4956D5F272D5A709C5512 /* ComposerIconButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC7A59F57E3733FDBC2338D9 /* ComposerIconButton.swift */; };
 		38AE4281C3EEF348D3AEA4B2 /* FFIOutbound+Values.swift in Sources */ = {isa = PBXBuildFile; fileRef = 883F76BB4172D356990947A1 /* FFIOutbound+Values.swift */; };
 		3933C98840C4869A974B243E /* AdminSpaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D404A9D4843D4946D805FF /* AdminSpaceSheet.swift */; };
+		5A1C0DE2B9D34F7A8E6C1D03 /* AdminSpaceImagesSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1C0DE2B9D34F7A8E6C1D01 /* AdminSpaceImagesSection.swift */; };
 		3969C52801321874826F0EA8 /* RoomManagementSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9686E713C0F3912EE63F29 /* RoomManagementSnapshotTests.swift */; };
 		39A334574173EF578C4E2D45 /* Surfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = A681AA1E99DFA6786DF6F7BF /* Surfaces.swift */; };
 		39C387955122514D97C6723B /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = BC57272670658BD2403BA4E3 /* Localizable.strings */; };
@@ -353,6 +355,7 @@
 		3AAE2FED940AB23EA42E539D /* InboxRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFDFEB1DCF16FE1667D8DFC4 /* InboxRows.swift */; };
 		3AE54F891CDBEE4250D9D814 /* AttachmentVideoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 882C2C5C92E7230AFDABDBDA /* AttachmentVideoPlayer.swift */; };
 		3AFB0032BA2BCCA279EE2741 /* AdminSpaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D404A9D4843D4946D805FF /* AdminSpaceSheet.swift */; };
+		5A1C0DE2B9D34F7A8E6C1D04 /* AdminSpaceImagesSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1C0DE2B9D34F7A8E6C1D01 /* AdminSpaceImagesSection.swift */; };
 		3B1EE911B2225B880225E911 /* QuickSwitcherResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0EC3BBBD56E38C392A73A0 /* QuickSwitcherResults.swift */; };
 		3B6C45C81D55FB548C3CE02C /* MessageMediaCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3C7B2B4E6DB125573DB591 /* MessageMediaCard.swift */; };
 		3BB21FF5BA8850B99ECCB947 /* MessageSafetyScoresSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BF52D49E9087D0B27F5A109 /* MessageSafetyScoresSheet.swift */; };
@@ -2057,6 +2060,7 @@
 		B77EF83062F6AD53EB3E0377 /* AnimatedImageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedImageView.swift; sourceTree = "<group>"; };
 		B7B2C36A84AB38389875BEC1 /* MessageGallerySnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageGallerySnapshotTests.swift; sourceTree = "<group>"; };
 		B7D404A9D4843D4946D805FF /* AdminSpaceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminSpaceSheet.swift; sourceTree = "<group>"; };
+		5A1C0DE2B9D34F7A8E6C1D01 /* AdminSpaceImagesSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminSpaceImagesSection.swift; sourceTree = "<group>"; };
 		B7E77319C1215E1A2D3DE343 /* TimelineLiveChunk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineLiveChunk.swift; sourceTree = "<group>"; };
 		B85879D67EF49761A46A414D /* MessageAccessibilityText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageAccessibilityText.swift; sourceTree = "<group>"; };
 		B8CBB5DA6584DB641E831C1A /* WaddleKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WaddleKit; path = WaddleKit; sourceTree = SOURCE_ROOT; };
@@ -2794,6 +2798,7 @@
 				8B2FA8E057693171DB96E6FF /* AdminSpaceFilter.swift */,
 				06527FE40737212DA821400F /* AdminSpaceRow.swift */,
 				B7D404A9D4843D4946D805FF /* AdminSpaceSheet.swift */,
+				5A1C0DE2B9D34F7A8E6C1D01 /* AdminSpaceImagesSection.swift */,
 				490F63B9770395CF3F4815DE /* AdminUserRow.swift */,
 				05A4701A3A1BB24DC5BDC9BF /* AdminView.swift */,
 			);
@@ -3820,6 +3825,7 @@
 				00157AED2CA56509AB6195A1 /* AdminSpaceFilter.swift in Sources */,
 				7F71BD4A95C45D3C1FC34F5D /* AdminSpaceRow.swift in Sources */,
 				3933C98840C4869A974B243E /* AdminSpaceSheet.swift in Sources */,
+				5A1C0DE2B9D34F7A8E6C1D03 /* AdminSpaceImagesSection.swift in Sources */,
 				8C3665D66FBCCDA5DC391297 /* AdminUserRow.swift in Sources */,
 				802554785F689417C3ED30DC /* AdminView.swift in Sources */,
 				5FF74D9CAA9E5256B21392AA /* AnimatedImageDecoder.swift in Sources */,
@@ -4276,6 +4282,7 @@
 				CE5AC113BABD210F66E4EA30 /* AdminSpaceFilter.swift in Sources */,
 				C516962FA3BE7E29A2A94F47 /* AdminSpaceRow.swift in Sources */,
 				21FA8832C73478FB9A43161D /* AdminSpaceSheet.swift in Sources */,
+				5A1C0DE2B9D34F7A8E6C1D02 /* AdminSpaceImagesSection.swift in Sources */,
 				0411EA9B362CCF625F18D576 /* AdminUserRow.swift in Sources */,
 				2C2D092DBF35B900AAF27585 /* AdminView.swift in Sources */,
 				0A36B02E91A11B7B7E18B5EC /* AnimatedImageDecoder.swift in Sources */,
@@ -4859,6 +4866,7 @@
 				B1AB56268ED39121AD088564 /* AdminSpaceFilter.swift in Sources */,
 				8D479E5D6FF48C2845B5E610 /* AdminSpaceRow.swift in Sources */,
 				3AFB0032BA2BCCA279EE2741 /* AdminSpaceSheet.swift in Sources */,
+				5A1C0DE2B9D34F7A8E6C1D04 /* AdminSpaceImagesSection.swift in Sources */,
 				68AAACB6373159D0FEEECC1F /* AdminUserRow.swift in Sources */,
 				353717E9E3E485089D172673 /* AdminView.swift in Sources */,
 				AEAC3248473A2F45ED84CB7D /* AnimatedImageDecoder.swift in Sources */,
