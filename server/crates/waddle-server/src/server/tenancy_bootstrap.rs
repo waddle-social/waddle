@@ -51,6 +51,10 @@ pub struct TenantManifestSpec {
     /// GIF search; clients fall back to the tenant's server when unset.
     #[serde(default, alias = "gif_proxy_origin")]
     pub gif_proxy_origin: Option<String>,
+    /// The name this tenant's server goes by, advertised as its XEP-0030
+    /// disco#info identity name; clients show the domain alone when unset.
+    #[serde(default, alias = "display_name")]
+    pub display_name: Option<String>,
     /// Federation between this tenant and other tenants of the same server.
     #[serde(default)]
     pub federation: TenantFederationSpec,

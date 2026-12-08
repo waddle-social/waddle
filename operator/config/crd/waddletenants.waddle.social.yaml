@@ -299,6 +299,17 @@ spec:
                 - Retain
                 - Purge
                 type: string
+              displayName:
+                description: |-
+                  Name this tenant's server goes by, advertised as the identity name in
+                  its XEP-0030 disco#info answer. Clients show it above the domain;
+                  unset, they show the domain alone.
+                maxLength: 64
+                minLength: 1
+                nullable: true
+                type: string
+                x-kubernetes-validations:
+                - rule: self.matches('^[^\\x00-\\x1f\\x7f]+$')
               extensions:
                 description: |-
                   Optional per-tenant extension and inference provider allowlists. Projected but not

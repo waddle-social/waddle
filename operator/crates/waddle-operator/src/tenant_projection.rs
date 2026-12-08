@@ -62,6 +62,9 @@ pub struct TenantProjectionSpec {
     /// Web app origin whose `/api/giphy` proxy serves this tenant's GIF search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif_proxy_origin: Option<String>,
+    /// Name the tenant's server goes by in its disco#info identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Federation settings. Trusted homes name remote domains; they are not claims,
     /// so listing one never conflicts with a tenant's claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +114,7 @@ impl TenantProjectionSpec {
                 .unwrap_or_default(),
             cors_origins: wt.spec.cors_origins.clone(),
             gif_proxy_origin: wt.spec.gif_proxy_origin.clone(),
+            display_name: wt.spec.display_name.clone(),
             federation: wt.spec.federation.clone(),
             rooms: wt.spec.rooms.clone(),
             quotas: wt.spec.quotas.clone(),

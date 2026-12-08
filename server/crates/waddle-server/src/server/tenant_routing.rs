@@ -81,6 +81,10 @@ pub struct ResolvedTenant {
     /// GIF search (manifest `gifProxyOrigin`, or `WADDLE_GIF_PROXY_ORIGIN`
     /// for the default tenant). Advertised in `/api/auth/session`.
     pub gif_proxy_origin: Option<Origin>,
+    /// The name the tenant's server goes by (manifest `displayName`), its
+    /// XEP-0030 disco#info identity name; none for the default tenant of a
+    /// manifest-less deployment.
+    pub display_name: Option<String>,
     /// The resource limits this tenant's manifest sets (`quotas`); the
     /// default tenant of a single-tenant deployment has none.
     pub quotas: TenantQuotas,
@@ -91,6 +95,14 @@ pub struct ResolvedTenant {
     /// `rooms` list, so it has accounts and JIDs but runs no MUC or Spaces
     /// service. Its `muc_domain` and `spaces_jid` name withheld domains.
     pub identity_only: bool,
+}
+
+/// A manifest `displayName` as the server advertises it: trimmed, at most 64
+/// characters, and none when empty or carrying a control character.
+fn server_display_name(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .map(|name| name.chars().take(64).collect())
 }
 
 impl ResolvedTenant {
@@ -122,6 +134,7 @@ impl ResolvedTenant {
             admins,
             cors_origins: Vec::new(),
             gif_proxy_origin: None,
+            display_name: None,
             quotas: TenantQuotas::default(),
             calls: waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             identity_only: false,
@@ -454,6 +467,7 @@ impl TenantRoutingTable {
             tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
             tenant.calls = calls_policy_from_spec(spec.calls.as_ref()).unwrap_or_default();
             tenant.identity_only = spec.rooms.as_ref().is_some_and(Vec::is_empty);
+            tenant.display_name = server_display_name(spec.display_name.as_deref());
         }
         tenant
     }
@@ -1111,6 +1125,8 @@ impl TenantHostResolver {
             }
         }
 
+        let display_name = server_display_name(spec.display_name.as_deref());
+
         let gif_proxy_origin = spec
             .gif_proxy_origin
             .as_deref()
@@ -1188,6 +1204,7 @@ impl TenantHostResolver {
                     admins: admins.clone(),
                     cors_origins: cors_origins.clone(),
                     gif_proxy_origin: gif_proxy_origin.clone(),
+                    display_name: display_name.clone(),
                     quotas,
                     calls,
                     identity_only: declared_rooms
@@ -2314,4 +2331,24 @@ pub fn served_tenants_of_resolver(
         resolver,
         cache: RwLock::new(None),
     }))
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use super::server_display_name;
+
+    #[test]
+    fn display_name_is_trimmed_and_bounded() {
+        assert_eq!(server_display_name(None), None);
+        assert_eq!(server_display_name(Some("  ")), None);
+        assert_eq!(server_display_name(Some("bad\nname")), None);
+        assert_eq!(
+            server_display_name(Some(" Rawkode Chat ")).as_deref(),
+            Some("Rawkode Chat")
+        );
+        assert_eq!(
+            server_display_name(Some(&"x".repeat(80))).map(|n| n.len()),
+            Some(64)
+        );
+    }
 }
