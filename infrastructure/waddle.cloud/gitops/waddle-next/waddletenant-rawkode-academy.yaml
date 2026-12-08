@@ -12,6 +12,7 @@ spec:
   # the server is reached at xmpp.rawkode.academy and the web client is
   # waddle.chat.
   tenantId: rawkode.academy
+  displayName: Rawkode Academy
   placementMode: SharedPool
   deletionPolicy: Retain
   admins:

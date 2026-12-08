@@ -31,6 +31,7 @@
     "https://waddle.chat"
   ],
   "gifProxyOrigin": "https://waddle.chat",
+  "displayName": "Waddle",
   "rooms": [
     {
       "id": "chat",

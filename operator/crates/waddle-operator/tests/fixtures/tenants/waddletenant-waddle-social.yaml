@@ -9,6 +9,7 @@ spec:
   serverRef:
     name: waddle
   tenantId: waddle.social
+  displayName: Waddle
   # Mounted read-only at /etc/waddle/tenant-secrets/waddle.social/, one file
   # per key (waddle-social-tenant-secrets-external-secret.yaml).
   secretRef:

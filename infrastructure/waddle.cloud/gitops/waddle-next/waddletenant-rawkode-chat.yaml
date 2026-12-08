@@ -11,6 +11,7 @@ spec:
   # XMPP domain: users are user@rawkode.chat; the server is reached at
   # waddle.rawkode.chat and the web client is served from rawkode.chat.
   tenantId: rawkode.chat
+  displayName: Rawkode Chat
   placementMode: SharedPool
   # Keep the OpenFGA store and server data if this WaddleTenant is deleted;
   # re-creating the tenantId then needs waddle.social/adopt-retained-data.
