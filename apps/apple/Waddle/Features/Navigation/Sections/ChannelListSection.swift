@@ -24,6 +24,7 @@ struct ChannelListSection: View {
         }
         if isolated {
             ServerSwitcher(domains: domains, shown: shown, own: own)
+            ElsewhereLine(count: SidebarRoomGroups(session: session).unreadElsewhere(shown: shown, own: own))
         } else if !homeChannels.isEmpty && !servers.isEmpty {
             ServerHeading(domain: own, own: true)
         }

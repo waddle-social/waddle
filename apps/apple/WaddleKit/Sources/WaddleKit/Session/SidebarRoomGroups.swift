@@ -115,6 +115,16 @@ public struct SidebarRoomGroups: Sendable {
     /// The other servers the account has rooms on, by domain.
     public let servers: [Server]
 
+    /// Unread messages on every server but `shown`, for the one-server-at-a-time
+    /// view's "elsewhere" line: the account's own server counts when it is not
+    /// the one shown.
+    public func unreadElsewhere(shown: String, own: String) -> Int {
+        let home = shown == own ? 0 : groups.reduce(0) { $0 + $1.activity.unread }
+        let others = servers.filter { $0.domain != shown }
+            .reduce(0) { $0 + $1.groups.reduce(0) { $0 + $1.activity.unread } }
+        return home + others
+    }
+
     /// The sidebar's label follows the selected room's space when it has one.
     @MainActor
     public static func communityName(for conversation: ConversationID?, in directory: DirectoryStore) -> String {

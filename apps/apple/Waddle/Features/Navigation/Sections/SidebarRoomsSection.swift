@@ -46,6 +46,7 @@ struct SidebarRoomsSection: View {
         let shown = SidebarRoomGroups.shownServer(stored: app.preferences.activeServer, domains: domains, own: own)
         if isolated {
             ServerSwitcher(domains: domains, shown: shown, own: own)
+            ElsewhereLine(count: grouped.unreadElsewhere(shown: shown, own: own))
         } else if !groups.isEmpty {
             ServerHeading(domain: own, own: true)
         }
