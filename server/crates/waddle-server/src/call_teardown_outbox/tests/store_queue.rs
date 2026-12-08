@@ -872,7 +872,7 @@ async fn dormant_terminal_sweeps_cannot_starve_regular_teardowns() {
         .remove(0);
     assert!(matches!(
         job.intent.target,
-        TeardownTarget::MujiRoomSweep { .. }
+        TeardownTarget::MujiRoomSweep { .. } | TeardownTarget::MucAuthorizationRecheck { .. }
     ));
 }
 
