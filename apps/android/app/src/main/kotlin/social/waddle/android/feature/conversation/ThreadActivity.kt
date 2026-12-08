@@ -59,6 +59,33 @@ fun threadAttentionOf(
     return out
 }
 
+/**
+ * Mentions that arrived while the app was offline are in no live counter, but
+ * the archive catch-up loads them as thread replies and the server inbox
+ * counts them unread. So a thread with [ThreadAttention.unread] replies holds
+ * at most that many unread mentions: those among its newest `unread` loaded
+ * replies. Never fewer than the live count, never more than unread.
+ */
+fun withArchivedMentions(
+    attention: Map<String, ThreadAttention>,
+    items: List<TimelineItem>,
+    selfBareJid: String?,
+): Map<String, ThreadAttention> {
+    if (attention.values.none { it.unread > 0 }) return attention
+    val repliesByThread = HashMap<String, MutableList<TimelineItem>>()
+    items.forEach { item ->
+        val thread = item.threadId ?: return@forEach
+        if (item.hasCallThread || thread in item.identityIds || thread !in attention) return@forEach
+        repliesByThread.getOrPut(thread) { mutableListOf() } += item
+    }
+    return attention.mapValues { (thread, current) ->
+        if (current.unread <= 0) return@mapValues current
+        val newest = repliesByThread[thread].orEmpty().sortedBy(::sentAtOf).takeLast(current.unread)
+        val archived = newest.count { mentionsReader(it, selfBareJid) }
+        current.copy(mentions = maxOf(current.mentions, minOf(archived, current.unread)))
+    }
+}
+
 /** The newest loaded reply in a thread, as the reply card quotes it. */
 @Immutable
 data class LatestReply(val author: String, val snippet: ReplySnippet, val sentAt: Instant)

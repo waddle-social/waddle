@@ -244,4 +244,26 @@ class ThreadActivityTest {
         assertNull(attention["t2"])
         assertNull(attention["t3"])
     }
+
+    @Test
+    fun `a mention that arrived offline counts from the newest unread replies`() {
+        fun reply(id: String, at: String, mention: Boolean) = itemOf(
+            testMessage(
+                id = id, stanzaId = id, stanzaIdBy = room, from = "$room/bob", body = "hi",
+                messageType = "groupchat", isMuc = true, thread = "t1", timestamp = at,
+                broadcastMention = if (mention) "all" else null,
+            ),
+        )
+        val items = listOf(
+            reply("old", "2026-12-08T10:00:00Z", mention = true),
+            reply("new1", "2026-12-08T11:00:00Z", mention = false),
+            reply("new2", "2026-12-08T12:00:00Z", mention = true),
+        )
+
+        val attention = withArchivedMentions(mapOf("t1" to ThreadAttention(unread = 2)), items, "me@waddle.test")
+
+        // Only the two newest replies are unread, so the old mention is not counted.
+        assertEquals(1, attention["t1"]?.mentions)
+        assertEquals(mapOf("t1" to ThreadAttention()), withArchivedMentions(mapOf("t1" to ThreadAttention()), items, null))
+    }
 }

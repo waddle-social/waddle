@@ -227,6 +227,11 @@ open class ConversationViewModel(
         ) { items, unconfirmed, load, chrome ->
             val pins = chrome.pins
             val names = chrome.names
+            val attention = if (threadId == null) {
+                withArchivedMentions(chrome.attention, items, selfBareJid)
+            } else {
+                emptyMap()
+            }
             val newestFirst = chrome.direction == TimelineDirection.SOCIAL
             ConversationUiState(
                 entries = feedEntriesOf(
@@ -241,7 +246,7 @@ open class ConversationViewModel(
                         newestHistoryLoaded = load.newestLoaded,
                         newestFirst = newestFirst,
                         names = names,
-                        threadAttention = chrome.attention,
+                        threadAttention = attention,
                     ),
                 ),
                 newestFirst = newestFirst,
@@ -252,11 +257,11 @@ open class ConversationViewModel(
                 canPin = io.canPin,
                 canModerate = chrome.moderate,
                 threads = if (threadId == null) {
-                    threadSummariesOf(items, chrome.attention) { authorNameOf(it, names, isGroupchat) }
+                    threadSummariesOf(items, attention) { authorNameOf(it, names, isGroupchat) }
                 } else {
                     emptyList()
                 },
-                threadAttention = if (threadId == null) chrome.attention else emptyMap(),
+                threadAttention = attention,
             )
         }.flowOn(feedDispatcher).stateIn(
             viewModelScope,

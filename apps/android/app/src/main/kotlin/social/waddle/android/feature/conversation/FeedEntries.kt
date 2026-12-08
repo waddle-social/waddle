@@ -227,7 +227,7 @@ private fun continuesGroup(previous: Placed, row: ConversationRow, authorKey: St
         authorKey == previous.authorKey &&
         Duration.between(previous.entry.sentAt, sentAt).abs() < GROUP_WINDOW
 
-private fun mentionsReader(item: TimelineItem, selfBareJid: String?): Boolean =
+internal fun mentionsReader(item: TimelineItem, selfBareJid: String?): Boolean =
     !item.isMine &&
         messageMentionsBareJid(
             broadcastMention = item.source.broadcastMention,
