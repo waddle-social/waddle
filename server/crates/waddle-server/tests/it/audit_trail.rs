@@ -483,8 +483,8 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             ParticipantLeaveReason::Left
         )
         .await
-        .expect("old leave"),
-        ParticipantObservation::Duplicate
+        .expect("old leave must not clear the joined successor"),
+        ParticipantObservation::Stale
     );
     tx.commit().await.expect("commit replacement");
     assert_eq!(trail.read_call_lifecycle(20).await.expect("read").len(), 3);
@@ -571,28 +571,43 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
     )
     .await
     .expect("repair lost join");
-    // Provider timestamps are whole seconds; even a reconciliation at 5001
-    // must allow the exact 5-second leave rather than treating it as older.
+    // Provider time and local acceptance time are distinct. A stable
+    // snapshot at local 5001 has no provider timestamp; its exact leave
+    // from the provider's earlier clock must still be accepted.
     assert_eq!(
         AuditTrailStore::observe_participant_leave(
             &mut tx,
             &binding,
             &identity,
-            &observation("PA_third", 5),
+            &observation("PA_third", 4),
             5002,
             actor.clone(),
             ParticipantLeaveReason::Left
         )
         .await
-        .expect("same-second leave"),
+        .expect("exact leave with provider clock behind local receipt"),
         ParticipantObservation::Applied
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &binding,
+            &identity,
+            &observation("PA_third", 4),
+            5002,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("exact departure retry with no successor"),
+        ParticipantObservation::Duplicate
     );
     assert_eq!(
         AuditTrailStore::observe_participant_join(
             &mut tx,
             &binding,
             &identity,
-            &observation("PA_delayed_again", 4),
+            &observation("PA_delayed_again", 3),
             5003,
             actor.clone()
         )
@@ -639,14 +654,85 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .await
         .expect("intent");
     let mut tx = db.begin_immediate().await.expect("begin");
+    assert!(!AuditTrailStore::mark_participant_removal(
+        &mut tx, &binding, &intent_id, &identity, &fourth
+    )
+    .await
+    .expect("queued job alone does not authorize attribution"));
+    // This focused store test supplies the durable reservation fixture
+    // that CallBindingAuthority would normally establish before the RPC.
+    tx.execute(
+        "UPDATE call_sfu_bindings SET provider_operation_token=?, provider_operation_key=?, provider_operation_identity=?, provider_retry_after_ms=10000, provider_operation_attempt=1 WHERE binding_id=?",
+        waddle_server::db_params![Uuid::new_v4().to_string(), intent_id.as_str(), identity.as_jid().as_str(), binding.id.to_string()],
+    ).await.expect("exact participant operation reservation");
     assert!(AuditTrailStore::mark_participant_removal(
         &mut tx, &binding, &intent_id, &identity, &fourth
     )
     .await
     .expect("mark exact removal"));
-    AuditTrailStore::finish_participant_removal(&mut tx, &binding, &intent_id, 6500, actor.clone())
+    let marked = AuditTrailStore::participant_snapshot(&mut tx, &binding)
         .await
-        .expect("confirm exact removal");
+        .expect("marked exact removal");
+    AuditTrailStore::clear_participant_removal(&mut tx, binding.id, &intent_id)
+        .await
+        .expect("do not discard live uncertainty");
+    AuditTrailStore::clear_unowned_participant_removals(&mut tx, binding.id)
+        .await
+        .expect("orphan cleanup retains owned marker");
+    assert_eq!(
+        AuditTrailStore::participant_snapshot(&mut tx, &binding)
+            .await
+            .expect("snapshot"),
+        marked
+    );
+    AuditTrailStore::finish_participant_removal(&mut tx, &binding, &intent_id, 9500, actor.clone())
+        .await
+        .expect("confirm exact removal while claim is owned");
+    assert!(AuditTrailStore::is_departed_exact_participant(
+        &mut tx, &binding, &intent_id, &identity, &fourth
+    )
+    .await
+    .expect("exact eligible cleanup may target an already recorded departure"));
+    assert!(!AuditTrailStore::is_departed_exact_participant(
+        &mut tx, &binding, &intent_id, &identity, &second
+    )
+    .await
+    .expect("cleanup for another SID is not authorized by this intent"));
+
+    tx.execute(
+        "UPDATE call_sfu_bindings SET provider_operation_token=NULL, provider_operation_key=NULL, provider_operation_identity=NULL, provider_retry_after_ms=0, provider_operation_attempt=0 WHERE binding_id=?",
+        waddle_server::db_params![binding.id.to_string()],
+    ).await.expect("release fixture reservation");
+    tx.commit().await.expect("commit confirmed removal");
+    let records = trail.read_call_lifecycle(20).await.expect("read");
+    assert_eq!(records.len(), 8);
+    assert!(matches!(
+        records[0].event(),
+        CallAuditEvent::ParticipantLeft {
+            reason: ParticipantLeaveReason::Removed,
+            ..
+        }
+    ));
+    // The provider's 7-second event is newer than its own 6-second
+    // watermark, irrespective of the 9500 local removal receipt.
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &observation("PA_next_provider_event", 7),
+            9501,
+            actor.clone()
+        )
+        .await
+        .expect("provider clock not poisoned by local RPC completion"),
+        ParticipantObservation::Applied
+    );
+    tx.rollback()
+        .await
+        .expect("rollback independent clock test");
+    let mut tx = db.begin_immediate().await.expect("begin");
     let fifth = observation("PA_fifth", 6);
     let before_ambiguous = AuditTrailStore::participant_snapshot(&mut tx, &binding)
         .await
@@ -657,7 +743,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &binding,
             &identity,
             &fifth,
-            6501,
+            9501,
             actor.clone()
         )
         .await
@@ -674,7 +760,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &binding,
             &identity,
             &timeless_fifth,
-            6501,
+            9501,
             actor.clone()
         )
         .await
@@ -698,7 +784,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         foreign: 0,
     };
     AuditTrailStore::reconcile_participants(
-        &mut tx, &binding, &snapshot, &room_sid, &occupancy, 6501,
+        &mut tx, &binding, &snapshot, &room_sid, &occupancy, 9501,
     )
     .await
     .expect("provider confirms new SID");
@@ -708,7 +794,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &binding,
             &identity,
             &fourth,
-            6502,
+            9502,
             actor.clone()
         )
         .await
@@ -719,7 +805,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
     assert_eq!(trail.read_call_lifecycle(20).await.expect("read").len(), 9);
 
     let mut tx = db.begin_immediate().await.expect("begin");
-    let refreshed = CallBindingStore::admit_existing(&mut tx, &call, 6503)
+    let refreshed = CallBindingStore::admit_existing(&mut tx, &call, 9503)
         .await
         .expect("refresh")
         .expect("binding");
@@ -736,11 +822,42 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &refreshed,
             &identity,
             &observation("PA_fifth", 6),
-            6504,
+            9504,
             actor.clone()
         )
         .await
         .expect("superseded exact SID"),
+        ParticipantObservation::Stale
+    );
+    // The historical exact live participant may still depart, but once
+    // tombstoned a duplicate receipt no longer owns projection cleanup:
+    // a newer generation has already been authorized even before joining.
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &refreshed,
+            &identity,
+            &fifth,
+            9504,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("historical exact live leave is still auditable"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &refreshed,
+            &identity,
+            &fifth,
+            9504,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("superseded tombstone does not retry projection cleanup"),
         ParticipantObservation::Stale
     );
     assert_eq!(
@@ -758,7 +875,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
     );
     let sixth = ObservedCallSids {
         media_generation: replacement_admission.generation,
-        ..observation("PA_sixth", 6)
+        ..observation("PA_sixth", 2)
     };
     assert_eq!(
         AuditTrailStore::observe_participant_join(
@@ -766,20 +883,23 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &refreshed,
             &identity,
             &sixth,
-            6505,
+            9505,
             actor.clone()
         )
         .await
-        .expect("fresh authorized generation within same second"),
+        .expect("fresh authorized generation uses its own provider clock"),
         ParticipantObservation::Applied
     );
     tx.commit().await.expect("commit replacement admission");
     assert_eq!(trail.read_call_lifecycle(20).await.expect("read").len(), 11);
 
-    // An exact stable provider sample can recover a historical authorized
-    // generation for removal, but cannot displace newer joined evidence or
-    // override a changed durable snapshot while the provider probe was out.
-    let historical = observation("PA_historical", 7);
+    // The complete stable provider sample proves which exact historical
+    // admitted generation is connected; no signaling projection is
+    // authorized, and stale or unknown snapshot evidence remains fenced.
+    let historical = ObservedCallSids {
+        observed_event_at: None,
+        ..observation("PA_historical", 7)
+    };
     let mut tx = db.begin_immediate().await.expect("begin");
     let before = AuditTrailStore::participant_snapshot(&mut tx, &refreshed)
         .await
@@ -791,11 +911,11 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &before,
             &identity,
             &historical,
-            7000
+            10000
         )
         .await
-        .expect("active successor preserved"),
-        ParticipantObservation::Stale
+        .expect("exact stable media sample replaces disproven durable SID"),
+        ParticipantObservation::Applied
     );
     assert_eq!(
         AuditTrailStore::observe_participant_leave(
@@ -803,13 +923,13 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &refreshed,
             &identity,
             &sixth,
-            7001,
+            10001,
             actor.clone(),
             ParticipantLeaveReason::Left
         )
         .await
-        .expect("successor departs"),
-        ParticipantObservation::Applied
+        .expect("late old tombstone cannot clear current participant"),
+        ParticipantObservation::Stale
     );
     assert_eq!(
         AuditTrailStore::recover_participant_for_removal(
@@ -818,7 +938,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             &before,
             &identity,
             &historical,
-            7002
+            10002
         )
         .await
         .expect("changed snapshot fenced"),
@@ -829,40 +949,135 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .expect("new snapshot");
     assert_eq!(
         AuditTrailStore::recover_participant_for_removal(
-            &mut tx, &refreshed, &fresh, &identity, &fifth, 7003
+            &mut tx, &refreshed, &fresh, &identity, &fifth, 10003
         )
         .await
         .expect("historical tombstone preserved"),
         ParticipantObservation::Stale
     );
+    let unknown = ObservedCallSids {
+        media_generation: Some(OccupancySessionGeneration::mint()),
+        ..observation("PA_unadmitted", 7)
+    };
     assert_eq!(
         AuditTrailStore::recover_participant_for_removal(
-            &mut tx,
-            &refreshed,
-            &fresh,
-            &identity,
-            &historical,
-            7004
+            &mut tx, &refreshed, &fresh, &identity, &unknown, 10004
         )
         .await
-        .expect("exact historical generation"),
-        ParticipantObservation::Applied
+        .expect("provider sample cannot authorize unknown generation"),
+        ParticipantObservation::MissingAdmission
     );
     tx.commit().await.expect("commit historical recovery");
     assert_eq!(trail.read_call_lifecycle(20).await.expect("read").len(), 13);
 
+    // A known no-op settles only its own exact marker. A terminal queue
+    // job cannot create fresh attribution; terminal cleanup uses its actual
+    // departure reason even when former removal jobs existed.
+    let historical_intent = CallTeardownIntentLite {
+        call_id: call.clone(),
+        binding_id: Some(binding.id),
+        target: TeardownTargetLite::DisplacedParticipant {
+            identity: identity.clone(),
+            participant_sid: historical.participant_sid.clone(),
+        },
+        generation: None,
+        room_sid: historical.room_sid.clone(),
+        occupant_session: historical.media_generation,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let historical_intent_id = CallTeardownOutboxStore::try_new(db.clone())
+        .await
+        .expect("outbox")
+        .enqueue(historical_intent.into())
+        .await
+        .expect("intent");
+    let mut tx = db.begin_immediate().await.expect("begin");
+    tx.execute(
+        "UPDATE call_sfu_bindings SET provider_operation_token=?, provider_operation_key=?, provider_operation_identity=?, provider_retry_after_ms=12000, provider_operation_attempt=1 WHERE binding_id=?",
+        waddle_server::db_params![Uuid::new_v4().to_string(), historical_intent_id.as_str(), identity.as_jid().as_str(), binding.id.to_string()],
+    ).await.expect("durable operation fixture");
+    let before_mark = AuditTrailStore::participant_snapshot(&mut tx, &refreshed)
+        .await
+        .expect("before mark");
+    assert!(AuditTrailStore::mark_participant_removal(
+        &mut tx,
+        &refreshed,
+        &historical_intent_id,
+        &identity,
+        &historical
+    )
+    .await
+    .expect("eligible exact job"));
+    // Clearing an unrelated intent is never another intent's settlement.
+    AuditTrailStore::clear_participant_removal(&mut tx, binding.id, &intent_id)
+        .await
+        .expect("unrelated intent");
+    assert_ne!(
+        AuditTrailStore::participant_snapshot(&mut tx, &refreshed)
+            .await
+            .expect("marked"),
+        before_mark
+    );
+    // Model the durable boundary where a queue row has already become
+    // terminal but its earlier uncertainty reservation is still present.
+    // No new marker may be created, and the earlier marker remains until
+    // the exact operation is definitively settled.
+    let still_owned = AuditTrailStore::participant_snapshot(&mut tx, &refreshed)
+        .await
+        .expect("owned marker");
+    tx.execute(
+        "UPDATE call_teardown_outbox SET status='done' WHERE intent_id=?",
+        waddle_server::db_params![historical_intent_id.as_str()],
+    )
+    .await
+    .expect("terminal job fixture");
+    assert!(!AuditTrailStore::mark_participant_removal(
+        &mut tx,
+        &refreshed,
+        &historical_intent_id,
+        &identity,
+        &historical
+    )
+    .await
+    .expect("terminal outbox job cannot mark a participant"));
+    AuditTrailStore::clear_participant_removal(&mut tx, binding.id, &historical_intent_id)
+        .await
+        .expect("terminal row alone does not discard live uncertainty");
+    assert_eq!(
+        AuditTrailStore::participant_snapshot(&mut tx, &refreshed)
+            .await
+            .expect("snapshot"),
+        still_owned
+    );
+    tx.execute(
+        "UPDATE call_sfu_bindings SET provider_operation_token=NULL, provider_operation_key=NULL, provider_operation_identity=NULL, provider_retry_after_ms=0, provider_operation_attempt=0 WHERE binding_id=?",
+        waddle_server::db_params![binding.id.to_string()],
+    ).await.expect("provider known no-op releases exact claim");
+    AuditTrailStore::clear_participant_removal(&mut tx, binding.id, &historical_intent_id)
+        .await
+        .expect("settle released intent");
+    assert_eq!(
+        AuditTrailStore::participant_snapshot(&mut tx, &refreshed)
+            .await
+            .expect("cleared"),
+        before_mark
+    );
+    tx.commit().await.expect("commit no-op settlement");
+    assert_eq!(trail.read_call_lifecycle(20).await.expect("read").len(), 13);
+
     let mut tx = db.begin_immediate().await.expect("begin");
     assert!(
-        CallBindingStore::end(&mut tx, binding.id, 8000, BindingEndReason::SfuFailed)
+        CallBindingStore::end(&mut tx, binding.id, 11000, BindingEndReason::Completed)
             .await
             .expect("end")
     );
     AuditTrailStore::close_participants(
         &mut tx,
         &binding,
-        8000,
+        11000,
         actor,
-        ParticipantLeaveReason::Removed,
+        ParticipantLeaveReason::Left,
     )
     .await
     .expect("close");
@@ -871,7 +1086,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
     assert_eq!(records.len(), 14);
     assert!(
         matches!(records[0].event(), CallAuditEvent::ParticipantLeft {
-        subject: recorded, reason: ParticipantLeaveReason::Removed, ..
+        subject: recorded, reason: ParticipantLeaveReason::Left, ..
     } if recorded == &subject)
     );
 }

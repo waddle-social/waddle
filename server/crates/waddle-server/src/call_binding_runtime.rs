@@ -1114,20 +1114,6 @@ impl CallBindingManager {
             .await?)
     }
 
-    pub(crate) async fn settle_abandoned_teardown(
-        &self,
-        call_id: &CallId,
-        id: BindingId,
-        intent_id: &CallTeardownIntentId,
-    ) -> Result<bool, CallBindingManagerError> {
-        let state = self.state()?;
-        let (_, entry) = self.entry_for_existing(&state, call_id)?;
-        Ok(entry
-            .authority
-            .settle_abandoned_teardown(call_id, id, intent_id)
-            .await?)
-    }
-
     pub async fn end_confirmed(
         &self,
         binding: &CallBinding,

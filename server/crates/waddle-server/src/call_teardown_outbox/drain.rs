@@ -278,10 +278,6 @@ pub(crate) async fn drain_store_at(
                     // of the outbox row. Settle the exact abandoned operation
                     // as soon as its quarantine allows, even if the row must
                     // remain queued for a producer on another replica.
-                    if !settle_abandoned_binding_operation(state, &job).await {
-                        store.release_claim_at(&job, now_ms).await?;
-                        continue;
-                    }
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
@@ -302,7 +298,7 @@ pub(crate) async fn drain_store_at(
                             summary.failed += 1;
                         }
                     } else {
-                        store.release_claim_at(&job, now_ms).await?;
+                        store.release_abandoned_claim_at(&job, now_ms).await?;
                     }
                     continue;
                 }
@@ -343,10 +339,6 @@ pub(crate) async fn drain_store_at(
                 if executes_without_room_owner(&job.intent) {
                     // fall through to execution below
                 } else {
-                    if !settle_abandoned_binding_operation(state, &job).await {
-                        store.release_claim_at(&job, now_ms).await?;
-                        continue;
-                    }
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
                     if old_enough {
@@ -365,10 +357,10 @@ pub(crate) async fn drain_store_at(
                         }
                         continue;
                     }
-                    // Ownership misses and lookup failures are not attempts.
-                    // The claim is CAS-released immediately so the owning
-                    // node need not wait for stale-claim recovery.
-                    store.release_claim_at(&job, now_ms).await?;
+                    // Ownership misses are not attempts. Abandon this
+                    // exact claim and settle only elapsed provider custody
+                    // within the same queue transaction.
+                    store.release_abandoned_claim_at(&job, now_ms).await?;
                     continue;
                 }
             }
@@ -381,10 +373,6 @@ pub(crate) async fn drain_store_at(
             BoundIntentDisposition::Active => false,
             BoundIntentDisposition::TerminalRoomSweep => true,
             BoundIntentDisposition::Stale => {
-                if !settle_abandoned_binding_operation(state, &job).await {
-                    store.release_claim_at(&job, now_ms).await?;
-                    continue;
-                }
                 if store.mark_done(&job).await? {
                     summary.drained += 1;
                     waddle_xmpp::telemetry::call::increment_call_teardown_stale_dropped();
@@ -430,10 +418,6 @@ pub(crate) async fn drain_store_at(
             &job.intent,
             job.created_at_ms,
         ) {
-            if !settle_abandoned_binding_operation(state, &job).await {
-                store.release_claim_at(&job, now_ms).await?;
-                continue;
-            }
             tracing::info!(
                 call_id = %job.intent.call_id,
                 intent_id = %job.intent_id.as_str(),
@@ -495,38 +479,6 @@ pub(crate) async fn drain_store_at(
         }
     }
     Ok(summary)
-}
-
-/// A previous uncertain provider attempt may still fence this binding.
-/// Before discarding a direct bound intent for stale local evidence or
-/// lost producer/owner custody, explicitly settle its exact operation
-/// reservation; never abandon a live quarantine token.
-async fn settle_abandoned_binding_operation(state: &WebSocketState, job: &CallTeardownJob) -> bool {
-    if !matches!(
-        job.intent.target,
-        TeardownTarget::Participant { .. }
-            | TeardownTarget::DisplacedParticipant { .. }
-            | TeardownTarget::MucAuthorizationRecheck { .. }
-            | TeardownTarget::Room
-    ) {
-        return true;
-    }
-    let (Some(manager), Some(binding_id)) = (
-        state.deps.app_state.call_binding_manager(),
-        job.intent.binding_id,
-    ) else {
-        return true;
-    };
-    match manager
-        .settle_abandoned_teardown(&job.intent.call_id, binding_id, &job.intent_id)
-        .await
-    {
-        Ok(settled) => settled,
-        Err(error) => {
-            tracing::warn!(call_id = %job.intent.call_id, %error, "could not settle abandoned bound provider operation");
-            false
-        }
-    }
 }
 
 enum BoundIntentDisposition {

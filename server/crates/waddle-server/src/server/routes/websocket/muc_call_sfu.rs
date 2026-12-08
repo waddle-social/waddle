@@ -169,37 +169,54 @@ async fn unregister_occupant(
                     }
                     binding_id = Some(observed);
                 }
-                let exact_departure = binding_id.is_some() && !media_only;
-                let target = if exact_departure {
-                    TeardownTarget::DisplacedParticipant {
-                        identity: jid.clone(),
-                        participant_sid: observed_sids
-                            .and_then(|sids| sids.participant_sid.clone()),
-                        cause: crate::call_teardown_outbox::RetirementCause::Departed,
-                    }
-                } else {
-                    TeardownTarget::MucAuthorizationRecheck {
-                        room_jid: room_jid.clone(),
-                        identity: jid.clone(),
-                    }
-                };
-                let intent = CallTeardownIntent {
+                let intent = deferred_occupant_departure(
                     call_id,
                     binding_id,
-                    target,
-                    // An exact confirmed MUC departure owns the old media
-                    // generation; a media-only leave must check its current
-                    // room advertisement before taking the same action.
-                    occupant: (exact_departure || media_only).then_some(occupant),
-                    generation: None,
-                    unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
-                    room_sid: observed_sids.and_then(|sids| sids.room_sid.clone()),
-                    session: None,
-                };
+                    room_jid,
+                    jid,
+                    occupant,
+                    observed_sids,
+                    media_only,
+                );
                 let _ = persist_deferred(manager, vec![intent], true).await;
             }
             None
         }
+    }
+}
+
+fn deferred_occupant_departure(
+    call_id: CallId,
+    binding_id: Option<waddle_sfu::CallBindingId>,
+    room_jid: &BareJid,
+    jid: &FullJid,
+    occupant: OccupancySessionGeneration,
+    observed_sids: Option<&ObservedCallSids>,
+    media_only: bool,
+) -> CallTeardownIntent {
+    let target = if binding_id.is_some() && !media_only {
+        TeardownTarget::DisplacedParticipant {
+            identity: jid.clone(),
+            participant_sid: observed_sids.and_then(|sids| sids.participant_sid.clone()),
+            cause: crate::call_teardown_outbox::RetirementCause::Departed,
+        }
+    } else {
+        TeardownTarget::MucAuthorizationRecheck {
+            room_jid: room_jid.clone(),
+            identity: jid.clone(),
+        }
+    };
+    CallTeardownIntent {
+        call_id,
+        binding_id,
+        target,
+        // Every departure carries its original occupancy generation,
+        // including an unpinned retry. Missing binding storage is not evidence of moderation.
+        occupant: Some(occupant),
+        generation: None,
+        unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+        room_sid: observed_sids.and_then(|sids| sids.room_sid.clone()),
+        session: None,
     }
 }
 
@@ -986,6 +1003,33 @@ mod tests {
     use std::sync::Arc;
     use waddle_xmpp::muc::Occupant;
     use waddle_xmpp::{Affiliation, Role};
+
+    #[test]
+    fn deferred_occupant_departure_preserves_generation_without_binding() {
+        let room: BareJid = "room@muc.example.com".parse().expect("room");
+        let identity: FullJid = "alice@example.com/web".parse().expect("identity");
+        let occupant = OccupancySessionGeneration::mint();
+        for media_only in [false, true] {
+            let intent = deferred_occupant_departure(
+                CallId::try_new(room.to_string()).expect("call"),
+                None,
+                &room,
+                &identity,
+                occupant,
+                None,
+                media_only,
+            );
+            assert_eq!(intent.occupant, Some(occupant));
+            assert_eq!(intent.binding_id, None);
+            assert_eq!(
+                intent.target,
+                TeardownTarget::MucAuthorizationRecheck {
+                    room_jid: room.clone(),
+                    identity: identity.clone(),
+                }
+            );
+        }
+    }
 
     #[tokio::test]
     async fn unregister_is_no_op_when_no_sfu_is_configured() {

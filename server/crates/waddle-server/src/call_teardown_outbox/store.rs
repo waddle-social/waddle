@@ -8,6 +8,7 @@ use super::{
     schema, CallTeardownIntent, CallTeardownIntentId, CallTeardownJob, CallTeardownProducingNode,
     CallTeardownQueueStats, RetirementCause, TeardownTarget,
 };
+use crate::audit_trail::AuditTrailStore;
 use crate::db::Database;
 
 pub const MAX_ATTEMPTS: i64 = 20;
@@ -388,13 +389,67 @@ impl CallTeardownOutboxStore {
         now_ms: i64,
     ) -> Result<u64, CallTeardownOutboxError> {
         let prune_before_ms = now_ms.saturating_sub(FAILED_RETENTION_MS);
-        let connection = self.db.guard().await?;
-        Ok(connection
+        let mut tx = self.db.begin_immediate().await?;
+        // A terminal (or previously removed) queue row may still own an
+        // uncertain provider reservation. Only after its conservative
+        // settlement deadline can this bounded janitor release it and its
+        // exact marker. Never require the failed job to execute again.
+        let settled_candidates = {
+            let mut rows = tx.query(
+                "SELECT b.binding_id,b.provider_operation_key FROM call_sfu_bindings b \
+                 WHERE b.ended_at_ms IS NULL AND b.provider_operation_token IS NOT NULL \
+                   AND b.provider_operation_key <> 'drain' AND b.provider_retry_after_ms<=? \
+                   AND NOT EXISTS (SELECT 1 FROM call_teardown_outbox j WHERE j.intent_id=b.provider_operation_key AND j.binding_id=b.binding_id AND j.call_id=b.call_id AND j.status IN (?,?)) \
+                 ORDER BY b.provider_retry_after_ms,b.binding_id LIMIT ?",
+                crate::db_params![now_ms, STATUS_QUEUED, STATUS_IN_PROGRESS, PRUNE_BATCH_SIZE],
+            ).await?;
+            let mut candidates = Vec::new();
+            while let Some(row) = rows.next().await? {
+                let raw: String = row.get(0)?;
+                let binding_id = uuid::Uuid::parse_str(&raw)
+                    .map(CallBindingId::from_uuid)
+                    .map_err(|_| CallTeardownOutboxError::InvalidBindingId(raw))?;
+                candidates.push((binding_id, CallTeardownIntentId::from_stored(row.get(1)?)));
+            }
+            candidates
+        };
+        for (binding_id, intent_id) in settled_candidates {
+            Self::settle_exact_operation(&mut tx, binding_id, &intent_id, now_ms).await?;
+        }
+
+        // Heal old markers even if their queue row was previously pruned.
+        // The model refuses clearing a live exact reservation.
+        let orphan_bindings = {
+            let mut rows = tx.query(
+                "SELECT DISTINCT p.binding_id FROM call_audit_participants p \
+                 WHERE p.removal_intent_id IS NOT NULL AND p.departed=0 \
+                   AND NOT EXISTS (SELECT 1 FROM call_sfu_bindings b WHERE b.binding_id=p.binding_id AND b.ended_at_ms IS NULL AND b.provider_operation_token IS NOT NULL AND b.provider_operation_key=p.removal_intent_id AND b.provider_operation_identity=p.identity) \
+                 ORDER BY p.binding_id LIMIT ?",
+                crate::db_params![PRUNE_BATCH_SIZE],
+            ).await?;
+            let mut candidates = Vec::new();
+            while let Some(row) = rows.next().await? {
+                let raw: String = row.get(0)?;
+                candidates.push(
+                    uuid::Uuid::parse_str(&raw)
+                        .map(CallBindingId::from_uuid)
+                        .map_err(|_| CallTeardownOutboxError::InvalidBindingId(raw))?,
+                );
+            }
+            candidates
+        };
+        for binding_id in orphan_bindings {
+            AuditTrailStore::clear_unowned_participant_removals(&mut tx, binding_id).await?;
+        }
+
+        let deleted = tx
             .execute(
                 "DELETE FROM call_teardown_outbox WHERE intent_id IN (\
-                    SELECT intent_id FROM call_teardown_outbox \
-                    WHERE status IN (?, ?) AND updated_at_ms < ? \
-                    ORDER BY updated_at_ms ASC, intent_id ASC LIMIT ?\
+                    SELECT j.intent_id FROM call_teardown_outbox j \
+                    WHERE j.status IN (?, ?) AND j.updated_at_ms < ? \
+                      AND NOT EXISTS (SELECT 1 FROM call_sfu_bindings b WHERE b.binding_id=j.binding_id AND b.provider_operation_key=j.intent_id AND b.provider_operation_token IS NOT NULL) \
+                      AND NOT EXISTS (SELECT 1 FROM call_audit_participants p WHERE p.binding_id=j.binding_id AND p.removal_intent_id=j.intent_id) \
+                    ORDER BY j.updated_at_ms ASC, j.intent_id ASC LIMIT ?\
                  )",
                 crate::db_params![
                     STATUS_DONE,
@@ -403,7 +458,9 @@ impl CallTeardownOutboxStore {
                     PRUNE_BATCH_SIZE
                 ],
             )
-            .await?)
+            .await?;
+        tx.commit().await?;
+        Ok(deleted)
     }
 
     pub async fn find(

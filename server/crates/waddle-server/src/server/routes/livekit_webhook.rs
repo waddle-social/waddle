@@ -1122,9 +1122,11 @@ async fn process_participant_left(
                 | ParticipantObservation::Ambiguous,
             ) => {}
             Ok(ParticipantObservation::Stale) => {
-                // An observation rejected by the audit authority must not
-                // clear a successor. Registry teardown has its own SID
-                // fence and can safely process an untracked legacy SID.
+                // The tenant database rejected this exact observation.
+                // A replica's process-local registry may not know the
+                // current media incarnation. Do not let a stale receipt
+                // mutate either registry or room state, or end a call.
+                return WebhookEffectOutcome::Stale;
             }
             Err(error) => {
                 warn!(call_id = %binding.call_id, %error, "failed to persist participant departure");
@@ -1366,7 +1368,10 @@ async fn process_participant_left_for_identity_bound(
             &full_jid,
             DepartureEvidence {
                 observed_sids,
-                occupant: None,
+                // The authenticated media generation is also the
+                // room actor's occupancy fence. A historical departure
+                // must not clear a newer seated session on another replica.
+                occupant: observed_sids.and_then(|sids| sids.media_generation),
                 unbound: waddle_sfu::UnboundOccupantPolicy::Keep,
                 session: None,
                 binding_id,

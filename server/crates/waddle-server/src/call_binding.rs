@@ -530,6 +530,18 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         let forced = matches!(key, ProviderOperationKey::Drain);
+        if let ProviderOperationKey::Teardown { intent_id, .. } = key {
+            // The durable job is the authority for ordinary provider work.
+            // A terminal/missing job must never claim a new provider operation
+            // or keep an abandoned removal marker eligible.
+            let mut jobs = tx.query(
+                "SELECT 1 FROM call_teardown_outbox j JOIN call_sfu_bindings b ON b.binding_id=j.binding_id AND b.call_id=j.call_id WHERE j.intent_id=? AND j.binding_id=? AND j.status IN ('queued','in-progress') AND j.identity IS ? AND j.action IN ('remove_participant','retire_displaced_participant','recheck_muc_authorization','delete_room')",
+                crate::db_params![intent_id.as_str(), binding_id.to_string(), key.participant_identity()],
+            ).await?;
+            if jobs.next().await?.is_none() {
+                return Ok(None);
+            }
+        }
         // Ordinary work may reclaim only its own abandoned reservation.
         // A forced drain may take over settled ordinary work because the
         // irreversible ending transition refuses further ordinary work.

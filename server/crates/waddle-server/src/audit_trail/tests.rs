@@ -111,7 +111,7 @@ async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
             .expect("read"),
         vec![retained_moderation.clone(), old_moderation]
     );
-    assert_eq!(store.prune_before(100).await.expect("prune"), 2);
+    assert_eq!(store.prune_batch_before(100, 512).await.expect("prune"), 2);
     assert_eq!(
         store.read_call_lifecycle(10).await.expect("read"),
         vec![retained_call]
@@ -130,5 +130,11 @@ async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
             .expect("read"),
         vec![other_space]
     );
-    assert_eq!(store.prune_before(100).await.expect("repeat prune"), 0);
+    assert_eq!(
+        store
+            .prune_batch_before(100, 512)
+            .await
+            .expect("repeat prune"),
+        0
+    );
 }

@@ -516,6 +516,49 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         record.binding_id() == Some(binding.id)
             && matches!(record.event(), CallAuditEvent::ParticipantLeft {actor: AuditActor::Service(AuditService::SfuWebhook), subject, result: AuditResult::Succeeded, reason: ParticipantLeaveReason::Left} if subject == &member(&bob, None))
     }), "missing audited provider departure: {records:?}");
+
+    let bob_identity = Identity::from_jid(bob.clone());
+    assert!(
+        !provider.service.has_call_participant(&call, &bob_identity),
+        "a delayed join receipt for the departed SID must not restore the local participant"
+    );
+
+    // The surviving direct call can observe a new media session for the
+    // same admitted account. Redelivery of the ordinary earlier leave
+    // must not remove this independently observed session.
+    let mut reconnected = observation(
+        "participant_joined",
+        "EV_audit_reconnected",
+        observed_at + 2,
+    );
+    reconnected["participant"]["sid"] = serde_json::json!("PA_audit_bob_reconnected");
+    assert_eq!(
+        deliver_audit_webhook(&state, reconnected).await,
+        axum::http::StatusCode::OK
+    );
+    assert!(
+        provider.service.has_call_participant(&call, &bob_identity),
+        "the new provider observation restores the current media participant"
+    );
+    let after_reconnect = audit_records(&database, &call).await;
+    assert_eq!(after_reconnect.len(), records.len() + 1);
+    assert_eq!(
+        deliver_audit_webhook(
+            &state,
+            observation(
+                "participant_left",
+                "EV_audit_leave_redelivery",
+                observed_at + 1,
+            ),
+        )
+        .await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(audit_records(&database, &call).await, after_reconnect);
+    assert!(
+        provider.service.has_call_participant(&call, &bob_identity),
+        "redelivery of a completed leave must not clear a later media session"
+    );
 }
 
 /// Visitor signaling between distinct account domains is currently gated by
@@ -1474,6 +1517,52 @@ async fn occupied_muji_policy_and_rate_refusals_do_not_prepare_or_bind_provider(
         .await
         .expect("lookup")
         .expect("admitted Muji call");
+    // The actual issued credential must identify the seated occupancy,
+    // not an unrelated connection/session generation.
+    let token = admitted
+        .iter()
+        .filter_map(|frame| frame.parse::<Element>().ok())
+        .find_map(|frame| {
+            frame
+                .children()
+                .find(|child| child.name() == "jingle")
+                .and_then(|jingle| jingle.children().find(|child| child.name() == "content"))
+                .and_then(|content| content.children().find(|child| child.name() == "transport"))
+                .and_then(|transport| transport.children().find(|child| child.name() == "token"))
+                .map(Element::text)
+        })
+        .expect("published Muji token");
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        attributes: ParticipantAttributes,
+    }
+    let claims = jsonwebtoken::decode::<Claims>(
+        &token,
+        &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
+        &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
+    )
+    .expect("verify issued Muji token")
+    .claims;
+    let actor = state
+        .deps
+        .protocol
+        .room_registry
+        .ask(waddle_xmpp::muc::room_registry_actor::GetRoom {
+            room_jid: control_room.clone(),
+        })
+        .await
+        .expect("room lookup")
+        .expect("room actor");
+    let snapshot = actor
+        .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
+        .await
+        .expect("snapshot");
+    let generation = snapshot
+        .room
+        .session_generation(&alice)
+        .expect("current seated generation");
+    assert_eq!(claims.attributes.binding_id, Some(binding.id));
+    assert_eq!(claims.attributes.media_generation, Some(generation));
     let occupant = RoomOccupant {
         room: control_room.clone(),
         occupant_id: waddle_xmpp::xep::xep0421::generate_occupant_id(

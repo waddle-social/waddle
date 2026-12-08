@@ -31,15 +31,27 @@ same transaction. A same-SID retry cannot duplicate a transition; a stale
 binding or prior participant SID cannot end its successor. A provider receipt
 with an unseen SID but no usable ordering proof preserves the existing
 SID-fenced projection while the durable trail waits for a definitive snapshot.
-The SFU registry
-and XMPP presence cleanup remain projections of accepted media evidence.
+Provider event time and server receipt time have independent clocks.
+A provider receipt timestamp orders only comparable provider evidence;
+local acceptance, reconciliation and operation settlement never manufacture a
+provider-clock watermark. Definitive snapshots use exact SID, binding,
+generation and an unchanged durable participant snapshot.
+The SFU registry and XMPP presence cleanup remain projections of accepted
+media evidence; a durably rejected stale departure cannot mutate either.
 Reconciliation must use stable provider room/participant observations and
 recheck the binding and participant state under the owning writer before
 accepting missed observations. Explicit live-room moderation and stale-token
 eviction use the durable authorization-recheck operation, which persists an
 exact removal decision before provider I/O. Displaced-media retirement carries
 a persisted cause; the same generation-fenced operation used for a confirmed
-voluntary leave does not imply a removal. Historical unattributed work is
+voluntary leave does not imply a removal, even before its binding can be
+resolved. An exact removal marker is attributable only while its provider
+operation owns the corresponding durable reservation; terminal or abandoned
+work must settle that reservation and its marker without inventing a
+successful removal. Historical admitted media may be recovered for a current
+authorized removal only from a definitive exact provider observation, not
+from a new signaling grant or an unverified historical receipt.
+Historical unattributed work is
 never relabeled. Ordinary signaling cleanup is not treated as moderation
 without evidence; a provider departure is its logical acceptance boundary.
 
@@ -72,7 +84,11 @@ JID (the room JID is optional, e.g. for a DM report). These are storage
 operations, not permission checks. The owning runtime must already be resolved
 before a producer opens its transaction. The hourly retention pass visits only
 tenants with their own databases and deletes records strictly older than the
-365-day cutoff, in bounded batches.
+365-day cutoff, in 512-row batches with a four-batch per-tenant and
+64-batch global per-pass budget. It rotates tenant order, yields between
+batches and checks shutdown and tenant eviction. The first sweep is delayed
+until the normal interval. Only the retention path and tenant purge may remove
+audit records; update and replacement are rejected by database triggers.
 
 Like the other tenant migrations, the v6→v7 step and schema version stamp
 commit in one transaction. A failed migration leaves v6 intact. This is a

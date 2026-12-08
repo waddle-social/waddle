@@ -426,6 +426,10 @@ pub enum CallTeardownOutboxError {
     #[error(transparent)]
     Database(#[from] DatabaseError),
     #[error(transparent)]
+    BindingSettlement(#[from] crate::call_binding::CallBindingError),
+    #[error(transparent)]
+    Audit(#[from] crate::audit_trail::AuditTrailError),
+    #[error(transparent)]
     Sfu(#[from] SfuError),
     #[error("the owning tenant teardown outbox is unavailable")]
     OwningTenantUnavailable,

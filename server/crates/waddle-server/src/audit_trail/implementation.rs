@@ -514,30 +514,27 @@ impl AuditTrailStore {
         Ok(records)
     }
 
-    /// Only the retention pass may call this method. Both kinds use the
-    /// configured cutoff. Records exactly at the cutoff are retained.
-    pub(crate) async fn prune_before(&self, cutoff_ms: i64) -> Result<u64, AuditTrailError> {
+    /// Delete a single bounded batch. Both kinds use the same cutoff and
+    /// records exactly at the cutoff are retained. Return the connection to
+    /// the database before the retention worker decides whether to continue.
+    pub(crate) async fn prune_batch_before(
+        &self,
+        cutoff_ms: i64,
+        max_rows: u32,
+    ) -> Result<u64, AuditTrailError> {
         let conn = self.db.guard().await?;
-        let mut total = 0u64;
-        loop {
-            let deleted = conn
-                .execute(
-                    "DELETE FROM audit_records WHERE record_id IN (\
-                    SELECT record_id FROM audit_records WHERE occurred_at_ms < ? \
-                    ORDER BY occurred_at_ms, record_id LIMIT ?)",
-                    crate::db_params![cutoff_ms, AUDIT_PRUNE_BATCH_SIZE],
-                )
-                .await?;
-            total = total.saturating_add(deleted);
-            if deleted < AUDIT_PRUNE_BATCH_SIZE as u64 {
-                return Ok(total);
-            }
-        }
+        Ok(conn
+            .execute(
+                "DELETE FROM audit_records WHERE record_id IN (\
+                SELECT record_id FROM audit_records WHERE occurred_at_ms < ? \
+                ORDER BY occurred_at_ms, record_id LIMIT ?)",
+                crate::db_params![cutoff_ms, i64::from(max_rows)],
+            )
+            .await?)
     }
 }
 
 const MAX_READ_PAGE: u32 = 1000;
-const AUDIT_PRUNE_BATCH_SIZE: i64 = 512;
 
 #[derive(Debug, Clone, Copy)]
 enum AuditKind {
