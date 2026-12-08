@@ -211,7 +211,7 @@ impl IngressUnitOfWork {
     /// acquiring the transaction, and a panic are reported as by
     /// [`Self::write_command`].
     #[track_caller]
-    pub(crate) fn write_command_unknown_outcome<T, F>(
+    pub fn write_command_unknown_outcome<T, F>(
         &self,
         acquisition: Duration,
         command: F,
