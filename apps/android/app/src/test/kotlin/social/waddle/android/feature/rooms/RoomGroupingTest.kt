@@ -150,7 +150,12 @@ class RoomGroupingTest {
 
     @Test
     fun `the account's own rooms that a Space lists sit under it, Spaces by name`() {
-        val studio = HomeSpace("studio", "Studio", avatarUrl = "https://rawkode.chat/a.png")
+        val studio = HomeSpace(
+            "studio",
+            "Studio",
+            avatarUrl = "https://rawkode.chat/a.png",
+            bannerUrl = "https://rawkode.chat/b.png",
+        )
         val planning = HomeSpace("planning", "planning")
         fun inSpace(name: String, space: HomeSpace) = home(name).copy(space = space)
 
@@ -163,6 +168,7 @@ class RoomGroupingTest {
         assertEquals(listOf("planning", "Studio"), grouped.homeGroups.map { it.name })
         assertEquals(listOf("general", "design"), grouped.homeGroups.last().rooms.map { it.name })
         assertEquals("https://rawkode.chat/a.png", grouped.homeGroups.last().avatarUrl)
+        assertEquals("https://rawkode.chat/b.png", grouped.homeGroups.last().bannerUrl)
         assertTrue(grouped.isGrouped)
 
         val items = roomListItemsOf(grouped, homeDomain = "rawkode.chat")
@@ -178,7 +184,9 @@ class RoomGroupingTest {
             ),
             items.map { it.key },
         )
-        assertEquals("https://rawkode.chat/a.png", items.filterIsInstance<RoomListItem.GroupHeading>().last().avatarUrl)
+        val heading = items.filterIsInstance<RoomListItem.GroupHeading>().last()
+        assertEquals("https://rawkode.chat/a.png", heading.avatarUrl)
+        assertEquals("https://rawkode.chat/b.png", heading.bannerUrl)
     }
 
     @Test

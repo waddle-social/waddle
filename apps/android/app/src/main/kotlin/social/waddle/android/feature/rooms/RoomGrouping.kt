@@ -17,6 +17,7 @@ data class RoomGroup(
     val rooms: List<RoomActivity>,
     /** The avatar of a Space on the account's own server; never set for another server's Space. */
     val avatarUrl: String? = null,
+    val bannerUrl: String? = null,
 )
 
 /** One other server's rooms: a group per Space, then the rooms no Space lists. */
@@ -115,6 +116,7 @@ private fun homeGroupsOf(spaces: Collection<List<RoomActivity>>): List<RoomGroup
                 name = space.name,
                 rooms = members,
                 avatarUrl = space.avatarUrl,
+                bannerUrl = space.bannerUrl,
             )
         }
     }
@@ -143,6 +145,7 @@ sealed interface RoomListItem {
         val name: String?,
         val count: Int,
         val avatarUrl: String? = null,
+        val bannerUrl: String? = null,
     ) : RoomListItem {
         override val key: String get() = "group:$groupId"
     }
@@ -163,7 +166,7 @@ fun roomListItemsOf(grouped: GroupedRooms, homeDomain: String? = null): List<Roo
     }
     addCard(grouped.home)
     for (group in grouped.homeGroups) {
-        add(RoomListItem.GroupHeading(group.id, group.name, group.rooms.size, group.avatarUrl))
+        add(RoomListItem.GroupHeading(group.id, group.name, group.rooms.size, group.avatarUrl, group.bannerUrl))
         addCard(group.rooms)
     }
     for (server in grouped.servers) {

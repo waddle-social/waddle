@@ -16,10 +16,15 @@ import social.waddle.client.ffi.WaddleNotifyMode
 
 /**
  * A Space on the account's own server: the category its rooms sit under.
- * [avatarUrl] is the image its owner published (XEP-0503 0.3.0), only when
- * it is an `https:` URL on the account's own domain.
+ * [avatarUrl] and [bannerUrl] are the images its owner published (XEP-0503
+ * 0.3.0), only when they are `https:` URLs on the account's own domain.
  */
-data class HomeSpace(val id: String, val name: String, val avatarUrl: String? = null)
+data class HomeSpace(
+    val id: String,
+    val name: String,
+    val avatarUrl: String? = null,
+    val bannerUrl: String? = null,
+)
 
 /** Someone in a room's huddle: their room nick and, when the room shows it, their real bare JID. */
 data class HuddleParticipant(val nick: String, val jid: String?)

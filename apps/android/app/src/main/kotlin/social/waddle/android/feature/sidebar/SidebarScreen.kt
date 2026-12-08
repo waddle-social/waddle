@@ -87,6 +87,7 @@ import social.waddle.android.feature.home.homeSectionsOf
 import social.waddle.android.feature.rooms.RoomActivity
 import social.waddle.android.feature.rooms.RoomGroup
 import social.waddle.android.feature.rooms.ServerHeader
+import social.waddle.android.feature.rooms.SpaceBanner
 import social.waddle.android.feature.rooms.SpaceTitle
 import social.waddle.android.feature.rooms.groupRooms
 import social.waddle.android.feature.rooms.rememberHuddleJoiner
@@ -375,12 +376,17 @@ private fun LazyListScope.elsewhereLine(count: Int) {
 private fun LazyListScope.spaceGroups(groups: List<RoomGroup>, open: String?, actions: SidebarActions) {
     for (group in groups) {
         item(key = "group:" + group.id) {
-            SpaceTitle(
-                name = group.name ?: stringResource(R.string.rooms_group_other),
-                count = group.rooms.size,
-                avatarUrl = group.avatarUrl,
-                modifier = Modifier.padding(start = Waddle.space.sm, end = Waddle.space.xs, top = Waddle.space.sm),
-            )
+            Column {
+                SpaceTitle(
+                    name = group.name ?: stringResource(R.string.rooms_group_other),
+                    count = group.rooms.size,
+                    avatarUrl = group.avatarUrl,
+                    modifier = Modifier.padding(start = Waddle.space.sm, end = Waddle.space.xs, top = Waddle.space.sm),
+                )
+                group.bannerUrl?.let {
+                    SpaceBanner(it, Modifier.padding(horizontal = Waddle.space.sm, vertical = Waddle.space.xs))
+                }
+            }
         }
         roomRows(group.rooms, open, actions)
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -109,6 +110,20 @@ fun SpaceTitle(name: String, count: Int, modifier: Modifier = Modifier, avatarUr
     }
 }
 
+/** The banner a Space's owner published, a wide strip under its title. Nothing shows until it loads. */
+@Composable
+fun SpaceBanner(url: String, modifier: Modifier = Modifier) {
+    AsyncImage(
+        model = url,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(BANNER_RATIO)
+            .clip(RoundedCornerShape(BANNER_RADIUS)),
+    )
+}
+
 /**
  * A Space's avatar when its owner published one, drawn over its generated
  * tile: the tile shows while the image loads and if it cannot be loaded.
@@ -170,6 +185,8 @@ private val TILE = 40.dp
 private val TILE_RADIUS = 12.dp
 private val SPACE_TILE = 18.dp
 private val SPACE_TILE_RADIUS = 5.dp
+private val BANNER_RADIUS = 8.dp
+private const val BANNER_RATIO = 16f / 5f
 private val SPACE_TILE_TEXT = 11.sp
 private const val TILE_ALPHA = 0.2f
 private val META_SIZE = 12.sp
