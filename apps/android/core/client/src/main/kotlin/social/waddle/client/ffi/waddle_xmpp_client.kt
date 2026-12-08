@@ -1025,6 +1025,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_retract_space_image(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_space_images(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_status_preference(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_status_preference(
@@ -1399,6 +1401,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_publish_feed_p
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_publish_space_image(`ptr`: Long,`service`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`image`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_retract_space_image(`ptr`: Long,`service`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_space_images(`ptr`: Long,`service`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_status_preference(`ptr`: Long,
 ): Long
@@ -2031,6 +2035,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_retract_space_image() != 21986) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_space_images() != 27515) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_status_preference() != 15536) {
@@ -3731,6 +3738,14 @@ public interface WaddleClientInterface {
      * Remove the avatar or banner of the Space `node` on `service`.
      */
     suspend fun `retractSpaceImage`(`service`: kotlin.String, `node`: kotlin.String, `kind`: WaddleSpaceImageKind)
+
+    /**
+     * Read the avatar and banner of the Space `node` on the Spaces service
+     * `service`, on this server or another. Nothing is fetched here: the
+     * URLs come back for the host to load, and only those on the Space's
+     * own server survive.
+     */
+    suspend fun `spaceImages`(`service`: kotlin.String, `node`: kotlin.String): WaddleSpaceImages
 
     /**
      * The account's stored presence mode from its own
@@ -7815,6 +7830,33 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         // lift function
         { Unit },
 
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Read the avatar and banner of the Space `node` on the Spaces service
+     * `service`, on this server or another. Nothing is fetched here: the
+     * URLs come back for the host to load, and only those on the Space's
+     * own server survive.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `spaceImages`(`service`: kotlin.String, `node`: kotlin.String) : WaddleSpaceImages {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_space_images(
+                uniffiHandle,
+                FfiConverterString.lower(`service`),FfiConverterString.lower(`node`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleSpaceImages.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
     )
@@ -16035,6 +16077,48 @@ public object FfiConverterTypeWaddleSpaceImage: FfiConverterRustBuffer<WaddleSpa
             FfiConverterString.write(value.`contentType`, buf)
             FfiConverterUInt.write(value.`bytes`, buf)
             FfiConverterString.write(value.`id`, buf)
+    }
+}
+
+
+
+/**
+ * The avatar and banner a Space published, each only when it is an `https:`
+ * URL on the Space's own server.
+ */
+data class WaddleSpaceImages (
+    var `avatarUrl`: kotlin.String?
+    ,
+    var `bannerUrl`: kotlin.String?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleSpaceImages: FfiConverterRustBuffer<WaddleSpaceImages> {
+    override fun read(buf: ByteBuffer): WaddleSpaceImages {
+        return WaddleSpaceImages(
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleSpaceImages) = (
+            FfiConverterOptionalString.allocationSize(value.`avatarUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`bannerUrl`)
+    )
+
+    override fun write(value: WaddleSpaceImages, buf: ByteBuffer) {
+            FfiConverterOptionalString.write(value.`avatarUrl`, buf)
+            FfiConverterOptionalString.write(value.`bannerUrl`, buf)
     }
 }
 

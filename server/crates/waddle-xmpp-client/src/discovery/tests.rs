@@ -2153,7 +2153,9 @@ fn administered_tenants_parse_from_a_disco_info_answer() {
 mod space_images {
     use minidom::Element;
 
-    use super::super::parsing::{is_first_party_image_url, parse_space_images};
+    use super::super::parsing::{
+        is_first_party_image_url, parse_space_images, space_images_domain,
+    };
     use super::super::{CLIENT_NS, PUBSUB_NS};
     use super::SpaceNode;
 
@@ -2245,6 +2247,14 @@ mod space_images {
             parse_space_images(&html, &node(), "example.org").avatar_url,
             None
         );
+    }
+
+    #[test]
+    fn a_spaces_service_vouches_for_its_servers_domain() {
+        let domain = |service: &str| space_images_domain(&service.parse().expect("jid"));
+        assert_eq!(domain("spaces.example.org"), "example.org");
+        assert_eq!(domain("Spaces.Example.ORG"), "example.org");
+        assert_eq!(domain("communities.example.org"), "communities.example.org");
     }
 
     #[test]

@@ -1664,6 +1664,14 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func retractSpaceImage(service: String, node: String, kind: WaddleSpaceImageKind) async throws
 
     /**
+     * Read the avatar and banner of the Space `node` on the Spaces service
+     * `service`, on this server or another. Nothing is fetched here: the
+     * URLs come back for the host to load, and only those on the Space's
+     * own server survive.
+     */
+    func spaceImages(service: String, node: String) async throws  -> WaddleSpaceImages
+
+    /**
      * The account's stored presence mode from its own
      * `urn:waddle:status-preference:0` PEP node; `Automatic` when none is
      * stored. Errors (not connected, timeout, other stanza errors) let
@@ -5162,6 +5170,29 @@ open func retractSpaceImage(service: String, node: String, kind: WaddleSpaceImag
             completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Read the avatar and banner of the Space `node` on the Spaces service
+     * `service`, on this server or another. Nothing is fetched here: the
+     * URLs come back for the host to load, and only those on the Space's
+     * own server survive.
+     */
+open func spaceImages(service: String, node: String)async throws  -> WaddleSpaceImages  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_space_images(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(service),FfiConverterString.lower(node)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleSpaceImages_lift,
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -15465,6 +15496,64 @@ public func FfiConverterTypeWaddleSpaceImage_lift(_ buf: RustBuffer) throws -> W
 #endif
 public func FfiConverterTypeWaddleSpaceImage_lower(_ value: WaddleSpaceImage) -> RustBuffer {
     return FfiConverterTypeWaddleSpaceImage.lower(value)
+}
+
+
+/**
+ * The avatar and banner a Space published, each only when it is an `https:`
+ * URL on the Space's own server.
+ */
+public struct WaddleSpaceImages: Equatable, Hashable {
+    public var avatarUrl: String?
+    public var bannerUrl: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(avatarUrl: String?, bannerUrl: String?) {
+        self.avatarUrl = avatarUrl
+        self.bannerUrl = bannerUrl
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleSpaceImages: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleSpaceImages: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleSpaceImages {
+        return
+            try WaddleSpaceImages(
+                avatarUrl: FfiConverterOptionString.read(from: &buf),
+                bannerUrl: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleSpaceImages, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.avatarUrl, into: &buf)
+        FfiConverterOptionString.write(value.bannerUrl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceImages_lift(_ buf: RustBuffer) throws -> WaddleSpaceImages {
+    return try FfiConverterTypeWaddleSpaceImages.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceImages_lower(_ value: WaddleSpaceImages) -> RustBuffer {
+    return FfiConverterTypeWaddleSpaceImages.lower(value)
 }
 
 
@@ -26603,6 +26692,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_retract_space_image() != 21986) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_space_images() != 27515) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_status_preference() != 15536) {

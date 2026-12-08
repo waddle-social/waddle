@@ -13,6 +13,7 @@ use super::iq::{
 use super::parsing::{
     parse_disco_info_result, parse_disco_items_result, parse_space_channels_result,
     parse_space_images, parse_upload_slot, room_bots_from_disco_items, space_from_disco_item,
+    space_images_domain,
 };
 use super::types::{
     DiscoInfoResult, DiscoItem, DiscoveredChannel, DiscoveredChannelType,
@@ -151,6 +152,20 @@ pub trait DiscoveryExt {
         spaces_jid: &'a BareJid,
         space_id: &'a SpaceNode,
     ) -> impl std::future::Future<Output = ClientResult<Vec<DiscoveredChannel>>> + Send + 'a;
+
+    /// Read the avatar and banner a Space published, whichever server hosts
+    /// it. A URL counts only when it is `https:` on the Space's own server
+    /// ([`space_images_domain`](super::space_images_domain)), so a Space's
+    /// owner cannot point members at a host its server does not vouch for.
+    ///
+    /// # Errors
+    ///
+    /// Propagates disconnection, IQ timeout, stanza-error, or transport failures while awaiting the response.
+    fn discover_space_images<'a>(
+        &'a self,
+        spaces_jid: &'a BareJid,
+        space_id: &'a SpaceNode,
+    ) -> impl std::future::Future<Output = ClientResult<SpaceImages>> + Send + 'a;
 
     /// Resolve the account's services against `server_domain` via
     /// `disco#items` + `disco#info`
@@ -337,6 +352,21 @@ impl DiscoveryExt for ClientHandle {
         space_id: &SpaceNode,
     ) -> ClientResult<Vec<DiscoveredChannel>> {
         Ok(space_content(self, spaces_jid, space_id, "").await?.0)
+    }
+
+    async fn discover_space_images(
+        &self,
+        spaces_jid: &BareJid,
+        space_id: &SpaceNode,
+    ) -> ClientResult<SpaceImages> {
+        let result = self
+            .send_iq(build_pubsub_items_iq(spaces_jid, space_id))
+            .await?;
+        Ok(parse_space_images(
+            &result,
+            space_id,
+            &space_images_domain(spaces_jid),
+        ))
     }
 
     async fn discover_component_services(

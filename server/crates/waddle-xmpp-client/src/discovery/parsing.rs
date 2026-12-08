@@ -209,6 +209,18 @@ pub fn is_first_party_image_url(url: &str, home_domain: &str) -> bool {
     host == home || host.ends_with(&format!(".{home}"))
 }
 
+/// The domain whose URLs a Space's images may use, for a Spaces service: the
+/// server's own domain, which is the service's domain without its `spaces.`
+/// label (`spaces.example.org` serves `example.org`). A service named any
+/// other way vouches for its own domain and subdomains.
+#[must_use]
+pub fn space_images_domain(service: &jid::BareJid) -> String {
+    let domain = service.domain().to_string().to_ascii_lowercase();
+    domain
+        .strip_prefix("spaces.")
+        .map_or_else(|| domain.clone(), str::to_string)
+}
+
 /// Read a space's avatar and banner out of its pubsub `<items/>` response.
 #[must_use]
 pub fn parse_space_images(iq: &Element, space_id: &SpaceNode, home_domain: &str) -> SpaceImages {
