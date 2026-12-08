@@ -69,6 +69,8 @@ mod imp {
         #[template_child]
         pub room_list: TemplateChild<gtk::ListBox>,
         #[template_child]
+        pub server_switcher: TemplateChild<gtk::Box>,
+        #[template_child]
         pub inbox_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub admin_list: TemplateChild<gtk::ListBox>,

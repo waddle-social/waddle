@@ -620,6 +620,52 @@ pub fn sort_by_section<T>(items: &mut [T], section: impl Fn(&T) -> Section) {
     items.sort_by_cached_key(|item| order_key(&section(item)));
 }
 
+/// The server a one-at-a-time sidebar shows: the stored choice while it is
+/// still listed, else the account's own, else the first listed.
+pub fn shown_server(stored: Option<&str>, domains: &[String], home: &str) -> String {
+    stored
+        .and_then(|stored| domains.iter().find(|domain| domain.as_str() == stored))
+        .or_else(|| domains.iter().find(|domain| domain.as_str() == home))
+        .or_else(|| domains.first())
+        .cloned()
+        .unwrap_or_else(|| home.to_string())
+}
+
+/// Whether the row in `section` shows when only `shown` is listed. Direct
+/// messages belong to no server and always show.
+pub fn visible_on(section: &Section, shown: &str, home: &str) -> bool {
+    match section {
+        Section::Direct => true,
+        Section::Rooms | Section::Home { .. } => {
+            server_domain_for_host(home) == server_domain_for_host(shown)
+        }
+        Section::Remote { server, .. } => server_domain_for_host(shown) == *server,
+    }
+}
+
+/// The servers a one-at-a-time sidebar offers: the account's own first,
+/// then each other server with a followed Space or a room, by name.
+pub fn listed_servers(
+    home: &str,
+    followed: &[Followed],
+    room_jids: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let own = server_domain_for_host(home);
+    let mut others: Vec<String> = followed
+        .iter()
+        .map(|space| server_domain_for_host(&space.key.service))
+        .chain(
+            room_jids
+                .into_iter()
+                .map(|jid| server_domain_for_host(jid_domain(&jid))),
+        )
+        .filter(|domain| *domain != own)
+        .collect();
+    others.sort();
+    others.dedup();
+    std::iter::once(own).chain(others).collect()
+}
+
 /// The heading above a sidebar row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -1284,6 +1330,43 @@ mod tests {
             heading(header_for(&Section::Direct, Some(&b1))),
             Some((Some("Direct Messages".into()), None, false))
         );
+    }
+
+    #[test]
+    fn one_at_a_time_shows_the_chosen_server_and_every_direct_message() {
+        let servers = listed_servers(
+            "rawkode.chat",
+            &[followed(
+                "spaces.b.example",
+                "x",
+                None,
+                &["r@muc.b.example"],
+            )],
+            [
+                "loose@muc.a.example".to_string(),
+                "mine@muc.rawkode.chat".to_string(),
+            ],
+        );
+        assert_eq!(servers, ["rawkode.chat", "a.example", "b.example"]);
+
+        let home = "rawkode.chat";
+        assert_eq!(shown_server(Some("b.example"), &servers, home), "b.example");
+        assert_eq!(
+            shown_server(Some("gone.example"), &servers, home),
+            "rawkode.chat"
+        );
+        assert_eq!(shown_server(None, &servers[1..], home), "a.example");
+
+        let remote = Section::Remote {
+            server: "b.example".into(),
+            space: None,
+            label: "Channels".into(),
+        };
+        assert!(visible_on(&remote, "b.example", home));
+        assert!(!visible_on(&remote, "rawkode.chat", home));
+        assert!(visible_on(&Section::Rooms, "rawkode.chat", home));
+        assert!(!visible_on(&Section::Rooms, "b.example", home));
+        assert!(visible_on(&Section::Direct, "b.example", home));
     }
 
     #[test]

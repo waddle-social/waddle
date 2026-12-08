@@ -35,11 +35,25 @@ pub enum MessageOrder {
     Social,
 }
 
+/// How the sidebar lists servers. Per device, like the web's setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServersView {
+    /// Every server's rooms in one list.
+    #[default]
+    Together,
+    /// One server at a time, picked from a menu over the list.
+    Isolated,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
     pub message_order: MessageOrder,
+    pub servers_view: ServersView,
+    /// The server the one-at-a-time list shows, when chosen.
+    pub active_server: Option<String>,
     /// Desktop notifications at all.
     pub notifications: bool,
     /// Rooms with no mode of their own notify only for mentions. Direct
@@ -55,6 +69,8 @@ impl Default for Settings {
         Self {
             appearance: Appearance::default(),
             message_order: MessageOrder::default(),
+            servers_view: ServersView::default(),
+            active_server: None,
             notifications: true,
             rooms_mentions_only: true,
             colorize_names: true,
@@ -169,6 +185,8 @@ mod tests {
         let json = serde_json::to_string(&Settings {
             appearance: Appearance::Light,
             message_order: MessageOrder::Social,
+            servers_view: ServersView::Isolated,
+            active_server: Some("rawkode.chat".to_string()),
             notifications: false,
             rooms_mentions_only: false,
             colorize_names: true,
@@ -176,7 +194,7 @@ mod tests {
         .expect("serializes");
         assert_eq!(
             json,
-            r#"{"appearance":"light","message_order":"social","notifications":false,"rooms_mentions_only":false,"colorize_names":true}"#
+            r#"{"appearance":"light","message_order":"social","servers_view":"isolated","active_server":"rawkode.chat","notifications":false,"rooms_mentions_only":false,"colorize_names":true}"#
         );
     }
 
@@ -212,6 +230,8 @@ mod tests {
         let settings = Settings {
             appearance: Appearance::Dark,
             message_order: MessageOrder::Social,
+            servers_view: ServersView::Isolated,
+            active_server: Some("rawkode.chat".to_string()),
             notifications: false,
             rooms_mentions_only: false,
             colorize_names: false,
