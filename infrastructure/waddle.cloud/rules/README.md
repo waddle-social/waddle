@@ -43,7 +43,7 @@ issue #1324):
 ## Required credentials (operator setup, once)
 
 `rulesSync` resolves its credentials from **Infisical** (project
-`waddle-cloud`, environment `prod`, folder `/ci/grafana-cloud`) through
+`waddle-ci`, environment `prod`, folder `/grafana-cloud`) through
 cuenv's Infisical contributors, the same mechanism chat CI uses for
 Cloudflare/Faro. CI logs in with GitHub Actions OIDC. Set these secrets:
 

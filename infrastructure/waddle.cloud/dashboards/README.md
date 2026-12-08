@@ -44,8 +44,8 @@ may have an empty `panels` array.
 ## Required credentials (operator setup, once)
 
 `dashboardsSync` and `deployAnnotation` resolve their credentials from
-**Infisical** (project `waddle-cloud`, environment `prod`, folder
-`/ci/grafana-cloud`) through cuenv's Infisical contributors. CI logs in with
+**Infisical** (project `waddle-ci`, environment `prod`, folder
+`/grafana-cloud`) through cuenv's Infisical contributors. CI logs in with
 GitHub Actions OIDC. Set these secrets:
 
 | Secret | Meaning |
