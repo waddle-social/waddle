@@ -14,6 +14,8 @@ mod publications;
 mod retention;
 mod schema;
 mod sources;
+#[cfg(feature = "test-support")]
+mod sources_write;
 mod work;
 
 #[cfg(test)]
@@ -166,6 +168,45 @@ impl RoomObservationRepository {
         now_ms: i64,
     ) -> Result<(), ObservationError> {
         sources::retract(tx, room, target, now_ms).await
+    }
+
+    /// [`Self::capture`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn capture_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        source: CapturedRoomSource<'_>,
+    ) -> Result<(), ObservationError> {
+        sources_write::capture_in_write(tx, source)
+    }
+
+    /// [`Self::retract`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn retract_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        room: &jid::BareJid,
+        target: &waddle_xmpp_core::xep0359::StanzaId,
+        now_ms: i64,
+    ) -> Result<(), ObservationError> {
+        sources_write::retract_in_write(tx, room, target, now_ms)
+    }
+
+    /// [`Self::assert_publication`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn assert_publication_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        publication: &RoomPublication,
+    ) -> Result<bool, ObservationError> {
+        publications::assert_publication_in_write(tx, publication)
+    }
+
+    /// [`Self::mark_published`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn mark_published_in_write(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
+        id: &Uuid,
+        now_ms: i64,
+    ) -> Result<bool, ObservationError> {
+        publications::mark_published_in_write(tx, id, now_ms)
     }
 
     pub async fn claim(

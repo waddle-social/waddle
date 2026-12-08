@@ -18,9 +18,10 @@ use crate::ingress::principal::{assert_admission, assert_admission_in_write};
 use crate::ingress::{EffectReceiptKey, IngressStreamIdentity, IngressSubmission};
 use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::{
-    CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
-    EffectReceiptRepository, InboxRepository, IngressUnitOfWork, IngressUowError,
-    IngressUowTransaction, IngressWrite, MamArchiveRepository, PolicyDiscardReason, Settle,
+    CanonicalMessageRepository, CapturedRoomSource, DeliveryProgressRepository,
+    EffectIntentRepository, EffectReceiptRepository, InboxRepository, IngressUnitOfWork,
+    IngressUowError, IngressUowTransaction, IngressWrite, MamArchiveRepository,
+    PolicyDiscardReason, RoomObservationRepository, RoomPublication, Settle,
 };
 use crate::server::routes::interpret::effects::room::PlannedGroupchatNotificationRecovery;
 use waddle_xmpp::inbox::{InboxEntry, ReadThrough};
@@ -157,6 +158,37 @@ pub enum Step {
         recovery: Box<PlannedGroupchatNotificationRecovery>,
         recorded: Vec<IngressEffectIntent>,
     },
+    /// Capture a room message for observation.
+    Capture {
+        key: MessageKey,
+        room: BareJid,
+        message: Box<xmpp_parsers::message::Message>,
+        sender: BareJid,
+        intents: Vec<IngressEffectIntent>,
+        observed_at: chrono::DateTime<chrono::Utc>,
+        correction_target: Option<StanzaId>,
+    },
+    /// Retract the observed source a tombstone targets.
+    Retract {
+        room: BareJid,
+        target: StanzaId,
+        now_ms: i64,
+    },
+    AssertPublication {
+        publication: Box<RoomPublication>,
+    },
+    /// Apply every durable effect of `plan` as the commit does.
+    ApplyDurable {
+        key: MessageKey,
+        plan: Box<crate::ingress::IngressPlan>,
+        recorded: Vec<IngressEffectIntent>,
+        sender: BareJid,
+        publication: Option<Box<RoomPublication>>,
+    },
+    MarkPublished {
+        id: uuid::Uuid,
+        now_ms: i64,
+    },
 }
 
 /// Run `steps` in one transaction through `via`, and commit. The answer is
@@ -190,6 +222,24 @@ pub async fn run_steps_for_test(
             .await
         }
     }
+}
+
+/// One rendering of what an application of the durable effects reports.
+fn render_applied(
+    plan: &crate::ingress::IngressPlan,
+    applied: &crate::ingress::durable::AppliedDurable,
+) -> String {
+    let inbox: Vec<_> = (0..plan.plan.len())
+        .map(|index| {
+            applied
+                .outcomes
+                .inbox(crate::ingress::effects::ProjectionRef(index))
+        })
+        .collect();
+    format!(
+        "archives {:?} receipts {:?} inbox {inbox:?}",
+        applied.archives, applied.receipts
+    )
 }
 
 fn receipt_of(intent: &IngressEffectIntent) -> Result<EffectReceiptKey, IngressUowError> {
@@ -401,6 +451,66 @@ async fn step_awaited(
         } => crate::ingress::durable::recovery_completed(tx, *key, recovery, recorded)
             .await?
             .to_string(),
+        Step::Capture {
+            key,
+            room,
+            message,
+            sender,
+            intents,
+            observed_at,
+            correction_target,
+        } => {
+            RoomObservationRepository::capture(
+                tx,
+                CapturedRoomSource {
+                    key: *key,
+                    room,
+                    message,
+                    sender,
+                    intents,
+                    observed_at: *observed_at,
+                    correction_target: correction_target.as_ref(),
+                },
+            )
+            .await?;
+            "captured".to_owned()
+        }
+        Step::Retract {
+            room,
+            target,
+            now_ms,
+        } => {
+            RoomObservationRepository::retract(tx, room, target, *now_ms).await?;
+            "retracted".to_owned()
+        }
+        Step::AssertPublication { publication } => {
+            RoomObservationRepository::assert_publication(tx, publication)
+                .await?
+                .to_string()
+        }
+        Step::MarkPublished { id, now_ms } => {
+            RoomObservationRepository::mark_published(tx, id, *now_ms)
+                .await?
+                .to_string()
+        }
+        Step::ApplyDurable {
+            key,
+            plan,
+            recorded,
+            sender,
+            publication,
+        } => render_applied(
+            plan,
+            &crate::ingress::durable::apply_durable(
+                tx,
+                *key,
+                plan,
+                recorded,
+                sender,
+                publication.as_deref(),
+            )
+            .await?,
+        ),
     })
 }
 
@@ -622,6 +732,60 @@ fn step_in_write(
             recovery,
             recorded,
         } => recovery_completed_in_write(tx, *key, recovery, recorded)?.to_string(),
+        Step::Capture {
+            key,
+            room,
+            message,
+            sender,
+            intents,
+            observed_at,
+            correction_target,
+        } => {
+            RoomObservationRepository::capture_in_write(
+                tx,
+                CapturedRoomSource {
+                    key: *key,
+                    room,
+                    message,
+                    sender,
+                    intents,
+                    observed_at: *observed_at,
+                    correction_target: correction_target.as_ref(),
+                },
+            )?;
+            "captured".to_owned()
+        }
+        Step::Retract {
+            room,
+            target,
+            now_ms,
+        } => {
+            RoomObservationRepository::retract_in_write(tx, room, target, *now_ms)?;
+            "retracted".to_owned()
+        }
+        Step::AssertPublication { publication } => {
+            RoomObservationRepository::assert_publication_in_write(tx, publication)?.to_string()
+        }
+        Step::MarkPublished { id, now_ms } => {
+            RoomObservationRepository::mark_published_in_write(tx, id, *now_ms)?.to_string()
+        }
+        Step::ApplyDurable {
+            key,
+            plan,
+            recorded,
+            sender,
+            publication,
+        } => render_applied(
+            plan,
+            &crate::ingress::durable::apply_durable_in_write(
+                write,
+                *key,
+                plan,
+                recorded,
+                sender,
+                publication.as_deref(),
+            )?,
+        ),
     })
 }
 

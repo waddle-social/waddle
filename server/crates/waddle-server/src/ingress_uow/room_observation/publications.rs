@@ -2,10 +2,10 @@ use uuid::Uuid;
 use waddle_extensions::{ExtensionPayload, RoomMessageSource, RoomObservationSubscription};
 use waddle_xmpp::ingress::MessageKey;
 
-use crate::db::Row;
+use crate::db::{Row, Value};
 use crate::ingress_uow::{EffectDescendantRepository, IngressUowTransaction};
 
-use super::sources::{active_subscription, load_source, locked};
+use super::sources::{active_subscription, load_source};
 use super::{ObservationError, RoomPublication};
 
 struct StoredPublication {
@@ -59,15 +59,20 @@ fn current(stored: &StoredPublication, source: &super::sources::StoredSource) ->
         && source.source == stored.source
 }
 
+const LOAD_LOCKED_SQL: &str = "SELECT id, source_key, plugin_id, generation, identity, room_jid, revision, source_json, payload_json, status FROM extension_room_publications WHERE id = ?";
+
+fn publication_params(id: &Uuid) -> Vec<Value> {
+    crate::db_params![id.to_string()]
+}
+
 async fn load_locked(
     tx: &mut IngressUowTransaction<'_>,
     id: &Uuid,
     subscription: &RoomObservationSubscription,
 ) -> Result<Option<StoredPublication>, ObservationError> {
-    let sql = locked("SELECT id, source_key, plugin_id, generation, identity, room_jid, revision, source_json, payload_json, status FROM extension_room_publications WHERE id = ?");
     let mut rows = tx
         .transaction_mut()
-        .query(&sql, crate::db_params![id.to_string()])
+        .query(LOAD_LOCKED_SQL, publication_params(id))
         .await?;
     rows.next()
         .await?
@@ -148,25 +153,49 @@ pub(super) async fn publication(
     Ok(None)
 }
 
+const PUBLICATION_SOURCE_SQL: &str =
+    "SELECT source_key FROM extension_room_publications WHERE id = ?";
+
+const MARK_PUBLISHED_SQL: &str = "UPDATE extension_room_publications SET status = 'published', settled_at_ms = ? WHERE id = ? AND status = 'pending'";
+
+/// The source key of the stored publication row, if there is one.
+fn stored_source_key(row: Option<Row>) -> Result<Option<MessageKey>, ObservationError> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let source_key: String = row.get(0)?;
+    Ok(Some(MessageKey::from_storage(
+        Uuid::parse_str(&source_key).map_err(|_| ObservationError::Codec)?,
+    )))
+}
+
+/// The publication is still the pending result of the current source.
+fn publication_asserted(
+    stored: &StoredPublication,
+    source: &super::sources::StoredSource,
+    publication: &RoomPublication,
+) -> bool {
+    current(stored, source)
+        && stored.source == publication.source
+        && stored.payload == publication.payload
+}
+
+fn settled_at(now_ms: i64) -> Result<chrono::DateTime<chrono::Utc>, ObservationError> {
+    chrono::DateTime::from_timestamp_millis(now_ms).ok_or(ObservationError::Codec)
+}
+
 pub(super) async fn assert_publication(
     tx: &mut IngressUowTransaction<'_>,
     publication: &RoomPublication,
 ) -> Result<bool, ObservationError> {
     let mut rows = tx
         .transaction_mut()
-        .query(
-            "SELECT source_key FROM extension_room_publications WHERE id = ?",
-            crate::db_params![publication.id.to_string()],
-        )
+        .query(PUBLICATION_SOURCE_SQL, publication_params(&publication.id))
         .await?;
-    let Some(row) = rows.next().await? else {
+    let Some(key) = stored_source_key(rows.next().await?)? else {
         return Ok(false);
     };
-    let source_key: String = row.get(0)?;
     drop(rows);
-    let key = MessageKey::from_storage(
-        Uuid::parse_str(&source_key).map_err(|_| ObservationError::Codec)?,
-    );
     super::work::lock_canonical_keys(tx, &[key]).await?;
     EffectDescendantRepository::lock_all_nowait(tx, publication.id)
         .await
@@ -180,9 +209,7 @@ pub(super) async fn assert_publication(
     let Some(stored) = load_locked(tx, &publication.id, &publication.subscription).await? else {
         return Ok(false);
     };
-    Ok(current(&stored, &source)
-        && stored.source == publication.source
-        && stored.payload == publication.payload)
+    Ok(publication_asserted(&stored, &source, publication))
 }
 
 /// Must be called in the same ingress transaction that archives the result,
@@ -195,15 +222,89 @@ pub(super) async fn mark_published(
     EffectDescendantRepository::lock_all_nowait(tx, *id)
         .await
         .map_err(ObservationError::from)?;
-    let changed = tx.transaction_mut().execute(
-        "UPDATE extension_room_publications SET status = 'published', settled_at_ms = ? WHERE id = ? AND status = 'pending'",
-        crate::db_params![now_ms, id.to_string()],
-    ).await?;
+    let changed = tx
+        .transaction_mut()
+        .execute(
+            MARK_PUBLISHED_SQL,
+            crate::db_params![now_ms, id.to_string()],
+        )
+        .await?;
     if changed == 1 {
-        let now = chrono::DateTime::from_timestamp_millis(now_ms).ok_or(ObservationError::Codec)?;
-        EffectDescendantRepository::settle_all(tx, *id, now)
+        EffectDescendantRepository::settle_all(tx, *id, settled_at(now_ms)?)
             .await
             .map_err(ObservationError::from)?;
     }
     Ok(changed == 1)
 }
+
+/// The synchronous twins serve the commit transaction once it runs as one
+/// writer closure; until then their only caller is `test_support`.
+#[cfg(feature = "test-support")]
+mod in_write {
+    use super::{
+        decode_publication, publication_asserted, publication_params, settled_at,
+        stored_source_key, ObservationError, RoomObservationSubscription, RoomPublication,
+        StoredPublication, LOAD_LOCKED_SQL, MARK_PUBLISHED_SQL, PUBLICATION_SOURCE_SQL,
+    };
+    use crate::db::WriteTransaction;
+    use crate::ingress_uow::room_observation::sources_write::{
+        active_subscription_in_write, load_source_in_write, lock_canonical_keys_in_write,
+    };
+    use crate::ingress_uow::EffectDescendantRepository;
+    use uuid::Uuid;
+
+    fn load_locked_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        id: &Uuid,
+        subscription: &RoomObservationSubscription,
+    ) -> Result<Option<StoredPublication>, ObservationError> {
+        tx.query_one(LOAD_LOCKED_SQL, publication_params(id))?
+            .as_ref()
+            .map(|row| decode_publication(row, subscription))
+            .transpose()
+    }
+
+    /// [`assert_publication`] inside a synchronous write closure.
+    pub(in crate::ingress_uow::room_observation) fn assert_publication_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        publication: &RoomPublication,
+    ) -> Result<bool, ObservationError> {
+        let row = tx.query_one(PUBLICATION_SOURCE_SQL, publication_params(&publication.id))?;
+        let Some(key) = stored_source_key(row)? else {
+            return Ok(false);
+        };
+        lock_canonical_keys_in_write(tx, &[key])?;
+        EffectDescendantRepository::lock_all_nowait_in_write(tx, publication.id)?;
+        if !active_subscription_in_write(tx, &publication.subscription)? {
+            return Ok(false);
+        }
+        let Some(source) = load_source_in_write(tx, key)? else {
+            return Ok(false);
+        };
+        let Some(stored) = load_locked_in_write(tx, &publication.id, &publication.subscription)?
+        else {
+            return Ok(false);
+        };
+        Ok(publication_asserted(&stored, &source, publication))
+    }
+
+    /// [`mark_published`] inside a synchronous write closure.
+    pub(in crate::ingress_uow::room_observation) fn mark_published_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        id: &Uuid,
+        now_ms: i64,
+    ) -> Result<bool, ObservationError> {
+        EffectDescendantRepository::lock_all_nowait_in_write(tx, *id)?;
+        let changed = tx.execute(
+            MARK_PUBLISHED_SQL,
+            crate::db_params![now_ms, id.to_string()],
+        )?;
+        if changed == 1 {
+            EffectDescendantRepository::settle_all_raw_in_write(tx, *id, settled_at(now_ms)?)?;
+        }
+        Ok(changed == 1)
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(super) use in_write::{assert_publication_in_write, mark_published_in_write};

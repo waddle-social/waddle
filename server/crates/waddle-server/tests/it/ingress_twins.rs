@@ -7,6 +7,7 @@
 use jid::BareJid;
 use uuid::Uuid;
 use waddle_server::ingress_substrate::MessageEnvelope;
+use waddle_server::ingress_uow::initialize_room_observations;
 use waddle_server::test_support::ingress_twins::{run_steps_for_test, Step, Via};
 use waddle_xmpp::ingress::{
     EffectMessageIdentity, IngressEffectIntent, MessageKey, NormalizedTarget,
@@ -18,7 +19,7 @@ use waddle_xmpp_core::xep0359::OriginId;
 use crate::ingress_support::IngressFixture;
 use crate::writer_support::text_rows;
 
-const DUMPS: [&str; 12] = [
+const DUMPS: [&str; 18] = [
     "SELECT quote(message_key)||quote(digest)||quote(envelope_version)||quote(envelope)||(terminal_at IS NOT NULL)||(retention_eligible_at IS NOT NULL) FROM ingress_messages ORDER BY message_key",
     "SELECT quote(alias_key_hash)||quote(sender_bare_jid)||quote(target_kind)||quote(target_jid)||quote(origin_id)||quote(message_key) FROM ingress_origin_aliases ORDER BY alias_key_hash",
     "SELECT quote(message_key)||quote(effect_ordinal)||quote(kind)||quote(semantic_identity_hash)||quote(payload) FROM ingress_effect_intents ORDER BY message_key, effect_ordinal",
@@ -31,6 +32,13 @@ const DUMPS: [&str; 12] = [
     "SELECT quote(user_jid)||quote(partner_jid)||quote(thread_id)||quote(kind)||quote(last_stanza_id)||quote(last_updated)||quote(unread)||quote(preview)||quote(thread_title)||quote(reply_count)||quote(author)||quote(call_thread_kind)||quote(call_thread_media)||quote(call_ended_at)||quote(call_duration)||quote(read_ordinal) FROM inbox_entries ORDER BY user_jid, partner_jid, thread_id",
     "SELECT quote(message_key)||quote(recipient_bare_jid)||quote(room_jid)||quote(thread_id)||quote(stanza_id_by)||quote(stanza_id)||quote(sender_jid)||quote(is_live_occupant)||quote(room_members_only)||quote(sender_can_broadcast_channel_mention)||quote(created_at_ms)||quote(completed_at_ms) FROM groupchat_notification_recovery ORDER BY recipient_bare_jid, room_jid, thread_id, stanza_id_by, stanza_id",
     "SELECT quote(delivery_key)||quote(message_key)||quote(row_revision) FROM ingress_deliveries ORDER BY delivery_key",
+    "SELECT quote(muc_domain)||quote(plugin_id)||quote(generation)||quote(identity)||quote(scope_json)||quote(max_concurrent) FROM extension_room_observers ORDER BY muc_domain, plugin_id",
+    "SELECT quote(source_key)||quote(room_jid)||quote(sender_jid)||quote(root_stanza_id)||quote(revision_stanza_id)||quote(root_origin_id)||quote(revision)||quote(source_json)||quote(retracted)||quote(captured_at_ms) FROM extension_room_sources ORDER BY source_key",
+    "SELECT quote(room_jid)||quote(room_stanza_id)||quote(source_key) FROM extension_room_source_revisions ORDER BY room_jid, room_stanza_id",
+    // The work row's id is minted, so it is left out of the comparison.
+    "SELECT quote(source_key)||quote(message_key)||quote(plugin_id)||quote(generation)||quote(identity)||quote(room_jid)||quote(revision)||quote(source_json)||quote(body)||quote(status)||quote(attempt)||quote(due_at_ms)||quote(lease_id)||quote(terminal_category)||quote(settled_at_ms) FROM extension_room_observation_work ORDER BY source_key, plugin_id, generation, revision",
+    "SELECT quote(id)||quote(work_id)||quote(source_key)||quote(revision)||quote(status)||quote(settled_at_ms) FROM extension_room_publications ORDER BY id",
+    "SELECT quote(plugin_id)||quote(generation)||quote(room_jid)||quote(message_key)||quote(category)||quote(recorded_at_ms) FROM extension_room_observation_receipts ORDER BY plugin_id, generation, room_jid, message_key",
 ];
 
 pub(crate) fn key(n: u128) -> MessageKey {
@@ -73,6 +81,13 @@ fn route(recipient: &str) -> IngressEffectIntent {
     }
 }
 
+/// The rows of the room observation tables in [`equivalent_rows`]'s dump.
+pub(crate) const SOURCES: usize = 13;
+pub(crate) const REVISIONS: usize = 14;
+pub(crate) const WORK: usize = 15;
+pub(crate) const PUBLICATIONS: usize = 16;
+pub(crate) const RECEIPTS: usize = 17;
+
 /// Run the scenario through both paths on fresh databases and require the
 /// same outcome and the same rows. The scenario may differ between runs only
 /// in what the fixture derives, so it is built per fixture.
@@ -80,9 +95,21 @@ pub(crate) async fn equivalent(
     scenario: impl Fn(&IngressFixture) -> Vec<Step>,
     setup: impl Fn(&IngressFixture) -> Vec<Step>,
 ) -> Result<Vec<String>, String> {
+    equivalent_rows(scenario, setup).await.0
+}
+
+/// [`equivalent`], and the rows both paths left, one list per entry of
+/// [`DUMPS`].
+pub(crate) async fn equivalent_rows(
+    scenario: impl Fn(&IngressFixture) -> Vec<Step>,
+    setup: impl Fn(&IngressFixture) -> Vec<Step>,
+) -> (Result<Vec<String>, String>, Vec<Vec<String>>) {
     let mut results = Vec::new();
     for via in [Via::Awaited, Via::Closure] {
         let fixture = IngressFixture::sqlite().await;
+        initialize_room_observations(&fixture.db)
+            .await
+            .expect("room observation schema");
         run_steps_for_test(&fixture.uow, via, setup(&fixture))
             .await
             .expect("setup");
@@ -101,8 +128,36 @@ pub(crate) async fn equivalent(
         results.pop().expect("awaited"),
     );
     assert_eq!(awaited.0, closure.0, "outcomes differ");
-    assert_eq!(awaited.1, closure.1, "rows differ");
-    awaited.0
+    assert_eq!(
+        awaited
+            .1
+            .iter()
+            .map(|rows| without_wall_clock(rows))
+            .collect::<Vec<_>>(),
+        closure
+            .1
+            .iter()
+            .map(|rows| without_wall_clock(rows))
+            .collect::<Vec<_>>(),
+        "rows differ"
+    );
+    awaited
+}
+
+/// `apply_durable` stamps retractions with the wall clock, which two runs
+/// cannot share. A stored epoch-millisecond reading is thirteen digits; the
+/// explicit times scenarios use are shorter.
+fn without_wall_clock(rows: &[String]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            let digits = row.len() - row.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            if digits >= 13 {
+                format!("{}<now>", &row[..row.len() - 13])
+            } else {
+                row.clone()
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn nothing(_: &IngressFixture) -> Vec<Step> {

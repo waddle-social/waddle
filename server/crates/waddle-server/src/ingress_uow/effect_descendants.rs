@@ -392,6 +392,15 @@ impl EffectDescendantRepository {
         Ok(())
     }
 
+    /// [`Self::lock_all_nowait`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn lock_all_nowait_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        descendant: Uuid,
+    ) -> Result<(), IngressUowError> {
+        Self::lock_all_in_write(tx, descendant)
+    }
+
     /// Lock every ancestor of `descendant` without waiting, in canonical
     /// order. The awaited `lock_all_on` and `lock_all_nowait_on` take the
     /// same locks the same way.
