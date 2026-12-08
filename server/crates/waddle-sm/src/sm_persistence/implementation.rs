@@ -23,6 +23,7 @@ use super::{
     PersistedIngressAppend, PersistedSession, PersistedUnackedStanza, PromotionAppendOutcome,
     SmAckWindow, SmClaimFence, SmPersistenceError, SmPersistenceStorage,
 };
+use crate::writer::write_committed;
 
 /// Per-stream insert/update mutex map. Serializes writes for the same
 /// session so the multi-statement append + ack paths are linearizable
@@ -167,6 +168,10 @@ impl DatabaseSmPersistence {
     }
 }
 
+fn storage_error(error: waddle_db::DatabaseError) -> SmPersistenceError {
+    SmPersistenceError::Other(error.to_string())
+}
+
 #[async_trait]
 impl SmPersistenceStorage for DatabaseSmPersistence {
     async fn mark_session_nonresumable(
@@ -220,23 +225,13 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
         &self,
         stream_id: &SmSessionId,
     ) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::pending(&mut tx, stream_id).await
+        promotion_inventory::pending_in(&self.db, stream_id).await
     }
 
     async fn pending_claim_protected_streams(
         &self,
     ) -> Result<Vec<SmSessionId>, SmPersistenceError> {
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::claim_protected_streams(&mut tx).await
+        promotion_inventory::claim_protected_streams(&self.db).await
     }
 
     async fn confirm_acknowledgement(
@@ -248,15 +243,11 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     ) -> Result<(), SmPersistenceError> {
         let lock = self.lock_for(stream_id);
         let _guard = lock.lock().await;
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        promotion_inventory::confirm(&mut tx, stream_id, window).await?;
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))
+        let stream_id = stream_id.clone();
+        write_committed(&self.db, storage_error, move |tx| {
+            promotion_inventory::confirm_in_write(tx, &stream_id, window)
+        })
+        .await
     }
 
     #[instrument(skip(self, session), fields(stream_id = %session.stream_id))]
@@ -474,16 +465,10 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     ) -> Result<PromotionAppendOutcome, SmPersistenceError> {
         let lock = self.lock_for(&stanza.stream_id);
         let _guard = lock.lock().await;
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        let outcome = promotion_inventory::append(&mut tx, stanza).await?;
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        Ok(outcome)
+        write_committed(&self.db, storage_error, move |tx| {
+            promotion_inventory::append_in_write(tx, stanza)
+        })
+        .await
     }
 
     async fn ack_through(
@@ -531,19 +516,13 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
     ) -> Result<u64, SmPersistenceError> {
         let lock = self.lock_for(stream_id);
         let _guard = lock.lock().await;
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        let removed = crate::sm_persistence::ingress_append::delete_tombstoned_unacked(
-            &mut tx, stream_id, sequences,
-        )
-        .await?;
-        tx.commit()
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-        Ok(removed)
+        let (stream_id, sequences) = (stream_id.clone(), sequences.to_vec());
+        write_committed(&self.db, storage_error, move |tx| {
+            crate::sm_persistence::ingress_append::delete_tombstoned_unacked_in_write(
+                tx, &stream_id, &sequences,
+            )
+        })
+        .await
     }
 
     async fn list_unacked(

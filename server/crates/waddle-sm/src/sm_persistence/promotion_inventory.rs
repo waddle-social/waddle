@@ -1,5 +1,5 @@
 //! Atomic suffix allocation for non-resumable promotion custody.
-use waddle_db::Transaction;
+use waddle_db::{Database, Rows, Transaction, WriteTransaction};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::stream_management::persistence::{
     PersistedUnackedStanza, PromotionAppendOutcome, SmAckWindow, SmAcknowledgementMode,
@@ -98,16 +98,11 @@ pub(crate) async fn require_settled(
     Ok(())
 }
 
-pub(crate) async fn pending(
-    tx: &mut Transaction<'_>,
-    stream_id: &SmSessionId,
-) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
-    let mut rows = tx.query(
-        "SELECT from_exclusive, to_inclusive FROM sm_acknowledged_windows WHERE stream_id = ? ORDER BY from_exclusive, to_inclusive",
-        waddle_db::db_params![stream_id.as_str()],
-    ).await.map_err(storage_error)?;
+const PENDING_SQL: &str = "SELECT from_exclusive, to_inclusive FROM sm_acknowledged_windows WHERE stream_id = ? ORDER BY from_exclusive, to_inclusive";
+
+fn windows_of(mut rows: Rows) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
     let mut windows = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage_error)? {
+    while let Some(row) = rows.next_row() {
         windows.push(SmAckWindow {
             from_exclusive: u32::try_from(row.get::<i64>(0).map_err(storage_error)?)
                 .map_err(storage_error)?,
@@ -118,10 +113,35 @@ pub(crate) async fn pending(
     Ok(windows)
 }
 
-pub(crate) async fn claim_protected_streams(
+pub(crate) async fn pending(
     tx: &mut Transaction<'_>,
+    stream_id: &SmSessionId,
+) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
+    let rows = tx
+        .query(PENDING_SQL, waddle_db::db_params![stream_id.as_str()])
+        .await
+        .map_err(storage_error)?;
+    windows_of(rows)
+}
+
+/// The acknowledgement windows awaiting settlement: one read, no transaction.
+pub(crate) async fn pending_in(
+    db: &Database,
+    stream_id: &SmSessionId,
+) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
+    let conn = db.guard().await.map_err(storage_error)?;
+    let rows = conn
+        .query(PENDING_SQL, waddle_db::db_params![stream_id.as_str()])
+        .await
+        .map_err(storage_error)?;
+    windows_of(rows)
+}
+
+pub(crate) async fn claim_protected_streams(
+    db: &Database,
 ) -> Result<Vec<SmSessionId>, SmPersistenceError> {
-    let mut rows = tx
+    let conn = db.guard().await.map_err(storage_error)?;
+    let mut rows = conn
         .query(
             "SELECT stream_id FROM sm_sessions UNION SELECT stream_id FROM sm_acknowledged_windows ORDER BY stream_id",
             (),
@@ -129,7 +149,7 @@ pub(crate) async fn claim_protected_streams(
         .await
         .map_err(storage_error)?;
     let mut streams = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage_error)? {
+    while let Some(row) = rows.next_row() {
         streams.push(SmSessionId::new(
             row.get::<String>(0).map_err(storage_error)?,
         ));
@@ -137,35 +157,32 @@ pub(crate) async fn claim_protected_streams(
     Ok(streams)
 }
 
-pub(crate) async fn confirm(
-    tx: &mut Transaction<'_>,
+pub(crate) fn confirm_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream_id: &SmSessionId,
     window: SmAckWindow,
 ) -> Result<(), SmPersistenceError> {
     tx.execute(
         "DELETE FROM sm_acknowledged_windows WHERE stream_id = ? AND from_exclusive = ? AND to_inclusive = ?",
         waddle_db::db_params![stream_id.as_str(), i64::from(window.from_exclusive), i64::from(window.to_inclusive)],
-    ).await.map_err(storage_error)?;
+    ).map_err(storage_error)?;
     Ok(())
 }
 
 /// The fenced caller asserts the exact SM claim before entering this helper.
 /// Lock the source row so payload allocation and its wrapping sequence watermark
 /// commit together, without replacing any rows a promotion or scrub retired.
-pub(crate) async fn append(
-    tx: &mut Transaction<'_>,
+pub(crate) fn append_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stanza: PersistedUnackedStanza,
 ) -> Result<PromotionAppendOutcome, SmPersistenceError> {
     let sql = "SELECT outbound_count, max_resume_secs, max_resume_duration_ms \
             FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, waddle_db::db_params![stanza.stream_id.as_str()])
-        .await
         .map_err(storage_error)?;
     let row = rows
-        .next()
-        .await
-        .map_err(storage_error)?
+        .next_row()
         .ok_or_else(|| storage_error("Promotion inventory is missing"))?;
     let outbound =
         u32::try_from(row.get::<i64>(0).map_err(storage_error)?).map_err(storage_error)?;
@@ -183,9 +200,8 @@ pub(crate) async fn append(
              FROM sm_unacked WHERE stream_id = ? AND sequence = ?", provenance = crate::sm_persistence::codec::bounded_provenance_projection("provenance")),
                 waddle_db::db_params![stanza.stream_id.as_str(), i64::from(stanza.sequence)],
             )
-            .await
-            .map_err(storage_error)?;
-        let Some(row) = rows.next().await.map_err(storage_error)? else {
+                .map_err(storage_error)?;
+        let Some(row) = rows.next_row() else {
             return Ok(PromotionAppendOutcome::Retired);
         };
         let existing = super::codec::decode_unacked(&row)?;
@@ -209,7 +225,7 @@ pub(crate) async fn append(
         waddle_db::db_params![stanza.stream_id.as_str(), i64::from(stanza.sequence), xml,
             stanza.original_receipt_at.timestamp_millis(),
             super::codec::encode_ingress_receipts(&stanza.ingress_receipts), stanza.provenance.encode()],
-    ).await.map_err(storage_error)?;
+    )  .map_err(storage_error)?;
     if inserted != 1 {
         return Err(SmPersistenceError::PromotionSequenceConflict {
             stream_id: stanza.stream_id,
@@ -220,7 +236,6 @@ pub(crate) async fn append(
         "UPDATE sm_sessions SET outbound_count = ? WHERE stream_id = ?",
         waddle_db::db_params![i64::from(stanza.sequence), stanza.stream_id.as_str()],
     )
-    .await
     .map_err(storage_error)?;
     Ok(PromotionAppendOutcome::Appended)
 }
