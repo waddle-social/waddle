@@ -27,6 +27,7 @@
       "emailClaim": "email"
     }
   ],
+  "displayName": "Example",
   "rooms": [
     {
       "id": "chat",

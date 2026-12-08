@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::channel as std_channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -15,7 +15,8 @@ use crate::tenant_db::error::TenantDbError;
 use crate::tenant_db::observe::{report_job, JobReport, TxSite};
 use crate::tenant_db::options::TenantDbOptions;
 use crate::tenant_db::tx::{
-    BeginReq, Faults, Stats, TenantTxHandle, TxMode, TxShared, TxStats, WriteRegistry,
+    BeginReq, Faults, Stats, StmtCacheStats, TenantTxHandle, TxMode, TxShared, TxStats,
+    WriteRegistry,
 };
 use crate::tenant_db::value::{Row, Value};
 use crate::tenant_db::worker::{serve, Job, Msg, Tx, Worker, WorkerShared};
@@ -66,6 +67,7 @@ fn spawn_readers(
         let thread_shared = WorkerShared {
             stats: Arc::clone(&shared.stats),
             faults: Arc::clone(&shared.faults),
+            schema_epoch: Arc::clone(&shared.schema_epoch),
         };
         let name = format!(
             "tenant-db-r{i}:{}",
@@ -135,6 +137,7 @@ impl TenantDb {
         let shared = WorkerShared {
             stats: Arc::clone(&stats),
             faults: Arc::clone(&faults),
+            schema_epoch: Arc::new(AtomicU64::new(0)),
         };
         let name = format!(
             "tenant-db:{}",
@@ -303,6 +306,12 @@ impl TenantDb {
     #[must_use]
     pub fn tx_stats(&self) -> TxStats {
         self.inner.stats.snapshot()
+    }
+
+    /// Prepared-statement cache counters since the database was opened.
+    #[must_use]
+    pub fn stmt_cache_stats(&self) -> StmtCacheStats {
+        self.inner.stats.cache_snapshot()
     }
 
     /// Test-only fault injection: the next `COMMIT` is applied but its reply is

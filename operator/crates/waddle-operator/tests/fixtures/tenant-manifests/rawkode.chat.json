@@ -27,7 +27,8 @@
   "corsOrigins": [
     "https://rawkode.chat"
   ],
-  "gifProxyOrigin": "https://rawkode.chat",
+  "gifProxyOrigin": "https://waddle.chat",
+  "displayName": "Rawkode Chat",
   "rooms": [
     {
       "id": "chat",

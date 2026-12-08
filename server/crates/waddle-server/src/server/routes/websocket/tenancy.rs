@@ -62,6 +62,11 @@ impl TenantContext {
         }
     }
 
+    /// The name the tenant's server goes by, if its manifest sets one.
+    pub(crate) fn display_name(&self) -> Option<&str> {
+        self.inner.tenant.display_name.as_deref()
+    }
+
     /// What the tenant's manifest allows of calls.
     pub(crate) fn calls(&self) -> &waddle_sfu::TenantCallsPolicy {
         &self.inner.tenant.calls
@@ -269,13 +274,14 @@ fn configured_default_tenant(state: &WebSocketState) -> TenantContext {
             Err(_) => fallback,
         }
     };
-    // A manifest naming the default tenant may make it identity only.
-    let identity_only = state
-        .deps
-        .app_state
-        .tenant_resolver
-        .default_tenant()
-        .identity_only;
+    // A manifest naming the default tenant may make it identity only and
+    // name its server.
+    let manifest_default = state.deps.app_state.tenant_resolver.default_tenant();
+    let identity_only = manifest_default.identity_only;
+    let tenant = ResolvedTenant {
+        display_name: manifest_default.display_name,
+        ..tenant
+    };
     TenantContext::new(
         tenant,
         state

@@ -9,6 +9,7 @@ spec:
   serverRef:
     name: waddle
   tenantId: example.waddle.social
+  displayName: Example
   placementMode: SharedPool
   # Keep the OpenFGA store and server data if this WaddleTenant is deleted;
   # re-creating the tenantId then needs waddle.social/adopt-retained-data.

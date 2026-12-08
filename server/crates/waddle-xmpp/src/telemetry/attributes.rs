@@ -100,6 +100,8 @@ pub use authority::RemoteDispatchOutcome;
 pub use authority::RestrictedStartupStage;
 pub use authority::RestrictedStore;
 pub use authority::SmEnableOutcome;
+pub use db::DbPrepareResult;
+pub use db::DbRole;
 pub use db::DbSite;
 pub use db::DbTxOutcome;
 mod implementation;

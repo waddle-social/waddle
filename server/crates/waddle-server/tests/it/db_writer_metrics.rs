@@ -365,3 +365,57 @@ async fn a_command_that_cannot_reach_the_writer_in_time_never_runs() {
     assert!(!ran.load(Ordering::SeqCst));
     assert_eq!(row_count(&db).await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn statement_cache_activity_is_exported_by_role_and_result() {
+    let guard = test_support::acquire().await;
+    install_db_writer_observer();
+    let db = Database::from_config("stmt-cache-metrics", &DatabaseConfig::new(":memory:"))
+        .await
+        .expect("database");
+    let tenant = db.tenant_db().clone();
+    tenant
+        .execute(
+            "CREATE TABLE IF NOT EXISTS stmt_cache_metric_probe (k INTEGER PRIMARY KEY, v TEXT)",
+            waddle_tenancy::tenant_params![],
+        )
+        .await
+        .expect("create");
+    for i in 0..20_i64 {
+        tenant
+            .execute(
+                "INSERT OR REPLACE INTO stmt_cache_metric_probe (k, v) VALUES (?1, 'x')",
+                waddle_tenancy::tenant_params![i],
+            )
+            .await
+            .expect("insert");
+    }
+    let hits = |role: &str, result: &str| {
+        guard
+            .counter_sum(
+                "waddle.db.stmt_cache.prepares",
+                &[("role", role), ("result", result)],
+            )
+            .unwrap_or(0)
+    };
+    for _ in 0..200 {
+        if hits("writer", "hit") >= 17 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(hits("writer", "hit") >= 17, "hits exported");
+    assert!(hits("writer", "first_use") >= 1);
+    assert!(hits("writer", "fill") >= 1);
+    assert!(
+        hits("writer", "ineligible") >= 1,
+        "the CREATE is uncacheable"
+    );
+    assert!(
+        guard
+            .counter_sum("waddle.db.schema.changes", &[])
+            .unwrap_or(0)
+            >= 1,
+        "the CREATE TABLE is a real schema change"
+    );
+}

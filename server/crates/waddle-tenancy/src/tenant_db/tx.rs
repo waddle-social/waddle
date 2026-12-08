@@ -15,7 +15,8 @@ use tokio::sync::oneshot;
 use tokio::task::{self, Id};
 
 use crate::tenant_db::error::TenantDbError;
-use crate::tenant_db::observe::TxSite;
+use crate::tenant_db::observe::{ConnRole, TxSite};
+use crate::tenant_db::stmt_cache::Counts;
 use crate::tenant_db::value::{Row, Value};
 
 /// How a transaction begins.
@@ -39,10 +40,66 @@ pub struct TxStats {
     pub idle_timeouts: u64,
 }
 
+/// Prepared-statement cache counters of one connection role, summed over the
+/// tenant's connections of that role since the database was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StmtCacheRoleStats {
+    pub hits: u64,
+    pub fills: u64,
+    pub first_use: u64,
+    pub ineligible: u64,
+    pub evictions: u64,
+    pub clears: u64,
+}
+
+impl StmtCacheRoleStats {
+    /// Every prepare, cached or not.
+    #[must_use]
+    pub fn prepares(&self) -> u64 {
+        self.hits + self.fills + self.first_use + self.ineligible
+    }
+}
+
+/// Statement cache counters for one tenant database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StmtCacheStats {
+    pub writer: StmtCacheRoleStats,
+    pub reader: StmtCacheRoleStats,
+    /// Real schema changes the writer observed (the schema epoch moves).
+    pub schema_epoch_changes: u64,
+}
+
+#[derive(Debug, Default)]
+struct RoleCounters {
+    hits: AtomicU64,
+    fills: AtomicU64,
+    first_use: AtomicU64,
+    ineligible: AtomicU64,
+    evictions: AtomicU64,
+    clears: AtomicU64,
+}
+
+impl RoleCounters {
+    fn snapshot(&self) -> StmtCacheRoleStats {
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        StmtCacheRoleStats {
+            hits: get(&self.hits),
+            fills: get(&self.fills),
+            first_use: get(&self.first_use),
+            ineligible: get(&self.ineligible),
+            evictions: get(&self.evictions),
+            clears: get(&self.clears),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
     slow_gaps: AtomicU64,
     idle_timeouts: AtomicU64,
+    writer_cache: RoleCounters,
+    reader_cache: RoleCounters,
+    epoch_changes: AtomicU64,
 }
 
 impl Stats {
@@ -52,6 +109,29 @@ impl Stats {
 
     pub(crate) fn idle_timeout(&self) {
         self.idle_timeouts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn add_cache(&self, role: ConnRole, c: &Counts) {
+        let r = match role {
+            ConnRole::Writer => &self.writer_cache,
+            ConnRole::Reader => &self.reader_cache,
+        };
+        r.hits.fetch_add(c.hits, Ordering::Relaxed);
+        r.fills.fetch_add(c.fills, Ordering::Relaxed);
+        r.first_use.fetch_add(c.first_use, Ordering::Relaxed);
+        r.ineligible.fetch_add(c.ineligible, Ordering::Relaxed);
+        r.evictions.fetch_add(c.evictions, Ordering::Relaxed);
+        r.clears.fetch_add(c.clears, Ordering::Relaxed);
+        self.epoch_changes
+            .fetch_add(c.epoch_changes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cache_snapshot(&self) -> StmtCacheStats {
+        StmtCacheStats {
+            writer: self.writer_cache.snapshot(),
+            reader: self.reader_cache.snapshot(),
+            schema_epoch_changes: self.epoch_changes.load(Ordering::Relaxed),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> TxStats {

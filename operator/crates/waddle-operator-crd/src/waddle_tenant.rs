@@ -623,6 +623,14 @@ pub struct WaddleTenantSpec {
     #[x_kube(validation = r#"self.matches('^https?://[^/?#@]+$')"#)]
     pub gif_proxy_origin: Option<String>,
 
+    /// Name this tenant's server goes by, advertised as the identity name in
+    /// its XEP-0030 disco#info answer. Clients show it above the domain;
+    /// unset, they show the domain alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64))]
+    #[x_kube(validation = r#"self.matches('^[^\\x00-\\x1f\\x7f]+$')"#)]
+    pub display_name: Option<String>,
+
     /// Federation settings. Tenants of the same `WaddleServer` federate with
     /// each other like remote servers, with no list: their accounts join each
     /// other's rooms and Spaces under standard XEP-0045 and XEP-0060 rules:
@@ -1066,6 +1074,8 @@ pub enum TenantValidationViolation {
     InvalidCorsOrigin,
     /// `gifProxyOrigin` is not a bare http(s) origin.
     InvalidGifProxyOrigin,
+    /// `displayName` is empty, longer than 64 characters, or has a control character.
+    InvalidDisplayName,
     /// A `federation.trustedHomes` entry is not a fully qualified canonical DNS name,
     /// names one of the tenant's own domains, or is repeated.
     InvalidFederationTrustedHome,
@@ -1123,6 +1133,10 @@ impl fmt::Display for TenantValidationViolation {
             Self::InvalidCorsOrigin => write!(
                 f,
                 "spec.corsOrigins entries must be bare http(s) origins (scheme://host[:port])"
+            ),
+            Self::InvalidDisplayName => write!(
+                f,
+                "spec.displayName must be 1 to 64 characters with no control characters"
             ),
             Self::InvalidGifProxyOrigin => write!(
                 f,
@@ -1264,6 +1278,13 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         .is_some_and(|origin| !is_bare_http_origin(origin))
     {
         violations.push(TenantValidationViolation::InvalidGifProxyOrigin);
+    }
+
+    if spec.display_name.as_deref().is_some_and(|name| {
+        let chars = name.chars().count();
+        chars == 0 || chars > 64 || name.chars().any(char::is_control)
+    }) {
+        violations.push(TenantValidationViolation::InvalidDisplayName);
     }
 
     if let Some(federation) = &spec.federation {
@@ -1613,6 +1634,7 @@ mod tests {
             }),
             cors_origins: vec!["https://waddle.chat".to_owned()],
             gif_proxy_origin: Some("https://waddle.chat".to_owned()),
+            display_name: None,
             federation: None,
             rooms: None,
             quotas: Some(TenantQuotasSpec {
@@ -1868,6 +1890,37 @@ mod tests {
         let mut unset = sample_tenant_spec();
         unset.gif_proxy_origin = None;
         assert!(validate_tenant_spec(&unset).is_ok());
+    }
+
+    #[test]
+    fn tenant_display_name_is_one_to_64_characters_without_controls() {
+        for good in ["Rawkode Chat", "a", &"x".repeat(64)] {
+            let mut spec = sample_tenant_spec();
+            spec.display_name = Some(good.to_owned());
+            assert!(
+                validate_tenant_spec(&spec).is_ok(),
+                "{good} must be accepted"
+            );
+            assert!(
+                WaddleTenant::new("name-ok", spec).validate_cel().is_ok(),
+                "{good} must pass CEL"
+            );
+        }
+        for bad in ["", &"x".repeat(65), "two\nlines", "bell\u{7}"] {
+            let mut spec = sample_tenant_spec();
+            spec.display_name = Some(bad.to_owned());
+            let report = validate_tenant_spec(&spec).expect_err("bad display name must fail");
+            assert!(report
+                .violations()
+                .contains(&TenantValidationViolation::InvalidDisplayName));
+            // Length is the schema's rule; CEL covers the control characters.
+            if bad.chars().any(char::is_control) {
+                assert!(
+                    WaddleTenant::new("name-bad", spec).validate_cel().is_err(),
+                    "{bad:?} must be rejected by CEL"
+                );
+            }
+        }
     }
 
     #[test]
