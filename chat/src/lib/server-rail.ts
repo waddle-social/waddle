@@ -6,6 +6,11 @@ export const HOME = "home";
 
 const ACTIVE_KEY = "waddle:server-rail:active";
 
+/** Each account keeps its own open tile: its servers are not another account's. */
+function activeKey(account: string): string {
+  return `${ACTIVE_KEY}:${account}`;
+}
+
 type StorageReader = Pick<Storage, "getItem">;
 type StorageWriter = Pick<Storage, "setItem">;
 
@@ -18,17 +23,17 @@ function storage(): Storage | null {
   }
 }
 
-export function readStoredRailTile(source: StorageReader | null = storage()): string | null {
+export function readStoredRailTile(account: string, source: StorageReader | null = storage()): string | null {
   try {
-    return source?.getItem(ACTIVE_KEY) || null;
+    return source?.getItem(activeKey(account)) || null;
   } catch {
     return null;
   }
 }
 
-export function writeStoredRailTile(tile: string, target: StorageWriter | null = storage()): void {
+export function writeStoredRailTile(account: string, tile: string, target: StorageWriter | null = storage()): void {
   try {
-    target?.setItem(ACTIVE_KEY, tile);
+    target?.setItem(activeKey(account), tile);
   } catch {
     // Storage can be disabled or quota-limited; runtime state stays in memory.
   }

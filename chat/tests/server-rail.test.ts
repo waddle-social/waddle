@@ -7,12 +7,13 @@ function memoryStorage() {
 }
 
 describe("server rail preference", () => {
-  test("remembers the open tile", () => {
+  test("remembers the open tile per account", () => {
     const store = memoryStorage();
-    expect(readStoredRailTile(store)).toBeNull();
-    writeStoredRailTile("rawkode.chat", store);
-    expect(readStoredRailTile(store)).toBe("rawkode.chat");
-    expect(readStoredRailTile(null)).toBeNull();
+    expect(readStoredRailTile("ada@waddle.social", store)).toBeNull();
+    writeStoredRailTile("ada@waddle.social", "rawkode.chat", store);
+    expect(readStoredRailTile("ada@waddle.social", store)).toBe("rawkode.chat");
+    expect(readStoredRailTile("ada@fjord.town", store)).toBeNull();
+    expect(readStoredRailTile("ada@waddle.social", null)).toBeNull();
   });
 });
 

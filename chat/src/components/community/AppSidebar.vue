@@ -6,6 +6,7 @@ import { $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-c
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { HOME, resolveRailTile, serverDomainsOf } from "@/lib/server-rail";
 import { useRailTile } from "@/preferences/server-rail";
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { serverDomainForHost } from "@/lib/xmpp/remote-address";
 import ServerRail, { type RailServer } from "@/components/community/ServerRail.vue";
 import {
@@ -179,7 +180,10 @@ function roomsOf(group: (typeof serverGroups.value)[number]) {
   return group.entries.flatMap((entry) => (entry.kind === "room" ? [entry.room] : entry.rooms));
 }
 
-const { tile: storedTile, setRailTile, rememberRoom, lastRoomOn } = useRailTile();
+// The controller belongs to one account, so the sidebar does too.
+const { tile: storedTile, setRailTile, rememberRoom, lastRoomOn } = useRailTile(
+  connectionStore.session ? sessionAccountKey(connectionStore.session) : selfDomain.value,
+);
 /** The own server stays on the rail while it can host rooms or lists some. */
 const domains = computed(() =>
   serverDomainsOf(entries.value.map((entry) => entry.origin), selfDomain.value).filter((domain) =>
