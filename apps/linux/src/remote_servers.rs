@@ -627,8 +627,29 @@ pub struct Header {
     pub heading: Option<String>,
     /// The Space (or "Channels") under a server heading.
     pub subheading: Option<String>,
-    /// The heading names another server rather than a kind of room.
+    /// The heading names a server rather than a kind of room.
     pub server: bool,
+    /// The server's domain, in a quiet line under a name it gave itself.
+    pub detail: Option<String>,
+}
+
+impl Header {
+    /// A server heading shows the name the server gives itself, with its
+    /// domain beneath; one that names none keeps the domain alone.
+    pub fn named(mut self, name_of: impl Fn(&str) -> Option<String>) -> Self {
+        if self.server {
+            if let Some(domain) = self.heading.take() {
+                match name_of(&domain) {
+                    Some(name) if name != domain => {
+                        self.heading = Some(name);
+                        self.detail = Some(domain);
+                    }
+                    _ => self.heading = Some(domain),
+                }
+            }
+        }
+        self
+    }
 }
 
 /// What to draw above a row in `section` that follows one in `previous`
@@ -642,11 +663,13 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
             heading: Some("Rooms".to_string()),
             subheading: None,
             server: false,
+            detail: None,
         }),
         Section::Direct => Some(Header {
             heading: Some("Direct Messages".to_string()),
             subheading: None,
             server: false,
+            detail: None,
         }),
         Section::Home { server, label, .. } => {
             let new_server = !matches!(
@@ -657,6 +680,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 heading: new_server.then(|| server.clone()),
                 subheading: Some(label.clone()),
                 server: new_server,
+                detail: None,
             })
         }
         Section::Remote { server, label, .. } => {
@@ -668,6 +692,7 @@ pub fn header_for(section: &Section, previous: Option<&Section>) -> Option<Heade
                 heading: new_server.then(|| server.clone()),
                 subheading: Some(label.clone()),
                 server: new_server,
+                detail: None,
             })
         }
     }
@@ -1259,6 +1284,31 @@ mod tests {
             heading(header_for(&Section::Direct, Some(&b1))),
             Some((Some("Direct Messages".into()), None, false))
         );
+    }
+
+    #[test]
+    fn a_server_heading_shows_the_name_the_server_gives_itself() {
+        let heading = Header {
+            heading: Some("rawkode.chat".into()),
+            subheading: Some("Studio".into()),
+            server: true,
+            detail: None,
+        };
+        let names = |domain: &str| (domain == "rawkode.chat").then(|| "Rawkode Chat".to_string());
+        let named = heading.clone().named(names);
+        assert_eq!(named.heading.as_deref(), Some("Rawkode Chat"));
+        assert_eq!(named.detail.as_deref(), Some("rawkode.chat"));
+        let plain = heading.named(|_| None);
+        assert_eq!(plain.heading.as_deref(), Some("rawkode.chat"));
+        assert_eq!(plain.detail, None);
+        // A kind-of-room heading is never renamed.
+        let rooms = Header {
+            heading: Some("Rooms".into()),
+            subheading: None,
+            server: false,
+            detail: None,
+        };
+        assert_eq!(rooms.clone().named(|_| Some("X".into())), rooms);
     }
 
     #[test]

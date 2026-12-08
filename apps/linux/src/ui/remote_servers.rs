@@ -29,6 +29,8 @@ pub struct RemoteState {
     followed: Vec<Followed>,
     /// The account's own server's Spaces, with their rooms.
     home_spaces: Vec<Followed>,
+    /// What each server calls itself, by domain, once asked.
+    server_names: std::collections::HashMap<String, String>,
 }
 
 fn failure_message(failure: &Failure, subject: &str) -> String {
@@ -69,6 +71,45 @@ impl WaddleWindow {
         self.imp().remote.borrow_mut().home_spaces = spaces;
     }
 
+    fn server_name(&self, domain: &str) -> Option<String> {
+        self.imp().remote.borrow().server_names.get(domain).cloned()
+    }
+
+    /// Ask each listed server (the own one and those followed) for the name
+    /// it gives itself, once, and redraw the headings when one answers.
+    fn load_server_names(&self, session: Session, generation: u64) {
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            let mut domains = vec![session.me.bare.domain().to_string()];
+            domains.extend(
+                window
+                    .followed()
+                    .iter()
+                    .map(|space| remote::server_domain_for_host(&space.key.service)),
+            );
+            domains.sort();
+            domains.dedup();
+            for domain in domains {
+                if window.server_name(&domain).is_some() {
+                    continue;
+                }
+                let name = session.server_name(&domain).await;
+                if window.imp().generation.get() != generation {
+                    return;
+                }
+                if let Some(name) = name {
+                    window
+                        .imp()
+                        .remote
+                        .borrow_mut()
+                        .server_names
+                        .insert(domain, name);
+                    window.render_conversations();
+                }
+            }
+        });
+    }
+
     fn home_spaces(&self) -> Vec<Followed> {
         self.imp().remote.borrow().home_spaces.clone()
     }
@@ -92,6 +133,7 @@ impl WaddleWindow {
             self.set_followed(followed);
         }
         self.render_conversations();
+        self.load_server_names(session, generation);
     }
 
     fn reload_followed(&self, session: Session, generation: u64) {
@@ -135,6 +177,7 @@ impl WaddleWindow {
                 .map(|conversation| self.section_of(&conversation, &home, &home_spaces, &followed))
         };
         remote::header_for(&section(index)?, previous.and_then(section).as_ref())
+            .map(|header| header.named(|domain| self.server_name(domain)))
     }
 
     /// Show the rooms the account joined that the sidebar does not have.
@@ -346,6 +389,19 @@ pub(super) fn header_widget(header: &Header) -> gtk::Widget {
         if !header.server {
             label.add_css_class("dim-label");
         }
+        column.append(&label);
+    }
+    if let Some(detail) = &header.detail {
+        let label = gtk::Label::builder()
+            .label(detail)
+            .xalign(0.0)
+            .margin_start(16)
+            .margin_bottom(if header.subheading.is_some() { 2 } else { 6 })
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        label.add_css_class("monospace");
+        label.add_css_class("caption");
+        label.add_css_class("dim-label");
         column.append(&label);
     }
     if let Some(sub) = &header.subheading {
