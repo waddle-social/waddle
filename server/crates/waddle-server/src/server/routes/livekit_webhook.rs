@@ -639,6 +639,12 @@ async fn process_participant_joined(
             .await
         {
             Ok(ParticipantObservation::Applied | ParticipantObservation::Duplicate) => {}
+            Ok(ParticipantObservation::Ambiguous) => {
+                // Older provider envelopes can omit event time. Preserve the
+                // existing SID-fenced registry and grant handling without
+                // accepting an unproven ordering in the durable trail;
+                // the definitive provider snapshot resolves it on reconciliation.
+            }
             Ok(ParticipantObservation::MissingAdmission) => {
                 // A pre-migration credential has no durable subject. Keep
                 // authorization and cleanup behavior but do not invent one.
@@ -1112,7 +1118,8 @@ async fn process_participant_left(
             Ok(
                 ParticipantObservation::Applied
                 | ParticipantObservation::Duplicate
-                | ParticipantObservation::MissingAdmission,
+                | ParticipantObservation::MissingAdmission
+                | ParticipantObservation::Ambiguous,
             ) => {}
             Ok(ParticipantObservation::Stale) => {
                 // An observation rejected by the audit authority must not

@@ -28,7 +28,10 @@ identity and occupancy generation in the binding's owning database.
 An authenticated provider observation of that exact binding and participant
 SID then accepts a durable join or leave and appends its record in the
 same transaction. A same-SID retry cannot duplicate a transition; a stale
-binding or prior participant SID cannot end its successor. The SFU registry
+binding or prior participant SID cannot end its successor. A provider receipt
+with an unseen SID but no usable ordering proof preserves the existing
+SID-fenced projection while the durable trail waits for a definitive snapshot.
+The SFU registry
 and XMPP presence cleanup remain projections of accepted media evidence.
 Reconciliation must use stable provider room/participant observations and
 recheck the binding and participant state under the owning writer before

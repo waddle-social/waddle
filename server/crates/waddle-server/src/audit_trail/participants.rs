@@ -28,6 +28,11 @@ pub struct AuthorizedParticipant {
 pub enum ParticipantObservation {
     Applied,
     Duplicate,
+    /// The exact current authorized identity has an unseen provider SID,
+    /// but the receipt's timestamp cannot order it against durable evidence.
+    /// Do not mutate the audit observation; a definitive provider snapshot
+    /// may settle it.
+    Ambiguous,
     Stale,
     MissingAdmission,
 }
@@ -232,18 +237,26 @@ async fn joined_participant(
         .transpose()
 }
 
-async fn is_newer_observation(
+/// Acceptance of an unseen SID is distinct from receipt ordering which
+/// proves it is old, or simply cannot establish its order.
+enum ObservationOrder {
+    Newer,
+    Older,
+    Ambiguous,
+}
+
+async fn observation_order(
     tx: &mut Transaction<'_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
     reconciliation: bool,
-) -> Result<bool, AuditTrailError> {
+) -> Result<ObservationOrder, AuditTrailError> {
     // The reconciler compared the complete durable snapshot sampled before
     // provider I/O, so the actual provider SID can resolve an otherwise
     // ambiguous timestamp. The exact tombstone check still runs first.
     if reconciliation {
-        return Ok(true);
+        return Ok(ObservationOrder::Newer);
     }
     let mut rows = tx
         .query(
@@ -253,33 +266,33 @@ async fn is_newer_observation(
         )
         .await?;
     let Some(row) = rows.next().await? else {
-        return Ok(true);
+        return Ok(ObservationOrder::Newer);
     };
     let previous: Option<i64> = row.get(0)?;
     drop(rows);
-    if previous
-        .zip(evidence.event_at_ms)
-        .is_some_and(|(old, new)| new > old)
-    {
-        return Ok(true);
+    if let Some((old, new)) = previous.zip(evidence.event_at_ms) {
+        if new > old {
+            return Ok(ObservationOrder::Newer);
+        }
+        if new < old {
+            return Ok(ObservationOrder::Older);
+        }
     }
     // LiveKit timestamps have only second precision. A newly authorized
     // generation's first signed media observation is evidence independent
     // of this timestamp: its credential did not exist in the old generation.
     // Another SID within an already observed generation remains ambiguous
     // and must wait for a definitive provider snapshot.
-    if evidence.generation.is_some()
-        && !previous
-            .zip(evidence.event_at_ms)
-            .is_some_and(|(old, new)| new < old)
-    {
+    if evidence.generation.is_some() {
         let mut rows = tx.query(
             "SELECT 1 FROM call_audit_participants WHERE binding_id=? AND identity=? AND generation=? LIMIT 1",
             crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation)],
         ).await?;
-        return Ok(rows.next().await?.is_none());
+        if rows.next().await?.is_none() {
+            return Ok(ObservationOrder::Newer);
+        }
     }
-    Ok(false)
+    Ok(ObservationOrder::Ambiguous)
 }
 
 async fn insert_observation(
@@ -463,7 +476,7 @@ impl AuditTrailStore {
             SubjectResolution::Superseded => return Ok(ParticipantObservation::Stale),
             SubjectResolution::Untracked => return Ok(ParticipantObservation::MissingAdmission),
         };
-        if !is_newer_observation(
+        match observation_order(
             tx,
             binding,
             identity,
@@ -472,7 +485,9 @@ impl AuditTrailStore {
         )
         .await?
         {
-            return Ok(ParticipantObservation::Stale);
+            ObservationOrder::Newer => {}
+            ObservationOrder::Older => return Ok(ParticipantObservation::Stale),
+            ObservationOrder::Ambiguous => return Ok(ParticipantObservation::Ambiguous),
         }
         if let Some(previous) = joined_participant(tx, binding, identity).await? {
             depart(
@@ -558,10 +573,13 @@ impl AuditTrailStore {
                     return Ok(ParticipantObservation::MissingAdmission)
                 }
             };
-            if joined_participant(tx, binding, identity).await?.is_some()
-                || !is_newer_observation(tx, binding, identity, &evidence, false).await?
-            {
+            if joined_participant(tx, binding, identity).await?.is_some() {
                 return Ok(ParticipantObservation::Stale);
+            }
+            match observation_order(tx, binding, identity, &evidence, false).await? {
+                ObservationOrder::Newer => {}
+                ObservationOrder::Older => return Ok(ParticipantObservation::Stale),
+                ObservationOrder::Ambiguous => return Ok(ParticipantObservation::Ambiguous),
             }
             insert_observation(tx, binding, identity, &evidence, true, occurred_at_ms).await?;
             append_event(

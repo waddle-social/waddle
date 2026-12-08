@@ -648,6 +648,9 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         .await
         .expect("confirm exact removal");
     let fifth = observation("PA_fifth", 6);
+    let before_ambiguous = AuditTrailStore::participant_snapshot(&mut tx, &binding)
+        .await
+        .expect("before ambiguous receipts");
     assert_eq!(
         AuditTrailStore::observe_participant_join(
             &mut tx,
@@ -659,11 +662,32 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         )
         .await
         .expect("ambiguous same-second SID"),
-        ParticipantObservation::Stale
+        ParticipantObservation::Ambiguous
+    );
+    let timeless_fifth = ObservedCallSids {
+        observed_event_at: None,
+        ..fifth.clone()
+    };
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &timeless_fifth,
+            6501,
+            actor.clone()
+        )
+        .await
+        .expect("ambiguous missing timestamp"),
+        ParticipantObservation::Ambiguous
     );
     let snapshot = AuditTrailStore::participant_snapshot(&mut tx, &binding)
         .await
         .expect("snapshot");
+    assert_eq!(
+        snapshot, before_ambiguous,
+        "ambiguous receipts have no durable effects"
+    );
     let occupancy = RoomOccupancy {
         waddle: vec![LiveParticipant {
             identity: identity.clone(),
