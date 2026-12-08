@@ -68,8 +68,8 @@ import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.avatar.PeerAvatar
 import social.waddle.android.client.prefs.PushEndpointKind
-import social.waddle.android.client.prefs.ThemeMode
 import social.waddle.android.client.prefs.ServersView
+import social.waddle.android.client.prefs.ThemeMode
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.push.PushStatus
 import social.waddle.android.theme.Waddle
