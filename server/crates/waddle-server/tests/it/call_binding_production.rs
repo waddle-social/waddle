@@ -9,14 +9,20 @@ use std::time::Duration;
 
 use jid::FullJid;
 use minidom::Element;
+use waddle_broker_core::identity::TenantId;
+use waddle_server::audit_trail::{
+    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailStore,
+    CallAuditEvent, CallEndReason, CallParticipant, ParticipantLeaveReason, RoomOccupant, SfuId,
+};
 use waddle_server::call_binding::{
-    BindingEndReason, CallBindingStore, ProviderDescriptor, ProviderState,
+    BindingEndReason, CallBinding, CallBindingStore, ProviderDescriptor, ProviderState,
 };
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
-    dispatch_bound_iq, make_deployment_owner, register_test_connection, reload_tenants,
-    seed_local_account, spawn_durable_call_maintenance, websocket_state_with_durable_calls,
+    dispatch_bound_iq, livekit_webhook_router, make_deployment_owner, register_test_connection,
+    reload_tenants, seed_local_account, spawn_durable_call_maintenance,
+    websocket_state_with_durable_calls, websocket_state_with_durable_calls_across_tenants,
     websocket_state_with_durable_calls_on_database, DurableCallTestConnection, WebSocketState,
 };
 use waddle_sfu::{
@@ -246,6 +252,377 @@ fn assert_rejected(frames: &[String]) {
     );
 }
 
+fn member(account: &FullJid, room_occupant: Option<RoomOccupant>) -> CallParticipant {
+    CallParticipant::Member(AccountSubject {
+        account: account.to_bare(),
+        tenant: TenantId::parse("example.com").expect("tenant"),
+        room_occupant,
+    })
+}
+
+async fn audit_records(db: &Database, call: &CallId) -> Vec<AuditRecord> {
+    AuditTrailStore::new(db.clone())
+        .read_call_lifecycle(100)
+        .await
+        .expect("read owning tenant's audit trail")
+        .into_iter()
+        .filter(|record| record.call_id() == call)
+        .collect()
+}
+
+async fn assert_started(db: &Database, binding: &CallBinding, starter: CallParticipant) {
+    let records = audit_records(db, &binding.call_id).await;
+    let started: Vec<_> = records
+        .iter()
+        .filter(|record| matches!(record.event(), CallAuditEvent::Started { .. }))
+        .collect();
+    assert_eq!(started.len(), 1, "one call start per binding");
+    let record = started[0];
+    assert_eq!(record.binding_id(), Some(binding.id));
+    assert_eq!(
+        record.correlation_id(),
+        &waddle_sfu::CallCorrelationId::for_call(&binding.call_id)
+    );
+    assert_eq!(
+        record.event(),
+        &CallAuditEvent::Started {
+            actor: AuditActor::Participant(starter),
+            sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+            result: AuditResult::Succeeded,
+        }
+    );
+}
+
+async fn deliver_audit_webhook(
+    state: &Arc<WebSocketState>,
+    event: serde_json::Value,
+) -> axum::http::StatusCode {
+    use axum::body::Body;
+    use axum::http::Request;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    use tower::ServiceExt;
+
+    let body = event.to_string();
+    let claims = serde_json::json!({
+        "sha256": STANDARD.encode(Sha256::digest(body.as_bytes())),
+        "exp": (chrono::Utc::now() + chrono::Duration::seconds(60)).timestamp(),
+        "iat": chrono::Utc::now().timestamp(),
+        "iss": "fixture-binding-key",
+    });
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .expect("sign fixture event");
+    livekit_webhook_router(Arc::clone(state))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/livekit/webhook")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::from(body))
+                .expect("request"),
+        )
+        .await
+        .expect("webhook response")
+        .status()
+}
+
+#[tokio::test]
+async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint() {
+    let (descriptor, provider, _) = provider();
+    let (state, database, _) = websocket_state_with_durable_calls(
+        descriptor,
+        Arc::clone(&provider),
+        &manifest(true),
+        None,
+    )
+    .await;
+    seed_local_account(&state, "alice").await;
+    seed_local_account(&state, "bob").await;
+    let store = CallBindingStore::new(database.clone());
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let bob: FullJid = "bob@example.com/web".parse().expect("bob");
+    let sid = "audit-direct-call";
+    let call = call_id(sid);
+    let binding = assert_forwarded_bound_token(
+        &state,
+        &store,
+        &alice,
+        &bob,
+        jingle_iq(
+            &alice,
+            bob.clone().into(),
+            sid,
+            Action::SessionInitiate,
+            None,
+        ),
+        &call,
+        (PROVIDER_URL, SECRET),
+    )
+    .await;
+    let binding = store
+        .binding(binding)
+        .await
+        .expect("binding lookup")
+        .expect("committed binding");
+    assert_started(&database, &binding, member(&alice, None)).await;
+    assert_eq!(
+        audit_records(&database, &call).await.len(),
+        1,
+        "minting a join token is not media-provider participation"
+    );
+
+    // Both peers are registered by the signaling exchange, but no media
+    // participant is joined until an accepted provider observation.
+    assert_eq!(
+        assert_forwarded_bound_token(
+            &state,
+            &store,
+            &bob,
+            &alice,
+            jingle_iq(&bob, alice.clone().into(), sid, Action::SessionAccept, None),
+            &call,
+            (PROVIDER_URL, SECRET),
+        )
+        .await,
+        binding.id
+    );
+    assert_eq!(audit_records(&database, &call).await.len(), 1);
+
+    let observed_at = chrono::Utc::now().timestamp();
+    let observation = |event: &str, event_id: &str, occurred_at: i64| {
+        serde_json::json!({
+            "event": event,
+            "id": event_id,
+            "createdAt": occurred_at,
+            "room": {"name": call.as_str(), "sid": "RM_audit_direct"},
+            "participant": {"identity": bob.as_str(), "sid": "PA_audit_bob",
+                "attributes": {"waddle.call_binding_id": binding.id.as_uuid().to_string()}}
+        })
+    };
+    let joined = observation("participant_joined", "EV_audit_join", observed_at);
+    database.guard().await.expect("tenant DB").execute(
+        "CREATE TRIGGER fail_audit_append BEFORE INSERT ON audit_records BEGIN SELECT RAISE(ABORT, 'test audit append failed'); END",
+        (),
+    ).await.expect("inject audit write failure");
+    assert_eq!(
+        deliver_audit_webhook(&state, joined.clone()).await,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(audit_records(&database, &call).await.len(), 1);
+    assert!(
+        store
+            .binding(binding.id)
+            .await
+            .expect("read binding")
+            .expect("binding")
+            .observed_room_sid
+            .is_none(),
+        "failed join audit must roll back the room proof"
+    );
+    database
+        .guard()
+        .await
+        .expect("tenant DB")
+        .execute("DROP TRIGGER fail_audit_append", ())
+        .await
+        .expect("restore audit store");
+
+    assert_eq!(
+        deliver_audit_webhook(&state, joined.clone()).await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        deliver_audit_webhook(&state, joined).await,
+        axum::http::StatusCode::OK
+    );
+    // A distinct provider event ID can still redeliver the same media
+    // incarnation. Its accepted transition must be idempotent by SID.
+    assert_eq!(
+        deliver_audit_webhook(
+            &state,
+            observation("participant_joined", "EV_audit_join_retry", observed_at)
+        )
+        .await,
+        axum::http::StatusCode::OK
+    );
+    let records = audit_records(&database, &call).await;
+    assert_eq!(records.len(), 2, "one start and one actual join");
+    assert!(records.iter().any(|record| {
+        record.binding_id() == Some(binding.id)
+            && matches!(record.event(), CallAuditEvent::ParticipantJoined {actor: AuditActor::Service(AuditService::SfuWebhook), subject, result: AuditResult::Succeeded} if subject == &member(&bob, None))
+    }), "missing audited provider join: {records:?}");
+
+    let left = observation("participant_left", "EV_audit_leave", observed_at + 1);
+    database.guard().await.expect("tenant DB").execute(
+        "CREATE TRIGGER fail_audit_append BEFORE INSERT ON audit_records BEGIN SELECT RAISE(ABORT, 'test audit append failed'); END",
+        (),
+    ).await.expect("inject departure audit write failure");
+    assert_eq!(
+        deliver_audit_webhook(&state, left.clone()).await,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(audit_records(&database, &call).await.len(), 2);
+    assert!(
+        provider
+            .service
+            .has_call_participant(&call, &Identity::from_jid(bob.clone())),
+        "a failed departure audit must not be applied to the local projection"
+    );
+    database
+        .guard()
+        .await
+        .expect("tenant DB")
+        .execute("DROP TRIGGER fail_audit_append", ())
+        .await
+        .expect("restore audit store");
+
+    assert_eq!(
+        deliver_audit_webhook(&state, left.clone()).await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        deliver_audit_webhook(&state, left).await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        deliver_audit_webhook(
+            &state,
+            observation("participant_joined", "EV_audit_late_join", observed_at)
+        )
+        .await,
+        axum::http::StatusCode::OK
+    );
+    let records = audit_records(&database, &call).await;
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(record.event(), CallAuditEvent::ParticipantJoined { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(record.event(), CallAuditEvent::ParticipantLeft { .. }))
+            .count(),
+        1
+    );
+    assert!(records.iter().any(|record| {
+        record.binding_id() == Some(binding.id)
+            && matches!(record.event(), CallAuditEvent::ParticipantLeft {actor: AuditActor::Service(AuditService::SfuWebhook), subject, result: AuditResult::Succeeded, reason: ParticipantLeaveReason::Left} if subject == &member(&bob, None))
+    }), "missing audited provider departure: {records:?}");
+}
+
+/// Visitor signaling between distinct account domains is currently gated by
+/// the Jingle handler's single-domain check. Test the real owning-tenant
+/// authority seam independently, with separately served owner and home DBs.
+#[tokio::test]
+async fn visitor_lifecycle_is_attributed_to_home_but_written_only_to_call_owner() {
+    use waddle_server::audit_trail::ParticipantObservation;
+    use waddle_server::test_support::{
+        accept_call_participant_observation, publish_authorized_call_participant,
+    };
+    use waddle_sfu::{ObservedCallSids, ParticipantSid, RoomSid};
+    use waddle_xmpp_core::OccupancySessionGeneration;
+
+    let owner_db = Database::in_memory("audit-owner").await.expect("owner DB");
+    let visitor_db = Database::in_memory("audit-visitor")
+        .await
+        .expect("visitor DB");
+    let visitor_manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+        "tenantId": "visitor.example",
+        "admins": [],
+        "hostnames": ["visitor.example"],
+        "calls": {"enabled": true}
+    }))
+    .expect("visitor manifest");
+    let (descriptor, provider, _) = provider();
+    let (state, owner_db, _manager) = websocket_state_with_durable_calls_across_tenants(
+        descriptor,
+        provider,
+        &manifest(true),
+        None,
+        owner_db,
+        Duration::from_secs(60),
+        &[(visitor_manifest, visitor_db.clone())],
+    )
+    .await;
+    let visitor_home = TenantId::parse("visitor.example").expect("visitor tenant");
+    let home = state
+        .deps
+        .app_state
+        .tenant_runtime(&visitor_home)
+        .expect("visitor runtime");
+    assert!(
+        home.has_own_services(),
+        "test must use a separate home database"
+    );
+    let visitor: FullJid = "bob@visitor.example/web".parse().expect("visitor JID");
+    let room: jid::BareJid = "visitor-audit@muc.example.com".parse().expect("owner room");
+    let call = CallId::try_new(room.as_str()).expect("room call");
+    let identity = Identity::from_jid(visitor.clone());
+    let generation = OccupancySessionGeneration::mint();
+    let binding = publish_authorized_call_participant(&state, &call, &identity, generation).await;
+    let subject = CallParticipant::Visitor(AccountSubject {
+        account: visitor.to_bare(),
+        tenant: visitor_home,
+        room_occupant: Some(RoomOccupant {
+            room: room.clone(),
+            occupant_id: waddle_xmpp::xep::xep0421::generate_occupant_id(
+                &visitor.to_bare(),
+                &room,
+                &state.deps.occupant_id_secret,
+            ),
+        }),
+    });
+    assert_started(&owner_db, &binding, subject.clone()).await;
+    let evidence = ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(RoomSid::try_new("RM_visitor").expect("room SID")),
+        participant_sid: Some(ParticipantSid::try_new("PA_visitor").expect("participant SID")),
+        media_generation: Some(generation),
+        observed_event_at: None,
+    };
+    assert_eq!(
+        accept_call_participant_observation(&state, &binding, &identity, &evidence, None).await,
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        accept_call_participant_observation(
+            &state,
+            &binding,
+            &identity,
+            &evidence,
+            Some(ParticipantLeaveReason::Left)
+        )
+        .await,
+        ParticipantObservation::Applied
+    );
+    let records = audit_records(&owner_db, &call).await;
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().any(|r| {
+        r.binding_id() == Some(binding.id)
+            && matches!(r.event(), CallAuditEvent::ParticipantJoined {subject: actual, ..} if actual == &subject)
+    }));
+    assert!(records.iter().any(|r| {
+        r.binding_id() == Some(binding.id)
+            && matches!(r.event(), CallAuditEvent::ParticipantLeft {subject: actual, reason: ParticipantLeaveReason::Left, ..} if actual == &subject)
+    }));
+    assert!(
+        AuditTrailStore::new(visitor_db)
+            .read_call_lifecycle(100)
+            .await
+            .expect("home audit")
+            .is_empty(),
+        "visitor's actions must not leak to their home trail"
+    );
+}
+
 #[tokio::test]
 async fn forced_direct_drain_sends_xep0166_expired_to_both_local_peers() {
     use waddle_xmpp::xep::xep0166::NS_JINGLE;
@@ -388,6 +765,21 @@ async fn forced_direct_drain_sends_xep0166_expired_to_both_local_peers() {
     assert_eq!(
         terminal.end.expect("durable termination").reason,
         BindingEndReason::SfuDrained
+    );
+    let records = audit_records(&database, &call).await;
+    assert!(
+        records.iter().any(|record| {
+            record.binding_id() == Some(binding_id)
+                && matches!(
+                    record.event(),
+                    CallAuditEvent::Ended {
+                        reason: CallEndReason::SfuDrained,
+                        result: AuditResult::Succeeded,
+                        ..
+                    }
+                )
+        }),
+        "confirmed production drain must commit its audit event: {records:?}"
     );
     assert!(
         admin.counts()[1] > lookups_before,
@@ -1077,11 +1469,24 @@ async fn occupied_muji_policy_and_rate_refusals_do_not_prepare_or_bind_provider(
         "control must issue Muji credentials: {admitted:?}"
     );
     let store = CallBindingStore::new(binding_database.clone());
-    assert!(store
+    let binding = store
         .active_binding(&control_call)
         .await
         .expect("lookup")
-        .is_some());
+        .expect("admitted Muji call");
+    let occupant = RoomOccupant {
+        room: control_room.clone(),
+        occupant_id: waddle_xmpp::xep::xep0421::generate_occupant_id(
+            &alice.to_bare(),
+            &control_room,
+            &state.deps.occupant_id_secret,
+        ),
+    };
+    assert_started(&binding_database, &binding, member(&alice, Some(occupant))).await;
+    assert_eq!(
+        audit_records(&binding_database, &control_call).await.len(),
+        1
+    );
     assert!(provider
         .service
         .has_call_participant(&control_call, &alice_identity));
@@ -1117,6 +1522,9 @@ async fn occupied_muji_policy_and_rate_refusals_do_not_prepare_or_bind_provider(
             "must reach tenant policy denial, not the occupancy gate: {frames:?}"
         );
         assert_never_bound(&binding_database, &denied_call).await;
+        assert!(audit_records(&binding_database, &denied_call)
+            .await
+            .is_empty());
         assert_eq!(admin.counts(), counts_before_denials);
         assert!(!provider
             .service

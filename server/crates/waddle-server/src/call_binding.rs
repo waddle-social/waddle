@@ -557,6 +557,22 @@ impl CallBindingStore {
             .min(600_000)
     }
 
+    /// Check an exact operation reservation before accepting a durable
+    /// removal decision in the same writer transaction.
+    pub(crate) async fn owns_provider_operation(
+        tx: &mut Transaction<'_>,
+        binding_id: BindingId,
+        claim: ProviderOperationClaim,
+    ) -> Result<bool, CallBindingError> {
+        let mut rows = tx
+            .query(
+                "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL AND provider_operation_token=?",
+                crate::db_params![binding_id.to_string(), claim.token.to_string()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
     /// Release only a definitively completed reservation. The write can be
     /// combined atomically with final binding termination. A known retryable
     /// result (e.g. occupied) can schedule backoff without an uncertain token.

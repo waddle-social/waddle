@@ -169,6 +169,37 @@ pub async fn websocket_state_with_durable_calls_on_database(
     crate::db::Database,
     Arc<crate::call_binding_runtime::CallBindingManager>,
 ) {
+    websocket_state_with_durable_calls_across_tenants(
+        descriptor,
+        provider,
+        manifest,
+        secrets_dir,
+        database,
+        drain_max,
+        &[],
+    )
+    .await
+}
+
+/// The strict call fixture with a separately owned database for each added
+/// tenant. This exercises the same tenant ownership resolution as deployment.
+#[cfg(feature = "test-support")]
+pub async fn websocket_state_with_durable_calls_across_tenants(
+    descriptor: crate::call_binding::ProviderDescriptor,
+    provider: Arc<waddle_sfu::TenantSfu>,
+    manifest: &crate::server::tenancy_bootstrap::TenantManifestSpec,
+    secrets_dir: Option<std::path::PathBuf>,
+    database: crate::db::Database,
+    drain_max: std::time::Duration,
+    others: &[(
+        crate::server::tenancy_bootstrap::TenantManifestSpec,
+        crate::db::Database,
+    )],
+) -> (
+    Arc<WebSocketState>,
+    crate::db::Database,
+    Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
     use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
     use crate::server::tenant_services::TenantServices;
     use waddle_broker_core::identity::TenantId;
@@ -188,10 +219,13 @@ pub async fn websocket_state_with_durable_calls_on_database(
         crate::server::tenant_admins::TenantAdmins::none(&domain),
     )
     .expect("fixture fallback tenant");
+    let manifests: Vec<_> = std::iter::once(manifest.clone())
+        .chain(others.iter().map(|(manifest, _)| manifest.clone()))
+        .collect();
     app_state.tenant_resolver = Arc::new(
         TenantHostResolver::multi_tenant_in(
             fallback,
-            std::slice::from_ref(manifest),
+            &manifests,
             crate::server::tenant_sfu::TenantSfuEnvironment::new(secrets_dir),
         )
         .expect("fixture manifest"),
@@ -221,6 +255,20 @@ pub async fn websocket_state_with_durable_calls_on_database(
         })
         .await
         .expect("serve fixture tenant");
+    for (manifest, database) in others {
+        let tenant_id = TenantId::parse(&manifest.tenant_id).expect("fixture tenant");
+        let services = TenantServices::from_database(
+            database.clone(),
+            SharedNodeIdentity::new(NodeIdentity::local()),
+        )
+        .expect("tenant baseline services");
+        app_state
+            .serve_tenant_services(&tenant_id, services, &|address| {
+                app_state.served_tenant_of(address)
+            })
+            .await
+            .expect("serve additional fixture tenant");
+    }
     let app_state = Arc::new(app_state);
     let provider_router = Arc::new(waddle_sfu::SfuRouter::new(
         (*provider).clone(),
@@ -246,6 +294,81 @@ pub async fn websocket_state_with_durable_calls_on_database(
     )
     .await;
     (state, binding_database, manager)
+}
+
+/// Exercise the production owning-tenant admission and publication seams for
+/// a pre-authorized participant. This deliberately bypasses the current
+/// single-domain Jingle signaling gate; it does not relax the production
+/// gate or simulate a provider join.
+#[cfg(feature = "test-support")]
+pub async fn publish_authorized_call_participant(
+    state: &WebSocketState,
+    call: &waddle_sfu::CallId,
+    identity: &waddle_sfu::Identity,
+    generation: waddle_xmpp_core::OccupancySessionGeneration,
+) -> crate::call_binding::CallBinding {
+    let manager = state
+        .deps
+        .app_state
+        .call_binding_manager()
+        .expect("fixture manager");
+    let identities = std::slice::from_ref(identity);
+    let subjects = manager
+        .audit_subjects(
+            call,
+            identities,
+            Some(generation),
+            &state.deps.occupant_id_secret,
+        )
+        .expect("resolve participant's home and owning tenant");
+    let starter = crate::audit_trail::AuditActor::Participant(
+        subjects
+            .first()
+            .expect("resolved participant")
+            .subject
+            .clone(),
+    );
+    let binding = manager
+        .admit_for_participants(call, true, identities, &starter)
+        .await
+        .expect("admit authorized fixture participant");
+    manager
+        .publish_for_participants(call, binding.id, identities, &subjects, |_| Some(()))
+        .await
+        .expect("publish fixture admission")
+        .expect("current binding");
+    binding
+}
+
+/// Accept a provider observation through the production tenant manager after
+/// a test prepared an authorized participant. No DB or audit-store writes
+/// are performed directly by the fixture.
+#[cfg(feature = "test-support")]
+pub async fn accept_call_participant_observation(
+    state: &WebSocketState,
+    binding: &crate::call_binding::CallBinding,
+    identity: &waddle_sfu::Identity,
+    observed: &waddle_sfu::ObservedCallSids,
+    departure: Option<crate::audit_trail::ParticipantLeaveReason>,
+) -> crate::audit_trail::ParticipantObservation {
+    let manager = state
+        .deps
+        .app_state
+        .call_binding_manager()
+        .expect("fixture manager");
+    match departure {
+        None => {
+            manager
+                .observe_participant_joined(binding, identity, observed)
+                .await
+        }
+        Some(reason) => {
+            manager
+                .observe_participant_left(binding, identity, observed, reason)
+                .await
+        }
+    }
+    .expect("accept fixture media observation")
 }
 
 /// Start real call maintenance for an in-process WebSocket fixture, including

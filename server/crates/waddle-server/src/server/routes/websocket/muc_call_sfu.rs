@@ -249,12 +249,14 @@ pub(crate) async fn unregister_participant_from_room_ungated(
     room_jid: &BareJid,
     jid: &FullJid,
 ) {
-    let _ = converge_moderation_deltas(
+    let _ = converge_moderation_deltas_inner(
         state.deps.app_state.call_binding_manager(),
         state.deps.protocol.sfu.as_ref(),
         room_jid,
         std::slice::from_ref(jid),
         &[],
+        true,
+        RemovalConvergence::Immediate,
     )
     .await;
 }
@@ -374,8 +376,63 @@ async fn persist_deferred(
     result
 }
 
-/// Mirror moderation removals through the incumbent, or persist an
-/// authorization recheck if that provider cannot currently be resolved.
+fn authorization_recheck_intent(
+    call_id: &CallId,
+    binding_id: Option<waddle_sfu::CallBindingId>,
+    room_jid: &BareJid,
+    identity: &FullJid,
+) -> CallTeardownIntent {
+    CallTeardownIntent {
+        binding_id,
+        call_id: call_id.clone(),
+        target: TeardownTarget::MucAuthorizationRecheck {
+            room_jid: room_jid.clone(),
+            identity: identity.clone(),
+        },
+        generation: None,
+        occupant: None,
+        unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+        room_sid: None,
+        session: None,
+    }
+}
+
+/// The webhook and periodic enforcement paths already hold an exact
+/// binding from their observation. Persist against it, never a successor
+/// resolved after that observation. On failure their callers retry.
+pub(crate) async fn enqueue_bound_muc_authorization_recheck(
+    manager: &CallBindingManager,
+    call_id: &CallId,
+    binding_id: waddle_sfu::CallBindingId,
+    room_jid: &BareJid,
+    identity: &FullJid,
+) -> Result<(), CallTeardownOutboxError> {
+    let store = manager
+        .binding_outbox(call_id)
+        .ok_or(CallTeardownOutboxError::OwningTenantUnavailable)?;
+    store
+        .enqueue(authorization_recheck_intent(
+            call_id,
+            Some(binding_id),
+            room_jid,
+            identity,
+        ))
+        .await
+        .map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemovalConvergence {
+    /// Unscoped cleanup (including destroy) must be able to clear media
+    /// without a remaining room actor.
+    Immediate,
+    /// A live room's moderation decision owns a durable authorization
+    /// recheck, which preserves the removal cause and exact provider fences.
+    Recheck,
+}
+
+/// Persist moderation removals through the incumbent's authorization
+/// recheck; preserve immediate voice updates where the provider is healthy.
 /// Never replay an old FullJID-only delta against a successor admission.
 pub(crate) async fn converge_moderation_deltas(
     manager: Option<&Arc<CallBindingManager>>,
@@ -391,6 +448,7 @@ pub(crate) async fn converge_moderation_deltas(
         removed_sessions,
         voice_changes,
         true,
+        RemovalConvergence::Recheck,
     )
     .await
 }
@@ -412,6 +470,7 @@ pub(crate) async fn converge_moderation_deltas_from_room_effect(
         removed_sessions,
         voice_changes,
         false,
+        RemovalConvergence::Recheck,
     )
     .await
 }
@@ -423,68 +482,71 @@ async fn converge_moderation_deltas_inner(
     removed_sessions: &[FullJid],
     voice_changes: &[(FullJid, Voice)],
     retain_inline: bool,
+    removals: RemovalConvergence,
 ) -> Result<(), CallTeardownOutboxError> {
     if removed_sessions.is_empty() && voice_changes.is_empty() {
         return Ok(());
     }
-    let affected: BTreeSet<_> = match resolve_sfu_for_room(manager, legacy, room_jid).await {
-        Ok(sfu) => {
-            converge_moderation_deltas_via_sfu(
-                sfu.as_ref(),
-                room_jid,
-                removed_sessions,
-                voice_changes,
-            );
-            if sfu.is_none() {
-                return Ok(());
-            }
-            // Preserve the immediate update for healthy providers, but a
-            // loaded handle does not prove that its admin RPC succeeded.
-            // In strict mode retain a confirmed recovery obligation for
-            // every affected voice, including transport failures.
-            effective_voice_changes(removed_sessions, voice_changes)
-                .into_iter()
-                .map(|(identity, _)| identity)
-                .collect()
-        }
-        Err(error) => {
-            tracing::warn!(room = %room_jid, %error, "bound SFU unavailable; retaining moderation authorization recheck");
-            // Voice deltas are just as authoritative as removals. Persist
-            // identities, not the old voice, so recovery enforces the
-            // occupant's current authorization (including later changes).
-            removed_sessions
-                .iter()
-                .chain(voice_changes.iter().map(|(identity, _)| identity))
-                .collect()
-        }
-    };
     let Some(manager) = manager else {
+        converge_moderation_deltas_via_sfu(legacy, room_jid, removed_sessions, voice_changes);
         return Ok(());
     };
-    if affected.is_empty() {
-        return Ok(());
-    }
     let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
         return Ok(());
     };
+    // Capture the durable incarnation before touching media. If provider
+    // recovery or a new admission races this path, do not retarget an old
+    // FullJID-only delta to a successor.
     let Some(binding_id) = read_deferred_binding(manager, &call_id).await else {
         return Ok(());
     };
+    let mut applied = false;
+    if let Some(id) = binding_id {
+        match manager.resolve_existing(&call_id).await {
+            Ok(Some(binding)) if binding.id == id => {
+                applied = manager
+                    .router()
+                    .with_binding_service(&call_id, id, |sfu| {
+                        if removals == RemovalConvergence::Immediate {
+                            for removed in removed_sessions {
+                                unregister_participant_via_sfu_ungated(&sfu, room_jid, removed);
+                            }
+                        }
+                        // Preserve immediate voice convergence. A loaded handle
+                        // is not proof its update succeeded, so retain durable
+                        // confirmation for these identities as well.
+                        for (session, voice) in
+                            effective_voice_changes(removed_sessions, voice_changes)
+                        {
+                            apply_voice_grants_via_sfu(&sfu, room_jid, session, voice);
+                        }
+                    })
+                    .is_some();
+            }
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(room = %room_jid, %error, "bound SFU unavailable; retaining moderation authorization recheck");
+            }
+        }
+    }
+    // A bound generic unregister emits a generic removal intent. For
+    // explicit moderation the authorization recheck alone must own local
+    // unregister and provider removal, otherwise the generic RPC can win
+    // before the durable moderation removal marker is committed.
+    let affected: BTreeSet<_> = if applied && removals == RemovalConvergence::Immediate {
+        effective_voice_changes(removed_sessions, voice_changes)
+            .into_iter()
+            .map(|(identity, _)| identity)
+            .collect()
+    } else {
+        removed_sessions
+            .iter()
+            .chain(voice_changes.iter().map(|(identity, _)| identity))
+            .collect()
+    };
     let intents = affected
         .into_iter()
-        .map(|identity| CallTeardownIntent {
-            binding_id,
-            call_id: call_id.clone(),
-            target: TeardownTarget::MucAuthorizationRecheck {
-                room_jid: room_jid.clone(),
-                identity: identity.clone(),
-            },
-            generation: None,
-            occupant: None,
-            unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
-            room_sid: None,
-            session: None,
-        })
+        .map(|identity| authorization_recheck_intent(&call_id, binding_id, room_jid, identity))
         .collect();
     persist_deferred(manager, intents, retain_inline).await
 }
@@ -503,7 +565,7 @@ pub(crate) enum GrantEnforcement {
     /// The occupant's current voice was pushed to the SFU.
     Applied,
     /// A local (authoritative) actor answered "not an occupant"; the
-    /// participant was evicted from the call.
+    /// participant's eviction was applied (legacy) or durably queued.
     EvictedNonOccupant,
     /// No room actor in this process — the claim may live on another
     /// replica. No side effect was performed.
@@ -695,6 +757,27 @@ pub(crate) async fn enforce_current_voice_grants_bound(
         let Some(binding_id) = binding_id else {
             return GrantEnforcement::SfuNotConfigured;
         };
+        if derivation == VoiceDerivation::NotOccupant {
+            // An exact active incarnation is sufficient to persist the
+            // confirmed authorization recheck even while its provider
+            // handle is temporarily unavailable.
+            match manager.read_active_binding(&call_id).await {
+                Ok(Some(binding)) if binding.id == binding_id => {}
+                Ok(_) => return GrantEnforcement::SfuNotConfigured,
+                Err(_) => return GrantEnforcement::LookupFailed,
+            }
+            return match enqueue_bound_muc_authorization_recheck(
+                manager, &call_id, binding_id, room_jid, full_jid,
+            )
+            .await
+            {
+                Ok(()) => GrantEnforcement::EvictedNonOccupant,
+                Err(error) => {
+                    tracing::warn!(room = %room_jid, %error, "could not persist stale-token eviction; retrying");
+                    GrantEnforcement::LookupFailed
+                }
+            };
+        }
         match manager.resolve_existing(&call_id).await {
             Ok(Some(binding)) if binding.id == binding_id => {}
             Ok(_) => return GrantEnforcement::SfuNotConfigured,
@@ -1056,6 +1139,62 @@ mod tests {
                 )))),
             )
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn healthy_bound_moderation_queues_exact_authorization_recheck_not_generic_removal() {
+        use self::durable_moderation_fixture::{provider, RecoveryAdmin};
+        use crate::server::tenancy_bootstrap::TenantManifestSpec;
+        use crate::test_support::websocket_state_with_durable_calls;
+
+        let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+            "tenantId":"example.com", "admins":[], "hostnames":["example.com"], "calls":{"enabled":true}
+        })).expect("manifest");
+        let room: BareJid = "healthy-eviction@muc.example.com".parse().expect("room");
+        let call = CallId::try_new(room.to_string()).expect("call");
+        let alice: FullJid = "alice@example.com/device".parse().expect("alice");
+        let identity = Identity::from_jid(alice.clone());
+        let admin = Arc::new(RecoveryAdmin::default());
+        let (desc, provider) = provider("wss://healthy.example.test/", admin.clone());
+        let (state, _, manager) =
+            websocket_state_with_durable_calls(desc, provider.clone(), &manifest, None).await;
+        let binding = manager.admit(&call, true).await.expect("initial binding");
+        provider.service.register_call_participant(&call, &identity);
+
+        converge_moderation_deltas_from_room_effect(
+            Some(&manager),
+            state.deps.protocol.sfu.as_ref(),
+            &room,
+            &[alice.clone()],
+            &[],
+        )
+        .await
+        .expect("persist moderation authorization recheck");
+
+        let outbox = manager.binding_outbox(&call).expect("owning outbox");
+        let rows = outbox.claim_due(16).await.expect("queued media work");
+        assert_eq!(
+            rows.len(),
+            1,
+            "one durable authorization recheck, not a generic removal"
+        );
+        assert_eq!(rows[0].intent.binding_id, Some(binding.id));
+        assert_eq!(
+            rows[0].intent.target,
+            TeardownTarget::MucAuthorizationRecheck {
+                room_jid: room,
+                identity: alice
+            }
+        );
+        assert!(
+            provider.service.has_call_participant(&call, &identity),
+            "the reserved recheck owns local unregister; no competing generic teardown"
+        );
+        assert!(
+            admin.removals.lock().expect("removals").is_empty(),
+            "moderation effects cannot bypass the durable provider reservation"
+        );
     }
 
     #[cfg(feature = "test-support")]

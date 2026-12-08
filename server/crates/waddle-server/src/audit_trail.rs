@@ -6,15 +6,27 @@
 //! enforce the corresponding tenant-owner or space-moderator authorization.
 
 use jid::{BareJid, FullJid};
-use opentelemetry::trace::TraceId;
+use opentelemetry::trace::{TraceContextExt, TraceId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner};
 use waddle_xmpp::xep::xep0421::OccupantId;
 
+use crate::call_binding::{BindingId, CallBinding};
 use crate::db::{Database, DatabaseError, Row, Transaction};
+
+mod participants;
+pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
+
+/// The active trace, if this action has one.
+pub fn current_trace_id() -> Option<TraceId> {
+    let context = tracing::Span::current().context();
+    let trace_id = context.span().span_context().trace_id();
+    (trace_id != TraceId::INVALID).then_some(trace_id)
+}
 
 /// The non-secret durable identity of the SFU that a call is bound to.
 /// Key rotation must not change it; replacement by another SFU must.
@@ -150,6 +162,8 @@ pub enum CallEndReason {
     DeploymentOperator,
     SfuDrained,
     SfuFailed,
+    /// The authorized reservation expired before any media was observed.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +246,7 @@ pub struct AuditRecord {
     record_id: Uuid,
     occurred_at_ms: i64,
     call_id: CallId,
+    binding_id: Option<BindingId>,
     room: Option<BareJid>,
     correlation_id: CallCorrelationId,
     trace_id: Option<TraceId>,
@@ -248,6 +263,20 @@ impl AuditRecord {
         event: CallAuditEvent,
     ) -> Result<Self, AuditTrailError> {
         Self::for_action(Uuid::new_v4(), occurred_at_ms, call_id, trace_id, event)
+    }
+
+    /// Create a lifecycle record naming the durable call incarnation, not
+    /// only its reusable call ID. The transaction's transition CAS prevents
+    /// an accepted action from being recorded twice.
+    pub fn for_binding(
+        occurred_at_ms: i64,
+        binding: &CallBinding,
+        trace_id: Option<TraceId>,
+        event: CallAuditEvent,
+    ) -> Result<Self, AuditTrailError> {
+        let mut record = Self::new_call(occurred_at_ms, binding.call_id.clone(), trace_id, event)?;
+        record.binding_id = Some(binding.id);
+        Ok(record)
     }
 
     /// Build the record for a known durable action ID. A producer replaying
@@ -289,6 +318,7 @@ impl AuditRecord {
             record_id,
             occurred_at_ms,
             call_id,
+            binding_id: None,
             room,
             correlation_id,
             trace_id: trace_id.filter(|id| *id != TraceId::INVALID),
@@ -304,6 +334,9 @@ impl AuditRecord {
     }
     pub fn call_id(&self) -> &CallId {
         &self.call_id
+    }
+    pub fn binding_id(&self) -> Option<BindingId> {
+        self.binding_id
     }
     pub fn room(&self) -> Option<&BareJid> {
         self.room.as_ref()
@@ -407,6 +440,7 @@ impl AuditTrailStore {
                 room: record.room(),
                 space: None,
                 call_id: Some(record.call_id()),
+                binding_id: record.binding_id(),
                 payload_json: serde_json::to_string(&record.event)?,
                 correlation_id: record.correlation_id.as_str().to_owned(),
                 trace_id: record.trace_id,
@@ -441,6 +475,7 @@ impl AuditTrailStore {
                 room: record.room.as_ref(),
                 space: Some(&record.space),
                 call_id: None,
+                binding_id: None,
                 payload_json: serde_json::to_string(&payload)?,
                 correlation_id: record.correlation_id.to_string(),
                 trace_id: record.trace_id.filter(|id| *id != TraceId::INVALID),
@@ -458,7 +493,7 @@ impl AuditTrailStore {
     ) -> Result<Vec<AuditRecord>, AuditTrailError> {
         let conn = self.db.guard().await?;
         let mut rows = conn.query(
-            "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id \
+            "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id, binding_id \
              FROM audit_records WHERE kind = 'call' AND event_type IN ('call_started', 'call_ended', 'participant_joined', 'participant_left') \
              ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?",
             crate::db_params![i64::from(limit.min(MAX_READ_PAGE))],
@@ -478,7 +513,7 @@ impl AuditTrailStore {
     ) -> Result<Vec<ModerationAuditRecord<E>>, AuditTrailError> {
         let conn = self.db.guard().await?;
         let mut rows = conn.query(
-            "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id \
+            "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id, binding_id \
              FROM audit_records WHERE kind = 'moderation' AND space_jid = ? ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?",
             crate::db_params![space.to_string(), i64::from(limit.min(MAX_READ_PAGE))],
         ).await?;
@@ -538,6 +573,7 @@ struct InsertRecord<'a> {
     room: Option<&'a BareJid>,
     space: Option<&'a BareJid>,
     call_id: Option<&'a CallId>,
+    binding_id: Option<BindingId>,
     payload_json: String,
     correlation_id: String,
     trace_id: Option<TraceId>,
@@ -551,11 +587,11 @@ async fn insert_record(
         return Err(AuditTrailError::InvalidRecord);
     }
     tx.execute(
-        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id, binding_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         crate::db_params![record.record_id.to_string(), record.occurred_at_ms, record.kind.as_str(), record.event_type,
             record.room.map(ToString::to_string), record.space.map(ToString::to_string), record.call_id.map(CallId::as_str), record.payload_json,
-            record.correlation_id, record.trace_id.map(|id| id.to_string())],
+            record.correlation_id, record.trace_id.map(|id| id.to_string()), record.binding_id.map(|id| id.to_string())],
     ).await?;
     Ok(())
 }
@@ -581,13 +617,17 @@ fn decode_call(row: &Row) -> Result<AuditRecord, AuditTrailError> {
         .get::<Option<String>>(5)?
         .ok_or(AuditTrailError::InvalidRecord)?;
     let event: CallAuditEvent = serde_json::from_str(&row.get::<String>(6)?)?;
-    let record = AuditRecord::for_action(
+    let mut record = AuditRecord::for_action(
         decode_uuid(&row.get::<String>(0)?)?,
         row.get(1)?,
         CallId::try_new(call_id).map_err(|_| AuditTrailError::InvalidRecord)?,
         decode_trace(row)?,
         event,
     )?;
+    record.binding_id = row
+        .get::<Option<String>>(9)?
+        .map(|id| decode_uuid(&id).map(BindingId::from_uuid))
+        .transpose()?;
     if row.get::<String>(2)? != record.event.event_type()
         || row.get::<Option<String>>(3)? != record.room().map(ToString::to_string)
         || row.get::<Option<String>>(4)?.is_some()
@@ -627,6 +667,7 @@ fn decode_moderation<E: ModerationAuditEvent>(
     if row.get::<String>(2)? != payload.event.event_type()
         || row.get::<Option<String>>(4)?.as_deref() != Some(space.as_str())
         || row.get::<Option<String>>(5)?.is_some()
+        || row.get::<Option<String>>(9)?.is_some()
     {
         return Err(AuditTrailError::InvalidRecord);
     }

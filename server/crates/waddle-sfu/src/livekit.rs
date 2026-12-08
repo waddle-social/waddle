@@ -968,6 +968,25 @@ impl LiveKitTeardownExecutor {
         call_id: &CallId,
         binding_id: CallBindingId,
     ) -> Result<Option<RoomSid>, SfuError> {
+        let snapshot = self.bound_room_snapshot(call_id, binding_id).await?;
+        Ok(snapshot.and_then(|(sid, participants)| {
+            participants
+                .waddle
+                .iter()
+                .any(|participant| participant.binding_id == Some(binding_id))
+                .then_some(sid)
+        }))
+    }
+
+    /// Sample a provider room and its participants, excluding name reuse during
+    /// the probe. The caller must establish the durable SID attribution (or
+    /// authenticated binding attributes) and fence concurrent DB observations
+    /// before accepting these facts as logical lifecycle transitions.
+    pub async fn bound_room_snapshot(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+    ) -> Result<Option<(RoomSid, crate::RoomOccupancy)>, SfuError> {
         if !self.binding_matches(call_id, Some(binding_id)) {
             return Ok(None);
         }
@@ -976,20 +995,16 @@ impl LiveKitTeardownExecutor {
             return Ok(None);
         };
         let participants = admin.room_occupancy(call_id).await?;
-        if !participants
-            .waddle
-            .iter()
-            .any(|participant| participant.binding_id == Some(binding_id))
-        {
-            return Ok(None);
-        }
         let still_same_room = admin
             .lookup_room(call_id)
             .await?
             .and_then(|room| room.sid)
             .as_ref()
             == Some(&sid);
-        Ok((still_same_room && self.binding_matches(call_id, Some(binding_id))).then_some(sid))
+        Ok(
+            (still_same_room && self.binding_matches(call_id, Some(binding_id)))
+                .then_some((sid, participants)),
+        )
     }
 
     fn admin(&self) -> Arc<dyn LiveKitAdmin> {

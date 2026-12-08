@@ -22,6 +22,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "audit_records",
     "auth_identities",
     "blocking_list",
+    "call_audit_admissions",
+    "call_audit_participants",
     "call_sfu_bindings",
     "call_sfu_providers",
     "call_teardown_outbox",
@@ -528,6 +530,67 @@ async fn audit_records_are_scoped_to_calls_or_moderated_spaces() {
         );
     }
     assert_eq!(count(&db, "audit_records").await, 3);
+}
+
+#[tokio::test]
+async fn call_audit_observations_require_same_tenant_admission_and_one_live_sid() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, other) = two_tenants(&dir).await;
+    db.execute(
+        "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('provider', 'shared', 'wss://sfu.example', 'key', 'accepting', 10)",
+        tenant_params![],
+    ).await.expect("provider");
+    db.execute(
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('binding', 'room@muc.example', 'provider', 11, 11)",
+        tenant_params![],
+    ).await.expect("binding");
+    let admission = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES ('binding', 'visitor@example/a', 'generation', '{}', 11)";
+    assert!(
+        other.execute(admission, tenant_params![]).await.is_err(),
+        "cross-tenant binding cannot authorize a participant"
+    );
+    db.execute(admission, tenant_params![])
+        .await
+        .expect("admission");
+    let observation = "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, accepted_at_ms, departed) VALUES ('binding', 'visitor@example/a', ?1, 'room-sid', ?2, 20, 21, 0)";
+    assert!(
+        db.execute(observation, tenant_params!["unadmitted", "sid-a"])
+            .await
+            .is_err(),
+        "unknown generation cannot establish a joined observation"
+    );
+    db.execute(observation, tenant_params!["generation", "sid-a"])
+        .await
+        .expect("joined");
+    assert!(
+        db.execute(observation, tenant_params!["generation", "sid-b"])
+            .await
+            .is_err(),
+        "two joined observations of one identity"
+    );
+    db.execute(
+        "UPDATE call_audit_participants SET departed=1 WHERE participant_sid='sid-a'",
+        tenant_params![],
+    )
+    .await
+    .expect("departure");
+    db.execute(observation, tenant_params!["generation", "sid-b"])
+        .await
+        .expect("replacement joins after departure");
+    db.execute(
+        "UPDATE call_audit_participants SET departed=1 WHERE participant_sid='sid-b'",
+        tenant_params![],
+    )
+    .await
+    .expect("replacement departure");
+    assert!(
+        db.execute(observation, tenant_params!["generation", "sid-a"])
+            .await
+            .is_err(),
+        "a departed SID's tombstone cannot be reinserted"
+    );
+    assert_eq!(count(&db, "call_audit_participants").await, 2);
+    assert_eq!(count(&other, "call_audit_participants").await, 0);
 }
 
 /// The baseline as stamped version 1, before the federated room setting was

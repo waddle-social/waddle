@@ -14,22 +14,47 @@ Records are immutable and only retention or tenant purge removes them. Record
 kind distinguishes call and moderation records so the read authorization layers
 in #3343 and #2036 can be implemented separately.
 
-The current `SfuService` mutates a synchronous, process-local registry. A
-post-transition audit callback cannot roll that mutation back on database
-failure, and registration does not necessarily mean that a participant joined
-the media provider. Moreover, #3302 owns the durable call-to-SFU binding
-required for recording the SFU on call start and attributing replacement/drain
-ends. The storage foundation deliberately does not attach an unaudited or
-best-effort lifecycle hook. Once the durable binding and transition boundary
-exist, append records in the same transaction that accepts each transition.
+The durable call binding is the authority for a logical call incarnation.
+The authenticated signaling initiator and the selected provider accompany its
+first successful binding transaction; retries of an incumbent do not start
+another call. If an unused reservation expires without evidence of media, it
+ends as cancelled rather than claiming a participant left. Each terminal
+binding CAS includes its audit record, remaining participant departures, and
+the existing MUC cleanup outbox obligation.
+
+A token or a process-local SFU registry registration is **not** a media join.
+Before releasing a held token, signaling records the typed subject, full
+identity and occupancy generation in the binding's owning database.
+An authenticated provider observation of that exact binding and participant
+SID then accepts a durable join or leave and appends its record in the
+same transaction. A same-SID retry cannot duplicate a transition; a stale
+binding or prior participant SID cannot end its successor. The SFU registry
+and XMPP presence cleanup remain projections of accepted media evidence.
+Reconciliation must use stable provider room/participant observations and
+recheck the binding and participant state under the owning writer before
+accepting missed observations. Explicit live-room moderation and stale-token
+eviction use the durable authorization-recheck operation, which persists an
+exact removal decision before provider I/O. Ordinary signaling cleanup is
+not treated as moderation without evidence; a provider departure is the
+logical acceptance boundary.
+
+The provider is external: the database cannot roll back an external media
+connection or RPC. Atomicity here means the durable logical acceptance of a
+provider observation or start/end reservation and the corresponding record,
+not a distributed transaction with LiveKit. Webhook or outbox retries must
+reapply projection effects without duplicating records.
+
 `CallId` and its correlation key identify the reusable room name for a MUC
-call, not an individual incarnation. The durable binding must additionally
-provide the incarnation and stable event identities needed for crash replay;
-the storage API does not itself infer those identities from the room name.
+call; lifecycle records also carry the exact durable binding ID. The subject's
+account home is resolved separately from the addressed call owner. An account
+from another served tenant is a visitor, and only the owner's database receives
+the record. Guest grants, tenant-owner/deployment-operator termination powers,
+and per-tenant retention settings belong to their own feature tickets.
 
 ## Storage contract
 
-Schema version 7 introduces `audit_records`; ordinary producers have only an
+Schema version 7 introduces `audit_records` and transient call admission and
+participant observation tables. Ordinary audit producers have only an
 append operation taking their existing write transaction. The database rejects
 updates and replacement of existing IDs. The lifecycle reader selects its four
 event types within the call kind; tenant-scope call records (such as policy
@@ -47,7 +72,7 @@ forward-only migration: rolling back a deployed binary that expects schema v6
 requires restoring its pre-migration database snapshot, not deleting audit
 records or editing the version stamp.
 
-## Implementation sequence
+## Verification requirements
 
 1. Introduce the versioned tenant schema, typed audit records, transactional write
    and kind-filtered read seams, and retention. Test fresh and migrated databases,

@@ -198,7 +198,7 @@ pub(super) async fn reconcile_voice_grants(
             let streak = non_occupant_streaks
                 .entry((call_id.clone(), binding_id, session.clone()))
                 .or_insert(0);
-            *streak += 1;
+            *streak = streak.saturating_add(1);
             if *streak < NON_OCCUPANT_PASSES_BEFORE_EVICTION {
                 debug!(
                     room = %room_jid,
@@ -208,7 +208,6 @@ pub(super) async fn reconcile_voice_grants(
                 );
                 continue;
             }
-            non_occupant_streaks.remove(&(call_id.clone(), binding_id, session.clone()));
             // Occupancy is the precondition for call participation, and
             // this node owns the room, so its occupant set is
             // authoritative: a participant LiveKit reports as connected
@@ -222,9 +221,22 @@ pub(super) async fn reconcile_voice_grants(
                 user = %session.to_bare(),
                 "LiveKit participant is no longer a MUC occupant; evicting from the call",
             );
-            crate::server::routes::websocket::muc_call_sfu::unregister_participant_via_sfu_ungated(
-                &exact_sfu, &room_jid, &session,
-            );
+            if let (Some(manager), Some(binding_id)) = (manager, binding_id) {
+                if let Err(error) =
+                    crate::server::routes::websocket::muc_call_sfu::enqueue_bound_muc_authorization_recheck(
+                        manager, &call_id, binding_id, &room_jid, &session,
+                    ).await
+                {
+                    warn!(room = %room_jid, %error, "could not persist stale-token eviction; retaining confirmation streak");
+                    // Retry the same binding on the next successful probe.
+                    continue;
+                }
+            } else {
+                crate::server::routes::websocket::muc_call_sfu::unregister_participant_via_sfu_ungated(
+                    &exact_sfu, &room_jid, &session,
+                );
+            }
+            non_occupant_streaks.remove(&(call_id.clone(), binding_id, session));
         }
     }
 }

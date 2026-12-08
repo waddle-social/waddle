@@ -191,6 +191,39 @@ async fn publish_prepared_binding(
             muji_binding: None,
         });
     }
+    // Capture the real authenticated starter (not a peer whose token is
+    // minted during direct signaling), and all subjects who can redeem a
+    // credential. Resolve home tenants independently of the owning room.
+    let subjects = match manager.audit_subjects(
+        &call_id,
+        &admission_identities,
+        ctx.occupant_session,
+        &state.deps.occupant_id_secret,
+    ) {
+        Ok(subjects) => subjects,
+        Err(error) => {
+            warn!(%error, "could not resolve call audit subjects");
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::NotAuthorized,
+                reply,
+                forbidden_iq_error("call participant tenant unavailable"),
+            ));
+        }
+    };
+    let Some(starter) = subjects
+        .iter()
+        .find(|subject| subject.identity.as_jid() == ctx.full_jid)
+    else {
+        return Err(fail_prepared(
+            prepared,
+            CallSetupFailureReason::NotAuthorized,
+            reply,
+            forbidden_iq_error("call participant identity unavailable"),
+        ));
+    };
+    let starter = crate::audit_trail::AuditActor::Participant(starter.subject.clone());
+
     // Once an incumbent was observed, never use fresh admission: if that
     // incarnation ended meanwhile, this request must not create a successor.
     let admission = {
@@ -248,7 +281,7 @@ async fn publish_prepared_binding(
             }
             None => {
                 manager
-                    .admit_for_participants(&call_id, allow_new, &admission_identities)
+                    .admit_for_participants(&call_id, allow_new, &admission_identities, &starter)
                     .await
             }
         }
@@ -412,9 +445,13 @@ async fn publish_prepared_binding(
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.
     let published = manager
-        .publish_for_participants(&call_id, binding.id, &admission_identities, |sfu| {
-            permit.start_if_current(|| prepared.resume(&ctx, binding.id, sfu))
-        })
+        .publish_for_participants(
+            &call_id,
+            binding.id,
+            &admission_identities,
+            &subjects,
+            |sfu| permit.start_if_current(|| prepared.resume(&ctx, binding.id, sfu)),
+        )
         .await;
     match published {
         Ok(Some(publication)) => {

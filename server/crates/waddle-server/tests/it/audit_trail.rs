@@ -347,3 +347,335 @@ async fn guest_subject_persists_temporary_identity_and_invitation() {
         vec![record]
     );
 }
+
+#[tokio::test]
+async fn durable_participant_observations_are_atomic_and_exactly_once() {
+    use waddle_server::audit_trail::{AuthorizedParticipant, ParticipantObservation};
+    use waddle_server::call_binding::{BindingEndReason, CallBindingStore, ProviderDescriptor};
+    use waddle_sfu::{
+        ApiKey, Identity, LiveParticipant, ObservedCallSids, ParticipantSid, RoomOccupancy,
+        RoomSid, WebsocketUrl,
+    };
+    use waddle_xmpp_core::OccupancySessionGeneration;
+
+    let db = Database::in_memory("audit-participant-observations")
+        .await
+        .expect("db");
+    let trail = AuditTrailStore::new(db.clone());
+    let subject = participant("bob@visitor.example", "visitor.example", true);
+    let identity = Identity::from_jid("bob@visitor.example/laptop".parse().expect("jid"));
+    let generation = OccupancySessionGeneration::mint();
+    let admission = AuthorizedParticipant {
+        identity: identity.clone(),
+        generation: Some(generation),
+        subject: subject.clone(),
+    };
+    let descriptor = ProviderDescriptor::shared(
+        WebsocketUrl::try_new("wss://sfu.example".parse().expect("url")).expect("endpoint"),
+        &ApiKey::new("fixture-key"),
+    )
+    .expect("descriptor");
+    let call = CallId::try_new("meeting@muc.owner.example").expect("call");
+    let mut tx = db.begin_immediate().await.expect("begin");
+    CallBindingStore::select_provider(&mut tx, Some(&descriptor), 1000, 10000)
+        .await
+        .expect("provider");
+    let binding = CallBindingStore::bind(&mut tx, &call, 1001)
+        .await
+        .expect("binding");
+    let room_sid = RoomSid::try_new("RM_room").expect("room sid");
+    assert!(
+        CallBindingStore::observe_room(&mut tx, binding.id, &room_sid)
+            .await
+            .expect("observe room")
+    );
+    let binding = CallBindingStore::binding_in(&mut tx, binding.id)
+        .await
+        .expect("read")
+        .expect("binding");
+    AuditTrailStore::admit_participant(&mut tx, &binding, &admission)
+        .await
+        .expect("admission");
+    tx.commit().await.expect("commit admission");
+
+    let observation = |sid: &str, seconds: i64| ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(RoomSid::try_new("RM_room").expect("room sid")),
+        participant_sid: Some(ParticipantSid::try_new(sid).expect("participant sid")),
+        media_generation: Some(generation),
+        observed_event_at: chrono::DateTime::from_timestamp(seconds, 0),
+    };
+    let first = observation("PA_first", 2);
+    let second = observation("PA_second", 3);
+    let actor = AuditActor::Service(AuditService::SfuWebhook);
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &first,
+            2001,
+            actor.clone()
+        )
+        .await
+        .expect("join"),
+        ParticipantObservation::Applied
+    );
+    tx.rollback().await.expect("rollback");
+    assert!(trail
+        .read_call_lifecycle(10)
+        .await
+        .expect("read")
+        .is_empty());
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    for expected in [
+        ParticipantObservation::Applied,
+        ParticipantObservation::Duplicate,
+    ] {
+        assert_eq!(
+            AuditTrailStore::observe_participant_join(
+                &mut tx,
+                &binding,
+                &identity,
+                &first,
+                2001,
+                actor.clone()
+            )
+            .await
+            .expect("join"),
+            expected
+        );
+    }
+    tx.commit().await.expect("commit");
+    let records = trail.read_call_lifecycle(10).await.expect("read");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].binding_id(), Some(binding.id));
+    assert!(
+        matches!(records[0].event(), CallAuditEvent::ParticipantJoined { subject: recorded, .. } if recorded == &subject)
+    );
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &second,
+            3001,
+            actor.clone()
+        )
+        .await
+        .expect("replacement"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &binding,
+            &identity,
+            &first,
+            3002,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("old leave"),
+        ParticipantObservation::Duplicate
+    );
+    tx.commit().await.expect("commit replacement");
+    assert_eq!(trail.read_call_lifecycle(10).await.expect("read").len(), 3);
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &binding,
+            &identity,
+            &second,
+            4000,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("leave"),
+        ParticipantObservation::Applied
+    );
+    tx.rollback().await.expect("rollback leave");
+    assert_eq!(trail.read_call_lifecycle(10).await.expect("read").len(), 3);
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    let stale_snapshot = AuditTrailStore::participant_snapshot(&mut tx, &binding)
+        .await
+        .expect("snapshot before leave");
+    let leave = observation("PA_second", 4);
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &binding,
+            &identity,
+            &leave,
+            4002,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("leave"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &observation("PA_delayed", 3),
+            4003,
+            actor.clone()
+        )
+        .await
+        .expect("delayed join"),
+        ParticipantObservation::Stale
+    );
+    let third = LiveParticipant {
+        identity: identity.clone(),
+        participant_sid: Some(ParticipantSid::try_new("PA_third").expect("sid")),
+        media_generation: Some(generation),
+        binding_id: Some(binding.id),
+    };
+    let occupancy = RoomOccupancy {
+        waddle: vec![third],
+        foreign: 0,
+    };
+    AuditTrailStore::reconcile_participants(
+        &mut tx,
+        &binding,
+        &stale_snapshot,
+        &room_sid,
+        &occupancy,
+        5001,
+    )
+    .await
+    .expect("stale snapshot ignored");
+    tx.commit().await.expect("commit leave");
+    assert_eq!(trail.read_call_lifecycle(10).await.expect("read").len(), 4);
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    let snapshot = AuditTrailStore::participant_snapshot(&mut tx, &binding)
+        .await
+        .expect("fresh snapshot");
+    AuditTrailStore::reconcile_participants(
+        &mut tx, &binding, &snapshot, &room_sid, &occupancy, 5001,
+    )
+    .await
+    .expect("repair lost join");
+    // Provider timestamps are whole seconds; even a reconciliation at 5001
+    // must allow the exact 5-second leave rather than treating it as older.
+    assert_eq!(
+        AuditTrailStore::observe_participant_leave(
+            &mut tx,
+            &binding,
+            &identity,
+            &observation("PA_third", 5),
+            5002,
+            actor.clone(),
+            ParticipantLeaveReason::Left
+        )
+        .await
+        .expect("same-second leave"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &observation("PA_delayed_again", 4),
+            5003,
+            actor.clone()
+        )
+        .await
+        .expect("delayed join"),
+        ParticipantObservation::Stale
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &binding,
+            &identity,
+            &observation("PA_fourth", 6),
+            6001,
+            actor.clone()
+        )
+        .await
+        .expect("new join"),
+        ParticipantObservation::Applied
+    );
+    tx.commit().await.expect("commit reconciliation and leave");
+    assert_eq!(trail.read_call_lifecycle(10).await.expect("read").len(), 7);
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    let refreshed = CallBindingStore::admit_existing(&mut tx, &call, 6500)
+        .await
+        .expect("refresh")
+        .expect("binding");
+    let replacement_admission = AuthorizedParticipant {
+        generation: Some(OccupancySessionGeneration::mint()),
+        ..admission
+    };
+    AuditTrailStore::admit_participant(&mut tx, &refreshed, &replacement_admission)
+        .await
+        .expect("replacement admission");
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &refreshed,
+            &identity,
+            &observation("PA_fourth", 6),
+            6501,
+            actor.clone()
+        )
+        .await
+        .expect("superseded exact SID"),
+        ParticipantObservation::Stale
+    );
+    assert_eq!(
+        AuditTrailStore::observe_participant_join(
+            &mut tx,
+            &refreshed,
+            &identity,
+            &observation("PA_stale_generation", 7),
+            7001,
+            actor.clone()
+        )
+        .await
+        .expect("superseded generation"),
+        ParticipantObservation::Stale
+    );
+    tx.commit().await.expect("commit replacement admission");
+    assert_eq!(trail.read_call_lifecycle(10).await.expect("read").len(), 7);
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    assert!(
+        CallBindingStore::end(&mut tx, binding.id, 7000, BindingEndReason::SfuFailed)
+            .await
+            .expect("end")
+    );
+    AuditTrailStore::close_participants(
+        &mut tx,
+        &binding,
+        7000,
+        actor,
+        ParticipantLeaveReason::Removed,
+    )
+    .await
+    .expect("close");
+    tx.commit().await.expect("commit end");
+    let records = trail.read_call_lifecycle(10).await.expect("read");
+    assert_eq!(records.len(), 8);
+    assert!(
+        matches!(records[0].event(), CallAuditEvent::ParticipantLeft {
+        subject: recorded, reason: ParticipantLeaveReason::Removed, ..
+    } if recorded == &subject)
+    );
+}

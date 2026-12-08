@@ -553,7 +553,7 @@ async fn classify_binding(
     let persisted = match manager.binding(&intent.call_id, binding_id).await {
         Ok(Some(binding)) => binding,
         Ok(None) | Err(crate::call_binding_runtime::CallBindingManagerError::UnknownOwner) => {
-            return BoundIntentDisposition::Stale
+            return BoundIntentDisposition::Stale;
         }
         Err(error) => {
             tracing::warn!(call_id = %intent.call_id, %error, "could not read exact durable teardown binding");
@@ -1124,6 +1124,9 @@ async fn execute_muc_authorization_recheck(
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         };
         let outcome = match derive_current_voice(state, room_jid, identity).await {
+            VoiceDerivation::NotOccupant if occupant.is_none() => {
+                RecheckedProviderAction::RemoveParticipant
+            }
             VoiceDerivation::NotOccupant => RecheckedProviderAction::Teardown,
             VoiceDerivation::NoLocalRoomActor | VoiceDerivation::LookupFailed => {
                 RecheckedProviderAction::Skip(TeardownExecution::Occupied)
@@ -1165,12 +1168,17 @@ async fn execute_muc_authorization_recheck(
                 RecheckedProviderAction::Teardown
             }
         };
-        if matches!(&outcome, RecheckedProviderAction::Teardown)
-            && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
+        if matches!(
+            &outcome,
+            RecheckedProviderAction::Teardown | RecheckedProviderAction::RemoveParticipant
+        ) && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
         {
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
-        if matches!(&outcome, RecheckedProviderAction::Teardown) {
+        if matches!(
+            &outcome,
+            RecheckedProviderAction::Teardown | RecheckedProviderAction::RemoveParticipant
+        ) {
             // Logical authorization has ended. Clear the exact provider's
             // local registration and revoke its locally minted credentials
             // under the same identity reservation. Do not schedule a second
