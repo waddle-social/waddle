@@ -39,6 +39,7 @@ pub mod push;
 pub mod remote_spaces;
 pub mod request;
 pub mod runtime;
+pub mod space_images;
 pub mod state;
 pub mod status_preference;
 pub mod stickers;
