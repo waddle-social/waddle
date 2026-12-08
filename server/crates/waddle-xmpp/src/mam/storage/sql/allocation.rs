@@ -36,6 +36,16 @@ pub async fn lock_archive_sequence(
     Ok(())
 }
 
+/// [`lock_archive_sequence`] for code that already runs on the writer thread.
+pub fn lock_archive_sequence_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
+    archive: &BareJid,
+) -> Result<(), MamSqlError> {
+    require_transaction(conn.in_transaction())?;
+    conn.execute(SQLITE_LOCK, vec![archive.to_string().into()])?;
+    Ok(())
+}
+
 pub(super) fn decode_ordinal(value: i64) -> Result<ArchiveOrdinal, MamSqlError> {
     ArchiveOrdinal::from_storage(value).map_err(|error| MamSqlError::new(error, false))
 }

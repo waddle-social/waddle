@@ -9,15 +9,25 @@ use jid::BareJid;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, NormalizedTarget, SemanticDigest};
 use waddle_xmpp_core::xep0359::OriginId;
 
+use crate::ingress::commit_room::{
+    assert_snapshot_coordinates, assert_snapshot_coordinates_in_write,
+};
 use crate::ingress::commit_stream::{self, StreamAttempt};
+use crate::ingress::durable::recovery_completed_in_write;
 use crate::ingress::principal::{assert_admission, assert_admission_in_write};
 use crate::ingress::{EffectReceiptKey, IngressStreamIdentity, IngressSubmission};
 use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::{
     CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
-    IngressWrite, PolicyDiscardReason, Settle,
+    EffectReceiptRepository, InboxRepository, IngressUnitOfWork, IngressUowError,
+    IngressUowTransaction, IngressWrite, MamArchiveRepository, PolicyDiscardReason, Settle,
 };
+use crate::server::routes::interpret::effects::room::PlannedGroupchatNotificationRecovery;
+use waddle_xmpp::inbox::{InboxEntry, ReadThrough};
+use waddle_xmpp::ingress::InboxProjectionMutation;
+use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage, ArchivedTombstone};
+use waddle_xmpp_core::mam::ThreadId;
+use waddle_xmpp_core::xep0359::StanzaId;
 
 /// Which implementation a scenario runs through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +109,53 @@ pub enum Step {
         key: MessageKey,
         recorded: Vec<IngressEffectIntent>,
         pending: Vec<IngressEffectIntent>,
+    },
+    /// Fence the room generation the submission's manifest snapshot names.
+    AssertSnapshot {
+        submission: Box<IngressSubmission>,
+    },
+    LockSequences {
+        archives: Vec<BareJid>,
+    },
+    StoreArchive {
+        archive: BareJid,
+        message: Box<ArchivedMessage>,
+        expectation: ArchiveExpectation,
+    },
+    ReplaceWithTombstone {
+        archive: BareJid,
+        target: StanzaId,
+        tombstone: ArchivedTombstone,
+    },
+    ApplyInbox {
+        key: MessageKey,
+        owner: BareJid,
+        entry: Box<InboxEntry>,
+        increment_unread: bool,
+    },
+    ApplyInboxWithRecovery {
+        key: MessageKey,
+        owner: BareJid,
+        entry: Box<InboxEntry>,
+        increment_unread: bool,
+        recovery: Box<PlannedGroupchatNotificationRecovery>,
+    },
+    MarkInboxRead {
+        key: MessageKey,
+        owner: BareJid,
+        channel: BareJid,
+        thread: Option<ThreadId>,
+        through: ReadThrough,
+    },
+    ApplyCallThread {
+        key: MessageKey,
+        owner: BareJid,
+        mutation: Box<InboxProjectionMutation>,
+    },
+    RecoveryCompleted {
+        key: MessageKey,
+        recovery: Box<PlannedGroupchatNotificationRecovery>,
+        recorded: Vec<IngressEffectIntent>,
     },
 }
 
@@ -268,6 +325,82 @@ async fn step_awaited(
             .await?;
             format!("{pending:?}")
         }
+        Step::AssertSnapshot { submission } => {
+            assert_snapshot_coordinates(tx, submission).await?;
+            "fenced".to_owned()
+        }
+        Step::LockSequences { archives } => {
+            MamArchiveRepository::lock_sequences(tx, archives).await?;
+            "locked".to_owned()
+        }
+        Step::StoreArchive {
+            archive,
+            message,
+            expectation,
+        } => format!(
+            "{:?}",
+            MamArchiveRepository::store(tx, archive, message, expectation.clone()).await?
+        ),
+        Step::ReplaceWithTombstone {
+            archive,
+            target,
+            tombstone,
+        } => {
+            MamArchiveRepository::replace_with_tombstone(tx, archive, target, tombstone).await?;
+            "replaced".to_owned()
+        }
+        Step::ApplyInbox {
+            key,
+            owner,
+            entry,
+            increment_unread,
+        } => format!(
+            "{:?}",
+            InboxRepository::apply_once(tx, *key, owner, *entry.clone(), *increment_unread).await?
+        ),
+        Step::ApplyInboxWithRecovery {
+            key,
+            owner,
+            entry,
+            increment_unread,
+            recovery,
+        } => format!(
+            "{:?}",
+            InboxRepository::upsert_with_groupchat_notification_recovery(
+                tx,
+                *key,
+                owner,
+                *entry.clone(),
+                *increment_unread,
+                *recovery.clone(),
+            )
+            .await?
+        ),
+        Step::MarkInboxRead {
+            key,
+            owner,
+            channel,
+            thread,
+            through,
+        } => format!(
+            "{:?}",
+            InboxRepository::mark_read(tx, *key, owner, channel, thread.as_ref(), *through).await?
+        ),
+        Step::ApplyCallThread {
+            key,
+            owner,
+            mutation,
+        } => {
+            InboxRepository::apply_call_thread(tx, *key, owner, mutation).await?;
+            "applied".to_owned()
+        }
+        Step::RecoveryCompleted {
+            key,
+            recovery,
+            recorded,
+        } => crate::ingress::durable::recovery_completed(tx, *key, recovery, recorded)
+            .await?
+            .to_string(),
     })
 }
 
@@ -403,6 +536,92 @@ fn step_in_write(
             )?;
             format!("{pending:?}")
         }
+        Step::AssertSnapshot { submission } => {
+            assert_snapshot_coordinates_in_write(tx, submission)?;
+            "fenced".to_owned()
+        }
+        Step::LockSequences { archives } => {
+            MamArchiveRepository::lock_sequences_in_write(tx, archives)?;
+            "locked".to_owned()
+        }
+        Step::StoreArchive {
+            archive,
+            message,
+            expectation,
+        } => format!(
+            "{:?}",
+            MamArchiveRepository::store_in_write(tx, archive, message, expectation.clone())?
+        ),
+        Step::ReplaceWithTombstone {
+            archive,
+            target,
+            tombstone,
+        } => {
+            MamArchiveRepository::replace_with_tombstone_in_write(tx, archive, target, tombstone)?;
+            "replaced".to_owned()
+        }
+        Step::ApplyInbox {
+            key,
+            owner,
+            entry,
+            increment_unread,
+        } => format!(
+            "{:?}",
+            InboxRepository::apply_once_in_write(
+                tx,
+                *key,
+                owner,
+                *entry.clone(),
+                *increment_unread
+            )?
+        ),
+        Step::ApplyInboxWithRecovery {
+            key,
+            owner,
+            entry,
+            increment_unread,
+            recovery,
+        } => format!(
+            "{:?}",
+            InboxRepository::upsert_with_groupchat_notification_recovery_in_write(
+                tx,
+                *key,
+                owner,
+                *entry.clone(),
+                *increment_unread,
+                *recovery.clone(),
+            )?
+        ),
+        Step::MarkInboxRead {
+            key,
+            owner,
+            channel,
+            thread,
+            through,
+        } => format!(
+            "{:?}",
+            InboxRepository::mark_read_in_write(
+                tx,
+                *key,
+                owner,
+                channel,
+                thread.as_ref(),
+                *through
+            )?
+        ),
+        Step::ApplyCallThread {
+            key,
+            owner,
+            mutation,
+        } => {
+            InboxRepository::apply_call_thread_in_write(tx, *key, owner, mutation)?;
+            "applied".to_owned()
+        }
+        Step::RecoveryCompleted {
+            key,
+            recovery,
+            recorded,
+        } => recovery_completed_in_write(tx, *key, recovery, recorded)?.to_string(),
     })
 }
 

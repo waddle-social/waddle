@@ -18,7 +18,7 @@ use waddle_xmpp_core::xep0359::OriginId;
 use crate::ingress_support::IngressFixture;
 use crate::writer_support::text_rows;
 
-const DUMPS: [&str; 7] = [
+const DUMPS: [&str; 12] = [
     "SELECT quote(message_key)||quote(digest)||quote(envelope_version)||quote(envelope)||(terminal_at IS NOT NULL)||(retention_eligible_at IS NOT NULL) FROM ingress_messages ORDER BY message_key",
     "SELECT quote(alias_key_hash)||quote(sender_bare_jid)||quote(target_kind)||quote(target_jid)||quote(origin_id)||quote(message_key) FROM ingress_origin_aliases ORDER BY alias_key_hash",
     "SELECT quote(message_key)||quote(effect_ordinal)||quote(kind)||quote(semantic_identity_hash)||quote(payload) FROM ingress_effect_intents ORDER BY message_key, effect_ordinal",
@@ -26,6 +26,11 @@ const DUMPS: [&str; 7] = [
     "SELECT quote(message_key)||quote(resource) FROM ingress_delivery_receipts ORDER BY message_key, resource",
     "SELECT quote(sm_ingress_id)||quote(stream_id)||quote(checkpoint_h)||quote(wire_generation)||quote(handled_ordinal)||quote(row_revision) FROM ingress_sm_streams ORDER BY stream_id",
     "SELECT quote(sm_ingress_id)||quote(wire_h)||quote(wire_generation)||quote(ingress_ordinal)||quote(message_key) FROM ingress_sm_refs ORDER BY sm_ingress_id, ingress_ordinal",
+    "SELECT quote(id)||quote(room_jid)||quote(timestamp)||quote(from_jid)||quote(to_jid)||quote(body)||quote(stanza_id)||quote(thread_id)||quote(parent_thread_id)||quote(reply_to_id)||quote(reply_to_jid)||quote(origin_id)||quote(message_type)||quote(stanza_xml)||quote(rich_payload)||quote(archive_seq) FROM mam_messages ORDER BY id",
+    "SELECT quote(archive_jid)||quote(next_seq) FROM mam_archive_sequences ORDER BY archive_jid",
+    "SELECT quote(user_jid)||quote(partner_jid)||quote(thread_id)||quote(kind)||quote(last_stanza_id)||quote(last_updated)||quote(unread)||quote(preview)||quote(thread_title)||quote(reply_count)||quote(author)||quote(call_thread_kind)||quote(call_thread_media)||quote(call_ended_at)||quote(call_duration)||quote(read_ordinal) FROM inbox_entries ORDER BY user_jid, partner_jid, thread_id",
+    "SELECT quote(message_key)||quote(recipient_bare_jid)||quote(room_jid)||quote(thread_id)||quote(stanza_id_by)||quote(stanza_id)||quote(sender_jid)||quote(is_live_occupant)||quote(room_members_only)||quote(sender_can_broadcast_channel_mention)||quote(created_at_ms)||quote(completed_at_ms) FROM groupchat_notification_recovery ORDER BY recipient_bare_jid, room_jid, thread_id, stanza_id_by, stanza_id",
+    "SELECT quote(delivery_key)||quote(message_key)||quote(row_revision) FROM ingress_deliveries ORDER BY delivery_key",
 ];
 
 pub(crate) fn key(n: u128) -> MessageKey {

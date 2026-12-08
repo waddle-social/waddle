@@ -28,6 +28,83 @@ use crate::ingress_substrate::{
 use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
 use crate::server::routes::interpret::effects::room::PlannedGroupchatNotificationRecovery;
 
+const ROOM_SNAPSHOT_SQL: &str =
+    "SELECT lifecycle_id, revision FROM clustering_muc_rooms WHERE room_jid = ?";
+
+/// The stored room generation is the one the admission coordinates name.
+fn room_snapshot_current(
+    row: &Row,
+    coordinates: waddle_xmpp::muc::durable::RoomCommittedCoordinates,
+) -> Result<(), IngressUowError> {
+    let lifecycle: Option<String> = row.get(0)?;
+    let revision: Option<i64> = row.get(1)?;
+    if lifecycle.as_deref() != Some(coordinates.lifecycle.to_string().as_str())
+        || revision != Some(coordinates.revision.as_i64())
+    {
+        return Err(IngressUowError::RoomGenerationStale);
+    }
+    Ok(())
+}
+
+fn projection_thread(
+    entry: &InboxEntry,
+) -> Result<Option<waddle_xmpp_core::mam::ThreadId>, InboxTxError> {
+    entry
+        .thread_id
+        .as_ref()
+        .filter(|thread| !thread.is_empty())
+        .map(|thread| {
+            waddle_xmpp_core::mam::ThreadId::try_new(thread.clone())
+                .ok_or(InboxTxError::InvalidProjectionThread)
+        })
+        .transpose()
+}
+
+/// Whether a projection that has no delivery record under another message
+/// still has to be recorded: `false` when this message already recorded it.
+fn projection_unrecorded(
+    recorded: Option<MessageKey>,
+    message_key: MessageKey,
+) -> Result<bool, IngressUowError> {
+    if recorded.is_some_and(|recorded| recorded != message_key) {
+        return Err(ingress_substrate::IngressSubstrateError::DeliveryKeyConflict.into());
+    }
+    Ok(recorded.is_none())
+}
+
+/// Whether recording the delivery makes this transaction the one that applies
+/// the projection.
+fn projection_applies(outcome: MessageWriteOutcome) -> Result<bool, IngressUowError> {
+    match outcome {
+        MessageWriteOutcome::Recorded => Ok(true),
+        MessageWriteOutcome::AlreadyRecorded => Ok(false),
+        MessageWriteOutcome::MessageVanished => Err(InboxTxError::ProjectionMessageMissing.into()),
+    }
+}
+
+fn notification_recovery(
+    message_key: MessageKey,
+    recovery: PlannedGroupchatNotificationRecovery,
+) -> GroupchatNotificationRecovery {
+    GroupchatNotificationRecovery {
+        message_key,
+        key: recovery.key,
+        sender_jid: recovery.sender_jid,
+        is_live_occupant: recovery.is_live_occupant,
+        room_members_only: recovery.room_members_only,
+        sender_can_broadcast_channel_mention: recovery.sender_can_broadcast_channel_mention,
+        created_at_ms: recovery.created_at_ms,
+    }
+}
+
+/// The order the archive counters are locked in: sorted, without duplicates.
+fn canonical_archive_order(archives: &[BareJid]) -> Vec<&BareJid> {
+    let mut ordered: Vec<&BareJid> = archives.iter().collect();
+    ordered.sort();
+    ordered.dedup();
+    ordered
+}
+
 /// Repository for MAM archive rows written inside the ingress transaction.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MamArchiveRepository;
@@ -41,12 +118,22 @@ impl MamArchiveRepository {
         transaction: &mut IngressUowTransaction<'_>,
         archives: &[BareJid],
     ) -> Result<(), IngressUowError> {
-        let mut ordered: Vec<&BareJid> = archives.iter().collect();
-        ordered.sort();
-        ordered.dedup();
-        for archive in ordered {
+        for archive in canonical_archive_order(archives) {
             waddle_xmpp::mam::lock_archive_sequence(&mut **transaction.transaction_mut(), archive)
                 .await
+                .map_err(waddle_xmpp::mam::MamTxStoreError::Database)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::lock_sequences`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn lock_sequences_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        archives: &[BareJid],
+    ) -> Result<(), IngressUowError> {
+        for archive in canonical_archive_order(archives) {
+            waddle_xmpp::mam::lock_archive_sequence_sync(tx, archive)
                 .map_err(waddle_xmpp::mam::MamTxStoreError::Database)?;
         }
         Ok(())
@@ -119,15 +206,7 @@ impl InboxRepository {
         entry: InboxEntry,
         increment_unread: bool,
     ) -> Result<(InboxEntry, bool), IngressUowError> {
-        let thread = entry
-            .thread_id
-            .as_ref()
-            .filter(|thread| !thread.is_empty())
-            .map(|thread| {
-                waddle_xmpp_core::mam::ThreadId::try_new(thread.clone())
-                    .ok_or(InboxTxError::InvalidProjectionThread)
-            })
-            .transpose()?;
+        let thread = projection_thread(&entry)?;
         let apply = Self::record_projection(
             transaction,
             message_key,
@@ -145,6 +224,31 @@ impl InboxRepository {
         Ok((entry, apply))
     }
 
+    /// [`Self::apply_projection`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    fn apply_projection_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        user: &BareJid,
+        entry: InboxEntry,
+        increment_unread: bool,
+    ) -> Result<(InboxEntry, bool), IngressUowError> {
+        let thread = projection_thread(&entry)?;
+        let apply = Self::record_projection_in_write(
+            tx,
+            message_key,
+            user,
+            &entry.partner,
+            thread.as_ref(),
+        )?;
+        let entry = if apply {
+            crate::inbox::upsert_in_write(tx, user, entry, increment_unread)?
+        } else {
+            crate::inbox::get_in_write(tx, user, &entry)?
+        };
+        Ok((entry, apply))
+    }
+
     pub(super) async fn record_projection(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -154,22 +258,33 @@ impl InboxRepository {
     ) -> Result<bool, IngressUowError> {
         let key = DeliveryKey::inbox_projection(message_key, user, (partner, thread));
         let recorded = DeliveryEffectRepository::lookup(transaction, key).await?;
-        if recorded.is_some_and(|recorded| recorded != message_key) {
-            return Err(ingress_substrate::IngressSubstrateError::DeliveryKeyConflict.into());
+        if !projection_unrecorded(recorded, message_key)? {
+            return Ok(false);
         }
-        Ok(if recorded.is_some() {
-            false
-        } else {
-            // Recording locks the canonical row before the projection write.
-            // A concurrent retry that wins that lock first returns AlreadyRecorded.
-            match DeliveryEffectRepository::record(transaction, key, message_key).await? {
-                MessageWriteOutcome::Recorded => true,
-                MessageWriteOutcome::AlreadyRecorded => false,
-                MessageWriteOutcome::MessageVanished => {
-                    return Err(InboxTxError::ProjectionMessageMissing.into());
-                }
-            }
-        })
+        // Recording locks the canonical row before the projection write.
+        // A concurrent retry that wins that lock first returns AlreadyRecorded.
+        projection_applies(DeliveryEffectRepository::record(transaction, key, message_key).await?)
+    }
+
+    /// [`Self::record_projection`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(super) fn record_projection_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        user: &BareJid,
+        partner: &BareJid,
+        thread: Option<&waddle_xmpp_core::mam::ThreadId>,
+    ) -> Result<bool, IngressUowError> {
+        let key = DeliveryKey::inbox_projection(message_key, user, (partner, thread));
+        let recorded = DeliveryEffectRepository::lookup_in_write(tx, key)?;
+        if !projection_unrecorded(recorded, message_key)? {
+            return Ok(false);
+        }
+        projection_applies(DeliveryEffectRepository::record_in_write(
+            tx,
+            key,
+            message_key,
+        )?)
     }
 
     /// Upsert an inbox row and its groupchat notification recovery item once in
@@ -184,20 +299,44 @@ impl InboxRepository {
     ) -> Result<InboxEntry, IngressUowError> {
         let (entry, _) =
             Self::apply_projection(transaction, message_key, user, entry, increment_unread).await?;
-        let recovery = GroupchatNotificationRecovery {
-            message_key,
-            key: recovery.key,
-            sender_jid: recovery.sender_jid,
-            is_live_occupant: recovery.is_live_occupant,
-            room_members_only: recovery.room_members_only,
-            sender_can_broadcast_channel_mention: recovery.sender_can_broadcast_channel_mention,
-            created_at_ms: recovery.created_at_ms,
-        };
         crate::inbox::insert_groupchat_notification_recovery_in_transaction(
             transaction.transaction_mut(),
-            recovery,
+            notification_recovery(message_key, recovery),
         )
         .await?;
+        Ok(entry)
+    }
+
+    /// [`Self::apply_once`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn apply_once_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        user: &BareJid,
+        entry: InboxEntry,
+        increment_unread: bool,
+    ) -> Result<InboxEntry, IngressUowError> {
+        Self::apply_projection_in_write(tx, message_key, user, entry, increment_unread)
+            .map(|(entry, _)| entry)
+    }
+
+    /// [`Self::upsert_with_groupchat_notification_recovery`] inside a
+    /// synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn upsert_with_groupchat_notification_recovery_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message_key: MessageKey,
+        user: &BareJid,
+        entry: InboxEntry,
+        increment_unread: bool,
+        recovery: PlannedGroupchatNotificationRecovery,
+    ) -> Result<InboxEntry, IngressUowError> {
+        let (entry, _) =
+            Self::apply_projection_in_write(tx, message_key, user, entry, increment_unread)?;
+        crate::inbox::insert_groupchat_notification_recovery_in_write(
+            tx,
+            notification_recovery(message_key, recovery),
+        )?;
         Ok(entry)
     }
 }
@@ -287,23 +426,28 @@ impl CanonicalMessageRepository {
         room: &BareJid,
         coordinates: waddle_xmpp::muc::durable::RoomCommittedCoordinates,
     ) -> Result<(), IngressUowError> {
-        let sql = "SELECT lifecycle_id, revision FROM clustering_muc_rooms WHERE room_jid = ?";
         let mut rows = transaction
             .transaction_mut()
-            .query(sql, crate::db_params![room.to_string()])
+            .query(ROOM_SNAPSHOT_SQL, crate::db_params![room.to_string()])
             .await?;
         let row = rows
             .next()
             .await?
             .ok_or(IngressUowError::RoomGenerationStale)?;
-        let lifecycle: Option<String> = row.get(0)?;
-        let revision: Option<i64> = row.get(1)?;
-        if lifecycle.as_deref() != Some(coordinates.lifecycle.to_string().as_str())
-            || revision != Some(coordinates.revision.as_i64())
-        {
-            return Err(IngressUowError::RoomGenerationStale);
-        }
-        Ok(())
+        room_snapshot_current(&row, coordinates)
+    }
+
+    /// [`Self::assert_room_snapshot`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn assert_room_snapshot_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        room: &BareJid,
+        coordinates: waddle_xmpp::muc::durable::RoomCommittedCoordinates,
+    ) -> Result<(), IngressUowError> {
+        let row = tx
+            .query_one(ROOM_SNAPSHOT_SQL, crate::db_params![room.to_string()])?
+            .ok_or(IngressUowError::RoomGenerationStale)?;
+        room_snapshot_current(&row, coordinates)
     }
 
     pub async fn record_room_canonical_envelope(
@@ -1728,6 +1872,17 @@ impl DeliveryEffectRepository {
         let tx = transaction.transaction_mut();
         ingress_substrate::record_delivery_in_prepared_transaction(tx, delivery_key, message_key)
             .await
+            .map_err(Into::into)
+    }
+
+    /// [`Self::record`] inside a synchronous write closure.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn record_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        delivery_key: DeliveryKey,
+        message_key: MessageKey,
+    ) -> Result<MessageWriteOutcome, IngressUowError> {
+        ingress_substrate::record_delivery_in_write(tx, delivery_key, message_key)
             .map_err(Into::into)
     }
 

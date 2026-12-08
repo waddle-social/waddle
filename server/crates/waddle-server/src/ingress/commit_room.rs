@@ -2,12 +2,17 @@ use super::submission::IngressSubmission;
 use crate::ingress_uow::CanonicalMessageRepository;
 use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
 
-/// Admission coordinates fence the snapshot once. Later revisions do not revoke
-/// the children of an already accepted manifest.
-pub(super) async fn assert_snapshot_coordinates(
-    tx: &mut IngressUowTransaction<'_>,
-    submission: &IngressSubmission,
-) -> Result<(), IngressUowError> {
+/// What the admission coordinates ask of the stored room generation.
+enum SnapshotFence<'a> {
+    Unfenced,
+    Stale,
+    Check {
+        room: &'a jid::BareJid,
+        coordinates: waddle_xmpp::muc::durable::RoomCommittedCoordinates,
+    },
+}
+
+fn snapshot_fence(submission: &IngressSubmission) -> SnapshotFence<'_> {
     use crate::server::routes::interpret::effects::room::RoomFenceRequirement;
     use crate::server::routes::interpret::effects::RoomExecutionPath;
     let RoomExecutionPath::Local {
@@ -17,16 +22,43 @@ pub(super) async fn assert_snapshot_coordinates(
         ..
     } = &submission.plan.room_execution
     else {
-        return Ok(());
+        return SnapshotFence::Unfenced;
     };
-    let Some(coordinates) = snapshot.coordinates else {
-        return if matches!(fence, RoomFenceRequirement::Guarded(_)) {
-            Err(IngressUowError::RoomGenerationStale)
-        } else {
-            Ok(())
-        };
-    };
-    CanonicalMessageRepository::assert_room_snapshot(tx, room, coordinates).await
+    match snapshot.coordinates {
+        Some(coordinates) => SnapshotFence::Check { room, coordinates },
+        None if matches!(fence, RoomFenceRequirement::Guarded(_)) => SnapshotFence::Stale,
+        None => SnapshotFence::Unfenced,
+    }
+}
+
+/// Admission coordinates fence the snapshot once. Later revisions do not revoke
+/// the children of an already accepted manifest.
+pub(crate) async fn assert_snapshot_coordinates(
+    tx: &mut IngressUowTransaction<'_>,
+    submission: &IngressSubmission,
+) -> Result<(), IngressUowError> {
+    match snapshot_fence(submission) {
+        SnapshotFence::Unfenced => Ok(()),
+        SnapshotFence::Stale => Err(IngressUowError::RoomGenerationStale),
+        SnapshotFence::Check { room, coordinates } => {
+            CanonicalMessageRepository::assert_room_snapshot(tx, room, coordinates).await
+        }
+    }
+}
+
+/// [`assert_snapshot_coordinates`] inside a synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn assert_snapshot_coordinates_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    submission: &IngressSubmission,
+) -> Result<(), IngressUowError> {
+    match snapshot_fence(submission) {
+        SnapshotFence::Unfenced => Ok(()),
+        SnapshotFence::Stale => Err(IngressUowError::RoomGenerationStale),
+        SnapshotFence::Check { room, coordinates } => {
+            CanonicalMessageRepository::assert_room_snapshot_in_write(tx, room, coordinates)
+        }
+    }
 }
 
 /// The stanza identity a room manifest is sealed under: the one the room

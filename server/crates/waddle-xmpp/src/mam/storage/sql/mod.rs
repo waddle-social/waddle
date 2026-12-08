@@ -12,7 +12,7 @@ mod write;
 #[cfg(any(test, feature = "test-utils"))]
 mod test_utils;
 
-pub use allocation::lock_archive_sequence;
+pub use allocation::{lock_archive_sequence, lock_archive_sequence_sync};
 pub use query_connection::query_archive;
 pub use tenant_store::TenantMamStorage;
 pub use tx_write::{

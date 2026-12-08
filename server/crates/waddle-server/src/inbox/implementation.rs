@@ -22,6 +22,8 @@ use super::{
     GroupchatNotificationRecovery, GroupchatNotificationRecoveryKey, InboxCounts, InboxStorage,
     InboxStorageError,
 };
+#[cfg(feature = "test-support")]
+use crate::db::WriteTransaction;
 
 pub(in crate::inbox) const GROUPCHAT_NOTIFICATION_RECOVERY_SELECT_COLS: &str = "message_key, recipient_bare_jid, room_jid, thread_id, stanza_id_by, stanza_id, sender_jid, is_live_occupant, room_members_only, sender_can_broadcast_channel_mention, created_at_ms";
 
@@ -295,20 +297,43 @@ pub(crate) async fn upsert_in_prepared_transaction(
     entry: InboxEntry,
     increment_unread: bool,
 ) -> Result<InboxEntry, InboxTxError> {
-    let increment = i64::from(u8::from(increment_unread));
-    let thread_id = entry.thread_id.as_deref().unwrap_or("");
-    let is_thread = i64::from(u8::from(!thread_id.is_empty()));
-    let relation = "inbox_entries";
-    let sql = upsert_sql_for_relation(relation);
-    let mut rows = tx
-        .query(&sql, upsert_params(user, &entry, increment, is_thread))
-        .await?;
+    let (sql, params) = upsert_statement(user, &entry, increment_unread);
+    let mut rows = tx.query(&sql, params).await?;
     let row = rows
         .next()
         .await?
         .ok_or(InboxTxError::ReturningRowMissing)?;
 
     Ok(decode_row(&row)?)
+}
+
+/// [`upsert_in_prepared_transaction`] inside a synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn upsert_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    user: &BareJid,
+    entry: InboxEntry,
+    increment_unread: bool,
+) -> Result<InboxEntry, InboxTxError> {
+    let (sql, params) = upsert_statement(user, &entry, increment_unread);
+    let row = tx
+        .query_one(&sql, params)?
+        .ok_or(InboxTxError::ReturningRowMissing)?;
+    Ok(decode_row(&row)?)
+}
+
+fn upsert_statement(
+    user: &BareJid,
+    entry: &InboxEntry,
+    increment_unread: bool,
+) -> (String, Vec<Value>) {
+    let increment = i64::from(u8::from(increment_unread));
+    let thread_id = entry.thread_id.as_deref().unwrap_or("");
+    let is_thread = i64::from(u8::from(!thread_id.is_empty()));
+    (
+        upsert_sql(),
+        upsert_params(user, entry, increment, is_thread),
+    )
 }
 
 /// Apply a chat-marker read cursor and return the committed push payload.
@@ -338,6 +363,28 @@ pub(crate) async fn mark_read_through_in_transaction(
         .await?
         .map(|row| decode_row(&row).map_err(Into::into))
         .transpose()
+}
+
+/// [`mark_read_through_in_transaction`] inside a synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn mark_read_through_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    owner: &BareJid,
+    channel: &BareJid,
+    thread: Option<&waddle_xmpp_core::mam::ThreadId>,
+    through: waddle_xmpp::inbox::ReadThrough,
+) -> Result<Option<InboxEntry>, InboxTxError> {
+    tx.query_one(
+        &mark_read_through_sql(),
+        mark_read_through_params(
+            owner,
+            channel,
+            thread.map(waddle_xmpp_core::mam::ThreadId::as_str),
+            through,
+        ),
+    )?
+    .map(|row| decode_row(&row).map_err(Into::into))
+    .transpose()
 }
 
 /// Subtracts the cleared count (saturating at zero) and advances the stored
@@ -378,14 +425,40 @@ pub(crate) async fn find_in_transaction(
     channel: &BareJid,
     thread: Option<&waddle_xmpp_core::mam::ThreadId>,
 ) -> Result<Option<InboxEntry>, InboxTxError> {
-    let mut rows = tx.query(
-        &format!("SELECT {SELECT_COLS} FROM inbox_entries WHERE user_jid = ? AND partner_jid = ? AND thread_id = ?"),
-        crate::db_params![owner.to_string(), channel.to_string(), thread.map(waddle_xmpp_core::mam::ThreadId::as_str).unwrap_or("").to_owned()],
-    ).await?;
+    let mut rows = tx
+        .query(
+            &projection_sql(),
+            projection_params(
+                owner,
+                channel,
+                thread.map(waddle_xmpp_core::mam::ThreadId::as_str),
+            ),
+        )
+        .await?;
     rows.next()
         .await?
         .map(|row| decode_row(&row).map_err(Into::into))
         .transpose()
+}
+
+/// [`find_in_transaction`] inside a synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn find_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    owner: &BareJid,
+    channel: &BareJid,
+    thread: Option<&waddle_xmpp_core::mam::ThreadId>,
+) -> Result<Option<InboxEntry>, InboxTxError> {
+    tx.query_one(
+        &projection_sql(),
+        projection_params(
+            owner,
+            channel,
+            thread.map(waddle_xmpp_core::mam::ThreadId::as_str),
+        ),
+    )?
+    .map(|row| decode_row(&row).map_err(Into::into))
+    .transpose()
 }
 
 /// Read the current projection without replaying unread or reply increments.
@@ -394,16 +467,47 @@ pub(crate) async fn get_in_prepared_transaction(
     user: &BareJid,
     entry: &InboxEntry,
 ) -> Result<InboxEntry, InboxTxError> {
-    let relation = "inbox_entries";
-    let mut rows = tx.query(
-        &format!("SELECT {SELECT_COLS} FROM {relation} WHERE user_jid = ? AND partner_jid = ? AND thread_id = ?"),
-        crate::db_params![user.to_string(), entry.partner.to_string(), entry.thread_id.clone().unwrap_or_default()],
-    ).await?;
+    let mut rows = tx
+        .query(
+            &projection_sql(),
+            projection_params(user, &entry.partner, entry.thread_id.as_deref()),
+        )
+        .await?;
     let row = rows
         .next()
         .await?
         .ok_or(InboxTxError::ProjectionEntryMissing)?;
     Ok(decode_row(&row)?)
+}
+
+/// [`get_in_prepared_transaction`] inside a synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn get_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    user: &BareJid,
+    entry: &InboxEntry,
+) -> Result<InboxEntry, InboxTxError> {
+    let row = tx
+        .query_one(
+            &projection_sql(),
+            projection_params(user, &entry.partner, entry.thread_id.as_deref()),
+        )?
+        .ok_or(InboxTxError::ProjectionEntryMissing)?;
+    Ok(decode_row(&row)?)
+}
+
+fn projection_sql() -> String {
+    format!(
+        "SELECT {SELECT_COLS} FROM inbox_entries WHERE user_jid = ? AND partner_jid = ? AND thread_id = ?"
+    )
+}
+
+fn projection_params(owner: &BareJid, partner: &BareJid, thread: Option<&str>) -> Vec<Value> {
+    crate::db_params![
+        owner.to_string(),
+        partner.to_string(),
+        thread.unwrap_or("").to_owned()
+    ]
 }
 
 /// Insert a groupchat notification recovery item using the caller's
@@ -417,6 +521,20 @@ pub(crate) async fn insert_groupchat_notification_recovery_in_transaction(
         groupchat_notification_recovery_params(&recovery),
     )
     .await?;
+    Ok(())
+}
+
+/// [`insert_groupchat_notification_recovery_in_transaction`] inside a
+/// synchronous write closure.
+#[cfg(feature = "test-support")]
+pub(crate) fn insert_groupchat_notification_recovery_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    recovery: GroupchatNotificationRecovery,
+) -> Result<(), InboxTxError> {
+    tx.execute(
+        insert_groupchat_notification_recovery_sql(),
+        groupchat_notification_recovery_params(&recovery),
+    )?;
     Ok(())
 }
 
