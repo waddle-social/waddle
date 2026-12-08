@@ -27,7 +27,7 @@ pub(crate) async fn store_resource_snapshot(
     principal: &AuthenticatedPrincipalRef,
     session: &PersistedSession,
 ) -> Result<(), SmPersistenceError> {
-    let prepared = PreparedSnapshot::new(Some(principal), session, &[])?;
+    let prepared = PreparedSnapshot::new(Some(principal), session.clone(), Vec::new())?;
     upsert_session_row(tx, &prepared).await
 }
 

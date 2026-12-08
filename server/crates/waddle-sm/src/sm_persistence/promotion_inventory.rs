@@ -1,5 +1,5 @@
 //! Atomic suffix allocation for non-resumable promotion custody.
-use waddle_db::{Database, Rows, Transaction, WriteTransaction};
+use waddle_db::{Database, Rows, WriteTransaction};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::stream_management::persistence::{
     PersistedUnackedStanza, PromotionAppendOutcome, SmAckWindow, SmAcknowledgementMode,
@@ -12,8 +12,8 @@ fn storage_error(error: impl std::fmt::Display) -> SmPersistenceError {
 
 /// Retire only an existing canonical source, preserving its unacknowledged
 /// suffix. The caller owns the transaction and any required ownership fence.
-pub(crate) async fn acknowledge(
-    tx: &mut Transaction<'_>,
+pub(crate) fn acknowledge_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream_id: &SmSessionId,
     acknowledged_h: u32,
     mode: SmAcknowledgementMode,
@@ -21,12 +21,9 @@ pub(crate) async fn acknowledge(
     let sql = "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, waddle_db::db_params![stream_id.as_str()])
-        .await
         .map_err(storage_error)?;
     let row = rows
-        .next()
-        .await
-        .map_err(storage_error)?
+        .next_row()
         .ok_or_else(|| storage_error("Expired SM promotion source is missing"))?;
     let outbound =
         u32::try_from(row.get::<i64>(0).map_err(storage_error)?).map_err(storage_error)?;
@@ -39,7 +36,7 @@ pub(crate) async fn acknowledge(
         ));
     }
     drop(rows);
-    super::ingress_append::complete_through(tx, stream_id, last_acked, acknowledged_h).await?;
+    super::ingress_append::complete_through_in_write(tx, stream_id, last_acked, acknowledged_h)?;
     tx.execute(
         "DELETE FROM sm_unacked WHERE stream_id = ? \
          AND ((sequence - ? + 4294967296) % 4294967296) > 0 \
@@ -51,7 +48,6 @@ pub(crate) async fn acknowledge(
             i64::from(acknowledged),
         ],
     )
-    .await
     .map_err(storage_error)?;
     if acknowledged > 0 {
         tx.execute(
@@ -63,7 +59,6 @@ pub(crate) async fn acknowledge(
                 i64::from(acknowledged_h)
             ],
         )
-        .await
         .map_err(storage_error)?;
     }
     let sql = if mode == SmAcknowledgementMode::RetireForPromotion {
@@ -75,24 +70,22 @@ pub(crate) async fn acknowledge(
         sql,
         waddle_db::db_params![i64::from(acknowledged_h), stream_id.as_str()],
     )
-    .await
     .map_err(storage_error)?;
     Ok(())
 }
 
 /// Serialize deletion with ACK publication, then fail closed while settlement remains.
-pub(crate) async fn require_settled(
-    tx: &mut Transaction<'_>,
+pub(crate) fn require_settled_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream_id: &SmSessionId,
 ) -> Result<(), SmPersistenceError> {
     let sql = "SELECT stream_id FROM sm_sessions WHERE stream_id = ?";
     let mut source = tx
         .query(sql, waddle_db::db_params![stream_id.as_str()])
-        .await
         .map_err(storage_error)?;
-    let _ = source.next().await.map_err(storage_error)?;
+    let _ = source.next_row();
     drop(source);
-    if !pending(tx, stream_id).await?.is_empty() {
+    if !pending_in_write(tx, stream_id)?.is_empty() {
         return Err(storage_error("SM acknowledgement settlement is pending"));
     }
     Ok(())
@@ -113,13 +106,12 @@ fn windows_of(mut rows: Rows) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
     Ok(windows)
 }
 
-pub(crate) async fn pending(
-    tx: &mut Transaction<'_>,
+fn pending_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream_id: &SmSessionId,
 ) -> Result<Vec<SmAckWindow>, SmPersistenceError> {
     let rows = tx
         .query(PENDING_SQL, waddle_db::db_params![stream_id.as_str()])
-        .await
         .map_err(storage_error)?;
     windows_of(rows)
 }
