@@ -323,9 +323,16 @@ impl Session {
         let _ = runtime::spawn(async move { client.disconnect().await }).await;
     }
 
-    /// The rooms, and which of them are members-only (their XEP-0492
-    /// default notification mode differs).
-    pub async fn rooms(&self) -> (Vec<Conversation>, HashSet<String>) {
+    /// The rooms, which of them are members-only (their XEP-0492 default
+    /// notification mode differs), and the avatar each home Space published,
+    /// by the Space's name.
+    pub async fn rooms(
+        &self,
+    ) -> (
+        Vec<Conversation>,
+        HashSet<String>,
+        std::collections::HashMap<String, String>,
+    ) {
         let client = Arc::clone(&self.client);
         let topology = runtime::spawn(async move { client.discover_topology().await }).await;
         match topology {
@@ -336,7 +343,12 @@ impl Session {
                     .filter(|channel| channel.members_only == Some(true))
                     .map(|channel| channel.room_jid.clone())
                     .collect();
-                (rooms_from(topology), members_only)
+                let avatars = topology
+                    .spaces
+                    .iter()
+                    .filter_map(|space| Some((space.name.clone(), space.avatar_url.clone()?)))
+                    .collect();
+                (rooms_from(topology), members_only, avatars)
             }
             _ => Default::default(),
         }
