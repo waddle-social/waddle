@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945384,
+    "build": 29945409,
     "version": "0.1.0",
-    "length": 55661383,
-    "edSignature": "PlGr+5NWoICbm9PY1IcIm6M4sqfwGSkPxX8+bw9Rj77Un9UCygKVlNSO0WpbK1YNU/lGQCxfOS7qgVOi6d0xDw==",
+    "length": 56111042,
+    "edSignature": "uCp3dNkctzO6HDZeZkvpNEYJ7lKJZTK6POSQ/33xK5hz0TkyPHe0M25wxYXblvac2z1URDuCXEj9KBdQaizQCw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945384-0d0905c/waddle-macos.dmg",
-    "notes": "docs(xmpp-client): note Space images are read from the Space's own server",
-    "publishedAt": "2026-12-08T09:53:04.062Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945409-d7ad833/waddle-macos.dmg",
+    "notes": "fix(apple/ui): compile the plain-channel check in the sidebar row",
+    "publishedAt": "2026-12-08T10:16:54.240Z"
   }
 }
