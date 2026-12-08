@@ -1068,7 +1068,11 @@ fn conversation_row(
             unread.to_string()
         };
         let badge = gtk::Label::builder()
-            .label(if mentioned { format!("@{count}") } else { count })
+            .label(if mentioned {
+                format!("@{count}")
+            } else {
+                count
+            })
             .valign(gtk::Align::Center)
             .build();
         badge.add_css_class("unread-badge");
