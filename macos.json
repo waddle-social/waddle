@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945069,
+    "build": 29945179,
     "version": "0.1.0",
-    "length": 55313985,
-    "edSignature": "rqXIfEDyznPyvgjUsi3alHM4oFaoZLGrmTPBZOhJyEEfwUMND3lvTPpktS1LSeS/S5gEKvjyCyOl0MpuNAWhDQ==",
+    "length": 55375798,
+    "edSignature": "78s06gtzzxfC0ojjsj8l0Tgj01J+2DwIjJKMni+Vey8fcJJ/03kZ61JIFIAaIS6PSnAYPArWSo5E0ic5MsI+Bw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945069-d4764ab/waddle-macos.dmg",
-    "notes": "feat(apple/android): show a generated tile on each Space title (#3506)",
-    "publishedAt": "2026-12-08T04:38:00.836Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945179-2b7a716/waddle-macos.dmg",
+    "notes": "feat(apple/ui): show a Space's published avatar in its heading (#3514)",
+    "publishedAt": "2026-12-08T06:28:14.714Z"
   }
 }
