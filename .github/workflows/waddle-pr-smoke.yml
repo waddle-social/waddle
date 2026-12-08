@@ -33,6 +33,12 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: bun scripts/pr-smoke.ts "$BASE_SHA" "$GITHUB_SHA" "$PR_HEAD_SHA"
+      - name: Check server release source policies
+        working-directory: server
+        run: |
+          python3 scripts/check-poison-recovery.py
+          python3 scripts/check-rust-structure.py --server-only
+          python3 scripts/check-ingress-typed-entry.py
       - name: Install chat dependencies for the quality tier
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Install Determinate Nix
