@@ -5,8 +5,8 @@ use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, NodeIdentity, SharedNodeI
 use super::store_rows::decode_job;
 use super::CallTeardownOutboxError;
 use super::{
-    schema, CallTeardownIntent, CallTeardownIntentId, CallTeardownJob, CallTeardownProducingNode,
-    CallTeardownQueueStats, RetirementCause, TeardownTarget,
+    schema, AuthorizationRecheckCause, CallTeardownIntent, CallTeardownIntentId, CallTeardownJob,
+    CallTeardownProducingNode, CallTeardownQueueStats, RetirementCause, TeardownTarget,
 };
 use crate::audit_trail::AuditTrailStore;
 use crate::db::Database;
@@ -161,8 +161,8 @@ impl CallTeardownOutboxStore {
                     "INSERT INTO call_teardown_outbox (\
                         intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause\
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)",
+                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause\
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
                     crate::db_params![
                         intent_id.as_str(),
                         intent.call_id.as_str(),
@@ -187,6 +187,7 @@ impl CallTeardownOutboxStore {
                     intent.binding_id.map(|id| id.as_uuid().to_string()),
                     encoded.expected_admission_ms,
                     encoded.retirement_cause,
+                    encoded.authorization_cause,
                     ],
                 )
                 .await?;
@@ -236,6 +237,7 @@ impl CallTeardownOutboxStore {
                        AND binding_id {ns} ? \
                        AND expected_admission_ms {ns} ? \
                        AND retirement_cause = ? \
+                       AND authorization_cause = ? \
                      LIMIT 1"
                 ),
                 crate::db_params![
@@ -258,6 +260,7 @@ impl CallTeardownOutboxStore {
                     intent.binding_id.map(|id| id.as_uuid().to_string()),
                     encoded.expected_admission_ms,
                     encoded.retirement_cause,
+                    encoded.authorization_cause,
                 ],
             )
             .await?;
@@ -270,8 +273,8 @@ impl CallTeardownOutboxStore {
                 "INSERT INTO call_teardown_outbox (\
                     intent_id, call_id, identity, room_jid, action, generation, occupant, \
                     room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause\
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)",
+                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause\
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
                 crate::db_params![
                     intent_id.as_str(),
                     intent.call_id.as_str(),
@@ -296,6 +299,7 @@ impl CallTeardownOutboxStore {
                     intent.binding_id.map(|id| id.as_uuid().to_string()),
                     encoded.expected_admission_ms,
                     encoded.retirement_cause,
+                    encoded.authorization_cause,
                 ],
             )
             .await?;
@@ -555,7 +559,7 @@ pub(super) fn select_columns() -> &'static str {
     "SELECT intent_id, call_id, identity, room_jid, action, generation, \
             room_sid, participant_sid, producing_node, status, attempt_count, last_error, \
             next_attempt_at_ms, claim_token, created_at_ms, thread_id, anchor_origin_id, \
-            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant, binding_id, expected_admission_ms, retirement_cause \
+            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause \
      FROM call_teardown_outbox"
 }
 
@@ -571,6 +575,7 @@ struct EncodedTarget<'a> {
     thread_ended_at_ms: Option<i64>,
     expected_admission_ms: Option<i64>,
     retirement_cause: i64,
+    authorization_cause: i64,
 }
 
 impl<'a> EncodedTarget<'a> {
@@ -591,20 +596,26 @@ impl<'a> EncodedTarget<'a> {
             thread_ended_at_ms: None,
             expected_admission_ms: None,
             retirement_cause: 0,
+            authorization_cause: 0,
         }
     }
 }
 
 fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
     match target {
-        TeardownTarget::MucAuthorizationRecheck { room_jid, identity } => {
-            EncodedTarget::without_thread(
+        TeardownTarget::MucAuthorizationRecheck {
+            room_jid,
+            identity,
+            cause,
+        } => EncodedTarget {
+            authorization_cause: cause.as_db_value(),
+            ..EncodedTarget::without_thread(
                 "recheck_muc_authorization",
                 Some(identity.to_string()),
                 Some(room_jid.to_string()),
                 None,
             )
-        }
+        },
         TeardownTarget::Participant {
             identity,
             participant_sid,
@@ -614,6 +625,19 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             None,
             participant_sid.as_ref().map(ParticipantSid::as_str),
         ),
+        TeardownTarget::RemovedParticipant {
+            identity,
+            participant_sid,
+            cause,
+        } => EncodedTarget {
+            authorization_cause: AuthorizationRecheckCause::Removal(*cause).as_db_value(),
+            ..EncodedTarget::without_thread(
+                "remove_participant",
+                Some(identity.to_string()),
+                None,
+                participant_sid.as_ref().map(ParticipantSid::as_str),
+            )
+        },
         TeardownTarget::DisplacedParticipant {
             identity,
             participant_sid,
@@ -679,6 +703,7 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             thread_ended_at_ms: Some(ended.timestamp_millis()),
             expected_admission_ms: None,
             retirement_cause: 0,
+            authorization_cause: 0,
         },
     }
 }

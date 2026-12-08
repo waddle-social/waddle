@@ -30,7 +30,11 @@ SID then accepts a durable join or leave and appends its record in the
 same transaction. A same-SID retry cannot duplicate a transition; a stale
 binding or prior participant SID cannot end its successor. A provider receipt
 with an unseen SID but no usable ordering proof preserves the existing
-SID-fenced projection while the durable trail waits for a definitive snapshot.
+SID-fenced projection while retaining a pending receipt. A matching
+authenticated leave can settle the exact short-lived SID's join and leave
+atomically even when whole-second provider timestamps cannot order it
+against a previous SID. A definitive snapshot can also settle pending
+evidence; it must never revive an exact departed tombstone.
 Provider event time and server receipt time have independent clocks.
 A provider receipt timestamp orders only comparable provider evidence;
 local acceptance, reconciliation and operation settlement never manufacture a
@@ -45,20 +49,31 @@ provider receipts retain their existing exact SID-scoped cleanup. Deferred
 SID-scoped cleanup rechecks the latest durable admission before replay.
 Reconciliation must use stable provider room/participant observations and
 recheck the binding and participant state under the owning writer before
-accepting missed observations. Explicit live-room moderation and stale-token
-eviction use the durable authorization-recheck operation, which persists an
-exact removal decision before provider I/O. Displaced-media retirement carries
-a persisted cause; the same generation-fenced operation used for a confirmed
-voluntary leave does not imply a removal, even before its binding can be
-resolved. An exact removal marker is attributable only while its provider
-operation owns the corresponding durable reservation; terminal or abandoned
-work must settle that reservation and its marker without inventing a
-successful removal. Historical admitted media may be recovered for a current
-authorized removal only from a definitive exact provider observation, not
-from a new signaling grant or an unverified historical receipt.
-Historical unattributed work is
-never relabeled. Ordinary signaling cleanup is not treated as moderation
-without evidence; a provider departure is its logical acceptance boundary.
+accepting missed observations. Authorized provider enforcement keeps its
+existing #3425 execution and ownership fences: healthy moderation clears
+local media state immediately and hands the exact remote effect to the
+owning durable outbox. A provider-unavailable path retains a typed
+authorization recheck; ordinary voice convergence must not infer a removal
+cause merely from subsequent nonoccupancy.
+
+Audit attribution uses exact evidence already checked by the provider
+executor; it must not require an additional provider probe or make
+authorized enforcement depend on optional audit evidence. Where the
+operation and an admitted media observation can be attributed, the owning
+writer records its exact removal marker before provider mutation and
+settles it with the operation's result. Missing or ambiguous evidence must
+not invent a subject or block an otherwise authorized provider operation;
+authenticated lifecycle observations and reconciliation remain the
+authoritative acceptance boundary. Explicit moderation, stale
+authorization and displaced-device retirement have distinct persisted
+removal causes. A confirmed voluntary departure remains a leave. Historical
+unattributed work is never relabeled.
+
+An exact removal marker is attributable only while its provider operation
+owns the corresponding durable reservation. Terminal or abandoned work
+must settle that reservation and its marker without inventing a successful
+removal. Exact retirement work remains retryable on infrastructure
+uncertainty. A departed tombstone cannot be revived by provider cleanup.
 
 The provider is external: the database cannot roll back an external media
 connection or RPC. Atomicity here means the durable logical acceptance of a
@@ -73,13 +88,22 @@ from another served tenant is a visitor, and only the owner's database receives
 the record. Existing signaling restrictions still apply; the audit layer
 does not add cross-domain Jingle or guest access. Guest grants, tenant-owner/
 deployment-operator termination powers, and per-tenant retention settings
-belong to their own feature tickets.
+belong to their own feature tickets. Human moderator/operator attribution
+for room-effect-driven removals requires the authenticated actor to be
+carried through those producers (#1570); this foundation records the actual
+service actor and explicit removal cause rather than inventing a person.
+
+The call correlation key is stable for the reusable call ID; an action's
+OpenTelemetry trace ID is stored separately when available. A provider
+receipt without a propagated trace has no trace ID. The database rejects
+audit updates and replacement, while deletion authority is restricted by
+the retention/purge service boundary rather than a SQL DELETE trigger.
 
 ## Storage contract
 
 Schema version 7 introduces `audit_records` and transient call admission and
-participant observation tables, plus an explicit retirement cause on the
-teardown outbox. Ordinary audit producers have only an
+participant observation tables, including pending exact join evidence, plus
+explicit removal and retirement provenance on the teardown outbox. Ordinary audit producers have only an
 append operation taking their existing write transaction. The database rejects
 updates and replacement of existing IDs. The lifecycle reader selects its four
 event types within the call kind; tenant-scope call records (such as policy

@@ -260,6 +260,9 @@ pub(crate) async fn drain_store_at(
                     TeardownTarget::Participant {
                         participant_sid: Some(_),
                         ..
+                    } | TeardownTarget::RemovedParticipant {
+                        participant_sid: Some(_),
+                        ..
                     }
                 );
             match guard {
@@ -398,7 +401,9 @@ pub(crate) async fn drain_store_at(
             }
         };
 
-        if let TeardownTarget::Participant { identity, .. } = &job.intent.target {
+        if let TeardownTarget::Participant { identity, .. }
+        | TeardownTarget::RemovedParticipant { identity, .. } = &job.intent.target
+        {
             if job.intent.room_scope().is_some()
                 && store
                     .has_pending_muji_presence_clear(
@@ -595,7 +600,8 @@ fn stale_superseded_by_live_participant(
         return false;
     };
     let participant = match &intent.target {
-        TeardownTarget::Participant { identity, .. } => identity,
+        TeardownTarget::Participant { identity, .. }
+        | TeardownTarget::RemovedParticipant { identity, .. } => identity,
         TeardownTarget::MujiPresenceClear { departed, .. } => departed,
         // Completion-only and room-wide targets carry no participant to
         // supersede (CallThreadEndRetry is additionally non-destructive).
@@ -626,6 +632,9 @@ fn stale_superseded_by_live_participant(
     let restored_sid_fenced_departure = matches!(
         &intent.target,
         TeardownTarget::Participant {
+            participant_sid: Some(_),
+            ..
+        } | TeardownTarget::RemovedParticipant {
             participant_sid: Some(_),
             ..
         }
@@ -669,6 +678,9 @@ fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
         TeardownTarget::CallThreadEndRetry { .. } => true,
         TeardownTarget::DisplacedParticipant { .. } => true,
         TeardownTarget::Participant {
+            participant_sid, ..
+        }
+        | TeardownTarget::RemovedParticipant {
             participant_sid, ..
         } => participant_sid.is_some(),
         TeardownTarget::Room => intent.room_sid.is_some(),
@@ -728,8 +740,13 @@ async fn execute_intent(
     terminal_room_sweep: bool,
 ) -> IntentExecution {
     let intent = &job.intent;
-    if let TeardownTarget::MucAuthorizationRecheck { room_jid, identity } = &intent.target {
-        return execute_muc_authorization_recheck(state, job, room_jid, identity).await;
+    if let TeardownTarget::MucAuthorizationRecheck {
+        room_jid,
+        identity,
+        cause,
+    } = &intent.target
+    {
+        return execute_muc_authorization_recheck(state, job, room_jid, identity, *cause).await;
     }
     if terminal_room_sweep {
         let (TeardownTarget::MujiRoomSweep { room_jid, .. }, Some(binding_id)) =
@@ -955,6 +972,15 @@ async fn execute_intent(
             identity: Identity::from_jid(identity.clone()),
             participant_sid: participant_sid.clone(),
         },
+        TeardownTarget::RemovedParticipant {
+            identity,
+            participant_sid,
+            cause,
+        } => TeardownTargetLite::RemovedParticipant {
+            identity: Identity::from_jid(identity.clone()),
+            participant_sid: participant_sid.clone(),
+            cause: *cause,
+        },
         TeardownTarget::DisplacedParticipant {
             identity,
             participant_sid,
@@ -991,10 +1017,11 @@ async fn execute_intent(
         // claims/quarantine are not failed execution attempts.
         let result = if matches!(
             &intent.target,
-            TeardownTarget::DisplacedParticipant {
-                cause: super::RetirementCause::Displaced,
-                ..
-            }
+            TeardownTarget::RemovedParticipant { .. }
+                | TeardownTarget::DisplacedParticipant {
+                    cause: super::RetirementCause::Displaced,
+                    ..
+                }
         ) {
             manager.execute_removal(&lite, &job.intent_id).await
         } else {
@@ -1015,6 +1042,11 @@ async fn execute_intent(
     match executed {
         Ok(TeardownExecution::Executed) => IntentExecution::Done,
         Ok(TeardownExecution::StaleGeneration) => IntentExecution::Stale,
+        Ok(TeardownExecution::Occupied)
+            if matches!(&intent.target, TeardownTarget::DisplacedParticipant { .. }) =>
+        {
+            IntentExecution::Retryable(CallTeardownRetryReason::LiveKitRetirementUncertain)
+        }
         Ok(TeardownExecution::Occupied) => {
             IntentExecution::Retryable(CallTeardownRetryReason::LiveKitOccupied)
         }
@@ -1038,7 +1070,9 @@ async fn execute_muc_authorization_recheck(
     job: &CallTeardownJob,
     room_jid: &BareJid,
     identity: &jid::FullJid,
+    cause: super::AuthorizationRecheckCause,
 ) -> IntentExecution {
+    use super::AuthorizationRecheckCause;
     use crate::call_binding_authority::RecheckedProviderAction;
     use crate::server::routes::websocket::muc_call_sfu::{derive_current_voice, VoiceDerivation};
     use waddle_sfu::MediaCapabilities;
@@ -1058,6 +1092,12 @@ async fn execute_muc_authorization_recheck(
             identity: Identity::from_jid(identity.clone()),
             participant_sid: None,
         }
+    } else if let AuthorizationRecheckCause::Removal(cause) = cause {
+        TeardownTargetLite::RemovedParticipant {
+            identity: Identity::from_jid(identity.clone()),
+            participant_sid: None,
+            cause,
+        }
     } else {
         TeardownTargetLite::Participant {
             identity: Identity::from_jid(identity.clone()),
@@ -1075,6 +1115,13 @@ async fn execute_muc_authorization_recheck(
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
     };
     let mut expected_voice = None;
+    let teardown_action = || match cause {
+        AuthorizationRecheckCause::Removal(_) => RecheckedProviderAction::RemoveParticipant,
+        AuthorizationRecheckCause::VoluntaryDeparture => RecheckedProviderAction::VoluntaryTeardown,
+        AuthorizationRecheckCause::Legacy | AuthorizationRecheckCause::VoiceConvergence => {
+            RecheckedProviderAction::Teardown
+        }
+    };
     let authorize = async {
         let registry = state.room_registry_of(room_jid);
         let authority = || {
@@ -1088,10 +1135,7 @@ async fn execute_muc_authorization_recheck(
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         };
         let outcome = match derive_current_voice(state, room_jid, identity).await {
-            VoiceDerivation::NotOccupant if occupant.is_none() => {
-                RecheckedProviderAction::RemoveParticipant
-            }
-            VoiceDerivation::NotOccupant => RecheckedProviderAction::VoluntaryTeardown,
+            VoiceDerivation::NotOccupant => teardown_action(),
             VoiceDerivation::NoLocalRoomActor | VoiceDerivation::LookupFailed => {
                 RecheckedProviderAction::Skip(TeardownExecution::Occupied)
             }
@@ -1119,7 +1163,7 @@ async fn execute_muc_authorization_recheck(
                     return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
                 };
                 let Some(current) = snapshot.room.find_occupant_by_real_jid(identity) else {
-                    return RecheckedProviderAction::VoluntaryTeardown;
+                    return teardown_action();
                 };
                 if snapshot.room.session_generation(identity) != Some(expected)
                     || snapshot
@@ -1129,19 +1173,23 @@ async fn execute_muc_authorization_recheck(
                 {
                     return RecheckedProviderAction::Skip(TeardownExecution::StaleGeneration);
                 }
-                RecheckedProviderAction::VoluntaryTeardown
+                teardown_action()
             }
         };
         if matches!(
             &outcome,
-            RecheckedProviderAction::VoluntaryTeardown | RecheckedProviderAction::RemoveParticipant
+            RecheckedProviderAction::Teardown
+                | RecheckedProviderAction::VoluntaryTeardown
+                | RecheckedProviderAction::RemoveParticipant
         ) && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
         {
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
         if matches!(
             &outcome,
-            RecheckedProviderAction::VoluntaryTeardown | RecheckedProviderAction::RemoveParticipant
+            RecheckedProviderAction::Teardown
+                | RecheckedProviderAction::VoluntaryTeardown
+                | RecheckedProviderAction::RemoveParticipant
         ) {
             // Logical authorization has ended. Clear the exact provider's
             // local registration and revoke its locally minted credentials

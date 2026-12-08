@@ -591,6 +591,24 @@ async fn call_audit_observations_require_same_tenant_admission_and_one_live_sid(
     );
     assert_eq!(count(&db, "call_audit_participants").await, 2);
     assert_eq!(count(&other, "call_audit_participants").await, 0);
+    let pending = "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, accepted_at_ms, departed, pending_join, pending_actor_json) VALUES ('binding','visitor@example/a','generation','room-sid',?1,30,?2,1,?3)";
+    db.execute(pending, tenant_params!["pending-sid", 0_i64, Some("{}")])
+        .await
+        .expect("pending admitted observation");
+    assert!(db
+        .execute(
+            pending,
+            tenant_params!["invalid-pending", 0_i64, None::<&str>]
+        )
+        .await
+        .is_err());
+    assert!(db
+        .execute(
+            pending,
+            tenant_params!["departed-pending", 1_i64, Some("{}")]
+        )
+        .await
+        .is_err());
 }
 
 /// The baseline as stamped version 1, before the federated room setting was
@@ -843,7 +861,7 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
         .expect("rebuilt outbox")
         .remove(0);
     assert_eq!(&rebuilt.values()[..old_values.len()], old_values.as_slice());
-    assert_eq!(rebuilt.len(), old_values.len() + 3);
+    assert_eq!(rebuilt.len(), old_values.len() + 4);
     assert_eq!(
         rebuilt.opt_text(old_values.len()).expect("binding id"),
         None
@@ -856,6 +874,12 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
     );
     assert_eq!(
         rebuilt.i64(old_values.len() + 2).expect("retirement cause"),
+        0
+    );
+    assert_eq!(
+        rebuilt
+            .i64(old_values.len() + 3)
+            .expect("authorization cause"),
         0
     );
     migrated.close().await.expect("close migrated");
@@ -1134,11 +1158,17 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
         &migrated_retirement.values()[..before.len()],
         before.as_slice()
     );
-    assert_eq!(migrated_retirement.len(), before.len() + 1);
+    assert_eq!(migrated_retirement.len(), before.len() + 2);
     assert_eq!(
         migrated_retirement
             .i64(before.len())
             .expect("retirement cause"),
+        0
+    );
+    assert_eq!(
+        migrated_retirement
+            .i64(before.len() + 1)
+            .expect("legacy authorization cause"),
         0
     );
     let insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,action,status,created_at_ms,updated_at_ms,retirement_cause) VALUES (?1,'room@muc.example','alice@example/device','new-sid',?2,'queued',20,30,?3)";
@@ -1160,6 +1190,45 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
         .execute(
             insert,
             tenant_params!["invalid-value", "retire_displaced_participant", 3_i64]
+        )
+        .await
+        .is_err());
+    let cause_insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,room_jid,action,status,created_at_ms,updated_at_ms,authorization_cause) VALUES (?1,'room@muc.example','alice@example/device',NULL,?2,?3,'queued',20,30,?4)";
+    migrated
+        .execute(
+            cause_insert,
+            tenant_params!["moderator", None::<&str>, "remove_participant", 2_i64],
+        )
+        .await
+        .expect("explicit moderation");
+    migrated
+        .execute(
+            cause_insert,
+            tenant_params![
+                "voice",
+                Some("room@muc.example"),
+                "recheck_muc_authorization",
+                1_i64
+            ],
+        )
+        .await
+        .expect("voice recheck");
+    assert!(migrated
+        .execute(
+            cause_insert,
+            tenant_params!["invalid-cause", None::<&str>, "remove_participant", 1_i64]
+        )
+        .await
+        .is_err());
+    assert!(migrated
+        .execute(
+            cause_insert,
+            tenant_params![
+                "invalid-recheck",
+                Some("room@muc.example"),
+                "recheck_muc_authorization",
+                5_i64
+            ]
         )
         .await
         .is_err());

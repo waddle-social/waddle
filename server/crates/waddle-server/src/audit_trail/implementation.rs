@@ -161,6 +161,9 @@ pub enum CallEndReason {
 pub enum ParticipantLeaveReason {
     Left,
     Removed,
+    RemovedByModeration,
+    RemovedStaleAuthorization,
+    RemovedDisplacedDevice,
 }
 
 /// Typed lifecycle payload with no call content, caption text, or media statistics.

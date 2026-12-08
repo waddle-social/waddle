@@ -5,6 +5,10 @@
 -- no removed event may be inferred solely from that legacy target.
 ALTER TABLE call_teardown_outbox ADD COLUMN retirement_cause INTEGER NOT NULL DEFAULT 0 CHECK (retirement_cause IN (0,1,2) AND (retirement_cause=0 OR action='retire_displaced_participant'));
 
+-- Keep explicit authorization removal distinct from voice convergence and
+-- voluntary cleanup while preserving the original provider work shape.
+ALTER TABLE call_teardown_outbox ADD COLUMN authorization_cause INTEGER NOT NULL DEFAULT 0 CHECK (authorization_cause IN (0,1,2,3,4) AND (authorization_cause=0 OR action='recheck_muc_authorization' OR (action='remove_participant' AND authorization_cause IN (2,3))));
+
 CREATE TABLE audit_records (
     record_id TEXT PRIMARY KEY NOT NULL CHECK (record_id <> ''),
     occurred_at_ms INTEGER NOT NULL,
@@ -63,8 +67,15 @@ CREATE TABLE call_audit_participants (
     accepted_at_ms INTEGER NOT NULL,
     departed INTEGER NOT NULL CHECK (departed IN (0, 1)),
     removal_intent_id TEXT NULL,
+    removal_operation_token TEXT NULL CHECK (removal_operation_token IS NULL OR length(removal_operation_token)>0),
+    removal_reason TEXT NULL CHECK (removal_reason IS NULL OR removal_reason IN ('removed','removed_by_moderation','removed_stale_authorization','removed_displaced_device')),
+    pending_join INTEGER NOT NULL DEFAULT 0 CHECK (pending_join IN (0,1) AND (pending_join=0 OR departed=0)),
+    pending_actor_json TEXT NULL,
+    pending_trace_id TEXT NULL,
+    CHECK ((removal_intent_id IS NULL AND removal_reason IS NULL AND removal_operation_token IS NULL) OR (removal_intent_id IS NOT NULL AND removal_reason IS NOT NULL AND removal_operation_token IS NOT NULL AND pending_join=0)),
+    CHECK ((pending_join=1 AND pending_actor_json IS NOT NULL) OR (pending_join=0 AND pending_actor_json IS NULL AND pending_trace_id IS NULL)),
     PRIMARY KEY (binding_id, identity, room_sid, participant_sid),
     FOREIGN KEY (binding_id, identity, generation) REFERENCES call_audit_admissions(binding_id, identity, generation)
 );
 
-CREATE UNIQUE INDEX idx_call_audit_joined_identity ON call_audit_participants (binding_id, identity) WHERE departed = 0;
+CREATE UNIQUE INDEX idx_call_audit_joined_identity ON call_audit_participants (binding_id, identity) WHERE departed = 0 AND pending_join = 0;

@@ -24,9 +24,9 @@ use waddle_server::db::Database;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, CallTeardownIntentLite, DedicatedSfus,
     Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
-    MediaCapabilities, ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid, SfuConfig,
-    SfuError, SfuRouter, SfuService, TeardownExecution, TeardownTargetLite, TenantSfu, TurnHost,
-    TurnSharedSecret, UnboundOccupantPolicy, WebsocketUrl,
+    MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid, RoomOccupancy,
+    RoomSid, SfuConfig, SfuError, SfuRouter, SfuService, TeardownExecution, TeardownTargetLite,
+    TenantSfu, TurnHost, TurnSharedSecret, UnboundOccupantPolicy, WebsocketUrl,
 };
 
 use waddle_xmpp::xep::xep0421::OccupantId;
@@ -92,7 +92,8 @@ struct DrainAdminState {
     fail_next: bool,
     binding_id: Option<CallBindingId>,
     participant_sid: Option<ParticipantSid>,
-    replacement_after_occupancy: Option<ParticipantSid>,
+    occupancy_reads: usize,
+    room_reads: usize,
 }
 
 impl DrainAdmin {
@@ -105,7 +106,8 @@ impl DrainAdmin {
                 fail_next,
                 binding_id: None,
                 participant_sid: None,
-                replacement_after_occupancy: None,
+                occupancy_reads: 0,
+                room_reads: 0,
             }),
             delete_gate: Mutex::new(None),
             failed_remove_gate: Mutex::new(None),
@@ -144,11 +146,9 @@ impl DrainAdmin {
         self.state.lock().expect("admin state").participant_sid = Some(sid);
     }
 
-    fn replace_after_next_occupancy(&self, sid: ParticipantSid) {
-        self.state
-            .lock()
-            .expect("admin state")
-            .replacement_after_occupancy = Some(sid);
+    fn provider_reads(&self) -> (usize, usize) {
+        let state = self.state.lock().expect("admin state");
+        (state.room_reads, state.occupancy_reads)
     }
 
     fn participant_departed(&self) {
@@ -161,10 +161,9 @@ impl DrainAdmin {
 impl LiveKitAdmin for DrainAdmin {
     fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
-            Ok(self
-                .state
-                .lock()
-                .expect("admin state")
+            let mut state = self.state.lock().expect("admin state");
+            state.room_reads += 1;
+            Ok(state
                 .room
                 .iter()
                 .map(|room| ListedRoom {
@@ -226,6 +225,7 @@ impl LiveKitAdmin for DrainAdmin {
     fn room_occupancy<'a>(&'a self, room: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("admin state");
+            state.occupancy_reads += 1;
             let present = state.room.as_ref() == Some(room);
             let waddle = if present && state.binding_id.is_some() {
                 vec![LiveParticipant {
@@ -245,9 +245,6 @@ impl LiveKitAdmin for DrainAdmin {
                     0
                 },
             };
-            if let Some(replacement) = state.replacement_after_occupancy.take() {
-                state.participant_sid = Some(replacement);
-            }
             Ok(snapshot)
         })
     }
@@ -795,103 +792,8 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
 }
 
 #[tokio::test]
-async fn explicit_removal_retries_ambiguous_media_then_recovers_missed_join_before_rpc() {
-    let db = Database::in_memory("binding-audit-removal-retry")
-        .await
-        .expect("db");
-    let room = call("alice@example.test::direct-session");
-    let admin = Arc::new(DrainAdmin::new(room.clone(), false));
-    let (descriptor, service) =
-        provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
-    let authority = authority(
-        db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
-    );
-    authority
-        .select_current(Some((&descriptor, service)), 10, 50)
-        .await
-        .expect("select");
-    let admission = alice_direct_admission();
-    let binding = authority
-        .bind_authorized_with_actor(
-            &room,
-            11,
-            std::slice::from_ref(&admission.identity),
-            &AuditActor::Participant(admission.subject.clone()),
-        )
-        .await
-        .expect("start");
-    authority
-        .publish_for_participants_with_subjects(
-            &room,
-            binding.id,
-            12,
-            std::slice::from_ref(&admission.identity),
-            std::slice::from_ref(&admission),
-            || Some(()),
-        )
-        .await
-        .expect("publish")
-        .expect("publication");
-    admin.attribute_to(binding.id); // no participant SID: ambiguous media proof
-    let intent = CallTeardownIntentLite {
-        call_id: room.clone(),
-        binding_id: Some(binding.id),
-        target: TeardownTargetLite::Participant {
-            identity: admission.identity.clone(),
-            participant_sid: None,
-        },
-        generation: None,
-        room_sid: None,
-        occupant_session: None,
-        unbound_occupant: UnboundOccupantPolicy::Keep,
-        session: None,
-    };
-    let intent_id = persist_intent(&db, &intent).await;
-    assert_eq!(
-        authority
-            .execute_removal_for_intent(&intent, &intent_id)
-            .await
-            .expect("defer ambiguous media"),
-        TeardownExecution::Occupied
-    );
-    assert_eq!(admin.remove_attempts(), 0);
-    assert_eq!(
-        AuditTrailStore::new(db.clone())
-            .read_call_lifecycle(10)
-            .await
-            .expect("audit")
-            .len(),
-        1
-    );
-    admin.set_participant_sid(ParticipantSid::try_new("participant-sid").expect("SID"));
-    assert_eq!(
-        authority
-            .execute_removal_for_intent(&intent, &intent_id)
-            .await
-            .expect("retry exact removal"),
-        TeardownExecution::Executed
-    );
-    assert_eq!(admin.remove_attempts(), 1);
-    let records = AuditTrailStore::new(db)
-        .read_call_lifecycle(10)
-        .await
-        .expect("audit");
-    assert_eq!(records.len(), 3);
-    assert!(records.iter().any(|record| matches!(record.event(), CallAuditEvent::ParticipantJoined { subject, .. } if subject == &admission.subject)));
-    assert!(records.iter().any(|record| matches!(record.event(), CallAuditEvent::ParticipantLeft { subject, reason: ParticipantLeaveReason::Removed, .. } if subject == &admission.subject)));
-    assert!(authority
-        .binding(&room, binding.id)
-        .await
-        .expect("read binding")
-        .expect("binding")
-        .observed_room_sid
-        .is_some());
-}
-
-#[tokio::test]
-async fn audited_identity_removal_retries_if_provider_replaces_sampled_sid_before_execution() {
-    let db = Database::in_memory("binding-audit-removal-sid-race")
+async fn missing_audit_sid_does_not_gate_bound_removal_or_add_provider_reads() {
+    let db = Database::in_memory("binding-audit-optional-evidence")
         .await
         .expect("db");
     let room = call("alice@example.test::direct-session");
@@ -928,18 +830,30 @@ async fn audited_identity_removal_retries_if_provider_replaces_sampled_sid_befor
         .await
         .expect("publish")
         .expect("publication");
-    let old_sid = ParticipantSid::try_new("old-sampled-sid").expect("old SID");
-    let new_sid = ParticipantSid::try_new("new-provider-sid").expect("new SID");
     let room_sid = RoomSid::try_new("room-sid").expect("room SID");
+    let participant_sid = ParticipantSid::try_new("participant-sid").expect("participant SID");
+    let evidence = ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(room_sid),
+        participant_sid: Some(participant_sid.clone()),
+        media_generation: None,
+        observed_event_at: None,
+    };
+    assert_eq!(
+        owner
+            .observe_participant_joined(&room, binding.id, &admission.identity, &evidence, 13,)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
     admin.attribute_to(binding.id);
-    admin.set_participant_sid(old_sid.clone());
-    admin.replace_after_next_occupancy(new_sid);
     let intent = CallTeardownIntentLite {
         call_id: room.clone(),
         binding_id: Some(binding.id),
-        target: TeardownTargetLite::Participant {
+        target: TeardownTargetLite::RemovedParticipant {
             identity: admission.identity.clone(),
             participant_sid: None,
+            cause: ParticipantRemovalCause::Moderation,
         },
         generation: None,
         room_sid: None,
@@ -948,39 +862,152 @@ async fn audited_identity_removal_retries_if_provider_replaces_sampled_sid_befor
         session: None,
     };
     let intent_id = persist_intent(&db, &intent).await;
+
+    // The original guarded operation requires binding attribution, not an
+    // optional audit SID. Missing SID evidence must not defer enforcement.
+    let before = admin.provider_reads();
     assert_eq!(
         owner
             .execute_removal_for_intent(&intent, &intent_id)
             .await
-            .expect("retry current identity authorization"),
-        TeardownExecution::Occupied
+            .expect("remove"),
+        TeardownExecution::Executed
     );
-    assert_eq!(
-        admin.remove_attempts(),
-        0,
-        "the successor's media must not be removed"
-    );
+    assert_eq!(admin.remove_attempts(), 1);
+    assert_eq!(admin.provider_reads(), (before.0, before.1 + 1));
     let store = AuditTrailStore::new(db);
     assert_eq!(store.read_call_lifecycle(10).await.expect("audit").len(), 2);
-    let observed_old = ObservedCallSids {
+
+    // Once the already-observed exact SID is available from the existing
+    // occupancy read, optional attribution can resolve its durable subject.
+    admin.set_participant_sid(participant_sid);
+    assert_eq!(
+        owner
+            .execute_removal_for_intent(&intent, &intent_id)
+            .await
+            .expect("remove with evidence"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.remove_attempts(), 2);
+    assert_eq!(admin.provider_reads(), (before.0, before.1 + 2));
+    let records = store.read_call_lifecycle(10).await.expect("audit");
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().any(|record| matches!(record.event(),
+        CallAuditEvent::ParticipantLeft { subject, reason: ParticipantLeaveReason::RemovedByModeration, .. } if subject == &admission.subject
+    )));
+}
+
+#[tokio::test]
+async fn optional_audit_finish_failure_does_not_quarantine_confirmed_provider_operation() {
+    let db = Database::in_memory("binding-audit-optional-settlement")
+        .await
+        .expect("db");
+    let room = call("alice@example.test::direct-session");
+    let admin = Arc::new(DrainAdmin::new(room.clone(), false));
+    let (descriptor, service) =
+        provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
+    let owner = authority(
+        db.clone(),
+        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+    );
+    owner
+        .select_current(Some((&descriptor, service)), 10, 50)
+        .await
+        .expect("select");
+    let admission = alice_direct_admission();
+    let binding = owner
+        .bind_authorized_with_actor(
+            &room,
+            11,
+            std::slice::from_ref(&admission.identity),
+            &AuditActor::Participant(admission.subject.clone()),
+        )
+        .await
+        .expect("start");
+    owner
+        .publish_for_participants_with_subjects(
+            &room,
+            binding.id,
+            12,
+            std::slice::from_ref(&admission.identity),
+            std::slice::from_ref(&admission),
+            || Some(()),
+        )
+        .await
+        .expect("publish")
+        .expect("publication");
+    let room_sid = RoomSid::try_new("room-sid").expect("room SID");
+    let participant_sid = ParticipantSid::try_new("participant-sid").expect("participant SID");
+    let evidence = ObservedCallSids {
         binding_id: Some(binding.id),
         room_sid: Some(room_sid),
-        participant_sid: Some(old_sid),
+        participant_sid: Some(participant_sid.clone()),
         media_generation: None,
         observed_event_at: None,
     };
+    assert_eq!(
+        owner
+            .observe_participant_joined(&room, binding.id, &admission.identity, &evidence, 13,)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+    admin.attribute_to(binding.id);
+    let intent = CallTeardownIntentLite {
+        call_id: room.clone(),
+        binding_id: Some(binding.id),
+        target: TeardownTargetLite::RemovedParticipant {
+            identity: admission.identity.clone(),
+            participant_sid: None,
+            cause: ParticipantRemovalCause::Moderation,
+        },
+        generation: None,
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let intent_id = persist_intent(&db, &intent).await;
+
+    admin.set_participant_sid(participant_sid);
+    // Force bookkeeping failure after the guarded provider operation is
+    // confirmed. Provider custody must still be released; the failed audit
+    // transaction must not leave a false committed removal.
+    db.guard().await.expect("guard").execute(
+        "CREATE TRIGGER fail_optional_removal_audit BEFORE INSERT ON audit_records WHEN NEW.event_type='participant_left' BEGIN SELECT RAISE(ABORT, 'fixture audit writer unavailable'); END",
+        (),
+    ).await.expect("fixture audit failure");
+    let before = admin.provider_reads();
+    assert_eq!(
+        owner
+            .execute_removal_for_intent(&intent, &intent_id)
+            .await
+            .expect("enforcement independent of audit settlement"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.remove_attempts(), 1);
+    assert_eq!(admin.provider_reads(), (before.0, before.1 + 1));
+    assert_eq!(provider_retry_after(&db, binding.id).await, 0);
+    let store = AuditTrailStore::new(db.clone());
+    assert_eq!(store.read_call_lifecycle(10).await.expect("audit").len(), 2);
+    db.guard()
+        .await
+        .expect("guard")
+        .execute("DROP TRIGGER fail_optional_removal_audit", ())
+        .await
+        .expect("restore audit writer");
     assert_eq!(
         owner
             .observe_participant_left(
                 &room,
                 binding.id,
                 &admission.identity,
-                &observed_old,
+                &evidence,
                 chrono::Utc::now().timestamp_millis(),
                 ParticipantLeaveReason::Left,
             )
             .await
-            .expect("old voluntary departure after stale removal"),
+            .expect("later exact departure"),
         ParticipantObservation::Applied
     );
     let records = store.read_call_lifecycle(10).await.expect("audit");
@@ -992,16 +1019,6 @@ async fn audited_identity_removal_retries_if_provider_replaces_sampled_sid_befor
             ..
         }
     )));
-    assert!(
-        !records.iter().any(|record| matches!(
-            record.event(),
-            CallAuditEvent::ParticipantLeft {
-                reason: ParticipantLeaveReason::Removed,
-                ..
-            }
-        )),
-        "a stale removal must clear its marker and cannot fabricate Removed"
-    );
 }
 
 #[tokio::test]
@@ -1118,7 +1135,7 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
         &CallAuditEvent::ParticipantLeft {
             actor: AuditActor::Service(AuditService::SignalingCleanup),
             subject: admission.subject,
-            reason: ParticipantLeaveReason::Removed,
+            reason: ParticipantLeaveReason::RemovedDisplacedDevice,
             result: AuditResult::Succeeded,
         }
     );
@@ -1187,9 +1204,10 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
     let intent = CallTeardownIntentLite {
         call_id: room.clone(),
         binding_id: Some(binding.id),
-        target: TeardownTargetLite::Participant {
+        target: TeardownTargetLite::RemovedParticipant {
             identity: admission.identity.clone(),
             participant_sid: None,
+            cause: ParticipantRemovalCause::Moderation,
         },
         generation: None,
         room_sid: None,
@@ -1332,7 +1350,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
     assert!(!records.iter().any(|record| matches!(
         record.event(),
         CallAuditEvent::ParticipantLeft {
-            reason: ParticipantLeaveReason::Removed,
+            reason: ParticipantLeaveReason::RemovedByModeration,
             ..
         }
     )));

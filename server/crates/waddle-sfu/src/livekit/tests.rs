@@ -17,7 +17,7 @@ use super::{
     RECONCILE_CONCURRENCY,
 };
 use crate::config::{ApiKey, ApiSecret, TurnSharedSecret};
-use crate::{SidEvidence, UnboundOccupantPolicy};
+use crate::{ParticipantRemovalCause, SidEvidence, UnboundOccupantPolicy};
 use chrono::Duration as ChronoDuration;
 use chrono::Duration;
 use jid::FullJid;
@@ -667,14 +667,18 @@ fn revoke_issued_token_reports_a_guarded_eject_intent() {
     assert_eq!(intents[0].generation, stored_generation(&sfu, &call));
     assert_eq!(intents[0].room_sid, observed.room_sid);
     match &intents[0].target {
-        TeardownTargetLite::Participant {
+        TeardownTargetLite::RemovedParticipant {
             identity,
             participant_sid,
+            cause,
         } => {
             assert_eq!(identity, &alice);
+            assert_eq!(*cause, ParticipantRemovalCause::AuthorizationRevoked);
             assert_eq!(participant_sid, &observed.participant_sid);
         }
-        TeardownTargetLite::Room | TeardownTargetLite::DisplacedParticipant { .. } => {
+        TeardownTargetLite::Room
+        | TeardownTargetLite::DisplacedParticipant { .. }
+        | TeardownTargetLite::Participant { .. } => {
             panic!("targeted rollback must not enqueue DeleteRoom")
         }
     }
@@ -715,14 +719,18 @@ fn targeted_revocation_requeues_eject_when_the_holder_joins_late() {
     assert_eq!(intents[1].generation, stored_generation(&sfu, &call));
     assert_eq!(intents[1].room_sid, observed.room_sid);
     match &intents[1].target {
-        TeardownTargetLite::Participant {
+        TeardownTargetLite::RemovedParticipant {
             identity,
             participant_sid,
+            cause,
         } => {
             assert_eq!(identity, &alice);
+            assert_eq!(*cause, ParticipantRemovalCause::AuthorizationRevoked);
             assert_eq!(participant_sid, &observed.participant_sid);
         }
-        TeardownTargetLite::Room | TeardownTargetLite::DisplacedParticipant { .. } => {
+        TeardownTargetLite::Room
+        | TeardownTargetLite::DisplacedParticipant { .. }
+        | TeardownTargetLite::Participant { .. } => {
             panic!("late join convergence must only enqueue eviction")
         }
     }
@@ -958,14 +966,18 @@ fn observe_path_requeues_pending_revocation_eject_without_deadlocking() {
     assert_eq!(intents[1].generation, stored_generation(&sfu, &call));
     assert_eq!(intents[1].room_sid, observed.room_sid);
     match &intents[1].target {
-        TeardownTargetLite::Participant {
+        TeardownTargetLite::RemovedParticipant {
             identity,
             participant_sid,
+            cause,
         } => {
             assert_eq!(identity, &alice);
+            assert_eq!(*cause, ParticipantRemovalCause::AuthorizationRevoked);
             assert_eq!(participant_sid, &observed.participant_sid);
         }
-        TeardownTargetLite::Room | TeardownTargetLite::DisplacedParticipant { .. } => {
+        TeardownTargetLite::Room
+        | TeardownTargetLite::DisplacedParticipant { .. }
+        | TeardownTargetLite::Participant { .. } => {
             panic!("observe-path convergence must only enqueue eviction")
         }
     }
@@ -1428,6 +1440,40 @@ fn teardown_without_runtime_reports_typed_intents() {
     assert!(matches!(
         intents[0].target,
         TeardownTargetLite::Participant { .. }
+    ));
+    assert!(matches!(intents[1].target, TeardownTargetLite::Room));
+    assert!(intents.iter().all(|intent| intent.generation.is_some()));
+}
+
+#[test]
+fn explicit_removal_unregisters_immediately_and_reports_typed_intent() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let sink_values = Arc::clone(&reported);
+    let sfu = LiveKitSfu::with_admin(fixture_config(), admin).with_teardown_failure_sink(Arc::new(
+        move |intent| {
+            sink_values.lock().expect("sink lock").push(intent);
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
+        },
+    ));
+    let call = CallId::try_new("r-moderated-removal").expect("call id");
+    let alice = fixture_identity("alice");
+    sfu.register_call_participant(&call, &alice);
+    let _ = sfu.unregister_call_participant_for_removal(
+        &call,
+        &alice,
+        None,
+        ParticipantRemovalCause::Moderation,
+    );
+
+    assert!(!sfu.has_call_participant(&call, &alice));
+    let intents = reported.lock().expect("sink lock");
+    assert_eq!(intents.len(), 2);
+    assert!(matches!(
+        &intents[0].target,
+        TeardownTargetLite::RemovedParticipant {
+            identity, cause: ParticipantRemovalCause::Moderation, ..
+        } if identity == &alice
     ));
     assert!(matches!(intents[1].target, TeardownTargetLite::Room));
     assert!(intents.iter().all(|intent| intent.generation.is_some()));
@@ -2501,14 +2547,18 @@ fn unregister_requeues_eject_when_a_revoked_holder_rejoins_late() {
     assert_eq!(intents[2].generation, stored_generation(&sfu, &call));
     assert_eq!(intents[2].room_sid, second_join.room_sid);
     match &intents[2].target {
-        TeardownTargetLite::Participant {
+        TeardownTargetLite::RemovedParticipant {
             identity,
             participant_sid,
+            cause,
         } => {
             assert_eq!(identity, &alice);
+            assert_eq!(*cause, ParticipantRemovalCause::AuthorizationRevoked);
             assert_eq!(participant_sid, &second_join.participant_sid);
         }
-        TeardownTargetLite::Room | TeardownTargetLite::DisplacedParticipant { .. } => {
+        TeardownTargetLite::Room
+        | TeardownTargetLite::DisplacedParticipant { .. }
+        | TeardownTargetLite::Participant { .. } => {
             panic!("late rejoin convergence must only enqueue eviction")
         }
     }
@@ -3413,7 +3463,10 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
     assert_eq!(intents.len(), 1);
     assert!(matches!(
         intents[0].target,
-        TeardownTargetLite::Participant { .. }
+        TeardownTargetLite::RemovedParticipant {
+            cause: ParticipantRemovalCause::AuthorizationRevoked,
+            ..
+        }
     ));
 }
 
@@ -3946,8 +3999,15 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
         "reconciling an already-tracked identity must re-arm its pending eject"
     );
     match &intents[1].target {
-        TeardownTargetLite::Participant { identity, .. } => assert_eq!(identity, &alice),
-        TeardownTargetLite::Room | TeardownTargetLite::DisplacedParticipant { .. } => {
+        TeardownTargetLite::RemovedParticipant {
+            identity, cause, ..
+        } => {
+            assert_eq!(identity, &alice);
+            assert_eq!(*cause, ParticipantRemovalCause::AuthorizationRevoked);
+        }
+        TeardownTargetLite::Room
+        | TeardownTargetLite::DisplacedParticipant { .. }
+        | TeardownTargetLite::Participant { .. } => {
             panic!("eject convergence must only enqueue eviction")
         }
     }

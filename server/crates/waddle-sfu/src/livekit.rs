@@ -35,9 +35,9 @@ use crate::admin::{
 };
 use crate::call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
-    MediaCapabilities, ObservedCallSids, ParticipantSid, RoomSid, SessionBinding,
-    SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
-    TeardownTargetLite,
+    MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid, RoomSid,
+    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
+    TeardownDisposition, TeardownTargetLite,
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
@@ -596,6 +596,24 @@ impl TeardownReporter {
             .collect()
     }
 
+    fn pending_participant_removals(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Vec<PendingMediaRetirement> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        state.unpersisted.iter().filter(|(intent, _)| {
+            &intent.call_id == call_id
+                && matches!(&intent.target, TeardownTargetLite::RemovedParticipant { identity: candidate, .. } if candidate == identity)
+        }).map(|(intent, receipt_id)| PendingMediaRetirement {
+            intent: intent.clone(),
+            receipt_id: *receipt_id,
+        }).collect()
+    }
+
     fn acknowledge_media_retirement(&self, receipt: &PendingMediaRetirement) {
         let mut state = self
             .state
@@ -1024,27 +1042,22 @@ impl LiveKitTeardownExecutor {
         self.admin().room_occupancy(call_id).await
     }
 
-    async fn remove_participant(
+    async fn remove_participant<F, Fut>(
         &self,
         intent: &CallTeardownIntentLite,
         identity: &Identity,
         participant_sid: Option<&ParticipantSid>,
-        audit: Option<(&CallTeardownIntentLite, &ObservedCallSids)>,
-    ) -> Result<TeardownExecution, SfuError> {
-        let (guard_intent, audited) = match audit {
-            Some((original, evidence)) => (original, Some(evidence)),
-            None => (intent, None),
-        };
-        let guard_participant_sid = match &guard_intent.target {
-            TeardownTargetLite::Participant {
-                participant_sid, ..
-            } => participant_sid.as_ref(),
-            _ => return Ok(TeardownExecution::StaleGeneration),
-        };
+        observe: Option<F>,
+    ) -> Result<TeardownExecution, SfuError>
+    where
+        F: FnOnce(ObservedCallSids) -> Fut + Send,
+        Fut: Future<Output = ()> + Send,
+    {
         let call_id = &intent.call_id;
         let generation = intent.generation;
         let room_sid = intent.room_sid.as_ref();
         let entry_missing = self.calls.get(call_id).is_none();
+        let mut provider_room_sid = None;
         // A participant-sid fence is locally decidable only when the
         // registry tracks this identity in this call. A missing entry
         // (restart / non-hosting replica) AND an existing entry that no
@@ -1059,8 +1072,8 @@ impl LiveKitTeardownExecutor {
         match self.guard(
             call_id,
             generation,
-            guard_intent.room_sid.as_ref(),
-            Some((identity, guard_participant_sid)),
+            room_sid,
+            Some((identity, participant_sid)),
             intent.occupant_session.is_some(),
         ) {
             TeardownGuard::Proceed => {}
@@ -1068,7 +1081,7 @@ impl LiveKitTeardownExecutor {
             TeardownGuard::Unresolved => return Ok(TeardownExecution::Occupied),
         }
         if let Some(fence) = participant_sid {
-            if participant_fence_unresolved_locally && audited.is_none() {
+            if participant_fence_unresolved_locally {
                 let occupancy = self.admin().room_occupancy(call_id).await?;
                 match occupancy
                     .waddle
@@ -1100,18 +1113,12 @@ impl LiveKitTeardownExecutor {
                     if &live != fence {
                         return Ok(TeardownExecution::StaleGeneration);
                     }
+                    provider_room_sid = Some(live);
                 }
             }
         }
-        if let Some(evidence) = audited {
-            match self.live_room_sid(call_id).await? {
-                None => return Ok(TeardownExecution::Occupied),
-                Some(live) if evidence.room_sid.as_ref() != Some(&live) => {
-                    return Ok(TeardownExecution::StaleGeneration)
-                }
-                Some(_) => {}
-            }
-        }
+        let probe_started = Utc::now();
+        let mut evidence = ObservedCallSids::none();
         if intent.binding_id.is_some() {
             let occupancy = self.admin().room_occupancy(call_id).await?;
             let mut matching = occupancy
@@ -1119,16 +1126,7 @@ impl LiveKitTeardownExecutor {
                 .iter()
                 .filter(|live| &live.identity == identity);
             match matching.next() {
-                None => {
-                    return Ok(if audited.is_some() {
-                        TeardownExecution::Occupied
-                    } else {
-                        TeardownExecution::Executed
-                    })
-                }
-                Some(_) if audited.is_some() && matching.next().is_some() => {
-                    return Ok(TeardownExecution::Occupied)
-                }
+                None => return Ok(TeardownExecution::Executed),
                 Some(live) if live.binding_id != intent.binding_id => {
                     return Ok(TeardownExecution::StaleGeneration)
                 }
@@ -1139,16 +1137,71 @@ impl LiveKitTeardownExecutor {
                 {
                     return Ok(TeardownExecution::StaleGeneration)
                 }
-                Some(live)
-                    if audited.is_some_and(|evidence| {
-                        live.media_generation != evidence.media_generation
-                    }) =>
-                {
-                    return Ok(TeardownExecution::StaleGeneration)
+                Some(live) => {
+                    // The existing provider check is also the observation
+                    // boundary. No additional query is necessary, and
+                    // ambiguous/missing audit evidence cannot gate removal.
+                    evidence = ObservedCallSids {
+                        binding_id: live.binding_id,
+                        room_sid: provider_room_sid,
+                        participant_sid: live.participant_sid.clone(),
+                        media_generation: live.media_generation,
+                        observed_event_at: None,
+                    };
+                    if matching.next().is_some() {
+                        evidence.participant_sid = None;
+                    }
                 }
-                Some(_) => {}
             }
         }
+        if let Some(outcome) = self.final_participant_guard(intent, identity, entry_missing) {
+            return Ok(outcome);
+        }
+        if let Some(observe) = observe {
+            let sampled_sid = evidence.participant_sid.clone();
+            observe(evidence).await;
+            // The optional bookkeeping callback can take time. Recheck the
+            // same local fences before the provider RPC, never add network
+            // evidence reads or fail enforcement for missing audit proof.
+            match self.guard(
+                call_id,
+                generation,
+                room_sid,
+                Some((identity, participant_sid)),
+                intent.occupant_session.is_some(),
+            ) {
+                TeardownGuard::Proceed => {}
+                TeardownGuard::Stale => return Ok(TeardownExecution::StaleGeneration),
+                TeardownGuard::Unresolved => return Ok(TeardownExecution::Occupied),
+            }
+            if let Some(outcome) =
+                self.final_participant_guard(intent, identity, self.calls.get(call_id).is_none())
+            {
+                return Ok(outcome);
+            }
+            if sampled_sid.as_ref().is_some_and(|sid| {
+                self.participant_changed_since(call_id, identity, sid, probe_started)
+            }) {
+                // A conclusive newer local SID invalidates this sampled
+                // action. For an identity-only intent re-authorize on retry.
+                return Ok(if participant_sid.is_none() {
+                    TeardownExecution::Occupied
+                } else {
+                    TeardownExecution::StaleGeneration
+                });
+            }
+        }
+        self.admin().remove_participant(call_id, identity).await?;
+        Ok(TeardownExecution::Executed)
+    }
+
+    fn final_participant_guard(
+        &self,
+        intent: &CallTeardownIntentLite,
+        identity: &Identity,
+        entry_missing: bool,
+    ) -> Option<TeardownExecution> {
+        let call_id = &intent.call_id;
         // #1608: a session-bearing removal must not eject a
         // registration rebound to a NEWER session. Checked HERE — after
         // every await above (guard resolution, occupancy probes) — so
@@ -1167,7 +1220,7 @@ impl LiveKitTeardownExecutor {
                 })
             });
             if rebound {
-                return Ok(TeardownExecution::StaleGeneration);
+                return Some(TeardownExecution::StaleGeneration);
             }
         }
         // Unlike the sid check above this one FAILS CLOSED on an unbound
@@ -1192,7 +1245,7 @@ impl LiveKitTeardownExecutor {
                 // Restored without a generation: only an intent minted by a
                 // CONFIRMED departure may remove it (#1703).
                 Some(None) if intent.unbound_occupant == UnboundOccupantPolicy::TearDown => {}
-                Some(_) => return Ok(TeardownExecution::StaleGeneration),
+                Some(_) => return Some(TeardownExecution::StaleGeneration),
                 // A PARTIAL entry (another participant restored by a webhook
                 // while this identity's live replacement is known only to
                 // LiveKit) is as undecidable as a missing one: defer until
@@ -1203,28 +1256,51 @@ impl LiveKitTeardownExecutor {
                     && !self.reconcile_pass_completed.load(Ordering::Acquire)
                     && !self.allow_missing_entry_before_reconcile =>
                 {
-                    return Ok(TeardownExecution::Occupied);
+                    return Some(TeardownExecution::Occupied);
                 }
                 None => {}
             }
         }
         if !self.binding_matches(call_id, intent.binding_id) {
-            return Ok(TeardownExecution::StaleGeneration);
+            return Some(TeardownExecution::StaleGeneration);
         }
-        self.admin().remove_participant(call_id, identity).await?;
-        Ok(TeardownExecution::Executed)
+        None
+    }
+
+    fn participant_changed_since(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        sid: &ParticipantSid,
+        probe_started: DateTime<Utc>,
+    ) -> bool {
+        self.calls.get(call_id).is_some_and(|entry| {
+            entry.participants.get(identity).is_some_and(|state| {
+                state
+                    .participant_sid_observed_at
+                    .is_some_and(|at| at > probe_started)
+                    && state
+                        .participant_sid
+                        .as_ref()
+                        .is_some_and(|live| live != sid)
+            })
+        })
     }
 
     /// The persisted job is proof of an authorized takeover. Provider evidence,
     /// rather than present room membership, determines whether its old media
     /// still exists. This remains executable after the room owner disappears.
-    async fn retire_displaced_participant(
+    async fn retire_displaced_participant<F, Fut>(
         &self,
         intent: &CallTeardownIntentLite,
         identity: &Identity,
         participant_sid: Option<&ParticipantSid>,
-        audited: Option<&ObservedCallSids>,
-    ) -> Result<TeardownExecution, SfuError> {
+        observe: Option<F>,
+    ) -> Result<TeardownExecution, SfuError>
+    where
+        F: FnOnce(ObservedCallSids) -> Fut + Send,
+        Fut: Future<Output = ()> + Send,
+    {
         let finish = |execution, reason: &'static str| {
             tracing::info!(
                 action = "retire_displaced_participant", call_id = %intent.call_id,
@@ -1237,22 +1313,14 @@ impl LiveKitTeardownExecutor {
         if participant_sid.is_none() && intent.occupant_session.is_none() {
             return finish(TeardownExecution::Occupied, "missing_target_evidence");
         }
+        let mut provider_room_sid = None;
         if let Some(expected) = intent.room_sid.as_ref() {
             match self.live_room_sid(&intent.call_id).await? {
-                None => {
-                    return finish(
-                        if audited.is_some() {
-                            TeardownExecution::Occupied
-                        } else {
-                            TeardownExecution::Executed
-                        },
-                        "room_absent",
-                    )
-                }
+                None => return finish(TeardownExecution::Executed, "room_absent"),
                 Some(live) if &live != expected => {
                     return finish(TeardownExecution::StaleGeneration, "room_changed")
                 }
-                Some(_) => {}
+                Some(live) => provider_room_sid = Some(live),
             }
         }
         let probe_started = Utc::now();
@@ -1262,17 +1330,13 @@ impl LiveKitTeardownExecutor {
             .iter()
             .filter(|live| &live.identity == identity);
         let Some(live) = matching.next() else {
-            return finish(
-                if audited.is_some() {
-                    TeardownExecution::Occupied
-                } else {
-                    TeardownExecution::Executed
-                },
-                "participant_absent",
-            );
+            return finish(TeardownExecution::Executed, "participant_absent");
         };
-        if audited.is_some() && matching.next().is_some() {
-            return finish(TeardownExecution::Occupied, "ambiguous_participant");
+        if matching.next().is_some() {
+            return finish(TeardownExecution::Occupied, "participant_ambiguous");
+        }
+        if intent.binding_id.is_some() && live.binding_id.is_none() {
+            return finish(TeardownExecution::Occupied, "binding_unattributed");
         }
         if live.binding_id != intent.binding_id {
             return finish(
@@ -1280,16 +1344,14 @@ impl LiveKitTeardownExecutor {
                 "binding_unattributed_or_changed",
             );
         }
-        if audited.is_some_and(|evidence| live.media_generation != evidence.media_generation)
-            || (intent.occupant_session.is_some()
-                && live.media_generation != intent.occupant_session)
-        {
+        if intent.occupant_session.is_some() && live.media_generation != intent.occupant_session {
             // Unknown legacy media is deliberately outside the attributed
             // takeover contract. A missing tag never proves old authority.
             if live.media_generation.is_none() {
                 tracing::warn!(action = "retire_displaced_participant", call_id = %intent.call_id,
                     identity = %identity.as_livekit_identity(), expected_generation = ?intent.occupant_session,
-                    "provider did not echo generation attribute; leaving unattributed media unchanged");
+                    "provider did not echo generation attribute; retrying attributed media retirement");
+                return finish(TeardownExecution::Occupied, "generation_unattributed");
             }
             return finish(
                 TeardownExecution::StaleGeneration,
@@ -1300,17 +1362,7 @@ impl LiveKitTeardownExecutor {
             return finish(TeardownExecution::Occupied, "participant_sid_unavailable");
         };
         if participant_sid.is_some_and(|expected| expected != live_sid)
-            || self.calls.get(&intent.call_id).is_some_and(|entry| {
-                entry.participants.get(identity).is_some_and(|state| {
-                    state
-                        .participant_sid_observed_at
-                        .is_some_and(|at| at > probe_started)
-                        && state
-                            .participant_sid
-                            .as_ref()
-                            .is_some_and(|sid| sid != live_sid)
-                })
-            })
+            || self.participant_changed_since(&intent.call_id, identity, live_sid, probe_started)
         {
             return finish(
                 TeardownExecution::StaleGeneration,
@@ -1321,6 +1373,29 @@ impl LiveKitTeardownExecutor {
         // A successor connecting during this last request remains a provider race.
         if !self.binding_matches(&intent.call_id, intent.binding_id) {
             return finish(TeardownExecution::StaleGeneration, "binding_changed");
+        }
+        if let Some(observe) = observe {
+            observe(ObservedCallSids {
+                binding_id: live.binding_id,
+                room_sid: provider_room_sid,
+                participant_sid: Some(live_sid.clone()),
+                media_generation: live.media_generation,
+                observed_event_at: None,
+            })
+            .await;
+            if !self.binding_matches(&intent.call_id, intent.binding_id) {
+                return finish(TeardownExecution::StaleGeneration, "binding_changed");
+            }
+            if self.participant_changed_since(&intent.call_id, identity, live_sid, probe_started) {
+                return finish(
+                    if participant_sid.is_none() {
+                        TeardownExecution::Occupied
+                    } else {
+                        TeardownExecution::StaleGeneration
+                    },
+                    "participant_sid_changed",
+                );
+            }
         }
         self.admin()
             .remove_participant(&intent.call_id, identity)
@@ -1394,6 +1469,37 @@ impl LiveKitTeardownExecutor {
         &self,
         intent: &CallTeardownIntentLite,
     ) -> Result<TeardownExecution, SfuError> {
+        self.execute_inner::<_, std::future::Ready<()>>(
+            intent,
+            None::<fn(ObservedCallSids) -> std::future::Ready<()>>,
+        )
+        .await
+    }
+
+    /// Invoke optional bookkeeping from the already-required provider
+    /// evidence, immediately before a participant removal. The observer
+    /// cannot veto provider enforcement; callers may bound or skip it.
+    pub async fn execute_with_removal_observer<F, Fut>(
+        &self,
+        intent: &CallTeardownIntentLite,
+        observe: F,
+    ) -> Result<TeardownExecution, SfuError>
+    where
+        F: FnOnce(ObservedCallSids) -> Fut + Send,
+        Fut: Future<Output = ()> + Send,
+    {
+        self.execute_inner(intent, Some(observe)).await
+    }
+
+    async fn execute_inner<F, Fut>(
+        &self,
+        intent: &CallTeardownIntentLite,
+        observe: Option<F>,
+    ) -> Result<TeardownExecution, SfuError>
+    where
+        F: FnOnce(ObservedCallSids) -> Fut + Send,
+        Fut: Future<Output = ()> + Send,
+    {
         if !self.binding_matches(&intent.call_id, intent.binding_id) {
             return Ok(TeardownExecution::StaleGeneration);
         }
@@ -1402,14 +1508,24 @@ impl LiveKitTeardownExecutor {
                 identity,
                 participant_sid,
             } => {
-                self.retire_displaced_participant(intent, identity, participant_sid.as_ref(), None)
-                    .await
+                self.retire_displaced_participant(
+                    intent,
+                    identity,
+                    participant_sid.as_ref(),
+                    observe,
+                )
+                .await
             }
             TeardownTargetLite::Participant {
                 identity,
                 participant_sid,
+            }
+            | TeardownTargetLite::RemovedParticipant {
+                identity,
+                participant_sid,
+                ..
             } => {
-                self.remove_participant(intent, identity, participant_sid.as_ref(), None)
+                self.remove_participant(intent, identity, participant_sid.as_ref(), observe)
                     .await
             }
             TeardownTargetLite::Room => {
@@ -1422,86 +1538,6 @@ impl LiveKitTeardownExecutor {
                 )
                 .await
             }
-        }
-    }
-
-    /// Execute an audited participant removal with the exact room, SID and
-    /// signed media generation sampled by the durable removal decision.
-    /// Ordinary voluntary retirement keeps its existing provider semantics.
-    pub async fn execute_audited_removal(
-        &self,
-        intent: &CallTeardownIntentLite,
-        original: &CallTeardownIntentLite,
-        evidence: &ObservedCallSids,
-    ) -> Result<TeardownExecution, SfuError> {
-        // Use the exact cloned intent for provider checks, but retain the
-        // original local authorization fences. A missing local SID after
-        // restart must not invalidate an otherwise exact provider proof.
-        if original
-            .room_sid
-            .as_ref()
-            .is_some_and(|sid| evidence.room_sid.as_ref() != Some(sid))
-            || original
-                .occupant_session
-                .is_some_and(|generation| evidence.media_generation != Some(generation))
-        {
-            return Ok(TeardownExecution::StaleGeneration);
-        }
-        let mut expected = original.clone();
-        expected.room_sid = evidence.room_sid.clone();
-        match &mut expected.target {
-            TeardownTargetLite::Participant {
-                participant_sid, ..
-            }
-            | TeardownTargetLite::DisplacedParticipant {
-                participant_sid, ..
-            } => {
-                if participant_sid
-                    .as_ref()
-                    .is_some_and(|sid| evidence.participant_sid.as_ref() != Some(sid))
-                {
-                    return Ok(TeardownExecution::StaleGeneration);
-                }
-                *participant_sid = evidence.participant_sid.clone();
-            }
-            TeardownTargetLite::Room => return Ok(TeardownExecution::StaleGeneration),
-        }
-        if &expected != intent
-            || !self.binding_matches(&intent.call_id, intent.binding_id)
-            || evidence.binding_id.is_none()
-            || evidence.binding_id != intent.binding_id
-            || evidence.room_sid.is_none()
-            || evidence.room_sid != intent.room_sid
-            || evidence.participant_sid.is_none()
-        {
-            return Ok(TeardownExecution::StaleGeneration);
-        }
-        match &intent.target {
-            TeardownTargetLite::Participant {
-                identity,
-                participant_sid,
-            } if participant_sid == &evidence.participant_sid => {
-                self.remove_participant(
-                    intent,
-                    identity,
-                    participant_sid.as_ref(),
-                    Some((original, evidence)),
-                )
-                .await
-            }
-            TeardownTargetLite::DisplacedParticipant {
-                identity,
-                participant_sid,
-            } if participant_sid == &evidence.participant_sid => {
-                self.retire_displaced_participant(
-                    intent,
-                    identity,
-                    participant_sid.as_ref(),
-                    Some(evidence),
-                )
-                .await
-            }
-            _ => Ok(TeardownExecution::StaleGeneration),
         }
     }
 
@@ -2223,6 +2259,7 @@ impl LiveKitSfu {
                 // so no session evidence is attached.
                 session: None,
             },
+            Some(ParticipantRemovalCause::AuthorizationRevoked),
         );
     }
 
@@ -2897,6 +2934,7 @@ impl LiveKitSfu {
         identity: &Identity,
         observed_sids: Option<&ObservedCallSids>,
         session_gate: SessionGate<'_>,
+        removal_cause: Option<ParticipantRemovalCause>,
     ) -> SessionScopedTeardown {
         let clear = self.clear_local_state(call_id, identity, observed_sids, session_gate);
         let (
@@ -2981,6 +3019,7 @@ impl LiveKitSfu {
                 occupant_session: removed_occupant_session,
                 unbound_occupant,
             },
+            removal_cause,
         );
 
         SessionScopedTeardown::Applied(TeardownDisposition::Applied(state))
@@ -3209,6 +3248,7 @@ impl LiveKitSfu {
         identity: Identity,
         we_just_emptied: bool,
         evidence: RemoteTeardownEvidence,
+        removal_cause: Option<ParticipantRemovalCause>,
     ) {
         let RemoteTeardownEvidence {
             binding_id,
@@ -3222,9 +3262,16 @@ impl LiveKitSfu {
         let participant_intent = CallTeardownIntentLite {
             call_id: call_id.clone(),
             binding_id,
-            target: TeardownTargetLite::Participant {
-                identity: identity.clone(),
-                participant_sid,
+            target: match removal_cause {
+                Some(cause) => TeardownTargetLite::RemovedParticipant {
+                    identity: identity.clone(),
+                    participant_sid,
+                    cause,
+                },
+                None => TeardownTargetLite::Participant {
+                    identity: identity.clone(),
+                    participant_sid,
+                },
             },
             generation,
             room_sid: room_sid.clone(),
@@ -3920,6 +3967,15 @@ impl SfuService for LiveKitSfu {
             .pending_media_retirements(call_id, identity)
     }
 
+    fn pending_participant_removals(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Vec<PendingMediaRetirement> {
+        self.teardown_reporter
+            .pending_participant_removals(call_id, identity)
+    }
+
     fn acknowledge_media_retirement(&self, receipt: &PendingMediaRetirement) {
         self.teardown_reporter.acknowledge_media_retirement(receipt);
     }
@@ -4118,6 +4174,7 @@ impl SfuService for LiveKitSfu {
             identity,
             None,
             SessionGate::Registration(expected.publication_revision),
+            None,
         )
     }
 
@@ -4333,11 +4390,37 @@ impl SfuService for LiveKitSfu {
         identity: &Identity,
         observed_sids: Option<&ObservedCallSids>,
     ) -> TeardownDisposition {
-        match self.unregister_participant_gated(call_id, identity, observed_sids, SessionGate::Any)
-        {
+        match self.unregister_participant_gated(
+            call_id,
+            identity,
+            observed_sids,
+            SessionGate::Any,
+            None,
+        ) {
             SessionScopedTeardown::Applied(disposition) => disposition,
             // Unreachable with `SessionGate::Any`; degrade to the
             // same no-op disposition an unknown identity gets.
+            SessionScopedTeardown::SessionMismatch => {
+                TeardownDisposition::Applied(CallState::Active { remaining: 0 })
+            }
+        }
+    }
+
+    fn unregister_call_participant_for_removal(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        observed_sids: Option<&ObservedCallSids>,
+        cause: ParticipantRemovalCause,
+    ) -> TeardownDisposition {
+        match self.unregister_participant_gated(
+            call_id,
+            identity,
+            observed_sids,
+            SessionGate::Any,
+            Some(cause),
+        ) {
+            SessionScopedTeardown::Applied(disposition) => disposition,
             SessionScopedTeardown::SessionMismatch => {
                 TeardownDisposition::Applied(CallState::Active { remaining: 0 })
             }
@@ -4356,6 +4439,7 @@ impl SfuService for LiveKitSfu {
             identity,
             observed_sids,
             SessionGate::Presented(presented),
+            None,
         )
     }
 
@@ -4377,6 +4461,7 @@ impl SfuService for LiveKitSfu {
                 unbound,
                 sid,
             },
+            None,
         )
     }
 

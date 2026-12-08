@@ -260,6 +260,14 @@ pub struct CallTeardownIntentLite {
     pub session: Option<SessionBinding>,
 }
 
+/// Explicit authorization decision which removed a participant, rather than
+/// media cleanup following a voluntary departure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParticipantRemovalCause {
+    Moderation,
+    AuthorizationRevoked,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TeardownTargetLite {
     /// Retire an observed media incarnation without departing its successor.
@@ -272,6 +280,11 @@ pub enum TeardownTargetLite {
     Participant {
         identity: Identity,
         participant_sid: Option<ParticipantSid>,
+    },
+    RemovedParticipant {
+        identity: Identity,
+        participant_sid: Option<ParticipantSid>,
+        cause: ParticipantRemovalCause,
     },
     Room,
 }

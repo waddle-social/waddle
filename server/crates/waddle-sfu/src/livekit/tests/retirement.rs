@@ -791,8 +791,8 @@ async fn generation_fenced_retirement_leaves_untagged_legacy_media_alone() {
             .execute(&fixture.intent)
             .await
             .expect("execute"),
-        TeardownExecution::StaleGeneration,
-        "missing attribution cannot prove this is the displaced media"
+        TeardownExecution::Occupied,
+        "missing attribution remains retryable without touching unproven media"
     );
     assert!(fixture.admin.remove_snapshot().is_empty());
     fixture.assert_successor_survives();

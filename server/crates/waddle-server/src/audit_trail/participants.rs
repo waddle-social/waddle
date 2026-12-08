@@ -3,6 +3,8 @@
 //! token is published. Only an authenticated provider observation of that
 //! exact binding, generation and SID can turn it into a joined participant.
 
+use opentelemetry::trace::TraceId;
+use uuid::Uuid;
 use waddle_sfu::{Identity, ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
@@ -33,8 +35,8 @@ pub enum ParticipantObservation {
     Duplicate,
     /// The exact current authorized identity has an unseen provider SID,
     /// but the receipt's timestamp cannot order it against durable evidence.
-    /// Do not mutate the audit observation; a definitive provider snapshot
-    /// may settle it.
+    /// A join receipt is retained pending exact matching departure or
+    /// definitive provider evidence; it is not yet an accepted join.
     Ambiguous,
     Stale,
     MissingAdmission,
@@ -72,6 +74,35 @@ struct ParticipantState {
     departed: bool,
     subject: CallParticipant,
     removal_intent_id: Option<CallTeardownIntentId>,
+    removal_reason: Option<ParticipantLeaveReason>,
+    removal_operation_token: Option<Uuid>,
+    pending: Option<PendingJoin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingJoin {
+    actor: AuditActor,
+    trace_id: Option<TraceId>,
+}
+
+fn removal_reason_code(reason: ParticipantLeaveReason) -> &'static str {
+    match reason {
+        ParticipantLeaveReason::Left => "left",
+        ParticipantLeaveReason::Removed => "removed",
+        ParticipantLeaveReason::RemovedByModeration => "removed_by_moderation",
+        ParticipantLeaveReason::RemovedStaleAuthorization => "removed_stale_authorization",
+        ParticipantLeaveReason::RemovedDisplacedDevice => "removed_displaced_device",
+    }
+}
+
+fn decode_removal_reason(value: &str) -> Result<ParticipantLeaveReason, AuditTrailError> {
+    match value {
+        "removed" => Ok(ParticipantLeaveReason::Removed),
+        "removed_by_moderation" => Ok(ParticipantLeaveReason::RemovedByModeration),
+        "removed_stale_authorization" => Ok(ParticipantLeaveReason::RemovedStaleAuthorization),
+        "removed_displaced_device" => Ok(ParticipantLeaveReason::RemovedDisplacedDevice),
+        _ => Err(AuditTrailError::InvalidRecord),
+    }
 }
 
 fn generation_key(generation: Option<OccupancySessionGeneration>) -> String {
@@ -81,6 +112,46 @@ fn generation_key(generation: Option<OccupancySessionGeneration>) -> String {
 }
 
 fn decode_participant(row: &Row) -> Result<ParticipantState, AuditTrailError> {
+    let removal_intent_id = row
+        .get::<Option<String>>(8)?
+        .map(CallTeardownIntentId::from_stored);
+    let removal_reason = row
+        .get::<Option<String>>(9)?
+        .as_deref()
+        .map(decode_removal_reason)
+        .transpose()?;
+    let removal_operation_token = row
+        .get::<Option<String>>(13)?
+        .map(|value| {
+            value
+                .parse::<Uuid>()
+                .map_err(|_| AuditTrailError::InvalidRecord)
+        })
+        .transpose()?;
+    if removal_intent_id.is_some() != removal_reason.is_some()
+        || removal_intent_id.is_some() != removal_operation_token.is_some()
+    {
+        return Err(AuditTrailError::InvalidRecord);
+    }
+    let pending_actor = row.get::<Option<String>>(11)?;
+    let pending_trace = row.get::<Option<String>>(12)?;
+    let pending = match (row.get::<i64>(10)?, pending_actor) {
+        (0, None) if pending_trace.is_none() => None,
+        (1, Some(actor)) => Some(PendingJoin {
+            actor: serde_json::from_str(&actor)?,
+            trace_id: pending_trace
+                .map(|value| {
+                    let trace_id =
+                        TraceId::from_hex(&value).map_err(|_| AuditTrailError::InvalidRecord)?;
+                    if trace_id == TraceId::INVALID || trace_id.to_string() != value {
+                        return Err(AuditTrailError::InvalidRecord);
+                    }
+                    Ok(trace_id)
+                })
+                .transpose()?,
+        }),
+        _ => return Err(AuditTrailError::InvalidRecord),
+    };
     Ok(ParticipantState {
         generation: decode_generation(row.get::<String>(0)?)?,
         room: RoomSid::try_new(row.get::<String>(1)?)
@@ -92,9 +163,10 @@ fn decode_participant(row: &Row) -> Result<ParticipantState, AuditTrailError> {
         departed: row.get::<i64>(5)? != 0,
         subject: serde_json::from_str(&row.get::<String>(6)?)?,
         identity: decode_identity(row.get::<String>(7)?)?,
-        removal_intent_id: row
-            .get::<Option<String>>(8)?
-            .map(CallTeardownIntentId::from_stored),
+        removal_intent_id,
+        removal_reason,
+        removal_operation_token,
+        pending,
     })
 }
 
@@ -202,7 +274,7 @@ async fn current_subject(
     )?))
 }
 
-const PARTICIPANT_SELECT: &str = "SELECT participant.generation, participant.room_sid, participant.participant_sid, participant.event_at_ms, participant.accepted_at_ms, participant.departed, admission.subject_json, participant.identity, participant.removal_intent_id \
+const PARTICIPANT_SELECT: &str = "SELECT participant.generation, participant.room_sid, participant.participant_sid, participant.event_at_ms, participant.accepted_at_ms, participant.departed, admission.subject_json, participant.identity, participant.removal_intent_id, participant.removal_reason, participant.pending_join, participant.pending_actor_json, participant.pending_trace_id, participant.removal_operation_token \
     FROM call_audit_participants AS participant JOIN call_audit_admissions AS admission \
     ON participant.binding_id=admission.binding_id AND participant.identity=admission.identity AND participant.generation=admission.generation";
 
@@ -230,7 +302,7 @@ async fn joined_participant(
     identity: &Identity,
 ) -> Result<Option<ParticipantState>, AuditTrailError> {
     let mut rows = tx.query(
-        &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.identity=? AND participant.departed=0"),
+        &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.identity=? AND participant.departed=0 AND participant.pending_join=0"),
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
     ).await?;
     rows.next()
@@ -269,7 +341,7 @@ async fn observation_order(
     let mut rows = tx
         .query(
             "SELECT COUNT(*), COUNT(event_at_ms), MAX(event_at_ms) FROM call_audit_participants \
-         WHERE binding_id=? AND identity=? AND generation=?",
+         WHERE binding_id=? AND identity=? AND generation=? AND pending_join=0",
             crate::db_params![
                 binding.id.to_string(),
                 identity.as_jid().as_str(),
@@ -314,6 +386,103 @@ async fn insert_observation(
     Ok(())
 }
 
+/// Keep an authenticated receipt whose timestamp cannot yet order a new
+/// SID. Pending evidence neither counts as joined nor changes the accepted
+/// provider watermark, and it is never published to projection as accepted.
+async fn insert_pending_join(
+    tx: &mut Transaction<'_>,
+    binding: &CallBinding,
+    identity: &Identity,
+    evidence: &Evidence<'_>,
+    occurred_at_ms: i64,
+    actor: &AuditActor,
+) -> Result<(), AuditTrailError> {
+    tx.execute(
+        "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, departed, accepted_at_ms, pending_join, pending_actor_json, pending_trace_id) \
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)",
+        crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation),
+            evidence.room.as_str(), evidence.participant.as_str(), evidence.event_at_ms, occurred_at_ms,
+            serde_json::to_string(actor)?, current_trace_id().map(|id| id.to_string())],
+    ).await?;
+    Ok(())
+}
+
+async fn append_pending_join(
+    tx: &mut Transaction<'_>,
+    binding: &CallBinding,
+    state: &ParticipantState,
+) -> Result<(), AuditTrailError> {
+    let pending = state
+        .pending
+        .as_ref()
+        .ok_or(AuditTrailError::InvalidRecord)?;
+    let record = AuditRecord::for_binding(
+        state.accepted_at_ms,
+        binding,
+        pending.trace_id,
+        CallAuditEvent::ParticipantJoined {
+            actor: pending.actor.clone(),
+            subject: state.subject.clone(),
+            result: AuditResult::Succeeded,
+        },
+    )?;
+    AuditTrailStore::append(tx, &record).await
+}
+
+/// Definitive provider proof has resolved an ambiguous receipt as joined.
+/// The original receipt's actor, time and trace are retained in its record.
+async fn promote_pending_join(
+    tx: &mut Transaction<'_>,
+    binding: &CallBinding,
+    state: &ParticipantState,
+    accepted_at_ms: i64,
+) -> Result<(), AuditTrailError> {
+    let changed = tx.execute(
+        "UPDATE call_audit_participants SET pending_join=0, pending_actor_json=NULL, pending_trace_id=NULL, accepted_at_ms=? \
+         WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=1",
+        crate::db_params![accepted_at_ms, binding.id.to_string(), state.identity.as_jid().as_str(), state.room.as_str(), state.participant.as_str()],
+    ).await?;
+    if changed != 1 {
+        return Err(AuditTrailError::InvalidRecord);
+    }
+    append_pending_join(tx, binding, state).await
+}
+
+/// A matching actual leave establishes that this admitted media session
+/// really occurred, but does not prove ordering against other live SIDs.
+/// Record its join and leave in one transaction and tombstone only this SID.
+async fn settle_pending_departure(
+    tx: &mut Transaction<'_>,
+    binding: &CallBinding,
+    state: &ParticipantState,
+    clock: EventClock,
+    actor: AuditActor,
+    reason: ParticipantLeaveReason,
+) -> Result<(), AuditTrailError> {
+    let changed = tx.execute(
+        "UPDATE call_audit_participants SET pending_join=0, pending_actor_json=NULL, pending_trace_id=NULL, departed=1, accepted_at_ms=?, event_at_ms=? \
+         WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=1",
+        crate::db_params![clock.occurred_at_ms, state.event_at_ms.max(clock.event_at_ms), binding.id.to_string(),
+            state.identity.as_jid().as_str(), state.room.as_str(), state.participant.as_str()],
+    ).await?;
+    if changed != 1 {
+        return Err(AuditTrailError::InvalidRecord);
+    }
+    append_pending_join(tx, binding, state).await?;
+    append_event(
+        tx,
+        binding,
+        clock.occurred_at_ms,
+        CallAuditEvent::ParticipantLeft {
+            actor,
+            subject: state.subject.clone(),
+            reason,
+            result: AuditResult::Succeeded,
+        },
+    )
+    .await
+}
+
 async fn append_event(
     tx: &mut Transaction<'_>,
     binding: &CallBinding,
@@ -334,18 +503,25 @@ struct EventClock {
 /// Durable ownership of this one participant-removal operation. A live
 /// uncertainty claim may briefly outlive a terminal or pruned queue row;
 /// a queued row by itself is not evidence that removal was in flight.
-async fn live_removal_claim(
+async fn live_removal_token(
     tx: &mut Transaction<'_>,
     binding_id: BindingId,
     identity: &Identity,
     intent_id: &CallTeardownIntentId,
-) -> Result<bool, AuditTrailError> {
+) -> Result<Option<Uuid>, AuditTrailError> {
     let mut rows = tx.query(
-        "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL \
+        "SELECT provider_operation_token FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL \
          AND provider_operation_token IS NOT NULL AND provider_operation_key=? AND provider_operation_identity=?",
         crate::db_params![binding_id.to_string(), intent_id.as_str(), identity.as_jid().as_str()],
     ).await?;
-    Ok(rows.next().await?.is_some())
+    rows.next()
+        .await?
+        .map(|row| {
+            row.get::<String>(0)?
+                .parse::<Uuid>()
+                .map_err(|_| AuditTrailError::InvalidRecord)
+        })
+        .transpose()
 }
 
 /// New markers additionally require an eligible persisted owner-outbox job;
@@ -356,15 +532,34 @@ async fn eligible_removal_job(
     identity: &Identity,
     intent_id: &CallTeardownIntentId,
     evidence: &Evidence<'_>,
-) -> Result<bool, AuditTrailError> {
+) -> Result<Option<ParticipantLeaveReason>, AuditTrailError> {
     let mut rows = tx.query(
-        "SELECT 1 FROM call_teardown_outbox WHERE intent_id=? AND binding_id=? AND call_id=? AND identity=? \
-         AND status IN ('queued','in-progress') AND (action IN ('remove_participant','recheck_muc_authorization') \
-         OR (action='retire_displaced_participant' AND retirement_cause=1)) \
+        "SELECT action, retirement_cause, authorization_cause FROM call_teardown_outbox WHERE intent_id=? AND binding_id=? AND call_id=? AND identity=? \
+         AND status IN ('queued','in-progress') \
          AND (room_sid IS NULL OR room_sid=?) AND (participant_sid IS NULL OR participant_sid=?) AND (occupant IS NULL OR occupant=?)",
         crate::db_params![intent_id.as_str(), binding.id.to_string(), binding.call_id.as_str(), identity.as_jid().as_str(), evidence.room.as_str(), evidence.participant.as_str(), generation_key(evidence.generation)],
     ).await?;
-    Ok(rows.next().await?.is_some())
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let action: String = row.get(0)?;
+    let retirement: i64 = row.get(1)?;
+    let authorization: i64 = row.get(2)?;
+    // Persistence codes belong to the teardown outbox schema. Only explicit
+    // authenticated removal causes or an observed displacement authorize a
+    // marker; legacy, voice-convergence and voluntary rechecks do not.
+    Ok(match (action.as_str(), retirement, authorization) {
+        ("retire_displaced_participant", 1, 0) => {
+            Some(ParticipantLeaveReason::RemovedDisplacedDevice)
+        }
+        ("remove_participant" | "recheck_muc_authorization", 0, 2) => {
+            Some(ParticipantLeaveReason::RemovedByModeration)
+        }
+        ("remove_participant" | "recheck_muc_authorization", 0, 3) => {
+            Some(ParticipantLeaveReason::RemovedStaleAuthorization)
+        }
+        _ => None,
+    })
 }
 
 async fn depart(
@@ -376,14 +571,18 @@ async fn depart(
     actor: AuditActor,
     reason: ParticipantLeaveReason,
 ) -> Result<(), AuditTrailError> {
-    let removed = match &state.removal_intent_id {
-        Some(intent_id) => live_removal_claim(tx, binding.id, identity, intent_id).await?,
-        None => false,
+    let removal_reason = match (&state.removal_intent_id, state.removal_operation_token) {
+        (Some(intent_id), Some(token))
+            if live_removal_token(tx, binding.id, identity, intent_id).await? == Some(token) =>
+        {
+            state.removal_reason
+        }
+        _ => None,
     };
     let changed = tx
         .execute(
-            "UPDATE call_audit_participants SET departed=1, accepted_at_ms=?, event_at_ms=?, removal_intent_id=NULL WHERE binding_id=? AND identity=? \
-         AND room_sid=? AND participant_sid=? AND departed=0",
+            "UPDATE call_audit_participants SET departed=1, accepted_at_ms=?, event_at_ms=?, removal_intent_id=NULL, removal_reason=NULL, removal_operation_token=NULL WHERE binding_id=? AND identity=? \
+         AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=0",
             crate::db_params![
                 clock.occurred_at_ms,
                 state.event_at_ms.max(clock.event_at_ms),
@@ -404,11 +603,7 @@ async fn depart(
         CallAuditEvent::ParticipantLeft {
             actor,
             subject: state.subject,
-            reason: if removed {
-                ParticipantLeaveReason::Removed
-            } else {
-                reason
-            },
+            reason: removal_reason.unwrap_or(reason),
             result: AuditResult::Succeeded,
         },
     )
@@ -494,8 +689,8 @@ impl AuditTrailStore {
         if !active_binding(tx, binding, false).await? {
             return Ok(ParticipantObservation::Stale);
         }
-        if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
-            return Ok(
+        let pending =
+            if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
                 if exact.generation != evidence.generation
                     || exact.departed
                     || !matches!(
@@ -503,12 +698,18 @@ impl AuditTrailStore {
                         SubjectResolution::Current(_)
                     )
                 {
-                    ParticipantObservation::Stale
-                } else {
-                    ParticipantObservation::Duplicate
-                },
-            );
-        }
+                    return Ok(ParticipantObservation::Stale);
+                }
+                if exact.pending.is_none() {
+                    return Ok(ParticipantObservation::Duplicate);
+                }
+                if !definitive_provider_snapshot {
+                    return Ok(ParticipantObservation::Ambiguous);
+                }
+                Some(exact)
+            } else {
+                None
+            };
         let subject = match current_subject(tx, binding, identity, &evidence).await? {
             SubjectResolution::Current(subject) => subject,
             SubjectResolution::Superseded => return Ok(ParticipantObservation::Stale),
@@ -525,7 +726,11 @@ impl AuditTrailStore {
         {
             ObservationOrder::Newer => {}
             ObservationOrder::Older => return Ok(ParticipantObservation::Stale),
-            ObservationOrder::Ambiguous => return Ok(ParticipantObservation::Ambiguous),
+            ObservationOrder::Ambiguous => {
+                insert_pending_join(tx, binding, identity, &evidence, occurred_at_ms, &actor)
+                    .await?;
+                return Ok(ParticipantObservation::Ambiguous);
+            }
         }
         if let Some(previous) = joined_participant(tx, binding, identity).await? {
             let previous_event_at = if previous.generation == evidence.generation {
@@ -546,6 +751,10 @@ impl AuditTrailStore {
                 ParticipantLeaveReason::Removed,
             )
             .await?;
+        }
+        if let Some(pending) = pending {
+            promote_pending_join(tx, binding, &pending, occurred_at_ms).await?;
+            return Ok(ParticipantObservation::Applied);
         }
         insert_observation(tx, binding, identity, &evidence, false, occurred_at_ms).await?;
         append_event(
@@ -613,6 +822,26 @@ impl AuditTrailStore {
                 current_subject(tx, binding, identity, &evidence).await?,
                 SubjectResolution::Superseded
             );
+            if exact.pending.is_some() {
+                let another_joined = joined_participant(tx, binding, identity).await?.is_some();
+                settle_pending_departure(
+                    tx,
+                    binding,
+                    &exact,
+                    EventClock {
+                        occurred_at_ms,
+                        event_at_ms: evidence.event_at_ms,
+                    },
+                    actor,
+                    reason,
+                )
+                .await?;
+                return Ok(if historical || another_joined {
+                    ParticipantObservation::HistoricalDeparture
+                } else {
+                    ParticipantObservation::Applied
+                });
+            }
             depart(
                 tx,
                 binding,
@@ -727,7 +956,7 @@ impl AuditTrailStore {
         let mut rows = tx.query(
             "SELECT admission.subject_json FROM call_audit_participants AS participant JOIN call_audit_admissions AS admission \
                 ON participant.binding_id=admission.binding_id AND participant.identity=admission.identity AND participant.generation=admission.generation \
-                WHERE participant.binding_id=? AND participant.departed=0",
+                WHERE participant.binding_id=? AND participant.departed=0 AND participant.pending_join=0",
             crate::db_params![binding.id.to_string()],
         ).await?;
         let mut subjects = Vec::new();
@@ -874,6 +1103,7 @@ impl AuditTrailStore {
         const ABSENCE_GRACE_MS: i64 = 30_000;
         for old in &before.participants {
             if old.departed
+                || old.pending.is_some()
                 || (!attributed_rotation && old.room != *room_sid)
                 || old.accepted_at_ms > now_ms.saturating_sub(ABSENCE_GRACE_MS)
                 || occupancy
@@ -929,15 +1159,18 @@ impl AuditTrailStore {
         {
             return Ok(ParticipantObservation::Stale);
         }
-        if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
-            return Ok(
+        let pending =
+            if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
                 if exact.departed || exact.generation != evidence.generation {
-                    ParticipantObservation::Stale
-                } else {
-                    ParticipantObservation::Duplicate
-                },
-            );
-        }
+                    return Ok(ParticipantObservation::Stale);
+                }
+                if exact.pending.is_none() {
+                    return Ok(ParticipantObservation::Duplicate);
+                }
+                Some(exact)
+            } else {
+                None
+            };
         let Some(admission) = before.admissions.iter().find(|admission| {
             &admission.identity == identity && admission.generation == evidence.generation
         }) else {
@@ -960,6 +1193,10 @@ impl AuditTrailStore {
         }
         // A stable provider sample proves current media, not a provider
         // event's timestamp. Never manufacture a historical join clock.
+        if let Some(pending) = pending {
+            promote_pending_join(tx, binding, &pending, now_ms).await?;
+            return Ok(ParticipantObservation::Applied);
+        }
         evidence.event_at_ms = None;
         insert_observation(tx, binding, identity, &evidence, false, now_ms).await?;
         append_event(
@@ -990,14 +1227,90 @@ impl AuditTrailStore {
             return Ok(false);
         };
         if !active_binding(tx, binding, true).await?
-            || !live_removal_claim(tx, binding.id, identity, intent_id).await?
-            || !eligible_removal_job(tx, binding, identity, intent_id, &evidence).await?
+            || live_removal_token(tx, binding.id, identity, intent_id)
+                .await?
+                .is_none()
+            || eligible_removal_job(tx, binding, identity, intent_id, &evidence)
+                .await?
+                .is_none()
         {
             return Ok(false);
         }
         Ok(exact_participant(tx, binding, identity, &evidence)
             .await?
             .is_some_and(|state| state.departed && state.generation == evidence.generation))
+    }
+
+    /// Best-effort audit attribution from provider occupancy already read
+    /// by the guarded removal path. No further provider probe is needed.
+    /// Partial room proof can only identify an existing exact joined row;
+    /// complete proof may recover an admitted missing join if it does not
+    /// contradict another accepted participant. A false result does not
+    /// revoke provider removal authority; the caller owns enforcement.
+    pub async fn prepare_observed_participant_removal(
+        tx: &mut Transaction<'_>,
+        binding: &CallBinding,
+        intent_id: &CallTeardownIntentId,
+        identity: &Identity,
+        observed: &ObservedCallSids,
+        now_ms: i64,
+    ) -> Result<bool, AuditTrailError> {
+        if observed.binding_id != Some(binding.id)
+            || observed.participant_sid.is_none()
+            || !active_binding(tx, binding, true).await?
+            || live_removal_token(tx, binding.id, identity, intent_id)
+                .await?
+                .is_none()
+        {
+            return Ok(false);
+        }
+        let joined = joined_participant(tx, binding, identity).await?;
+        let mut proof = observed.clone();
+        let complete_room = proof.room_sid.is_some();
+        if !complete_room {
+            let Some(row) = joined.as_ref() else {
+                return Ok(false);
+            };
+            if proof.participant_sid.as_ref() != Some(&row.participant)
+                || proof.media_generation != row.generation
+            {
+                return Ok(false);
+            }
+            proof.room_sid = Some(row.room.clone());
+        }
+        let Some(evidence) = Evidence::from_observation(binding, &proof) else {
+            return Ok(false);
+        };
+        if eligible_removal_job(tx, binding, identity, intent_id, &evidence)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        if joined.is_some() {
+            // A partial or non-stable provider lookup may not displace an
+            // independently accepted different SID.
+            return Self::mark_participant_removal(tx, binding, intent_id, identity, &proof).await;
+        }
+        if !complete_room {
+            return Ok(false);
+        }
+        let before = Self::participant_snapshot(tx, binding).await?;
+        let recovered =
+            Self::recover_participant_for_removal(tx, binding, &before, identity, &proof, now_ms)
+                .await?;
+        if !matches!(
+            recovered,
+            ParticipantObservation::Applied | ParticipantObservation::Duplicate
+        ) {
+            return Ok(false);
+        }
+        // Eligibility and the exact writer claim are unchanged; if marking
+        // somehow fails the caller must roll back this optional audit unit.
+        if !Self::mark_participant_removal(tx, binding, intent_id, identity, &proof).await? {
+            return Err(AuditTrailError::InvalidRecord);
+        }
+        Ok(true)
     }
 
     /// Mark an authorized removal before issuing the provider RPC under
@@ -1013,12 +1326,17 @@ impl AuditTrailStore {
         let Some(evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(false);
         };
-        if !active_binding(tx, binding, true).await?
-            || !live_removal_claim(tx, binding.id, identity, intent_id).await?
-            || !eligible_removal_job(tx, binding, identity, intent_id, &evidence).await?
-        {
+        if !active_binding(tx, binding, true).await? {
             return Ok(false);
         }
+        let Some(token) = live_removal_token(tx, binding.id, identity, intent_id).await? else {
+            return Ok(false);
+        };
+        let Some(reason) =
+            eligible_removal_job(tx, binding, identity, intent_id, &evidence).await?
+        else {
+            return Ok(false);
+        };
         Self::clear_unowned_participant_removals(tx, binding.id).await?;
         let Some(row) = joined_participant(tx, binding, identity).await? else {
             return Ok(false);
@@ -1030,8 +1348,8 @@ impl AuditTrailStore {
             return Ok(false);
         }
         let changed = tx.execute(
-            "UPDATE call_audit_participants SET removal_intent_id=? WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND (removal_intent_id IS NULL OR removal_intent_id=?)",
-            crate::db_params![intent_id.as_str(), binding.id.to_string(), identity.as_jid().as_str(), row.room.as_str(), row.participant.as_str(), intent_id.as_str()],
+            "UPDATE call_audit_participants SET removal_intent_id=?, removal_reason=?, removal_operation_token=? WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=0 AND (removal_intent_id IS NULL OR (removal_intent_id=? AND removal_operation_token=?))",
+            crate::db_params![intent_id.as_str(), removal_reason_code(reason), token.to_string(), binding.id.to_string(), identity.as_jid().as_str(), row.room.as_str(), row.participant.as_str(), intent_id.as_str(), token.to_string()],
         ).await?;
         Ok(changed == 1)
     }
@@ -1047,7 +1365,7 @@ impl AuditTrailStore {
         actor: AuditActor,
     ) -> Result<(), AuditTrailError> {
         let mut rows = tx.query(
-            &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.removal_intent_id=? AND participant.departed=0"),
+            &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.removal_intent_id=? AND participant.departed=0 AND participant.pending_join=0"),
             crate::db_params![binding.id.to_string(), intent_id.as_str()],
         ).await?;
         let mut removed = Vec::new();
@@ -1057,7 +1375,10 @@ impl AuditTrailStore {
         drop(rows);
         for row in removed {
             let identity = row.identity.clone();
-            if !live_removal_claim(tx, binding.id, &identity, intent_id).await? {
+            let Some(token) = row.removal_operation_token else {
+                return Err(AuditTrailError::InvalidRecord);
+            };
+            if live_removal_token(tx, binding.id, &identity, intent_id).await? != Some(token) {
                 continue;
             }
             depart(
@@ -1087,10 +1408,11 @@ impl AuditTrailStore {
         intent_id: &CallTeardownIntentId,
     ) -> Result<(), AuditTrailError> {
         tx.execute(
-            "UPDATE call_audit_participants SET removal_intent_id=NULL WHERE binding_id=? AND removal_intent_id=? AND departed=0 AND NOT EXISTS (\
+            "UPDATE call_audit_participants SET removal_intent_id=NULL, removal_reason=NULL, removal_operation_token=NULL WHERE binding_id=? AND removal_intent_id=? AND departed=0 AND NOT EXISTS (\
              SELECT 1 FROM call_sfu_bindings AS binding WHERE binding.binding_id=call_audit_participants.binding_id AND binding.ended_at_ms IS NULL \
              AND binding.provider_operation_token IS NOT NULL AND binding.provider_operation_key=call_audit_participants.removal_intent_id \
-             AND binding.provider_operation_identity=call_audit_participants.identity)",
+             AND binding.provider_operation_identity=call_audit_participants.identity \
+             AND binding.provider_operation_token=call_audit_participants.removal_operation_token)",
             crate::db_params![binding_id.to_string(), intent_id.as_str()],
         ).await?;
         Ok(())
@@ -1103,10 +1425,11 @@ impl AuditTrailStore {
         binding_id: BindingId,
     ) -> Result<(), AuditTrailError> {
         tx.execute(
-            "UPDATE call_audit_participants SET removal_intent_id=NULL WHERE binding_id=? AND removal_intent_id IS NOT NULL AND departed=0 AND NOT EXISTS (\
+            "UPDATE call_audit_participants SET removal_intent_id=NULL, removal_reason=NULL, removal_operation_token=NULL WHERE binding_id=? AND removal_intent_id IS NOT NULL AND departed=0 AND NOT EXISTS (\
              SELECT 1 FROM call_sfu_bindings AS binding WHERE binding.binding_id=call_audit_participants.binding_id AND binding.ended_at_ms IS NULL \
              AND binding.provider_operation_token IS NOT NULL AND binding.provider_operation_key=call_audit_participants.removal_intent_id \
-             AND binding.provider_operation_identity=call_audit_participants.identity)",
+             AND binding.provider_operation_identity=call_audit_participants.identity \
+             AND binding.provider_operation_token=call_audit_participants.removal_operation_token)",
             crate::db_params![binding_id.to_string()],
         ).await?;
         Ok(())

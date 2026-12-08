@@ -17,8 +17,9 @@ use dashmap::DashMap;
 use jid::BareJid;
 
 use crate::call::{
-    CallBindingId, CallId, Identity, MediaCapabilities, ObservedCallSids, SessionBinding,
-    SessionScopedTeardown, SidObservationDirection, SidObservationDisposition, TeardownDisposition,
+    CallBindingId, CallId, Identity, MediaCapabilities, ObservedCallSids, ParticipantRemovalCause,
+    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
+    TeardownDisposition,
 };
 use crate::config::{ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
@@ -509,6 +510,17 @@ impl SfuService for SfuRouter {
         .unwrap_or_default()
     }
 
+    fn pending_participant_removals(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Vec<PendingMediaRetirement> {
+        self.with_service(call_id, |sfu| {
+            sfu.pending_participant_removals(call_id, identity)
+        })
+        .unwrap_or_default()
+    }
+
     fn acknowledge_media_retirement(&self, receipt: &PendingMediaRetirement) {
         // The receipt names its call through its intent.
         if let Some(binding_id) = receipt.intent.binding_id {
@@ -797,6 +809,19 @@ impl SfuService for SfuRouter {
     ) -> TeardownDisposition {
         self.with_service(call_id, |sfu| {
             sfu.unregister_call_participant(call_id, identity, observed_sids)
+        })
+        .unwrap_or(TeardownDisposition::StaleSid)
+    }
+
+    fn unregister_call_participant_for_removal(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        observed_sids: Option<&ObservedCallSids>,
+        cause: ParticipantRemovalCause,
+    ) -> TeardownDisposition {
+        self.with_service(call_id, |sfu| {
+            sfu.unregister_call_participant_for_removal(call_id, identity, observed_sids, cause)
         })
         .unwrap_or(TeardownDisposition::StaleSid)
     }

@@ -18,19 +18,21 @@
 //! session in is a benign no-op.
 
 use jid::{BareJid, FullJid};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use waddle_sfu::{
-    CallId, Identity, MediaCapabilities, ObservedCallSids, SessionScopedTeardown,
-    SidObservationDisposition, TeardownDisposition,
+    CallId, Identity, MediaCapabilities, ObservedCallSids, ParticipantRemovalCause,
+    SessionScopedTeardown, SidObservationDisposition, TeardownDisposition,
 };
 use waddle_xmpp_core::types::{Moderation, Voice};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::state::WebSocketState;
 use crate::call_binding_runtime::{CallBindingManager, CallBindingManagerError};
-use crate::call_teardown_outbox::{CallTeardownIntent, CallTeardownOutboxError, TeardownTarget};
+use crate::call_teardown_outbox::{
+    AuthorizationRecheckCause, CallTeardownIntent, CallTeardownOutboxError, TeardownTarget,
+};
 
 pub(crate) fn derive_room_voice_from_snapshot(
     room: &waddle_xmpp::muc::MucRoom,
@@ -204,6 +206,7 @@ fn deferred_occupant_departure(
         TeardownTarget::MucAuthorizationRecheck {
             room_jid: room_jid.clone(),
             identity: jid.clone(),
+            cause: AuthorizationRecheckCause::VoluntaryDeparture,
         }
     };
     CallTeardownIntent {
@@ -399,6 +402,7 @@ fn authorization_recheck_intent(
     binding_id: Option<waddle_sfu::CallBindingId>,
     room_jid: &BareJid,
     identity: &FullJid,
+    cause: AuthorizationRecheckCause,
 ) -> CallTeardownIntent {
     CallTeardownIntent {
         binding_id,
@@ -406,6 +410,7 @@ fn authorization_recheck_intent(
         target: TeardownTarget::MucAuthorizationRecheck {
             room_jid: room_jid.clone(),
             identity: identity.clone(),
+            cause,
         },
         generation: None,
         occupant: None,
@@ -415,16 +420,32 @@ fn authorization_recheck_intent(
     }
 }
 
-/// The webhook and periodic enforcement paths already hold an exact
-/// binding from their observation. Persist against it, never a successor
-/// resolved after that observation. On failure their callers retry.
-pub(crate) async fn enqueue_bound_muc_authorization_recheck(
+/// The webhook and periodic paths already hold an exact binding from
+/// their observation. Keep immediate local unregister and its typed bound
+/// provider teardown when the route is healthy. If it is unavailable,
+/// persist the exact authorization recheck, never a successor's binding.
+pub(crate) async fn evict_bound_unauthorized_participant(
     manager: &CallBindingManager,
     call_id: &CallId,
     binding_id: waddle_sfu::CallBindingId,
     room_jid: &BareJid,
     identity: &FullJid,
 ) -> Result<(), CallTeardownOutboxError> {
+    let cause = ParticipantRemovalCause::AuthorizationRevoked;
+    if manager
+        .router()
+        .with_binding_service(call_id, binding_id, |sfu| {
+            let _ = sfu.unregister_call_participant_for_removal(
+                call_id,
+                &Identity::from_jid(identity.clone()),
+                None,
+                cause,
+            );
+        })
+        .is_some()
+    {
+        return Ok(());
+    }
     let store = manager
         .binding_outbox(call_id)
         .ok_or(CallTeardownOutboxError::OwningTenantUnavailable)?;
@@ -434,6 +455,7 @@ pub(crate) async fn enqueue_bound_muc_authorization_recheck(
             Some(binding_id),
             room_jid,
             identity,
+            AuthorizationRecheckCause::Removal(cause),
         ))
         .await
         .map(|_| ())
@@ -444,13 +466,13 @@ enum RemovalConvergence {
     /// Unscoped cleanup (including destroy) must be able to clear media
     /// without a remaining room actor.
     Immediate,
-    /// A live room's moderation decision owns a durable authorization
-    /// recheck, which preserves the removal cause and exact provider fences.
-    Recheck,
+    /// A live room's explicit moderation decision must preserve its
+    /// removal cause across the existing guarded provider work.
+    Moderation,
 }
 
-/// Persist moderation removals through the incumbent's authorization
-/// recheck; preserve immediate voice updates where the provider is healthy.
+/// Mirror moderation removals and voice updates immediately to the
+/// incumbent; retain typed authorization rechecks if its provider is unavailable.
 /// Never replay an old FullJID-only delta against a successor admission.
 pub(crate) async fn converge_moderation_deltas(
     manager: Option<&Arc<CallBindingManager>>,
@@ -466,7 +488,7 @@ pub(crate) async fn converge_moderation_deltas(
         removed_sessions,
         voice_changes,
         true,
-        RemovalConvergence::Recheck,
+        RemovalConvergence::Moderation,
     )
     .await
 }
@@ -488,7 +510,7 @@ pub(crate) async fn converge_moderation_deltas_from_room_effect(
         removed_sessions,
         voice_changes,
         false,
-        RemovalConvergence::Recheck,
+        RemovalConvergence::Moderation,
     )
     .await
 }
@@ -519,15 +541,34 @@ async fn converge_moderation_deltas_inner(
         return Ok(());
     };
     let mut applied = false;
+    let mut pending_removals = Vec::new();
     if let Some(id) = binding_id {
         match manager.resolve_existing(&call_id).await {
             Ok(Some(binding)) if binding.id == id => {
                 applied = manager
                     .router()
                     .with_binding_service(&call_id, id, |sfu| {
-                        if removals == RemovalConvergence::Immediate {
-                            for removed in removed_sessions {
-                                unregister_participant_via_sfu_ungated(&sfu, room_jid, removed);
+                        for removed in removed_sessions {
+                            match removals {
+                                RemovalConvergence::Immediate => {
+                                    unregister_participant_via_sfu_ungated(&sfu, room_jid, removed);
+                                }
+                                RemovalConvergence::Moderation => {
+                                    let identity = Identity::from_jid(removed.clone());
+                                    let _ = sfu.unregister_call_participant_for_removal(
+                                        &call_id,
+                                        &identity,
+                                        None,
+                                        ParticipantRemovalCause::Moderation,
+                                    );
+                                    if !retain_inline {
+                                        pending_removals.extend(
+                                            sfu.pending_participant_removals(&call_id, &identity)
+                                                .into_iter()
+                                                .map(|receipt| (Arc::clone(&sfu), receipt)),
+                                        );
+                                    }
+                                }
                             }
                         }
                         // Preserve immediate voice convergence. A loaded handle
@@ -547,24 +588,42 @@ async fn converge_moderation_deltas_inner(
             }
         }
     }
-    // A bound generic unregister emits a generic removal intent. For
-    // explicit moderation the authorization recheck alone must own local
-    // unregister and provider removal, otherwise the generic RPC can win
-    // before the durable moderation removal marker is committed.
-    let affected: BTreeSet<_> = if applied && removals == RemovalConvergence::Immediate {
-        effective_voice_changes(removed_sessions, voice_changes)
-            .into_iter()
-            .map(|(identity, _)| identity)
-            .collect()
-    } else {
-        removed_sessions
-            .iter()
-            .chain(voice_changes.iter().map(|(identity, _)| identity))
-            .collect()
-    };
+    // Room-effect rows own durable removal until the exact staged report
+    // has committed. The asynchronous reporter may already have persisted
+    // and acknowledged it; queued-dedupe makes overlapping persistence safe.
+    if !pending_removals.is_empty() {
+        let outbox = manager
+            .binding_outbox(&call_id)
+            .ok_or(CallTeardownOutboxError::OwningTenantUnavailable)?;
+        for (sfu, receipt) in pending_removals {
+            outbox.enqueue(receipt.intent.clone().into()).await?;
+            sfu.acknowledge_media_retirement(&receipt);
+        }
+    }
+    // A healthy bound unregister already emitted its exact typed provider
+    // work. Only unavailable removals require a deferred authorization
+    // recheck. Voice confirmation has a separate cause even if that user
+    // is no longer an occupant when the recheck eventually runs.
+    let mut affected: BTreeMap<_, _> = effective_voice_changes(removed_sessions, voice_changes)
+        .into_iter()
+        .map(|(identity, _)| (identity, AuthorizationRecheckCause::VoiceConvergence))
+        .collect();
+    if !applied {
+        let cause = match removals {
+            RemovalConvergence::Immediate => AuthorizationRecheckCause::Legacy,
+            RemovalConvergence::Moderation => {
+                AuthorizationRecheckCause::Removal(ParticipantRemovalCause::Moderation)
+            }
+        };
+        for identity in removed_sessions {
+            affected.insert(identity, cause);
+        }
+    }
     let intents = affected
         .into_iter()
-        .map(|identity| authorization_recheck_intent(&call_id, binding_id, room_jid, identity))
+        .map(|(identity, cause)| {
+            authorization_recheck_intent(&call_id, binding_id, room_jid, identity, cause)
+        })
         .collect();
     persist_deferred(manager, intents, retain_inline).await
 }
@@ -784,7 +843,7 @@ pub(crate) async fn enforce_current_voice_grants_bound(
                 Ok(_) => return GrantEnforcement::SfuNotConfigured,
                 Err(_) => return GrantEnforcement::LookupFailed,
             }
-            return match enqueue_bound_muc_authorization_recheck(
+            return match evict_bound_unauthorized_participant(
                 manager, &call_id, binding_id, room_jid, full_jid,
             )
             .await
@@ -1026,6 +1085,7 @@ mod tests {
                 TeardownTarget::MucAuthorizationRecheck {
                     room_jid: room.clone(),
                     identity: identity.clone(),
+                    cause: AuthorizationRecheckCause::VoluntaryDeparture,
                 }
             );
         }
@@ -1188,7 +1248,7 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[tokio::test]
-    async fn healthy_bound_moderation_queues_exact_authorization_recheck_not_generic_removal() {
+    async fn healthy_bound_moderation_unregisters_immediately_without_recheck() {
         use self::durable_moderation_fixture::{provider, RecoveryAdmin};
         use crate::server::tenancy_bootstrap::TenantManifestSpec;
         use crate::test_support::websocket_state_with_durable_calls;
@@ -1215,26 +1275,30 @@ mod tests {
             &[],
         )
         .await
-        .expect("persist moderation authorization recheck");
+        .expect("immediate healthy moderation");
 
         let outbox = manager.binding_outbox(&call).expect("owning outbox");
         let rows = outbox.claim_due(16).await.expect("queued media work");
         assert_eq!(
             rows.len(),
             1,
-            "one durable authorization recheck, not a generic removal"
+            "room-effect source waits for its typed removal receipt"
         );
         assert_eq!(rows[0].intent.binding_id, Some(binding.id));
-        assert_eq!(
+        assert!(matches!(
             rows[0].intent.target,
-            TeardownTarget::MucAuthorizationRecheck {
-                room_jid: room,
-                identity: alice
+            TeardownTarget::RemovedParticipant {
+                cause: ParticipantRemovalCause::Moderation,
+                ..
             }
-        );
+        ));
+        assert!(provider
+            .service
+            .pending_participant_removals(&call, &identity)
+            .is_empty());
         assert!(
-            provider.service.has_call_participant(&call, &identity),
-            "the reserved recheck owns local unregister; no competing generic teardown"
+            !provider.service.has_call_participant(&call, &identity),
+            "healthy moderation must immediately clear the local media registration"
         );
         assert!(
             admin.removals.lock().expect("removals").is_empty(),
@@ -1454,6 +1518,7 @@ mod tests {
             TeardownTarget::MucAuthorizationRecheck {
                 room_jid: room.clone(),
                 identity: alice.clone(),
+                cause: AuthorizationRecheckCause::VoiceConvergence,
             }
         );
         let intent_id = job.intent_id.clone();

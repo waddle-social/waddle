@@ -223,7 +223,7 @@ pub(super) async fn reconcile_voice_grants(
             );
             if let (Some(manager), Some(binding_id)) = (manager, binding_id) {
                 if let Err(error) =
-                    crate::server::routes::websocket::muc_call_sfu::enqueue_bound_muc_authorization_recheck(
+                    crate::server::routes::websocket::muc_call_sfu::evict_bound_unauthorized_participant(
                         manager, &call_id, binding_id, &room_jid, &session,
                     ).await
                 {
