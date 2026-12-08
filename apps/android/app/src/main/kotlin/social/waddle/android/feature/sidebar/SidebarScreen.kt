@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -364,7 +365,7 @@ private fun LazyListScope.elsewhereLine(count: Int) {
     if (count <= 0) return
     item(key = "server:elsewhere") {
         Text(
-            text = stringResource(R.string.rooms_elsewhere_unread, count),
+            text = pluralStringResource(R.plurals.rooms_elsewhere_unread, count, count),
             style = Waddle.type.time.copy(fontFamily = FontFamily.Monospace),
             color = Waddle.colors.fgMuted,
             modifier = Modifier.padding(horizontal = Waddle.space.sm, vertical = Waddle.space.xs),
