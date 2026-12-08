@@ -5,7 +5,6 @@
 //! commit boundary with the room archive and never depend on its GC lifetime.
 
 use crate::db::DatabaseError;
-use crate::db::Transaction;
 use crate::ingress_substrate::IngressSubstrateError;
 use crate::ingress_uow::DbRetryClass;
 use crate::ingress_uow::IngressUowError;
@@ -286,11 +285,11 @@ impl RoomObservationRepository {
     /// [`retention::OBSERVER_HISTORY_RETENTION`] (#1901). `limit` bounds physical row
     /// deletions across every table. Active work, pending publications, and
     /// anything still evidence for a non-terminal canonical row survive.
-    pub(crate) async fn collect_expired(
-        tx: &mut Transaction<'_>,
+    pub(crate) fn collect_expired(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
         now_ms: i64,
         limit: u32,
     ) -> Result<ObserverRetentionBatch, ObservationError> {
-        retention::collect_expired(tx, now_ms, limit).await
+        retention::collect_expired(tx, now_ms, limit)
     }
 }
