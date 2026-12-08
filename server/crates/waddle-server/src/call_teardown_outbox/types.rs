@@ -74,19 +74,32 @@ impl CallTeardownProducingNode {
     }
 }
 
+/// A SID/generation-fenced retirement can be either authorized media
+/// displacement or cleanup of a confirmed voluntary departure. Provider
+/// execution is identical; the durable audit attribution is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetirementCause {
+    /// Historical intent did not persist which of the two causes applied.
+    Unattributed,
+    Displaced,
+    Departed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TeardownTarget {
     Participant {
         identity: FullJid,
         participant_sid: Option<ParticipantSid>,
     },
-    /// Retire one displaced media incarnation while its successor keeps the
-    /// same signaling identity. Successful authorized publication owns this
-    /// retirement. A captured SID or the intent's occupant generation fences
-    /// provider execution; later ownership changes do not discard it.
+    /// Retire one exact media incarnation without touching a successor's
+    /// signaling identity. The cause distinguishes an authorized displacement
+    /// from a confirmed voluntary departure. A captured SID or the intent's
+    /// occupant generation fences provider execution; later ownership
+    /// changes do not discard it.
     DisplacedParticipant {
         identity: FullJid,
         participant_sid: Option<ParticipantSid>,
+        cause: RetirementCause,
     },
     /// A membership or call-advertisement change could not reach its bound
     /// provider. Re-evaluate current authorization on the room owner before
@@ -189,6 +202,7 @@ impl From<waddle_sfu::CallTeardownIntentLite> for CallTeardownIntent {
             } => TeardownTarget::DisplacedParticipant {
                 identity: identity.as_jid().clone(),
                 participant_sid,
+                cause: RetirementCause::Displaced,
             },
             waddle_sfu::TeardownTargetLite::Room => TeardownTarget::Room,
         };

@@ -34,9 +34,11 @@ Reconciliation must use stable provider room/participant observations and
 recheck the binding and participant state under the owning writer before
 accepting missed observations. Explicit live-room moderation and stale-token
 eviction use the durable authorization-recheck operation, which persists an
-exact removal decision before provider I/O. Ordinary signaling cleanup is
-not treated as moderation without evidence; a provider departure is the
-logical acceptance boundary.
+exact removal decision before provider I/O. Displaced-media retirement carries
+a persisted cause; the same generation-fenced operation used for a confirmed
+voluntary leave does not imply a removal. Historical unattributed work is
+never relabeled. Ordinary signaling cleanup is not treated as moderation
+without evidence; a provider departure is its logical acceptance boundary.
 
 The provider is external: the database cannot roll back an external media
 connection or RPC. Atomicity here means the durable logical acceptance of a
@@ -48,13 +50,16 @@ reapply projection effects without duplicating records.
 call; lifecycle records also carry the exact durable binding ID. The subject's
 account home is resolved separately from the addressed call owner. An account
 from another served tenant is a visitor, and only the owner's database receives
-the record. Guest grants, tenant-owner/deployment-operator termination powers,
-and per-tenant retention settings belong to their own feature tickets.
+the record. Existing signaling restrictions still apply; the audit layer
+does not add cross-domain Jingle or guest access. Guest grants, tenant-owner/
+deployment-operator termination powers, and per-tenant retention settings
+belong to their own feature tickets.
 
 ## Storage contract
 
 Schema version 7 introduces `audit_records` and transient call admission and
-participant observation tables. Ordinary audit producers have only an
+participant observation tables, plus an explicit retirement cause on the
+teardown outbox. Ordinary audit producers have only an
 append operation taking their existing write transaction. The database rejects
 updates and replacement of existing IDs. The lifecycle reader selects its four
 event types within the call kind; tenant-scope call records (such as policy

@@ -31,7 +31,7 @@ pub use types::CallTeardownOutboxError;
 pub use types::{
     CallTeardownIntent, CallTeardownIntentId, CallTeardownJob, CallTeardownLastError,
     CallTeardownProducingNode, CallTeardownQueueStats, CallTeardownRetryOutcome,
-    CallTeardownRetryReason, CallTeardownStatus, ClaimToken, TeardownTarget,
+    CallTeardownRetryReason, CallTeardownStatus, ClaimToken, RetirementCause, TeardownTarget,
 };
 
 #[cfg(test)]

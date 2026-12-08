@@ -113,6 +113,7 @@ fn decode_identity(value: String) -> Result<Identity, AuditTrailError> {
 /// to newly admitted, departed, replaced or explicitly targeted participants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParticipantSnapshot {
+    binding_id: BindingId,
     participants: Vec<ParticipantState>,
     admissions: Vec<AdmissionState>,
 }
@@ -129,6 +130,15 @@ impl ParticipantSnapshot {
     /// A migrated pre-audit binding may not yet have any subject evidence.
     pub fn has_admissions(&self) -> bool {
         !self.admissions.is_empty()
+    }
+
+    /// Whether signaling has ever authorized this exact identity on the
+    /// binding. An untracked legacy identity must not be mistaken for a
+    /// tracked participant whose provider evidence was ambiguous.
+    pub fn has_admission_for(&self, identity: &Identity) -> bool {
+        self.admissions
+            .iter()
+            .any(|admission| &admission.identity == identity)
     }
 }
 
@@ -229,9 +239,12 @@ async fn is_newer_observation(
     evidence: &Evidence<'_>,
     reconciliation: bool,
 ) -> Result<bool, AuditTrailError> {
-    // Provider timestamps have only second precision. Equal timestamps
-    // cannot prove which SID wins; no timestamp cannot prove a replacement.
-    // A fresh generation may still establish the first observation.
+    // The reconciler compared the complete durable snapshot sampled before
+    // provider I/O, so the actual provider SID can resolve an otherwise
+    // ambiguous timestamp. The exact tombstone check still runs first.
+    if reconciliation {
+        return Ok(true);
+    }
     let mut rows = tx
         .query(
             "SELECT event_at_ms FROM call_audit_participants WHERE binding_id=? AND identity=? \
@@ -243,13 +256,30 @@ async fn is_newer_observation(
         return Ok(true);
     };
     let previous: Option<i64> = row.get(0)?;
-    Ok(if reconciliation && previous.is_none() {
-        true
-    } else {
-        previous
+    drop(rows);
+    if previous
+        .zip(evidence.event_at_ms)
+        .is_some_and(|(old, new)| new > old)
+    {
+        return Ok(true);
+    }
+    // LiveKit timestamps have only second precision. A newly authorized
+    // generation's first signed media observation is evidence independent
+    // of this timestamp: its credential did not exist in the old generation.
+    // Another SID within an already observed generation remains ambiguous
+    // and must wait for a definitive provider snapshot.
+    if evidence.generation.is_some()
+        && !previous
             .zip(evidence.event_at_ms)
-            .is_some_and(|(old, new)| new > old || (reconciliation && new == old))
-    })
+            .is_some_and(|(old, new)| new < old)
+    {
+        let mut rows = tx.query(
+            "SELECT 1 FROM call_audit_participants WHERE binding_id=? AND identity=? AND generation=? LIMIT 1",
+            crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation)],
+        ).await?;
+        return Ok(rows.next().await?.is_none());
+    }
+    Ok(false)
 }
 
 async fn insert_observation(
@@ -279,6 +309,12 @@ async fn append_event(
     AuditTrailStore::append(tx, &record).await
 }
 
+/// Synthetic observations from confirmed provider work have the same
+/// whole-second timestamp precision as the provider's webhook.
+fn provider_watermark_ms(now_ms: i64) -> i64 {
+    now_ms.div_euclid(1000).saturating_mul(1000)
+}
+
 struct EventClock {
     occurred_at_ms: i64,
     event_at_ms: Option<i64>,
@@ -295,11 +331,11 @@ async fn depart(
 ) -> Result<(), AuditTrailError> {
     let changed = tx
         .execute(
-            "UPDATE call_audit_participants SET departed=1, accepted_at_ms=?, event_at_ms=COALESCE(?, event_at_ms), removal_intent_id=NULL WHERE binding_id=? AND identity=? \
+            "UPDATE call_audit_participants SET departed=1, accepted_at_ms=?, event_at_ms=?, removal_intent_id=NULL WHERE binding_id=? AND identity=? \
          AND room_sid=? AND participant_sid=? AND departed=0",
             crate::db_params![
                 clock.occurred_at_ms,
-                clock.event_at_ms,
+                state.event_at_ms.max(clock.event_at_ms),
                 binding.id.to_string(),
                 identity.as_jid().as_str(),
                 state.room.as_str(),
@@ -380,6 +416,27 @@ impl AuditTrailStore {
         occurred_at_ms: i64,
         actor: AuditActor,
     ) -> Result<ParticipantObservation, AuditTrailError> {
+        Self::accept_participant_join(
+            tx,
+            binding,
+            identity,
+            observed,
+            occurred_at_ms,
+            actor,
+            false,
+        )
+        .await
+    }
+
+    async fn accept_participant_join(
+        tx: &mut Transaction<'_>,
+        binding: &CallBinding,
+        identity: &Identity,
+        observed: &ObservedCallSids,
+        occurred_at_ms: i64,
+        actor: AuditActor,
+        definitive_provider_snapshot: bool,
+    ) -> Result<ParticipantObservation, AuditTrailError> {
         let Some(evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(ParticipantObservation::Stale);
         };
@@ -411,7 +468,7 @@ impl AuditTrailStore {
             binding,
             identity,
             &evidence,
-            actor == AuditActor::Service(AuditService::SfuReconciliation),
+            definitive_provider_snapshot,
         )
         .await?
         {
@@ -502,14 +559,7 @@ impl AuditTrailStore {
                 }
             };
             if joined_participant(tx, binding, identity).await?.is_some()
-                || !is_newer_observation(
-                    tx,
-                    binding,
-                    identity,
-                    &evidence,
-                    actor == AuditActor::Service(AuditService::SfuReconciliation),
-                )
-                .await?
+                || !is_newer_observation(tx, binding, identity, &evidence, false).await?
             {
                 return Ok(ParticipantObservation::Stale);
             }
@@ -623,6 +673,7 @@ impl AuditTrailStore {
             });
         }
         Ok(ParticipantSnapshot {
+            binding_id: binding.id,
             participants,
             admissions,
         })
@@ -667,7 +718,7 @@ impl AuditTrailStore {
         // LiveKit webhook createdAt has only second precision. Do not
         // assign a synthetic millisecond watermark that an exact same-second
         // departure could never meet.
-        let provider_watermark_ms = now_ms.div_euclid(1000) * 1000;
+        let provider_watermark_ms = provider_watermark_ms(now_ms);
         let snapshot_time = chrono::DateTime::from_timestamp_millis(provider_watermark_ms);
         for live in &occupancy.waddle {
             if live.binding_id != Some(binding.id)
@@ -690,13 +741,14 @@ impl AuditTrailStore {
             };
             // Unknown/older admissions are not evidence of an accepted
             // participant. Do not infer an actor from provider metadata.
-            Self::observe_participant_join(
+            Self::accept_participant_join(
                 tx,
                 binding,
                 &live.identity,
                 &evidence,
                 now_ms,
                 actor.clone(),
+                true,
             )
             .await?;
         }
@@ -733,6 +785,61 @@ impl AuditTrailStore {
         Ok(())
     }
 
+    /// Recover a missed media join for an authorized removal's stable exact
+    /// provider sample. This narrowly allows an admitted historical
+    /// generation to be observed after a newer signaling grant, but cannot
+    /// displace another already joined SID or revive an exact tombstone.
+    /// Caller must hold the exact provider-operation claim and prove intent
+    /// generation and SID against the stable sample.
+    pub async fn recover_participant_for_removal(
+        tx: &mut Transaction<'_>,
+        binding: &CallBinding,
+        before: &ParticipantSnapshot,
+        identity: &Identity,
+        observed: &ObservedCallSids,
+        now_ms: i64,
+    ) -> Result<ParticipantObservation, AuditTrailError> {
+        let Some(mut evidence) = Evidence::from_observation(binding, observed) else {
+            return Ok(ParticipantObservation::Stale);
+        };
+        if !active_binding(tx, binding, false).await?
+            || &Self::participant_snapshot(tx, binding).await? != before
+        {
+            return Ok(ParticipantObservation::Stale);
+        }
+        if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
+            return Ok(
+                if exact.departed || exact.generation != evidence.generation {
+                    ParticipantObservation::Stale
+                } else {
+                    ParticipantObservation::Duplicate
+                },
+            );
+        }
+        let Some(admission) = before.admissions.iter().find(|admission| {
+            &admission.identity == identity && admission.generation == evidence.generation
+        }) else {
+            return Ok(ParticipantObservation::MissingAdmission);
+        };
+        if joined_participant(tx, binding, identity).await?.is_some() {
+            return Ok(ParticipantObservation::Stale);
+        }
+        evidence.event_at_ms = Some(provider_watermark_ms(now_ms));
+        insert_observation(tx, binding, identity, &evidence, false, now_ms).await?;
+        append_event(
+            tx,
+            binding,
+            now_ms,
+            CallAuditEvent::ParticipantJoined {
+                actor: AuditActor::Service(AuditService::SfuReconciliation),
+                subject: admission.subject.clone(),
+                result: AuditResult::Succeeded,
+            },
+        )
+        .await?;
+        Ok(ParticipantObservation::Applied)
+    }
+
     /// Mark an authorized removal before issuing the provider RPC under
     /// the binding's identity-scoped operation claim. Never mark an
     /// observation whose supplied exact evidence disagrees with the row.
@@ -742,15 +849,15 @@ impl AuditTrailStore {
         intent_id: &CallTeardownIntentId,
         identity: &Identity,
         observed: &ObservedCallSids,
-    ) -> Result<(), AuditTrailError> {
+    ) -> Result<bool, AuditTrailError> {
         if (observed.participant_sid.is_none() && observed.media_generation.is_none())
             || !active_binding(tx, binding, true).await?
             || observed.binding_id.is_some_and(|id| id != binding.id)
         {
-            return Ok(());
+            return Ok(false);
         }
         let Some(row) = joined_participant(tx, binding, identity).await? else {
-            return Ok(());
+            return Ok(false);
         };
         if observed
             .room_sid
@@ -764,13 +871,13 @@ impl AuditTrailStore {
                 .media_generation
                 .is_some_and(|generation| Some(generation) != row.generation)
         {
-            return Ok(());
+            return Ok(false);
         }
-        tx.execute(
-            "UPDATE call_audit_participants SET removal_intent_id=? WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0",
-            crate::db_params![intent_id.as_str(), binding.id.to_string(), identity.as_jid().as_str(), row.room.as_str(), row.participant.as_str()],
+        let changed = tx.execute(
+            "UPDATE call_audit_participants SET removal_intent_id=? WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND (removal_intent_id IS NULL OR removal_intent_id=?)",
+            crate::db_params![intent_id.as_str(), binding.id.to_string(), identity.as_jid().as_str(), row.room.as_str(), row.participant.as_str(), intent_id.as_str()],
         ).await?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     /// Provider confirmation settles only the participants marked by this
@@ -801,7 +908,7 @@ impl AuditTrailStore {
                 row,
                 EventClock {
                     occurred_at_ms: now_ms,
-                    event_at_ms: Some(now_ms),
+                    event_at_ms: Some(provider_watermark_ms(now_ms)),
                 },
                 actor.clone(),
                 ParticipantLeaveReason::Removed,

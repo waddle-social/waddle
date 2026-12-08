@@ -1006,6 +1006,7 @@ async fn execute_intent(
         TeardownTarget::DisplacedParticipant {
             identity,
             participant_sid,
+            ..
         } => TeardownTargetLite::DisplacedParticipant {
             identity: Identity::from_jid(identity.clone()),
             participant_sid: participant_sid.clone(),
@@ -1036,7 +1037,18 @@ async fn execute_intent(
         // The durable operation claim, rather than a tenant-wide writer
         // transaction, fences a remote replica during provider I/O. Busy
         // claims/quarantine are not failed execution attempts.
-        match manager.execute_teardown(&lite, &job.intent_id).await {
+        let result = if matches!(
+            &intent.target,
+            TeardownTarget::DisplacedParticipant {
+                cause: super::RetirementCause::Displaced,
+                ..
+            }
+        ) {
+            manager.execute_removal(&lite, &job.intent_id).await
+        } else {
+            manager.execute_teardown(&lite, &job.intent_id).await
+        };
+        match result {
             Err(crate::call_binding_runtime::CallBindingManagerError::Authority(
                 crate::call_binding_authority::CallBindingAuthorityError::ProviderOperationBusy,
             )) => return IntentExecution::Unattempted,
@@ -1127,7 +1139,7 @@ async fn execute_muc_authorization_recheck(
             VoiceDerivation::NotOccupant if occupant.is_none() => {
                 RecheckedProviderAction::RemoveParticipant
             }
-            VoiceDerivation::NotOccupant => RecheckedProviderAction::Teardown,
+            VoiceDerivation::NotOccupant => RecheckedProviderAction::VoluntaryTeardown,
             VoiceDerivation::NoLocalRoomActor | VoiceDerivation::LookupFailed => {
                 RecheckedProviderAction::Skip(TeardownExecution::Occupied)
             }
@@ -1155,7 +1167,7 @@ async fn execute_muc_authorization_recheck(
                     return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
                 };
                 let Some(current) = snapshot.room.find_occupant_by_real_jid(identity) else {
-                    return RecheckedProviderAction::Teardown;
+                    return RecheckedProviderAction::VoluntaryTeardown;
                 };
                 if snapshot.room.session_generation(identity) != Some(expected)
                     || snapshot
@@ -1165,19 +1177,19 @@ async fn execute_muc_authorization_recheck(
                 {
                     return RecheckedProviderAction::Skip(TeardownExecution::StaleGeneration);
                 }
-                RecheckedProviderAction::Teardown
+                RecheckedProviderAction::VoluntaryTeardown
             }
         };
         if matches!(
             &outcome,
-            RecheckedProviderAction::Teardown | RecheckedProviderAction::RemoveParticipant
+            RecheckedProviderAction::VoluntaryTeardown | RecheckedProviderAction::RemoveParticipant
         ) && !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Local(current)) if current.id() == actor.id())
         {
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
         if matches!(
             &outcome,
-            RecheckedProviderAction::Teardown | RecheckedProviderAction::RemoveParticipant
+            RecheckedProviderAction::VoluntaryTeardown | RecheckedProviderAction::RemoveParticipant
         ) {
             // Logical authorization has ended. Clear the exact provider's
             // local registration and revoke its locally minted credentials

@@ -7,7 +7,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 use super::CallTeardownOutboxError;
 use super::{
     CallTeardownIntent, CallTeardownIntentId, CallTeardownJob, CallTeardownLastError,
-    CallTeardownProducingNode, CallTeardownStatus, ClaimToken, TeardownTarget,
+    CallTeardownProducingNode, CallTeardownStatus, ClaimToken, RetirementCause, TeardownTarget,
 };
 use crate::db::Row;
 
@@ -23,7 +23,20 @@ pub(super) fn decode_job(row: &Row) -> Result<CallTeardownJob, CallTeardownOutbo
         thread_ended_at_ms: row.get::<Option<i64>>(18)?,
         expected_admission_ms: row.get::<Option<i64>>(23)?,
     };
-    let target = decode_target(&action, identity, room_jid, participant_sid, thread)?;
+    let retirement_cause = match row.get::<i64>(24)? {
+        0 => RetirementCause::Unattributed,
+        1 if action == "retire_displaced_participant" => RetirementCause::Displaced,
+        2 if action == "retire_displaced_participant" => RetirementCause::Departed,
+        _ => return Err(CallTeardownOutboxError::InvalidTargetShape(action)),
+    };
+    let target = decode_target(
+        &action,
+        identity,
+        room_jid,
+        participant_sid,
+        thread,
+        retirement_cause,
+    )?;
     let generation = row
         .get::<Option<i64>>(5)?
         .map(|value| {
@@ -107,6 +120,7 @@ fn decode_target(
     room_jid: Option<String>,
     participant_sid: Option<String>,
     thread: ThreadPayloadColumns,
+    retirement_cause: RetirementCause,
 ) -> Result<TeardownTarget, CallTeardownOutboxError> {
     match action {
         "recheck_muc_authorization" => match (identity, room_jid, participant_sid) {
@@ -128,6 +142,7 @@ fn decode_target(
                     identity: FullJid::from_str(&identity)
                         .map_err(|_| CallTeardownOutboxError::InvalidFullJid(identity))?,
                     participant_sid: participant_sid.map(ParticipantSid::try_new).transpose()?,
+                    cause: retirement_cause,
                 })
             }
             _ => Err(CallTeardownOutboxError::InvalidTargetShape(

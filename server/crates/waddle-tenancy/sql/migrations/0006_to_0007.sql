@@ -1,5 +1,10 @@
 -- Tenant schema 6 -> 7: append-only audit trail shared by calls and moderation.
 
+-- Preserve the cause of a fenced retirement: media displacement versus a
+-- confirmed voluntary departure. Historical retirements lack attribution;
+-- no removed event may be inferred solely from that legacy target.
+ALTER TABLE call_teardown_outbox ADD COLUMN retirement_cause INTEGER NOT NULL DEFAULT 0 CHECK (retirement_cause IN (0,1,2) AND (retirement_cause=0 OR action='retire_displaced_participant'));
+
 CREATE TABLE audit_records (
     record_id TEXT PRIMARY KEY NOT NULL CHECK (record_id <> ''),
     occurred_at_ms INTEGER NOT NULL,

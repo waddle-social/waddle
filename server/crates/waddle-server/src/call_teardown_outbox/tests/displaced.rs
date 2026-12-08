@@ -9,13 +9,14 @@ use super::{
     drain_due, fixture_config, occupant_generation, participant_intent, state_with_executor, store,
     CallTeardownIntent, CallTeardownStatus, FullJid, RecordingAdmin, TeardownTarget,
 };
-use crate::call_teardown_outbox::{CallTeardownIntentId, CallTeardownOutboxStore};
+use crate::call_teardown_outbox::{CallTeardownIntentId, CallTeardownOutboxStore, RetirementCause};
 use crate::db::Database;
 
 fn retirement_intent() -> CallTeardownIntent {
     CallTeardownIntent {
         binding_id: None,
         target: TeardownTarget::DisplacedParticipant {
+            cause: RetirementCause::Displaced,
             identity: FullJid::from_str("alice@example.test/device").expect("participant JID"),
             participant_sid: Some(
                 ParticipantSid::try_new("PA_displaced").expect("participant SID"),
@@ -31,6 +32,7 @@ fn unresolved_retirement_intent() -> CallTeardownIntent {
     CallTeardownIntent {
         binding_id: None,
         target: TeardownTarget::DisplacedParticipant {
+            cause: RetirementCause::Displaced,
             identity: FullJid::from_str("alice@example.test/device").expect("participant JID"),
             participant_sid: None,
         },
@@ -96,6 +98,7 @@ async fn sqlite_mandatory_sid_upgrade_preserves_known_work_and_accepts_unresolve
         known.intent.target,
         TeardownTarget::DisplacedParticipant {
             participant_sid: Some(_),
+            cause: RetirementCause::Unattributed,
             ..
         }
     ));
@@ -122,6 +125,36 @@ async fn retirement_round_trips_and_deduplicates_separately_from_departure() {
         participant_sid: Some(ParticipantSid::try_new("PA_displaced").expect("SID")),
     };
     assert_ne!(store.enqueue(departure).await.expect("departure"), id);
+    // A confirmed departure can use the exact same retirement fences as a
+    // displacement. Its reason must survive re-opening and dedupe separately.
+    let mut voluntary = retirement.clone();
+    if let TeardownTarget::DisplacedParticipant { cause, .. } = &mut voluntary.target {
+        *cause = RetirementCause::Departed;
+    }
+    let voluntary_id = store
+        .enqueue(voluntary.clone())
+        .await
+        .expect("voluntary retirement");
+    assert_ne!(voluntary_id, id);
+    assert_eq!(
+        store
+            .enqueue(voluntary.clone())
+            .await
+            .expect("dedupe voluntary"),
+        voluntary_id
+    );
+    let reopened = CallTeardownOutboxStore::try_new(store.db.clone())
+        .await
+        .expect("reopen");
+    assert_eq!(
+        reopened
+            .find(&voluntary_id)
+            .await
+            .expect("find")
+            .expect("stored")
+            .intent,
+        voluntary
+    );
     assert_eq!(
         store.find(&id).await.expect("find").expect("stored").intent,
         retirement
@@ -278,6 +311,7 @@ async fn drain_ownerless_retirement(
         binding_id: None,
         call_id,
         target: TeardownTarget::DisplacedParticipant {
+            cause: RetirementCause::Displaced,
             identity: jid,
             participant_sid: (!matches!(evidence, RetirementEvidence::GenerationOnly))
                 .then(|| ParticipantSid::try_new("PA_displaced").expect("SID")),

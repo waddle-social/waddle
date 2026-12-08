@@ -27,7 +27,7 @@ use xmpp_parsers::jingle::{Action, Jingle, Reason, SessionId};
 
 use crate::audit_trail::{
     AccountSubject, AuditActor, AuthorizedParticipant, CallParticipant, ParticipantLeaveReason,
-    ParticipantObservation, RoomOccupant,
+    ParticipantObservation, ParticipantSnapshot, RoomOccupant,
 };
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
@@ -1095,6 +1095,19 @@ impl CallBindingManager {
             .await?)
     }
 
+    pub(crate) async fn execute_removal(
+        &self,
+        intent: &waddle_sfu::CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+    ) -> Result<waddle_sfu::TeardownExecution, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &intent.call_id)?;
+        Ok(entry
+            .authority
+            .execute_removal_for_intent(intent, intent_id)
+            .await?)
+    }
+
     /// Recheck the host's current occupant authorization after claiming the
     /// identity-scoped durable provider reservation, before any admin RPC.
     pub(crate) async fn execute_teardown_rechecked(
@@ -1194,23 +1207,38 @@ impl CallBindingManager {
             .await?)
     }
 
-    pub async fn end_observed_room(
+    pub(crate) async fn participant_snapshot_for_call(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+    ) -> Result<Option<ParticipantSnapshot>, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok(entry
+            .authority
+            .participant_snapshot_for_call(call_id, binding_id)
+            .await?)
+    }
+
+    pub(crate) async fn end_observed_room(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
         room_sid: &RoomSid,
         expected_last_admitted_at_ms: i64,
+        snapshot: &ParticipantSnapshot,
     ) -> Result<bool, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, call_id)?;
         Ok(entry
             .authority
-            .end_observed_room(
+            .end_observed_room_with_snapshot(
                 call_id,
                 binding_id,
                 room_sid,
                 expected_last_admitted_at_ms,
                 crate::time::now_ms(),
+                snapshot,
             )
             .await?)
     }

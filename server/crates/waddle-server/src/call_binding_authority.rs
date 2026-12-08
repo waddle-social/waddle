@@ -21,7 +21,7 @@ use waddle_sfu::{
 use crate::audit_trail::{
     current_trace_id, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailError,
     AuditTrailStore, AuthorizedParticipant, CallAuditEvent, CallEndReason, ParticipantLeaveReason,
-    ParticipantObservation, SfuId,
+    ParticipantObservation, ParticipantSnapshot, SfuId,
 };
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
@@ -66,11 +66,26 @@ pub enum CallBindingAuthorityError {
 /// delta: a returned occupant receives their present voice instead.
 pub(crate) enum RecheckedProviderAction {
     Teardown,
+    /// A voluntary departure may retire media but must not be audited as
+    /// a moderation or takeover removal.
+    VoluntaryTeardown,
     /// The current authorization decision explicitly removes the
     /// participant, rather than completing a voluntary signaling leave.
     RemoveParticipant,
     UpdateCapabilities(MediaCapabilities),
     Skip(TeardownExecution),
+}
+
+enum RemovalPreparation {
+    Proceed,
+    Retry,
+    Settled(TeardownExecution),
+}
+
+enum RemovalSample {
+    Live(ObservedCallSids),
+    NoEffect(TeardownExecution),
+    Ambiguous,
 }
 
 /// A bounded drain pass. Unavailable or unconfirmed provider operations are
@@ -488,10 +503,8 @@ impl CallBindingAuthority {
         Ok(Some(incumbent))
     }
 
-    /// Publish token-bearing synchronous signaling effects while this
-    /// exact binding's durable admission and the caller's router permit
-    /// are both current. No network I/O is allowed inside `apply`.
-    /// Returning `None` or a failed commit suppresses all reply effects.
+    /// Publish a non-token effect behind the exact binding fence.
+    /// Token-bearing publication must use the typed-subject method.
     pub async fn publish<T>(
         &self,
         call_id: &CallId,
@@ -499,11 +512,13 @@ impl CallBindingAuthority {
         now_ms: i64,
         apply: impl FnOnce() -> Option<T> + Send,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
-        self.publish_for_participants(call_id, id, now_ms, &[], apply)
+        self.publish_non_token_for_participants(call_id, id, now_ms, &[], apply)
             .await
     }
 
-    pub async fn publish_for_participants<T>(
+    /// Fence non-token effects (and synthetic integration test callbacks)
+    /// without admitting new media credentials.
+    pub async fn publish_non_token_for_participants<T>(
         &self,
         call_id: &CallId,
         id: BindingId,
@@ -511,7 +526,7 @@ impl CallBindingAuthority {
         identities: &[Identity],
         apply: impl FnOnce() -> Option<T> + Send,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
-        self.publish_for_participants_with_subjects(call_id, id, now_ms, identities, &[], apply)
+        self.publish_inner(call_id, id, now_ms, identities, &[], apply)
             .await
     }
 
@@ -519,6 +534,24 @@ impl CallBindingAuthority {
     /// held publication so subsequent provider observations can be attributed
     /// without relying on a connected resource or room actor.
     pub async fn publish_for_participants_with_subjects<T>(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+        identities: &[Identity],
+        subjects: &[AuthorizedParticipant],
+        apply: impl FnOnce() -> Option<T> + Send,
+    ) -> Result<Option<T>, CallBindingAuthorityError> {
+        let fenced: HashSet<_> = identities.iter().collect();
+        let attributed: HashSet<_> = subjects.iter().map(|subject| &subject.identity).collect();
+        if fenced != attributed || attributed.len() != subjects.len() {
+            return Err(AuditTrailError::InvalidRecord.into());
+        }
+        self.publish_inner(call_id, id, now_ms, identities, subjects, apply)
+            .await
+    }
+
+    async fn publish_inner<T>(
         &self,
         call_id: &CallId,
         id: BindingId,
@@ -637,6 +670,21 @@ impl CallBindingAuthority {
         .await
     }
 
+    /// Execute an explicitly authorized removal under its durable intent,
+    /// rather than infer removal from the provider teardown target shape.
+    pub async fn execute_removal_for_intent(
+        &self,
+        intent: &CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+    ) -> Result<TeardownExecution, CallBindingAuthorityError> {
+        self.execute_teardown_rechecked(
+            intent,
+            intent_id,
+            std::future::ready(RecheckedProviderAction::RemoveParticipant),
+        )
+        .await
+    }
+
     /// Current room authorization is checked with the subject's admission
     /// excluded. The derived action selects a confirmed provider removal or
     /// grant update; a skipped action leaves no false uncertainty reservation.
@@ -718,151 +766,22 @@ impl CallBindingAuthority {
             self.release_unstarted_operation(id, claim).await?;
             return Err(CallBindingAuthorityError::ProviderOperationTimeout);
         }
-        // Keep the exact authorized removal decision durable before
-        // sending an RPC: the provider webhook can win the race to record
-        // departure, and must not mislabel this removal as a voluntary exit.
-        let removal = match (&action, &intent.target) {
-            (
-                RecheckedProviderAction::Teardown,
-                TeardownTargetLite::DisplacedParticipant {
-                    identity,
-                    participant_sid,
-                },
-            ) if participant_sid.is_some() || intent.occupant_session.is_some() => {
-                Some((identity, participant_sid))
-            }
-            (
-                RecheckedProviderAction::RemoveParticipant,
-                TeardownTargetLite::Participant {
-                    identity,
-                    participant_sid,
-                },
-            ) => Some((identity, participant_sid)),
-            _ => None,
-        };
-        if let Some((identity, participant_sid)) = removal {
-            let mut evidence = ObservedCallSids {
-                binding_id: Some(id),
-                room_sid: intent.room_sid.clone(),
-                participant_sid: participant_sid.clone(),
-                media_generation: intent.occupant_session,
-                observed_event_at: None,
-            };
-            let mut sampled = None;
-            if evidence.participant_sid.is_none() && evidence.media_generation.is_none() {
-                // An identity-only authorization recheck is valid as an
-                // eviction, but insufficient to attribute the exact media
-                // participant. Sample the provider only when there are
-                // durable admissions, and recover a missed join before
-                // marking the corresponding removal.
-                let before = {
-                    let projection = self.projection.lock().await;
-                    projection.ensure_attached()?;
-                    let mut tx = self.db.begin_immediate().await?;
-                    if !CallBindingStore::owns_provider_operation(&mut tx, id, claim).await? {
-                        tx.rollback().await?;
-                        return Err(CallBindingAuthorityError::ProviderOperationBusy);
-                    }
-                    let binding = CallBindingStore::binding_in(&mut tx, id)
-                        .await?
-                        .ok_or(CallBindingError::InvalidRecord)?;
-                    let before = AuditTrailStore::participant_snapshot(&mut tx, &binding).await?;
-                    tx.rollback().await?;
-                    before
-                };
-                if before.has_admissions() {
-                    // Audit enrichment must not take over the existing
-                    // provider RPC budget or change the intended eviction.
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    let probe_budget = Duration::from_secs(1).min(remaining / 4);
-                    if !probe_budget.is_zero() {
-                        let observed_at = crate::time::now_ms().div_euclid(1000) * 1000;
-                        if let Ok(Ok(Some((room_sid, occupancy)))) = tokio::time::timeout(
-                            probe_budget,
-                            executor.bound_room_snapshot(&intent.call_id, id),
-                        )
-                        .await
-                        {
-                            let mut matching = occupancy
-                                .waddle
-                                .iter()
-                                .filter(|live| &live.identity == identity);
-                            if let Some(live) = matching.next() {
-                                if matching.next().is_none()
-                                    && live.binding_id == Some(id)
-                                    && live.participant_sid.is_some()
-                                    && evidence
-                                        .room_sid
-                                        .as_ref()
-                                        .is_none_or(|expected| expected == &room_sid)
-                                {
-                                    evidence = ObservedCallSids {
-                                        binding_id: Some(id),
-                                        room_sid: Some(room_sid),
-                                        participant_sid: live.participant_sid.clone(),
-                                        media_generation: live.media_generation,
-                                        observed_event_at: chrono::DateTime::from_timestamp_millis(
-                                            observed_at,
-                                        ),
-                                    };
-                                    sampled = Some(before);
-                                }
-                            }
-                        }
-                    }
+        // Keep an exact authorized removal decision durable before
+        // sending an RPC: a provider webhook can arrive during the operation.
+        let removal = matches!(&action, RecheckedProviderAction::RemoveParticipant);
+        if removal {
+            match self
+                .prepare_participant_removal(intent, intent_id, claim, &executor, deadline)
+                .await?
+            {
+                RemovalPreparation::Proceed => {}
+                RemovalPreparation::Retry => {
+                    // No provider mutation was attempted. Retry with fresh
+                    // authorization; preserve any prior uncertainty marker.
+                    self.release_unstarted_operation(id, claim).await?;
+                    return Ok(TeardownExecution::Occupied);
                 }
-            }
-            if evidence.participant_sid.is_some() || evidence.media_generation.is_some() {
-                let projection = self.projection.lock().await;
-                projection.ensure_attached()?;
-                let mut tx = self.db.begin_immediate().await?;
-                if !CallBindingStore::owns_provider_operation(&mut tx, id, claim).await? {
-                    tx.rollback().await?;
-                    return Err(CallBindingAuthorityError::ProviderOperationBusy);
-                }
-                let binding = CallBindingStore::binding_in(&mut tx, id)
-                    .await?
-                    .ok_or(CallBindingError::InvalidRecord)?;
-                let attributed = if let Some(before) = sampled {
-                    if AuditTrailStore::participant_snapshot(&mut tx, &binding).await? != before {
-                        false
-                    } else {
-                        let accepted = matches!(
-                            AuditTrailStore::observe_participant_join(
-                                &mut tx,
-                                &binding,
-                                identity,
-                                &evidence,
-                                crate::time::now_ms(),
-                                AuditActor::Service(AuditService::SfuReconciliation),
-                            )
-                            .await?,
-                            ParticipantObservation::Applied | ParticipantObservation::Duplicate
-                        );
-                        if accepted && binding.observed_room_sid.is_none() {
-                            let room_sid = evidence
-                                .room_sid
-                                .as_ref()
-                                .ok_or(CallBindingError::InvalidRecord)?;
-                            // A recovered media join proves this was not an
-                            // unused authorization which should later be
-                            // terminalized as a cancelled admission.
-                            if !CallBindingStore::observe_room(&mut tx, id, room_sid).await? {
-                                return Err(CallBindingError::InvalidRecord.into());
-                            }
-                        }
-                        accepted
-                    }
-                } else {
-                    true
-                };
-                if attributed {
-                    AuditTrailStore::mark_participant_removal(
-                        &mut tx, &binding, intent_id, identity, &evidence,
-                    )
-                    .await?;
-                }
-                tx.commit().await?;
+                RemovalPreparation::Settled(outcome) => return Ok(outcome),
             }
         }
         // The durable marker may have taken the remainder of the RPC
@@ -873,9 +792,9 @@ impl CallBindingAuthority {
         }
         let outcome = match tokio::time::timeout_at(deadline, async {
             match action {
-                RecheckedProviderAction::Teardown | RecheckedProviderAction::RemoveParticipant => {
-                    executor.execute(intent).await
-                }
+                RecheckedProviderAction::Teardown
+                | RecheckedProviderAction::VoluntaryTeardown
+                | RecheckedProviderAction::RemoveParticipant => executor.execute(intent).await,
                 RecheckedProviderAction::UpdateCapabilities(capabilities) => {
                     let TeardownTargetLite::Participant { identity, .. } = &intent.target else {
                         return Ok(TeardownExecution::StaleGeneration);
@@ -907,7 +826,7 @@ impl CallBindingAuthority {
             tx.rollback().await?;
             return Err(CallBindingAuthorityError::ProviderOperationBusy);
         }
-        if removal.is_some() && outcome == TeardownExecution::Executed {
+        if removal && outcome == TeardownExecution::Executed {
             let binding = CallBindingStore::binding_in(&mut tx, id)
                 .await?
                 .ok_or(CallBindingError::InvalidRecord)?;
@@ -924,6 +843,240 @@ impl CallBindingAuthority {
         }
         tx.commit().await?;
         Ok(outcome)
+    }
+
+    /// A true removal of an audited participant requires exact, durable
+    /// media evidence. Sampling happens outside the writer while holding
+    /// the identity-scoped operation reservation.
+    async fn prepare_participant_removal(
+        &self,
+        intent: &CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+        claim: ProviderOperationClaim,
+        executor: &LiveKitTeardownExecutor,
+        deadline: tokio::time::Instant,
+    ) -> Result<RemovalPreparation, CallBindingAuthorityError> {
+        let id = intent.binding_id.ok_or(CallBindingError::InvalidRecord)?;
+        let (identity, expected_sid) = match &intent.target {
+            TeardownTargetLite::Participant {
+                identity,
+                participant_sid,
+            }
+            | TeardownTargetLite::DisplacedParticipant {
+                identity,
+                participant_sid,
+            } => (identity, participant_sid.as_ref()),
+            TeardownTargetLite::Room => return Err(CallBindingError::InvalidRecord.into()),
+        };
+        let before = {
+            let projection = self.projection.lock().await;
+            projection.ensure_attached()?;
+            let mut tx = self.db.begin_immediate().await?;
+            if !CallBindingStore::owns_provider_operation(&mut tx, id, claim).await? {
+                tx.rollback().await?;
+                return Err(CallBindingAuthorityError::ProviderOperationBusy);
+            }
+            let binding = CallBindingStore::binding_in(&mut tx, id)
+                .await?
+                .ok_or(CallBindingError::InvalidRecord)?;
+            let before = AuditTrailStore::participant_snapshot(&mut tx, &binding).await?;
+            tx.rollback().await?;
+            before
+        };
+        if !before.has_admission_for(identity) {
+            // No authenticated typed subject exists for a migrated token.
+            // Never invent one, and retain the provider's existing fences.
+            return Ok(RemovalPreparation::Proceed);
+        }
+        if matches!(
+            intent.target,
+            TeardownTargetLite::DisplacedParticipant { .. }
+        ) && expected_sid.is_none()
+            && intent.occupant_session.is_none()
+        {
+            return Ok(RemovalPreparation::Retry);
+        }
+        let now = tokio::time::Instant::now();
+        let probe_budget = Duration::from_secs(1).min(deadline.saturating_duration_since(now) / 4);
+        if probe_budget.is_zero() {
+            return Ok(RemovalPreparation::Retry);
+        }
+        let probe_deadline = now + probe_budget;
+        let observed_at = crate::time::now_ms().div_euclid(1000) * 1000;
+        let sample = match tokio::time::timeout_at(
+            probe_deadline,
+            executor.bound_room_snapshot(&intent.call_id, id),
+        )
+        .await
+        {
+            Ok(Ok(Some((room_sid, occupancy)))) => {
+                if intent
+                    .room_sid
+                    .as_ref()
+                    .is_some_and(|expected| expected != &room_sid)
+                {
+                    RemovalSample::NoEffect(TeardownExecution::StaleGeneration)
+                } else {
+                    let mut matching = occupancy
+                        .waddle
+                        .iter()
+                        .filter(|live| &live.identity == identity);
+                    match matching.next() {
+                        None => RemovalSample::NoEffect(TeardownExecution::Executed),
+                        Some(_) if matching.next().is_some() => RemovalSample::Ambiguous,
+                        Some(live)
+                            if live.binding_id.is_some_and(|reported| reported != id)
+                                || expected_sid
+                                    .zip(live.participant_sid.as_ref())
+                                    .is_some_and(|(expected, actual)| expected != actual)
+                                || intent
+                                    .occupant_session
+                                    .zip(live.media_generation)
+                                    .is_some_and(|(expected, actual)| expected != actual) =>
+                        {
+                            RemovalSample::NoEffect(TeardownExecution::StaleGeneration)
+                        }
+                        Some(live)
+                            if live.binding_id != Some(id)
+                                || live.participant_sid.is_none()
+                                || (intent.occupant_session.is_some()
+                                    && live.media_generation.is_none()) =>
+                        {
+                            RemovalSample::Ambiguous
+                        }
+                        Some(live) => RemovalSample::Live(ObservedCallSids {
+                            binding_id: Some(id),
+                            room_sid: Some(room_sid),
+                            participant_sid: live.participant_sid.clone(),
+                            media_generation: live.media_generation,
+                            observed_event_at: chrono::DateTime::from_timestamp_millis(observed_at),
+                        }),
+                    }
+                }
+            }
+            Ok(Ok(None)) => {
+                // A missing snapshot alone might be room rotation. Confirm
+                // absence separately within the same bounded read budget.
+                if matches!(
+                    tokio::time::timeout_at(
+                        probe_deadline,
+                        executor.confirm_room_absent(&intent.call_id, id),
+                    )
+                    .await,
+                    Ok(Ok(true))
+                ) {
+                    RemovalSample::NoEffect(TeardownExecution::Executed)
+                } else {
+                    RemovalSample::Ambiguous
+                }
+            }
+            _ => RemovalSample::Ambiguous,
+        };
+        if matches!(sample, RemovalSample::Ambiguous) {
+            return Ok(RemovalPreparation::Retry);
+        }
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let mut tx = self.db.begin_immediate().await?;
+        if !CallBindingStore::owns_provider_operation(&mut tx, id, claim).await? {
+            tx.rollback().await?;
+            return Err(CallBindingAuthorityError::ProviderOperationBusy);
+        }
+        let binding = CallBindingStore::binding_in(&mut tx, id)
+            .await?
+            .ok_or(CallBindingError::InvalidRecord)?;
+        if AuditTrailStore::participant_snapshot(&mut tx, &binding).await? != before {
+            tx.rollback().await?;
+            return Ok(RemovalPreparation::Retry);
+        }
+        match sample {
+            RemovalSample::NoEffect(outcome) => {
+                if !CallBindingStore::release_provider_operation(&mut tx, id, claim, None).await? {
+                    tx.rollback().await?;
+                    return Err(CallBindingAuthorityError::ProviderOperationBusy);
+                }
+                if outcome == TeardownExecution::Executed {
+                    // No current participant was sampled. Do not manufacture a
+                    // removal; only settle a previously recorded intent.
+                    AuditTrailStore::finish_participant_removal(
+                        &mut tx,
+                        &binding,
+                        intent_id,
+                        crate::time::now_ms(),
+                        AuditActor::Service(AuditService::SignalingCleanup),
+                    )
+                    .await?;
+                } else {
+                    AuditTrailStore::clear_participant_removal(&mut tx, id, intent_id).await?;
+                }
+                tx.commit().await?;
+                Ok(RemovalPreparation::Settled(outcome))
+            }
+            RemovalSample::Live(evidence) => {
+                let mut marked = AuditTrailStore::mark_participant_removal(
+                    &mut tx, &binding, intent_id, identity, &evidence,
+                )
+                .await?;
+                if !marked {
+                    let now_ms = crate::time::now_ms();
+                    let recovered = AuditTrailStore::observe_participant_join(
+                        &mut tx,
+                        &binding,
+                        identity,
+                        &evidence,
+                        now_ms,
+                        AuditActor::Service(AuditService::SfuReconciliation),
+                    )
+                    .await?;
+                    let accepted = matches!(
+                        recovered,
+                        ParticipantObservation::Applied | ParticipantObservation::Duplicate
+                    );
+                    let accepted_historical = if !accepted
+                        && matches!(
+                            intent.target,
+                            TeardownTargetLite::DisplacedParticipant { .. }
+                        )
+                        && intent.occupant_session.is_some()
+                    {
+                        matches!(
+                            AuditTrailStore::recover_participant_for_removal(
+                                &mut tx, &binding, &before, identity, &evidence, now_ms,
+                            )
+                            .await?,
+                            ParticipantObservation::Applied | ParticipantObservation::Duplicate
+                        )
+                    } else {
+                        false
+                    };
+                    if accepted || accepted_historical {
+                        marked = AuditTrailStore::mark_participant_removal(
+                            &mut tx, &binding, intent_id, identity, &evidence,
+                        )
+                        .await?;
+                        if marked && binding.observed_room_sid.is_none() {
+                            let room_sid = evidence
+                                .room_sid
+                                .as_ref()
+                                .ok_or(CallBindingError::InvalidRecord)?;
+                            if !CallBindingStore::observe_room(&mut tx, id, room_sid).await? {
+                                return Err(CallBindingError::InvalidRecord.into());
+                            }
+                        }
+                    }
+                }
+                if !marked {
+                    tx.rollback().await?;
+                    return Ok(RemovalPreparation::Retry);
+                }
+                tx.commit().await?;
+                Ok(RemovalPreparation::Proceed)
+            }
+            RemovalSample::Ambiguous => {
+                tx.rollback().await?;
+                Ok(RemovalPreparation::Retry)
+            }
+        }
     }
 
     /// On an explicitly skipped/known-unstarted removal, clear its
@@ -1123,8 +1276,47 @@ impl CallBindingAuthority {
             tx.rollback().await?;
             return Ok(ParticipantObservation::Stale);
         };
+        if matches!(
+            observation,
+            ParticipantObservation::Applied | ParticipantObservation::Duplicate
+        ) && binding.observed_room_sid.is_none()
+            && binding.termination_requested_at_ms.is_none()
+        {
+            // A connected departure with a lost join also proves provider
+            // presence. Its binding must not later be reaped as unused.
+            let room_sid = evidence
+                .room_sid
+                .as_ref()
+                .ok_or(CallBindingError::InvalidRecord)?;
+            if !CallBindingStore::observe_room(&mut tx, id, room_sid).await? {
+                return Err(CallBindingError::InvalidRecord.into());
+            }
+        }
         tx.commit().await?;
         Ok(observation)
+    }
+
+    /// Capture exact durable participant evidence before provider absence
+    /// I/O. The same snapshot must still hold when the terminal CAS commits.
+    pub async fn participant_snapshot_for_call(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+    ) -> Result<Option<ParticipantSnapshot>, CallBindingAuthorityError> {
+        self.check_owner(call_id)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let mut tx = self.db.begin_immediate().await?;
+        let Some(binding) = CallBindingStore::binding_in(&mut tx, id).await? else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        if binding.call_id != *call_id {
+            return Err(CallBindingError::InvalidRecord.into());
+        }
+        let snapshot = AuditTrailStore::participant_snapshot(&mut tx, &binding).await?;
+        tx.rollback().await?;
+        Ok(Some(snapshot))
     }
 
     /// Complete an ordinary authenticated room_finished event only when
@@ -1138,6 +1330,31 @@ impl CallBindingAuthority {
         expected_admission_ms: i64,
         now_ms: i64,
     ) -> Result<bool, CallBindingAuthorityError> {
+        let Some(snapshot) = self.participant_snapshot_for_call(call_id, id).await? else {
+            return Ok(false);
+        };
+        self.end_observed_room_with_snapshot(
+            call_id,
+            id,
+            room_sid,
+            expected_admission_ms,
+            now_ms,
+            &snapshot,
+        )
+        .await
+    }
+
+    /// Commit a provider-confirmed end only if no participant evidence
+    /// changed during the caller's absence probe.
+    pub async fn end_observed_room_with_snapshot(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        room_sid: &RoomSid,
+        expected_admission_ms: i64,
+        now_ms: i64,
+        snapshot: &ParticipantSnapshot,
+    ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
@@ -1150,6 +1367,12 @@ impl CallBindingAuthority {
             return Err(CallBindingError::InvalidRecord.into());
         }
         if binding.observed_room_sid.as_ref() != Some(room_sid) {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        if binding.end.is_none()
+            && &AuditTrailStore::participant_snapshot(&mut tx, &binding).await? != snapshot
+        {
             tx.rollback().await?;
             return Ok(false);
         }
@@ -1611,6 +1834,22 @@ impl CallBindingAuthority {
         cutoff_ms: i64,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        let snapshot = {
+            let projection = self.projection.lock().await;
+            projection.ensure_attached()?;
+            let mut tx = self.db.begin_immediate().await?;
+            if CallBindingStore::binding_in(&mut tx, candidate.id)
+                .await?
+                .as_ref()
+                != Some(candidate)
+            {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            let snapshot = AuditTrailStore::participant_snapshot(&mut tx, candidate).await?;
+            tx.rollback().await?;
+            snapshot
+        };
         let Some(executor) = self.current_executor(candidate).await? else {
             return Ok(None);
         };
@@ -1631,6 +1870,7 @@ impl CallBindingAuthority {
             .await?
             .as_ref()
             != Some(candidate)
+            || AuditTrailStore::participant_snapshot(&mut tx, candidate).await? != snapshot
         {
             tx.rollback().await?;
             return Ok(None);

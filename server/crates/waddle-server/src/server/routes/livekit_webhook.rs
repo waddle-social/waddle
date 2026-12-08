@@ -827,6 +827,14 @@ async fn process_bound_room_finished(
     {
         return WebhookEffectOutcome::Stale;
     }
+    let snapshot = match manager
+        .participant_snapshot_for_call(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return WebhookEffectOutcome::Stale,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_participant_snapshot_failed"),
+    };
     match provider
         .teardown_executor
         .confirm_room_absent(&binding.call_id, binding.id)
@@ -855,6 +863,7 @@ async fn process_bound_room_finished(
             binding.id,
             room_sid,
             binding.last_admitted_at_ms,
+            &snapshot,
         )
         .await
     {
@@ -1137,17 +1146,20 @@ async fn process_participant_left(
     // A participant departure can also prove a natural end when the
     // exact observed provider room has already disappeared. Never infer
     // that from an empty local registry or a stale departure alone.
+    let binding = match manager.resolve_existing(&binding.call_id).await {
+        Ok(Some(current))
+            if current.id == binding.id
+                && current.last_admitted_at_ms == binding.last_admitted_at_ms =>
+        {
+            current
+        }
+        Ok(_) => return outcome,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
+    };
     if binding.observed_room_sid.as_ref() != Some(room_sid)
         || !event_after_admission(env.created_at, binding.last_admitted_at_ms)
     {
         return outcome;
-    }
-    match manager.resolve_existing(&binding.call_id).await {
-        Ok(Some(current))
-            if current.id == binding.id
-                && current.last_admitted_at_ms == binding.last_admitted_at_ms => {}
-        Ok(_) => return outcome,
-        Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
     }
     let Some(provider) = manager.router().bound_sfu(&binding.call_id, binding.id) else {
         return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
@@ -1159,6 +1171,14 @@ async fn process_participant_left(
     {
         return outcome;
     }
+    let snapshot = match manager
+        .participant_snapshot_for_call(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return outcome,
+        Err(_) => return WebhookEffectOutcome::Retryable("call_participant_snapshot_failed"),
+    };
     match provider
         .teardown_executor
         .confirm_room_absent(&binding.call_id, binding.id)
@@ -1184,6 +1204,7 @@ async fn process_participant_left(
             binding.id,
             room_sid,
             binding.last_admitted_at_ms,
+            &snapshot,
         )
         .await
     {

@@ -175,6 +175,7 @@ async fn unregister_occupant(
                         identity: jid.clone(),
                         participant_sid: observed_sids
                             .and_then(|sids| sids.participant_sid.clone()),
+                        cause: crate::call_teardown_outbox::RetirementCause::Departed,
                     }
                 } else {
                     TeardownTarget::MucAuthorizationRecheck {

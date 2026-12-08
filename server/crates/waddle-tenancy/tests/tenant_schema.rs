@@ -843,7 +843,7 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
         .expect("rebuilt outbox")
         .remove(0);
     assert_eq!(&rebuilt.values()[..old_values.len()], old_values.as_slice());
-    assert_eq!(rebuilt.len(), old_values.len() + 2);
+    assert_eq!(rebuilt.len(), old_values.len() + 3);
     assert_eq!(
         rebuilt.opt_text(old_values.len()).expect("binding id"),
         None
@@ -853,6 +853,10 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
             .opt_i64(old_values.len() + 1)
             .expect("admission marker"),
         None
+    );
+    assert_eq!(
+        rebuilt.i64(old_values.len() + 2).expect("retirement cause"),
+        0
     );
     migrated.close().await.expect("close migrated");
     fresh.close().await.expect("close fresh");
@@ -1093,6 +1097,19 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
     )
     .await
     .expect("existing room");
+    v6.execute(
+        "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,action,status,created_at_ms,updated_at_ms) VALUES ('legacy-retirement','room@muc.example','alice@example/device','old-sid','retire_displaced_participant','queued',10,20)",
+        tenant_params![],
+    ).await.expect("historical retirement");
+    let before = v6
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy-retirement'",
+            tenant_params![],
+        )
+        .await
+        .expect("historical row")
+        .remove(0)
+        .into_values();
     v6.close().await.expect("close v6");
 
     let migrated = TenantDb::open(
@@ -1105,6 +1122,47 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
     assert_eq!(schema_shape(&migrated).await, schema_shape(&fresh).await);
     assert_eq!(count(&migrated, "channels").await, 1);
     assert_eq!(count(&migrated, "audit_records").await, 0);
+    let migrated_retirement = migrated
+        .query(
+            "SELECT * FROM call_teardown_outbox WHERE intent_id='legacy-retirement'",
+            tenant_params![],
+        )
+        .await
+        .expect("migrated retirement")
+        .remove(0);
+    assert_eq!(
+        &migrated_retirement.values()[..before.len()],
+        before.as_slice()
+    );
+    assert_eq!(migrated_retirement.len(), before.len() + 1);
+    assert_eq!(
+        migrated_retirement
+            .i64(before.len())
+            .expect("retirement cause"),
+        0
+    );
+    let insert = "INSERT INTO call_teardown_outbox (intent_id,call_id,identity,participant_sid,action,status,created_at_ms,updated_at_ms,retirement_cause) VALUES (?1,'room@muc.example','alice@example/device','new-sid',?2,'queued',20,30,?3)";
+    migrated
+        .execute(
+            insert,
+            tenant_params!["new-retirement", "retire_displaced_participant", 2_i64],
+        )
+        .await
+        .expect("voluntary retirement");
+    assert!(migrated
+        .execute(
+            insert,
+            tenant_params!["invalid-action", "remove_participant", 1_i64]
+        )
+        .await
+        .is_err());
+    assert!(migrated
+        .execute(
+            insert,
+            tenant_params!["invalid-value", "retire_displaced_participant", 3_i64]
+        )
+        .await
+        .is_err());
     assert_append_only_audit_records(&migrated).await;
     migrated.close().await.expect("close");
 }
