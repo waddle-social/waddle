@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945008,
+    "build": 29945069,
     "version": "0.1.0",
-    "length": 55311215,
-    "edSignature": "UY7JXnTP/WejqqJR0roQ3b0exVNL5pSfShiNJxwsPGxbxU35dFSgWCA6E4sr06KMmWhsekjXP9YysaxCKkX6BA==",
+    "length": 55313985,
+    "edSignature": "rqXIfEDyznPyvgjUsi3alHM4oFaoZLGrmTPBZOhJyEEfwUMND3lvTPpktS1LSeS/S5gEKvjyCyOl0MpuNAWhDQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945008-fb21259/waddle-macos.dmg",
-    "notes": "feat(apple/android): show the name a server gives itself in its server heading (#3496)",
-    "publishedAt": "2026-12-08T03:36:16.606Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945069-d4764ab/waddle-macos.dmg",
+    "notes": "feat(apple/android): show a generated tile on each Space title (#3506)",
+    "publishedAt": "2026-12-08T04:38:00.836Z"
   }
 }
