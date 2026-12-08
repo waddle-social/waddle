@@ -2329,7 +2329,7 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
         ));
         assert!(matches!(
             replica
-                .publish_for_participants::<()>(
+                .publish_non_token_for_participants::<()>(
                     &room,
                     binding.id,
                     14,
