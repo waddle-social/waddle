@@ -56,7 +56,8 @@ impl CallTeardownPersistenceSupervisor {
         let Some(mut completion) = self.track_batch(intents) else {
             return false;
         };
-        completion.wait_for(|persisted| *persisted).await.is_ok()
+        let persisted = completion.wait_for(|persisted| *persisted).await;
+        persisted.is_ok()
     }
 
     fn track_batch(&self, intents: Vec<CallTeardownIntent>) -> Option<watch::Receiver<bool>> {

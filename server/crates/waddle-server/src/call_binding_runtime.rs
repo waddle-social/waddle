@@ -720,7 +720,7 @@ impl CallBindingManager {
         &self,
     ) -> Result<impl Fn(&CallId) -> bool + Send + Sync + 'static, CallBindingManagerError> {
         let healthy = self.refresh_report().await?.healthy;
-        Ok(move |call| {
+        Ok(move |call: &CallId| {
             CallRoomOwner::parse(call.as_str()).is_some_and(|owner| {
                 healthy
                     .iter()
