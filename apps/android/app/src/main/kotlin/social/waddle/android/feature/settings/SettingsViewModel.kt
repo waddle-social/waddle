@@ -18,8 +18,8 @@ import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.prefs.PushEndpointKind
-import social.waddle.android.client.prefs.ThemeMode
 import social.waddle.android.client.prefs.ServersView
+import social.waddle.android.client.prefs.ThemeMode
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.push.PushStatus
