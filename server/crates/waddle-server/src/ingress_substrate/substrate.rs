@@ -776,14 +776,10 @@ pub(crate) async fn terminalize_message_in_prepared_transaction(
     if !lock_message_for_child_in_prepared_transaction(tx, message_key).await? {
         return Ok(TerminalizeOutcome::MessageVanished);
     }
-    let sql = TERMINALIZE_MESSAGE_SQLITE;
     let changed = tx
         .execute(
-            sql,
-            crate::db_params![
-                proven_terminal_at.to_rfc3339(),
-                message_key.to_storage().to_string(),
-            ],
+            TERMINALIZE_MESSAGE_SQLITE,
+            terminalize_params(message_key, proven_terminal_at),
         )
         .await
         .map_err(discard_database_error)?;
@@ -796,10 +792,52 @@ pub(crate) async fn terminalize_message_in_prepared_transaction(
         .await?;
         return Ok(TerminalizeOutcome::Terminalized);
     }
-    if message_exists_in_prepared_transaction(tx, message_key).await? {
-        Ok(TerminalizeOutcome::AlreadyTerminal)
+    Ok(unchanged_outcome(
+        message_exists_in_prepared_transaction(tx, message_key).await?,
+    ))
+}
+
+/// [`terminalize_message_in_prepared_transaction`] inside a synchronous write
+/// closure: the same statements in the same order.
+pub(crate) fn terminalize_message_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    proven_terminal_at: DateTime<Utc>,
+) -> Result<TerminalizeOutcome, IngressSubstrateError> {
+    acquire_supported_epoch_lock_first_in_write(tx)?;
+    if !lock_message_for_child_in_write(tx, message_key)? {
+        return Ok(TerminalizeOutcome::MessageVanished);
+    }
+    let changed = tx
+        .execute(
+            TERMINALIZE_MESSAGE_SQLITE,
+            terminalize_params(message_key, proven_terminal_at),
+        )
+        .map_err(discard_database_error)?;
+    if changed == 1 {
+        super::retention::refresh_retention_in_write(tx, message_key, proven_terminal_at)?;
+        return Ok(TerminalizeOutcome::Terminalized);
+    }
+    Ok(unchanged_outcome(message_exists_in_write(tx, message_key)?))
+}
+
+fn terminalize_params(
+    message_key: MessageKey,
+    proven_terminal_at: DateTime<Utc>,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        proven_terminal_at.to_rfc3339(),
+        message_key.to_storage().to_string(),
+    ]
+}
+
+/// A terminal proof that changed no row either was recorded already or has no
+/// row to record against.
+fn unchanged_outcome(exists: bool) -> TerminalizeOutcome {
+    if exists {
+        TerminalizeOutcome::AlreadyTerminal
     } else {
-        Ok(TerminalizeOutcome::MessageVanished)
+        TerminalizeOutcome::MessageVanished
     }
 }
 
@@ -1275,6 +1313,20 @@ async fn message_exists_in_prepared_transaction(
         .await
         .map_err(discard_database_error)?;
     Ok(rows.next().await.map_err(discard_database_error)?.is_some())
+}
+
+/// [`message_exists_in_prepared_transaction`] on a synchronous write closure.
+fn message_exists_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+) -> Result<bool, IngressSubstrateError> {
+    Ok(tx
+        .query_one(
+            MESSAGE_EXISTS_SQLITE,
+            crate::db_params![message_key.to_storage().to_string()],
+        )
+        .map_err(discard_database_error)?
+        .is_some())
 }
 
 /// Scan the next batch of candidates under the same statement bound as the

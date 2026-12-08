@@ -10,7 +10,12 @@ use waddle_xmpp::telemetry::test_support::MetricsTestGuard;
 
 use jid::BareJid;
 use waddle_server::db_params;
-use waddle_server::ingress::IngressSubmission;
+use waddle_server::ingress::commit::commit_submission;
+use waddle_server::ingress::effects::delivery::ExternalDeliveryEffect;
+use waddle_server::ingress::effects::{Effect, EffectSink, PlanSink};
+use waddle_server::ingress::{
+    EffectReceiptKey, ExternalEffect, IngressDecision, IngressSubmission, PlannedEffect,
+};
 use waddle_server::notification_outbox::NotificationCandidate;
 use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
 use waddle_server::test_support::direct_notification_candidate_from_envelope_for_test;
@@ -19,6 +24,7 @@ use waddle_xmpp::ingress::{
 };
 use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, QuotaPolicy};
+use waddle_xmpp::protocol::CarbonKind;
 use waddle_xmpp::xep::xep0353::{build_propose, CallOffer};
 use waddle_xmpp_core::xep0359::{add_stanza_id, StanzaId};
 use xmpp_parsers::jingle::SessionId;
@@ -228,4 +234,36 @@ where
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     panic!("the effect's writer transactions are {last:?} on every run, not {expected:?}");
+}
+
+/// A committed remote carbon obligation for the sender's own account.
+pub async fn relay_carbons(
+    fixture: &IngressFixture,
+    origin: &str,
+) -> (IngressDecision, EffectReceiptKey) {
+    let mut submission = fixture.submission(Some(origin), "relayed carbon");
+    let owner = submission.sender.to_bare();
+    let exclude = vec![submission.sender.clone()];
+    submission.plan.intents = vec![IngressEffectIntent::RelayCarbons {
+        owner: owner.clone(),
+        exclude: exclude.clone(),
+        kind: CarbonKind::Sent,
+    }];
+    let sink = PlanSink::new();
+    sink.observe_sender(&submission.sender);
+    sink.record(PlannedEffect::new(Effect::External(
+        ExternalEffect::Delivery(ExternalDeliveryEffect::RelayCarbons {
+            owner,
+            exclude,
+            message: Box::new(submission.plan.sanitized_message.clone()),
+            kind: CarbonKind::Sent,
+            origin: None,
+        }),
+    )));
+    submission.plan.plan = sink.take().0;
+    let decision = commit_submission(&fixture.uow, &submission, 1)
+        .await
+        .expect("commit the remote carbon");
+    let receipt = decision.external_receipts[0][0].clone();
+    (decision, receipt)
 }

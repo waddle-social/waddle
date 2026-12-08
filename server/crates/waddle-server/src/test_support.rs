@@ -2019,3 +2019,51 @@ pub async fn replace_tenant_extension_manager(
     )
     .await;
 }
+
+/// The resources that completed beneath a remote carbon obligation, read as
+/// the effect executor reads them before a fanout.
+#[cfg(feature = "test-support")]
+pub async fn carbon_completed_resources_for_test(
+    uow: &IngressUnitOfWork,
+    message: waddle_xmpp::ingress::MessageKey,
+    receipt: &crate::ingress::EffectReceiptKey,
+) -> Result<Vec<jid::FullJid>, IngressUowError> {
+    crate::ingress_uow::CarbonReceiptRepository::load(uow, message, receipt).await
+}
+
+/// Record the resources a remote carbon fanout reached, and settle its
+/// obligation when `complete`; the answer is whether it settled.
+#[cfg(feature = "test-support")]
+pub async fn carbon_progress_for_test(
+    uow: &IngressUnitOfWork,
+    message: waddle_xmpp::ingress::MessageKey,
+    receipt: &crate::ingress::EffectReceiptKey,
+    recipients: &[jid::FullJid],
+    complete: bool,
+) -> Result<bool, IngressUowError> {
+    crate::ingress_uow::CarbonReceiptRepository::record_progress(
+        uow, message, receipt, recipients, complete,
+    )
+    .await
+}
+
+/// The resources a lost carbon fanout may already have reached.
+#[cfg(feature = "test-support")]
+pub async fn carbon_attempted_resources_for_test(
+    db: &Database,
+    message: waddle_xmpp::ingress::MessageKey,
+    receipt: &crate::ingress::EffectReceiptKey,
+) -> Result<Vec<jid::FullJid>, IngressUowError> {
+    crate::ingress_uow::CarbonReceiptRepository::attempted_resources(db, message, receipt).await
+}
+
+/// The intents a message's recorded carbon authority carries.
+#[cfg(feature = "test-support")]
+pub async fn carbon_authority_intents_for_test(
+    db: &Database,
+    message: waddle_xmpp::ingress::MessageKey,
+) -> Result<Vec<waddle_xmpp::ingress::IngressEffectIntent>, IngressUowError> {
+    crate::ingress_uow::CarbonReceiptRepository::load_authority(db, message)
+        .await
+        .map(|(_, intents)| intents)
+}

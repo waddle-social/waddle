@@ -6,7 +6,7 @@ use jid::FullJid;
 use waddle_xmpp::pending_delivery::storage::PendingStorageError;
 use waddle_xmpp::pending_delivery::PendingRow;
 
-use crate::ingress_uow::{ArchiveDispatchRepository, DispatchReadiness, IngressUowError};
+use crate::ingress_uow::{ArchiveDispatchRepository, DispatchReadiness, Settle};
 use crate::pending_delivery::{PendingDispatchGate, PendingDispatchReadiness};
 
 #[async_trait::async_trait]
@@ -20,18 +20,20 @@ impl PendingDispatchGate for super::IngressAuthority {
         if resource.to_bare() != row.recipient {
             return Err(PendingStorageError::ArchiveOrderingUnavailable);
         }
-        let probe = async {
-            let mut tx = self
-                .uow
-                .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-                .await?;
-            let readiness =
-                ArchiveDispatchRepository::readiness_pending(&mut tx, resource, &row.id, stream)
-                    .await?;
-            tx.commit().await?;
-            Ok::<_, IngressUowError>(readiness)
-        }
-        .await;
+        let (resource, row_id, stream) = (resource.clone(), row.id.clone(), stream.cloned());
+        let probe = self
+            .uow
+            .write_command(Duration::from_millis(100), move |write| {
+                Ok(Settle::Commit(
+                    ArchiveDispatchRepository::readiness_pending_in_write(
+                        write.transaction_mut(),
+                        &resource,
+                        &row_id,
+                        stream.as_ref(),
+                    )?,
+                ))
+            })
+            .await;
         match probe {
             Ok(DispatchReadiness::Ready | DispatchReadiness::Completed) => {
                 Ok(PendingDispatchReadiness::Ready)

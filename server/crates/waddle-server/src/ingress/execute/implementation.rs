@@ -31,7 +31,9 @@ use super::{
     SettledOutcome,
 };
 use super::{EffectReceiptKey, IngressDecision};
+use crate::db::WriteTransaction;
 use crate::ingress::receipt_custody::ReceiptCustody;
+use crate::ingress_uow::Settle;
 
 pub(in crate::ingress) fn supplies_dependency(
     effect: &ExternalEffect,
@@ -1249,15 +1251,18 @@ pub(crate) async fn terminalize_if_complete_outcome(
     if test_hooks::take_terminalization_timeout(message_key) {
         return Err(IngressUowError::Timeout);
     }
-    let mut transaction = uow
-        .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-        .await?;
-    let outcome =
-        terminalize_if_complete_outcome_in_transaction(&mut transaction, message_key, phase)
-            .await?;
-    transaction.commit().await?;
-    Ok(outcome)
+    // One write transaction with no await while the writer is held.
+    uow.write_command(TERMINALIZE_ACQUISITION, move |write| {
+        let outcome =
+            terminalize_if_complete_outcome_in_write(write.transaction_mut(), message_key, phase)?;
+        Ok(Settle::Commit(outcome))
+    })
+    .await
 }
+
+/// How long terminalization waits for the tenant's writer before it gives up
+/// and never runs: the lock bound its transaction was opened with.
+const TERMINALIZE_ACQUISITION: Duration = Duration::from_millis(100);
 
 /// Share the receipt proof with stream retirement without opening a nested transaction.
 pub(in crate::ingress) async fn terminalize_if_complete_in_transaction(
@@ -1283,14 +1288,37 @@ pub(in crate::ingress::execute) async fn terminalize_if_complete_outcome_in_tran
         return Ok(Some(TerminalizeOutcome::MessageVanished));
     }
     if !EffectReceiptRepository::receipts_complete(transaction, message_key).await? {
-        waddle_xmpp::telemetry::reliability::increment_ingress_effect_unresolved(
-            waddle_xmpp::telemetry::attributes::IngressUnresolvedEffectKind::Terminalization,
-            phase,
-        );
+        note_unresolved_terminalization(phase);
         return Ok(None);
     }
     let outcome =
         CanonicalMessageRepository::terminalize(transaction, message_key, chrono::Utc::now())
             .await?;
     Ok(Some(outcome))
+}
+
+/// [`terminalize_if_complete_outcome_in_transaction`] inside a synchronous
+/// write closure: the same statements in the same order.
+fn terminalize_if_complete_outcome_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    phase: IngressEffectExecutionPhase,
+) -> Result<Option<TerminalizeOutcome>, IngressUowError> {
+    if !CanonicalMessageRepository::lock_in_write(tx, message_key)? {
+        return Ok(Some(TerminalizeOutcome::MessageVanished));
+    }
+    if !EffectReceiptRepository::receipts_complete_in_write(tx, message_key)? {
+        note_unresolved_terminalization(phase);
+        return Ok(None);
+    }
+    let outcome =
+        CanonicalMessageRepository::terminalize_in_write(tx, message_key, chrono::Utc::now())?;
+    Ok(Some(outcome))
+}
+
+fn note_unresolved_terminalization(phase: IngressEffectExecutionPhase) {
+    waddle_xmpp::telemetry::reliability::increment_ingress_effect_unresolved(
+        waddle_xmpp::telemetry::attributes::IngressUnresolvedEffectKind::Terminalization,
+        phase,
+    );
 }

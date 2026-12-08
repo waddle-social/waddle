@@ -9,9 +9,10 @@ use jid::FullJid;
 use std::collections::HashSet;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 
+use crate::db::WriteTransaction;
 use crate::ingress_uow::{
-    run_with_retry, settle_recorded, CanonicalMessageRepository, DeliveryPolicyDiscardReason,
-    DeliveryProgressRepository, IngressUowError,
+    run_with_retry, settle_recorded_in_write, CanonicalMessageRepository,
+    DeliveryPolicyDiscardReason, DeliveryProgressRepository, IngressUowError, Settle,
 };
 use crate::server::routes::interpret::effects::delivery::{
     ExternalDeliveryEffect, PeerDeliveryKind,
@@ -541,6 +542,53 @@ pub(in crate::ingress) async fn record_policy_progress(
     record_progress(uow, key, progress, resources, None, Some(reason)).await
 }
 
+/// How long the progress transaction waits for the tenant's writer before it
+/// gives up and never runs: the lock bound it was opened with.
+const PROGRESS_ACQUISITION: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Test faults armed on the task that records progress, carried into the
+/// writer closure, which runs on another thread.
+struct ProgressFaults {
+    #[cfg(test)]
+    contend: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(test)]
+    fail: bool,
+}
+
+impl ProgressFaults {
+    fn capture() -> Self {
+        Self {
+            #[cfg(test)]
+            contend: CONTEND_DELIVERY_PROGRESS_ONCE.try_with(Clone::clone).ok(),
+            #[cfg(test)]
+            fail: FAIL_DELIVERY_PROGRESS_TX
+                .try_with(|fail| *fail)
+                .unwrap_or(false),
+        }
+    }
+
+    /// The failure an armed fault injects after the progress was written.
+    fn check(&self) -> Result<(), IngressUowError> {
+        #[cfg(test)]
+        {
+            if self
+                .contend
+                .as_ref()
+                .is_some_and(|pending| pending.swap(false, std::sync::atomic::Ordering::SeqCst))
+            {
+                return Err(IngressUowError::Database {
+                    retry_class: DbRetryClass::SqliteContention,
+                    cause: None,
+                });
+            }
+            if self.fail {
+                return Err(IngressUowError::Timeout);
+            }
+        }
+        Ok(())
+    }
+}
+
 async fn record_progress(
     uow: &IngressUnitOfWork,
     key: MessageKey,
@@ -552,71 +600,80 @@ async fn record_progress(
     )>,
     policy: Option<DeliveryPolicyDiscardReason>,
 ) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
-    let mut tx = uow
-        .begin_with_timeouts(
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(250),
-        )
-        .await?;
-    if !CanonicalMessageRepository::lock(&mut tx, key).await? {
+    let _ = room_fence;
+    let (progress, resources) = (progress.clone(), resources.to_vec());
+    let faults = ProgressFaults::capture();
+    // One write transaction with no await while the writer is held.
+    uow.write_command(PROGRESS_ACQUISITION, move |write| {
+        let persisted = record_progress_in_write(
+            write.transaction_mut(),
+            key,
+            &progress,
+            &resources,
+            policy,
+            &faults,
+        )?;
+        Ok(Settle::Commit(persisted))
+    })
+    .await
+}
+
+fn record_progress_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    progress: &RouteProgress,
+    resources: &[FullJid],
+    policy: Option<DeliveryPolicyDiscardReason>,
+    faults: &ProgressFaults,
+) -> Result<Vec<IngressEffectIntent>, IngressUowError> {
+    if !CanonicalMessageRepository::lock_in_write(tx, key)? {
         return Err(IngressUowError::EffectIntentMessageMissing);
     }
-    let _ = room_fence;
-    if let Some(reason) = policy {
-        let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
-            .await?
-            .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-        let manifest = envelope
-            .room_manifest()
-            .ok_or(IngressUowError::EffectIntentConflict)?;
-        if manifest.message_key() != key
-            || resources.iter().any(|target| {
-                !progress.fanout.contains(target)
-                    || !manifest.contains(&progress.receipt, Some(target))
-            })
-        {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        DeliveryProgressRepository::record_policy_discard(
-            &mut tx,
-            key,
-            &progress.receipt,
-            resources,
-            reason,
-        )
-        .await?;
-    } else {
-        DeliveryProgressRepository::record(&mut tx, key, &progress.receipt, resources).await?;
+    match policy {
+        Some(reason) => record_policy_in_write(tx, key, progress, resources, reason)?,
+        None => DeliveryProgressRepository::record_in_write(tx, key, &progress.receipt, resources)?,
     }
-    #[cfg(test)]
-    if CONTEND_DELIVERY_PROGRESS_ONCE
-        .try_with(|pending| pending.swap(false, std::sync::atomic::Ordering::SeqCst))
-        .unwrap_or(false)
-    {
-        return Err(IngressUowError::Database {
-            retry_class: DbRetryClass::SqliteContention,
-            cause: None,
-        });
-    }
-    #[cfg(test)]
-    if FAIL_DELIVERY_PROGRESS_TX
-        .try_with(|fail| *fail)
-        .unwrap_or(false)
-    {
-        return Err(IngressUowError::Timeout);
-    }
-    let completed = DeliveryProgressRepository::load(&mut tx, key, &progress.receipt).await?;
-    let persisted = if progress
+    faults.check()?;
+    let completed = DeliveryProgressRepository::load_in_write(tx, key, &progress.receipt)?;
+    if progress
         .fanout
         .iter()
         .all(|target| completed.contains(target))
     {
-        settle_recorded(&mut tx, key, &[progress.settle_evidence()]).await?
+        settle_recorded_in_write(tx, key, &[progress.settle_evidence()])
     } else {
-        Vec::new()
-    };
-    tx.commit().await?;
-    Ok(persisted)
+        Ok(Vec::new())
+    }
+}
+
+/// Record that the frozen room policy resolves `resources`, once the sealed
+/// manifest proves each is a child of this route.
+fn record_policy_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+    progress: &RouteProgress,
+    resources: &[FullJid],
+    reason: DeliveryPolicyDiscardReason,
+) -> Result<(), IngressUowError> {
+    let envelope = CanonicalMessageRepository::load_envelope_in_write(tx, key)?
+        .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+    let manifest = envelope
+        .room_manifest()
+        .ok_or(IngressUowError::EffectIntentConflict)?;
+    if manifest.message_key() != key
+        || resources.iter().any(|target| {
+            !progress.fanout.contains(target) || !manifest.contains(&progress.receipt, Some(target))
+        })
+    {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    DeliveryProgressRepository::record_policy_discard_in_write(
+        tx,
+        key,
+        &progress.receipt,
+        resources,
+        reason,
+    )
 }
 
 fn accepted(outcome: FullJidDeliveryOutcome) -> bool {

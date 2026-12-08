@@ -15,7 +15,7 @@ use waddle_xmpp::mam::{ArchiveOrdinal, ArchivedMessage};
 
 use crate::ingress_uow::{
     ArchiveDispatchObligation, ArchiveDispatchRepository, DispatchReadiness, DispatchTarget,
-    IngressUowError, IngressUowTransaction,
+    IngressUowError, IngressUowTransaction, Settle,
 };
 use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;
 use crate::server::routes::interpret::effects::ExternalEffect;
@@ -241,6 +241,10 @@ async fn resource_ready_with_rechecks(
     }
 }
 
+/// How long a probe waits for the tenant's writer before it gives up and
+/// never runs: the lock bound its transaction was opened with.
+const PROBE_ACQUISITION: Duration = Duration::from_millis(100);
+
 /// One fresh transaction; callers own retry scheduling after it is released.
 pub(super) async fn resource_ready(
     uow: &IngressUnitOfWork,
@@ -249,12 +253,20 @@ pub(super) async fn resource_ready(
     resource: Option<&FullJid>,
     stream: Option<&waddle_xmpp::pending_delivery::SmSessionId>,
 ) -> Result<DispatchReadiness, IngressUowError> {
-    let mut tx = uow
-        .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
+    let (receipt, resource_owned, stream) = (receipt.clone(), resource.cloned(), stream.cloned());
+    let readiness = uow
+        .write_command(PROBE_ACQUISITION, move |write| {
+            Ok(Settle::Commit(
+                ArchiveDispatchRepository::readiness_in_write(
+                    write.transaction_mut(),
+                    key,
+                    &receipt,
+                    resource_owned.as_ref(),
+                    stream.as_ref(),
+                )?,
+            ))
+        })
         .await?;
-    let readiness =
-        ArchiveDispatchRepository::readiness(&mut tx, key, receipt, resource, stream).await?;
-    tx.commit().await?;
     #[cfg(test)]
     if matches!(&readiness, DispatchReadiness::Blocked(_)) {
         super::execute::test_hooks::after_blocked_dispatch(key, resource).await;
@@ -267,12 +279,13 @@ pub(super) async fn positions(
     key: MessageKey,
     receipt: &EffectReceiptKey,
 ) -> Result<Vec<waddle_xmpp::stream_management::ArchiveDispatchPosition>, IngressUowError> {
-    let mut tx = uow
-        .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-        .await?;
-    let positions = ArchiveDispatchRepository::positions(&mut tx, key, receipt).await?;
-    tx.commit().await?;
-    Ok(positions)
+    let receipt = receipt.clone();
+    uow.write_command(PROBE_ACQUISITION, move |write| {
+        Ok(Settle::Commit(
+            ArchiveDispatchRepository::positions_in_write(write.transaction_mut(), key, &receipt)?,
+        ))
+    })
+    .await
 }
 
 pub(super) async fn effect_ready(

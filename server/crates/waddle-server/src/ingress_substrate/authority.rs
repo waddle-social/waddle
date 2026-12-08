@@ -874,10 +874,11 @@ pub async fn receipts_complete(
     tx: &mut EnteredTransaction<'_>,
     key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
-    const SQLITE: &str = "SELECT NOT EXISTS (SELECT 1 FROM ingress_effect_intents i WHERE i.message_key = ? AND NOT EXISTS (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))";
-    let sql = { SQLITE };
     let mut rows = tx
-        .query(sql, crate::db_params![key.to_storage().to_string()])
+        .query(
+            RECEIPTS_COMPLETE_SQLITE,
+            crate::db_params![key.to_storage().to_string()],
+        )
         .await
         .map_err(discard_database_error)?;
     rows.next()
@@ -887,6 +888,23 @@ pub async fn receipts_complete(
         .get(0)
         .map_err(discard_database_error)
 }
+
+/// [`receipts_complete`] inside a synchronous write closure.
+pub(crate) fn receipts_complete_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: MessageKey,
+) -> Result<bool, IngressSubstrateError> {
+    tx.query_one(
+        RECEIPTS_COMPLETE_SQLITE,
+        crate::db_params![key.to_storage().to_string()],
+    )
+    .map_err(discard_database_error)?
+    .ok_or(IngressSubstrateError::InvalidStoredStream)?
+    .get(0)
+    .map_err(discard_database_error)
+}
+
+const RECEIPTS_COMPLETE_SQLITE: &str = "SELECT NOT EXISTS (SELECT 1 FROM ingress_effect_intents i WHERE i.message_key = ? AND NOT EXISTS (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))";
 
 /// The canonical lock makes envelope completion and concurrent retries atomic.
 pub(super) async fn complete_message_envelope(

@@ -7,7 +7,8 @@
 //! implement, then the lineage attestation for a durable database) and the
 //! same entry telemetry, but inside `Database::write`. The writer thread is
 //! therefore held only for the command's own statements and never across an
-//! await.
+//! await. [`IngressUnitOfWork::write_command_default`] is the counterpart of
+//! [`IngressUnitOfWork::begin`], which has no bound of its own.
 use std::future::Future;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -158,6 +159,56 @@ impl IngressUnitOfWork {
             + Send
             + 'static,
     {
+        self.run_write_command(site, Some(acquisition), command)
+            .await
+    }
+
+    /// The closure counterpart of [`Self::begin`]: [`Self::write_command`]
+    /// with the writer acquired as `begin` acquires it, by the database's own
+    /// default acquisition and with no bound of the caller's choosing.
+    #[track_caller]
+    pub fn write_command_default<T, F>(
+        &self,
+        command: F,
+    ) -> impl Future<Output = Result<T, IngressUowError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IngressWrite<'_, '_, '_>) -> Result<Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        self.write_command_default_at(TxSite::caller(), command)
+    }
+
+    /// [`Self::write_command_default`] for a call site captured by a wrapper.
+    pub async fn write_command_default_at<T, F>(
+        &self,
+        site: TxSite,
+        command: F,
+    ) -> Result<T, IngressUowError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IngressWrite<'_, '_, '_>) -> Result<Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        self.run_write_command(site, None, command).await
+    }
+
+    /// `acquisition` of `None` waits for the writer without a bound of its
+    /// own, as [`Self::begin`] does.
+    async fn run_write_command<T, F>(
+        &self,
+        site: TxSite,
+        acquisition: Option<Duration>,
+        command: F,
+    ) -> Result<T, IngressUowError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut IngressWrite<'_, '_, '_>) -> Result<Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
         let requested = Instant::now();
         // A private in-memory SQLite database is ephemeral by the server's own
         // lineage classification (nothing survives the process, so there is
@@ -195,22 +246,25 @@ impl IngressUnitOfWork {
             }
         });
         tokio::pin!(write);
-        let outcome = tokio::select! {
-            biased;
-            outcome = &mut write => outcome,
-            () = tokio::time::sleep(acquisition) => {
-                if state
-                    .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                {
-                    record_entry_outcome::<()>(
-                        requested,
-                        &Err(IngressEntryError::AcquisitionTimeout),
-                    );
-                    return Err(IngressUowError::Timeout);
+        let outcome = match acquisition {
+            Some(bound) => tokio::select! {
+                biased;
+                outcome = &mut write => outcome,
+                () = tokio::time::sleep(bound) => {
+                    if state
+                        .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        record_entry_outcome::<()>(
+                            requested,
+                            &Err(IngressEntryError::AcquisitionTimeout),
+                        );
+                        return Err(IngressUowError::Timeout);
+                    }
+                    write.await
                 }
-                write.await
-            }
+            },
+            None => write.await,
         };
         match outcome {
             Ok((value, recorded)) => {

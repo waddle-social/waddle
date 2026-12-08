@@ -187,6 +187,9 @@ impl DeliveryProgressRepository {
         Ok(no_transport_children_of(envelope))
     }
 
+    /// The awaited form, for a test that holds an awaited transaction;
+    /// production records through [`Self::record_in_write`].
+    #[cfg(test)]
     pub(crate) async fn record(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
@@ -197,23 +200,33 @@ impl DeliveryProgressRepository {
             return Ok(());
         }
         let transaction = tx.transaction_mut();
-        let sql = "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING";
         for recipient in recipients {
-            let params = crate::db_params![
-                message.to_storage().to_string(),
-                receipt.kind.to_storage(),
-                receipt.semantic_identity_hash.to_vec(),
-                recipient.to_string()
-            ];
-            {
-                transaction.execute(sql, params).await?;
-            }
+            transaction
+                .execute(RECORD_SQL, record_params(message, receipt, recipient))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::record`] inside a synchronous write closure.
+    pub(crate) fn record_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message: MessageKey,
+        receipt: &EffectReceiptKey,
+        recipients: &[FullJid],
+    ) -> Result<(), IngressUowError> {
+        for recipient in recipients {
+            tx.execute(RECORD_SQL, record_params(message, receipt, recipient))?;
         }
         Ok(())
     }
 
     /// Existing custody or policy resolution always wins. Never relabel a
     /// transport receipt when later evidence retires the original occupancy.
+    ///
+    /// The awaited form, for a test that holds an awaited transaction;
+    /// production records through [`Self::record_policy_discard_in_write`].
+    #[cfg(test)]
     pub(crate) async fn record_policy_discard(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
@@ -222,21 +235,60 @@ impl DeliveryProgressRepository {
         reason: DeliveryPolicyDiscardReason,
     ) -> Result<(), IngressUowError> {
         let transaction = tx.transaction_mut();
-        let sql = "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource, policy_discard_reason) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
         for recipient in recipients {
-            let params = crate::db_params![
-                message.to_storage().to_string(),
-                receipt.kind.to_storage(),
-                receipt.semantic_identity_hash.to_vec(),
-                recipient.to_string(),
-                reason.as_storage(),
-            ];
-            {
-                transaction.execute(sql, params).await?;
-            }
+            transaction
+                .execute(
+                    POLICY_DISCARD_SQL,
+                    policy_discard_params(message, receipt, recipient, reason),
+                )
+                .await?;
         }
         Ok(())
     }
+
+    /// [`Self::record_policy_discard`] inside a synchronous write closure.
+    pub(crate) fn record_policy_discard_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        message: MessageKey,
+        receipt: &EffectReceiptKey,
+        recipients: &[FullJid],
+        reason: DeliveryPolicyDiscardReason,
+    ) -> Result<(), IngressUowError> {
+        for recipient in recipients {
+            tx.execute(
+                POLICY_DISCARD_SQL,
+                policy_discard_params(message, receipt, recipient, reason),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+const RECORD_SQL: &str = "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING";
+const POLICY_DISCARD_SQL: &str = "INSERT INTO ingress_delivery_receipts (message_key, kind, semantic_identity_hash, resource, policy_discard_reason) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+
+fn record_params(
+    message: MessageKey,
+    receipt: &EffectReceiptKey,
+    recipient: &FullJid,
+) -> Vec<crate::db::Value> {
+    crate::db_params![
+        message.to_storage().to_string(),
+        receipt.kind.to_storage(),
+        receipt.semantic_identity_hash.to_vec(),
+        recipient.to_string()
+    ]
+}
+
+fn policy_discard_params(
+    message: MessageKey,
+    receipt: &EffectReceiptKey,
+    recipient: &FullJid,
+    reason: DeliveryPolicyDiscardReason,
+) -> Vec<crate::db::Value> {
+    let mut params = record_params(message, receipt, recipient);
+    params.push(reason.as_storage().into());
+    params
 }
 
 #[cfg(test)]
