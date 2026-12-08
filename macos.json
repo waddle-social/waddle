@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945485,
+    "build": 29945782,
     "version": "0.1.0",
-    "length": 55546130,
-    "edSignature": "bipGMwB/0FNFXU4y/tNPUBBKkVZgRldTitzNwL4MeSzG7MccMQcFzFfXchx4M+8i7/jvENZq9H0j4Fllbh10Bg==",
+    "length": 55786628,
+    "edSignature": "wkE/fNCBIpx5FDDYTbQDKdOOCEqm43FEc5Z3qkW0wRvm3V7GOo+GR5m7t2LvG0YiZramI4076IjEGms9c/KWCA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945485-ff61109/waddle-macos.dmg",
-    "notes": "feat(server): bind live calls to their durable SFU and drain replaced providers (#3425)",
-    "publishedAt": "2026-12-08T11:38:22.690Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945782-63c715e/waddle-macos.dmg",
+    "notes": "feat(apple/ui): show which thread holds an unread mention (#3554)",
+    "publishedAt": "2026-12-08T16:30:39.963Z"
   }
 }
