@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
+import { generatedTile } from "@/lib/generated-tile";
 import { computed, ref, useId, watch } from "vue";
 import { resolveActiveServer, serverDomainsOf } from "@/lib/servers-view-preference";
 import { useServersView } from "@/preferences/servers-view";
@@ -323,10 +324,29 @@ const viewRowClass = cx(rowClass, css({ color: "fg" }));
 // Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
 // Server, then space, then channel. The server is the strongest title; a space is a category title over its channels.
 const serverClass = css({ display: "flex", flexDirection: "column", gap: "0.5", marginTop: "5", _first: { marginTop: "1" } });
+// The tile a server or Space shows until it has an image of its own.
+const tileClass = css({
+  display: "inline-grid",
+  placeItems: "center",
+  flex: "none",
+  width: "20px",
+  height: "20px",
+  borderRadius: "6px",
+  font: "800 11px/1 {fonts.display}",
+  color: "var(--tile)",
+  bg: "color-mix(in srgb, var(--tile) 20%, transparent)",
+  "&[data-tint=action]": { "--tile": "{colors.action.text}" },
+  "&[data-tint=gold]": { "--tile": "{colors.gold}" },
+  "&[data-tint=live]": { "--tile": "{colors.live.text}" },
+  "&[data-tint=success]": { "--tile": "{colors.success}" },
+});
+const serverTileClass = css({ gridRow: "1 / span 2", width: "36px", height: "36px", borderRadius: "10px", fontSize: "16px" });
 const serverHeadClass = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: "0.5",
+  display: "grid",
+  gridTemplateColumns: "auto minmax(0, 1fr)",
+  columnGap: "2.5",
+  rowGap: "0.5",
+  alignItems: "center",
   padding: "{spacing.2.5} {spacing.3}",
   border: "1px solid {colors.border}",
   borderRadius: "control",
@@ -512,6 +532,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
       <p v-if="entries.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
       <section v-for="server in visibleServerGroups" :key="server.domain" :class="serverClass" :aria-label="server.domain">
       <div :class="serverHeadClass">
+        <span :class="cx(tileClass, serverTileClass)" :data-tint="generatedTile(serverName(server.domain) ?? server.domain).tint" aria-hidden="true">{{ generatedTile(serverName(server.domain) ?? server.domain).initial }}</span>
         <strong>{{ serverName(server.domain) ?? server.domain }}</strong>
         <small>{{ serverName(server.domain) ? server.domain : server.own ? "your server" : "remote" }}</small>
       </div>
@@ -527,6 +548,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             @click="toggleSpace(entry.id)"
           >
             <ChevronRight :class="chevronClass" :data-open="entry.open ? '' : undefined" aria-hidden="true" />
+            <span :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
             <span :class="spaceRuleClass" aria-hidden="true" />
             <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length }}</span>
