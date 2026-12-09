@@ -47,7 +47,7 @@ use crate::host_grant::{
     HOST_GRANT_POLICY_VERSION,
 };
 use waddle_db::settled::{write_committed, write_settled, Settle};
-use waddle_db::{db_params, Database, DatabaseError, Rows, Transaction, Value, WriteTransaction};
+use waddle_db::{db_params, Database, Rows, Value, WriteTransaction};
 use waddle_s2s::s2s::conn::AuthenticationStrength;
 use waddle_s2s::s2s::verify::TrustProfileKind;
 
@@ -252,54 +252,6 @@ struct Offer<'a> {
 /// subscription has no Space to be recorded in.
 fn admits_grant(grant: Option<SpaceSubscriptionGrant>) -> bool {
     grant.is_none()
-}
-
-/// Hold the exact publication version and current node policy through staging.
-pub(super) async fn hold_bookmark_delivery_version(
-    tx: &mut Transaction<'_>,
-    service: &BareJid,
-    node: &str,
-    version: &crate::host_grant::SpaceBookmarkVersion,
-    has_payload: bool,
-) -> Result<bool, DatabaseError> {
-    // Deletion takes an exclusive lock on this node. Read the tombstone
-    // in a fresh snapshot after the lock, including if deletion committed
-    // while this transaction was waiting.
-    let mut node_rows = tx
-        .query(
-            "SELECT 1 FROM pubsub_nodes WHERE owner_jid = ? AND node_name = ? FOR SHARE",
-            db_params![service.as_str(), node],
-        )
-        .await?;
-    let node_exists = node_rows.next().await?.is_some();
-    drop(node_rows);
-    if !node_exists {
-        return Ok(false);
-    }
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM host_grant_space_bookmark_versions v
-             JOIN host_grant_space_bindings b ON b.lifecycle_id = v.lifecycle_id
-             JOIN pubsub_nodes p ON p.owner_jid = b.service_jid AND p.node_name = b.space_node
-             WHERE b.service_jid = ? AND b.space_node = ?
-             AND b.authority_incarnation = v.authority_incarnation
-             AND NOT EXISTS (SELECT 1 FROM host_grant_space_deletions d WHERE d.lifecycle_id = b.lifecycle_id)
-             AND v.lifecycle_id = ? AND v.room_jid = ? AND v.authority_incarnation = ?
-             AND v.operation_token = ? AND v.present = (?::bigint <> 0)
-             AND (?::bigint = 0 OR p.deliver_payloads = 1) FOR SHARE OF v",
-            db_params![
-                service.as_str(),
-                node,
-                version.lifecycle.to_storage(),
-                version.room.as_str(),
-                version.incarnation.to_storage(),
-                version.operation.to_storage(),
-                version.present,
-                has_payload,
-            ],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
 }
 
 fn protected_subscription_still_allowed(

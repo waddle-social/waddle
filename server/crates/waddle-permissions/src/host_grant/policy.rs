@@ -24,7 +24,6 @@
 //!   contributes nothing: neither `moderate` nor the `read` and
 //!   `send_message` the table would derive from it.
 
-use super::issuance::SubjectHome;
 use super::model::RoomAffiliation;
 use super::principal::PrincipalWitness;
 
@@ -91,36 +90,4 @@ pub fn grant_allows(
 ) -> bool {
     recorded != RoomAffiliation::Outcast
         && affiliation_allows(honoured_affiliation(effective, witness), action)
-}
-
-/// The least an effective affiliation is honoured as for an account homed
-/// at `home` on any decision that honours its grants at all: as stored for
-/// a served account, and without privilege or moderation for a remote one,
-/// whose owner or admin grant is honoured only on some streams. A change
-/// that must never raise what admission honours compares under this
-/// floor, which does not depend on the S2S snapshot or on any stream.
-pub(crate) fn honoured_floor(effective: RoomAffiliation, home: SubjectHome) -> RoomAffiliation {
-    if home == SubjectHome::Remote && effective.confers_privilege_or_moderation() {
-        RoomAffiliation::None
-    } else {
-        effective
-    }
-}
-
-/// Whether an initiator whose honoured affiliation is `initiator` may
-/// change a subject's affiliation from `current` to `requested`.
-///
-/// Only an owner grants or removes owner and admin standing; an owner or an
-/// admin changes member, none and outcast standing of everyone else.
-pub(crate) fn initiator_may_change(
-    initiator: RoomAffiliation,
-    current: RoomAffiliation,
-    requested: RoomAffiliation,
-) -> bool {
-    let privileged = |affiliation: RoomAffiliation| affiliation.confers_privilege_or_moderation();
-    if privileged(current) || privileged(requested) {
-        initiator == RoomAffiliation::Owner
-    } else {
-        privileged(initiator)
-    }
 }

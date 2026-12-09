@@ -8,7 +8,6 @@ mod authz_schema_version;
 mod check;
 pub mod config;
 pub mod host_grant;
-pub mod local_space_subscriptions;
 pub mod s2s_spaces;
 mod schema;
 mod spicedb;
@@ -19,12 +18,10 @@ pub mod test_support;
 mod tuple;
 
 pub use actor::{
-    CheckPermission, ClearHostGrantWitnesses, DeleteTuple, EnsureAuthzCodecIncarnation,
-    EnsureSchema, ExclusiveRelationSwap, ForTenant, ListHostGrantWitnesses, ListRelations,
-    ListSubjects, LookupResources, LookupSubjects, ObserveHostGrantProjection, Permission,
-    PermissionActor, ReadHostGrantWitness, RecordAuthzSchemaVersion, ReplaceExclusiveRelation,
-    ReplaceHostGrantWitnesses, SwapExclusiveRelation, TakeOverHostGrantProjection,
-    WriteHostGrantProjection, WriteTuple,
+    CheckPermission, DeleteTuple, EnsureAuthzCodecIncarnation, EnsureSchema,
+    ExclusiveRelationSwap, ForTenant, ListRelations, ListSubjects, LookupResources,
+    LookupSubjects, Permission, PermissionActor, RecordAuthzSchemaVersion,
+    ReplaceExclusiveRelation, SwapExclusiveRelation, WriteTuple,
 };
 pub use authz_id::{
     decode_object, decode_subject, decode_tenant_scoped_id, encode_tenant_scoped_id, AuthzIdError,
@@ -126,21 +123,6 @@ pub enum PermissionError {
 
     #[error("Unsupported operation for '{0}' permission backend")]
     UnsupportedOperation(&'static str),
-
-    #[error("Host-grant projection refused: {0}")]
-    HostGrantProjection(#[from] host_grant::ProjectionRefusal),
-
-    /// The object belongs to a scope whose grants the host-grant authority
-    /// owns. Only its canonical operations change them.
-    #[error(
-        "the object belongs to an enrolled host-grant scope; legacy permission writes are refused"
-    )]
-    HostGrantScopeEnrolled,
-
-    /// Whether the object belongs to an enrolled scope could not be read, so
-    /// the legacy write is refused rather than risk writing into one.
-    #[error("the host-grant authority could not be read; the permission write is refused")]
-    HostGrantAuthorityUnavailable,
 
     /// A privileged or room-moderation relation was to be written for an
     /// account whose home is neither a domain this deployment serves nor a
