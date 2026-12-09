@@ -476,7 +476,7 @@ async fn verify_room_membership(
         // into the LiveKit token. `GetOccupantVoice` resolves role and
         // room moderation in one round-trip so the answer is a single
         // consistent snapshot.
-        Ok(Some(voice)) => match host_grant_call_participation(state, full_jid, room_jid).await {
+        Ok(Some(voice)) => match host_grant_call_participation(state, room_jid).await {
             Ok(()) => GateOutcome::Allow {
                 media_capabilities: Some(MediaCapabilities::from_muc_voice(voice)),
             },
@@ -546,10 +546,9 @@ struct HostGrantCallDenial {
 /// follow occupancy and voice only; they do not pass here.
 async fn host_grant_call_participation(
     state: &WebSocketState,
-    full_jid: &FullJid,
     room_jid: &BareJid,
 ) -> Result<(), HostGrantCallDenial> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
+    use crate::permissions::host_grant::RoomGate;
     match state
         .deps
         .app_state

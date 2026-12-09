@@ -72,8 +72,8 @@ enum Admission<'a> {
     /// A room's own result: durable authority is checked later, in
     /// `apply_durable`, after the room and sequence locks.
     RoomResult,
-    /// A remote occupant of a local room: the host-grant gate decides.
-    RemoteRoom(&'a RemoteOccupantPrincipal),
+    /// A remote occupant of a local room.
+    RemoteRoom,
     /// A remote sender's direct message to a local account.
     RemoteDirect {
         principal: &'a RemoteOccupantPrincipal,
@@ -139,7 +139,7 @@ fn plan_admission(
             && submission.sender.to_bare() == principal.account
             && matches!(&submission.target, NormalizedTarget::Bare(_)) =>
         {
-            Ok(Admission::RemoteRoom(principal))
+            Ok(Admission::RemoteRoom)
         }
         (
             IngressPrincipal::Remote(principal),
@@ -291,7 +291,7 @@ pub(crate) fn assert_admission_in_write(
         }
         Admission::RoomResult => Ok(()),
         // No scope is enrolled, so a room's own checks decide the rest.
-        Admission::RemoteRoom(_) => Ok(()),
+        Admission::RemoteRoom => Ok(()),
         Admission::RemoteDirect {
             principal,
             admission,

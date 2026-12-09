@@ -526,7 +526,6 @@ where
             muji_session_rooms: Default::default(),
             co_hosted: Default::default(),
         tenants: Default::default(),
-        local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {
                 app_state: Arc::clone(&app_state),
                 auth_state,

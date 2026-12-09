@@ -157,16 +157,13 @@ fn reflected_muji_entries<'a>(
     entries
 }
 
-/// Why a Muji update in a room an enrolled host-grant scope manages is
-/// refused: the sender's canonical grants do not allow `send_message`, or
-/// they cannot be read now. `None` when the update may proceed, which is
-/// always the case in a room no scope manages.
+/// Why a Muji update is refused: the gate cannot decide for the room now.
+/// `None` when the update may proceed.
 async fn host_grant_call_refusal(
     state: &WebSocketState,
     room_jid: &BareJid,
-    sender_jid: &FullJid,
 ) -> Option<xmpp_parsers::stanza_error::StanzaError> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
+    use crate::permissions::host_grant::RoomGate;
     use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
     match state
         .deps
@@ -279,7 +276,7 @@ pub(crate) async fn try_handle_muc_presence_update(
     // update. Leaving a call (an empty or absent Muji) is always accepted.
     // Both the local path and the relayed ordered delivery pass here.
     if !clears_muji_presence {
-        if let Some(error) = host_grant_call_refusal(state, room_jid, sender_jid).await {
+        if let Some(error) = host_grant_call_refusal(state, room_jid).await {
             return Some(vec![super::muc::build_muc_presence_error_xml(
                 room_jid, nick, sender_jid, error,
             )]);

@@ -10,9 +10,7 @@ use super::{
     Subject, SubjectType, WebSocketState, NODE_COMMANDS,
 };
 use crate::admin::channels::has_durable_group_dm_membership;
-use crate::permissions::host_grant::{
-    Enrollment, HostGrantGate, PrincipalEvidence, RoomGate,
-};
+use crate::permissions::host_grant::{Enrollment, HostGrantGate, RoomGate};
 use crate::permissions::ListSubjects;
 use crate::server::routes::websocket::handlers::tenant_stores;
 use crate::server::tenant_scope::TenantKey;
@@ -333,9 +331,8 @@ pub(super) async fn handle_disco_items_iq(
                     )];
                 }
             };
-            let requester = phase.bound_jid().map(|jid| jid.to_bare());
             let (items, omission) =
-                match muc_rooms_for_session(state, muc_domain, requester.as_ref()).await {
+                match muc_rooms_for_session(state, muc_domain).await {
                     Ok(listed) => listed,
                     Err(error) => {
                         warn!(error = %error, "Failed to list MUC rooms");
@@ -1389,7 +1386,6 @@ async fn rooms_listed_to(
 async fn muc_rooms_for_session(
     state: &WebSocketState,
     muc_domain: &str,
-    requester: Option<&BareJid>,
 ) -> Result<(Vec<DiscoItem>, Omission), RoomListingError> {
     let arrived = Instant::now();
     let candidates = state
@@ -1422,8 +1418,6 @@ async fn muc_rooms_for_session(
 pub(crate) async fn muc_rooms_for_remote(
     state: &WebSocketState,
     muc_domain: &str,
-    account: &BareJid,
-    evidence: &PrincipalEvidence,
     deadline: Instant,
 ) -> Result<(Vec<Item>, Omission), RoomListingError> {
     let read_by = deadline.min(Instant::now() + CANDIDATES_LIMIT);

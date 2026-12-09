@@ -10,7 +10,7 @@ use super::{
     internal_server_error_iq_error, iq_to_xml, is_muc_room_jid, item_not_found_iq_error, warn, Arc,
     BareJid, FullJid, GetSnapshot, Stanza, VCardStore, WebSocketState,
 };
-use crate::permissions::host_grant::{HostGrantAction, PrincipalEvidence};
+use crate::permissions::host_grant::PrincipalEvidence;
 use waddle_xmpp::muc::{build_config_change_message, MucConfigStatusCode};
 use waddle_xmpp::xep::xep0486::{parse_room_vcard, RoomAvatarUpdate};
 
@@ -103,7 +103,7 @@ pub(super) async fn handle_room_vcard_iq(
         )
         .build(),
     };
-    match super::muc_disco_info_for_remote(state, &disco, Some(sender), PrincipalEvidence::NoStream)
+    match super::muc_disco_info_for_remote(state, &disco, Some(sender))
         .await
     {
         Some(Ok(_)) => {}
@@ -144,7 +144,6 @@ pub(super) async fn handle_room_vcard_iq(
         sender,
         None,
         &PrincipalEvidence::NoStream,
-        HostGrantAction::Manage,
     )
     .await
     {

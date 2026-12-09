@@ -9,7 +9,7 @@ use super::{
     Deps, ForumAction, GetRoom, GetRoomSnapshot, Instrument, InterpretOutcome, Jid,
     MamArchivedMessage, Message, Object, ObjectType, OccupantSnapshot, OutboundEvent, Permission,
     RetractionKind, RichTargetSender, RoomContext, Stanza, Subject, ToElementString,
-    UuidV4Generator, WebSocketState, Xep0359StanzaId, XmppMessageType, DEPLOYMENT_SERVER_ID,
+    UuidV4Generator, Xep0359StanzaId, XmppMessageType, DEPLOYMENT_SERVER_ID,
 };
 
 use crate::ingress::RoomManifestSnapshot;
@@ -459,19 +459,6 @@ pub(super) async fn dispatch_to_room(
         );
     }
 
-    // XEP-0513 channel-wide mentions are a moderator's: in a room an
-    // enrolled host-grant scope manages, the sender's canonical grants
-    // decide (the `moderate` action), not the role the room actor mirrors.
-    // When the grants cannot be read the mention is not broadcast. A message
-    // without any channel mention has nothing to decide, and reads nothing.
-    let carries_channel_mention = waddle_xmpp::xep::extract_explicit_mentions(&prototype)
-        .is_some_and(|mentions| mentions.has_channel());
-    let channel_mention_decision = if carries_channel_mention {
-        host_grant_channel_mention(state, &room_jid, &sender_full).await
-    } else {
-        None
-    };
-
     // 8. Build context + run the rest of the chain (canonicalize,
     //    archive, inbox, reflect). Reuse the `gate_ctx` config — same
     //    snapshot, same id-gen.
@@ -500,7 +487,7 @@ pub(super) async fn dispatch_to_room(
         sender_nickname_generation: snapshot.sender_nickname_generation.unwrap_or(0),
         project_sender_inbox: true,
         synthetic_sender_authority: None,
-        channel_mention_decision,
+        channel_mention_decision: None,
         dispatch_timestamp,
     };
     let mut working = prototype;
@@ -910,23 +897,3 @@ async fn revised_archive_target(
     }
 }
 
-/// Whether `sender` may broadcast a channel-wide mention in `room`, when an
-/// enrolled host-grant scope manages the room: its canonical grants allow
-/// `moderate`. `None` for a room no scope manages, whose role check applies.
-async fn host_grant_channel_mention(
-    state: &WebSocketState,
-    room: &BareJid,
-    sender: &jid::FullJid,
-) -> Option<bool> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(room)
-        .await
-    {
-        RoomGate::Unmanaged => None,
-        RoomGate::Unavailable => Some(false),
-    }
-}

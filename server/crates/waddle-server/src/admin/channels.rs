@@ -29,7 +29,7 @@ use crate::server::routes::websocket::LeaveAskFailure;
 use crate::server::routes::websocket::LocalDepartureItem;
 use crate::server::routes::websocket::PendingLocalMucDepartures;
 use std::collections::{BTreeMap, BTreeSet};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use jid::{BareJid, FullJid};
@@ -686,7 +686,7 @@ async fn handle_list(ctx: CommandContext, state: Arc<AppState>) -> CommandResult
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_list(&state, &scope, &args, &ctx.from.to_bare()).await {
+    match run_list(&state, &scope, &args).await {
         Ok(result) => CommandResult::CompletedPage {
             session_id: None,
             form: build_list_form(&result),
@@ -1321,7 +1321,6 @@ async fn run_list(
     state: &AppState,
     scope: &TenantScope,
     args: &ChannelsListArgs,
-    caller: &BareJid,
 ) -> Result<ChannelsListResult, AdminErr> {
     let runtime = state
         .tenant_runtime_for_scope(scope)

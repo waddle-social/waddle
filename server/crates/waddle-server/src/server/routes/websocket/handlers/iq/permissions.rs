@@ -143,22 +143,12 @@ pub(crate) async fn managed_channel_permission_allowed(
     room_jid: &BareJid,
     permission: Permission,
 ) -> Result<bool, String> {
-    let Some(resolved) = principal else {
+    if principal.is_none() {
         return Ok(false);
-    };
+    }
     let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
         .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
     let channel_id = channel_id.as_str();
-    if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
-        &state.deps.app_state.host_grants,
-        &resolved.user_jid,
-        room_jid,
-        &permission,
-    )
-    .await?
-    {
-        return Ok(allowed);
-    }
     // The policy is the room's tenant's, not the caller's: an account of
     // another tenant is judged by the rules of the room it asks about.
     let rooms = state.deps.app_state.declared_rooms_for_room(room_jid);
@@ -549,17 +539,14 @@ pub(super) async fn delete_channel_parent_tuple(
     }
 }
 
-/// Whether `sender_jid` may perform `action` on `room_jid`: a room an
-/// enrolled host-grant scope manages is decided by the canonical grants
-/// alone (no room affiliation confers `manage` or `delete` there); any
-/// other room by the sender's honoured owner affiliation.
+/// Whether `sender_jid` may configure or destroy `room_jid`: decided by the
+/// sender's honoured owner affiliation.
 pub(super) async fn room_action_authorized(
     state: &WebSocketState,
     room_jid: &BareJid,
     sender_jid: &FullJid,
     session: Option<&Session>,
     evidence: &crate::permissions::host_grant::PrincipalEvidence,
-    action: crate::permissions::host_grant::HostGrantAction,
 ) -> Result<bool, XmppError> {
     use crate::permissions::host_grant::RoomGate;
     match state

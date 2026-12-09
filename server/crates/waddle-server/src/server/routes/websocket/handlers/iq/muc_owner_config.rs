@@ -611,10 +611,6 @@ fn declared_settings_changed(
 /// Why an owner's configuration change was not applied.
 #[derive(Debug)]
 pub(super) enum OwnerConfigError {
-    /// The room is one an enrolled host-grant scope manages, and its grants,
-    /// read again under the room's configuration lock, no longer let the
-    /// initiator configure it.
-    Forbidden,
     /// The room's configuration lock was not free within
     /// [`ROOM_CONFIG_LOCK_WAIT`].
     Busy,
@@ -639,7 +635,6 @@ pub(super) const BLANK_ROOM_SECRET_REFUSAL: &str = "A password-protected room ne
 impl std::fmt::Display for OwnerConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Forbidden => f.write_str("the initiator may no longer configure the room"),
             Self::Busy => f.write_str("the room's configuration lock is held"),
             Self::DeclaredRoom => f.write_str(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
             Self::BlankRoomSecret => f.write_str(BLANK_ROOM_SECRET_REFUSAL),

@@ -92,7 +92,7 @@ use crate::permissions::host_grant::{
     PrincipalEvidence, PrincipalWitness, RoomGate,
 };
 use crate::s2s::route::SpacePublication;
-use crate::s2s::route::{LocalSpaces, RemotePrincipal, SpaceOperation, SpaceReply, SpaceRequest};
+use crate::s2s::route::{LocalSpaces, SpaceOperation, SpaceReply, SpaceRequest};
 use crate::space_identity::SpaceNode;
 
 /// The most Spaces one `disco#items` answer lists to a remote asker.
@@ -631,12 +631,7 @@ async fn room_open(state: &WebSocketState, room: &BareJid) -> Option<bool> {
 /// and for a managed room only where its canonical grants admit the
 /// principal to view it on that evidence. `None` when that cannot be
 /// decided now; such a room is not told.
-async fn room_admits(
-    state: &WebSocketState,
-    room: &BareJid,
-    account: &BareJid,
-    evidence: &PrincipalEvidence,
-) -> Option<bool> {
+async fn room_admits(state: &WebSocketState, room: &BareJid) -> Option<bool> {
     match state
         .deps
         .app_state
@@ -649,18 +644,12 @@ async fn room_admits(
     }
 }
 
-/// Whether a remote principal `account`, deciding on `evidence`, may be
-/// told of `room` as a child of a Space: what the room's own host would
-/// tell it ([`room_open`] and [`room_admits`]). `None` when either cannot
-/// be told now.
-async fn room_visible(
-    state: &WebSocketState,
-    room: &BareJid,
-    account: &BareJid,
-    evidence: &PrincipalEvidence,
-) -> Option<bool> {
+/// Whether `room` may be told to a remote principal as a child of a Space:
+/// what the room's own host would tell it ([`room_open`] and
+/// [`room_admits`]). `None` when either cannot be told now.
+async fn room_visible(state: &WebSocketState, room: &BareJid) -> Option<bool> {
     match room_open(state, room).await {
-        Some(true) => room_admits(state, room, account, evidence).await,
+        Some(true) => room_admits(state, room).await,
         closed_or_unknown => closed_or_unknown,
     }
 }
@@ -755,7 +744,7 @@ impl Asked<'_> {
     /// that left it out tells no count.
     async fn child_visible(&self, id: &str, payload: Option<&Element>) -> Option<bool> {
         match bookmarked_room(self.state, id, payload) {
-            Some(room) => room_visible(self.state, &room, &self.account, &self.evidence).await,
+            Some(room) => room_visible(self.state, &room).await,
             None => Some(false),
         }
     }
@@ -1663,7 +1652,7 @@ pub(crate) async fn notify_remote_subscribers(
             && deliverable.contains(account)
             && subscriber_reads(state, service, &node, account, &evidence).await
             && match &room {
-                Some(room) => room_admits(state, room, account, &evidence).await == Some(true),
+                Some(room) => room_admits(state, room).await == Some(true),
                 None => true,
             }
             && route.space_event(
@@ -1748,7 +1737,7 @@ impl CoHostedAudience {
         let evidence = PrincipalEvidence::Stream(subscription.evidence);
         subscriber_reads(state, &self.service, &self.node, account, &evidence).await
             && match &self.room {
-                Some(room) => room_admits(state, room, account, &evidence).await == Some(true),
+                Some(room) => room_admits(state, room).await == Some(true),
                 None => true,
             }
     }

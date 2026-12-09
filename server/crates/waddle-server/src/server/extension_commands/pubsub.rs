@@ -125,16 +125,6 @@ pub(crate) async fn managed_channel_permission_allowed(
     let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
         .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
     let channel_id = channel_id.as_str();
-    if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
-        &app_state.host_grants,
-        &subject.id,
-        room_jid,
-        &permission,
-    )
-    .await?
-    {
-        return Ok(allowed);
-    }
     let rooms = app_state.declared_rooms_for_room(room_jid);
     let policy = server_policy_for_managed_channel(&rooms, channel_id, &permission);
     if policy == ManagedChannelServerPolicy::DeploymentOwnerOnly {

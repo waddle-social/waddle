@@ -1327,23 +1327,9 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             )]
             .into();
         };
-        // A room an enrolled host-grant scope manages is configured by the
-        // canonical grants' `manage` and destroyed by their `delete`, which
-        // no room affiliation confers: such a room ends only when its scope
-        // is retired. The room actor's affiliations decide nothing there.
-        let authorized = room_action_authorized(
-            state,
-            &room_jid,
-            sender_jid,
-            authenticated_session,
-            evidence,
-            if has_destroy {
-                crate::permissions::host_grant::HostGrantAction::Delete
-            } else {
-                crate::permissions::host_grant::HostGrantAction::Manage
-            },
-        )
-        .await;
+        let authorized =
+            room_action_authorized(state, &room_jid, sender_jid, authenticated_session, evidence)
+                .await;
         match authorized {
             Ok(true) => {}
             Ok(false) => {
@@ -1719,15 +1705,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         .await
         {
             Ok(batch) => batch,
-            Err(super::muc_owner_config::OwnerConfigError::Forbidden) => {
-                return vec![build_iq_error_xml_typed(
-                    id,
-                    response_from,
-                    response_to,
-                    forbidden_iq_error("Operation not permitted."),
-                )]
-                .into();
-            }
             Err(super::muc_owner_config::OwnerConfigError::DeclaredRoom) => {
                 return vec![build_iq_error_xml_typed(
                     id,
@@ -1857,7 +1834,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         // still name a revoked moderator.
         let moderates =
             {
-                use crate::permissions::host_grant::{HostGrantAction, RoomGate};
+                use crate::permissions::host_grant::RoomGate;
                 match state
                     .deps
                     .app_state

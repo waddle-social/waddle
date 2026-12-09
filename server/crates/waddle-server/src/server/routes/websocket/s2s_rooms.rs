@@ -96,9 +96,7 @@ use crate::ingress::{
     RemoteOccupantPrincipal,
 };
 use crate::notification_activity::NotificationPresenceShow;
-use crate::permissions::host_grant::{
-    HostGrantAction, PrincipalEvidence, RoomGate, StreamEvidence,
-};
+use crate::permissions::host_grant::{PrincipalEvidence, RoomGate, StreamEvidence};
 use crate::s2s::route::{
     LocalRooms, RemotePrincipal, RoomOperation, RoomPlacement, RoomReplies, RoomRequest, Seat,
     SeatChange, SeatEnd, SERVICE_LISTING_LIMIT,
@@ -783,7 +781,7 @@ impl Asked<'_> {
         }
         let requester = self.request.principal.full();
         let answered =
-            muc_disco_info_for_remote(self.state, iq, requester.as_ref(), self.evidence).await;
+            muc_disco_info_for_remote(self.state, iq, requester.as_ref()).await;
         let described = match answered {
             Some(Ok(Iq::Result {
                 payload: Some(payload),
@@ -851,8 +849,6 @@ impl Asked<'_> {
             let listed = muc_rooms_for_remote(
                 self.state,
                 tenant.services().muc.as_str(),
-                &self.account,
-                &self.evidence,
                 deadline,
             )
             .await;

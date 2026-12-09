@@ -38,7 +38,7 @@ pub(super) async fn handle_muc_self_ping_iq(
     // one error XEP-0410 has a client take no decision from, so nobody
     // leaves and rejoins a room over a database that did not answer.
     {
-        use crate::permissions::host_grant::{HostGrantAction, RoomGate};
+        use crate::permissions::host_grant::RoomGate;
         match state
             .deps
             .app_state

@@ -1940,7 +1940,6 @@ async fn create_websocket_state(
         muji_session_rooms: Default::default(),
         co_hosted: Default::default(),
         tenants: Default::default(),
-        local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
         deps: WebSocketDeps {
             app_state: state.clone(),
             auth_state: auth_state.clone(),

@@ -1471,7 +1471,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     );
                 };
 
-                let mut config = managed_channel
+                let config = managed_channel
                     .as_ref()
                     .map(XmppChannelRecord::room_config)
                     .unwrap_or_else(|| RoomConfig {

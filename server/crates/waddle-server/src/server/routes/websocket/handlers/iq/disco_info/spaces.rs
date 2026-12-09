@@ -5,12 +5,11 @@ use super::{
     spaces_service_bare_jid, spaces_service_features, warn, DiscoInfoRequest, DiscoInfoResponse,
     Feature, Identity, WebSocketState,
 };
-use crate::permissions::host_grant::ScopeKey;
 use crate::server::routes::websocket::frame::ResponseFrame;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use crate::space_identity::SpaceNode;
 use jid::FullJid;
-use xmpp_parsers::disco::{DiscoInfoQuery, DiscoInfoResult};
+use xmpp_parsers::disco::DiscoInfoQuery;
 use xmpp_parsers::iq::Iq;
 
 /// Guard an ordinary result against enrollment while its socket is waiting.
