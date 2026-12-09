@@ -5,7 +5,7 @@
 //! node; a room recreated at the same JID cannot read that data.
 use std::time::Duration;
 
-use jid::FullJid;
+use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -50,4 +50,17 @@ pub(super) async fn local_event_planning_access(
         affiliation: snapshot.room.affiliation(&requester.to_bare()),
         generation: EventPlanningGeneration(generation),
     })
+}
+
+/// `member`'s affiliation in the room `actor` runs.
+pub(super) async fn room_affiliation(
+    actor: &ActorRef<RoomActor>,
+    member: &BareJid,
+) -> Result<Affiliation, ()> {
+    let snapshot = actor
+        .ask(GetSnapshot)
+        .reply_timeout(OWNER_BUDGET)
+        .await
+        .map_err(|_| ())?;
+    Ok(snapshot.room.affiliation(member))
 }

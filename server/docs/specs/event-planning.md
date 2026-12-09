@@ -19,7 +19,11 @@ service; an event is one xCal item, published and retracted there (#2932).
   organiser and community owners may; anyone else gets `<forbidden/>`. The
   organiser check is made by the store in the transaction that writes the item.
   An owner's edit leaves the event with its organiser.
-- **Cancel.** A retract, for the organiser and community owners.
+- **Cancel.** A retract, for the organiser, community owners, and the owners
+  and admins of the room the event names (`<workspace room=…/>`, #3612). A
+  room's owners and admins cancel only; they do not edit. Naming a room gives
+  its owners and admins the right to cancel only that event, and only the
+  organiser or a community owner sets it.
 - **One item, one event.** Every `<uid/>` in a member's item must be the
   item id (a `<vevent/>` without one is read as the item id); otherwise the
   publish gets `<forbidden/>`. Clients store a new event under its own uid and
@@ -33,8 +37,9 @@ service; an event is one xCal item, published and retracted there (#2932).
   not written over the new event.
 - An event stored before organisers were recorded has no publisher, and only a
   community owner changes it.
-- A community owner is an account that may create Spaces on the server or
-  owns the node, as before.
+- A community owner is an account the admin console admits: a configured
+  administrator, or an account holding the Owner affiliation on any node of
+  the tenant's Spaces service (#3613).
 - Replies are separate items (`<uid>-rsvp-<localpart>`), each written by the
   attendee it names. Only that carve-out and community owners write an item
   with such an id, so an event cannot be stored where a reply would be read.
@@ -42,9 +47,8 @@ service; an event is one xCal item, published and retracted there (#2932).
 Clients decide only what to offer: New event to every member, Edit and Cancel
 to the organiser (`<organizer/>` against their own bare JID, without case) and
 to community owners (the admin-command probe they already use for the admin
-console). That probe also counts an account holding the Owner affiliation on
-any Spaces node, which this rule does not, so such an account can be offered
-Edit and Cancel and then refused.
+console, which ends in the same check as this rule), and Cancel alone to an
+owner or admin of the event's room, as the room's affiliation list names them.
 
 ## Transport and access
 

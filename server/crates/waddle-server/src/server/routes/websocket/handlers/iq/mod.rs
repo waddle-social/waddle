@@ -79,6 +79,7 @@ const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 mod administered_tenant;
 mod archive_inbox_upload;
 pub(crate) mod blocking;
+mod calendar_authority;
 mod caps_result;
 mod commands;
 mod community_items;
