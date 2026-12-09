@@ -1,9 +1,16 @@
 import CoreVideo
 import CryptoKit
 import LiveKit
+import SwiftUI
 import WaddleKit
 import XCTest
 @testable import Waddle
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// The media seam and its SDK compatibility. Room tests need the SFU
 /// named by `WADDLE_LIVEKIT_TEST_URL`; see the README for the local recipe.
@@ -374,6 +381,142 @@ final class LiveKitCallMediaTests: XCTestCase {
         XCTAssertNil(alice.dockCameraIdentities.remoteScreen)
         await alice.disconnect()
         await bob.disconnect()
+    }
+
+    /// Exercise both SDK reconnect paths against the SFU, including the
+    /// delegate events the media controller consumes and receiving media.
+    func testQuickAndFullReconnectRestoreThePublishedScreen() async throws {
+        let sfu = try testSFU()
+        let room = "waddle-test-\(UUID().uuidString)"
+        let alice = makeController()
+        let carol = makeController()
+        let bobJoin = sfu.join(room: room, identity: "bob@waddle.test/phone")
+        let (changes, observer) = RoomObserver.make()
+        let bob = Room(delegate: observer)
+        addTeardownBlock {
+            await bob.disconnect()
+            await carol.disconnect()
+            await alice.disconnect()
+        }
+        var starts = 0
+        var completions = 0
+        let events = Task {
+            for await change in changes {
+                switch change {
+                case .reconnecting: starts += 1
+                case .reconnected: completions += 1
+                default: break
+                }
+            }
+        }
+        defer {
+            events.cancel()
+            // The SDK keeps delegates weakly.
+            withExtendedLifetime(observer) {}
+        }
+
+        let none = CallMedia(audio: false, video: false)
+        try await alice.connect(
+            join: sfu.join(room: room, identity: "alice@waddle.test/mac"), media: none, iceServers: []
+        )
+        try await bob.connect(url: bobJoin.url, token: bobJoin.token)
+        let screen = await LocalVideoTrack.createBufferTrack(source: .screenShareVideo)
+        let frames = Task {
+            var shade: UInt8 = 0
+            while !Task.isCancelled {
+                var buffer: CVPixelBuffer?
+                CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, nil, &buffer)
+                if let buffer {
+                    CVPixelBufferLockBaseAddress(buffer, [])
+                    if let address = CVPixelBufferGetBaseAddress(buffer) {
+                        memset(address, Int32(shade), CVPixelBufferGetDataSize(buffer))
+                    }
+                    CVPixelBufferUnlockBaseAddress(buffer, [])
+                    (screen.capturer as? BufferCapturer)?.capture(buffer)
+                }
+                shade &+= 32
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        defer { frames.cancel() }
+        let publication = try await bob.localParticipant.publish(videoTrack: screen)
+        let originalPublication = publication.sid.stringValue
+        let originalParticipant = try XCTUnwrap(bob.localParticipant.sid?.stringValue)
+        try await until { alice.video(of: bobJoin.identity, source: .screen) != nil }
+
+        try await bob.debug_simulate(scenario: .quickReconnect)
+        try await until { starts == 1 && completions == 1 }
+        XCTAssertEqual(bob.connectionState, .connected)
+        XCTAssertEqual(bob.localParticipant.sid?.stringValue, originalParticipant)
+        XCTAssertEqual(bob.localParticipant.localVideoTracks.first { $0.source == .screenShareVideo }?.sid.stringValue, originalPublication)
+        try await until {
+            alice.participants.first { $0.identity == bobJoin.identity }?.screenPublicationID == originalPublication &&
+                alice.video(of: bobJoin.identity, source: .screen) != nil
+        }
+        try await assertReceivingScreen(from: bobJoin.identity, on: alice)
+
+        let carolJoin = sfu.join(room: room, identity: "carol@waddle.test/phone")
+        try await carol.connect(join: carolJoin, media: none, iceServers: [])
+        try await until { carol.participants.first { $0.identity == bobJoin.identity }?.screenPublicationID == originalPublication }
+        try await bob.debug_simulate(scenario: .fullReconnect)
+        try await until { starts == 2 && completions == 2 }
+        XCTAssertEqual(bob.connectionState, .connected)
+        try await until {
+            let restoredPublication = alice.participants.first { $0.identity == bobJoin.identity }?.screenPublicationID
+            return restoredPublication != nil &&
+                restoredPublication != originalPublication &&
+                carol.participants.first { $0.identity == bobJoin.identity }?.screenPublicationID == restoredPublication &&
+                carol.video(of: bobJoin.identity, source: .screen) != nil &&
+                alice.video(of: bobJoin.identity, source: .screen) != nil
+        }
+        try await assertReceivingScreen(from: bobJoin.identity, on: alice)
+        try await assertReceivingScreen(from: bobJoin.identity, on: carol)
+    }
+
+    /// Adaptive streaming only receives video with a laid-out renderer.
+    /// Host the actual receiving view and require fresh inbound RTP bytes.
+    private func assertReceivingScreen(from identity: String, on media: LiveKitCallMediaController) async throws {
+        let view = try XCTUnwrap(media.video(of: identity, source: .screen)).frame(width: 640, height: 360)
+        #if os(macOS)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 640, height: 360), styleMask: [.titled],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: view)
+        placeOffScreen(window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer {
+            window.contentViewController = nil
+            window.close()
+        }
+        #else
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        #endif
+
+        await media.setMeasuresVideo(true)
+        var firstBytes: UInt64?
+        var receiving = false
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !receiving, ContinuousClock.now < deadline {
+            let samples = await media.videoSamples()
+            if let bytes = samples.first(where: { $0.key == "\(identity):screen:received" })?.bytes {
+                if let firstBytes { receiving = bytes > firstBytes }
+                else { firstBytes = bytes }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        await media.setMeasuresVideo(false)
+        XCTAssertTrue(receiving, "screen RTP bytes must increase after reconnect")
     }
 
     private func until(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
