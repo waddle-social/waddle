@@ -3157,3 +3157,153 @@ async fn a_one_to_one_call_is_not_seat_counted_when_the_invite_moves_to_another_
         Ok(())
     );
 }
+
+/// A room at limit 2 with bob's admission holding one seat, for the seat a
+/// test gives alice. Returns what the test needs to ask for the last seat.
+async fn room_with_one_seat_left(
+    name: &str,
+) -> (CallBindingAuthority, CallBinding, AuthorizedParticipant) {
+    let db = Database::in_memory(name).await.expect("db");
+    let room_name = "room@muc.example.test";
+    let (descriptor, service) = provider("wss://provider.example.test/");
+    let authority = authority(
+        db,
+        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+    );
+    authority
+        .select_current(Some((&descriptor, service)), 10, 50)
+        .await
+        .expect("select");
+    let binding = authority
+        .bind_authorized(&call(room_name), 11)
+        .await
+        .expect("start");
+    let bob = member("bob@example.test", Some(room_name));
+    assert_eq!(
+        take_seat(&authority, &binding, 12, &[bob], Some(2)).await,
+        Ok(())
+    );
+    (
+        authority,
+        binding,
+        member("carol@example.test", Some(room_name)),
+    )
+}
+
+fn media(binding: &CallBinding, participant_sid: &str) -> ObservedCallSids {
+    ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(RoomSid::try_new("room-sid").expect("room SID")),
+        participant_sid: Some(ParticipantSid::try_new(participant_sid).expect("participant SID")),
+        media_generation: None,
+        observed_event_at: None,
+    }
+}
+
+/// A departure of the session a participant had before rejoining says
+/// nothing about the token they hold now.
+#[tokio::test]
+async fn a_late_departure_of_an_earlier_session_does_not_free_the_rejoining_participants_seat() {
+    let (authority, binding, carol) = room_with_one_seat_left("binding-seat-generation").await;
+    let room = binding.call_id.clone();
+    let mut alice = member("alice@example.test", Some("room@muc.example.test"));
+    alice.generation = Some(waddle_xmpp_core::OccupancySessionGeneration::mint());
+    let mut first_session = media(&binding, "alice-first-sid");
+    first_session.media_generation = alice.generation;
+    assert_eq!(
+        take_seat(&authority, &binding, 13, &[alice.clone()], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        authority
+            .observe_participant_joined(&room, binding.id, &alice.identity, &first_session, 14)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+
+    // Alice rejoins the room and is given a token for her new session; the
+    // old session's departure arrives afterwards.
+    alice.generation = Some(waddle_xmpp_core::OccupancySessionGeneration::mint());
+    assert_eq!(
+        take_seat(&authority, &binding, 15, &[alice.clone()], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        authority
+            .observe_participant_left(
+                &room,
+                binding.id,
+                &alice.identity,
+                &first_session,
+                16,
+                ParticipantLeaveReason::Left,
+            )
+            .await
+            .expect("earlier session leaves"),
+        ParticipantObservation::HistoricalDeparture
+    );
+
+    assert_eq!(
+        take_seat(&authority, &binding, 17, &[carol], Some(2)).await,
+        Err(CallsDenial::ParticipantLimit { limit: 2 })
+    );
+}
+
+/// A join receipt the server could not order is not an accepted join: it
+/// holds a seat for the pending window, not for the rest of the call.
+#[tokio::test]
+async fn an_unresolved_join_receipt_holds_a_seat_only_for_the_pending_window() {
+    let (authority, binding, carol) = room_with_one_seat_left("binding-seat-receipt").await;
+    let room = binding.call_id.clone();
+    let alice = member("alice@example.test", Some("room@muc.example.test"));
+    assert_eq!(
+        take_seat(&authority, &binding, 13, &[alice.clone()], Some(2)).await,
+        Ok(())
+    );
+    let (first, second) = (
+        media(&binding, "alice-first-sid"),
+        media(&binding, "alice-second-sid"),
+    );
+    assert_eq!(
+        authority
+            .observe_participant_joined(&room, binding.id, &alice.identity, &first, 14)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        authority
+            .observe_participant_joined(&room, binding.id, &alice.identity, &second, 15)
+            .await
+            .expect("unordered second join"),
+        ParticipantObservation::Ambiguous
+    );
+    authority
+        .observe_participant_left(
+            &room,
+            binding.id,
+            &alice.identity,
+            &first,
+            16,
+            ParticipantLeaveReason::Left,
+        )
+        .await
+        .expect("first session leaves");
+
+    let full = Err(CallsDenial::ParticipantLimit { limit: 2 });
+    // Bob renews his token so that his seat outlasts the receipt.
+    let bob = member("bob@example.test", Some("room@muc.example.test"));
+    assert_eq!(
+        take_seat(&authority, &binding, 60_000, &[bob], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        take_seat(&authority, &binding, 120_014, &[carol.clone()], Some(2)).await,
+        full
+    );
+    assert_eq!(
+        take_seat(&authority, &binding, 120_016, &[carol], Some(2)).await,
+        Ok(())
+    );
+}
