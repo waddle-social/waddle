@@ -1383,7 +1383,10 @@ async fn a_bound_call_keeps_its_provider_until_a_confirmed_end() {
     let original = refreshed;
     let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
     let token = router
-        .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&room, &identity),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("join");
     assert_eq!(token.url.as_str(), "wss://old.example.test/");
     let fresh = call("fresh@muc.example.test");
@@ -1393,7 +1396,10 @@ async fn a_bound_call_keeps_its_provider_until_a_confirmed_end() {
         .expect("new call");
     assert_eq!(
         router
-            .issue_join_token(&fresh, &identity, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&fresh, &identity),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("new token")
             .url
             .as_str(),
@@ -1459,7 +1465,10 @@ async fn rehydration_never_routes_an_unavailable_old_provider_to_the_new_one() {
     assert_eq!(recovered_router.binding_id(&room), Some(binding.id));
     let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
     assert!(recovered_router
-        .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&room, &identity),
+            MediaCapabilities::direct_call_peer()
+        )
         .is_err());
     assert!(recovered.bind_authorized(&room, 21).await.is_err());
     recovered
@@ -1484,7 +1493,10 @@ async fn rehydration_never_routes_an_unavailable_old_provider_to_the_new_one() {
     );
     assert_eq!(
         recovered_router
-            .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&room, &identity),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("join old")
             .url
             .as_str(),
@@ -1554,7 +1566,10 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
     let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
     assert_eq!(
         router_a
-            .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&room, &identity),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("join")
             .url
             .as_str(),
@@ -1713,7 +1728,10 @@ async fn disabling_a_provider_retains_only_incumbents_until_the_drain_cutoff() {
     let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
     assert_eq!(
         router
-            .issue_join_token(&room, &identity, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&room, &identity),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("join")
             .url
             .as_str(),

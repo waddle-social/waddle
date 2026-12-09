@@ -100,6 +100,7 @@ tracing-opentelemetry = { workspace = true }
 serde_json = { workspace = true }
 jsonwebtoken = { workspace = true }
 waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
+waddle-sfu = { path = "../waddle-sfu", features = ["test-support"] }
 mockito = "1.7"
 # RSA-2048 service-account keys for the FCM OAuth tests (already in the
 # tree as jsonwebtoken's `aws_lc_rs` backend).

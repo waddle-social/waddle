@@ -29,6 +29,11 @@ uuid = { workspace = true }
 waddle-xmpp-core = { path = "../waddle-xmpp-core" }
 zeroize = { workspace = true }
 
+[features]
+# Test-only constructors, such as an unchecked mint grant. Never enable from a
+# normal dependency: the release binary must not contain them.
+test-support = []
+
 [dev-dependencies]
 tokio = { workspace = true }
 
