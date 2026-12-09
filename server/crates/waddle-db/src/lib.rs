@@ -20,6 +20,7 @@ pub mod retirement;
 pub mod roster;
 pub mod s2s_accounts;
 pub mod schema;
+pub mod settled;
 pub mod telemetry;
 pub mod time;
 pub mod typed_entry;
