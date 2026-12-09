@@ -14,6 +14,13 @@ use waddle_tenancy::{TenantDb, TenantDbError, TenantDbOptions};
 
 type Outcome<T> = Result<T, TenantDbError>;
 
+/// Default options with a budget no test can exhaust (a panic's backtrace alone
+/// can take longer than the default 10 ms), so batch boundaries in these tests
+/// come from the cap, the queue and the message kinds only.
+fn base() -> TenantDbOptions {
+    TenantDbOptions::default().with_group_commit_budget(Duration::from_secs(60))
+}
+
 async fn open(dir: &TempDir, opts: TenantDbOptions) -> TenantDb {
     let db = TenantDb::open(dir.path().join("g.db"), opts)
         .await
@@ -28,6 +35,12 @@ async fn open(dir: &TempDir, opts: TenantDbOptions) -> TenantDb {
         .await
         .expect("create uniq");
     db
+}
+
+async fn open_existing(dir: &TempDir) -> TenantDb {
+    TenantDb::open(dir.path().join("g.db"), base())
+        .await
+        .expect("reopen")
 }
 
 /// A closure inserting `v` into `t`.
@@ -52,7 +65,7 @@ where
 {
     let db = db.clone();
     let handle = tokio::spawn(async move { db.transaction(f).await });
-    sleep(Duration::from_millis(20)).await;
+    sleep(Duration::from_millis(60)).await;
     handle
 }
 
@@ -82,7 +95,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queued_commands_commit_in_one_batch() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -110,7 +123,7 @@ async fn queued_commands_commit_in_one_batch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replies_wait_for_the_batch_commit() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let last_done = Arc::new(AtomicBool::new(false));
 
     let g = gate(&db).await;
@@ -137,7 +150,7 @@ async fn replies_wait_for_the_batch_commit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failing_and_panicking_members_are_isolated() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -188,7 +201,7 @@ async fn failing_and_panicking_members_are_isolated() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failing_first_member_does_not_fail_the_ones_behind_it() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -221,7 +234,7 @@ async fn a_failing_first_member_does_not_fail_the_ones_behind_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_batch_commit_fails_every_member_and_acknowledges_none() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -258,7 +271,7 @@ async fn a_failed_batch_commit_fails_every_member_and_acknowledges_none() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_cap_splits_a_queue_into_ordered_batches() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default().with_group_commit_max(4)).await;
+    let db = open(&dir, base().with_group_commit_max(4)).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -281,7 +294,7 @@ async fn the_cap_splits_a_queue_into_ordered_batches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cap_of_one_commits_every_command_alone() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default().with_group_commit_max(1)).await;
+    let db = open(&dir, base().with_group_commit_max(1)).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -304,7 +317,7 @@ async fn the_time_budget_stops_a_batch_early() {
     let dir = TempDir::new().expect("tmp");
     let db = open(
         &dir,
-        TenantDbOptions::default().with_group_commit_budget(Duration::from_millis(50)),
+        base().with_group_commit_budget(Duration::from_millis(50)),
     )
     .await;
     let before = db.tx_stats();
@@ -334,7 +347,7 @@ async fn the_time_budget_stops_a_batch_early() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_between_transactions_is_not_overtaken() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -373,7 +386,7 @@ async fn a_job_between_transactions_is_not_overtaken() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn members_may_use_their_own_savepoints() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -430,7 +443,7 @@ async fn members_may_use_their_own_savepoints() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schema_change_ends_the_batch_and_statement_caches_stay_correct() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     // Admit `SELECT *` into the writer's statement cache.
     for _ in 0..3 {
         db.transaction(|tx| {
@@ -489,7 +502,7 @@ async fn a_schema_change_ends_the_batch_and_statement_caches_stay_correct() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rolled_back_schema_change_leaves_the_batch_and_caches_sound() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     for _ in 0..3 {
         db.query("SELECT * FROM t", tenant_params![])
             .await
@@ -522,7 +535,7 @@ async fn a_rolled_back_schema_change_leaves_the_batch_and_caches_sound() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_closure_cannot_end_the_shared_transaction() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let before = db.tx_stats();
 
     let g = gate(&db).await;
@@ -582,7 +595,7 @@ async fn a_closure_cannot_end_the_shared_transaction() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_the_engine_ends_the_transaction_for_is_reported_to_all() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     db.execute("INSERT INTO uniq VALUES ('dup')", tenant_params![])
         .await
         .expect("seed");
@@ -619,7 +632,7 @@ async fn a_member_the_engine_ends_the_transaction_for_is_reported_to_all() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_caller_that_went_away_is_skipped() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let ran = Arc::new(AtomicU64::new(0));
 
     let g = gate(&db).await;
@@ -645,7 +658,7 @@ async fn a_caller_that_went_away_is_skipped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_commands_all_commit_exactly_once() {
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    let db = open(&dir, base()).await;
     let started = Instant::now();
     let mut handles = Vec::new();
     for i in 0..64_i64 {
@@ -671,4 +684,25 @@ async fn concurrent_commands_all_commit_exactly_once() {
     let stats = db.tx_stats();
     assert!(stats.commits <= 64, "{stats:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_queued_behind_a_batch_is_served_after_its_commit() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, base()).await;
+
+    let g = gate(&db).await;
+    let a = queue(&db, insert("a")).await;
+    let b = queue(&db, insert("b")).await;
+    let closer = db.clone();
+    let close = tokio::spawn(async move { closer.close().await });
+    sleep(Duration::from_millis(60)).await;
+    release(g).await;
+
+    a.await.expect("join").expect("a");
+    b.await.expect("join").expect("b");
+    close.await.expect("join").expect("close");
+
+    let reopened = open_existing(&dir).await;
+    assert_eq!(values(&reopened).await, strs(&["a", "b"]));
 }
