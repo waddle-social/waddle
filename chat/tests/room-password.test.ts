@@ -212,6 +212,16 @@ describe("password UI", () => {
     expect(open).toContain("Password (optional)");
     expect(open).toMatch(/aria-pressed="true"[^>]*>(?:(?!<\/button>)[\s\S])*Public/);
     expect(open).not.toMatch(/<details[^>]* open/);
+    expect(open).not.toContain("Custom:");
+    // A mixed configuration is neither choice and is named in one line.
+    const mixed = await render({ value: { is_public: true, members_only: true } });
+    expect(mixed).not.toContain('aria-pressed="true"');
+    expect(mixed).toContain("Custom: listed but members only.");
+    expect(await render({ value: { is_public: false, members_only: false } }))
+      .toContain("Custom: unlisted but open to anyone with the address.");
+    // Clicking a choice always writes both settings, also from a mix.
+    const source = readFileSync(new URL("../src/components/modals/RoomAccessFields.vue", import.meta.url), "utf8");
+    expect(source).not.toContain("if (next === access.value) return;");
   });
 
   test("the create and edit dialogs mount the access fields", () => {

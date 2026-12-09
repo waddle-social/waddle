@@ -35,7 +35,14 @@ import {
   formatFileSize,
   type PendingAttachment,
 } from "./composer-attachments";
-import { discardComposerDraft, stashComposerDraft, takeComposerDraft } from "./composer-drafts";
+import {
+  composerAccountKey,
+  composerDraftScope,
+  settleDetachedSend,
+  stashComposerDraft,
+  takeComposerDraft,
+  type ComposerSend,
+} from "./composer-drafts";
 import { MAX_FILE_UPLOAD_BYTES } from "@/lib/xmpp/file-upload";
 import { composerPlaceholder } from "./composer-placeholder";
 import { composerPopover, spin } from "./composer-classes";
@@ -135,8 +142,13 @@ const tiptapEditor = computed(() => {
   return e?.editor?.value ?? e?.editor ?? null;
 });
 
+// Drafts are kept per account: two accounts can show the same conversation key.
+const accountKey = inject(composerAccountKey, () => "");
+const draftScope = () => (props.draftScope ? composerDraftScope(accountKey(), props.draftScope) : null);
 // The draft kept for this conversation, if the composer was here before.
-let appliedScope = props.draftScope ?? null;
+let appliedScope = draftScope();
+/** Unmounted: sends still in flight settle into the kept draft. */
+let gone = false;
 const initialDraft = appliedScope ? takeComposerDraft(appliedScope) : null;
 const pendingAttachments = ref<PendingAttachment[]>(initialDraft?.attachments ?? []);
 /** Why the last picked, pasted or dropped files were not attached. */
@@ -203,7 +215,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (appliedScope) stashDraft(appliedScope);
   else revokeAttachments(pendingAttachments.value);
-  if (inFlight) revokeAttachments(inFlight.attachments);
+  gone = true;
 });
 
 const showForumTitleInput = computed(() => props.isForumChannel && !props.replyingTo);
@@ -306,8 +318,7 @@ async function sendDoc(doc: JSONContent) {
     // double-send them. They stay in flight until the send settles: a failed
     // upload or send puts them back instead of losing them.
     const files = attachments.map((a) => a.file);
-    settleSend(true);
-    inFlight = { scope: appliedScope, attachments };
+    const sent: ComposerSend = { scope: appliedScope, attachments };
     pendingAttachments.value = [];
     const prepared = await prepareComposerSendEvent({
       serialized,
@@ -322,7 +333,7 @@ async function sendDoc(doc: JSONContent) {
       prepared.references,
       prepared.files,
       prepared.linkPreview,
-      settleSend,
+      (ok) => settleSend(sent, ok),
     );
   } finally {
     isPreparingSend.value = false;
@@ -330,29 +341,11 @@ async function sendDoc(doc: JSONContent) {
   }
 }
 
-/** The attachments of the send that has not settled yet, and where it was sent. */
-let inFlight: { scope: string | null; attachments: PendingAttachment[] } | null = null;
-
-/** The send finished: release its attachments, or put them back if it failed. */
-function settleSend(ok: boolean) {
-  const sent = inFlight;
-  inFlight = null;
-  if (!sent) return;
-  if (ok) {
-    revokeAttachments(sent.attachments);
-    // Sent after the user moved on: the text kept for that conversation went out.
-    if (sent.scope && sent.scope !== appliedScope) discardComposerDraft(sent.scope);
-  } else if (sent.scope === appliedScope) {
-    pendingAttachments.value = [...sent.attachments, ...pendingAttachments.value];
-  } else if (sent.scope) {
-    const kept = takeComposerDraft(sent.scope);
-    stashComposerDraft(sent.scope, {
-      doc: kept?.doc ?? null,
-      attachments: [...sent.attachments, ...(kept?.attachments ?? [])],
-    });
-  } else {
-    revokeAttachments(sent.attachments);
-  }
+/** A send finished: release its attachments, or put them back if it failed. */
+function settleSend(sent: ComposerSend, ok: boolean) {
+  if (gone || sent.scope !== appliedScope) settleDetachedSend(sent, ok);
+  else if (ok) revokeAttachments(sent.attachments);
+  else pendingAttachments.value = [...sent.attachments, ...pendingAttachments.value];
 }
 
 /** Empty the editor after a built-in command that does not send a message. */
@@ -587,7 +580,7 @@ function onEditorPaste(event: ClipboardEvent): boolean {
 // Declared before the draft watcher below so the text is kept before a
 // draft reset from the new conversation could clear the editor.
 watch(
-  () => props.draftScope ?? null,
+  draftScope,
   (next, previous) => {
     if (previous) stashDraft(previous);
     else revokeAttachments(pendingAttachments.value);
@@ -606,7 +599,7 @@ watch(
   () => draft.value,
   (newVal) => {
     // The conversation is changing; the watcher above owns the editor.
-    if ((props.draftScope ?? null) !== appliedScope) return;
+    if (draftScope() !== appliedScope) return;
     if (newVal === "") clearAutocomplete();
     if (newVal === "" && editorRef.value && !editorRef.value.isEmpty()) {
       editorRef.value.clear();

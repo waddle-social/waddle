@@ -1,4 +1,6 @@
-import { type ComputedRef, onUnmounted, type Ref, watch } from "vue";
+import { type ComputedRef, nextTick, onUnmounted, type Ref, watch } from "vue";
+import { sessionAccountKey } from "@/accounts/session-scope";
+import { clearComposerDrafts } from "@/components/chat/composer-drafts";
 import type { useChannelMessages } from "@/channels/messages";
 import type { useChannelInbox } from "@/channels/inbox";
 import type { useDirectMessageConversations } from "@/dms/conversations";
@@ -445,6 +447,7 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
   }
 
   async function handleLogout() {
+    const accountKey = connectionStore.session ? sessionAccountKey(connectionStore.session) : null;
     clearPendingChannelRoomJidSelection();
     avatars.logout();
     displayNames.logout();
@@ -472,6 +475,10 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
     ui.showPinnedPanel.value = false;
     navigate({ id: "home" });
     await connectionStore.logout();
+    // After the composers unmounted (they keep their text on the way out),
+    // so the signed-out account's drafts and attachment previews are gone.
+    await nextTick();
+    if (accountKey !== null) clearComposerDrafts(accountKey);
   }
 
   // Watch for connection becoming ready (XmppProvider handles auth bootstrap)

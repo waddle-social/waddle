@@ -4,6 +4,7 @@ import { useEditor, EditorContent } from "@tiptap/vue-3";
 import type { JSONContent } from "@tiptap/core";
 import { css } from "styled-system/css";
 import { createChatEditorExtensions } from "@/lib/editor/chat-editor-extensions";
+import { declineEscape } from "@/lib/escape-key";
 
 const props = withDefaults(
   defineProps<{
@@ -58,10 +59,11 @@ const editor = useEditor({
   editorProps: {
     handleKeyDown: (_view, event) => {
       if (event.key === "Escape") {
-        // Returning true makes ProseMirror preventDefault the key, which
-        // tells the page-level Escape ladder it was used here.
-        if (props.escapeHandler) return props.escapeHandler();
-        emit("cancel");
+        // ProseMirror prevents the default of Escape either way, so an
+        // Escape with nothing to cancel is declined for the page-level
+        // Escape ladder, which then closes the open panel.
+        if (!props.escapeHandler) emit("cancel");
+        else if (!props.escapeHandler()) declineEscape(event);
         return true;
       }
       return false;

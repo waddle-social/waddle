@@ -1,6 +1,7 @@
 import { onMounted, onUnmounted, type Ref } from "vue";
 import { createKeystrok, type Keystrok } from "keystrok";
 import type { ChatShellState } from "@/shell/state";
+import { claimEscape, isEscapeUsed } from "@/lib/escape-key";
 import { pickRoomCycleTarget, type RoomCycleTarget } from "@/lib/room-cycle";
 import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
@@ -133,22 +134,21 @@ export function useChatKeyboard(deps: ChatKeyboardDeps) {
   function handleChatEscape(event: KeyboardEvent) {
     // Something under the caret already used this Escape (an autocomplete
     // list, a reply chip, an inline edit, the search field): one press, one step.
-    if (event.defaultPrevented) return;
+    if (isEscapeUsed(event)) return;
     // Don't intercept Escape when any dialog/drawer is open so they can close first.
     if (anyModalOpen(ui)) return;
     if (activeRightPanel.value === "extension" && activeExtensionRouteKey.value) {
       closeExtensionRoutePanel();
-      consumeKeystrokEvent(event);
-      return;
-    }
-    if (activeRightPanel.value === "pinned" && ui.showPinnedPanel.value) {
+    } else if (activeRightPanel.value === "pinned" && ui.showPinnedPanel.value) {
       closePinnedPanel();
-      consumeKeystrokEvent(event);
+    } else if (activeThreadStack.value.length > 0) {
+      activeThreadStack.value = activeThreadStack.value.slice(0, -1);
+      normalizeActiveRightPanel();
+    } else {
       return;
     }
-    if (activeThreadStack.value.length === 0) return;
-    activeThreadStack.value = activeThreadStack.value.slice(0, -1);
-    normalizeActiveRightPanel();
+    // A panel closed: whoever sees this Escape next finds it used.
+    claimEscape(event);
     consumeKeystrokEvent(event);
   }
 

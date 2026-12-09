@@ -2,7 +2,7 @@ import type { ComputedRef, Ref } from "vue";
 import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
 import type { ChatShellState } from "@/shell/state";
-import { navigate, type AdminPanel } from "@/router";
+import { appHistoryDepth, navigate, type AdminPanel } from "@/router";
 import { splitAccountPath } from "@/accounts/account-route";
 import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
@@ -185,11 +185,7 @@ export function usePageNavigation(deps: PageNavigationDeps) {
    * one when the app pushed this one, otherwise Home.
    */
   function goBack() {
-    // ponytail: an entry the app replaced on a cold load also carries the
-    // id, so Back can leave the app there; count pushes in the state if
-    // that ever matters.
-    const state = window.history.state as { waddleRouteId?: string } | null;
-    if (state?.waddleRouteId) {
+    if (appHistoryDepth() > 0) {
       cancelPendingRoute();
       window.history.back();
       return;

@@ -749,7 +749,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>
           <button
-            v-if="!entry.origin && canManage(entry.spaceId)"
+            v-if="!entry.origin && !!entry.spaceId && waddles.canManageChannels.value"
             type="button"
             :class="cx(iconbtn(), addRoomClass)"
             :aria-label="`Create a room in ${entry.name}`"
@@ -782,7 +782,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
           <p v-if="entry.rooms.length === 0 && entry.links.length === 0" :class="emptySpaceClass">
             No rooms yet.
             <button
-              v-if="!entry.origin && canManage(entry.spaceId)"
+              v-if="!entry.origin && !!entry.spaceId && waddles.canManageChannels.value"
               type="button"
               :class="emptySpaceActionClass"
               @click="openCreateChannelDialog(entry.spaceId)"

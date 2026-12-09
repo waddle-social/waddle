@@ -5,6 +5,8 @@ import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
+import { composerAccountKey } from "@/components/chat/composer-drafts";
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
 import { useStore } from "@nanostores/vue";
 import {
@@ -91,6 +93,7 @@ const controller = props.controller;
 // Room composers (main, thread, call chat) report their `@query` here so
 // people without room presence can be mentioned via the user directory.
 provide(mentionDirectoryKey, controller.mentionDirectory);
+provide(composerAccountKey, () => (connectionStore.session ? sessionAccountKey(connectionStore.session) : ""));
 // Media in messages from other servers waits for the user to load it.
 provide(remoteMediaPolicyKey, (message) => {
   const accountDomain = controller.selfDomain.value;

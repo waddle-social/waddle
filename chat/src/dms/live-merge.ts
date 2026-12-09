@@ -40,6 +40,11 @@ type UseDmLiveMergeDeps = {
   isPinnedAtEdge: Readonly<Ref<boolean>>;
   persistLastSeen: (peerJid: string, messageId: string) => void;
   isFeedVisible: (m: TimelineMessage) => boolean;
+  /**
+   * Returns true while a view covers the conversation: the arrival is not
+   * seen there, so it must not follow the edge or advance the last-seen marker.
+   */
+  takeHiddenArrival?: (message: TimelineMessage) => boolean;
 };
 
 // Divergences 4 + 5: primary-id + wire-alias resolution and the
@@ -155,6 +160,7 @@ export function useDmLiveMerge(deps: UseDmLiveMergeDeps) {
     const result = insertLiveMessage(messages.value, msg, pendingEchoClientIds, { conversationKind: "direct" });
     messages.value = result.messages;
     if (!result.appended) return;
+    if (deps.takeHiddenArrival?.(msg)) return;
     // Follow the edge only when the reader was already there: catch-up and
     // resume-buffer drains must not yank a scrolled-up reader. (Sends from
     // this tab pin when their optimistic row is inserted; the echo merges.)

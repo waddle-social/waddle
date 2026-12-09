@@ -368,6 +368,14 @@ describe("useMucSend unsent rows", () => {
     expect(h.draft.value).toBe("something else");
   });
 
+  test("a retry that is refused keeps the unsent row", async () => {
+    const sendGroupMessage = mock(async () => { throw new Error("offline"); });
+    const h = harness({ client: makeClient({ sendGroupMessage } as Partial<BrowserXmppClient>) });
+    failedRow(h);
+    expect(await h.send.retryFailedMessage("sid-failed")).toBe(false);
+    expect(h.messages.value.some((m) => m.id === "sid-failed" && m.body === "did not go out")).toBe(true);
+  });
+
   test("retrying a room message with markup does not clear the room draft", async () => {
     const h = harness({ draft: "something else" });
     failedRow(h, { deliveryStatus: "rejected", markup: [] });

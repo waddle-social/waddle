@@ -116,7 +116,7 @@ const room = (id: string, spaceId?: string) => ({
 });
 
 describe("useWaddleDirectory permission gates", () => {
-  test("creating rooms and spaces is offered to the owner of any space, whatever is selected", async () => {
+  test("a space owner is not offered room creation: the server grants it to its owner only", async () => {
     const w = makeDirectory({
       spaces: [{ id: "mine", name: "Mine", role: "owner" }, { id: "theirs", name: "Theirs", role: "member" }],
       rooms: [room("lobby", "theirs"), room("den", "mine")],
@@ -124,7 +124,8 @@ describe("useWaddleDirectory permission gates", () => {
     await w.loadStructure("lobby");
 
     expect(w.currentSpace.value?.id).toBe("theirs");
-    expect(w.canManageChannels.value).toBe(true);
+    expect(w.canManageChannels.value).toBe(false);
+    expect(w.creatableSpaces.value).toEqual([]);
     // The selected room is in someone else's space: nothing of it to manage.
     expect(w.canManageCurrentChannel.value).toBe(false);
     expect(w.canOpenRoomSettings.value).toBe(false);

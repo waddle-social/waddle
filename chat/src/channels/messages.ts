@@ -871,9 +871,15 @@ export function useChannelMessages(
       const requestId = paging.currentRequestId();
       const spaceId = activeSpaceId.value ?? "";
       const channelId = activeChannelId.value;
-      const pinned = await scrollToPinnedEdgeAndPin();
+      // Back from a view: messages that arrived behind it start at their
+      // divider and stay unread; otherwise the timeline opens at its edge.
+      // ponytail: a reader who had scrolled up lands at the edge again; keep
+      // the scroll offset per conversation if that should survive a view.
+      const unseen = firstUnseenId.value !== null;
+      if (unseen) await alignTimelineToPreference();
+      const aligned = unseen || await scrollToPinnedEdgeAndPin();
       if (
-        pinned &&
+        aligned &&
         requestId === paging.currentRequestId() &&
         (activeSpaceId.value ?? "") === spaceId &&
         activeChannelId.value === channelId &&
@@ -881,7 +887,7 @@ export function useChannelMessages(
       ) {
         paging.markInitialLatestPagePinned();
         const newest = [...messages.value].reverse().find(isFeedVisible);
-        if (channelId && newest) persistLastSeen(channelId, newest.id);
+        if (!unseen && channelId && newest) persistLastSeen(channelId, newest.id);
       }
     },
     { flush: "post" },
@@ -942,7 +948,7 @@ export function useChannelMessages(
     clearSearch,
     clearChannelActivity,
     scrollToPinnedEdge,
-    isPinnedAtEdge: pinnedEdgeScroller.isPinnedAtEdge,
+    isPinnedAtEdge: pinnedEdgeScroller.isShowingEdge,
     latestRemoteMessageId,
     lastMentionActivity,
     pendingNotificationActivities,

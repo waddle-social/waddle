@@ -3,11 +3,17 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { effectScope, nextTick, ref } from "vue";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
+import { readFileSync } from "node:fs";
 import {
+  clearComposerDrafts,
+  composerDraftScope,
   discardComposerDraft,
+  settleDetachedSend,
   stashComposerDraft,
   takeComposerDraft,
 } from "../src/components/chat/composer-drafts";
+import { getComposerEscapeAction } from "../src/lib/reply-ux";
+import { claimEscape, declineEscape, isEscapeUsed } from "../src/lib/escape-key";
 import type { PendingAttachment } from "../src/components/chat/composer-attachments";
 import { useJumpToLiveEdge } from "../src/ui/use-jump-to-live-edge";
 import type { TimelineMessage } from "../src/lib/chat-ui";
@@ -55,6 +61,94 @@ describe("composer drafts", () => {
     discardComposerDraft("room-a");
     expect(revoked).toEqual(["blob:a2", "blob:a1"]);
     expect(takeComposerDraft("room-a")).toBeNull();
+  });
+});
+
+describe("composer drafts: accounts and sends in flight", () => {
+  const revoked: string[] = [];
+  const realRevoke = URL.revokeObjectURL;
+  beforeEach(() => {
+    revoked.length = 0;
+    URL.revokeObjectURL = (url: string) => void revoked.push(url);
+  });
+  afterEach(() => {
+    URL.revokeObjectURL = realRevoke;
+  });
+  const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const composer = () => source("../src/components/chat/MessageComposer.vue");
+
+  test("two accounts in the same conversation keep separate drafts; sign-out drops one account's", () => {
+    const a = composerDraftScope("alice@one.example", "channels::general:");
+    const b = composerDraftScope("alice@two.example", "channels::general:");
+    expect(a).not.toBe(b);
+    stashComposerDraft(a, { doc: doc("from one"), attachments: [attachment("a1")] });
+    stashComposerDraft(b, { doc: doc("from two"), attachments: [attachment("b1")] });
+
+    clearComposerDrafts("alice@one.example");
+    expect(revoked).toEqual(["blob:a1"]);
+    expect(takeComposerDraft(a)).toBeNull();
+    expect(takeComposerDraft(b)?.doc).toEqual(doc("from two"));
+    // The composer builds its scope from the shell's account key, and sign-out clears it.
+    expect(composer()).toContain("composerDraftScope(accountKey(), props.draftScope)");
+    expect(source("../src/components/chat/ChatReadyShell.vue")).toContain("provide(composerAccountKey,");
+    expect(source("../src/shell/controllers/use-connection-lifecycle.ts")).toContain("clearComposerDrafts(accountKey)");
+  });
+
+  test("a send that succeeds after its composer left drops the text kept there", () => {
+    stashComposerDraft("room-a", { doc: doc("sent text"), attachments: [] });
+    settleDetachedSend({ scope: "room-a", attachments: [attachment("a1")] }, true);
+    expect(takeComposerDraft("room-a")).toBeNull();
+    expect(revoked).toEqual(["blob:a1"]);
+  });
+
+  test("a send that fails after its composer left keeps its text and gets its attachments back", () => {
+    stashComposerDraft("room-a", { doc: doc("try again"), attachments: [attachment("later")] });
+    settleDetachedSend({ scope: "room-a", attachments: [attachment("a1")] }, false);
+    // Nothing is released while it can still be restored.
+    expect(revoked).toEqual([]);
+    const kept = takeComposerDraft("room-a");
+    expect(kept?.doc).toEqual(doc("try again"));
+    expect(kept?.attachments.map((entry) => entry.id)).toEqual(["a1", "later"]);
+
+    // Without a scope there is nowhere to keep them.
+    settleDetachedSend({ scope: null, attachments: [attachment("a2")] }, false);
+    expect(revoked).toEqual(["blob:a2"]);
+  });
+
+  test("one send settling leaves another conversation's send in flight", () => {
+    const first = { scope: "room-a", attachments: [attachment("a1")] };
+    const second = { scope: "room-b", attachments: [attachment("b1")] };
+    settleDetachedSend(second, true);
+    expect(revoked).toEqual(["blob:b1"]);
+    settleDetachedSend(first, false);
+    expect(takeComposerDraft("room-a")?.attachments.map((entry) => entry.id)).toEqual(["a1"]);
+
+    // Each send carries its own record; unmounting only marks the composer gone.
+    expect(composer()).toContain("(ok) => settleSend(sent, ok)");
+    expect(composer()).toContain("if (gone || sent.scope !== appliedScope) settleDetachedSend(sent, ok);");
+    expect(composer()).not.toContain("inFlight");
+  });
+
+  test("Escape with nothing to cancel is left to the page, which closes the top panel or the search", () => {
+    const idle = { showMentions: false, showEmoji: false, showSlash: false, isReplyingTo: false };
+    expect(getComposerEscapeAction(idle)).toBe("none");
+    expect(getComposerEscapeAction({ ...idle, isReplyingTo: true })).toBe("cancel-reply");
+    // "none" returns false to the editor, which declines the key for the page.
+    expect(composer()).toMatch(/emit\("cancelReply"\);\s*return true;\s*\}\s*return false;\s*\}/);
+    expect(source("../src/components/chat/ChatEditor.vue")).toContain("else if (!props.escapeHandler()) declineEscape(event);");
+
+    // ProseMirror prevents the default of every Escape, so that alone says nothing.
+    const event = { defaultPrevented: true, preventDefault() {} } as unknown as Event;
+    expect(isEscapeUsed(event)).toBe(true);
+    declineEscape(event);
+    expect(isEscapeUsed(event)).toBe(false);
+    // The first layer that closes claims it: one press, one layer.
+    claimEscape(event);
+    expect(isEscapeUsed(event)).toBe(true);
+    expect(isEscapeUsed({ defaultPrevented: false } as Event)).toBe(false);
+
+    expect(source("../src/shell/controllers/use-chat-keyboard.ts")).toContain("if (isEscapeUsed(event)) return;");
+    expect(source("../src/components/chat/ContentArea.vue")).toContain('e.key === "Escape" && showSearch.value && !isEscapeUsed(e)');
   });
 });
 

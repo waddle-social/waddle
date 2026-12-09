@@ -161,10 +161,12 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).not.toContain("Hosted on");
   });
 
-  test("offers room creation only in spaces the account owns", async () => {
+  test("room creation follows the server's rule (its owner only), not a space role", async () => {
+    // The fixture directory reports the server owner (canManageChannels),
+    // who may create rooms in any space, theirs included.
     const html = await render();
     expect(html).toContain('aria-label="Create a room in Mine"');
-    expect(html).not.toContain('aria-label="Create a room in Theirs"');
+    expect(html).toContain('aria-label="Create a room in Theirs"');
   });
 
   test("a Space lists a room elsewhere you haven't joined as a lookup, not a room", async () => {

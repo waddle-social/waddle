@@ -203,22 +203,27 @@ export function useWaddleDirectory(
   );
 
   /**
-   * Whether the account may create rooms and spaces here: the server's
-   * owner, or the owner of any space. It does not depend on what is
-   * selected, so the server menu offers the same actions everywhere.
+   * Whether the account may create rooms here. The server grants room
+   * creation (`create_muc`) to its owner only, in or outside a space, so a
+   * space owner is not offered an action the server would refuse. It does
+   * not depend on what is selected.
    */
-  const canManageChannels = computed(() =>
-    homeHostsRooms.value && (
-      serverRole.value === "owner" ||
-      waddles.value.some((space) => space.role === "owner")
-    ),
-  );
+  const canManageChannels = computed(() => homeHostsRooms.value && serverRole.value === "owner");
 
   /** Whether the account may create rooms in one space, judged by that space's own role rather than the current one. */
   function canManageChannelsIn(spaceId: string): boolean {
     const role = waddles.value.find((space) => space.id === spaceId)?.role;
     return homeHostsRooms.value && (serverRole.value === "owner" || role === "owner");
   }
+
+  /**
+   * Whether the account may create spaces, and rooms outside any space: the
+   * server grants both (`create_space`, `create_muc`) to its owner only.
+   */
+  const canCreateSpaces = computed(() => homeHostsRooms.value && serverRole.value === "owner");
+
+  /** The spaces the create dialog offers: every space for the server owner, the only account that may create rooms. */
+  const creatableSpaces = computed(() => (canManageChannels.value ? sortedSpaces.value : []));
 
   /**
    * Whether the selected room is hosted by another server, as discovery
@@ -373,7 +378,11 @@ export function useWaddleDirectory(
   }
 
   function prepareCreateChannelForContext(spaceId: string | null = currentSpace.value?.id ?? null) {
-    createChannelForm.value = defaultCreateFormForContext(spaceId);
+    // Without a space to start from, an account that may not create a room
+    // outside one starts in the first space it may create rooms in.
+    createChannelForm.value = defaultCreateFormForContext(
+      spaceId ?? (canCreateSpaces.value ? null : creatableSpaces.value[0]?.id ?? null),
+    );
   }
 
   async function loadStructure(preferredChannelId?: string | null, opts?: LoadStructureOptions): Promise<string | null> {
@@ -1034,6 +1043,8 @@ export function useWaddleDirectory(
     canManageCommunity,
     canManageChannels,
     canManageChannelsIn,
+    canCreateSpaces,
+    creatableSpaces,
     homeHostsRooms,
     canManageCurrentChannel,
     canDeleteCurrentChannel,

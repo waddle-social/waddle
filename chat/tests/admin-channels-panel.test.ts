@@ -5,7 +5,7 @@
 
 import { describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { policyForRoomAccess, roomAccessOf, type RoomAccess } from "@/components/admin/channelAdmissionPolicy";
+import { customRoomAccessNote, policyForRoomAccess, roomAccessOf, type RoomAccess } from "@/components/admin/channelAdmissionPolicy";
 import { roleChangeConfirmation } from "@/components/admin/admin-classes";
 import type {
   WasmAdminChannelListEntry,
@@ -336,9 +336,13 @@ describe("ChannelsPanel source wiring — XEP visibility vs admission", () => {
     expect(policyForRoomAccess("private")).toEqual({ isPublic: false, membersOnly: true });
     expect(roomAccessOf({})).toBe("public");
     expect(roomAccessOf({ isPublic: true, membersOnly: false })).toBe("public");
-    // Members only, or not listed, reads as private.
-    expect(roomAccessOf({ isPublic: true, membersOnly: true })).toBe("private");
-    expect(roomAccessOf({ isPublic: false, membersOnly: false })).toBe("private");
+    expect(roomAccessOf({ isPublic: false, membersOnly: true })).toBe("private");
+    // A mix is neither choice, and says what it is.
+    expect(roomAccessOf({ isPublic: true, membersOnly: true })).toBeNull();
+    expect(roomAccessOf({ isPublic: false, membersOnly: false })).toBeNull();
+    expect(customRoomAccessNote({ membersOnly: true })).toBe("Custom: listed but members only.");
+    expect(customRoomAccessNote({ isPublic: false })).toBe("Custom: unlisted but open to anyone with the address.");
+    expect(customRoomAccessNote({ isPublic: false, membersOnly: true })).toBeNull();
   });
 
   test("create dialog sends both settings from the shared access fields", () => {

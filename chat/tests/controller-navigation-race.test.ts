@@ -11,7 +11,7 @@ import { useThreadPanels } from "../src/shell/controllers/use-thread-panels";
 import { useActiveConversation } from "../src/shell/controllers/use-active-conversation";
 import { useSendOrchestration } from "../src/shell/controllers/use-send-orchestration";
 import { useDirectMessageConversations } from "../src/dms/conversations";
-import { buildHref, matchLocation } from "../src/router";
+import { buildHref, matchLocation, navigate } from "../src/router";
 import type { UserSearchResult } from "../src/lib/chat-types";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
@@ -686,6 +686,15 @@ describe("a view opens over the conversation", () => {
       h.page.goBack();
       expect(back).toHaveBeenCalledTimes(1);
       expect(h.ui.activePage.value).toBe("chat");
+
+      // An entry the app only replaced (a cold load settling its URL) names
+      // a route but has nothing of the app's behind it either.
+      h.history.state = null;
+      navigate({ id: "threads" }, { replace: true });
+      expect(h.history.state).toEqual({ waddleRouteId: "threads", waddleDepth: 0 });
+      h.page.goBack();
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(h.ui.activePage.value).toBe("dashboard");
     } finally {
       window.history.back = original;
     }

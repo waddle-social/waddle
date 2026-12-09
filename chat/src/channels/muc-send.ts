@@ -302,7 +302,8 @@ export function useMucSend(deps: UseMucSendDeps) {
 
   /**
    * Send an unsent row's text again as a new message (same reply target and
-   * thread) and drop the old row. Not a composer send: the room draft stays.
+   * thread); the old row goes once the new one is out, so a refused retry
+   * loses nothing. Not a composer send: the room draft stays.
    */
   async function retryFailedMessage(messageId: string): Promise<boolean> {
     const message = unsentMessage(messageId);
@@ -313,8 +314,7 @@ export function useMucSend(deps: UseMucSendDeps) {
     const thread = message.threadId && message.threadId !== message.id
       ? { threadId: message.threadId, ...(message.parentThreadId ? { parentThreadId: message.parentThreadId } : {}) }
       : undefined;
-    discardFailedMessage(messageId);
-    return sendMessage(
+    const ok = await sendMessage(
       message.body,
       message.markup,
       message.references,
@@ -324,6 +324,8 @@ export function useMucSend(deps: UseMucSendDeps) {
       undefined,
       true,
     );
+    if (ok) discardFailedMessage(messageId);
+    return ok;
   }
 
   /** Resolves `true` once the correction was sent, `false` when it was refused. */

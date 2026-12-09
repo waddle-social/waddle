@@ -5,6 +5,7 @@ import { css } from "styled-system/css";
 import { option } from "styled-system/recipes";
 import { formClasses as f } from "@/components/modals/form-classes";
 import {
+  customRoomAccessNote,
   policyForRoomAccess,
   ROOM_ACCESS_OPTIONS,
   roomAccessOf,
@@ -31,10 +32,12 @@ const emit = defineEmits<{
   update: [patch: Partial<MucAccessFormData> & { remove_password?: boolean }];
 }>();
 
-const access = computed(() => roomAccessOf({ isPublic: props.value.is_public, membersOnly: props.value.members_only }));
+const policy = computed(() => ({ isPublic: props.value.is_public, membersOnly: props.value.members_only }));
+const access = computed(() => roomAccessOf(policy.value));
+const customNote = computed(() => customRoomAccessNote(policy.value));
 
+/** A click always sets both settings, so a custom mix becomes the choice made. */
 function setAccess(next: RoomAccess) {
-  if (next === access.value) return;
   const policy = policyForRoomAccess(next);
   emit("update", { is_public: policy.isPublic, members_only: policy.membersOnly });
 }
@@ -82,6 +85,7 @@ const badge = css({ margin: 0, font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts
         <span :class="f.caption">{{ item.hint }}</span>
       </button>
     </div>
+    <p v-if="customNote" :class="f.caption">{{ customNote }}</p>
   </div>
 
   <!-- A password is rare: it stays folded away unless the room has one. -->

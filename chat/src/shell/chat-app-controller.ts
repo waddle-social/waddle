@@ -171,6 +171,7 @@ export function useChatAppController() {
     ui.actionError,
     ui.clearActionError,
     dmConversations.activeConversationScope,
+    conversationOnScreen,
   );
 
   // --- Shared reactive state wired explicitly between the feature

@@ -227,6 +227,23 @@ describe("useChatSend.sendMessage — whose draft a send clears", () => {
   });
 });
 
+describe("useChatSend.retryFailedMessage", () => {
+  test("a retry that is refused keeps the unsent row", async () => {
+    const sendDirectMessage = mock(async () => { throw new Error("offline"); });
+    const h = harness({ client: makeClient({ sendDirectMessage } as Partial<BrowserXmppClient>) });
+    h.messages.value = [{
+      id: "failed-1",
+      author: "alice",
+      body: "did not go out",
+      createdAt: "2026-01-01T00:00:00Z",
+      isSelf: true,
+      deliveryStatus: "failed",
+    }];
+    expect(await h.send.retryFailedMessage("failed-1")).toBe(false);
+    expect(h.messages.value.some((m) => m.id === "failed-1")).toBe(true);
+  });
+});
+
 describe("useChatSend.sendMessage — guards", () => {
   test("empty body + no files: silent no-op", async () => {
     const h = harness({ draft: "   " });

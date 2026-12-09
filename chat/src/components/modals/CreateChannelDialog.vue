@@ -11,7 +11,7 @@ import type { CreateFormData, MucAccessFormData, MucSubtype } from "@/lib/chat-u
 
 const open = defineModel<boolean>("open", { required: true });
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   form: CreateFormData;
   isSubmitting: boolean;
   /** Why the last create failed. */
@@ -20,7 +20,12 @@ const props = defineProps<{
   spaces?: { node: string; name: string }[];
   /** The Space whose "+" opened the dialog: the room goes there, so no mode switch is offered. */
   defaultSpaceNode?: string | null;
-}>();
+  /**
+   * Whether the account may create a space, or a room outside any space
+   * (the server's owner). Without it only a room in one of `spaces` is offered.
+   */
+  canCreateSpace?: boolean;
+}>(), { canCreateSpace: true });
 
 const emit = defineEmits<{
   submit: [];
@@ -73,6 +78,7 @@ function setMucType(subtype: MucSubtype) {
 const isSubmitDisabled = computed(() => {
   if (props.isSubmitting) return true;
   const form = props.form;
+  if (!props.canCreateSpace && form.intent !== "space-muc") return true;
   if (form.intent === "space-muc") return !form.space_node.trim() || !form.name.trim();
   if (form.intent === "space-with-muc") return !form.space_name.trim() || !form.muc_name.trim();
   return !form.name.trim();
@@ -89,7 +95,7 @@ const isSubmitDisabled = computed(() => {
     </div>
 
     <div :class="dialogParts.body">
-      <div v-if="!defaultSpaceNode" :class="f.options" role="group" aria-label="What to create">
+      <div v-if="!defaultSpaceNode && canCreateSpace" :class="f.options" role="group" aria-label="What to create">
         <button type="button" :class="option()" :aria-pressed="!!roomForm" @click="selectMode('room')">
           <span :class="f.optionTitle"><Hash aria-hidden="true" />Room</span>
           <span :class="f.caption">A place to talk, on its own or in a space.</span>
@@ -127,7 +133,7 @@ const isSubmitDisabled = computed(() => {
           <AppSelect
             id="create-room-space"
             :model-value="roomForm.intent === 'space-muc' ? roomForm.space_node : ''"
-            :options="[{ value: '', label: 'No space' }, ...spaces.map((s) => ({ value: s.node, label: s.name }))]"
+            :options="[...(canCreateSpace ? [{ value: '', label: 'No space' }] : []), ...spaces.map((s) => ({ value: s.node, label: s.name }))]"
             :class="f.input"
             @update:model-value="setRoomSpace"
           />

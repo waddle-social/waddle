@@ -16,11 +16,23 @@ export const ROOM_ACCESS_OPTIONS: ReadonlyArray<{ value: RoomAccess; label: stri
 ];
 
 /**
- * How a room's settings read as that choice. A room that is members only, or
- * not listed, is private; unset settings are the server's default, public.
+ * How a room's settings read as that choice; unset settings are the server's
+ * default, public. `null` for a mix the choice cannot express (listed but
+ * members only, or unlisted but open), which `customRoomAccessNote` words.
  */
-export function roomAccessOf(policy: { isPublic?: boolean | null; membersOnly?: boolean | null }): RoomAccess {
-  return policy.membersOnly || policy.isPublic === false ? "private" : "public";
+export function roomAccessOf(policy: { isPublic?: boolean | null; membersOnly?: boolean | null }): RoomAccess | null {
+  const listed = policy.isPublic !== false;
+  const membersOnly = !!policy.membersOnly;
+  if (listed === membersOnly) return null;
+  return listed ? "public" : "private";
+}
+
+/** One line for a room whose settings are neither choice; `null` when they are one. */
+export function customRoomAccessNote(policy: { isPublic?: boolean | null; membersOnly?: boolean | null }): string | null {
+  if (roomAccessOf(policy)) return null;
+  return policy.membersOnly
+    ? "Custom: listed but members only."
+    : "Custom: unlisted but open to anyone with the address.";
 }
 
 /** The settings a choice stands for: public is listed and open, private is unlisted and members only. */

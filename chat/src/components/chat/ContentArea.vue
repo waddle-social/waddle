@@ -11,6 +11,7 @@ import { $pinnedStanzaIds } from "@/stores/pinned-messages";
 import { isForumChannel as detectForumChannel } from "@/lib/channel-types";
 import type { NotifySettingsStore } from "@/lib/notify-settings";
 import { getReplyJumpNotice, lastOwnEditableMessageId } from "@/lib/reply-ux";
+import { claimEscape, isEscapeUsed } from "@/lib/escape-key";
 import { callThreadAnchorReplyCount } from "@/lib/call-thread-anchor";
 import { activeCallChatThreadId } from "@/lib/calls/call-chat-composer";
 import { $callState } from "@/lib/calls/call-store";
@@ -721,13 +722,25 @@ function preventFileNavigation(e: DragEvent) {
   if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
 }
 
+// Ark menus and dialogs are mounted only while open.
+const OPEN_OVERLAY = "[aria-modal='true'], [role='menu'], [role='dialog'][data-state='open']";
+
 /**
  * Type to focus: a character typed with the focus on the page or in the
  * timeline goes to the composer, as in Slack and Discord. Not on touch, in
  * reaction mode, in a field, or under an open dialog or menu.
  */
 function onWindowKeydown(e: KeyboardEvent) {
-  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  // Escape nothing under the caret used (the composer declines it when it
+  // has nothing to cancel) closes the open search: one press, one layer.
+  if (e.key === "Escape" && showSearch.value && !isEscapeUsed(e) && !document.querySelector(OPEN_OVERLAY)) {
+    showSearch.value = false;
+    emit("clearSearch");
+    claimEscape(e);
+    return;
+  }
+  if (e.defaultPrevented) return;
   // Space scrolls the page and presses the focused button.
   if (e.key.length !== 1 || e.key === " ") return;
   if (prefersCoarsePointer() || props.reactionMode?.selectedMessageId) return;
@@ -735,8 +748,7 @@ function onWindowKeydown(e: KeyboardEvent) {
   const onPage = !active || active === document.body;
   if (!onPage && !messagesContainer.value?.contains(active)) return;
   if (active instanceof HTMLElement && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return;
-  // Ark menus and dialogs are mounted only while open.
-  if (document.querySelector("[aria-modal='true'], [role='menu'], [role='dialog'][data-state='open']")) return;
+  if (document.querySelector(OPEN_OVERLAY)) return;
   if (composerRef.value?.insertText(e.key)) e.preventDefault();
 }
 
