@@ -38,6 +38,13 @@ pub struct TxStats {
     pub slow_gaps: u64,
     /// Transactions rolled back by the idle timeout.
     pub idle_timeouts: u64,
+    /// `COMMIT`s the writer issued for batches of queued write commands
+    /// (successful or not).
+    pub commits: u64,
+    /// Commands whose closure ran inside those batches, failed ones included.
+    pub batch_members: u64,
+    /// The largest batch so far.
+    pub max_batch: u64,
 }
 
 /// Prepared-statement cache counters of one connection role, summed over the
@@ -97,6 +104,9 @@ impl RoleCounters {
 pub(crate) struct Stats {
     slow_gaps: AtomicU64,
     idle_timeouts: AtomicU64,
+    commits: AtomicU64,
+    batch_members: AtomicU64,
+    max_batch: AtomicU64,
     writer_cache: RoleCounters,
     reader_cache: RoleCounters,
     epoch_changes: AtomicU64,
@@ -109,6 +119,16 @@ impl Stats {
 
     pub(crate) fn idle_timeout(&self) {
         self.idle_timeouts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One write batch ended with `members` closures run; `committed` says
+    /// whether a `COMMIT` was issued for it.
+    pub(crate) fn batch(&self, members: u64, committed: bool) {
+        if committed {
+            self.commits.fetch_add(1, Ordering::Relaxed);
+        }
+        self.batch_members.fetch_add(members, Ordering::Relaxed);
+        self.max_batch.fetch_max(members, Ordering::Relaxed);
     }
 
     pub(crate) fn add_cache(&self, role: ConnRole, c: &Counts) {
@@ -138,6 +158,9 @@ impl Stats {
         TxStats {
             slow_gaps: self.slow_gaps.load(Ordering::Relaxed),
             idle_timeouts: self.idle_timeouts.load(Ordering::Relaxed),
+            commits: self.commits.load(Ordering::Relaxed),
+            batch_members: self.batch_members.load(Ordering::Relaxed),
+            max_batch: self.max_batch.load(Ordering::Relaxed),
         }
     }
 }
@@ -146,6 +169,28 @@ impl Stats {
 #[derive(Debug, Default)]
 pub(crate) struct Faults {
     pub(crate) drop_next_commit_reply: AtomicBool,
+    /// The next batch `COMMIT` is not issued: it fails as a refused commit
+    /// would, and the transaction is rolled back.
+    pub(crate) fail_next_batch_commit: AtomicBool,
+    /// The next execution of this batch-savepoint statement fails (0: none,
+    /// otherwise a [`SavepointStep`] code).
+    pub(crate) fail_next_savepoint_step: AtomicU8,
+    /// The injected savepoint failure also rolls the whole transaction back,
+    /// as an engine abort would.
+    pub(crate) savepoint_fault_ends_tx: AtomicBool,
+}
+
+/// The savepoint statements the writer issues around a batch member, for
+/// fault injection in tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavepointStep {
+    /// `SAVEPOINT` before a member's closure.
+    Open = 1,
+    /// `RELEASE` after a member's closure succeeded.
+    Release = 2,
+    /// `ROLLBACK TO` after a member's closure failed.
+    RollbackTo = 3,
 }
 
 const TIMED_OUT: u8 = 1;

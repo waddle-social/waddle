@@ -15,8 +15,8 @@ pub use quiesce::{
 };
 pub use spiffe_x509::{extract_spiffe_id_from_der, spiffe_matches_cell_role, SpiffeCertError};
 pub use tenant_db::{
-    build_template, provision_from_template, reentrancy_scope, set_tx_observer, ConnRole,
-    JobReport, OpenLimit, Row as TenantRow, StmtCacheReport, StmtCacheRoleStats, StmtCacheStats,
-    TenantDb, TenantDbError, TenantDbOptions, Tx as TenantTx, TxEnd, TxObserver, TxReport, TxSite,
-    Value as TenantValue,
+    build_template, provision_from_template, reentrancy_scope, set_tx_observer, BatchEnd,
+    BatchReport, ConnRole, JobReport, OpenLimit, Row as TenantRow, StmtCacheReport,
+    StmtCacheRoleStats, StmtCacheStats, TenantDb, TenantDbError, TenantDbOptions, Tx as TenantTx,
+    TxEnd, TxObserver, TxReport, TxSite, Value as TenantValue,
 };

@@ -53,6 +53,11 @@ pub enum DatabaseErrorKind {
     /// Lock contention or a write conflict; re-running the unit of work may
     /// succeed.
     Busy,
+    /// The write batch the unit of work ran in was rolled back before its
+    /// commit by another member's engine error. Nothing of it is durable, so
+    /// even a commit that was already requested did not happen; re-running is
+    /// safe.
+    RolledBack,
     /// Any other SQL or engine error.
     Sql,
     /// Not a statement failure (connection, lineage, ...).
@@ -65,6 +70,7 @@ impl DatabaseError {
         match self {
             Self::Tenant(T::Constraint(_)) => DatabaseErrorKind::Constraint,
             Self::Tenant(T::Busy(_) | T::Conflict(_)) => DatabaseErrorKind::Busy,
+            Self::Tenant(T::BatchRolledBack) => DatabaseErrorKind::RolledBack,
             Self::Tenant(T::Sql(_)) => DatabaseErrorKind::Sql,
             _ => DatabaseErrorKind::Other,
         }
@@ -320,6 +326,14 @@ impl Database {
     #[track_caller]
     pub fn begin(&self) -> impl Future<Output = Result<Transaction<'_>, DatabaseError>> + '_ {
         self.begin_at(TxSite::caller())
+    }
+
+    /// Fail the `COMMIT` of the next group commit on the writer (nothing it
+    /// holds becomes durable): the failure every command of that batch that
+    /// had succeeded receives.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn inject_fail_next_batch_commit(&self) {
+        self.db.inject_fail_next_batch_commit();
     }
 
     /// [`Database::begin`] for a call site captured by a wrapper.

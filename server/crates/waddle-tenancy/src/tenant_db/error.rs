@@ -66,6 +66,12 @@ pub enum TenantDbError {
     /// died or lost the reply). The data may or may not be durable.
     #[error("commit outcome unknown: the commit was sent but no reply arrived")]
     CommitOutcomeUnknown,
+    /// A member of a group commit was rolled back with the whole batch before
+    /// its `COMMIT`, because another member's statement made the engine abort
+    /// the shared transaction. Nothing of this command is durable and it never
+    /// failed on its own: running it again is safe.
+    #[error("the write batch was rolled back before its commit; the command can be retried")]
+    BatchRolledBack,
     /// A column read as the wrong type or out of range.
     #[error("row access: {0}")]
     RowAccess(String),
@@ -75,7 +81,10 @@ impl TenantDbError {
     /// True for errors where re-running the whole unit of work may succeed.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
-        matches!(self, Self::Busy(_) | Self::Conflict(_))
+        matches!(
+            self,
+            Self::Busy(_) | Self::Conflict(_) | Self::BatchRolledBack
+        )
     }
 
     pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
@@ -104,6 +113,43 @@ impl TenantDbError {
                     Self::Sql(msg)
                 }
             }
+        }
+    }
+}
+
+/// A copy for each member of a failed group commit. [`std::io::Error`] is not
+/// `Clone`, so an `Io` error is rebuilt from its kind and text.
+impl Clone for TenantDbError {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Busy(m) => Self::Busy(m.clone()),
+            Self::Conflict(m) => Self::Conflict(m.clone()),
+            Self::Constraint(m) => Self::Constraint(m.clone()),
+            Self::Sql(m) => Self::Sql(m.clone()),
+            Self::Io { context, source } => Self::Io {
+                context: context.clone(),
+                source: std::io::Error::new(source.kind(), source.to_string()),
+            },
+            Self::Closed => Self::Closed,
+            Self::TooManyOpen { max } => Self::TooManyOpen { max: *max },
+            Self::Panicked(m) => Self::Panicked(m.clone()),
+            Self::Poisoned(m) => Self::Poisoned(m.clone()),
+            Self::SchemaVersion {
+                path,
+                expected,
+                found,
+            } => Self::SchemaVersion {
+                path: path.clone(),
+                expected: *expected,
+                found: *found,
+            },
+            Self::TransactionEnded => Self::TransactionEnded,
+            Self::TransactionTimedOut => Self::TransactionTimedOut,
+            Self::TransactionCancelled => Self::TransactionCancelled,
+            Self::ReentrantTransaction => Self::ReentrantTransaction,
+            Self::CommitOutcomeUnknown => Self::CommitOutcomeUnknown,
+            Self::BatchRolledBack => Self::BatchRolledBack,
+            Self::RowAccess(m) => Self::RowAccess(m.clone()),
         }
     }
 }
