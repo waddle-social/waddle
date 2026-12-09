@@ -202,7 +202,10 @@ async fn autocommit_job_reports_wait_and_run_against_its_site() {
 async fn batched_members_report_per_member_and_one_batch() {
     install();
     let dir = TempDir::new().expect("tempdir");
-    let db = open(&dir, TenantDbOptions::default()).await;
+    // The first member is slow on purpose; a budget it cannot exhaust keeps
+    // the second in its batch.
+    let options = TenantDbOptions::default().with_group_commit_budget(Duration::from_secs(60));
+    let db = open(&dir, options).await;
     let batches_before = lock(&CAPTURE.batches).len();
 
     let gate = db.begin(TxMode::Write).await.expect("begin");
