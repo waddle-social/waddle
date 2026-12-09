@@ -149,6 +149,24 @@ export function useRoomSync(deps: RoomSyncDeps) {
     } = {},
   ) {
     xmppClient.value?.assertRoomIdAvailable?.(channelId);
+    // Clicking the room that is already on screen keeps it as it is, like
+    // Slack and Discord: no history reload, no scroll reset. Route-driven
+    // and automatic loads still run, so history retries keep working.
+    const surface = options.surface ?? "channels";
+    if (
+      !options.fromRoute &&
+      options.intent !== "automatic" &&
+      ui.activePage.value === "chat" &&
+      ui.activeCommunitySurface.value === null &&
+      activeExtensionRouteKey.value === null &&
+      ui.sidebarMode.value === surface &&
+      waddles.activeChannelId.value === channelId &&
+      (!options.roomJid ||
+        selectedChannelRoomJids.value[channelId] === barePeerJid(options.roomJid) ||
+        roomJidForChannelId(channelId) === barePeerJid(options.roomJid))
+    ) {
+      return;
+    }
     // An explicit JID is an observation, not permission to overwrite an ID.
     if (options.roomJid) xmppClient.value?.rememberRoomJidForChannel(channelId, barePeerJid(options.roomJid));
     if (options.intent !== "automatic" && !options.fromRoute) cancelPendingRoute();
