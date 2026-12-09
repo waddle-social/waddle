@@ -5,6 +5,7 @@ import { CalendarDays, Check, ExternalLink, MessageSquare, Pin, Plus, RefreshCw,
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { MemberSummary } from "@/lib/chat-types";
 import { barePeerJid } from "@/lib/xmpp/jid";
+import { personLabel } from "@/lib/display-names";
 import { eventPlanningCalendar, formatPlanningAmount, parsePlanningAmount, newPlanningItem, planningInstant, planningLocal, safePlanningUrl, type AttendanceStatus, type PlanningItem, type PlanningKind } from "@/lib/xmpp/event-planning";
 import { css, cx } from "styled-system/css";
 import { btn, input, kicker } from "styled-system/recipes";
@@ -40,6 +41,14 @@ const NOTIFICATION_OPTIONS = [
   { value: "on-mention", label: "Mentions only" },
   { value: "never", label: "Muted" },
 ] as const;
+const RSVP_OPTIONS = [
+  { value: "going", label: "Going" },
+  { value: "interested", label: "Maybe" },
+  { value: "declined", label: "Can't" },
+] as const satisfies readonly { value: AttendanceStatus; label: string }[];
+function rsvpLabel(status: AttendanceStatus | null | undefined): string {
+  return RSVP_OPTIONS.find((option) => option.value === status)?.label ?? "";
+}
 const STATUS_OPTIONS = [
   { value: "proposed", label: "Proposed" },
   { value: "confirmed", label: "Confirmed" },
@@ -236,7 +245,7 @@ async function invite() {
     await client.setEventRoomAffiliation(room, jid, inviteRole.value);
     if (client !== props.client || room !== selectedRoom.value || destroyed) return;
     members.value = [...members.value.filter((member) => member.jid !== jid), { jid, username: jid.split("@")[0]!, affiliation: inviteRole.value, joined_at: "" }];
-    const invitation = `${metadata.value?.title || "Waddle event"}: you have been invited to plan this event. Open Events in Waddle and enter ${room}. Conversation: xmpp:${room}?join`;
+    const invitation = `${metadata.value?.title || "Waddle event"}: you have been invited to plan this event. Open Calendar in Waddle and enter ${room}. Conversation: xmpp:${room}?join`;
     const sent = await client.sendDirectMessage(jid, invitation);
     inviteJid.value = "";
     if (!sent || sent.state === "rejected") throw new Error("Membership was granted, but the invitation message could not be sent. Share the event address with this person.");
@@ -293,17 +302,17 @@ onUnmounted(() => { destroyed = true; request++; if (refreshTimer) clearInterval
       <div><p :class="kicker()">Plan together</p><h2 :class="ui.title">Events &amp; trips</h2></div>
       <div :class="ui.row">
         <button :class="buttonClass" type="button" :disabled="busy || loading" @click="discover(); refresh()"><RefreshCw :size="16" aria-hidden="true" /> Refresh</button>
-        <button v-if="client" :class="primaryClass" type="button" :disabled="busy" @click="creating = !creating; editor = null"><Plus :size="16" aria-hidden="true" /> Plan an event</button>
+        <button v-if="client" :class="buttonClass" type="button" :disabled="busy" @click="creating = !creating; editor = null"><Plus :size="16" aria-hidden="true" /> Plan an event</button>
       </div>
     </div>
-    <p :class="ui.subtitle">A private space for conversations, useful links, plans and decisions. Only invited members can read the planning space.</p>
+    <p :class="ui.subtitle">A private room for conversations, useful links, plans and decisions. Only invited members can read the planning room.</p>
     <p v-if="error" role="alert" :class="ui.error">{{ error }}</p>
     <form v-if="creating" :class="ui.form" @submit.prevent="createEvent">
       <label :class="ui.field">Event title<input v-model="createName" :class="inputClass" placeholder="Waddle maintainers in London" required maxlength="200" /></label>
       <p :class="ui.subtitle">Dates and venues can be decided later. This event is private and excluded from the public calendar feed.</p>
-      <div :class="ui.row"><button :class="primaryClass" :disabled="busy || !createName.trim()" type="submit">{{ busy ? 'Creating…' : 'Create planning space' }}</button><button :class="buttonClass" type="button" @click="creating = false">Cancel</button></div>
+      <div :class="ui.row"><button :class="primaryClass" :disabled="busy || !createName.trim()" type="submit">{{ busy ? 'Creating…' : 'Create planning room' }}</button><button :class="buttonClass" type="button" @click="creating = false">Cancel</button></div>
     </form>
-    <div v-if="rooms.length" :class="ui.row" aria-label="Your event planning spaces">
+    <div v-if="rooms.length" :class="ui.row" aria-label="Your event planning rooms">
       <button v-for="room in rooms" :key="room.jid" :class="cx(buttonClass, selectedRoom === room.jid && ui.selected)" :aria-pressed="selectedRoom === room.jid" :disabled="busy" type="button" @click="selectRoom(room.jid)"><CalendarDays :size="16" aria-hidden="true" />{{ room.name }}</button>
     </div>
     <details v-if="client"><summary>Open an invited event</summary><form :class="ui.row" @submit.prevent="selectRoom(roomInput)"><label :class="ui.field">Event address<input v-model="roomInput" :class="inputClass" placeholder="event-…@muc.example.com" required /></label><button type="submit" :class="buttonClass" :disabled="busy">Open</button></form></details>
@@ -311,7 +320,7 @@ onUnmounted(() => { destroyed = true; request++; if (refreshTimer) clearInterval
     <template v-if="selectedRoom && !loading">
       <div :class="ui.between">
         <div><h3 :class="ui.title">{{ metadata?.title || rooms.find(room => room.jid === selectedRoom)?.name || 'Event planning' }}</h3><p :class="ui.subtitle">{{ selectedRoom }}</p></div>
-        <div :class="ui.row"><button :class="primaryClass" type="button" @click="openConversation"><MessageSquare :size="16" aria-hidden="true" /> Conversation</button><button :class="buttonClass" type="button" @click="rememberRoom">Save event</button><button :class="buttonClass" type="button" @click="exportCalendar">Export calendar</button></div>
+        <div :class="ui.row"><button :class="primaryClass" type="button" @click="openConversation"><MessageSquare :size="16" aria-hidden="true" /> Conversation</button><button :class="buttonClass" type="button" @click="rememberRoom">Keep in my list</button><button :class="buttonClass" type="button" @click="exportCalendar">Export calendar</button></div>
       </div>
       <nav :class="ui.tabs" aria-label="Event sections"><button v-for="tab in tabs" :key="tab.id" :class="cx(buttonClass, activeTab === tab.id && ui.selected)" :aria-pressed="activeTab === tab.id" type="button" @click="activeTab = tab.id; editor = null">{{ tab.label }}</button></nav>
       <div v-if="activeTab === 'overview'" :class="ui.list">
@@ -322,15 +331,15 @@ onUnmounted(() => { destroyed = true; request++; if (refreshTimer) clearInterval
           <div :class="ui.row"><button v-if="canOrganise" type="button" :class="buttonClass" @click="startEdit(metadata)">Edit event details</button><button v-if="canOrganise" type="button" :class="buttonClass" :disabled="busy" @click="mutate(() => publish({ ...metadata!, status: 'cancelled' }))">Cancel event</button></div>
         </template>
         <button v-if="!metadata && canOrganise" type="button" :class="primaryClass" @click="startEdit(newPlanningItem('event', rooms.find(room => room.jid === selectedRoom)?.name || 'Event planning', 'event'))">Add event details</button>
-        <div :class="ui.row" aria-label="Your attendance"><span>Are you coming?</span><button v-for="status in (['interested', 'going', 'declined'] as const)" :key="status" type="button" :class="buttonClass" :disabled="busy" :aria-pressed="myAttendance === status" @click="rsvp(status)">{{ status }}</button></div>
-        <p :class="ui.subtitle">{{ attendance.filter(item => item.attendance === 'going').length }} going · {{ attendance.filter(item => item.attendance === 'interested').length }} interested</p>
+        <div :class="ui.row" aria-label="Your attendance"><span>Are you coming?</span><button v-for="option in RSVP_OPTIONS" :key="option.value" type="button" :class="buttonClass" :disabled="busy" :aria-pressed="myAttendance === option.value" @click="rsvp(option.value)">{{ option.label }}</button></div>
+        <p :class="ui.subtitle">{{ attendance.filter(item => item.attendance === 'going').length }} going · {{ attendance.filter(item => item.attendance === 'interested').length }} maybe</p>
         <p :class="ui.subtitle">Use the conversation for replies, mentions, files and photos. Pin decisions and plans below so everyone can find them.</p>
         <h4 v-if="visibleItems.length" :class="kicker()">Pinned for everyone</h4>
       </div>
       <div v-if="activeTab === 'people'" :class="ui.list">
         <form v-if="canOrganise" :class="ui.form" @submit.prevent="invite"><h4>Invite a member or co-organiser</h4><div :class="ui.grid"><label :class="ui.field">Waddle address<input v-model="inviteJid" :class="inputClass" type="text" placeholder="name@example.com" required /></label><label :class="ui.field">Role<AppSelect v-model="inviteRole" :options="INVITE_ROLE_OPTIONS" :class="inputClass" aria-label="Role" /></label></div><button type="submit" :class="primaryClass" :disabled="busy || !inviteJid.trim()"><Users :size="16" aria-hidden="true" /> Grant access and send invitation</button></form>
-        <div v-for="member in members" :key="member.jid" :class="ui.card"><div :class="ui.between"><span>{{ member.jid }} · {{ member.affiliation }}</span><button v-if="canOrganise && member.jid !== self && member.affiliation !== 'owner'" type="button" :class="buttonClass" :disabled="busy" @click="mutate(async () => { await client!.setEventRoomAffiliation(selectedRoom!, member.jid, 'none'); members = members.filter(person => person.jid !== member.jid); })">Remove access</button></div><span :class="ui.subtitle">{{ attendance.find(item => item.author === member.jid)?.attendance || 'Invited · no response yet' }}</span></div>
-        <div v-for="person in attendance.filter(person => !members.some(member => member.jid === person.author))" :key="person.id" :class="ui.card">{{ person.author }} · {{ person.attendance }}</div>
+        <div v-for="member in members" :key="member.jid" :class="ui.card"><div :class="ui.between"><span :title="member.jid">{{ personLabel(member.jid, member.username) }} · {{ member.affiliation === "owner" ? "Organiser" : member.affiliation === "admin" ? "Co-organiser" : "Attendee" }}</span><button v-if="canOrganise && member.jid !== self && member.affiliation !== 'owner'" type="button" :class="buttonClass" :disabled="busy" @click="mutate(async () => { await client!.setEventRoomAffiliation(selectedRoom!, member.jid, 'none'); members = members.filter(person => person.jid !== member.jid); })">Remove access</button></div><span :class="ui.subtitle">{{ rsvpLabel(attendance.find(item => item.author === member.jid)?.attendance) || 'Invited · no response yet' }}</span></div>
+        <div v-for="person in attendance.filter(person => !members.some(member => member.jid === person.author))" :key="person.id" :class="ui.card" :title="person.author ?? undefined">{{ personLabel(person.author) }} · {{ rsvpLabel(person.attendance) }}</div>
         <form :class="ui.row" @submit.prevent="setNotifications"><label :class="ui.field">Event notifications<AppSelect v-model="notifyMode" :options="NOTIFICATION_OPTIONS" :class="inputClass" aria-label="Event notifications" /></label><button :class="buttonClass" type="submit" :disabled="busy">Save notifications</button></form>
       </div>
       <div v-if="activeTab !== 'overview' && activeTab !== 'people'" :class="ui.between"><p :class="ui.subtitle">{{ activeTab === 'travel' ? 'Travel details are shared with all invited event members. Add only what you want to share.' : activeTab === 'expense' ? `Recorded expenses${totals.length ? ': ' + totals.join(' · ') : ''}` : 'Keep everyone up to date as plans take shape.' }}</p><button type="button" :class="primaryClass" :disabled="busy" @click="addItem"><Plus :size="16" aria-hidden="true" />Add {{ kindLabels[activeTab] }}</button></div>
@@ -360,13 +369,13 @@ onUnmounted(() => { destroyed = true; request++; if (refreshTimer) clearInterval
           <a v-if="item.location" :href="mapUrl(item.location)" target="_blank" rel="noopener noreferrer">{{ item.location }}</a>
           <img v-if="activeTab === 'media' && item.category === 'photo' && safePlanningUrl(item.url)" :class="ui.photo" :src="safePlanningUrl(item.url)!" :alt="item.title" loading="lazy" referrerpolicy="no-referrer" />
           <a v-if="safePlanningUrl(item.url)" :href="safePlanningUrl(item.url)!" target="_blank" rel="noopener noreferrer">{{ item.url }} <ExternalLink :size="14" aria-hidden="true" /></a>
-          <p v-if="item.assignee" :class="ui.subtitle">Owner: {{ item.assignee }}</p>
-          <p v-if="item.kind === 'expense' && item.amount_minor != null">{{ money(item.amount_minor, item.currency || 'GBP') }} · Paid by {{ item.author }}<span v-if="item.participants.length"> · Shared by {{ item.participants.join(', ') }}</span></p>
+          <p v-if="item.assignee" :class="ui.subtitle">Owner: {{ personLabel(item.assignee) }}</p>
+          <p v-if="item.kind === 'expense' && item.amount_minor != null">{{ money(item.amount_minor, item.currency || 'GBP') }} · Paid by {{ personLabel(item.author) }}<span v-if="item.participants.length"> · Shared by {{ item.participants.join(', ') }}</span></p>
           <p v-if="item.status">{{ item.status }}</p>
           <div v-if="item.kind === 'poll'" :class="ui.list"><button v-for="option in item.options" :key="option.id" type="button" :class="buttonClass" :disabled="busy || item.completed" :aria-pressed="myVote(item, option.id)" @click="vote(item, option.id)"><Check v-if="myVote(item, option.id)" :size="14" aria-hidden="true" />{{ option.label }} · {{ votes(item, option.id) }}</button><span v-if="item.completed">Poll closed</span></div>
           <div v-if="mayEdit(item)" :class="ui.row"><button v-if="['task', 'poll'].includes(item.kind)" type="button" :class="buttonClass" :disabled="busy" @click="mutate(() => publish({ ...item, completed: !item.completed }))">{{ item.kind === 'poll' ? (item.completed ? 'Reopen poll' : 'Close poll') : (item.completed ? 'Mark incomplete' : 'Complete task') }}</button><span v-if="item.kind === 'task' && item.completed">✓ Completed</span><button :class="buttonClass" type="button" :disabled="busy" @click="startEdit(item)">Edit</button><button :class="buttonClass" type="button" :disabled="busy" @click="mutate(() => publish({ ...item, pinned: !item.pinned }))">{{ item.pinned ? 'Unpin' : 'Pin' }}</button><button v-if="mayDelete(item)" :class="buttonClass" type="button" :disabled="busy" :aria-label="`Delete ${item.title}`" @click="remove(item)"><Trash2 :size="14" aria-hidden="true" /></button></div>
           <button :class="buttonClass" type="button" :disabled="busy" @click="discuss(item)"><MessageSquare :size="14" aria-hidden="true" /> Discuss in conversation</button>
-          <p :class="ui.subtitle">{{ item.author }}</p>
+          <p :class="ui.subtitle">{{ personLabel(item.author) }}</p>
         </article>
       </div>
     </template>

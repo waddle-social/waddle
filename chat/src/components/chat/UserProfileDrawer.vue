@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { MessageCircle } from "lucide-vue-next";
+import { MessageCircle, Pencil } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { btn, kicker, tag } from "styled-system/recipes";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
@@ -31,7 +31,14 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   message: [];
+  /** Own profile only: open Settings, where the profile is edited. */
+  "edit-profile": [];
 }>();
+
+function editProfile() {
+  open.value = false;
+  emit("edit-profile");
+}
 
 const pepProfile = ref<UserPepProfile | null>(null);
 const vcard = ref<VCard4Profile | null>(null);
@@ -114,6 +121,7 @@ const captionClass = css({ textStyle: "caption", color: "fg.muted" });
 const hatsClass = css({ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "1.5", marginTop: "1.5" });
 const tagClass = tag();
 const messageClass = cx(btn({ variant: "primary" }), css({ justifyContent: "center", width: "100%" }));
+const editClass = cx(btn(), css({ justifyContent: "center", width: "100%" }));
 const listClass = css({ margin: 0, display: "flex", flexDirection: "column" });
 const fieldClass = css({
   display: "flex",
@@ -156,6 +164,11 @@ const loadingClass = css({ display: "flex", flexDirection: "column", gap: "2.5" 
       >
         <MessageCircle aria-hidden="true" />
         Message
+      </button>
+
+      <button v-else-if="isSelf" :class="editClass" type="button" @click="editProfile">
+        <Pencil aria-hidden="true" />
+        Edit profile
       </button>
 
       <!-- Two skeleton blocks cover the parallel vCard + PEP fetches. -->

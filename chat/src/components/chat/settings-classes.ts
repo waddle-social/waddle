@@ -26,7 +26,6 @@ export const settingsClasses = {
   label: css({ display: "flex", flexDirection: "column", gap: "1.5", minWidth: 0, textStyle: "label", color: "fg.muted" }),
   input: cx(input(), css({ width: "100%", fontWeight: 400, _disabled: { opacity: 0.5, cursor: "not-allowed" } })),
   textarea: cx(input(), css({ width: "100%", height: "auto", py: "2.5", font: "{fontSizes.sm}/{lineHeights.sm} {fonts.body}", resize: "vertical", _disabled: { opacity: 0.5, cursor: "not-allowed" } })),
-  hint: css({ fontSize: "xs", fontWeight: 400, color: "fg.muted" }),
   hintError: css({ fontSize: "xs", fontWeight: 400, color: "danger.text" }),
   actions: css({ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "2" }),
   primary: btn({ variant: "primary" }),

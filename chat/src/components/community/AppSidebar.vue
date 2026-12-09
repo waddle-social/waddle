@@ -9,22 +9,30 @@ import { useRailTile } from "@/preferences/server-rail";
 import { sessionAccountKey } from "@/accounts/session-scope";
 import { roomHostDomain, serverDomainForHost } from "@/lib/xmpp/remote-address";
 import ServerRail, { type RailServer } from "@/components/community/ServerRail.vue";
+import { Menu } from "@ark-ui/vue/menu";
 import {
   CalendarDays,
   ChevronRight,
-  Link,
-  House,
+  ChevronsUpDown,
+  Ellipsis,
+  FolderPlus,
   Inbox,
+  Link,
   Plus,
+  Rss,
   Search,
+  Settings,
   Shield,
   SquarePen,
+  Trash2,
   TriangleAlert,
   Users,
-  X,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
-import { avatar, badge, iconbtn, room } from "styled-system/recipes";
+import { avatar, badge, btn, iconbtn, room } from "styled-system/recipes";
+import AppMenu from "@/components/ui/AppMenu.vue";
+import { menuClasses, menuItemIconClass } from "@/ui/menu-classes";
+import { isApple } from "@/shell/controllers/use-chat-keyboard";
 import ProfilePanel from "@/components/chat/ProfilePanel.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { buildHomeChannelUnreadMap } from "@/home/dashboard-props";
@@ -39,8 +47,8 @@ import type { ChatAppController } from "@/shell/chat-app-controller";
 /**
  * The shell sidebar (Sidebar board) with the server rail on its left. The
  * rail's Home tile lists your views and direct messages from every server;
- * a server's tile lists that server's spaces and rooms. Both carry the ⌘K
- * jump, what is live (`#live` slot), the huddle you are in (`#dock` slot)
+ * a server's tile lists that server's spaces and rooms, with the server's
+ * actions behind its name. Both carry the ⌘K / Ctrl K jump, what is live (`#live` slot), the huddle you are in (`#dock` slot)
  * and your account. Ink in both themes: it renders
  * `data-theme="night"` (except as the phone home screen). Every action is an existing controller
  * call; the sidebar holds no state of its own.
@@ -60,8 +68,6 @@ const {
   inboxUnreadCount,
   groupDmConversations,
   dmConversations,
-  notifications,
-  version,
   openHome,
   openUnread,
   openMembers,
@@ -69,6 +75,7 @@ const {
   canAdmin,
   openRooms,
   openCreateChannelDialog,
+  openSpaceSettings,
   remoteCommunities,
   selfDomain,
   openCommunitySurface,
@@ -77,18 +84,16 @@ const {
   selectGroupDm,
   selectDm,
   handleLogout,
-  handleRequestNotifications,
-  handleToggleNotifications,
-  handleToggleMessageSounds,
 } = props.controller;
 
-type ViewId = "home" | "inbox" | "calendar" | "people" | "admin";
+type ViewId = "inbox" | "calendar" | "people" | "feed" | "admin";
 
-const baseViews: { id: ViewId; label: string; icon: typeof House; href: string; go: () => void }[] = [
-  { id: "home", label: "Home", icon: House, href: buildHref({ id: "home" } as RouteMatch), go: () => openHome() },
+// Home itself is the rail's Home tile, so it has no row here.
+const baseViews: { id: ViewId; label: string; icon: typeof Inbox; href: string; go: () => void }[] = [
   { id: "inbox", label: "Inbox", icon: Inbox, href: buildHref({ id: "unread" } as RouteMatch), go: () => openUnread() },
   { id: "calendar", label: "Calendar", icon: CalendarDays, href: buildHref({ id: "events" } as RouteMatch), go: () => openCommunitySurface("events") },
   { id: "people", label: "People", icon: Users, href: buildHref({ id: "members" } as RouteMatch), go: () => openMembers() },
+  { id: "feed", label: "Feed", icon: Rss, href: buildHref({ id: "feed" } as RouteMatch), go: () => openCommunitySurface("feed") },
 ];
 const adminView: (typeof baseViews)[number] = {
   id: "admin",
@@ -100,12 +105,10 @@ const adminView: (typeof baseViews)[number] = {
 /** Admin is offered only to accounts that own a server or administer a tenant. */
 const allViews = computed(() => (canAdmin.value ? [...baseViews, adminView] : baseViews));
 
-
 const activeView = computed<ViewId | null>(() => {
   if (ui.activeCommunitySurface.value === "events") return "calendar";
-  if (ui.activeCommunitySurface.value === "feed") return null;
+  if (ui.activeCommunitySurface.value === "feed") return "feed";
   switch (ui.activePage.value) {
-    case "dashboard": return "home";
     case "unread":
     case "threads": return "inbox";
     case "members": return "people";
@@ -114,6 +117,7 @@ const activeView = computed<ViewId | null>(() => {
   }
 });
 
+const onDashboard = computed(() => ui.activePage.value === "dashboard" && ui.activeCommunitySurface.value === null);
 const inConversation = computed(() => ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null);
 
 const roomActivity = computed(() => {
@@ -273,7 +277,7 @@ const here = computed<string | null>(() => {
   }
   // On phones the Home page is this list, and coming back to it from a
   // room should show that room's server, so there it leaves the rail be.
-  if (activeView.value === "home") return wide.value ? HOME : null;
+  if (onDashboard.value) return wide.value ? HOME : null;
   return activeView.value ? HOME : null;
 });
 
@@ -290,19 +294,20 @@ watch(() => [here.value, waddles.activeChannelId.value] as const, ([tile, id]) =
 const announcement = ref("");
 
 /**
- * Opening a tile shows its list. With the sidebar inline it also opens the
- * server's last room (or its first), the way the page follows the rail; on
- * phones the list is what you came for, so the page stays.
+ * Opening a tile shows its list. With the sidebar inline the Home tile also
+ * opens Home, and a server's tile its last room (or its first), the way the
+ * page follows the rail; on phones the list is what you came for, so the
+ * page stays.
  */
 function selectTile(tile: string) {
   setRailTile(tile);
   announcement.value = `Showing ${tileName(tile)}`;
-  // In the drawer, as on phones, the list is what the tap is for.
-  if (here.value === tile || !wide.value || ui.showMobileNav.value) return;
+  if (!wide.value) return;
   if (tile === HOME) {
-    openHome();
+    if (!onDashboard.value) openHome();
     return;
   }
+  if (here.value === tile) return;
   const group = serverGroups.value.find((candidate) => candidate.domain === tile);
   const rooms = group ? roomsOf(group) : [];
   const remembered = lastRoomOn(tile);
@@ -337,7 +342,7 @@ function toggleSpace(id: string) {
   ui.collapsedSpaceGroupIds.value = next;
 }
 
-// The sidebar mounts twice (desktop and mobile drawer), so panel ids need an instance prefix.
+// The sidebar mounts twice (inline and as the phone home screen), so panel ids need an instance prefix.
 const instanceId = useId();
 function panelId(id: string) {
   return `${instanceId}-${id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
@@ -372,11 +377,6 @@ function presenceOf(show?: string): OccupantPresence | undefined {
 function follow(event: MouseEvent, action: () => void) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  go(action);
-}
-
-function go(action: () => void) {
-  ui.showMobileNav.value = false;
   action();
 }
 
@@ -403,6 +403,50 @@ async function unlink(spaceId: string, roomJid: string) {
   if (failure) ui.actionError.value = failure;
 }
 
+function canManage(spaceId: string | null): spaceId is string {
+  return !!spaceId && waddles.canManageChannelsIn(spaceId);
+}
+
+function newSpace() {
+  openCreateChannelDialog(null);
+  waddles.createChannelForm.value = { intent: "space", name: "", description: "" };
+}
+
+/** What the open server's name offers: creation and admin on your own server, removal on another. */
+const serverMenu = computed<{ value: string; label: string; icon: typeof Plus; danger?: boolean }[]>(() => {
+  if (atHome.value) return [];
+  if (openTile.value !== selfDomain.value) return [{ value: "remove", label: "Remove server", icon: Trash2, danger: true }];
+  const manage = waddles.canManageChannels.value;
+  return [
+    ...(manage ? [{ value: "space", label: "New space", icon: FolderPlus }, { value: "room", label: "New room", icon: Plus }] : []),
+    ...(waddles.federationAvailable.value ? [{ value: "remote", label: "Add a room from another server", icon: Link }] : []),
+    ...(canAdmin.value ? [{ value: "admin", label: "Server admin", icon: Shield }] : []),
+  ];
+});
+
+function onServerMenu(value: string) {
+  switch (value) {
+    case "space": return newSpace();
+    case "room": return openCreateChannelDialog(null);
+    case "remote":
+      remoteCommunities.clearLookup();
+      ui.showRemoteCommunities.value = true;
+      return;
+    case "admin": return openAdmin("spaces");
+    // The shell asks before anything is removed.
+    case "remove": return remoteCommunities.requestRemoveServer(openTile.value);
+  }
+}
+
+function onSpaceMenu(spaceId: string, value: string) {
+  if (value === "link") linkRoomInto(spaceId);
+  else if (value === "settings") openSpaceSettings(spaceId);
+}
+
+// ⌘K on Apple platforms, Ctrl K elsewhere; known once mounted, so the server render matches.
+const applePlatform = ref(false);
+onMounted(() => { applePlatform.value = isApple(); });
+
 const shellClass = css({ display: "flex", width: "100%", height: "100%", minHeight: 0, bg: "bg.rail", color: "fg" });
 const rootClass = css({
   "--ring-bg": "{colors.bg.rail}",
@@ -418,7 +462,25 @@ const rootClass = css({
   overflow: "hidden",
 });
 const topClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.3} {spacing.2} {spacing.2} {spacing.3}", flex: "none" });
-const headClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "target", paddingInlineStart: "1" });
+const headClass = css({ position: "relative", flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "target", paddingInlineStart: "1", borderRadius: "control", "&:has(button:hover)": { bg: "state.hover" } });
+// The server's name opens its actions; the whole header is the target.
+const headMenuClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "1",
+  maxWidth: "100%",
+  padding: 0,
+  border: 0,
+  bg: "transparent",
+  color: "inherit",
+  font: "inherit",
+  textAlign: "left",
+  cursor: "pointer",
+  _after: { content: '""', position: "absolute", inset: 0, borderRadius: "control" },
+  _focusVisible: { outline: "none", _after: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
+  "& > span": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
+  "& svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
+});
 const headTextClass = css({ minWidth: 0, display: "flex", flexDirection: "column", "& h1, & h2": { margin: 0, textStyle: "channel", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, "& small": { font: "400 {fontSizes.2xs}/{lineHeights.2xs} {fonts.mono}", color: "fg.muted", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } });
 
 const linkedClass = css({ display: "inline-flex", alignItems: "center", gap: "1", flex: "0 1 auto", minWidth: 0, maxWidth: "40%", font: "400 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.soft", "& svg": { width: "12px", height: "12px", flex: "none" }, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
@@ -493,7 +555,7 @@ const addRoomClass = css({
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-// A linked room's row leaves the second column to its remove button.
+// A linked room's row leaves the second column to its menu button.
 const spaceRoomsClass = css({
   display: "grid",
   gridTemplateColumns: "minmax(0, 1fr) auto",
@@ -558,6 +620,7 @@ const downNoteClass = css({
   "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
 });
 const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const createFirstClass = cx(btn({ size: "sm" }), css({ alignSelf: "flex-start", marginInlineStart: "3" }));
 const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", boxSizing: "border-box", height: "footer", padding: "0 {spacing.2} 0 {spacing.4}", marginTop: "2", borderTop: "1px solid {colors.border.soft}", flex: "none" });
 const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
 </script>
@@ -569,8 +632,10 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
     :current="openTile"
     :home-unread="homeUnread"
     :browsing="ui.activePage.value === 'rooms'"
+    :can-add="waddles.federationAvailable.value"
     @select="selectTile"
-    @browse="go(openRooms)"
+    @browse="openRooms()"
+    @add="remoteCommunities.clearLookup(); ui.showRemoteCommunities.value = true"
   />
   <nav :class="rootClass" :aria-label="atHome ? 'Views and direct messages' : `${serverName(openTile) ?? openTile} spaces and rooms`">
     <p :class="srOnlyClass" role="status">{{ announcement }}</p>
@@ -578,7 +643,26 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
       <div :class="headClass">
         <span v-if="!atHome" :class="headTileClass" :data-tint="generatedTile(serverName(openTile) ?? openTile).tint" aria-hidden="true">{{ generatedTile(serverName(openTile) ?? openTile).initial }}</span>
         <span :class="headTextClass">
-          <component :is="followTheme ? 'h1' : 'h2'">{{ atHome ? "Home" : (serverName(openTile) ?? openTile) }}</component>
+          <component :is="followTheme ? 'h1' : 'h2'">
+            <AppMenu
+              v-if="serverMenu.length > 0"
+              placement="bottom-start"
+              :aria-label="`${serverName(openTile) ?? openTile} actions`"
+              @select="onServerMenu"
+            >
+              <template #trigger>
+                <button type="button" :class="headMenuClass">
+                  <span>{{ serverName(openTile) ?? openTile }}</span>
+                  <ChevronsUpDown aria-hidden="true" />
+                </button>
+              </template>
+              <Menu.Item v-for="item in serverMenu" :key="item.value" :value="item.value" :class="menuClasses.item" :data-tone="item.danger ? 'danger' : undefined">
+                <span :class="menuItemIconClass" aria-hidden="true"><component :is="item.icon" /></span>
+                <Menu.ItemText>{{ item.label }}</Menu.ItemText>
+              </Menu.Item>
+            </AppMenu>
+            <template v-else>{{ atHome ? "Home" : (serverName(openTile) ?? openTile) }}</template>
+          </component>
           <small>{{ atHome ? "every server" : openTile === selfDomain ? (serverName(openTile) ? `${openTile} · your server` : "your server") : (serverName(openTile) ? openTile : "another server") }}</small>
         </span>
       </div>
@@ -590,12 +674,12 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
       <button
         type="button"
         :class="jumpClass"
-        aria-label="Search or jump to, Command K"
-        @click="ui.showMobileNav.value = false; ui.showQuickSwitcher.value = true"
+        :aria-label="`Jump to, ${applePlatform ? 'Command' : 'Control'} K`"
+        @click="ui.showQuickSwitcher.value = true"
       >
         <Search aria-hidden="true" />
-        <span>Search or jump to…</span>
-        <kbd aria-hidden="true">⌘K</kbd>
+        <span>Jump to…</span>
+        <kbd aria-hidden="true">{{ applePlatform ? "⌘K" : "Ctrl K" }}</kbd>
       </button>
     </div>
 
@@ -622,7 +706,12 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
         <p>{{ openTile }} can't be reached right now. Its rooms will be back when it answers.</p>
         <button type="button" @click="retryServer(openTile)">Try again</button>
       </div>
-      <p v-if="!shownGroup" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "Nothing joined on this server yet." }}</p>
+      <template v-if="!shownGroup">
+        <p :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet." : "Nothing joined on this server yet." }}</p>
+        <button v-if="openTile === selfDomain && waddles.canManageChannels.value" type="button" :class="createFirstClass" @click="openCreateChannelDialog(null)">
+          Create a room
+        </button>
+      </template>
       <template v-for="entry in shownGroup?.entries ?? []" :key="entry.id">
         <div v-if="entry.kind === 'space'" :class="spaceRowClass">
           <button
@@ -643,34 +732,43 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>
           <button
-            v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
+            v-if="!entry.origin && canManage(entry.spaceId)"
             type="button"
             :class="cx(iconbtn(), addRoomClass)"
             :aria-label="`Create a room in ${entry.name}`"
-            @click="go(() => openCreateChannelDialog(entry.spaceId))"
+            @click="openCreateChannelDialog(entry.spaceId)"
           >
             <Plus aria-hidden="true" />
           </button>
-          <button
-            v-if="!entry.origin && canLinkIn(entry.spaceId)"
-            type="button"
-            :class="cx(iconbtn(), addRoomClass)"
-            :aria-label="`Add a room from another server to ${entry.name}`"
-            :title="`Add a room from another server to ${entry.name}`"
-            @click="go(() => linkRoomInto(entry.spaceId!))"
+          <AppMenu
+            v-if="!entry.origin && (canManage(entry.spaceId) || canLinkIn(entry.spaceId))"
+            :aria-label="`${entry.name} actions`"
+            @select="onSpaceMenu(entry.spaceId!, $event)"
           >
-            <Link aria-hidden="true" />
-          </button>
+            <template #trigger>
+              <button type="button" :class="cx(iconbtn(), addRoomClass)" :aria-label="`More for ${entry.name}`">
+                <Ellipsis aria-hidden="true" />
+              </button>
+            </template>
+            <Menu.Item v-if="canLinkIn(entry.spaceId)" value="link" :class="menuClasses.item">
+              <span :class="menuItemIconClass" aria-hidden="true"><Link /></span>
+              <Menu.ItemText>Add a room from another server</Menu.ItemText>
+            </Menu.Item>
+            <Menu.Item v-if="canManage(entry.spaceId)" value="settings" :class="menuClasses.item">
+              <span :class="menuItemIconClass" aria-hidden="true"><Settings /></span>
+              <Menu.ItemText>Space settings</Menu.ItemText>
+            </Menu.Item>
+          </AppMenu>
         </div>
         <div v-if="entry.kind === 'space'" v-show="entry.open" :id="panelId(entry.id)" :class="spaceRoomsClass">
           <img v-if="entry.bannerUrl" :class="bannerClass" :src="entry.bannerUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
           <p v-if="entry.rooms.length === 0 && entry.links.length === 0" :class="emptySpaceClass">
             No rooms yet.
             <button
-              v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
+              v-if="!entry.origin && canManage(entry.spaceId)"
               type="button"
               :class="emptySpaceActionClass"
-              @click="go(() => openCreateChannelDialog(entry.spaceId))"
+              @click="openCreateChannelDialog(entry.spaceId)"
             >Create one</button>
           </p>
           <template v-for="row in entry.rooms" :key="row.channel.id">
@@ -690,34 +788,34 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
             <template v-if="row.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ row.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(row.mentions) }}</span></template>
             <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
           </a>
-          <button
-            v-if="row.host && canLinkIn(entry.spaceId)"
-            type="button"
-            :class="cx(iconbtn(), unlinkClass)"
-            :aria-label="`Remove ${row.channel.name} from ${entry.name}`"
-            :title="`Remove from ${entry.name}`"
-            @click="unlink(entry.spaceId!, row.channel.jid)"
-          >
-            <X aria-hidden="true" />
-          </button>
+          <AppMenu v-if="row.host && canLinkIn(entry.spaceId)" :aria-label="`${row.channel.name} actions`" @select="unlink(entry.spaceId!, row.channel.jid)">
+            <template #trigger>
+              <button type="button" :class="cx(iconbtn(), unlinkClass)" :aria-label="`More for ${row.channel.name}`">
+                <Ellipsis aria-hidden="true" />
+              </button>
+            </template>
+            <Menu.Item value="unlink" :class="menuClasses.item">
+              <Menu.ItemText>Remove from {{ entry.name }}</Menu.ItemText>
+            </Menu.Item>
+          </AppMenu>
           </template>
           <!-- Rooms on other servers the Space links and you haven't joined: looked up, never joined on the Space's word. -->
           <template v-for="link in entry.links" :key="link.roomJid">
-          <button type="button" :class="cx(rowClass, unjoinedClass)" @click="go(() => openLink(link.roomJid))">
+          <button type="button" :class="cx(rowClass, unjoinedClass)" @click="openLink(link.roomJid)">
             <span :class="whoClass" aria-hidden="true" />
             <span class="wd-room__name">{{ link.name }}<span :class="srOnlyClass">, hosted on {{ link.host }}, not joined</span></span>
             <span :class="linkedClass" :title="`Hosted on ${link.host}`" aria-hidden="true"><Link /><span>{{ link.host }}</span></span>
           </button>
-          <button
-            v-if="canLinkIn(entry.spaceId)"
-            type="button"
-            :class="cx(iconbtn(), unlinkClass)"
-            :aria-label="`Remove ${link.name} from ${entry.name}`"
-            :title="`Remove from ${entry.name}`"
-            @click="unlink(entry.spaceId!, link.roomJid)"
-          >
-            <X aria-hidden="true" />
-          </button>
+          <AppMenu v-if="canLinkIn(entry.spaceId)" :aria-label="`${link.name} actions`" @select="unlink(entry.spaceId!, link.roomJid)">
+            <template #trigger>
+              <button type="button" :class="cx(iconbtn(), unlinkClass)" :aria-label="`More for ${link.name}`">
+                <Ellipsis aria-hidden="true" />
+              </button>
+            </template>
+            <Menu.Item value="unlink" :class="menuClasses.item">
+              <Menu.ItemText>Remove from {{ entry.name }}</Menu.ItemText>
+            </Menu.Item>
+          </AppMenu>
           </template>
         </div>
         <a
@@ -746,7 +844,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
         :class="rowClass"
         :aria-current="entry.current ? 'page' : undefined"
         :data-unread="entry.group.unreadCount > 0 ? '' : undefined"
-        @click="go(() => selectGroupDm(entry.group.roomJid))"
+        @click="selectGroupDm(entry.group.roomJid)"
       >
         <span :class="groupAvatarClass"><Users aria-hidden="true" /></span>
         <span class="wd-room__name">{{ entry.group.name }}</span>
@@ -759,7 +857,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
         :class="rowClass"
         :aria-current="entry.current ? 'page' : undefined"
         :data-unread="entry.conversation.unreadCount > 0 ? '' : undefined"
-        @click="go(() => selectDm(entry.conversation.peerJid))"
+        @click="selectDm(entry.conversation.peerJid)"
       >
         <UserAvatar
           :name="dmPeerLabel(entry.conversation)"
@@ -778,17 +876,9 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
     <div v-if="connectionStore.session" :class="footClass">
       <ProfilePanel
         :session="connectionStore.session"
-        :notification-permission="notifications.permissionState.value"
-        :notifications-enabled="notifications.notificationsEnabled.value"
-        :message-sounds-enabled="notifications.messageSoundsEnabled.value"
-        :web-commit-sha="version.webCommitSha.value"
-        :server-version="version.serverVersion.value"
         placement="top-start"
-        @open-settings="go(openUserSettings)"
+        @open-settings="openUserSettings()"
         @logout="handleLogout"
-        @request-notifications="handleRequestNotifications"
-        @toggle-notifications="handleToggleNotifications"
-        @toggle-message-sounds="handleToggleMessageSounds"
       />
     </div>
   </nav>

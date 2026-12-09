@@ -31,9 +31,11 @@ export function useChatReadActivity(options: {
   const canReadInbox = computed(() => options.appReady.value && !!options.session.value && !!options.xmppClient.value);
   const inboxUnreadCount = computed(() => {
     if (!canReadInbox.value) return 0;
+    // What the Inbox lists: rooms, group DMs, their threads, and direct messages.
     return selectUnreadRoomCandidates(options.channelUnread.inboxState.value, options.channels.value)
       .reduce((total, room) =>
-        total + room.channelUnread + room.threads.reduce((sum, thread) => sum + thread.unread, 0), 0);
+        total + room.channelUnread + room.threads.reduce((sum, thread) => sum + thread.unread, 0),
+      options.dmConversations.totalUnreadCount.value);
   });
   const appBadgeUnreadCount = computed(() =>
     canReadInbox.value

@@ -134,13 +134,6 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
   const canShowForegroundNotifications = computed(() =>
     permissionState.value === "granted" && notificationsEnabled.value,
   );
-  /// Surfaced to the UI as a non-intrusive banner the first time a
-  /// silent kid rotation re-binds the browser PushSubscription to a new
-  /// VAPID key. The UI clears the flag once the banner is dismissed; we
-  /// don't persist this across reloads because the rotation has already
-  /// happened by then and re-showing would be noise.
-  const rotationBannerVisible = ref(false);
-
   // Serialize `syncPushSubscription` and `disablePushSubscription`
   // against each other. Without this, a rapid Enable→Disable toggle
   // can interleave the multi-step flows: disable would skip
@@ -464,9 +457,6 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
       // foreground Notification API path.
       return false;
     }
-    if (subscribeResult.rotated) {
-      rotationBannerVisible.value = true;
-    }
     const subscription = subscribeResult.subscription;
 
     const subJson = subscription.toJSON();
@@ -636,17 +626,11 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
     return true;
   }
 
-  function dismissRotationBanner() {
-    rotationBannerVisible.value = false;
-  }
-
   return {
     permissionState,
     notificationsEnabled,
     messageSoundsEnabled,
     canShowForegroundNotifications,
-    rotationBannerVisible,
-    dismissRotationBanner,
     requestPermission,
     showMentionNotification,
     showChannelMessageNotification,

@@ -6,11 +6,14 @@ import { huddleCtl } from "styled-system/recipes";
 import type { CallTileModel } from "@/lib/calls/call-tiles";
 import { TileAttachments, type TileAttachable } from "@/lib/calls/tile-attach";
 import CallTile from "./CallTile.vue";
+import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
 
 const props = defineProps<{
   tile: CallTileModel | null;
   micEnabled: boolean;
   camEnabled: boolean;
+  /** True for a room huddle, which you leave; a 1:1 call is hung up. */
+  huddle?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -56,7 +59,7 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
 </script>
 
 <template>
-  <section :class="rootClass" data-theme="night" aria-label="Call Picture-in-Picture">
+  <section :class="rootClass" data-theme="night" :aria-label="`${huddle ? 'Huddle' : 'Call'} Picture-in-Picture`">
     <div :class="tileClass">
       <CallTile
         v-if="tile"
@@ -90,7 +93,8 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
       <button
         type="button"
         :class="buttonClass"
-        :aria-label="camEnabled ? 'Camera off' : 'Camera on'"
+        :data-off="!camEnabled"
+        :aria-label="camEnabled ? 'Stop video' : 'Start video'"
         @click="emit('toggleCam')"
       >
         <component :is="camEnabled ? Video : VideoOff" aria-hidden="true" />
@@ -98,7 +102,7 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
       <button
         type="button"
         :class="buttonClass"
-        aria-label="Return to call"
+        :aria-label="`Return to ${callNoun(huddle === true)}`"
         @click="emit('returnToCall')"
       >
         <RotateCcw aria-hidden="true" />
@@ -106,7 +110,7 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
       <button
         type="button"
         :class="[buttonClass, dangerClass]"
-        aria-label="Hang up"
+        :aria-label="callEndVerb(huddle === true)"
         @click="emit('hangup')"
       >
         <PhoneOff aria-hidden="true" />

@@ -10,6 +10,7 @@ import RemoteCommunitiesDialog from "@/components/modals/RemoteCommunitiesDialog
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import { jidLocalpart } from "@/lib/xmpp/jid";
+import { removeServerMessage } from "@/waddles/remote-community-presentation";
 
 const props = defineProps<{
   controller: ChatAppController;
@@ -30,7 +31,6 @@ const {
   handleCreateChannel,
   handleUpdateChannel,
   handleDeleteChannel,
-  handleMoveChannelToSpace,
   confirmDeleteChannel,
   handleUpdateWaddle,
   handleDeleteWaddle,
@@ -51,6 +51,16 @@ async function linkRoom(roomJid: string, name: string): Promise<string | null> {
 watch(ui.showRemoteCommunities, (open) => {
   if (!open) ui.linkTargetSpaceId.value = null;
 });
+watch(ui.showWaddleSettings, (open) => {
+  if (!open) waddles.settingsSpaceId.value = null;
+});
+
+/** "Remove server", asked from the sidebar's server menu. */
+function confirmRemoveServer() {
+  const domain = remoteCommunities.removeServerTarget.value;
+  remoteCommunities.removeServerTarget.value = null;
+  if (domain) void remoteCommunities.removeServer(domain);
+}
 
 /** "Add people" from a 1:1 DM: that person is already in the new group. */
 const groupDmSeed = computed(() => {
@@ -95,10 +105,10 @@ const groupDmSeed = computed(() => {
 
     <WaddleSettingsDialog
       v-model:open="ui.showWaddleSettings.value"
-      :waddle="waddles.currentSpace.value"
+      :waddle="waddles.settingsSpace.value"
       :form="waddles.editWaddleForm.value"
       :is-submitting="waddles.isSubmitting.value"
-      :can-publish-images="waddles.currentSpace.value?.role === 'owner'"
+      :is-owner="waddles.settingsSpace.value?.role === 'owner'"
       @image="waddles.setSpaceImage"
       @update:form="waddles.editWaddleForm.value = $event"
       @save="handleUpdateWaddle"
@@ -112,14 +122,15 @@ const groupDmSeed = computed(() => {
       :is-submitting="waddles.isSubmitting.value"
       :spaces="waddles.sortedSpaces.value"
       :can-move-channel="waddles.canManageCurrentChannel.value"
+      :can-delete="waddles.canDeleteCurrentChannel.value"
       @update:form="waddles.editChannelForm.value = $event"
       @save="handleUpdateChannel"
       @delete="handleDeleteChannel"
-      @move-to-space="handleMoveChannelToSpace"
     />
 
     <MemberManagement
       v-model:open="ui.showMembers.value"
+      :room-name="waddles.currentChannel.value?.name"
       :members="displayedMembers"
       :inferred-member-jids="inferredMemberJids"
       :member-state="displayedMemberState"
@@ -141,9 +152,9 @@ const groupDmSeed = computed(() => {
     <!-- Confirmation dialogs -->
     <ConfirmDialog
       v-model:open="ui.confirmDeleteWaddle.value"
-      title="Delete Waddle?"
-      :message="`Are you sure you want to delete ${waddles.currentSpace.value?.name ?? 'this waddle'}? All channels and messages will be permanently removed.`"
-      confirm-label="Delete Waddle"
+      title="Delete space?"
+      :message="`Are you sure you want to delete ${waddles.settingsSpace.value?.name ?? 'this space'}? The space is permanently deleted for everyone. Its rooms are kept and no longer belong to a space.`"
+      confirm-label="Delete space"
       destructive
       :loading="waddles.isSubmitting.value"
       @confirm="confirmDeleteWaddle"
@@ -151,12 +162,22 @@ const groupDmSeed = computed(() => {
 
     <ConfirmDialog
       v-model:open="ui.confirmDeleteChannel.value"
-      title="Delete channel?"
-      :message="`Are you sure you want to delete #${waddles.currentChannel.value?.name ?? 'this channel'}? All messages in this channel will be permanently removed.`"
-      confirm-label="Delete channel"
+      title="Delete room?"
+      :message="`Are you sure you want to delete ${waddles.currentChannel.value?.name ?? 'this room'}? Everyone in it is removed and the room is permanently deleted for all members. This can't be undone.`"
+      confirm-label="Delete room"
       destructive
       :loading="waddles.isSubmitting.value"
       @confirm="confirmDeleteChannel"
+    />
+
+    <ConfirmDialog
+      :open="remoteCommunities.removeServerTarget.value !== null"
+      title="Remove server?"
+      :message="removeServerMessage(remoteCommunities.removeServerTarget.value ?? 'this server')"
+      confirm-label="Remove server"
+      destructive
+      @update:open="(v: boolean) => { if (!v) remoteCommunities.removeServerTarget.value = null }"
+      @confirm="confirmRemoveServer"
     />
 
     <ConfirmDialog

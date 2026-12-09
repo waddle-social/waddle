@@ -20,7 +20,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  openNav: [];
   close: [];
   invokeAction: [action: ExtensionAnnotationAction];
 }>();
@@ -113,7 +112,6 @@ onMounted(focusPanel);
 const cls = {
   root: css({ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, bg: "bg.rail", outline: "none" }),
   head: css({ display: "flex", alignItems: "center", gap: "2", flex: "none", minHeight: "header", px: "4", borderBottom: "1px solid {colors.border.soft}" }),
-  nav: css({ lg: { display: "none" } }),
   sigil: css({ width: "20px", height: "20px", flex: "none", color: "fg.soft" }),
   titles: css({ flex: 1, minWidth: 0 }),
   title: css({ margin: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg", truncate: true }),
@@ -144,19 +142,11 @@ const cls = {
     :aria-label="route?.label ? `${route.label} extension route` : 'Extension route'"
   >
     <header :class="cls.head">
-      <button
-        :class="cx(iconbtn(), cls.nav)"
-        type="button"
-        aria-label="Open navigation"
-        @click="emit('openNav')"
-      >
-        <List aria-hidden="true" />
-      </button>
       <component :is="surfaceIcon" :class="cls.sigil" aria-hidden="true" />
       <div :class="cls.titles">
         <h2 :class="cls.title">{{ route?.label ?? "Extension" }}</h2>
         <div :class="cls.caption">
-          {{ channel?.name ?? "Channel" }}<span v-if="waddle"> · {{ waddle.name }}</span>
+          {{ channel?.name ?? "Room" }}<span v-if="waddle"> · {{ waddle.name }}</span>
         </div>
       </div>
       <button

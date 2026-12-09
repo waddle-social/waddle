@@ -602,7 +602,7 @@ const footClass = cx(dialogParts.foot, css({ paddingTop: "4", paddingBottom: "4"
 <template>
   <AppDialog v-model:open="open" labelled-by="call-settings-title">
     <header :class="dialogParts.head">
-      <h2 id="call-settings-title">Call settings</h2>
+      <h2 id="call-settings-title">Voice &amp; video</h2>
       <button
         type="button"
         :class="iconbtn()"

@@ -64,6 +64,9 @@ const crumbClass = css({
 const crumbActiveClass = cx(crumbClass, css({ color: "fg", fontFamily: "display", fontWeight: 700, fontSize: "md" }));
 const actionsClass = css({ display: "flex", alignItems: "center", gap: "1", flex: "none", ml: "auto" });
 const iconClass = iconbtn();
+// Phones: a lone thread closes with Back on the left, not the X on the right.
+const backOnlyNarrowClass = cx(iconClass, css({ display: "none", _narrow: { display: "inline-flex" } }));
+const closeClass = cx(iconClass, css({ "&[data-root]": { _narrow: { display: "none" } } }));
 const metaRowClass = css({ display: "flex", alignItems: "center", gap: "3", minWidth: 0 });
 const metaClass = css({ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", rowGap: "1", fontSize: "xs", color: "fg.muted" });
 const metaItemClass = css({ display: "inline-flex", alignItems: "center", gap: "1.5", "& + &::before": { content: '"·"', mx: "1.5", color: "fg.soft" }, "& strong": { color: "fg", fontWeight: 600, fontVariantNumeric: "tabular-nums" } });
@@ -90,6 +93,15 @@ const overflowParticipants = computed(() => overflowThreadParticipantCount(props
           <ChevronLeft aria-hidden="true" />
         </button>
       </AppTooltip>
+      <button
+        v-else
+        type="button"
+        :class="backOnlyNarrowClass"
+        aria-label="Back"
+        @click="emit('close')"
+      >
+        <ChevronLeft aria-hidden="true" />
+      </button>
       <template v-if="breadcrumbLabels.length > 1">
         <div class="chat-thread-header__breadcrumb" :class="crumbsClass">
           <span :class="crumbLabelClass">Threads</span>
@@ -119,7 +131,8 @@ const overflowParticipants = computed(() => overflowThreadParticipantCount(props
         <AppTooltip label="Close thread" placement="bottom">
           <button
             type="button"
-            :class="iconClass"
+            :class="closeClass"
+            :data-root="breadcrumbLabels.length > 1 ? undefined : ''"
             aria-label="Close thread"
             @click="emit('close')"
           >

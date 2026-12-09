@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
+import { Copy, MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
 import EmojiPicker from "@/components/chat/EmojiPicker.vue";
 import { QUICK_REACTION_EMOJIS } from "@/lib/reaction-mode";
 import { css } from "styled-system/css";
@@ -13,6 +13,9 @@ const props = defineProps<{
   canPin: boolean;
   isPinned: boolean;
   isSelf: boolean;
+  hideThreadAction?: boolean;
+  /** Own message, or someone else's where the user moderates. */
+  canDelete: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -22,6 +25,7 @@ const emit = defineEmits<{
   togglePin: [];
   edit: [];
   retract: [];
+  copyText: [];
   close: [];
 }>();
 
@@ -160,6 +164,7 @@ watch(
             <span>Reply</span>
           </button>
           <button
+            v-if="!hideThreadAction"
             type="button"
             :class="c.row"
             @click="emit('replyInThread')"
@@ -174,27 +179,35 @@ watch(
             @click="emit('togglePin')"
           >
             <component :is="isPinned ? PinOff : Pin" aria-hidden="true" />
-            <span>{{ isPinned ? "Unpin from channel" : "Pin to channel" }}</span>
+            <span>{{ isPinned ? "Unpin" : "Pin" }}</span>
           </button>
-          <template v-if="isSelf">
-            <button
-              type="button"
-              :class="c.row"
-              @click="emit('edit')"
-            >
-              <Pencil aria-hidden="true" />
-              <span>Edit</span>
-            </button>
-            <button
-              type="button"
-              :class="c.row"
-              data-tone="danger"
-              @click="emit('retract')"
-            >
-              <Trash2 aria-hidden="true" />
-              <span>Delete</span>
-            </button>
-          </template>
+          <button
+            type="button"
+            :class="c.row"
+            @click="emit('copyText')"
+          >
+            <Copy aria-hidden="true" />
+            <span>Copy text</span>
+          </button>
+          <button
+            v-if="isSelf"
+            type="button"
+            :class="c.row"
+            @click="emit('edit')"
+          >
+            <Pencil aria-hidden="true" />
+            <span>Edit</span>
+          </button>
+          <button
+            v-if="canDelete"
+            type="button"
+            :class="c.row"
+            data-tone="danger"
+            @click="emit('retract')"
+          >
+            <Trash2 aria-hidden="true" />
+            <span>Delete</span>
+          </button>
           <button
             type="button"
             :class="c.row"

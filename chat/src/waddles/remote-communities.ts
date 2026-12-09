@@ -1289,6 +1289,14 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     await deps.reloadRooms();
   }
 
+  /** The server a "Remove server" confirmation is open for. */
+  const removeServerTarget = ref<string | null>(null);
+
+  /** Ask the user to confirm removing the server `domain`; the shell hosts the dialog. */
+  function requestRemoveServer(domain: string) {
+    removeServerTarget.value = domain;
+  }
+
   /** Remove a whole server: every Space added from it and every room of it. */
   async function removeServer(domain: string): Promise<void> {
     const server = serverDomainForHost(domain);
@@ -1793,6 +1801,8 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     removeChannel,
     removeSpace,
     removeServer,
+    removeServerTarget,
+    requestRemoveServer,
     load,
     joinRoom,
     joinAndOpenRoom,

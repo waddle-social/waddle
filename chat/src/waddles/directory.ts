@@ -7,6 +7,9 @@ import type { CommunityFormData, CreateFormData, ChannelEditFormData, CreateChan
 import { defaultCreateForm, defaultCreateFormForContext } from "@/lib/chat-ui";
 import {
   configureMucRoom,
+  configureSpaceNode,
+  deleteSpaceNode,
+  destroyMucRoom,
   fetchMucRoomAccess,
   createMucRoom,
   createSpaceNode,
@@ -120,7 +123,7 @@ export function useWaddleDirectory(
       botRequestId++;
       members.value = [];
       memberLoadState.value = "idle";
-      actionError.value = "This channel has conflicting room addresses. Reload after correcting the room directory.";
+      actionError.value = "This room has conflicting addresses. Reload after correcting the room directory.";
     }
   }
 
@@ -129,6 +132,9 @@ export function useWaddleDirectory(
     description: "",
     is_public: true,
   });
+
+  /** The Space the settings dialog is open for; the current Space when unset. */
+  const settingsSpaceId = ref<string | null>(null);
 
   const createChannelForm = ref<CreateFormData>(defaultCreateForm());
 
@@ -213,6 +219,13 @@ export function useWaddleDirectory(
    */
   const currentChannelIsRemote = computed(() => !!currentChannel.value?.remoteHost);
 
+  /** Whether the account owns the selected room, the standing XEP-0045 asks for to destroy it. */
+  const canDeleteCurrentChannel = computed(() =>
+    !currentChannelIsRemote.value &&
+    !!session.value &&
+    members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation === "owner",
+  );
+
   /** Room settings for the selected room: a channel manager, in a room of this deployment. */
   const canManageCurrentChannel = computed(() =>
     canManageChannels.value && !currentChannelIsRemote.value,
@@ -231,7 +244,11 @@ export function useWaddleDirectory(
     canManageMembers.value && !currentChannelIsRemote.value,
   );
 
-  watch(currentSpace, (w) => {
+  const settingsSpace = computed(() =>
+    (settingsSpaceId.value ? waddles.value.find((w) => w.id === settingsSpaceId.value) : null) ?? currentSpace.value,
+  );
+
+  watch(settingsSpace, (w) => {
     if (w) {
       editWaddleForm.value = {
         name: w.name,
@@ -485,19 +502,57 @@ export function useWaddleDirectory(
     }
   }
 
-  async function updateWaddle() {
-    actionError.value = "Space settings are managed by the server configuration.";
+  /** An owner request on the Space whose settings are open; resolves to whether it went through. */
+  async function runSpaceOwnerRequest(
+    request: (agent: NonNullable<BrowserXmppClient["agent"]>, spacesService: string, space: SpaceSummary) => Promise<void>,
+  ): Promise<boolean> {
+    const generation = clientGeneration;
+    const agent = xmppClient.value?.agent;
+    const sess = session.value;
+    const space = settingsSpace.value;
+    if (!agent || !sess || !space) {
+      actionError.value = "XMPP session is not ready.";
+      return false;
+    }
+    isSubmitting.value = true;
+    clearActionError();
+    try {
+      await request(agent, space.serviceJid ?? spacesServiceJid.value ?? spacesServiceDomain(sess.jid), space);
+      if (generation !== clientGeneration) return false;
+      await loadStructure();
+      return generation === clientGeneration;
+    } catch (error) {
+      if (generation === clientGeneration) actionError.value = normalizeError(error);
+      return false;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
+  }
+
+  /** Save the Space's name and description; only what changed is sent. */
+  async function updateWaddle(): Promise<boolean> {
+    const title = editWaddleForm.value.name.trim();
+    const description = editWaddleForm.value.description.trim();
+    const space = settingsSpace.value;
+    if (!title || !space) return false;
+    const changes = {
+      ...(title !== space.name ? { title } : {}),
+      ...(description !== (space.description ?? "") ? { description } : {}),
+    };
+    if (Object.keys(changes).length === 0) return true;
+    return runSpaceOwnerRequest((agent, service, target) => configureSpaceNode(agent, service, target.id, changes));
   }
 
   /**
-   * Publish the current Space's avatar or banner: upload the image to the
-   * home server, then publish its XEP-0503 item. `file` null retracts it.
+   * Publish the avatar or banner of the Space whose settings are open:
+   * upload the image to the home server, then publish its XEP-0503 item.
+   * `file` null retracts it.
    */
   async function setSpaceImage(kind: SpaceImageKind, file: File | null): Promise<boolean> {
     const generation = clientGeneration;
     const client = xmppClient.value;
     const sess = session.value;
-    const space = currentSpace.value;
+    const space = settingsSpace.value;
     if (!client?.agent || !sess || !space) {
       actionError.value = "XMPP session is not ready.";
       return false;
@@ -533,8 +588,9 @@ export function useWaddleDirectory(
     }
   }
 
-  async function deleteWaddle() {
-    actionError.value = "Deleting the configured space is not available in the XMPP-only client.";
+  /** Delete the Space whose settings are open. Its rooms are the server's to keep or drop. */
+  async function deleteWaddle(): Promise<boolean> {
+    return runSpaceOwnerRequest((agent, service, target) => deleteSpaceNode(agent, service, target.id));
   }
 
   async function createChannel(): Promise<CreateChannelResult | undefined> {
@@ -678,7 +734,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = currentChannel.value;
     if (!channel?.jid) {
-      actionError.value = "Cannot edit a channel without a known room JID.";
+      actionError.value = "This room can't be edited: its address is unknown.";
       return false;
     }
     const client = xmppClient.value;
@@ -763,8 +819,30 @@ export function useWaddleDirectory(
     }
   }
 
-  async function deleteChannel() {
-    actionError.value = "Channel deletion is not available until the XMPP command exists.";
+  /** Destroy the selected room, then reload the structure so the selection moves off it. */
+  async function deleteChannel(): Promise<boolean> {
+    const generation = clientGeneration;
+    const channel = currentChannel.value;
+    const client = xmppClient.value;
+    if (!channel?.jid || !client?.agent) {
+      actionError.value = "XMPP session is not ready.";
+      return false;
+    }
+    isSubmitting.value = true;
+    clearActionError();
+    try {
+      client.assertRoomIdAvailable?.(channel.id);
+      await destroyMucRoom(client.agent, channel.jid);
+      if (generation !== clientGeneration) return false;
+      channels.value = channels.value.filter((c) => c.id !== channel.id);
+      await loadStructure();
+      return generation === clientGeneration;
+    } catch (error) {
+      if (generation === clientGeneration) actionError.value = normalizeError(error);
+      return false;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
   }
 
   /**
@@ -786,7 +864,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = channels.value.find((c) => c.id === channelId);
     if (!channel?.jid) {
-      actionError.value = "Cannot move a channel without a known room JID.";
+      actionError.value = "This room can't be moved: its address is unknown.";
       return false;
     }
     if (channel.spaceId === targetSpaceId) {
@@ -874,6 +952,7 @@ export function useWaddleDirectory(
     isSubmitting.value = false;
     actionError.value = "";
     editWaddleForm.value = { name: "", description: "", is_public: true };
+    settingsSpaceId.value = null;
     editChannelForm.value = { name: "", description: "", position: 0 };
     resetForms();
   }
@@ -899,6 +978,8 @@ export function useWaddleDirectory(
     hasLoadedStructure,
     isSubmitting,
     editWaddleForm,
+    settingsSpaceId,
+    settingsSpace,
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
@@ -914,6 +995,7 @@ export function useWaddleDirectory(
     canManageChannelsIn,
     homeHostsRooms,
     canManageCurrentChannel,
+    canDeleteCurrentChannel,
     currentChannelIsRemote,
     canManageMembers,
     canManageCurrentMembers,

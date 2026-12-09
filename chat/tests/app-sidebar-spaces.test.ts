@@ -23,8 +23,8 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       activeCommunitySurface: ref(null),
       sidebarMode: ref(options.dms ? "dms" : "channels"),
       collapsedSpaceGroupIds: ref(new Set(collapsed)),
-      showMobileNav: ref(false),
       showNewDm: ref(false),
+      showRemoteCommunities: ref(false),
       showQuickSwitcher: ref(false),
     },
     waddles: {
@@ -33,6 +33,8 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       activeChannelId: ref("general"),
       homeHostsRooms: ref(!options.noHomeRooms),
       federationAvailable: ref(options.federation ?? true),
+      canManageChannels: ref(true),
+      createChannelForm: ref(null),
       remoteRoomSuggestions: ref([
         ...(options.linked ? [{ spaceId: "mine", roomJid: "lab@rooms.kelp.dev" }] : []),
         ...(options.unjoined ? [{ spaceId: "mine", roomJid: "zoo@rooms.kelp.dev", name: "Zoo" }, { spaceId: "theirs", roomJid: "pub@rooms.kelp.dev", name: "Pub" }] : []),
@@ -50,11 +52,13 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
     remoteCommunities: {
       rooms: ref(options.down ? [{ roomJid: "jdev@conference.example.org", joined: false, status: { state: "failed", failure: { kind: "outage", retry: "automatic" }, retryAt: null } }] : []),
       retryRoom: noop,
+      clearLookup: noop,
+      requestRemoveServer: noop,
       sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {}, loadServerSpaces: async () => {} },
     selfDomain: ref("home.test"),
     canAdmin: ref(false),
     ...Object.fromEntries(
-      ["openHome", "openUnread", "openMembers", "openAdmin", "openRooms", "openCreateChannelDialog", "openCommunitySurface", "openUserSettings", "selectChannel", "selectGroupDm", "selectDm", "handleLogout", "handleRequestNotifications", "handleToggleNotifications", "handleToggleMessageSounds"].map((name) => [name, noop]),
+      ["openHome", "openUnread", "openMembers", "openAdmin", "openRooms", "openCreateChannelDialog", "openSpaceSettings", "openCommunitySurface", "openUserSettings", "selectChannel", "selectGroupDm", "selectDm", "handleLogout", "handleRequestNotifications", "handleToggleNotifications", "handleToggleMessageSounds"].map((name) => [name, noop]),
     ),
   };
 }
@@ -71,7 +75,8 @@ describe("AppSidebar spaces and rooms", () => {
     const html = await render();
     expect(html).toContain('aria-label="Servers"');
     expect(html).toMatch(/aria-current="true" aria-label="home\.test, your server[",]/);
-    expect(html).toContain("<h2>home.test</h2><small>your server</small>");
+    // The server's name opens its actions.
+    expect(html).toMatch(/<h2>(?:<!--\[-->)*<button [^>]*aria-haspopup="menu"[^>]*><span>home\.test<\/span>[\s\S]*?<\/h2><small>your server<\/small>/);
     expect(html).toContain("Spaces and rooms");
     // Rooms are links, the current one marked.
     expect(html).toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
@@ -80,6 +85,7 @@ describe("AppSidebar spaces and rooms", () => {
     // Home's views and direct messages wait behind the Home tile; Inbox stays.
     expect(html).not.toContain("Direct messages");
     expect(html).not.toContain(">Calendar<");
+    expect(html).not.toContain(">Feed<");
     expect(html).toContain(">Inbox<");
     // Tile switches are said in a polite status region.
     expect(html).toContain('role="status"');
@@ -115,9 +121,12 @@ describe("AppSidebar spaces and rooms", () => {
   test("a direct message opens Home: views and conversations, no spaces", async () => {
     const html = await render([], {}, { dms: true });
     expect(html).toMatch(/aria-current="true" aria-label="Home"/);
-    expect(html).toContain("<h2>Home</h2><small>every server</small>");
+    expect(html).toContain("<h2><!--[-->Home<!--]--></h2><small>every server</small>");
     expect(html).toContain("Direct messages");
     expect(html).toContain(">Inbox<");
+    expect(html).toContain(">Feed<");
+    // Home is the rail tile, not a row of its own.
+    expect(html).not.toContain(">Home</span>");
     expect(html).not.toContain("Spaces and rooms");
   });
 
@@ -146,22 +155,35 @@ describe("AppSidebar spaces and rooms", () => {
     const html = await render([], {}, { unjoined: true });
     expect(html).toMatch(/<button type="button"[^>]*>[\s\S]*?Zoo<span[^>]*>, hosted on kelp\.dev, not joined</);
     expect(html).not.toContain('href="/r/zoo');
-    // Its admins may take it out; members of a Space they don't run may not.
-    expect(html).toContain('aria-label="Remove Zoo from Mine"');
+    // Its admins may take it out, from the row's menu; members of a Space they don't run may not.
+    expect(html).toContain('aria-label="More for Zoo"');
     expect(html).toContain("Pub");
-    expect(html).not.toContain('aria-label="Remove Pub from Theirs"');
+    expect(html).not.toContain('aria-label="More for Pub"');
   });
 
-  test("a Space's admins add rooms from other servers only while the server federates", async () => {
-    expect(await render()).toContain('aria-label="Add a room from another server to Mine"');
-    expect(await render()).not.toContain('aria-label="Add a room from another server to Theirs"');
+  test("a Space's menu (add a room from another server, settings) is for its admins", async () => {
+    expect(await render()).toContain('aria-label="More for Mine"');
+    expect(await render()).not.toContain('aria-label="More for Theirs"');
+  });
+
+  test("linked rooms can be taken out, and servers added, only while the server federates", async () => {
+    expect(await render()).toContain('aria-label="Add a server or join a room"');
     const off = await render([], {}, { unjoined: true, linked: true, federation: false });
-    expect(off).not.toContain("Add a room from another server");
-    expect(off).not.toContain('aria-label="Remove');
+    expect(off).not.toContain('aria-label="Add a server or join a room"');
+    expect(off).not.toContain('aria-label="More for Zoo"');
+    expect(off).not.toContain('aria-label="More for federation-lab"');
   });
 
   test("a joined linked room can be taken out of its Space by its admins", async () => {
-    expect(await render([], {}, { linked: true })).toContain('aria-label="Remove federation-lab from Mine"');
+    expect(await render([], {}, { linked: true })).toContain('aria-label="More for federation-lab"');
+  });
+
+  test("another server's name offers only removal; Home's offers nothing", async () => {
+    const other = controller();
+    other.waddles.activeChannelId.value = "jdev";
+    const html = await renderVueComponent("../src/components/community/AppSidebar.vue", { controller: other }, import.meta.url);
+    expect(html).toMatch(/<h2>(?:<!--\[-->)*<button [^>]*><span>example\.org<\/span>/);
+    expect(await render([], {}, { dms: true })).toContain("<h2><!--[-->Home<!--]--></h2><small>every server</small>");
   });
 
   test("a collapsed space rolls up its rooms' counts", async () => {
@@ -173,7 +195,7 @@ describe("AppSidebar spaces and rooms", () => {
 
   test("a server that advertises a name leads with it and keeps the domain beneath", async () => {
     const html = await render([], { "home.test": "Home Chat", "example.org": null });
-    expect(html).toContain("<h2>Home Chat</h2><small>home.test · your server</small>");
+    expect(html).toMatch(/<span>Home Chat<\/span>[\s\S]*?<\/h2><small>home\.test · your server<\/small>/);
     expect(html).toContain('aria-label="Home Chat, your server, 2 mentions"');
     // One without a name shows the domain alone.
     expect(html).toContain('aria-label="example.org, another server"');

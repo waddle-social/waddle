@@ -76,10 +76,14 @@ export function usePinnedMessages(deps: PinnedMessagesDeps) {
   }
 
   function unpinActiveMessage(messageId: string) {
+    const stanzaId = resolvePinTargetStanzaId(messageId);
+    if (stanzaId) unpinActiveStanza(stanzaId);
+  }
+
+  /** Unpin by archive stanza-id, as the pinned panel names its rows: a pinned message need not be in the loaded timeline. */
+  function unpinActiveStanza(stanzaId: string) {
     const client = xmppClient.value;
     if (!client) return;
-    const stanzaId = resolvePinTargetStanzaId(messageId);
-    if (!stanzaId) return;
     if (isActiveDirectDmSurface()) {
       const peer = dmConversations.activePeerJid.value;
       if (!peer || !("unpinDirectMessage" in client)) return;
@@ -238,6 +242,7 @@ export function usePinnedMessages(deps: PinnedMessagesDeps) {
   return {
     pinActiveMessage,
     unpinActiveMessage,
+    unpinActiveStanza,
     jumpToPinnedMessage,
   };
 }

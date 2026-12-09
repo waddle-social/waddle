@@ -109,6 +109,12 @@ export function useSendOrchestration(deps: SendOrchestrationDeps) {
     void activeTarget.value?.retractMessage(messageId);
   }
 
+  /** Delete someone else's message as a room moderator (XEP-0425); DMs have no such action. */
+  function moderateActiveMessage(messageId: string) {
+    const target = activeTarget.value;
+    if (target && "moderateMessage" in target) void target.moderateMessage(messageId);
+  }
+
   function reactActiveMessage(messageId: string, emoji: string) {
     void activeTarget.value?.toggleReaction(messageId, emoji);
   }
@@ -164,6 +170,7 @@ export function useSendOrchestration(deps: SendOrchestrationDeps) {
     notifyActiveComposing,
     editActiveMessage,
     retractActiveMessage,
+    moderateActiveMessage,
     reactActiveMessage,
     markActiveDisplayed,
     invokeActiveExtensionAction,

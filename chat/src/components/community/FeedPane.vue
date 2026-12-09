@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Film, Menu, RefreshCw, SmilePlus } from "lucide-vue-next";
+import { ChevronLeft, Film, RefreshCw, SmilePlus } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import Skeleton from "@/components/ui/Skeleton.vue";
@@ -8,8 +8,6 @@ import EmojiPicker from "@/components/chat/EmojiPicker.vue";
 import FeedUpdateComposer from "@/components/community/FeedUpdateComposer.vue";
 import StoryReaderDialog from "@/components/community/StoryReaderDialog.vue";
 import type { FeedSurfaceComposerMode, FeedSurfaceFilter } from "@/shell/state";
-import type { ActivityPublication, MoodPublication, TunePublication } from "@/lib/xmpp/pep-types";
-import type { VCard4Edit, VCard4Profile } from "@/lib/xmpp/vcard4-types";
 import type { FeedEntry, FeedPostInput, FeedSourceKind, Story, StoryPostInput, StoryReactionSummary } from "@/lib/xmpp-client";
 import { jidLocalpart } from "@/lib/xmpp/jid";
 import { safeExternalUrl } from "@/lib/chat-ui";
@@ -139,11 +137,6 @@ interface FeedPaneProps {
   initialComposerMode?: FeedSurfaceComposerMode;
   publishPost?: (input: FeedPostInput) => Promise<unknown>;
   publishStory?: (input: StoryPostInput) => Promise<unknown>;
-  publishMood?: (input: MoodPublication) => Promise<void>;
-  publishActivity?: (input: ActivityPublication) => Promise<void>;
-  publishTune?: (input: TunePublication) => Promise<void>;
-  fetchProfile?: () => Promise<VCard4Profile | null>;
-  publishProfile?: (input: VCard4Edit) => Promise<void>;
 }
 
 const props = withDefaults(defineProps<FeedPaneProps>(), {
@@ -286,7 +279,7 @@ const loadingAny = computed(() => props.isLoading || props.isStoriesLoading);
 const emptyCopy = computed(() => {
   if (activeFilter.value === "stories") return props.canPost ? "Add the first story here." : "Check back later.";
   if (activeFilter.value === "pep") return "Profile, mood, activity, tune, and RSVP updates land here.";
-  if (activeFilter.value === "posts") return props.canPost ? "Share the first community post." : "Check back later.";
+  if (activeFilter.value === "posts") return props.canPost ? "Share the first post." : "Check back later.";
   return props.canPost ? "Share the first update. Status updates, stories, and posts land here." : "Check back later.";
 });
 
@@ -361,8 +354,8 @@ function selectStoryReaction(emoji: string) {
 <template>
   <div :class="ui.scroll">
     <header :class="ui.bar" data-theme="night">
-      <button type="button" :class="iconClass" aria-label="Open navigation" @click="emit('openNav')">
-        <Menu aria-hidden="true" />
+      <button type="button" :class="iconClass" aria-label="Back to home" @click="emit('openNav')">
+        <ChevronLeft aria-hidden="true" />
       </button>
       <b>Feed</b>
       <button
@@ -380,7 +373,7 @@ function selectStoryReaction(emoji: string) {
       <header :class="ui.head">
         <div :class="ui.headText">
           <h1 :class="ui.title">Feed</h1>
-          <p :class="ui.sub">What people across the community are sharing</p>
+          <p :class="ui.sub">What people are sharing</p>
         </div>
         <button
           type="button"
@@ -402,11 +395,6 @@ function selectStoryReaction(emoji: string) {
         :publish-post="publishPost"
         :publish-story="publishStory"
         :initial-mode="initialComposerMode"
-        :publish-mood="publishMood"
-        :publish-activity="publishActivity"
-        :publish-tune="publishTune"
-        :fetch-profile="fetchProfile"
-        :publish-profile="publishProfile"
       />
 
       <div :class="ui.filters" role="group" aria-label="Feed filters">

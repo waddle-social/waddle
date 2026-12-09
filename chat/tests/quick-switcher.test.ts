@@ -44,7 +44,7 @@ function titles(entries: readonly QuickSwitcherEntry[]): string[] {
 }
 
 describe("buildQuickSwitcherEntries", () => {
-  test("lists rooms by waddle, then group chats, DMs, contacts and pages", () => {
+  test("lists rooms by space, then group chats, DMs, contacts and pages", () => {
     const entries = build({
       groupDms: [group],
       conversations: [conversation("bob@example.com", "bob")],
@@ -55,8 +55,10 @@ describe("buildQuickSwitcherEntries", () => {
       "Weekend plans",
       "bob",
       "carol",
-      "Home", "Rooms", "Discussions", "Unread", "Members", "Feed", "Events", "Settings",
+      "Home", "Inbox", "Threads", "People", "Calendar", "Browse rooms", "Feed", "Settings",
     ]);
+    // Admin is offered only to accounts that may open it.
+    expect(titles(build({ canAdmin: true })).at(-1)).toBe("Admin");
     expect(entries[0]?.target).toEqual({ kind: "channel", channelId: "c1", roomJid: "general@muc.example.com" });
     expect(entries[1]?.forum).toBe(true);
     expect(entries[4]).toMatchObject({ subtitle: "Group chat", unread: 2, target: { kind: "groupDm", roomJid: "g1@groups.example.com" } });

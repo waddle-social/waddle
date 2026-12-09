@@ -22,7 +22,6 @@ export function useChatShellState() {
   const feedDefaultComposerMode = ref<FeedSurfaceComposerMode>("post");
   const collapsedSpaceGroupIds = ref<Set<string>>(new Set());
   const createChannelContextSpaceId = ref<string | null>(null);
-  const showMobileNav = ref(false);
   const showMobileDetails = ref(false);
   const showCreateChannel = ref(false);
   const showEditChannel = ref(false);
@@ -60,7 +59,6 @@ export function useChatShellState() {
     feedDefaultComposerMode,
     collapsedSpaceGroupIds,
     createChannelContextSpaceId,
-    showMobileNav,
     showMobileDetails,
     showCreateChannel,
     showEditChannel,

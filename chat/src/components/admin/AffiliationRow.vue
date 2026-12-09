@@ -6,10 +6,10 @@ import AppSelect from "@/components/ui/AppSelect.vue";
 // owns the network call.
 import { css } from "styled-system/css";
 import type { WasmAdminChannelAffiliationEntry } from "@/lib/xmpp";
-import { adminClasses as a } from "@/components/admin/admin-classes";
+import { adminClasses as a, affiliationLabel } from "@/components/admin/admin-classes";
 
 type Affiliation = "owner" | "admin" | "member" | "none" | "outcast";
-const AFFILIATION_OPTIONS = (["owner", "admin", "member", "none", "outcast"] as const satisfies readonly Affiliation[]).map((value) => ({ value, label: value }));
+const AFFILIATION_OPTIONS = (["owner", "admin", "member", "none", "outcast"] as const satisfies readonly Affiliation[]).map((value) => ({ value, label: affiliationLabel(value) }));
 
 defineProps<{
   entry: WasmAdminChannelAffiliationEntry;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AudioLines, Compass } from "lucide-vue-next";
+import { AudioLines, Compass, Plus } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { badge } from "styled-system/recipes";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
@@ -22,8 +22,9 @@ export interface RailServer {
 
 /**
  * The server rail (Server-Rail board): Home, one tile per server the
- * account has spaces or rooms on, then Browse. It only shows and asks; the
- * sidebar owns which tile is open.
+ * account has spaces or rooms on, Add after them (while the home server
+ * federates), then Browse. It only shows and asks; the sidebar owns which tile
+ * is open.
  */
 defineProps<{
   servers: RailServer[];
@@ -31,9 +32,11 @@ defineProps<{
   current: string;
   homeUnread: number;
   browsing: boolean;
+  /** Offer adding a server or a room from one: the home server federates. */
+  canAdd?: boolean;
 }>();
 
-const emit = defineEmits<{ select: [tile: string]; browse: [] }>();
+const emit = defineEmits<{ select: [tile: string]; browse: []; add: [] }>();
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -58,7 +61,8 @@ function count(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
-const BROWSE = "Browse and join rooms";
+const BROWSE = "Browse rooms";
+const ADD = "Add a server or join a room";
 
 const railClass = css({
   flex: "none",
@@ -68,7 +72,7 @@ const railClass = css({
   bg: "bg.rail",
   borderInlineEnd: "1px solid {colors.border.soft}",
 });
-// Home and the servers scroll; Browse stays pinned beneath them.
+// Home, the servers and Add scroll; Browse stays pinned beneath them.
 const scrollClass = css({
   flex: 1,
   minHeight: 0,
@@ -189,6 +193,14 @@ const browseClass = css(tileStyles, {
             <span v-if="server.mentions > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.mentions) }}</span>
             <span v-if="server.unreachable" :class="downClass" aria-hidden="true">!</span>
             <span v-else-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
+          </button>
+        </AppTooltip>
+      </div>
+      <!-- After the servers, where the next one would go. -->
+      <div v-if="canAdd" :class="slotClass">
+        <AppTooltip :label="ADD" placement="right">
+          <button type="button" :class="browseClass" :aria-label="ADD" @click="emit('add')">
+            <Plus aria-hidden="true" />
           </button>
         </AppTooltip>
       </div>

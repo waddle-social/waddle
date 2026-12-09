@@ -157,7 +157,7 @@ async function saveConfig() {
     removePassword.value = false;
     emit("changed");
   } catch (err: unknown) {
-    editError.value = err instanceof Error ? err.message : "Failed to update channel.";
+    editError.value = err instanceof Error ? err.message : "Failed to update room.";
   } finally {
     editing.value = false;
   }
@@ -210,7 +210,7 @@ async function confirmDelete() {
     showDelete.value = false;
     emit("deleted");
   } catch (err: unknown) {
-    deleteError.value = err instanceof Error ? err.message : "Failed to delete channel.";
+    deleteError.value = err instanceof Error ? err.message : "Failed to delete room.";
   } finally {
     deleting.value = false;
   }
@@ -242,13 +242,13 @@ const occupantCountLabel = computed(() => {
 </script>
 
 <template>
-  <AppDrawer v-model:open="openLocal" side="right" label="Channel details" :width-class="a.drawerWidth">
+  <AppDrawer v-model:open="openLocal" side="right" label="Room details" :width-class="a.drawerWidth">
     <template #title>
       <span :class="a.drawerTitle">{{ channel.name }}</span>
     </template>
 
     <div :class="a.drawerBody">
-      <div :class="tabsClass" role="tablist" aria-label="Channel details">
+      <div :class="tabsClass" role="tablist" aria-label="Room details">
         <button
           v-for="t in tabs"
           :key="t.value"
@@ -302,7 +302,7 @@ const occupantCountLabel = computed(() => {
           </label>
           <label>
             <input v-model="editMembersOnly" type="checkbox" />
-            Require explicit membership
+            Members only
           </label>
           <p>Discovery visibility and room admission are separate XMPP room settings.</p>
         </div>
@@ -317,7 +317,7 @@ const occupantCountLabel = computed(() => {
         </button>
 
         <div :class="a.danger">
-          <h3>Delete channel</h3>
+          <h3>Delete room</h3>
           <p>Everyone in it is removed and its history may be lost.</p>
           <div v-if="deleteError" :class="a.alert" role="alert">{{ deleteError }}</div>
           <button
@@ -365,7 +365,7 @@ const occupantCountLabel = computed(() => {
 
     <ConfirmDialog
       v-model:open="showDelete"
-      title="Delete channel?"
+      title="Delete room?"
       :message="`Everyone in ${channel.name} is removed. This can't be undone.`"
       confirm-label="Delete"
       destructive

@@ -123,13 +123,12 @@ describe("useRoomSync selectChannel", () => {
     expect(h.rememberRoomJidForChannel).toHaveBeenCalledWith("general", "general@muc.example.com");
     expect(h.rememberChannelRoomJid).toHaveBeenCalledWith("general", "general@muc.example.com");
     // Selection bookkeeping: extension panel closed, mention map reset,
-    // DM surface closed, mobile drawer dismissed.
+    // DM surface closed.
     expect(h.activeExtensionRouteKey.value).toBeNull();
     expect(h.memberJidByNick.value).toEqual({});
     expect(h.closeDm).toHaveBeenCalledTimes(1);
     expect(h.ui.activePage.value).toBe("chat");
     expect(h.ui.sidebarMode.value).toBe("channels");
-    expect(h.ui.showMobileNav.value).toBe(false);
     // XEP-0502 activity indicator cleared for the selected room.
     expect(h.clearChannelActivity).toHaveBeenCalledWith("general@muc.example.com");
     expect(h.clearMessages).toHaveBeenCalledTimes(1);

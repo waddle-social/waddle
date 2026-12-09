@@ -18,6 +18,8 @@ import { memberIdentityLabel } from "@/waddles/remote-community-presentation";
 const open = defineModel<boolean>("open", { required: true });
 
 defineProps<{
+  /** The room whose members are shown, for the title. */
+  roomName?: string | null;
   members: MemberSummary[];
   inferredMemberJids: Set<string>;
   memberState: MemberLoadState;
@@ -41,6 +43,8 @@ const emit = defineEmits<{
 }>();
 
 const affiliations: EditableAffiliation[] = ["member", "admin", "owner", "outcast"];
+/** What a new member can be added as; banning is done from a member's row. */
+const addAffiliations: EditableAffiliation[] = ["member", "admin", "owner"];
 
 /**
  * Display label for an XEP-0045 affiliation. "Outcast" is the wire
@@ -68,6 +72,7 @@ const results = css({ display: "flex", flexDirection: "column", gap: "0.5", mx: 
 const addHint = css({ flex: "none", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", color: "action.text", textTransform: "capitalize" });
 const list = css({ display: "flex", flexDirection: "column", minHeight: 0, maxHeight: "24rem", overflowY: "auto", px: "6", pt: "2", pb: "5" });
 const row = css({ display: "flex", alignItems: "center", gap: "2.5", minHeight: "52px", py: "2", borderBottom: "1px solid {colors.border.soft}", _last: { borderBottom: 0 } });
+const titleClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const capitalize = css({ textTransform: "capitalize" });
 const affiliationSelect = cx(input(), css({ height: "target.min", minHeight: "target.min", px: "2.5", font: "600 {fontSizes.xs}/1 {fonts.body}", textTransform: "capitalize", _coarse: { height: "target", minHeight: "target" } }));
 const stale = css({ py: "1.5", textStyle: "caption", color: "warning.text" });
@@ -77,7 +82,7 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
 <template>
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
-      <h2>Members</h2>
+      <h2 :class="titleClass">{{ roomName ? `Members of ${roomName}` : "Members" }}</h2>
       <button :class="iconbtn()" type="button" aria-label="Close members dialog" @click="open = false">
         <X aria-hidden="true" />
       </button>
@@ -89,15 +94,15 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
         <Search aria-hidden="true" />
         <input
           :value="memberQuery"
-          placeholder="Search users to add…"
-          aria-label="Search users to add"
+          placeholder="Search people to add…"
+          aria-label="Search people to add"
           @input="$emit('update:memberQuery', ($event.target as HTMLInputElement).value)"
         />
       </div>
 
       <div :class="affiliationSeg" role="group" aria-label="Add as">
         <button
-          v-for="affiliation in affiliations"
+          v-for="affiliation in addAffiliations"
           :key="affiliation"
           type="button"
           :aria-pressed="newMemberAffiliation === affiliation"

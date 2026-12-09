@@ -8,9 +8,20 @@ import { describeRemoteFailure } from "@/lib/xmpp/remote-outcome";
 import { joinedSpaceKey } from "@/lib/xmpp/joined-spaces";
 import type { RemoteServerRoom } from "@/lib/xmpp/remote-server";
 import type { RemoteCommunities } from "@/waddles/remote-communities";
-import { addressErrorMessage, placeholderInitial } from "@/waddles/remote-community-presentation";
+import { addressErrorMessage, placeholderInitial, removeServerMessage } from "@/waddles/remote-community-presentation";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 
 const props = defineProps<{ remote: RemoteCommunities }>();
+
+/** The removal waiting for the user's confirmation. */
+const pendingRemoval = ref<{ kind: "server"; domain: string } | { kind: "space"; key: string; name: string } | null>(null);
+
+function confirmRemoval() {
+  const pending = pendingRemoval.value;
+  pendingRemoval.value = null;
+  if (pending?.kind === "server") void props.remote.removeServer(pending.domain);
+  else if (pending) void props.remote.removeSpace(pending.key);
+}
 
 const domain = ref("");
 
@@ -151,7 +162,7 @@ function progressText(): string {
             </div>
             <span v-if="roomAdded(room.roomJid)" :class="r.note">Added</span>
             <button v-else :class="r.button" type="button" :disabled="adding" @click="props.remote.addChannel(room)">
-              Add channel
+              Add room
             </button>
           </li>
         </ul>
@@ -167,7 +178,7 @@ function progressText(): string {
             </div>
             <span v-if="roomAdded(room.roomJid)" :class="r.note">Added</span>
             <button v-else :class="r.button" type="button" :disabled="adding" @click="props.remote.addChannel(room)">
-              Add channel
+              Add room
             </button>
           </li>
         </ul>
@@ -191,7 +202,7 @@ function progressText(): string {
           :class="r.dangerButton"
           type="button"
           title="Unfollow its Spaces, leave its rooms and delete their bookmarks"
-          @click="props.remote.removeServer(server.domain)"
+          @click="pendingRemoval = { kind: 'server', domain: server.domain }"
         >
           Remove server
         </button>
@@ -206,7 +217,7 @@ function progressText(): string {
             :class="r.dangerButton"
             type="button"
             title="Unfollow the Space, leave its rooms and delete their bookmarks"
-            @click="props.remote.removeSpace(space.key)"
+            @click="pendingRemoval = { kind: 'space', key: space.key, name: space.name ?? space.node }"
           >
             Remove space
           </button>
@@ -222,10 +233,22 @@ function progressText(): string {
             title="Leave the room and delete its bookmark"
             @click="props.remote.removeChannel(room.roomJid)"
           >
-            Remove channel
+            Remove room
           </button>
         </li>
       </ul>
     </article>
   </section>
+
+  <ConfirmDialog
+    :open="pendingRemoval !== null"
+    :title="pendingRemoval?.kind === 'space' ? 'Remove space?' : 'Remove server?'"
+    :message="pendingRemoval?.kind === 'space'
+      ? `You will unfollow ${pendingRemoval.name} and leave its rooms, and their bookmarks are deleted on all your devices. The space itself is not changed; you can add it again later.`
+      : removeServerMessage(pendingRemoval?.domain ?? 'this server')"
+    :confirm-label="pendingRemoval?.kind === 'space' ? 'Remove space' : 'Remove server'"
+    destructive
+    @update:open="(v: boolean) => { if (!v) pendingRemoval = null }"
+    @confirm="confirmRemoval"
+  />
 </template>

@@ -211,7 +211,7 @@ describe("password UI", () => {
     const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
     const create = read("../src/components/modals/CreateChannelDialog.vue");
     expect(create).toContain("<RoomAccessFields");
-    expect(create).toContain('v-if="hasMucType"');
+    expect(create).toContain('v-if="roomForm"');
     const edit = read("../src/components/modals/EditChannelDialog.vue");
     expect(edit).toContain("<RoomAccessFields");
     expect(edit).toContain(':password-protected="form.password_protected"');

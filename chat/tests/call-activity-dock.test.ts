@@ -633,19 +633,19 @@ describe("CallActivityDock rendering", () => {
       selfFullJid: "alice@example.com/web",
     });
 
-    expect(html).toContain("Active calls");
+    expect(html).toContain("Live huddles and calls");
     expect(html).toContain("General");
     expect(html).toContain("Bob");
-    expect(html).toContain("Group call");
+    expect(html).toContain("Huddle");
     expect(html).toContain("Video call");
     expect(html).toContain("2 people");
     expect(html).toContain("alice, bob");
     expect(html).toContain("Live");
     expect(html).toContain("Join");
     expect(html).toContain("Reconnect");
-    expect(html).toContain('aria-label="Join General, Group call · 2 people, alice, bob in call"');
+    expect(html).toContain('aria-label="Join General, Huddle · 2 people, alice, bob in the huddle"');
     expect(html).toContain('aria-label="Reconnect Bob, Video call · Live"');
-    expect(html).toContain('aria-label="End Bob video call"');
+    expect(html).toContain('aria-label="Hang up Bob video call"');
   });
 
   test("renders discovered group video calls with video join media", async () => {
@@ -668,8 +668,8 @@ describe("CallActivityDock rendering", () => {
       managedMucDomain: "conference.example.com",
     });
 
-    expect(html).toContain("Group video call");
-    expect(html).toContain('aria-label="Join General, Group video call · 2 people, alice, bob in call"');
+    expect(html).toContain("Video huddle");
+    expect(html).toContain('aria-label="Join General, Video huddle · 2 people, alice, bob in the huddle"');
   });
 
   test("lets the activity dock leave a retained local group call after refresh", async () => {
@@ -702,7 +702,7 @@ describe("CallActivityDock rendering", () => {
     };
 
     const html = await renderCallActivityDock(props);
-    expect(html).toContain('aria-label="Leave General call"');
+    expect(html).toContain('aria-label="Leave General huddle"');
     expect(html).toContain("Rejoin");
 
     const emitted: unknown[][] = [];
@@ -795,13 +795,13 @@ describe("CallActivityDock rendering", () => {
       managedMucDomain: "conference.example.com",
     });
 
-    expect(html).toContain("Active calls");
+    expect(html).toContain("Live huddles and calls");
     expect(html).toContain("general");
-    expect(html).toContain("Group call · syncing");
+    expect(html).toContain("Huddle · syncing");
     expect(html).toContain("2 people");
     expect(html).toContain("alice, bob");
     expect(html).toContain("Join");
-    expect(html).toContain("aria-label=\"Join general, Group call · syncing · 2 people, alice, bob in call\"");
+    expect(html).toContain("aria-label=\"Join general, Huddle · syncing · 2 people, alice, bob in the huddle\"");
     expect(html).not.toContain("disabled");
   });
 
@@ -924,7 +924,7 @@ describe("CallActivityDock rendering", () => {
 
     expect(html).toContain("General");
     expect(html).toContain("alice, bob +1");
-    expect(html).toContain('aria-label="Join General, Group call · 3 people, alice, bob +1 in call"');
+    expect(html).toContain('aria-label="Join General, Huddle · 3 people, alice, bob +1 in the huddle"');
     expect(html).not.toContain("Bob");
     expect(html).not.toContain("Video call");
   });
@@ -1004,13 +1004,13 @@ describe("CallActivityDock rendering", () => {
     };
     const html = await renderVueComponent("../src/components/calls/ConversationCallBanner.vue", props);
     expect(html).toContain('role="region"');
-    expect(html).toContain('aria-label="General has a live call"');
-    expect(html).toContain("General has a live call");
+    expect(html).toContain('aria-label="General has a live huddle"');
+    expect(html).toContain("General has a live huddle");
     expect(html).toContain("Live now");
-    expect(html).toContain("Voice call");
-    expect(html).toContain("Channel");
-    expect(html).toContain("2 people connected in this channel.");
-    expect(html).toContain("Join call");
+    expect(html).toContain("Voice huddle");
+    expect(html).toContain("Room");
+    expect(html).toContain("2 people connected in this room.");
+    expect(html).toContain("Join");
 
     const emitted: unknown[][] = [];
     const bindings = await setupVueComponent("../src/components/calls/ConversationCallBanner.vue", props, (...args) => {
@@ -1044,7 +1044,7 @@ describe("CallActivityDock rendering", () => {
       dmPeerName: null,
     });
 
-    expect(html).not.toContain("General has a live call");
+    expect(html).not.toContain("General has a live huddle");
   });
 
   test("lets a hard-refreshed tab leave its own retained group-call presence", async () => {
@@ -1075,10 +1075,10 @@ describe("CallActivityDock rendering", () => {
     };
     const html = await renderVueComponent("../src/components/calls/ConversationCallBanner.vue", props);
     expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("This browser is still listed in the call after reload.");
-    expect(html).toContain("Rejoin call");
-    expect(html).toContain("Leave call");
-    expect(html).toContain('aria-label="Leave General call after refresh"');
+    expect(html).toContain("This browser is still listed in the huddle after reload.");
+    expect(html).toContain("Rejoin");
+    expect(html).toContain("Leave");
+    expect(html).toContain('aria-label="Leave General huddle after refresh"');
 
     const emitted: unknown[][] = [];
     const bindings = await setupVueComponent("../src/components/calls/ConversationCallBanner.vue", props, (...args) => {
@@ -1107,7 +1107,7 @@ describe("CallActivityDock rendering", () => {
       dmPeerName: null,
     };
     const html = await renderVueComponent("../src/components/calls/ConversationCallBanner.vue", props);
-    expect(html).toContain("Video call");
+    expect(html).toContain("Video huddle");
 
     const emitted: unknown[][] = [];
     const bindings = await setupVueComponent("../src/components/calls/ConversationCallBanner.vue", props, (...args) => {
@@ -1133,8 +1133,8 @@ describe("CallActivityDock rendering", () => {
     expect(html).toContain('aria-atomic="true"');
     expect(html).not.toContain('role="region"');
     expect(html).not.toContain('aria-label="Conversation call status"');
-    expect(html).not.toContain("Join call");
-    expect(html).not.toContain("General has a live call");
+    expect(html).not.toContain("Join");
+    expect(html).not.toContain("General has a live huddle");
   });
 
   test("renders a conversation DM accepted-call banner and emits reconnect", async () => {
@@ -1166,7 +1166,7 @@ describe("CallActivityDock rendering", () => {
     expect(html).toContain("1:1");
     expect(html).toContain("The video call is still live after reload.");
     expect(html).toContain("Rejoin");
-    expect(html).toContain("End call");
+    expect(html).toContain("Hang up");
 
     const emitted: unknown[][] = [];
     const bindings = await setupVueComponent("../src/components/calls/ConversationCallBanner.vue", props, (...args) => {
@@ -1313,9 +1313,9 @@ describe("CallActivityDock rendering", () => {
     const html = await renderVueComponent("../src/components/calls/ConversationCallBanner.vue", props);
 
     expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("The saved reconnect details for this video call expired, but this tab can still end the call.");
+    expect(html).toContain("The saved reconnect details for this video call expired, but this tab can still hang up.");
     expect(html).toContain("Unavailable");
-    expect(html).toContain("End call");
+    expect(html).toContain("Hang up");
     expect(html).not.toContain("Rejoin");
 
     const emitted: unknown[][] = [];
@@ -1344,7 +1344,6 @@ describe("CallActivityDock rendering", () => {
 
     const html = await renderVueComponent("../src/components/calls/CallButton.vue", {
       peerBareJid: "bob@example.com",
-      showActivityControls: false,
     });
 
     expect(html).not.toContain("Answer voice call");
@@ -1359,13 +1358,10 @@ describe("CallActivityDock rendering", () => {
 
     const html = await renderVueComponent("../src/components/calls/MucCallButton.vue", {
       roomJid: "general@conference.example.com",
-      showActivePill: false,
-      hideStartControlsWhenActiveCall: true,
     });
 
-    expect(html).not.toContain("Start voice call in this channel");
-    expect(html).not.toContain("Start video call in this channel");
-    expect(html).not.toContain("Live call in this channel");
+    expect(html).not.toContain("Start a voice huddle");
+    expect(html).not.toContain("Start a video huddle");
   });
 
   test("is mounted in the desktop context column and visible mobile shell", () => {
@@ -1374,7 +1370,6 @@ describe("CallActivityDock rendering", () => {
     const roomsPage = readFileSync(new URL("../src/components/community/pages/RoomsPage.vue", import.meta.url), "utf8");
     const callActivityDock = readFileSync(new URL("../src/components/calls/CallActivityDock.vue", import.meta.url), "utf8");
     const contentArea = readFileSync(new URL("../src/components/chat/ContentArea.vue", import.meta.url), "utf8");
-    const chatHeader = readFileSync(new URL("../src/components/chat/ChatHeader.vue", import.meta.url), "utf8");
     const callButton = readFileSync(new URL("../src/components/calls/CallButton.vue", import.meta.url), "utf8");
     const mucCallButton = readFileSync(new URL("../src/components/calls/MucCallButton.vue", import.meta.url), "utf8");
     const callStart = readFileSync(new URL("../src/lib/calls/use-call-start.ts", import.meta.url), "utf8");
@@ -1391,53 +1386,30 @@ describe("CallActivityDock rendering", () => {
     expect(readyShell.match(/<CurrentCallPanel/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     expect(readyShell).toContain("class=\"current-call-panel--mobile\"");
     expect(readyShell).toContain("class=\"call-activity-dock--mobile\"");
-    expect(readyShell.match(/hide-current-call/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
-    expect(roomsPage).toContain("hide-current-call");
     expect(readyShell).toContain(":join-channel-call=\"joinChannelCallFromActivity\"");
-    expect(readyShell).toContain(":leave-channel-call=\"leaveRetainedChannelCall\"");
-    expect(readyShell).toContain(":answer-dm=\"answerDmFromActivity\"");
-    expect(readyShell).toContain(":reconnect-dm=\"reconnectDmFromDock\"");
-    expect(readyShell).toContain(":end-dm=\"endRecoveredDmFromActivity\"");
-    expect(readyShell).toContain(":active-channel-call-count=\"activeChannelCallCount\"");
-    expect(readyShell).toContain(":active-dm-call-count=\"activeDmCallCount\"");
     expect(readyShell).toContain(":call-participants=\"retainedMucCallParticipantsStore\"");
     expect(readyShell).toContain(":call-media-by-room=\"retainedMucCallMediaStore\"");
     expect(readyShell).toContain("@select-channel=\"onSelectChannelFromSidebar\"");
     expect(readyShell).toContain("@select-group-dm=\"selectGroupDm\"");
     expect(readyShell).toContain("@join-channel-call=\"joinChannelCallFromActivity\"");
     expect(readyShell).toContain("@join-group-dm-call=\"joinGroupDmCallFromActivity\"");
-    expect(readyShell.match(/@leave-channel-call="leaveRetainedChannelCall"/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(readyShell.match(/@leave-channel-call="leaveRetainedChannelCall"/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     expect(readyShell).toContain("@answer-dm=\"answerDmFromActivity\"");
     expect(readyShell).toContain("@select-dm=\"selectDm\"");
     expect(readyShell).toContain("@reconnect-dm=\"reconnectDmFromDock\"");
     expect(readyShell).toContain("@end-dm=\"endRecoveredDmFromActivity\"");
 
     expect(mobileDrawers).not.toContain("CallActivityDock");
-    // The room list (TopicsPanel / DmPanel) moved from the mobile drawer to
-    // the Rooms page; its call rows forward to the shell handlers from there.
-    expect(roomsPage).toContain("@join-channel-call=\"joinChannelCallFromPage\"");
-    expect(roomsPage).toContain("@leave-channel-call=\"leaveChannelCallFromPage\"");
-    expect(roomsPage).toContain("@answer-dm=\"answerDmFromPage\"");
-    expect(roomsPage).toContain("@reconnect-dm=\"reconnectDmFromPage\"");
-    expect(roomsPage).toContain("@end-dm=\"endDmFromPage\"");
+    // Browse rooms joins a live huddle through the shell handler.
+    expect(roomsPage).toContain("props.joinChannelCall?.(");
     expect(readyShell).toContain(":call-participants=\"retainedMucCallParticipantsStore\"");
-    expect(readyShell).toContain(":active-channel-call-count=\"activeChannelCallCount\"");
-    expect(mobileDrawers).toContain("visibleActiveChannelCallCount");
-    expect(mobileDrawers).toContain("visibleActiveDmCallCount");
-    expect(mobileDrawers).toContain("visibleCallParticipants");
-    expect(mobileDrawers).toContain("visibleCallMediaByRoom");
-    // The navigation drawer is the sidebar; the people rail lives in the
-    // Home right-hand panel, fed the same retained participants.
-    expect(mobileDrawers).toContain("<AppSidebar");
-    expect(readyShell).toContain("<PeopleRail :controller=\"controller\" :call-participants=\"retainedMucCallParticipantsStore\" />");
-    expect(mobileDrawers).not.toContain("hide-current-call");
-    expect(callActivityDock).toContain("entry.peerJid.toLowerCase() === barePeerJid(current.peer).toLowerCase()");
+    // The dock always leaves out the open conversation and your own call.
+    expect(callActivityDock).not.toContain("hideCurrentCall");
+    expect(callActivityDock).toContain("!entry.isActive && !isCurrentCallEntry(entry)");
+    expect(callActivityDock).toContain("entry.peerJid.toLowerCase() === barePeerJid(peer).toLowerCase()");
 
     expect(contentArea).toContain("import ConversationCallBanner");
     expect(contentArea).toContain("<ConversationCallBanner");
-    expect(contentArea).toContain(":show-call-active-pill=\"false\"");
-    expect(contentArea).toContain(":show-dm-call-activity-controls=\"false\"");
-    expect(contentArea).toContain(":hide-muc-start-controls-when-active-call=\"true\"");
     expect(contentArea).toContain("@join-channel-call=\"(channelId, roomJid, media) => emit('joinChannelCall', channelId, roomJid, media)\"");
     expect(contentArea).toContain("@leave-channel-call=\"(roomJid) => emit('leaveChannelCall', roomJid)\"");
     expect(contentArea).toContain("@answer-dm=\"(peerJid, remoteFullJid, sid, media) => emit('answerDm', peerJid, remoteFullJid, sid, media)\"");
@@ -1448,22 +1420,13 @@ describe("CallActivityDock rendering", () => {
     expect(readyShell).toContain("@answer-dm=\"answerDmFromActivity\"");
     expect(readyShell).toContain("@reconnect-dm=\"reconnectDmFromDock\"");
     expect(readyShell).toContain("@end-dm=\"endRecoveredDmFromActivity\"");
-    expect(chatHeader).toContain("showCallActivePill?: boolean");
-    expect(chatHeader).toContain("showDmCallActivityControls?: boolean");
-    expect(chatHeader).toContain("hideMucStartControlsWhenActiveCall?: boolean");
-    expect(chatHeader).toContain("showDmCallActivityStatus");
-    expect(chatHeader).toContain(":show-activity-controls=\"showDmCallActivityControls !== false\"");
-    expect(chatHeader).toContain(":show-active-pill=\"showCallActivePill !== false\"");
-    expect(chatHeader).toContain(":hide-start-controls-when-active-call=\"hideMucStartControlsWhenActiveCall\"");
-    expect(callButton).toContain("showActivityControls?: boolean");
-    expect(callButton).toContain("v-if=\"showPeerCallActivity || showStartControls\"");
-    expect(callButton).toContain("v-if=\"showPeerCallActivity\"");
-    expect(mucCallButton).toContain("showActivePill?: boolean");
-    expect(mucCallButton).toContain("hideStartControlsWhenActiveCall?: boolean");
-    expect(mucCallButton).toContain("hideWhenActiveCall: () => props.hideStartControlsWhenActiveCall");
+    // The header buttons only start a huddle or call; the banner owns the rest.
+    expect(callButton).not.toContain("showActivityControls");
+    expect(callButton).toContain("v-if=\"showStartControls\"");
+    expect(mucCallButton).not.toContain("CallActivePill");
+    expect(mucCallButton).toContain("useMucCallStart(() => props.roomJid)");
     expect(callStart).toContain("const roomCall = useRoomHasActiveCall(roomJid)");
-    expect(callStart).toContain("options.hideWhenActiveCall?.() && roomCall.hasActiveCall.value");
-    expect(mucCallButton).toContain("v-if=\"showActivePill !== false\"");
+    expect(callStart).toContain("!roomCall.hasActiveCall.value");
     expect(conversationBanner).toContain("canEndRecoveredDmCallActivity");
     expect(conversationBanner).not.toContain("function isBusy");
   });
@@ -1579,10 +1542,10 @@ describe("CallActivityDock rendering", () => {
 
     expect(html).toContain("General");
     expect(html).toContain("Connecting...");
-    expect(html).toContain("Group call");
+    expect(html).toContain("Huddle");
     expect(html).toContain("alice, bob");
     expect(html).toContain("Viewing");
-    expect(html).toContain('aria-label="Viewing General call"');
+    expect(html).toContain('aria-label="Viewing General huddle"');
     expect(html).toContain("disabled");
   });
 
@@ -1607,8 +1570,8 @@ describe("CallActivityDock rendering", () => {
       activePeerJid: null,
     });
 
-    expect(html).toContain("Starting call");
-    expect(html).toContain("Group call");
+    expect(html).toContain("Starting huddle");
+    expect(html).toContain("Huddle");
     expect(html).toContain("alice");
     expect(html).not.toContain("Group</span>");
   });
@@ -1715,9 +1678,10 @@ describe("CallActivityDock rendering", () => {
     });
     connectionStore.session = { username: "alice" } as typeof connectionStore.session;
     $mucCallParticipants.set({ "general@conference.example.com": ["bob"] });
-    expect(await renderVueComponent("../src/components/calls/CurrentCallPanel.vue", roomProps)).toContain(panel);
+    const huddlePanel = 'aria-label="Current huddle"';
+    expect(await renderVueComponent("../src/components/calls/CurrentCallPanel.vue", roomProps)).toContain(huddlePanel);
     $mucCallParticipants.set({ "general@conference.example.com": ["alice", "bob"] });
-    expect(await renderVueComponent("../src/components/calls/CurrentCallPanel.vue", roomProps)).not.toContain(panel);
+    expect(await renderVueComponent("../src/components/calls/CurrentCallPanel.vue", roomProps)).not.toContain(huddlePanel);
   });
 
   test("filters the current local call out of rediscovery lists", async () => {
@@ -1758,18 +1722,47 @@ describe("CallActivityDock rendering", () => {
       activePeerJid: null,
       sidebarMode: "dms",
       activeChannelJids: new Set<string>(),
-      hideCurrentCall: true,
-    });
-    const dmHtml = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-      hideCurrentCall: true,
     });
 
     expect(dockHtml).toContain("Carol");
     expect(dockHtml).not.toContain("Bob");
-    expect(dmHtml).toContain("carol");
-    expect(dmHtml).not.toContain("bob");
+  });
+
+  test("leaves out the open conversation's huddle and a call that is still ringing here", async () => {
+    $mucCallParticipants.set({
+      "general@conference.example.com": ["bob"],
+      "random@conference.example.com": ["carol"],
+    });
+    $callState.set({ phase: "incoming", from: "bob@example.com/phone", sid: "dm-ring", media: { audio: true, video: false } });
+    $dmCallActivities.set({
+      "bob@example.com": {
+        peerJid: "bob@example.com",
+        remoteFullJid: "bob@example.com/phone",
+        sid: "dm-ring",
+        media: { audio: true, video: false },
+        state: "ringing",
+        direction: "incoming",
+        updatedAt: "2026-05-25T12:00:00.000Z",
+      },
+    });
+
+    const html = await renderVueComponent("../src/components/calls/CallActivityDock.vue", {
+      channels: [
+        { id: "general", name: "General", jid: "general@conference.example.com" },
+        { id: "random", name: "Random", jid: "random@conference.example.com" },
+      ],
+      conversations: [{ peerJid: "bob@example.com", peerUsername: "Bob" }],
+      activeChannelId: "general",
+      activeChannelRoomJid: "general@conference.example.com",
+      activePeerJid: null,
+      sidebarMode: "channels",
+      activeChannelJids: new Set(["general@conference.example.com", "random@conference.example.com"]),
+      managedMucDomain: "conference.example.com",
+    });
+
+    expect(html).toContain("Random");
+    expect(html).not.toContain("General");
+    expect(html).not.toContain("Bob");
   });
 
   test("keeps different same-peer recovered call SIDs visible while the current call is hidden", async () => {
@@ -1811,22 +1804,12 @@ describe("CallActivityDock rendering", () => {
       activePeerJid: null,
       sidebarMode: "dms",
       activeChannelJids: new Set<string>(),
-      hideCurrentCall: true,
-      selfFullJid: "alice@example.com/web",
-    });
-    const dmHtml = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-      hideCurrentCall: true,
       selfFullJid: "alice@example.com/web",
     });
 
     expect(dockHtml).toContain("Bob");
     expect(dockHtml).toContain("Voice call · Live");
-    expect(dockHtml).toContain('aria-label="End Bob voice call"');
-    expect(dmHtml).toContain("bob");
-    expect(dmHtml).toContain("Live voice call");
-    expect(dmHtml).toContain('aria-label="End bob voice call"');
+    expect(dockHtml).toContain('aria-label="Hang up Bob voice call"');
   });
 
   test("announces no other calls when the current call is filtered out", async () => {
@@ -1856,11 +1839,10 @@ describe("CallActivityDock rendering", () => {
       activePeerJid: null,
       sidebarMode: "dms",
       activeChannelJids: new Set<string>(),
-      hideCurrentCall: true,
     });
 
-    expect(html).toContain("No other active calls.");
-    expect(html).not.toContain('aria-label="Active calls"');
+    expect(html).toContain("No other live huddles or calls.");
+    expect(html).not.toContain('aria-label="Live huddles and calls"');
   });
 
   test("announces no other calls while the current call has not echoed into activity yet", async () => {
@@ -1880,12 +1862,11 @@ describe("CallActivityDock rendering", () => {
       activePeerJid: null,
       sidebarMode: "dms",
       activeChannelJids: new Set<string>(),
-      hideCurrentCall: true,
     });
 
-    expect(html).toContain("No other active calls.");
-    expect(html).not.toContain("No active calls.");
-    expect(html).not.toContain('aria-label="Active calls"');
+    expect(html).toContain("No other live huddles or calls.");
+    expect(html).not.toContain("No live huddles or calls.");
+    expect(html).not.toContain('aria-label="Live huddles and calls"');
   });
 
   test("labels non-resumable accepted DM calls truthfully in the activity dock", async () => {
@@ -1944,9 +1925,9 @@ describe("CallActivityDock rendering", () => {
       selfFullJid: "alice@example.com/web",
     });
 
-    expect(html).toContain("Video call · End available");
-    expect(html).toContain('aria-label="Open Bob, Video call · End available"');
-    expect(html).toContain('aria-label="End Bob video call"');
+    expect(html).toContain("Video call · Can hang up");
+    expect(html).toContain('aria-label="Open Bob, Video call · Can hang up"');
+    expect(html).toContain('aria-label="Hang up Bob video call"');
     expect(html).not.toContain("Reconnect Bob");
   });
 
@@ -1977,26 +1958,6 @@ describe("CallActivityDock rendering", () => {
 
     expect(emitted).toEqual([["selectChannel", "general", "general@conference.example.com"]]);
     expect($callUiMode.get()).toBe("expanded");
-  });
-
-  test("names rail-level active call activity for rooms and DMs in the mobile drawer", async () => {
-    // The icon rail (WaddlesSidebar) is gone; the mobile navigation drawer
-    // summarises the same rail-level counts as a live kicker.
-    const bindings = await setupVueComponent("../src/components/chat/ChatMobileDrawers.vue", {
-      controller: {},
-      activeChannelCallCount: 2,
-      activeDmCallCount: 1,
-      callMediaByRoom: { "general@conference.example.com": { audio: true, video: true } },
-    });
-
-    expect(setupBindingRefValue(bindings, "liveSummary")).toBe("2 room huddles · 1 call with video");
-
-    const quiet = await setupVueComponent("../src/components/chat/ChatMobileDrawers.vue", {
-      controller: {},
-      activeChannelCallCount: 0,
-      activeDmCallCount: 0,
-    });
-    expect(setupBindingRefValue(quiet, "liveSummary")).toBe("");
   });
 
   test("counts local current calls in the rail before discovery echoes activity", () => {
@@ -2047,974 +2008,6 @@ describe("CallActivityDock rendering", () => {
     })).toBe(1);
   });
 
-  test("renders refreshed call-only DMs in the direct-message panel", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-1",
-        media: { audio: true, video: true },
-        join: liveKitJoinFor(),
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-    connectionStore.client = { fullJid: "alice@example.com/web" } as unknown as typeof connectionStore.client;
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-    });
-
-    expect(html).not.toContain("No conversations yet");
-    expect(html).toContain("Active calls");
-    expect(html).toContain("bob");
-    expect(html).toContain("Live now");
-    expect(html).toContain("Live video call");
-    expect(html).toContain("Reconnect bob call, Live now, Live video call");
-    expect(html).toContain("Live");
-  });
-
-  test("renders active group-DM call indicators in the direct-message panel", async () => {
-    $mucCallParticipants.set({
-      "group-dm-launch@muc.example.com": ["alice", "bob"],
-    });
-    $mucCallMedia.setKey("group-dm-launch@muc.example.com", { audio: true, video: true });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      groupDms: [
-        { id: "gdm-launch", name: "Launch crew", roomJid: "group-dm-launch@muc.example.com" },
-      ],
-      activePeerJid: null,
-      activeGroupDmRoomJid: null,
-    });
-
-    expect(html).toContain("Launch crew");
-    expect(html).toContain("Video call");
-    expect(html).toContain('aria-label="Open group message Launch crew, Video call live, 2 people"');
-  });
-
-  test("orders direct-call panel rows by action urgency before recency", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "incoming",
-        media: { audio: true, video: false },
-        state: "ringing",
-        direction: "incoming",
-        updatedAt: "2026-05-25T09:00:00.000Z",
-      },
-      "carol@example.com": {
-        peerJid: "carol@example.com",
-        remoteFullJid: "carol@example.com/phone",
-        sid: "reconnect",
-        media: { audio: true, video: true },
-        join: liveKitJoinFor(),
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [
-        { peerJid: "bob@example.com", peerUsername: "Bob" },
-        { peerJid: "carol@example.com", peerUsername: "Carol" },
-      ],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-    });
-
-    const incomingIndex = html.indexOf("Answer Bob call, Incoming call, Incoming voice call");
-    const reconnectIndex = html.indexOf("Reconnect Carol call, Live now, Live video call");
-
-    expect(incomingIndex).toBeGreaterThanOrEqual(0);
-    expect(reconnectIndex).toBeGreaterThanOrEqual(0);
-    expect(incomingIndex).toBeLessThan(reconnectIndex);
-  });
-
-  test("labels non-resumable direct calls in the direct-message panel", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-other-device",
-        media: { audio: true, video: false },
-        join: liveKitJoinFor("alice@example.com/phone"),
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-    });
-
-    expect(html).toContain("Other device");
-    expect(html).toContain("Voice call · Other device");
-    expect(html).toContain("This call is live on another browser or device.");
-    expect(html).toContain("Open bob conversation, Other device, Voice call · Other device");
-    expect(html).not.toContain("Reconnect bob call");
-  });
-
-  test("keeps expired same-resource direct calls endable in the direct-message panel", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-expired",
-        media: { audio: true, video: true },
-        join: {
-          ...liveKitJoinFor("alice@example.com/web"),
-          token: jwtWithExp(Math.floor(Date.now() / 1000) + 10),
-        },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-    });
-
-    expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("Video call · End available");
-    expect(html).toContain("The saved reconnect details expired, but this tab can still end the call.");
-    expect(html).toContain("Open bob conversation, Recovered after refresh, Video call · End available");
-    expect(html).toContain('aria-label="End bob video call"');
-    expect(html).not.toContain("Reconnect bob call");
-  });
-
-  test("does not duplicate refreshed DM call activity when the conversation already exists", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "Bob@Example.com/laptop",
-        sid: "dm-call-1",
-        media: { audio: true, video: true },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [{
-        peerJid: "bob@example.com/phone",
-        peerUsername: "Bobby",
-        lastMessageBody: "Existing chat preview",
-        lastMessageAt: "2026-05-25T11:00:00.000Z",
-        unreadCount: 0,
-      }],
-      activePeerJid: "BOB@example.com/tablet",
-    });
-
-    expect(html).toContain("Active calls");
-    expect(html).toContain("Bobby");
-    expect(html).toContain("Syncing");
-    expect(html).toContain("Video call · Details pending");
-    expect(html).toContain("Reconnect details are not available on this tab yet.");
-    expect(html).toContain('aria-current="page"');
-    expect(html).not.toContain("Existing chat preview");
-    expect(html).not.toContain("Video call live");
-  });
-
-  test("labels the hidden current call separately in the direct-message panel", async () => {
-    $callState.set({
-      phase: "active",
-      kind: "dm",
-      peer: "bob@example.com/phone",
-      sid: "dm-call-current",
-      media: { audio: true, video: true },
-      join: liveKitJoinFor(),
-    });
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com/phone",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-current",
-        media: { audio: true, video: true },
-        join: liveKitJoinFor(),
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [{
-        peerJid: "bob@example.com",
-        peerUsername: "Bobby",
-        lastMessageBody: "Existing chat preview",
-        unreadCount: 0,
-      }],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-      hideCurrentCall: true,
-    });
-
-    expect(html).toContain("No other active direct calls.");
-    expect(html).toContain("Current call shown separately");
-    expect(html).toContain("Current call");
-    expect(html).toContain('aria-label="Bobby, not selected, Current call shown separately, Open conversation"');
-    expect(html).not.toContain("Return call");
-    expect(html).not.toContain("Reconnect call");
-  });
-
-  test("announces no other direct calls while the current call has not echoed into activity yet", async () => {
-    $callState.set({
-      phase: "active",
-      kind: "dm",
-      peer: "bob@example.com/phone",
-      sid: "dm-call-current",
-      media: { audio: true, video: true },
-      join: liveKitJoinFor(),
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [{
-        peerJid: "bob@example.com",
-        peerUsername: "Bobby",
-        lastMessageBody: "Existing chat preview",
-        unreadCount: 0,
-      }],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-      hideCurrentCall: true,
-    });
-
-    expect(html).toContain("No other active direct calls.");
-    expect(html).not.toContain("No active direct calls.");
-  });
-
-  test("renders outgoing refreshed DM call rows with clear ringing copy", async () => {
-    $dmCallActivities.set({
-      "alice@example.com": {
-        peerJid: "alice@example.com",
-        sid: "dm-call-2",
-        media: { audio: true, video: false },
-        state: "ringing",
-        direction: "outgoing",
-        updatedAt: "2026-05-25T12:01:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-    });
-
-    expect(html).toContain("Calling voice call");
-    expect(html).toContain("Open alice conversation, Calling, Calling voice call");
-    expect(html).not.toContain("Voice call calling");
-  });
-
-  test("selects refreshed DM call rows as reconnect or return actions", async () => {
-    const activity: DmCallActivity = {
-      peerJid: "bob@example.com/phone",
-      remoteFullJid: "bob@example.com/phone",
-      sid: "dm-call-9",
-      media: { audio: true, video: true },
-      join: liveKitJoinFor(),
-      state: "accepted",
-      direction: "incoming",
-      updatedAt: "2026-05-25T12:00:00.000Z",
-    };
-    $dmCallActivities.set({ "bob@example.com": activity });
-    const emitted: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-      selfFullJid: "alice@example.com/web",
-    }, (...args) => {
-      emitted.push(args);
-    });
-
-    setupBindingFunction(bindings, "selectCallActivity")(activity);
-    setupBindingFunction(bindings, "endCallActivity")(activity);
-    expect(emitted).toEqual([
-      ["reconnectDm", "bob@example.com", { audio: true, video: true }],
-      ["endDm", "bob@example.com", "dm-call-9"],
-    ]);
-
-    $callState.set({
-      phase: "active",
-      kind: "dm",
-      peer: "bob@example.com/laptop",
-      sid: "dm-call-9",
-      media: { audio: true, video: true },
-      join: { url: "wss://livekit.example.test", room: "dm", identity: "alice", token: "token" },
-    });
-    const activeEmitted: unknown[][] = [];
-    const activeBindings = await setupVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: "bob@example.com",
-    }, (...args) => {
-      activeEmitted.push(args);
-    });
-
-    setupBindingFunction(activeBindings, "selectCallActivity")(activity);
-    expect(activeEmitted).toEqual([
-      ["selectDm", "bob@example.com"],
-    ]);
-  });
-
-  test("selects hydrated incoming DM call rows as answer actions", async () => {
-    const activity: DmCallActivity = {
-      peerJid: "bob@example.com/phone",
-      remoteFullJid: "bob@example.com/phone",
-      sid: "dm-call-10",
-      media: { audio: true, video: false },
-      state: "ringing",
-      direction: "incoming",
-      updatedAt: "2026-05-25T12:00:00.000Z",
-    };
-    $dmCallActivities.set({ "bob@example.com": activity });
-    const emitted: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-    }, (...args) => {
-      emitted.push(args);
-    });
-
-    setupBindingFunction(bindings, "selectCallActivity")(activity);
-    expect(emitted).toEqual([
-      ["answerDm", "bob@example.com", "bob@example.com/phone", "dm-call-10", { audio: true, video: false }],
-    ]);
-  });
-
-  test("orders refreshed call-only DMs with real conversations by recency", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "Bob@example.com/laptop",
-        sid: "dm-call-3",
-        media: { audio: true, video: true },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-      "alice@example.com": {
-        peerJid: "alice@example.com",
-        sid: "dm-call-4",
-        media: { audio: true, video: false },
-        state: "ringing",
-        direction: "outgoing",
-        updatedAt: "2026-05-25T11:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [{
-        peerJid: "carol@example.com",
-        peerUsername: "Carol",
-        lastMessageBody: "Latest real conversation",
-        lastMessageAt: "2026-05-25T12:05:00.000Z",
-        unreadCount: 0,
-      }],
-      activePeerJid: null,
-    });
-
-    const bobIndex = html.indexOf("Video call · Details pending");
-    const aliceIndex = html.indexOf("Calling voice call", bobIndex);
-    const carolIndex = html.indexOf("Latest real conversation", aliceIndex);
-    expect(bobIndex).toBeGreaterThanOrEqual(0);
-    expect(aliceIndex).toBeGreaterThanOrEqual(0);
-    expect(carolIndex).toBeGreaterThanOrEqual(0);
-    expect(bobIndex).toBeLessThan(aliceIndex);
-    expect(aliceIndex).toBeLessThan(carolIndex);
-  });
-
-  test("uses call activity recency when sorting an existing refreshed DM conversation", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com/laptop",
-        sid: "dm-call-5",
-        media: { audio: true, video: true },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:10:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [
-        {
-          peerJid: "bob@example.com/phone",
-          peerUsername: "Bobby",
-          lastMessageBody: "Old message, active call",
-          lastMessageAt: "2026-05-25T10:00:00.000Z",
-          unreadCount: 0,
-        },
-        {
-          peerJid: "carol@example.com",
-          peerUsername: "Carol",
-          lastMessageBody: "Newer text-only conversation",
-          lastMessageAt: "2026-05-25T12:05:00.000Z",
-          unreadCount: 0,
-        },
-      ],
-      activePeerJid: null,
-    });
-
-    const bobbyIndex = html.indexOf("Bobby");
-    const carolIndex = html.indexOf("Carol");
-    expect(bobbyIndex).toBeGreaterThanOrEqual(0);
-    expect(carolIndex).toBeGreaterThanOrEqual(0);
-    expect(bobbyIndex).toBeLessThan(carolIndex);
-    expect(html).not.toContain("Old message, active call");
-    expect(html).toContain("Syncing");
-    expect(html).toContain("Video call · Details pending");
-    expect(html).not.toContain("Video call live");
-  });
-
-  test("uses normalized bare JIDs as the equal-recency fallback order", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "Bob@example.com/laptop",
-        sid: "dm-call-6",
-        media: { audio: true, video: true },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-      "alice@example.com": {
-        peerJid: "alice@example.com/phone",
-        sid: "dm-call-7",
-        media: { audio: true, video: true },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-    });
-
-    const aliceIndex = html.indexOf("alice");
-    const bobIndex = html.indexOf("bob");
-    expect(aliceIndex).toBeGreaterThanOrEqual(0);
-    expect(bobIndex).toBeGreaterThanOrEqual(0);
-    expect(aliceIndex).toBeLessThan(bobIndex);
-  });
-
-  test("uses normalized bare JIDs as the existing-conversation fallback order", async () => {
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [
-        {
-          peerJid: "Same@example.com/a",
-          peerUsername: "Same Upper",
-          lastMessageBody: "Same bare first",
-          lastMessageAt: "2026-05-25T12:00:00.000Z",
-          unreadCount: 0,
-        },
-        {
-          peerJid: "same@example.com/z",
-          peerUsername: "Same Lower",
-          lastMessageBody: "Same bare second",
-          lastMessageAt: "2026-05-25T12:00:00.000Z",
-          unreadCount: 0,
-        },
-      ],
-      activePeerJid: null,
-    });
-
-    const upperIndex = html.indexOf("Same Upper");
-    const lowerIndex = html.indexOf("Same Lower");
-    expect(upperIndex).toBeGreaterThanOrEqual(0);
-    expect(lowerIndex).toBeGreaterThanOrEqual(0);
-    expect(upperIndex).toBeLessThan(lowerIndex);
-  });
-
-  test("renders unknown-direction refreshed DM call rows with fallback ringing copy", async () => {
-    $dmCallActivities.set({
-      "casey@example.com": {
-        peerJid: "casey@example.com",
-        sid: "dm-call-8",
-        media: { audio: true, video: true },
-        state: "ringing",
-        direction: "unknown",
-        updatedAt: "2026-05-25T12:02:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [],
-      activePeerJid: null,
-    });
-
-    expect(html).toContain("Video call ringing");
-  });
-
-  test("renders sidebar channel rows as direct join affordances when idle", async () => {
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", {
-      ...topicsPanelBaseProps(),
-      channels: [
-        { id: "general", name: "General", jid: "general@conference.example.com" },
-      ],
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      managedMucDomain: "conference.example.com",
-    });
-
-    expect(html).toContain("Join live call, 2 people");
-    expect(html).toContain("General, not selected, call ongoing with 2 participants, click to join call");
-  });
-
-  test("sidebar channel rows rejoin video group calls with video enabled", async () => {
-    const emitted: unknown[][] = [];
-    const channel = { id: "general", name: "General", jid: "general@conference.example.com" };
-    const props = {
-      ...topicsPanelBaseProps(),
-      channels: [channel],
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      callMediaByRoom: {
-        "general@conference.example.com": { audio: true, video: true },
-      },
-      managedMucDomain: "conference.example.com",
-    };
-
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", props);
-    expect(html).toContain("Join live video call, 2 people");
-
-    const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", props, (...args) => {
-      emitted.push(args);
-    });
-    setupBindingFunction(bindings, "selectChannelRow")(channel);
-
-    expect(emitted).toEqual([
-      ["joinChannelCall", "general", "general@conference.example.com", { audio: true, video: true }],
-    ]);
-  });
-
-  test("renders sidebar leave controls for retained local group calls after refresh", async () => {
-    connectionStore.session = {
-      username: "alice",
-      jid: "alice@example.com",
-    } as typeof connectionStore.session;
-    connectionStore.client = {
-      fullJid: "alice@example.com/web",
-    } as unknown as typeof connectionStore.client;
-    applyMucCallPresence({
-      from: "general@conference.example.com/alice",
-      muc_jid: "alice@example.com/web",
-      muji: { preparing: false, active: true },
-    });
-    applyMucCallPresence({
-      from: "general@conference.example.com/bob",
-      muc_jid: "bob@example.com/phone",
-      muji: { preparing: false, active: true },
-    });
-    const props = {
-      ...topicsPanelBaseProps(),
-      channels: [
-        { id: "general", name: "General", jid: "general@conference.example.com" },
-      ],
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      callParticipants: {
-        "general@conference.example.com": ["alice", "bob"],
-      },
-      managedMucDomain: "conference.example.com",
-    };
-
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", props);
-    expect(html).toContain("Rejoin live call, 2 people");
-    expect(html).toContain('aria-label="Leave General call"');
-
-    const emitted: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", props, (...args) => {
-      emitted.push(args);
-    });
-    setupBindingFunction(bindings, "leaveChannelCall")({
-      id: "general",
-      name: "General",
-      jid: "general@conference.example.com",
-    });
-
-    expect(emitted).toEqual([
-      ["leaveChannelCall", "general@conference.example.com"],
-    ]);
-  });
-
-  test("renders refreshed group call rows while channel navigation is loading", async () => {
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", {
-      ...topicsPanelBaseProps(),
-      isLoading: true,
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      callParticipants: {
-        "general@conference.example.com": ["alice", "bob"],
-      },
-      managedMucDomain: "conference.example.com",
-    });
-
-    expect(html).toContain("Active calls");
-    expect(html).toContain("general");
-    expect(html).toContain("alice, bob in call");
-    expect(html).toContain("Join live call, 2 people");
-    expect(html).toContain("Join live call, 2 people: alice, bob");
-    expect(html).toContain("general, group call syncing, 2 people, alice, bob in call, click to join call");
-  });
-
-  test("renders refreshed group video call rows with video join media", async () => {
-    const emitted: unknown[][] = [];
-    const props = {
-      ...topicsPanelBaseProps(),
-      isLoading: true,
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      callParticipants: {
-        "general@conference.example.com": ["alice", "bob"],
-      },
-      callMediaByRoom: {
-        "general@conference.example.com": { audio: true, video: true },
-      },
-      managedMucDomain: "conference.example.com",
-    };
-
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", props);
-    expect(html).toContain("Join live video call, 2 people");
-    expect(html).toContain("general, group video call syncing, 2 people, alice, bob in call, click to join call");
-
-    const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", props, (...args) => {
-      emitted.push(args);
-    });
-    const rows = (bindings.refreshedGroupCallRows as { value: Array<{ roomJid: string; media: CallMedia }> }).value;
-    expect(rows[0]?.media).toEqual({ audio: true, video: true });
-    setupBindingFunction(bindings, "selectRefreshedGroupCallRow")(rows[0]);
-
-    expect(emitted).toEqual([
-      ["joinChannelCall", null, "general@conference.example.com", { audio: true, video: true }],
-    ]);
-  });
-
-  test("renders refreshed group call leave controls for retained local resources", async () => {
-    connectionStore.session = {
-      username: "alice",
-      jid: "alice@example.com",
-    } as typeof connectionStore.session;
-    connectionStore.client = {
-      fullJid: "alice@example.com/web",
-    } as unknown as typeof connectionStore.client;
-    applyMucCallPresence({
-      from: "general@conference.example.com/alice",
-      muc_jid: "alice@example.com/web",
-      muji: { preparing: false, active: true },
-    });
-    const props = {
-      ...topicsPanelBaseProps(),
-      isLoading: true,
-      callParticipantCounts: {
-        "general@conference.example.com": 1,
-      },
-      callParticipants: {
-        "general@conference.example.com": ["alice"],
-      },
-      managedMucDomain: "conference.example.com",
-    };
-
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", props);
-    expect(html).toContain("Rejoin live call, 1 person");
-    expect(html).toContain('aria-label="Leave general call"');
-
-    const emitted: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", props, (...args) => {
-      emitted.push(args);
-    });
-    setupBindingFunction(bindings, "leaveRefreshedGroupCall")({
-      key: "group-call:general@conference.example.com",
-      roomJid: "general@conference.example.com",
-      title: "general",
-      participantCount: 1,
-      media: { audio: true, video: false },
-    });
-
-    expect(emitted).toEqual([
-      ["leaveChannelCall", "general@conference.example.com"],
-    ]);
-  });
-
-  test("does not duplicate refreshed group call rows for known channels", async () => {
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", {
-      ...topicsPanelBaseProps(),
-      channels: [
-        { id: "general", name: "General", jid: "general@conference.example.com" },
-      ],
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      callParticipants: {
-        "general@conference.example.com": ["alice", "bob", "carol"],
-      },
-      managedMucDomain: "conference.example.com",
-    });
-
-    expect(html).toContain("General, not selected, call ongoing with 2 participants, alice, bob +1 in call, click to join call");
-    expect(html).toContain("Join live call, 2 people: alice, bob +1");
-    expect(html).not.toContain("Group call syncing");
-  });
-
-  test("keeps sidebar channel call rows navigation-only while another call is active", async () => {
-    $callState.set({
-      phase: "outgoing",
-      to: "bob@example.com",
-      sid: "dm-call",
-      media: { audio: true, video: false },
-    });
-
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", {
-      ...topicsPanelBaseProps(),
-      channels: [
-        { id: "general", name: "General", jid: "general@conference.example.com" },
-      ],
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      managedMucDomain: "conference.example.com",
-    });
-
-    expect(html).toContain("Open live call, 2 people");
-    expect(html).toContain("General, not selected, call ongoing with 2 participants, click to open call");
-    expect(html).not.toContain("click to join call");
-  });
-
-  test("renders sidebar channel rows as return affordances while the same room is joining", async () => {
-    $callState.set({
-      phase: "muc-pending",
-      kind: "muc",
-      peer: "general@conference.example.com",
-      sid: "muc-call",
-      media: { audio: true, video: false },
-      selfNick: "alice",
-      attemptId: "attempt-1",
-    });
-
-    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", {
-      ...topicsPanelBaseProps(),
-      channels: [
-        { id: "general", name: "General", jid: "general@conference.example.com" },
-      ],
-      callParticipantCounts: {
-        "general@conference.example.com": 2,
-      },
-      managedMucDomain: "conference.example.com",
-    });
-
-    expect(html).toContain("Return live call, 2 people");
-    expect(html).toContain("General, not selected, call ongoing with 2 participants, click to return to call");
-  });
-
-  test("activates sidebar channel rows through the join, open, and return event paths", async () => {
-    expect(await emittedTopicChannelRowEvents()).toEqual([
-      ["joinChannelCall", "general", "general@conference.example.com", { audio: true, video: false }],
-    ]);
-
-    expect(await emittedTopicChannelRowEvents({
-      phase: "outgoing",
-      to: "bob@example.com",
-      sid: "dm-call",
-      media: { audio: true, video: false },
-    })).toEqual([
-      ["selectChannel", "general", "general@conference.example.com"],
-    ]);
-
-    expect(await emittedTopicChannelRowEvents({
-      phase: "muc-pending",
-      kind: "muc",
-      peer: "general@conference.example.com",
-      sid: "muc-call",
-      media: { audio: true, video: false },
-      selfNick: "alice",
-      attemptId: "attempt-1",
-    })).toEqual([
-      ["selectChannel", "general", "general@conference.example.com"],
-    ]);
-  });
-
-  test("activates sidebar channel rows with normalized call count keys", async () => {
-    clearCallState();
-    const emitted: unknown[][] = [];
-    const channel = { id: "general", name: "General", jid: "general@conference.example.com" };
-    const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", {
-      ...topicsPanelBaseProps(),
-      channels: [channel],
-      callParticipantCounts: {
-        "General@Conference.Example.com/alice": 2,
-      },
-      managedMucDomain: "conference.example.com",
-    }, (...args) => {
-      emitted.push(args);
-    });
-
-    setupBindingFunction(bindings, "selectChannelRow")(channel);
-
-    expect(emitted).toEqual([
-      ["joinChannelCall", "general", "general@conference.example.com", { audio: true, video: false }],
-    ]);
-  });
-
-  test("activates refreshed group call rows through the join, open, and return event paths", async () => {
-    expect(await emittedRefreshedGroupCallRowEvents()).toEqual([
-      ["joinChannelCall", null, "general@conference.example.com", { audio: true, video: false }],
-    ]);
-
-    expect(await emittedRefreshedGroupCallRowEvents({
-      phase: "outgoing",
-      to: "bob@example.com",
-      sid: "dm-call",
-      media: { audio: true, video: false },
-    })).toEqual([
-      ["selectChannel", null, "general@conference.example.com"],
-    ]);
-
-    expect(await emittedRefreshedGroupCallRowEvents({
-      phase: "muc-pending",
-      kind: "muc",
-      peer: "general@conference.example.com",
-      sid: "muc-call",
-      media: { audio: true, video: false },
-      selfNick: "alice",
-      attemptId: "attempt-1",
-    })).toEqual([
-      ["selectChannel", null, "general@conference.example.com"],
-    ]);
-  });
-
-  test("rooms page forwards sidebar join-call events to the shell handler", async () => {
-    const forwarded: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {},
-      joinChannelCall: (...args: unknown[]) => {
-        forwarded.push(args);
-      },
-    });
-
-    setupBindingFunction(bindings, "joinChannelCallFromPage")(
-      "general",
-      "general@conference.example.com",
-      { audio: true, video: false },
-    );
-
-    expect(forwarded).toEqual([
-      ["general", "general@conference.example.com", { audio: true, video: false }],
-    ]);
-  });
-
-  test("rooms page forwards sidebar leave-call events to the shell handler", async () => {
-    const forwarded: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {},
-      leaveChannelCall: (...args: unknown[]) => {
-        forwarded.push(args);
-      },
-    });
-
-    setupBindingFunction(bindings, "leaveChannelCallFromPage")(
-      "general@conference.example.com",
-    );
-
-    expect(forwarded).toEqual([
-      ["general@conference.example.com"],
-    ]);
-  });
-
-  test("rooms page forwards DM answer rows to the shell handler", async () => {
-    const forwarded: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {},
-      answerDm: (...args: unknown[]) => {
-        forwarded.push(args);
-      },
-    });
-
-    setupBindingFunction(bindings, "answerDmFromPage")(
-      "bob@example.com",
-      "bob@example.com/phone",
-      "dm-call-1",
-      { audio: true, video: false },
-    );
-
-    expect(forwarded).toEqual([
-      ["bob@example.com", "bob@example.com/phone", "dm-call-1", { audio: true, video: false }],
-    ]);
-  });
-
-  test("rooms page forwards DM reconnect rows to the shell handler", async () => {
-    const forwarded: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {},
-      reconnectDm: (...args: unknown[]) => {
-        forwarded.push(args);
-      },
-    });
-
-    setupBindingFunction(bindings, "reconnectDmFromPage")(
-      "bob@example.com",
-      { audio: true, video: true },
-    );
-
-    expect(forwarded).toEqual([
-      ["bob@example.com", { audio: true, video: true }],
-    ]);
-  });
-
-  test("rooms page forwards recovered DM end actions to the shell handler", async () => {
-    const forwarded: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {},
-      endDm: (...args: unknown[]) => {
-        forwarded.push(args);
-      },
-    });
-
-    setupBindingFunction(bindings, "endDmFromPage")("bob@example.com");
-
-    expect(forwarded).toEqual([["bob@example.com"]]);
-  });
-
-  test("mobile drawer can receive retained hard-refresh group call state from the shell", async () => {
-    const bindings = await setupVueComponent("../src/components/chat/ChatMobileDrawers.vue", {
-      controller: {
-        connectionStore: { client: null, session: null },
-        waddles: { mucServiceJid: { value: "conference.example.com" } },
-        selfDomain: { value: "example.com" },
-      },
-      activeChannelCallCount: 1,
-      callParticipantCounts: { "general@conference.example.com": 1 },
-      callParticipants: { "general@conference.example.com": ["alice"] },
-      callMediaByRoom: { "general@conference.example.com": { audio: true, video: true } },
-    });
-
-    expect(setupBindingRefValue(bindings, "visibleActiveChannelCallCount")).toBe(1);
-    expect(setupBindingRefValue(bindings, "visibleCallParticipantCounts")).toEqual({
-      "general@conference.example.com": 1,
-    });
-    expect(setupBindingRefValue(bindings, "visibleCallParticipants")).toEqual({
-      "general@conference.example.com": ["alice"],
-    });
-    expect(setupBindingRefValue(bindings, "visibleCallMediaByRoom")).toEqual({
-      "general@conference.example.com": { audio: true, video: true },
-    });
-  });
-
   test("shell surfaces pending retained group-call video media after failed cleanup", async () => {
     markMucCallSessionTerminatePending({
       roomJid: "general@conference.example.com",
@@ -3044,6 +2037,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3109,6 +2103,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3135,74 +2130,6 @@ describe("CallActivityDock rendering", () => {
     ).callMediaByRoom).toEqual({
       "general@conference.example.com": { audio: true, video: false },
     });
-  });
-
-  test("mobile drawer routes community surfaces through the controller", async () => {
-    const selected: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/chat/ChatMobileDrawers.vue", {
-      controller: {
-        openCommunitySurface: (...args: unknown[]) => {
-          selected.push(args);
-        },
-      },
-    });
-
-    setupBindingFunction(bindings, "selectCommunitySurface")("feed");
-
-    expect(selected).toEqual([["feed"]]);
-  });
-
-  test("rooms page preserves room JID when channel call rows open or return", async () => {
-    const selected: unknown[][] = [];
-    const ui = {
-      activeCommunitySurface: { value: "feed" },
-    };
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {
-        ui,
-        selectChannel: (...args: unknown[]) => {
-          selected.push(args);
-        },
-      },
-    });
-
-    setupBindingFunction(bindings, "selectChannelFromPage")(
-      "general",
-      "general@conference.example.com",
-    );
-
-    expect(ui.activeCommunitySurface.value).toBe(null);
-    expect(selected).toEqual([
-      ["general", { roomJid: "general@conference.example.com" }],
-    ]);
-  });
-
-  test("rooms page opens refreshed group call rows by room JID", async () => {
-    const selected: unknown[][] = [];
-    const ui = {
-      activeCommunitySurface: { value: "feed" },
-    };
-    const bindings = await setupVueComponent("../src/components/community/pages/RoomsPage.vue", {
-      controller: {
-        ui,
-        selectChannel: (...args: unknown[]) => {
-          selected.push(args);
-        },
-        selectChannelByRoomJid: (...args: unknown[]) => {
-          selected.push(["room", ...args]);
-        },
-      },
-    });
-
-    setupBindingFunction(bindings, "selectChannelFromPage")(
-      null,
-      "general@conference.example.com",
-    );
-
-    expect(ui.activeCommunitySurface.value).toBe(null);
-    expect(selected).toEqual([
-      ["room", "general@conference.example.com"],
-    ]);
   });
 
   test("home dashboard routes refreshed calls through reconnect, open-only, and fallback room actions", async () => {
@@ -3360,9 +2287,9 @@ describe("CallActivityDock rendering", () => {
       selfFullJid: "alice@example.com/web",
     };
     const html = await renderVueComponent("../src/components/chat/HomeDashboard.vue", props);
-    expect(html).toContain('aria-label="Leave standup call"');
+    expect(html).toContain('aria-label="Leave standup huddle"');
     expect(html).toContain("Rejoin");
-    expect(html).toContain("Leave call");
+    expect(html).toContain("Leave");
 
     const fallbackRoomEntry = buildCallActivityDockEntries({
       channels: [],
@@ -3454,6 +2381,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3519,6 +2447,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3582,6 +2511,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3648,6 +2578,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3716,6 +2647,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3791,6 +2723,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3863,6 +2796,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3925,6 +2859,7 @@ describe("CallActivityDock rendering", () => {
             isLoadingContacts: { value: false },
           },
           messaging: {
+            xmppStatus: { value: { kind: "online", detail: null } },
             mentionedChannelCounts: { value: {} },
             activeChannels: { value: new Set<string>() },
           },
@@ -3953,7 +2888,7 @@ describe("CallActivityDock rendering", () => {
     expect($callState.get()).toEqual({ phase: "idle" });
   });
 
-  test("renders hydrated DM call controls with reconnect context", async () => {
+  test("CallButton steps aside while the peer has call activity", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com",
@@ -3972,99 +2907,9 @@ describe("CallActivityDock rendering", () => {
       peerBareJid: "bob@example.com",
     });
 
-    expect(html).toContain("Video call live");
-    expect(html).toContain("Reconnect video call");
-    expect(html).not.toContain("Reconnect voice call");
+    // Answering and reconnecting belong to the conversation banner and toast.
     expect(html).not.toContain("Start voice call");
-  });
-
-  test("CallButton reconnects hydrated same-resource activity without sending a fresh propose", async () => {
-    const updatedAt = new Date().toISOString();
-    const sender = {
-      send_call_propose: mock(async () => undefined),
-    };
-    connectionStore.client = {
-      fullJid: "alice@example.com/web",
-      xmpp: sender,
-    } as unknown as typeof connectionStore.client;
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-1",
-        media: { audio: true, video: true },
-        join: liveKitJoinFor(),
-        state: "accepted",
-        direction: "incoming",
-        updatedAt,
-      },
-    });
-    const bindings = await setupVueComponent("../src/components/calls/CallButton.vue", {
-      peerBareJid: "bob@example.com",
-    });
-
-    await setupBindingFunction(bindings, "handlePeerCallActivity")();
-
-    expect(sender.send_call_propose).not.toHaveBeenCalled();
-    expect($callState.get()).toMatchObject({
-      phase: "active",
-      kind: "dm",
-      peer: "bob@example.com/phone",
-      sid: "dm-call-1",
-      join: liveKitJoinFor(),
-    });
-  });
-
-  test("CallButton stale accepted activity stays open-only and never sends a new propose", async () => {
-    const sender = {
-      send_call_propose: mock(async () => undefined),
-    };
-    connectionStore.client = {
-      fullJid: "alice@example.com/web",
-      xmpp: sender,
-    } as unknown as typeof connectionStore.client;
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-stale",
-        media: { audio: true, video: true },
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-    const bindings = await setupVueComponent("../src/components/calls/CallButton.vue", {
-      peerBareJid: "bob@example.com",
-    });
-
-    await setupBindingFunction(bindings, "handlePeerCallActivity")();
-
-    expect(sender.send_call_propose).not.toHaveBeenCalled();
-    expect($callState.get()).toEqual({ phase: "idle" });
-  });
-
-  test("does not reconnect proceed-only DM call activity with guessed voice media", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        sid: "dm-call-unknown-media",
-        media: { audio: true, video: false },
-        mediaKnown: false,
-        state: "accepted",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/calls/CallButton.vue", {
-      peerBareJid: "bob@example.com",
-    });
-
-    expect(html).toContain("Call live");
-    expect(html).toContain("Open call");
-    expect(html).not.toContain("Reconnect voice call");
-    expect(html).not.toContain("Reconnect video call");
+    expect(html).not.toContain("Reconnect");
   });
 
   test("renders activity-answered incoming calls as connecting in the toast", async () => {
@@ -4080,28 +2925,6 @@ describe("CallActivityDock rendering", () => {
 
     expect(html).toContain("Connecting");
     expect(html).toContain("disabled");
-  });
-
-  test("renders hydrated incoming DM call controls as answer context", async () => {
-    $dmCallActivities.set({
-      "bob@example.com": {
-        peerJid: "bob@example.com",
-        remoteFullJid: "bob@example.com/phone",
-        sid: "dm-call-2",
-        media: { audio: true, video: false },
-        state: "ringing",
-        direction: "incoming",
-        updatedAt: "2026-05-25T12:00:00.000Z",
-      },
-    });
-
-    const html = await renderVueComponent("../src/components/calls/CallButton.vue", {
-      peerBareJid: "bob@example.com",
-    });
-
-    expect(html).toContain("Incoming voice call");
-    expect(html).toContain("Answer voice call");
-    expect(html).not.toContain("Reconnect voice call");
   });
 
   test("captions a room with its space and description, and marks a remote room's sigil", async () => {
@@ -4162,7 +2985,7 @@ describe("CallActivityDock rendering", () => {
     expect(countStubs(withRoom)).toBe(countStubs(withoutRoom) + 1);
   });
 
-  test("suppresses the header DM activity status when the conversation banner owns it", async () => {
+  test("leaves DM call activity to the conversation banner, not the header", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com",
@@ -4174,20 +2997,13 @@ describe("CallActivityDock rendering", () => {
         updatedAt: "2026-05-25T12:00:00.000Z",
       },
     });
-    const props = {
+    const html = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
       ...chatHeaderBaseProps(),
       dmPeer: { peerJid: "bob@example.com", peerUsername: "Bob", presenceShow: "available" },
-    };
-
-    const visible = await renderVueComponent("../src/components/chat/ChatHeader.vue", props);
-    const suppressed = await renderVueComponent("../src/components/chat/ChatHeader.vue", {
-      ...props,
-      showDmCallActivityControls: false,
     });
 
-    expect(visible).toContain("Video call active");
-    expect(suppressed).not.toContain("Video call active");
-    expect(suppressed).toContain("online");
+    expect(html).not.toContain("Video call active");
+    expect(html).toContain("online");
   });
 });
 
@@ -4256,66 +3072,6 @@ function contentAreaBaseProps(): Record<string, unknown> {
     notifySettings: {},
     reactionMode: null,
   };
-}
-
-function topicsPanelBaseProps(): Record<string, unknown> {
-  return {
-    waddle: null,
-    spaces: [],
-    channels: [],
-    activeChannelId: null,
-    canManageChannels: false,
-    canManageCommunity: false,
-    isLoading: false,
-    memberCount: 0,
-    memberState: "ready",
-    activeChannelJids: new Set<string>(),
-    collapsedGroupIds: new Set<string>(),
-  };
-}
-
-async function emittedTopicChannelRowEvents(callState?: CallState): Promise<unknown[][]> {
-  clearCallState();
-  if (callState) $callState.set(callState);
-  const emitted: unknown[][] = [];
-  const channel = { id: "general", name: "General", jid: "general@conference.example.com" };
-  const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", {
-    ...topicsPanelBaseProps(),
-    channels: [channel],
-    callParticipantCounts: {
-      "general@conference.example.com": 2,
-    },
-    managedMucDomain: "conference.example.com",
-  }, (...args) => {
-    emitted.push(args);
-  });
-
-  setupBindingFunction(bindings, "selectChannelRow")(channel);
-  return emitted;
-}
-
-async function emittedRefreshedGroupCallRowEvents(callState?: CallState): Promise<unknown[][]> {
-  clearCallState();
-  if (callState) $callState.set(callState);
-  const emitted: unknown[][] = [];
-  const bindings = await setupVueComponent("../src/components/chat/TopicsPanel.vue", {
-    ...topicsPanelBaseProps(),
-    callParticipantCounts: {
-      "general@conference.example.com": 2,
-    },
-    managedMucDomain: "conference.example.com",
-  }, (...args) => {
-    emitted.push(args);
-  });
-
-  setupBindingFunction(bindings, "selectRefreshedGroupCallRow")({
-    key: "group-call:general@conference.example.com",
-    roomJid: "general@conference.example.com",
-    title: "general",
-    participantCount: 2,
-    media: { audio: true, video: false },
-  });
-  return emitted;
 }
 
 async function renderCallActivityDock(props: Record<string, unknown>) {

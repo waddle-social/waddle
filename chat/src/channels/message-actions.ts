@@ -125,7 +125,7 @@ export function useChannelMessageActions(deps: UseChannelMessageActionsDeps) {
     clearActionError();
     if (!targetId) {
       actionError.value =
-        "This message can't be retracted (no room stanza-id). Try reloading the channel.";
+        "This message can't be retracted (no room stanza-id). Try reloading the room.";
       return;
     }
 
@@ -157,7 +157,7 @@ export function useChannelMessageActions(deps: UseChannelMessageActionsDeps) {
     clearActionError();
     if (!targetId) {
       actionError.value =
-        "This message can't be moderated (no room stanza-id). Try reloading the channel.";
+        "This message can't be moderated (no room stanza-id). Try reloading the room.";
       return;
     }
 

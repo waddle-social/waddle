@@ -95,3 +95,8 @@ export function memberIdentityLabel(member: { jid: string; username: string }, h
   const home = homeDomain?.trim().toLowerCase();
   return !home || domain === home ? personLabel(bare, member.username) : bare;
 }
+
+/** What "Remove server" does, for its confirmation. */
+export function removeServerMessage(domain: string): string {
+  return `You will unfollow every space on ${domain} and leave its rooms, and their bookmarks are deleted on all your devices. Nothing changes on ${domain} itself; you can add it again later.`;
+}

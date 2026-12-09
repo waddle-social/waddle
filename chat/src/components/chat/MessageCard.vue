@@ -25,6 +25,7 @@ import MessageHoverToolbar from "@/components/chat/MessageHoverToolbar.vue";
 import MessageReactionChips from "@/components/chat/MessageReactionChips.vue";
 import MessageSafetyScores from "@/components/chat/MessageSafetyScores.vue";
 import MessageSystemBand from "@/components/chat/MessageSystemBand.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import type {
   TimelineMessage,
   ExtensionAnnotationAction,
@@ -118,11 +119,21 @@ const props = defineProps<{
   callRoomJid?: string | null;
   callChannelId?: string | null;
   hideCallAnchorCard?: boolean;
+  /** Hides the thread action (toolbar, sheet, swipe left). ThreadPanel sets
+   * it on rows whose thread is the one already open. */
+  hideThreadAction?: boolean;
+  /** Bumped by the parent to open this row's edit form (ArrowUp in an
+   * empty composer). */
+  editRequest?: number;
+  /** The current user may delete other people's messages here (XEP-0425). */
+  canModerate?: boolean;
 }>();
 
 const emit = defineEmits<{
   edit: [messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
   retract: [messageId: string];
+  /** Moderator delete of someone else's message (XEP-0425). */
+  moderate: [messageId: string];
   react: [messageId: string, emoji: string];
   reply: [message: TimelineMessage];
   scrollToMessage: [messageId: string];
@@ -202,20 +213,8 @@ const deliveryStatusIcon = computed(() => {
   }
 });
 
-const replyChipExpanded = ref(false);
-
 function onReplyChipClick() {
-  const replyTo = props.message.replyTo;
-  if (!replyTo) return;
-  if (replyTo.preview) {
-    replyChipExpanded.value = !replyChipExpanded.value;
-  }
-  // If this message lives inside a thread, also open the thread panel so the
-  // parent is reachable even though thread children are hidden from the feed.
-  if (props.message.threadId) {
-    emit("openThread", props.message.threadId);
-  }
-  emit("scrollToMessage", replyTo.id);
+  if (props.message.replyTo) emit("scrollToMessage", props.message.replyTo.id);
 }
 
 const threadReplyCountValue = computed(() => props.threadReplyCount ?? 0);
@@ -315,6 +314,10 @@ function closeEdit() {
   isEditing.value = false;
 }
 
+watch(() => props.editRequest, (request) => {
+  if (request && props.message.isSelf) startEdit();
+});
+
 function submitEdit(
   newBody: string,
   markup?: MarkupSpan[],
@@ -363,8 +366,34 @@ function startEditFromMenu() {
   closeSheet();
 }
 
-function retractFromMenu() {
-  emit("retract", props.message.id);
+// Deleting asks first; Shift skips the question (desktop).
+const confirmDeleteOpen = ref(false);
+const canDelete = computed(() =>
+  props.message.isSelf || !!(props.canModerate && props.message.replyableId),
+);
+const deletePreview = computed(() => {
+  if (!props.message.isSelf) return `Delete this message from ${authorLabel.value} for everyone?`;
+  const body = props.message.body.trim();
+  if (!body) return "This can't be undone.";
+  return `“${body.length > 80 ? `${body.slice(0, 80)}…` : body}” will be deleted for everyone. This can't be undone.`;
+});
+
+function retractFromMenu(skipConfirm = false) {
+  closePicker(true);
+  closeSheet();
+  if (skipConfirm && props.message.isSelf) emit("retract", props.message.id);
+  else confirmDeleteOpen.value = true;
+}
+
+// Own messages are retracted (XEP-0424); a moderator removes others' (XEP-0425).
+function confirmDelete() {
+  confirmDeleteOpen.value = false;
+  if (props.message.isSelf) emit("retract", props.message.id);
+  else emit("moderate", props.message.id);
+}
+
+function copyText() {
+  void navigator.clipboard?.writeText(props.message.body);
   closePicker(true);
   closeSheet();
 }
@@ -375,6 +404,7 @@ const gestures = useMessageGestures({
     // Right-to-left drag opens (or enters) the thread for this message.
     // ThreadPanel can override the target so swiping a reply enters that
     // reply's child thread instead of reopening its parent thread.
+    if (props.hideThreadAction) return;
     emit("openThread", threadActionTargetId.value);
   },
   onSwipeRight: () => {
@@ -565,7 +595,6 @@ const c = {
   }),
   replyAuthor: css({ fontWeight: 700, color: "action.text" }),
   replyPreview: css({ flex: 1, minWidth: 0, fontStyle: "italic", opacity: 0.8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
-  replyPreviewOpen: css({ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }),
   replyId: css({ fontFamily: "mono", opacity: 0.6 }),
   threadCard: css({
     display: "flex",
@@ -680,7 +709,7 @@ const c = {
 
 const statusBits = computed(() => {
   const bits: { key: string; icon?: typeof Pin; text?: string; label?: string; title?: string; tone?: string }[] = [];
-  if (props.isPinned) bits.push({ key: "pin", icon: Pin, label: "Pinned in this channel", title: "Pinned in this channel" });
+  if (props.isPinned) bits.push({ key: "pin", icon: Pin, label: "Pinned", title: "Pinned" });
   if (props.message.isEdited) bits.push({ key: "edited", text: "(edited)" });
   if (props.message.isSelf && deliveryStatusLabel.value) {
     bits.push({ key: "delivery", icon: deliveryStatusIcon.value ?? undefined, text: props.message.deliveryError ? `${deliveryStatusLabel.value}: ${props.message.deliveryError}` : deliveryStatusLabel.value, title: props.message.deliveryError, tone: deliveryStatusTone.value });
@@ -841,7 +870,7 @@ watch(bubbleEl, (row, previous) => {
     @contextmenu="gestures.handlers.onContextMenu"
   >
     <span :class="cx(c.hint, c.hintReply)" aria-hidden="true"><Reply /></span>
-    <span :class="cx(c.hint, c.hintThread)" aria-hidden="true"><MessageSquare /></span>
+    <span v-if="!hideThreadAction" :class="cx(c.hint, c.hintThread)" aria-hidden="true"><MessageSquare /></span>
     <div v-if="grouped" :class="c.gutter" aria-hidden="true">
       <span>{{ formatTimelineTimeOfDay(message.createdAt) }}</span>
     </div>
@@ -905,23 +934,19 @@ watch(bubbleEl, (row, previous) => {
       <CornerDownRight aria-hidden="true" />
       <span>In {{ forumThreadLabel }}</span>
     </div>
-    <!-- Reply preview chip. Clicking scrolls to the parent message; if the
-         preview is available we also expand it inline so users still see the
-         full quoted text even when the parent has scrolled off-screen or
-         hasn't loaded from history yet. -->
+    <!-- Reply quote: clicking jumps to the quoted message. -->
     <div v-if="message.replyTo && !hideReplyChip" data-fill>
-      <AppTooltip :label="message.replyTo.preview ? 'Show full quoted message and jump to it' : 'Jump to replied message'">
+      <AppTooltip label="Jump to quoted message">
       <button
         type="button"
         :class="c.replyChip"
-        :aria-expanded="replyChipExpanded"
         @click="onReplyChipClick"
       >
         <CornerDownRight aria-hidden="true" />
         <span :class="c.replyAuthor">@{{ replyAuthorName }}</span>
         <span
           v-if="message.replyTo.preview"
-          :class="cx(c.replyPreview, replyChipExpanded && c.replyPreviewOpen)"
+          :class="c.replyPreview"
         >{{ message.replyTo.preview }}</span>
         <span v-else :class="c.replyId">{{ message.replyTo.id.slice(0, 8) }}</span>
       </button>
@@ -945,6 +970,7 @@ watch(bubbleEl, (row, previous) => {
       v-else
       :message="message"
       :invoke-extension-action="invokeExtensionAction"
+      @mention-click="(jid, label) => emit('avatarClick', label, jid)"
     />
 
     <MessageReactionChips
@@ -1024,6 +1050,8 @@ watch(bubbleEl, (row, previous) => {
       :can-pin="!!(canPinMessages && message.id)"
       :is-pinned="isPinned ?? false"
       :is-self="message.isSelf"
+      :hide-thread-action="hideThreadAction"
+      :can-delete="canDelete"
       @react="react"
       @toggle-picker="togglePicker"
       @close-picker="closePicker(true)"
@@ -1032,6 +1060,7 @@ watch(bubbleEl, (row, previous) => {
       @toggle-pin="togglePinFromMenu"
       @edit="startEditFromMenu"
       @retract="retractFromMenu"
+      @copy-text="copyText"
     />
     </div>
 
@@ -1059,12 +1088,24 @@ watch(bubbleEl, (row, previous) => {
     :can-pin="!!(canPinMessages && message.id)"
     :is-pinned="isPinned ?? false"
     :is-self="message.isSelf"
+    :hide-thread-action="hideThreadAction"
+    :can-delete="canDelete"
     @react="react"
     @reply="startReplyFromMenu"
     @reply-in-thread="startReplyInThreadFromMenu"
     @toggle-pin="togglePinFromMenu"
     @edit="startEditFromMenu"
-    @retract="retractFromMenu"
+    @retract="retractFromMenu()"
+    @copy-text="copyText"
     @close="closeSheet"
+  />
+  <ConfirmDialog
+    v-if="confirmDeleteOpen"
+    v-model:open="confirmDeleteOpen"
+    title="Delete message?"
+    :message="deletePreview"
+    confirm-label="Delete"
+    destructive
+    @confirm="confirmDelete"
   />
 </template>

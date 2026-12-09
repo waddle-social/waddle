@@ -1,23 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from "vue";
+import { computed, ref } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Popover } from "@ark-ui/vue/popover";
 import type { PopoverOpenChangeDetails, PopoverRootProps } from "@ark-ui/vue/popover";
-import { Bell, BellOff, LogOut, Settings, SlidersHorizontal, UserPlus, Volume2, VolumeX } from "lucide-vue-next";
+import { LogOut, Settings, UserPlus } from "lucide-vue-next";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { connectionStore } from "@/lib/connection-store";
 import { css, cx } from "styled-system/css";
 import { badge, iconbtn } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { personLabel } from "@/lib/display-names";
-import AppTooltip from "@/components/ui/AppTooltip.vue";
 import PresencePicker from "@/components/chat/PresencePicker.vue";
-import ThemeSwitcher from "@/components/chat/ThemeSwitcher.vue";
-import VersionFooter from "@/components/chat/VersionFooter.vue";
 import { $selfPresenceShow } from "@/presence/presence-store";
 import { menuClasses } from "@/ui/menu-classes";
 import type { OccupantPresence } from "@/lib/xmpp-client";
-import type { XmppServerVersion } from "@/shell/version";
 import type { WaddleSession } from "@/lib/server-auth";
 import type { AccountConnection, AccountTile } from "@/accounts/runtime";
 
@@ -25,36 +21,15 @@ type PopoverPlacement = NonNullable<NonNullable<PopoverRootProps["positioning"]>
 
 const props = defineProps<{
   session: WaddleSession;
-  notificationPermission?: NotificationPermission;
-  notificationsEnabled?: boolean;
-  messageSoundsEnabled?: boolean;
-  compact?: boolean;
   /** Where the account popover opens relative to its trigger. Defaults
-   * to below the avatar in compact (header) mode, above the account row
-   * otherwise. */
+   * to above the account row. */
   placement?: PopoverPlacement;
-  webCommitSha?: string;
-  serverVersion?: XmppServerVersion | null;
 }>();
 
 const emit = defineEmits<{
   logout: [];
   "open-settings": [];
-  "request-notifications": [];
-  "toggle-notifications": [];
-  "toggle-message-sounds": [];
 }>();
-
-const bellTitle = computed(() => {
-  if (props.notificationPermission === "denied") return "Notifications blocked — update browser settings";
-  if (props.notificationPermission === "granted" && props.notificationsEnabled) return "Notifications enabled";
-  if (props.notificationPermission === "granted") return "Notifications disabled";
-  return "Enable notifications";
-});
-
-const bellOff = computed(() =>
-  props.notificationPermission === "denied" || (props.notificationPermission === "granted" && !props.notificationsEnabled),
-);
 
 /** Our own display name (learned from the server's stamps), else the username. */
 const selfName = computed(() => personLabel(props.session.jid, props.session.username));
@@ -72,30 +47,9 @@ const STATUS: Record<string, { label: string; presence: OccupantPresence }> = {
 };
 const status = computed(() => STATUS[selfShow.value] ?? STATUS.available!);
 
-// One open flag serves both layouts; the popover is re-created when
-// `compact` flips, so close it rather than let it float in the wrong spot.
 const menuOpen = ref(false);
-const triggerId = useId();
-const popoverIds = { trigger: triggerId };
 
-const positioning = computed(() =>
-  props.compact
-    ? { placement: props.placement ?? ("bottom-end" as const), gutter: 8 }
-    : { placement: props.placement ?? ("top-start" as const), gutter: 8 },
-);
-
-function handleBellClick() {
-  if (props.notificationPermission === "denied") return;
-  if (props.notificationPermission === "granted") {
-    emit("toggle-notifications");
-  } else {
-    emit("request-notifications");
-  }
-}
-
-function handleToggleMessageSounds() {
-  emit("toggle-message-sounds");
-}
+const positioning = computed(() => ({ placement: props.placement ?? ("top-start" as const), gutter: 8 }));
 
 function onOpenChange(details: PopoverOpenChangeDetails) {
   menuOpen.value = details.open;
@@ -133,13 +87,21 @@ function handleSwitchAccount(tile: AccountTile) {
 /** Unread across the other accounts, shown on the trigger so it is seen without opening the menu. */
 const otherUnread = computed(() => otherAccounts.value.reduce((sum, tile) => sum + tile.unread, 0));
 
-const signingOut = ref<AccountTile | null>(null);
+/** The account being signed out: another account's tile, or "self" for this one. */
+const signingOut = ref<AccountTile | "self" | null>(null);
+const signingOutJid = computed(() =>
+  signingOut.value === "self" ? props.session.jid : signingOut.value?.jid ?? "",
+);
+const signOutMessage = computed(() => {
+  const others = signingOut.value !== "self" || otherAccounts.value.length > 0;
+  return `${signingOutJid.value} is signed out on this device and its local data is removed.${others ? " Your other accounts stay signed in." : ""}`;
+});
 const signOutOpen = computed({
   get: () => signingOut.value !== null,
   set: (open: boolean) => { if (!open) signingOut.value = null; },
 });
 
-function askSignOut(tile: AccountTile) {
+function askSignOut(tile: AccountTile | "self") {
   closeMenu();
   signingOut.value = tile;
 }
@@ -147,23 +109,14 @@ function askSignOut(tile: AccountTile) {
 function confirmSignOut() {
   const tile = signingOut.value;
   signingOut.value = null;
-  if (tile) void connectionStore.signOutAccount(tile.key);
+  if (tile === "self") emit("logout");
+  else if (tile) void connectionStore.signOutAccount(tile.key);
 }
 
 function accountLabel(tile: AccountTile): string {
   const unread = tile.unread > 0 ? `, ${tile.unread} unread` : "";
   return `Switch to ${tile.jid}, ${ACCOUNT_STATUS[tile.connection]}${unread}`;
 }
-
-function handleLogout() {
-  closeMenu();
-  emit("logout");
-}
-
-watch(
-  () => props.compact,
-  () => closeMenu(),
-);
 
 // Settings-Menu board.
 const content = cx(menuClasses.content, css({ width: "300px", p: "2.5", gap: "1" }));
@@ -186,7 +139,6 @@ const accountText = css({ flex: "0 1 auto", minWidth: 0, overflow: "hidden", tex
 const accountSignOut = cx(iconbtn({ size: "sm" }), css({ color: "danger.text" }));
 const triggerWrap = css({ position: "relative", display: "inline-flex", flex: "none" });
 const triggerDot = css({ position: "absolute", insetInlineEnd: "-4px", insetBlockStart: "-4px", boxShadow: "0 0 0 2px {colors.bg.rail}" });
-const version = css({ px: "3", pt: "1" });
 // Footer trigger (Sidebar board): avatar + bold name + status caption.
 const footer = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0, flex: 1 });
 const footerButton = css({
@@ -207,50 +159,29 @@ const footerButton = css({
   _hover: { bg: "state.hover" },
 });
 const footerText = css({ minWidth: 0, display: "flex", flexDirection: "column", "& b": { fontSize: "sm", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
-const compactRow = css({ position: "relative", display: "flex", alignItems: "center", gap: "1" });
-const iconButton = iconbtn();
-const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-allowed" } }));
 </script>
 
 <template>
-  <div :class="compact ? compactRow : footer">
-    <AppTooltip v-if="compact" :label="bellTitle" placement="bottom">
-      <button
-        :class="bellButton"
-        type="button"
-        :aria-label="bellTitle"
-        :disabled="notificationPermission === 'denied'"
-        @click="handleBellClick"
-      >
-        <BellOff v-if="bellOff" aria-hidden="true" />
-        <Bell v-else aria-hidden="true" />
-      </button>
-    </AppTooltip>
+  <div :class="footer">
     <Popover.Root
       :open="menuOpen"
-      :ids="popoverIds"
       :positioning="positioning"
       lazy-mount
       unmount-on-exit
       @open-change="onOpenChange"
     >
-      <AppTooltip :label="compact ? accountMenuLabel : ''" placement="bottom" :trigger-id="triggerId">
-        <Popover.Trigger as-child>
-          <button v-if="compact" :class="iconButton" type="button" :aria-label="accountMenuLabel">
-            <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" size="sm" />
-          </button>
-          <button v-else :class="footerButton" type="button" :aria-label="otherUnread > 0 ? `${accountMenuLabel}, ${otherUnread} unread in your other accounts` : accountMenuLabel">
-            <span :class="triggerWrap">
-              <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" />
-              <span v-if="otherUnread > 0" :class="[badge(), triggerDot]" aria-hidden="true">{{ otherUnread > 99 ? "99+" : otherUnread }}</span>
-            </span>
-            <span :class="footerText">
-              <b>{{ selfName }}</b>
-              <span :class="caption">{{ status.label }}</span>
-            </span>
-          </button>
-        </Popover.Trigger>
-      </AppTooltip>
+      <Popover.Trigger as-child>
+        <button :class="footerButton" type="button" :aria-label="otherUnread > 0 ? `${accountMenuLabel}, ${otherUnread} unread in your other accounts` : accountMenuLabel">
+          <span :class="triggerWrap">
+            <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" />
+            <span v-if="otherUnread > 0" :class="[badge(), triggerDot]" aria-hidden="true">{{ otherUnread > 99 ? "99+" : otherUnread }}</span>
+          </span>
+          <span :class="footerText">
+            <b>{{ selfName }}</b>
+            <span :class="caption">{{ status.label }}</span>
+          </span>
+        </button>
+      </Popover.Trigger>
       <Teleport to="body">
         <Popover.Positioner>
           <Popover.Content :class="content" :aria-label="`${selfName} account menu`">
@@ -285,27 +216,6 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
             </template>
             <div :class="separator" aria-hidden="true" />
             <PresencePicker />
-            <button
-              :class="row"
-              type="button"
-              :disabled="notificationPermission === 'denied'"
-              @click="handleBellClick"
-            >
-              <BellOff v-if="bellOff" aria-hidden="true" />
-              <Bell v-else aria-hidden="true" />
-              <span>{{ bellTitle }}</span>
-            </button>
-            <button
-              :class="row"
-              type="button"
-              :aria-pressed="messageSoundsEnabled !== false"
-              @click="handleToggleMessageSounds"
-            >
-              <Volume2 v-if="messageSoundsEnabled !== false" aria-hidden="true" />
-              <VolumeX v-else aria-hidden="true" />
-              <span>{{ messageSoundsEnabled !== false ? "Message sounds on" : "Message sounds off" }}</span>
-            </button>
-            <ThemeSwitcher />
             <button :class="row" type="button" @click="handleOpenSettings">
               <Settings aria-hidden="true" />
               <span>Settings</span>
@@ -315,24 +225,18 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
               <span>Add account</span>
             </button>
             <div :class="separator" aria-hidden="true" />
-            <button :class="dangerRow" type="button" @click="handleLogout">
+            <button :class="dangerRow" type="button" @click="askSignOut('self')">
               <LogOut aria-hidden="true" />
-              <span>Log out</span>
+              <span>Sign out</span>
             </button>
-            <div :class="version">
-              <VersionFooter :web-commit-sha="webCommitSha" :server-version="serverVersion" layout="detail" />
-            </div>
           </Popover.Content>
         </Popover.Positioner>
       </Teleport>
     </Popover.Root>
-    <button v-if="!compact" :class="iconButton" type="button" aria-label="Settings" @click="emit('open-settings')">
-      <SlidersHorizontal aria-hidden="true" />
-    </button>
     <ConfirmDialog
       v-model:open="signOutOpen"
-      :title="`Sign out of ${signingOut?.jid ?? ''}?`"
-      :message="`${signingOut?.jid ?? ''} is signed out on this device and its local data is removed. Your other accounts stay signed in.`"
+      :title="`Sign out of ${signingOutJid}?`"
+      :message="signOutMessage"
       confirm-label="Sign out"
       destructive
       @confirm="confirmSignOut"

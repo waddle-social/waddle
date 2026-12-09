@@ -1,6 +1,7 @@
 import { onMounted, onUnmounted, type Ref } from "vue";
 import { createKeystrok, type Keystrok } from "keystrok";
 import type { ChatShellState } from "@/shell/state";
+import { pickRoomCycleTarget, type RoomCycleTarget } from "@/lib/room-cycle";
 import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 
@@ -23,7 +24,6 @@ export function anyModalOpen(ui: ChatShellState): boolean {
     ui.confirmDeleteChannel.value ||
     ui.showNewDm.value ||
     ui.confirmRemoveMember.value !== null ||
-    ui.showMobileNav.value ||
     ui.showMobileDetails.value ||
     domModalOpen;
 }
@@ -31,6 +31,11 @@ export function anyModalOpen(ui: ChatShellState): boolean {
 export function consumeKeystrokEvent(event: KeyboardEvent) {
   event.preventDefault();
   event.stopPropagation();
+}
+
+/** Whether the quick switcher is on Cmd (Apple platforms) instead of Ctrl. */
+export function isApple(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 }
 
 /**
@@ -45,8 +50,28 @@ export function isQuickSwitcherShortcut(event: KeyboardEvent, isApplePlatform: b
   return /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === "k" : event.code === "KeyK";
 }
 
+/**
+ * Alt+Up / Alt+Down step through the sidebar's rooms and direct messages;
+ * with Shift, through the ones with unread messages. Not from a plain text
+ * field or a select, where Alt+arrows move the caret or open the list.
+ */
+export function roomCycleShortcut(event: KeyboardEvent): { direction: "previous" | "next"; unreadOnly: boolean } | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return null;
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return null;
+  const tag = (event.target as { tagName?: string } | null)?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return null;
+  return { direction: event.key === "ArrowUp" ? "previous" : "next", unreadOnly: event.shiftKey };
+}
+
 interface ChatKeyboardDeps {
   ui: ChatShellState;
+  roomCycle: {
+    /** The sidebar's conversations in order (`buildRoomCycle`). */
+    targets: () => RoomCycleTarget[];
+    /** `roomCycleKey` / `dmCycleKey` of the open conversation, if one is open. */
+    currentKey: () => string | null;
+    open: (target: RoomCycleTarget) => void;
+  };
   keystrok: KeystrokHandle;
   appReady: () => boolean;
   activeRightPanel: Ref<ActiveRightPanel | null>;
@@ -101,7 +126,7 @@ export function useChatKeyboard(deps: ChatKeyboardDeps) {
     consumeKeystrokEvent(event);
   }
 
-  const isApplePlatform = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const isApplePlatform = isApple();
 
   function handleQuickSwitcherKeyDown(event: KeyboardEvent) {
     if (!isQuickSwitcherShortcut(event, isApplePlatform)) return;
@@ -115,6 +140,21 @@ export function useChatKeyboard(deps: ChatKeyboardDeps) {
     if (event.repeat || !appReady() || anyModalOpen(ui) || document.querySelector(".call-expanded--immersive")) return;
     consumeKeystrokEvent(event);
     ui.showQuickSwitcher.value = true;
+  }
+
+  function handleRoomCycleKeyDown(event: KeyboardEvent) {
+    const shortcut = roomCycleShortcut(event);
+    if (!shortcut || !appReady() || anyModalOpen(ui) || ui.showQuickSwitcher.value) return;
+    // Consumed even with nowhere to go, so the composer never half-handles it.
+    consumeKeystrokEvent(event);
+    if (event.repeat) return;
+    const target = pickRoomCycleTarget(
+      deps.roomCycle.targets(),
+      deps.roomCycle.currentKey(),
+      shortcut.direction,
+      shortcut.unreadOnly,
+    );
+    if (target) deps.roomCycle.open(target);
   }
 
   function bindChatKeystrokShortcuts() {
@@ -141,11 +181,14 @@ export function useChatKeyboard(deps: ChatKeyboardDeps) {
     window.addEventListener("keydown", reactionMode.handleLiteralPlusKeyDown, true);
     bindChatKeystrokShortcuts();
     window.addEventListener("keydown", handleQuickSwitcherKeyDown);
+    // Capture: ahead of the composer's and autocomplete's own arrow handling.
+    window.addEventListener("keydown", handleRoomCycleKeyDown, true);
   });
 
   onUnmounted(() => {
     window.removeEventListener("keydown", reactionMode.handleLiteralPlusKeyDown, true);
     window.removeEventListener("keydown", handleQuickSwitcherKeyDown);
+    window.removeEventListener("keydown", handleRoomCycleKeyDown, true);
     keystrok.current?.destroy();
     keystrok.current = null;
   });

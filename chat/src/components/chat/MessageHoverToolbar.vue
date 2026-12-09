@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
+import { computed, ref } from "vue";
+import { Menu } from "@ark-ui/vue/menu";
+import { Copy, Ellipsis, MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
 import EmojiPicker from "@/components/chat/EmojiPicker.vue";
+import AppMenu from "@/components/ui/AppMenu.vue";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
+import { menuClasses, menuItemIconClass } from "@/ui/menu-classes";
 import { QUICK_REACTION_EMOJIS } from "@/lib/reaction-mode";
 import { css, cx } from "styled-system/css";
 import { iconbtn } from "styled-system/recipes";
 
-defineProps<{
+const props = defineProps<{
   pickerOpen: boolean;
   /** Hover/focus/lock-driven visibility classes computed by the owner of
    * the desktop-toolbar lock (the message card). */
@@ -18,6 +21,9 @@ defineProps<{
   canPin: boolean;
   isPinned: boolean;
   isSelf: boolean;
+  hideThreadAction?: boolean;
+  /** Own message, or someone else's where the user moderates. */
+  canDelete: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -28,10 +34,23 @@ const emit = defineEmits<{
   replyInThread: [];
   togglePin: [];
   edit: [];
-  retract: [];
+  /** `skipConfirm` is set when Delete was clicked with Shift held. */
+  retract: [skipConfirm: boolean];
+  copyText: [];
 }>();
 
-const quickEmojis = QUICK_REACTION_EMOJIS;
+// Three quick reactions at rest; reaction mode shows all five, one per keycap.
+const quickEmojis = computed(() =>
+  props.reactionModeSelected ? QUICK_REACTION_EMOJIS : QUICK_REACTION_EMOJIS.slice(0, 3),
+);
+
+let deleteWithShift = false;
+function onMoreSelect(value: string) {
+  if (value === "pin") emit("togglePin");
+  else if (value === "copy") emit("copyText");
+  else if (value === "delete") emit("retract", deleteWithShift);
+  deleteWithShift = false;
+}
 const pickerButtonEl = ref<HTMLButtonElement | null>(null);
 
 // Hidden at rest; `visibilityClass` (from useMessageActionSurfaces)
@@ -55,12 +74,13 @@ const bar = cx("wd-msg__actions", css({
   transition: "opacity {durations.fast} {easings.out}, translate {durations.fast} {easings.out}",
   _motionReduce: { translate: "0 0" },
   _coarse: { display: "none" },
+  // Stays up while its More menu (portalled to <body>) is open.
+  "&:has([aria-expanded=true])": { opacity: 1, translate: "0 0", pointerEvents: "auto" },
   // Reaction mode (the toolbar is then a live status region).
   "&[role=status]": { borderColor: "action.text", bg: "action.subtle" },
 }));
 const btn = cx(iconbtn({ size: "sm" }), css({ position: "relative", "&[aria-expanded=true]": { bg: "state.selected", color: "fg" } }));
 const emojiBtn = cx(btn, css({ fontSize: "md", lineHeight: 1 }));
-const dangerBtn = cx(btn, css({ _hover: { color: "danger.text", bg: "danger.subtle" } }));
 const keycap = css({
   position: "absolute",
   top: "-1.5",
@@ -77,7 +97,6 @@ const keycap = css({
   fontVariantNumeric: "tabular-nums",
 });
 const pickerWrap = css({ position: "relative", display: "flex" });
-const divider = css({ width: "1px", height: "{spacing.5}", mx: "1", bg: "border.soft" });
 </script>
 
 <template>
@@ -136,7 +155,7 @@ const divider = css({ width: "1px", height: "{spacing.5}", mx: "1", bg: "border.
         <Reply aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppTooltip :label="threadReplyCount > 0 ? 'Open thread' : 'Reply in thread'">
+    <AppTooltip v-if="!hideThreadAction" :label="threadReplyCount > 0 ? 'Open thread' : 'Reply in thread'">
       <button
         type="button"
         :class="btn"
@@ -146,38 +165,41 @@ const divider = css({ width: "1px", height: "{spacing.5}", mx: "1", bg: "border.
         <MessageSquare aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppTooltip v-if="canPin" :label="isPinned ? 'Unpin from channel' : 'Pin to channel'">
+    <AppTooltip v-if="isSelf" label="Edit">
       <button
         type="button"
         :class="btn"
-        :aria-label="isPinned ? 'Unpin from channel' : 'Pin to channel'"
-        @click="emit('togglePin')"
+        aria-label="Edit message"
+        @click="emit('edit')"
       >
-        <component :is="isPinned ? PinOff : Pin" aria-hidden="true" />
+        <Pencil aria-hidden="true" />
       </button>
     </AppTooltip>
-    <template v-if="isSelf">
-      <div :class="divider" />
-      <AppTooltip label="Edit message">
-        <button
-          type="button"
-          :class="btn"
-          aria-label="Edit message"
-          @click="emit('edit')"
-        >
-          <Pencil aria-hidden="true" />
+    <AppMenu tooltip="More" aria-label="More message actions" @select="onMoreSelect">
+      <template #trigger>
+        <button type="button" :class="btn" aria-label="More message actions">
+          <Ellipsis aria-hidden="true" />
         </button>
-      </AppTooltip>
-      <AppTooltip label="Delete message">
-        <button
-          type="button"
-          :class="dangerBtn"
-          aria-label="Delete message"
-          @click="emit('retract')"
-        >
-          <Trash2 aria-hidden="true" />
-        </button>
-      </AppTooltip>
-    </template>
+      </template>
+      <Menu.Item v-if="canPin" value="pin" :class="menuClasses.item">
+        <span :class="menuItemIconClass" aria-hidden="true"><component :is="isPinned ? PinOff : Pin" /></span>
+        <Menu.ItemText>{{ isPinned ? "Unpin" : "Pin" }}</Menu.ItemText>
+      </Menu.Item>
+      <Menu.Item value="copy" :class="menuClasses.item">
+        <span :class="menuItemIconClass" aria-hidden="true"><Copy /></span>
+        <Menu.ItemText>Copy text</Menu.ItemText>
+      </Menu.Item>
+      <!-- Capture runs before the menu's own select, so Shift is known by then. -->
+      <Menu.Item
+        v-if="canDelete"
+        value="delete"
+        data-tone="danger"
+        :class="menuClasses.item"
+        @pointerup.capture="deleteWithShift = $event.shiftKey"
+      >
+        <span :class="menuItemIconClass" aria-hidden="true"><Trash2 /></span>
+        <Menu.ItemText>Delete</Menu.ItemText>
+      </Menu.Item>
+    </AppMenu>
   </div>
 </template>

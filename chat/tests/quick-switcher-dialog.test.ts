@@ -31,6 +31,8 @@ async function dialog(extra: { channels?: unknown[] } = {}) {
     selectGroupDm: mock(async () => true),
     selectDm: mock(async () => {}),
     openHome: mock(() => {}),
+    openAdmin: mock(() => {}),
+    canAdmin: ref(false),
     openRooms: mock(() => {}),
     openThreads: mock(() => {}),
     openUnread: mock(() => {}),

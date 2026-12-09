@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useStore } from "@nanostores/vue";
-import { Menu } from "lucide-vue-next";
+import { ChevronLeft } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
 import { css, cx } from "styled-system/css";
 import { empty, seg } from "styled-system/recipes";
@@ -9,7 +9,6 @@ import { pageClasses as page } from "@/components/community/pages/page-classes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import MemberProfileCard from "@/components/community/pages/MemberProfileCard.vue";
-import { $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
 import { useCallEngine } from "@/lib/calls/use-call-engine";
 import { useInCallOverlays } from "@/presence/in-call-overlay-store";
 import { $livePresence } from "@/presence/live-presence";
@@ -19,7 +18,6 @@ import type { ChatAppController } from "@/shell/chat-app-controller";
 
 const props = defineProps<{
   controller: ChatAppController;
-  callParticipants?: Record<string, readonly string[]>;
 }>();
 
 const emit = defineEmits<{
@@ -30,19 +28,11 @@ const emit = defineEmits<{
 const {
   connectionStore,
   xmppClient,
-  messaging,
   rosterContacts,
   dmConversations,
-  displayedMembers,
-  roomBots,
-  displayedMemberState,
-  authorJidByNick,
-  activeChannelRoomJid,
-  activeRoomChannel,
   handleOpenDm,
 } = props.controller;
 
-const participantsStore = useStore($mucCallParticipants);
 const livePresence = useStore($livePresence);
 const { activeSpeakerIdentities } = useCallEngine();
 const { peerInCall } = useInCallOverlays();
@@ -51,35 +41,23 @@ type Filter = "here" | "all";
 const filter = ref<Filter>("here");
 const selectedJid = ref<string | null>(null);
 
-const roomActive = computed(() => !!activeRoomChannel.value);
-
-const huddleJids = computed<ReadonlySet<string>>(() => {
-  const roomJid = roomActive.value ? activeChannelRoomJid.value : null;
-  if (!roomJid) return new Set();
-  const participants = props.callParticipants ?? participantsStore.value;
-  const nicks = participants[normalizeMucCallRoomJid(roomJid)] ?? [];
-  const jids = new Set<string>();
-  for (const nick of nicks) {
-    const jid = authorJidByNick.value[nick];
-    if (jid) jids.add(barePeerJid(jid).toLowerCase());
-  }
-  return jids;
-});
+const NO_HUDDLE: ReadonlySet<string> = new Set();
 
 const speakingJids = computed<ReadonlySet<string>>(() => new Set(
   [...activeSpeakerIdentities.value].map((identity) => barePeerJid(identity).toLowerCase()),
 ));
 
 const cards = computed<MemberCardModel[]>(() =>
+  // The page opens with no room focused, so the directory is the roster and DM peers.
   buildMemberCards({
-    roomActive: roomActive.value,
-    members: displayedMembers.value,
-    roomBots: roomBots.value,
-    roomPresence: messaging.roomPresence.value,
-    authorJidByNick: authorJidByNick.value,
+    roomActive: false,
+    members: [],
+    roomBots: [],
+    roomPresence: {},
+    authorJidByNick: {},
     contacts: rosterContacts.contacts.value,
     conversations: dmConversations.conversations.value,
-    huddleJids: huddleJids.value,
+    huddleJids: NO_HUDDLE,
     speakingJids: speakingJids.value,
     peerInCall,
     livePresence: livePresence.value,
@@ -94,32 +72,13 @@ function isHere(card: MemberCardModel): boolean {
     || isAroundPresence(card.presence);
 }
 
-// Bots have no presence, so they are never "here" and sit in their own
-// section whichever filter is on.
-const people = computed(() => cards.value.filter((card) => !card.bot));
-const botCards = computed(() => cards.value.filter((card) => card.bot));
-const hereCards = computed(() => people.value.filter(isHere));
-const visibleCards = computed(() => (filter.value === "here" ? hereCards.value : people.value));
-const sections = computed(() =>
-  [{ title: "", cards: visibleCards.value }, { title: "Bots", cards: botCards.value }]
-    .filter((section) => section.cards.length > 0),
-);
+const hereCards = computed(() => cards.value.filter(isHere));
+const visibleCards = computed(() => (filter.value === "here" ? hereCards.value : cards.value));
 
-/** The headline counts what the grid shows: room members with a room
- * focused, otherwise everyone known by JID (roster and DM peers). Bots
- * are listed under it, not counted. */
+/** Everyone known by JID: roster contacts and DM peers. */
 const headline = computed(() => {
-  const count = people.value.length;
-  if (roomActive.value) return `${count} member${count === 1 ? "" : "s"}`;
+  const count = cards.value.length;
   return `${count} ${count === 1 ? "person" : "people"}`;
-});
-
-const kicker = computed(() => {
-  if (!roomActive.value) return "Your contacts";
-  const name = activeRoomChannel.value?.name ?? "this room";
-  if (displayedMemberState.value === "unavailable") return `In ${name} · member list unavailable, showing who is here`;
-  if (displayedMemberState.value === "loading") return `In ${name} · loading`;
-  return `In ${name}`;
 });
 
 const selectedCard = computed(() =>
@@ -134,13 +93,13 @@ onBeforeUnmount(() => {
   emit("selectMember", null);
 });
 
-/** Below the lg breakpoint the shell's context column, where the desktop
- * profile lives, is `display: none` (community.css), so the profile opens
+/** Below the xl breakpoint the shell's context column, where the desktop
+ * profile lives, is `display: none` (CommunityShell), so the profile opens
  * as a dialog there instead. Checked at selection time, not tracked. */
 const profileDialogOpen = ref(false);
 
 function contextColumnPresent(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(min-width: 64rem)").matches;
+  return typeof window !== "undefined" && window.matchMedia("(min-width: 80rem)").matches;
 }
 
 const selectedIsSelf = computed(() => {
@@ -175,18 +134,15 @@ function inHuddle(card: MemberCardModel): boolean {
 
 function cardLabel(card: MemberCardModel): string {
   const parts = [card.name];
-  if (card.bot) parts.push("bot");
-  if (card.affiliation) parts.push(card.affiliation);
   if (card.statusText) parts.push(card.statusText);
   else if (card.inCall) parts.push("in a call");
   return parts.join(", ");
 }
 
-// Members-Page board: a seg filter, a card grid (two up on phones) and a
-// dashed card for bots; the selected card gets the action edge.
+// Members-Page board: a seg filter and a card grid (two up on phones);
+// the selected card gets the action edge.
 const filterSeg = cx(seg(), css({ _coarse: { "& > *": { height: "target.min" } } }));
 const emptyClass = cx(empty(), css({ py: "10", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg" } }));
-const sectionClass = css({ display: "flex", flexDirection: "column", gap: "3" });
 const grid = css({
   display: "grid",
   gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
@@ -217,23 +173,21 @@ const cardClass = css({
   transition: "border-color {durations.fast} {easings.out}, background-color {durations.fast} {easings.out}",
   _hover: { borderColor: "border.strong" },
   '&[aria-pressed="true"]': { borderColor: "action", boxShadow: "inset 0 0 0 1px {colors.action}" },
-  "&[data-bot]": { borderStyle: "dashed", borderColor: "border" },
   md: { padding: "4", borderRadius: "panel" },
 });
 const cardText = css({ display: "flex", flexDirection: "column", gap: "0.5", width: "100%", minWidth: 0 });
 const cardName = css({ textStyle: "author", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _narrow: { fontSize: "sm" } });
 const cardMeta = css({ display: "block", textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _firstLetter: { textTransform: "uppercase" } });
 const liveText = css({ color: "live.text" });
-const capitalize = css({ textTransform: "capitalize" });
 const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });
 </script>
 
 <template>
   <div :class="page.root">
-    <!-- Phone header: the rail bar with the sidebar button (Mobile-Members board). -->
+    <!-- Phone header: back to the home screen, which is the sidebar (Mobile-Members board). -->
     <header :class="page.mobileBar" data-theme="night">
-      <button type="button" :class="page.mobileNav" aria-label="Open navigation" @click="emit('openNav')">
-        <Menu aria-hidden="true" />
+      <button type="button" :class="page.mobileNav" aria-label="Back to home" @click="emit('openNav')">
+        <ChevronLeft aria-hidden="true" />
       </button>
       <b :class="page.mobileTitle">People</b>
     </header>
@@ -242,13 +196,13 @@ const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });
       <div :class="page.content">
         <header :class="page.head">
           <div :class="page.heading">
-            <span :class="page.kicker">{{ kicker }}</span>
+            <span :class="page.kicker">Your contacts</span>
             <h1 :class="page.h1">{{ headline }}</h1>
             <p :class="page.lead">
               {{ hereCards.length }} here now. Pick someone to see their profile.
             </p>
           </div>
-          <div :class="filterSeg" role="group" aria-label="Filter members">
+          <div :class="filterSeg" role="group" aria-label="Filter people">
             <button type="button" :aria-pressed="filter === 'here'" @click="filter = 'here'">
               Here now
             </button>
@@ -260,55 +214,40 @@ const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });
 
         <div v-if="visibleCards.length === 0" :class="emptyClass" role="status">
           <img :src="spot" alt="" />
-          <template v-if="filter === 'here' && people.length > 0">
+          <template v-if="filter === 'here' && cards.length > 0">
             <h2>Nobody is here right now.</h2>
             <p>Switch to Everyone to see the whole list.</p>
-          </template>
-          <template v-else-if="roomActive">
-            <h2>It is quiet in here.</h2>
-            <p>Be the one who breaks the silence.</p>
           </template>
           <template v-else>
             <h2>No contacts yet.</h2>
             <p>Say hello in a room and people will show up here.</p>
           </template>
         </div>
-        <section v-for="section in sections" :key="section.title" :class="sectionClass">
-          <h2 v-if="section.title" :class="page.sectionTitle">{{ section.title }} · {{ section.cards.length }}</h2>
-          <ul :class="grid">
-            <li v-for="card in section.cards" :key="card.jid">
-              <button
-                type="button"
-                :class="cardClass"
-                :aria-pressed="selectedJid === card.jid"
-                :aria-label="cardLabel(card)"
-                :data-bot="card.bot ? '' : undefined"
-                @click="selectCard(card)"
-              >
-                <UserAvatar
-                  :name="card.name"
-                  :jid="card.jid"
-                  :presence="card.presence"
-                  :in-call="card.inCall"
-                  :huddle="inHuddle(card) || card.inCall"
-                  :speaking="card.status === 'speaking'"
-                  size="lg"
-                />
-                <span :class="cardText">
-                  <span :class="cardName">{{ card.name }}</span>
-                  <span v-if="card.affiliation || card.statusText || card.bot" :class="[cardMeta, inHuddle(card) && liveText]">
-                    <template v-if="card.bot">Bot</template>
-                    <template v-else>
-                      <span v-if="card.affiliation" :class="capitalize">{{ card.affiliation }}</span>
-                      <template v-if="card.affiliation && card.statusText"> · </template>
-                      <template v-if="card.statusText">{{ card.statusText }}</template>
-                    </template>
-                  </span>
-                </span>
-              </button>
-            </li>
-          </ul>
-        </section>
+        <ul v-if="visibleCards.length > 0" :class="grid">
+          <li v-for="card in visibleCards" :key="card.jid">
+            <button
+              type="button"
+              :class="cardClass"
+              :aria-pressed="selectedJid === card.jid"
+              :aria-label="cardLabel(card)"
+              @click="selectCard(card)"
+            >
+              <UserAvatar
+                :name="card.name"
+                :jid="card.jid"
+                :presence="card.presence"
+                :in-call="card.inCall"
+                :huddle="inHuddle(card) || card.inCall"
+                :speaking="card.status === 'speaking'"
+                size="lg"
+              />
+              <span :class="cardText">
+                <span :class="cardName">{{ card.name }}</span>
+                <span v-if="card.statusText" :class="[cardMeta, inHuddle(card) && liveText]">{{ card.statusText }}</span>
+              </span>
+            </button>
+          </li>
+        </ul>
       </div>
     </div>
 

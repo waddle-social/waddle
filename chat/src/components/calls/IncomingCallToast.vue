@@ -7,6 +7,8 @@ import { $callState, $lastCallError, clearCallState, reportCallError } from "@/l
 import { clearDmCallActivity } from "@/lib/calls/dm-call-activity";
 import { outboundCalls } from "@/lib/calls/outbound";
 import { connectionStore } from "@/lib/connection-store";
+import { personLabel } from "@/lib/display-names";
+import { barePeerJid } from "@/lib/xmpp/jid";
 
 // Styled like every other toast (opaque ink, night-coloured in daylight);
 // the ember border marks it as live. It is not on the generic toaster
@@ -36,8 +38,7 @@ watch(
 
 const callerLabel = computed(() => {
   if (state.value.phase !== "incoming") return "";
-  const at = state.value.from.indexOf("@");
-  return at > 0 ? state.value.from.slice(0, at) : state.value.from;
+  return personLabel(barePeerJid(state.value.from));
 });
 
 const mediaLabel = computed(() => {
