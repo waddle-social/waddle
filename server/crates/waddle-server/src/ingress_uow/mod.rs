@@ -15,7 +15,6 @@ mod carbon_receipts;
 pub(crate) use carbon_receipts::CarbonReceiptRepository;
 mod durable_more;
 mod effect_descendants;
-pub(crate) use effect_descendants::bound_raw_transaction;
 pub(crate) use effect_descendants::canonical_nowait_error;
 mod error;
 pub use effect_descendants::{EffectDeliveryBinding, EffectDescendantRepository};
@@ -54,6 +53,7 @@ pub(crate) use settlement::settle_recorded_in_write;
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 mod write_command;
+pub(crate) use write_command::write_within;
 pub use write_command::{IngressWrite, Settle};
 
 pub use extension_grants::{
