@@ -1606,7 +1606,8 @@ pub(in crate::ingress_substrate) async fn expired_candidates(
     cutoff: &str,
     budget: &AliasGcBudget,
 ) -> Result<Vec<MessageKey>, AliasGcError> {
-    let mut tx = db.begin().await.map_err(gc_error_from_database)?;
+    // A read: the scan writes nothing, so it does not queue behind the writer.
+    let mut tx = db.begin_read().await.map_err(gc_error_from_database)?;
     install_gc_timeouts(&mut tx, budget, budget.scan_timeout).await?;
     let candidate_sql = gc_retained_child_sql(&mut tx, GC_CANDIDATES_SQLITE)
         .await

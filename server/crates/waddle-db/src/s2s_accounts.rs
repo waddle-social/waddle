@@ -24,7 +24,8 @@ use jid::BareJid;
 use minidom::Element;
 use thiserror::Error;
 
-use super::{Database, Transaction};
+use super::settled::write_committed;
+use super::{Database, WriteTransaction};
 
 /// The most subscription requests from remote senders one account holds.
 pub const MAX_PENDING_PER_ACCOUNT: usize = 256;
@@ -118,29 +119,33 @@ async fn count_up_to(
     Ok(count)
 }
 
-/// Count, up to `limit`, the rows `sql` selects inside `tx`.
-async fn count_in(
-    tx: &mut Transaction<'_>,
+/// Count, up to `limit`, the rows `sql` selects inside the write closure's
+/// transaction.
+fn count_in(
+    tx: &mut WriteTransaction<'_, '_>,
     sql: &str,
     params: Vec<super::Value>,
 ) -> Result<usize, S2sAccountStoreError> {
-    let mut rows = tx.query(sql, params).await.map_err(storage)?;
+    let mut rows = tx.query(sql, params).map_err(storage)?;
     let mut count = 0;
-    while rows.next().await.map_err(storage)?.is_some() {
+    while rows.next_row().is_some() {
         count += 1;
     }
     Ok(count)
 }
 
-/// Begin a transaction that holds `account`'s lock for the bounded writes
-/// until it ends: SQLite's write lock, taken at once, or on PostgreSQL a
-/// transaction-scoped advisory lock keyed by the account.
-async fn begin_for_account<'a>(
-    db: &'a Database,
-    _account: &BareJid,
-) -> Result<Transaction<'a>, S2sAccountStoreError> {
-    let tx = db.begin_immediate().await.map_err(storage)?;
-    Ok(tx)
+/// Run `command` as one write transaction that holds the account's lock for
+/// the bounded writes until it ends: SQLite's write lock, taken at once. A
+/// failure to begin, run or commit it is [`S2sAccountStoreError::Storage`].
+fn write_for_account<T, F>(
+    db: &Database,
+    command: F,
+) -> impl std::future::Future<Output = Result<T, S2sAccountStoreError>> + '_
+where
+    T: Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, S2sAccountStoreError> + Send + 'static,
+{
+    write_committed(db, storage, command)
 }
 
 fn limit(value: usize) -> i64 {
@@ -179,62 +184,58 @@ impl PendingSubscriptions {
             return Ok(PendingOutcome::Bounds);
         }
         let share = share_domain(contact.domain().as_str());
-        let mut tx = begin_for_account(&self.db, account).await?;
-        tx.execute(
-            "DELETE FROM s2s_pending_subscriptions WHERE account_jid = ? AND received_at_ms < ?",
-            crate::db_params![account.as_str(), now_ms.saturating_sub(PENDING_TTL_MS)],
-        )
-        .await
-        .map_err(storage)?;
-        let held = count_in(
-            &mut tx,
-            "SELECT 1 FROM s2s_pending_subscriptions \
-             WHERE account_jid = ? AND contact_jid = ? LIMIT 1",
-            crate::db_params![account.as_str(), contact.as_str()],
-        )
-        .await?;
-        if held == 0 {
-            let of_account = count_in(
-                &mut tx,
-                "SELECT 1 FROM s2s_pending_subscriptions WHERE account_jid = ? LIMIT ?",
-                crate::db_params![account.as_str(), limit(MAX_PENDING_PER_ACCOUNT)],
+        let (account, contact) = (account.clone(), contact.clone());
+        write_for_account(&self.db, move |tx| {
+            tx.execute(
+                "DELETE FROM s2s_pending_subscriptions WHERE account_jid = ? AND received_at_ms < ?",
+                crate::db_params![account.as_str(), now_ms.saturating_sub(PENDING_TTL_MS)],
             )
-            .await?;
-            let of_domain = count_in(
-                &mut tx,
+            .map_err(storage)?;
+            let held = count_in(
+                tx,
                 "SELECT 1 FROM s2s_pending_subscriptions \
-                 WHERE account_jid = ? AND contact_domain = ? LIMIT ?",
+                 WHERE account_jid = ? AND contact_jid = ? LIMIT 1",
+                crate::db_params![account.as_str(), contact.as_str()],
+            )?;
+            if held == 0 {
+                let of_account = count_in(
+                    tx,
+                    "SELECT 1 FROM s2s_pending_subscriptions WHERE account_jid = ? LIMIT ?",
+                    crate::db_params![account.as_str(), limit(MAX_PENDING_PER_ACCOUNT)],
+                )?;
+                let of_domain = count_in(
+                    tx,
+                    "SELECT 1 FROM s2s_pending_subscriptions \
+                     WHERE account_jid = ? AND contact_domain = ? LIMIT ?",
+                    crate::db_params![
+                        account.as_str(),
+                        share.as_str(),
+                        limit(MAX_PENDING_PER_DOMAIN)
+                    ],
+                )?;
+                if of_account >= MAX_PENDING_PER_ACCOUNT || of_domain >= MAX_PENDING_PER_DOMAIN {
+                    return Ok(PendingOutcome::Bounds);
+                }
+            }
+            tx.execute(
+                "INSERT INTO s2s_pending_subscriptions \
+                 (account_jid, contact_jid, contact_domain, stanza, received_at_ms) \
+                 VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT (account_jid, contact_jid) DO UPDATE \
+                 SET contact_domain = excluded.contact_domain, stanza = excluded.stanza, \
+                 received_at_ms = excluded.received_at_ms",
                 crate::db_params![
                     account.as_str(),
+                    contact.as_str(),
                     share.as_str(),
-                    limit(MAX_PENDING_PER_DOMAIN)
+                    stanza,
+                    now_ms
                 ],
             )
-            .await?;
-            if of_account >= MAX_PENDING_PER_ACCOUNT || of_domain >= MAX_PENDING_PER_DOMAIN {
-                tx.commit().await.map_err(storage)?;
-                return Ok(PendingOutcome::Bounds);
-            }
-        }
-        tx.execute(
-            "INSERT INTO s2s_pending_subscriptions \
-             (account_jid, contact_jid, contact_domain, stanza, received_at_ms) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT (account_jid, contact_jid) DO UPDATE \
-             SET contact_domain = excluded.contact_domain, stanza = excluded.stanza, \
-             received_at_ms = excluded.received_at_ms",
-            crate::db_params![
-                account.as_str(),
-                contact.as_str(),
-                share.as_str(),
-                stanza,
-                now_ms
-            ],
-        )
+            .map_err(storage)?;
+            Ok(PendingOutcome::Recorded)
+        })
         .await
-        .map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(PendingOutcome::Recorded)
     }
 
     /// Whether `account` holds a request from `contact` that has not
@@ -351,64 +352,60 @@ impl RemoteOfflineAdmissions {
             return Ok(OfflineAdmission::Bounds);
         }
         let share = share_domain(sender.domain().as_str());
-        let mut tx = begin_for_account(&self.db, account).await?;
-        tx.execute(
-            "DELETE FROM s2s_remote_offline_admissions \
-             WHERE account_jid = ? AND admitted_at_ms < ?",
-            crate::db_params![account.as_str(), now_ms.saturating_sub(OFFLINE_WINDOW_MS)],
-        )
+        let (account, sender) = (account.clone(), sender.clone());
+        write_for_account(&self.db, move |tx| {
+            tx.execute(
+                "DELETE FROM s2s_remote_offline_admissions \
+                 WHERE account_jid = ? AND admitted_at_ms < ?",
+                crate::db_params![account.as_str(), now_ms.saturating_sub(OFFLINE_WINDOW_MS)],
+            )
+            .map_err(storage)?;
+            let of_sender = count_in(
+                tx,
+                "SELECT 1 FROM s2s_remote_offline_admissions \
+                 WHERE account_jid = ? AND sender_jid = ? LIMIT ?",
+                crate::db_params![
+                    account.as_str(),
+                    sender.as_str(),
+                    limit(MAX_OFFLINE_PER_SENDER)
+                ],
+            )?;
+            let of_domain = count_in(
+                tx,
+                "SELECT 1 FROM s2s_remote_offline_admissions \
+                 WHERE account_jid = ? AND sender_share = ? LIMIT ?",
+                crate::db_params![
+                    account.as_str(),
+                    share.as_str(),
+                    limit(MAX_OFFLINE_PER_DOMAIN)
+                ],
+            )?;
+            let of_account = count_in(
+                tx,
+                "SELECT 1 FROM s2s_remote_offline_admissions WHERE account_jid = ? LIMIT ?",
+                crate::db_params![account.as_str(), limit(MAX_OFFLINE_PER_ACCOUNT)],
+            )?;
+            if of_sender >= MAX_OFFLINE_PER_SENDER
+                || of_domain >= MAX_OFFLINE_PER_DOMAIN
+                || of_account >= MAX_OFFLINE_PER_ACCOUNT
+            {
+                return Ok(OfflineAdmission::Bounds);
+            }
+            tx.execute(
+                "INSERT INTO s2s_remote_offline_admissions \
+                 (id, account_jid, sender_jid, sender_share, admitted_at_ms) VALUES (?, ?, ?, ?, ?)",
+                crate::db_params![
+                    uuid::Uuid::new_v4().to_string(),
+                    account.as_str(),
+                    sender.as_str(),
+                    share.as_str(),
+                    now_ms
+                ],
+            )
+            .map_err(storage)?;
+            Ok(OfflineAdmission::Admitted)
+        })
         .await
-        .map_err(storage)?;
-        let of_sender = count_in(
-            &mut tx,
-            "SELECT 1 FROM s2s_remote_offline_admissions \
-             WHERE account_jid = ? AND sender_jid = ? LIMIT ?",
-            crate::db_params![
-                account.as_str(),
-                sender.as_str(),
-                limit(MAX_OFFLINE_PER_SENDER)
-            ],
-        )
-        .await?;
-        let of_domain = count_in(
-            &mut tx,
-            "SELECT 1 FROM s2s_remote_offline_admissions \
-             WHERE account_jid = ? AND sender_share = ? LIMIT ?",
-            crate::db_params![
-                account.as_str(),
-                share.as_str(),
-                limit(MAX_OFFLINE_PER_DOMAIN)
-            ],
-        )
-        .await?;
-        let of_account = count_in(
-            &mut tx,
-            "SELECT 1 FROM s2s_remote_offline_admissions WHERE account_jid = ? LIMIT ?",
-            crate::db_params![account.as_str(), limit(MAX_OFFLINE_PER_ACCOUNT)],
-        )
-        .await?;
-        if of_sender >= MAX_OFFLINE_PER_SENDER
-            || of_domain >= MAX_OFFLINE_PER_DOMAIN
-            || of_account >= MAX_OFFLINE_PER_ACCOUNT
-        {
-            tx.commit().await.map_err(storage)?;
-            return Ok(OfflineAdmission::Bounds);
-        }
-        tx.execute(
-            "INSERT INTO s2s_remote_offline_admissions \
-             (id, account_jid, sender_jid, sender_share, admitted_at_ms) VALUES (?, ?, ?, ?, ?)",
-            crate::db_params![
-                uuid::Uuid::new_v4().to_string(),
-                account.as_str(),
-                sender.as_str(),
-                share.as_str(),
-                now_ms
-            ],
-        )
-        .await
-        .map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(OfflineAdmission::Admitted)
     }
 }
 

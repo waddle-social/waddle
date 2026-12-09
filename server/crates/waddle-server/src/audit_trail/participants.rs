@@ -321,6 +321,27 @@ const PARTICIPANT_SELECT: &str = "SELECT participant.generation, participant.roo
     FROM call_audit_participants AS participant JOIN call_audit_admissions AS admission \
     ON participant.binding_id=admission.binding_id AND participant.identity=admission.identity AND participant.generation=admission.generation";
 
+const SNAPSHOT_PARTICIPANTS_ORDER: &str =
+    " WHERE participant.binding_id=? ORDER BY participant.identity, participant.room_sid, participant.participant_sid";
+
+static SNAPSHOT_PARTICIPANTS_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{PARTICIPANT_SELECT}{SNAPSHOT_PARTICIPANTS_ORDER}"));
+
+const SNAPSHOT_ADMISSIONS_SQL: &str = "SELECT identity, generation, subject_json, admission_revision FROM call_audit_admissions WHERE binding_id=? ORDER BY identity, generation";
+
+fn snapshot_params(binding: &CallBinding) -> Vec<crate::db::Value> {
+    crate::db_params![binding.id.to_string()]
+}
+
+fn decode_admission(row: &Row) -> Result<AdmissionState, AuditTrailError> {
+    Ok(AdmissionState {
+        identity: decode_identity(row.get::<String>(0)?)?,
+        generation: decode_generation(row.get::<String>(1)?)?,
+        subject: serde_json::from_str(&row.get::<String>(2)?)?,
+        revision: row.get(3)?,
+    })
+}
+
 fn exact_participant(
     tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
@@ -1015,26 +1036,43 @@ impl AuditTrailStore {
         binding: &CallBinding,
     ) -> Result<ParticipantSnapshot, AuditTrailError> {
         let mut participants = Vec::new();
-        let mut rows = tx.query(
-            &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? ORDER BY participant.identity, participant.room_sid, participant.participant_sid"),
-            crate::db_params![binding.id.to_string()],
-        )?;
+        let mut rows = tx.query(&SNAPSHOT_PARTICIPANTS_SQL, snapshot_params(binding))?;
         while let Some(row) = rows.next_row() {
             participants.push(decode_participant(&row)?);
         }
         drop(rows);
         let mut admissions = Vec::new();
-        let mut rows = tx.query(
-            "SELECT identity, generation, subject_json, admission_revision FROM call_audit_admissions WHERE binding_id=? ORDER BY identity, generation",
-            crate::db_params![binding.id.to_string()],
-        )?;
+        let mut rows = tx.query(SNAPSHOT_ADMISSIONS_SQL, snapshot_params(binding))?;
         while let Some(row) = rows.next_row() {
-            admissions.push(AdmissionState {
-                identity: decode_identity(row.get::<String>(0)?)?,
-                generation: decode_generation(row.get::<String>(1)?)?,
-                subject: serde_json::from_str(&row.get::<String>(2)?)?,
-                revision: row.get(3)?,
-            });
+            admissions.push(decode_admission(&row)?);
+        }
+        Ok(ParticipantSnapshot {
+            binding_id: binding.id,
+            participants,
+            admissions,
+        })
+    }
+
+    /// [`Self::participant_snapshot`] on a read transaction, for a snapshot
+    /// that is compared again later and fences no write of its own.
+    pub async fn participant_snapshot_read(
+        tx: &mut Transaction<'_>,
+        binding: &CallBinding,
+    ) -> Result<ParticipantSnapshot, AuditTrailError> {
+        let mut participants = Vec::new();
+        let mut rows = tx
+            .query(&SNAPSHOT_PARTICIPANTS_SQL, snapshot_params(binding))
+            .await?;
+        while let Some(row) = rows.next().await? {
+            participants.push(decode_participant(&row)?);
+        }
+        drop(rows);
+        let mut admissions = Vec::new();
+        let mut rows = tx
+            .query(SNAPSHOT_ADMISSIONS_SQL, snapshot_params(binding))
+            .await?;
+        while let Some(row) = rows.next().await? {
+            admissions.push(decode_admission(&row)?);
         }
         Ok(ParticipantSnapshot {
             binding_id: binding.id,

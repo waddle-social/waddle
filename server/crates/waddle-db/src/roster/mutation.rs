@@ -3,6 +3,8 @@ use tokio::time::sleep;
 use tracing::instrument;
 use waddle_xmpp_core::roster::RosterVersion;
 
+use crate::WriteTransaction;
+
 use super::retry::{is_sqlite_lock_error, now_utc_text, retry_delay, MAX_LOCK_RETRIES};
 use super::{
     DatabaseRosterStorage, RosterRowChange, RosterRowMutation, RosterRowMutationKind,
@@ -30,6 +32,27 @@ pub(super) const COMMIT_ROSTER_UPSERT_SQL: &str = r#"
                         groups = excluded.groups,
                         updated_at = excluded.updated_at
                     "#;
+
+const BUMP_ROSTER_VERSION_SQL: &str = r#"
+            INSERT INTO roster_versions (user_jid, version, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_jid) DO UPDATE SET
+                version = excluded.version,
+                updated_at = excluded.updated_at
+            "#;
+
+fn bump_roster_version(
+    tx: &mut WriteTransaction<'_, '_>,
+    user_jid: &BareJid,
+    version: &RosterVersion,
+    now: String,
+) -> Result<(), RosterStorageError> {
+    tx.execute(
+        BUMP_ROSTER_VERSION_SQL,
+        crate::db_params![user_jid.to_string(), version.as_str().to_string(), now],
+    )?;
+    Ok(())
+}
 
 impl DatabaseRosterStorage {
     /// Atomic roster mutation: write the row, bump the user's roster version,
@@ -119,62 +142,49 @@ impl DatabaseRosterStorage {
         existed_for_upsert: Option<bool>,
         version: &RosterVersion,
     ) -> Result<RosterRowMutationKind, RosterStorageError> {
-        let mut tx = self.db.begin().await?;
-        let now = now_utc_text();
-
-        let kind = match change {
-            RosterRowChange::Upsert(row) => {
-                let groups_json = serde_json::to_string(&row.groups)
-                    .map_err(RosterStorageError::SerializationError)?;
-                tx.execute(
-                    COMMIT_ROSTER_UPSERT_SQL,
-                    crate::db_params![
-                        user_jid.to_string(),
-                        row.contact_jid.clone(),
-                        row.name.clone(),
-                        row.subscription.clone(),
-                        row.ask.clone(),
-                        row.approved,
-                        groups_json,
-                        now.clone(),
-                    ],
-                )
-                .await?;
-                if existed_for_upsert.unwrap_or(false) {
-                    RosterRowMutationKind::Updated(row.clone())
-                } else {
-                    RosterRowMutationKind::Added(row.clone())
-                }
-            }
-            RosterRowChange::Remove(contact_jid) => {
-                let rows = tx
-                    .execute(
-                        "DELETE FROM roster_items WHERE user_jid = ? AND contact_jid = ?",
-                        crate::db_params![user_jid.to_string(), contact_jid.to_string()],
-                    )
-                    .await?;
-                if rows == 0 {
-                    // Drop tx (auto-rolls-back) and surface ItemNotFound.
-                    return Err(RosterStorageError::ItemNotFound);
-                }
-                RosterRowMutationKind::Removed(contact_jid.clone())
-            }
-        };
-
-        tx.execute(
-            r#"
-            INSERT INTO roster_versions (user_jid, version, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_jid) DO UPDATE SET
-                version = excluded.version,
-                updated_at = excluded.updated_at
-            "#,
-            crate::db_params![user_jid.to_string(), version.as_str().to_string(), now],
-        )
-        .await?;
-
-        tx.commit().await?;
-        Ok(kind)
+        let (user_jid, change, version) = (user_jid.clone(), change.clone(), version.clone());
+        self.db
+            .write(move |tx| {
+                let now = now_utc_text();
+                let kind = match &change {
+                    RosterRowChange::Upsert(row) => {
+                        let groups_json = serde_json::to_string(&row.groups)
+                            .map_err(RosterStorageError::SerializationError)?;
+                        tx.execute(
+                            COMMIT_ROSTER_UPSERT_SQL,
+                            crate::db_params![
+                                user_jid.to_string(),
+                                row.contact_jid.clone(),
+                                row.name.clone(),
+                                row.subscription.clone(),
+                                row.ask.clone(),
+                                row.approved,
+                                groups_json,
+                                now.clone(),
+                            ],
+                        )?;
+                        if existed_for_upsert.unwrap_or(false) {
+                            RosterRowMutationKind::Updated(row.clone())
+                        } else {
+                            RosterRowMutationKind::Added(row.clone())
+                        }
+                    }
+                    RosterRowChange::Remove(contact_jid) => {
+                        let rows = tx.execute(
+                            "DELETE FROM roster_items WHERE user_jid = ? AND contact_jid = ?",
+                            crate::db_params![user_jid.to_string(), contact_jid.to_string()],
+                        )?;
+                        if rows == 0 {
+                            // Returning the error rolls the transaction back.
+                            return Err(RosterStorageError::ItemNotFound);
+                        }
+                        RosterRowMutationKind::Removed(contact_jid.clone())
+                    }
+                };
+                bump_roster_version(tx, &user_jid, &version, now)?;
+                Ok(kind)
+            })
+            .await
     }
 
     /// Atomic subscription update: read-modify-write of just the subscription/ask
@@ -237,31 +247,24 @@ impl DatabaseRosterStorage {
         ask: Option<&str>,
         version: &RosterVersion,
     ) -> Result<(), RosterStorageError> {
-        let mut tx = self.db.begin().await?;
-        let now = now_utc_text();
-        tx.execute(
-            COMMIT_SUBSCRIPTION_UPDATE_SQL,
-            crate::db_params![
-                user_jid.to_string(),
-                contact_jid.to_string(),
-                subscription.to_string(),
-                ask.map(|s| s.to_string()),
-                now.clone(),
-            ],
-        )
-        .await?;
-        tx.execute(
-            r#"
-            INSERT INTO roster_versions (user_jid, version, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_jid) DO UPDATE SET
-                version = excluded.version,
-                updated_at = excluded.updated_at
-            "#,
-            crate::db_params![user_jid.to_string(), version.as_str().to_string(), now],
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        let (user_jid, contact_jid, version) =
+            (user_jid.clone(), contact_jid.clone(), version.clone());
+        let (subscription, ask) = (subscription.to_string(), ask.map(str::to_string));
+        self.db
+            .write(move |tx| {
+                let now = now_utc_text();
+                tx.execute(
+                    COMMIT_SUBSCRIPTION_UPDATE_SQL,
+                    crate::db_params![
+                        user_jid.to_string(),
+                        contact_jid.to_string(),
+                        subscription,
+                        ask,
+                        now.clone(),
+                    ],
+                )?;
+                bump_roster_version(tx, &user_jid, &version, now)
+            })
+            .await
     }
 }
