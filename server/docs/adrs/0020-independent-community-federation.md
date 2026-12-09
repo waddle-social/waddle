@@ -2,6 +2,10 @@
 
 ## Status
 
+> Note: the PostgreSQL host-grant store that D5 selects was removed in #3594
+> (it was unreachable after the PostgreSQL backend went in #3461); its
+> in-memory admission policy remains. This record is kept as written.
+
 Accepted on 2026-11-13 for decisions D1–D6; D1, D2, D3 and D5 were extended
 and D7–D11 accepted on 2026-11-14. These decisions replace the restricted
 two-Waddle allowlist pilot this ADR previously proposed: the target is open,

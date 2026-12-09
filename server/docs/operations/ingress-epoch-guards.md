@@ -33,9 +33,8 @@ durable stream-management session authority and the account binding store:
 
 The four V1034 tables are not ingress tables. The runtime role writes them
 directly, with the privileges of the owner phase's grant matrix, and their
-stores open every write transaction through `begin_guarded_store_writer`
-(`ingress_substrate/typed_entry.rs`), which proves the epoch before the
-store's first statement. `pg_monitor` is granted no read on them: the rows
+stores prove the epoch before their first statement (the guarded store
+writer entry of `typed_entry` was removed as caller-less in #3594). `pg_monitor` is granted no read on them: the rows
 hold resume-token digests, full JIDs and presence payloads. The dark definer
 profile, the serving role graph candidate and the pinned partial profile
 describe the ingress tables only. Each store's runtime attachment refuses
