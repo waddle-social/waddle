@@ -134,12 +134,14 @@ pub struct TenantCallsSpec {
     /// 60, never above the deployment's).
     #[serde(default)]
     pub max_guest_invitation_lifetime_seconds: Option<u32>,
-    /// Most recordings of this tenant running at once. 0 allows none.
+    /// Most recordings of this tenant running at once. 0 allows none. Read
+    /// as written, so that a value below 0 is refused as a calls setting
+    /// and does not make the whole manifest unparseable.
     #[serde(default)]
-    pub max_concurrent_recordings: Option<u32>,
+    pub max_concurrent_recordings: Option<i64>,
     /// Most captioned calls of this tenant at once. 0 allows none.
     #[serde(default)]
-    pub max_concurrent_captioned_calls: Option<u32>,
+    pub max_concurrent_captioned_calls: Option<i64>,
     /// A LiveKit SFU of this tenant's own. Without it the tenant's calls
     /// run on the deployment's shared SFU (`LIVEKIT_*`).
     #[serde(default)]

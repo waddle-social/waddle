@@ -35,9 +35,9 @@ impl AuditTrailStore {
     /// those last recorded, append one record per setting that changed and
     /// remember `settings`. Returns the changes recorded.
     ///
-    /// The first settings a database sees, and settings recorded in a shape
-    /// this version cannot read, are remembered without a record: there is
-    /// no earlier value to name.
+    /// The first settings a database sees are remembered without a record:
+    /// there is no earlier value to name. The same holds for a single
+    /// setting an earlier version recorded no value for.
     pub async fn record_call_settings(
         &self,
         settings: &TenantCallSettings,
@@ -45,20 +45,20 @@ impl AuditTrailStore {
     ) -> Result<Vec<CallSettingChange>, AuditTrailError> {
         let settings = settings.clone();
         write_settled::<_, AuditTrailError, _>(&self.db, move |tx| {
-            let recorded = tx
+            let settings_json = serde_json::to_string(&settings)?;
+            let recorded_json = tx
                 .query_one(
                     "SELECT settings_json FROM call_settings_recorded WHERE singleton = 1",
                     (),
                 )?
                 .map(|row| row.get::<String>(0))
-                .transpose()?
-                .and_then(|json| serde_json::from_str::<TenantCallSettings>(&json).ok());
-            if recorded.as_ref() == Some(&settings) {
+                .transpose()?;
+            if recorded_json.as_deref() == Some(settings_json.as_str()) {
                 return Ok(Settle::Rollback(Vec::new()));
             }
-            let changes = recorded
-                .as_ref()
-                .map(|previous| settings.changes_since(previous))
+            let changes = recorded_json
+                .and_then(|json| recorded_settings(&json, &settings))
+                .map(|previous| settings.changes_since(&previous))
                 .unwrap_or_default();
             for change in &changes {
                 let record_id = Uuid::new_v4();
@@ -86,7 +86,7 @@ impl AuditTrailStore {
                 "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
                  VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET \
                  settings_json = excluded.settings_json, recorded_at_ms = excluded.recorded_at_ms",
-                crate::db_params![serde_json::to_string(&settings)?, now_ms],
+                crate::db_params![settings_json, now_ms],
             )?;
             Ok(Settle::Commit(changes))
         })
@@ -120,4 +120,23 @@ impl AuditTrailStore {
         }
         Ok(records)
     }
+}
+
+/// The settings `json` recorded. An earlier version may have recorded fewer
+/// settings: one it has no value for is read as its value in `current`, so
+/// it is no change, and the settings it did record are still compared.
+/// `None` when `json` is not such a record at all.
+fn recorded_settings(json: &str, current: &TenantCallSettings) -> Option<TenantCallSettings> {
+    let serde_json::Value::Object(recorded) = serde_json::from_str(json).ok()? else {
+        return None;
+    };
+    let serde_json::Value::Object(mut merged) = serde_json::to_value(current).ok()? else {
+        return None;
+    };
+    for (setting, value) in recorded {
+        if let Some(slot) = merged.get_mut(&setting) {
+            *slot = value;
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(merged)).ok()
 }

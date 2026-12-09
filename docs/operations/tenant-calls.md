@@ -30,8 +30,8 @@ The block also carries the tenant's call settings: recording, captions, guests,
 visitors, retention and two more limits. See [Call settings](#call-settings).
 
 A manifest that omits `calls` has calls on with no limit of its own, so the
-deployment defaults below apply to it. An unknown field under `calls`, or a
-limit below 0, makes the manifest unparseable. A value out of range turns off
+deployment defaults below apply to it. An unknown field under `calls` makes
+the manifest unparseable. A value out of range turns off
 that tenant's calls and nothing else of the tenant: it is served as with
 `enabled: false`, the reason `invalid_calls` is counted on
 `xmpp.tenancy.manifest.rejected`, and the warning log names the field. Other
@@ -177,8 +177,8 @@ Set them in the server's environment (in the Helm chart, under
 | `WADDLE_AUDIT_RETENTION_DEFAULT_DAYS` | 365 | `auditRetentionDays` for a tenant that sets none. |
 | `WADDLE_AUDIT_RETENTION_MIN_DAYS` | 30 | The least days any tenant keeps its audit trail. |
 | `WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS` | 604800 | `maxGuestInvitationLifetimeSeconds` for a tenant that sets none, and the most any tenant may set. At least 60. |
-| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_RECORDINGS` | 1 | `maxConcurrentRecordings` for a tenant on the shared SFU that sets none. 0 or more. |
-| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_CAPTIONED_CALLS` | none | `maxConcurrentCaptionedCalls` for a tenant on the shared SFU that sets none. 0 or more. |
+| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_RECORDINGS` | 1 | `maxConcurrentRecordings` for a tenant on the shared SFU that sets none. 0 or more, or `none` for no limit. |
+| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_CAPTIONED_CALLS` | none | `maxConcurrentCaptionedCalls` for a tenant on the shared SFU that sets none. 0 or more, or `none`. |
 
 A value out of range, an audit default below the audit minimum, or a recording
 default above the recording maximum stops the server at startup. Every replica
@@ -191,7 +191,7 @@ must run with the same values.
 | `recordingRetentionDays` or `auditRetentionDays` of 0 | CRD, operator, server |
 | `maxGuestInvitationLifetimeSeconds` below 60 | CRD, operator, server |
 | `defaultLanguage` that is not a language tag | CRD, operator, server |
-| A limit below 0 | CRD, operator (not a calls block), server (unparseable manifest) |
+| A limit below 0 | CRD, operator, server |
 | `recordingRetentionDays` above the deployment's maximum | server |
 | `auditRetentionDays` below the deployment's minimum | server |
 | `maxGuestInvitationLifetimeSeconds` above the deployment's value | server |
@@ -218,7 +218,7 @@ configuration: a manifest names no person.
   tenant's database keeps the settings last compared; the comparison and its
   records commit together, so several replicas record a change once.
 - The first settings a tenant's database sees are remembered without a
-  record. A tenant whose `calls` block is refused has no settings in force:
+  record, as is a setting a later release adds. A tenant whose `calls` block is refused has no settings in force:
   nothing is recorded until it is valid again, and the change is then named
   against the last valid settings.
 - While replicas run with different manifests or variables (a reload in

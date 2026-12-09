@@ -390,12 +390,10 @@ pub struct TenantCallsSpec {
     /// Most recordings of this tenant running at once. 0 allows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0))]
-    #[x_kube(validation = "self >= 0")]
     pub max_concurrent_recordings: Option<u32>,
     /// Most captioned calls of this tenant at once. 0 allows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0))]
-    #[x_kube(validation = "self >= 0")]
     pub max_concurrent_captioned_calls: Option<u32>,
     /// A LiveKit SFU of this tenant's own. Without it the tenant's calls run on the
     /// deployment's shared SFU.

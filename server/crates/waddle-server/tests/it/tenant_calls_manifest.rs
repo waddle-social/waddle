@@ -369,6 +369,10 @@ fn a_deployment_value_out_of_range_or_outside_its_own_bound_is_refused() {
         ("WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_RECORDINGS", "0"),
     ])
     .is_ok());
+    // `none` lifts the built-in limit of one recording.
+    let unlimited =
+        deployment(&[("WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_RECORDINGS", "none")]).expect("none");
+    assert_eq!(unlimited.defaults().max_concurrent_recordings, None);
 }
 
 #[test]
@@ -397,6 +401,18 @@ fn a_setting_out_of_range_turns_off_its_tenants_calls_with_the_field_named() {
         (
             json!({"maxGuestInvitationLifetimeSeconds": 59}),
             InvalidTenantCalls::GuestInvitationLifetime,
+        ),
+        (
+            json!({"maxConcurrentRecordings": -1}),
+            InvalidTenantCalls::MaxConcurrentRecordings,
+        ),
+        (
+            json!({"maxConcurrentCaptionedCalls": -1}),
+            InvalidTenantCalls::MaxConcurrentCaptionedCalls,
+        ),
+        (
+            json!({"maxConcurrentRecordings": 4_294_967_296_i64}),
+            InvalidTenantCalls::MaxConcurrentRecordings,
         ),
         (
             json!({"maxGuestInvitationLifetimeSeconds": 604_801}),
@@ -430,18 +446,6 @@ fn a_setting_out_of_range_turns_off_its_tenants_calls_with_the_field_named() {
         settings(&resolver, "long.example").map(|settings| settings.recording_retention_days),
         Some(36_500)
     );
-}
-
-#[test]
-fn a_limit_below_zero_makes_the_manifest_unparseable() {
-    for field in ["maxConcurrentRecordings", "maxConcurrentCaptionedCalls"] {
-        let parsed = serde_json::from_value::<TenantManifestSpec>(json!({
-            "tenantId": "neg.example",
-            "admins": ["admin@neg.example"],
-            "calls": {field: -1}
-        }));
-        assert!(parsed.is_err(), "{field}");
-    }
 }
 
 fn sfu_block() -> serde_json::Value {

@@ -210,16 +210,12 @@ spec:
                     minimum: 0.0
                     nullable: true
                     type: integer
-                    x-kubernetes-validations:
-                    - rule: self >= 0
                   maxConcurrentRecordings:
                     description: Most recordings of this tenant running at once. 0 allows none.
                     format: uint32
                     minimum: 0.0
                     nullable: true
                     type: integer
-                    x-kubernetes-validations:
-                    - rule: self >= 0
                   maxConcurrentRooms:
                     description: |-
                       Most rooms of this tenant with a participant at once. At least 1; set `enabled` to

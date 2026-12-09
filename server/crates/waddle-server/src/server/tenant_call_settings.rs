@@ -125,6 +125,20 @@ impl TenantCallSettings {
     /// fields.
     pub fn changes_since(&self, previous: &Self) -> Vec<CallSettingChange> {
         use CallSettingChange as Change;
+        // Naming every field makes a new setting fail to compile here until
+        // it is compared below.
+        let Self {
+            recording_enabled: _,
+            recording_retention_days: _,
+            captions_enabled: _,
+            default_language: _,
+            guests_enabled: _,
+            visitors_enabled: _,
+            audit_retention_days: _,
+            max_guest_invitation_lifetime_seconds: _,
+            max_concurrent_recordings: _,
+            max_concurrent_captioned_calls: _,
+        } = self;
         let mut changes = Vec::new();
         macro_rules! compare {
             ($field:ident, $variant:ident) => {
@@ -225,10 +239,13 @@ impl DeploymentCallSettings {
                     MIN_GUEST_INVITATION_LIFETIME_SECONDS,
                 )?
                 .unwrap_or(built_in.defaults.max_guest_invitation_lifetime_seconds),
-                max_concurrent_recordings: number(MAX_CONCURRENT_RECORDINGS_ENV, 0)?
-                    .or(built_in.defaults.max_concurrent_recordings),
-                max_concurrent_captioned_calls: number(MAX_CONCURRENT_CAPTIONED_CALLS_ENV, 0)?
-                    .or(built_in.defaults.max_concurrent_captioned_calls),
+                max_concurrent_recordings: limit_var(&var, MAX_CONCURRENT_RECORDINGS_ENV)?
+                    .unwrap_or(built_in.defaults.max_concurrent_recordings),
+                max_concurrent_captioned_calls: limit_var(
+                    &var,
+                    MAX_CONCURRENT_CAPTIONED_CALLS_ENV,
+                )?
+                .unwrap_or(built_in.defaults.max_concurrent_captioned_calls),
             },
             max_recording_retention_days: number(MAX_RECORDING_RETENTION_DAYS_ENV, 1)?
                 .or(built_in.max_recording_retention_days),
@@ -308,7 +325,23 @@ impl DeploymentCallSettings {
         };
         let shared_sfu = spec.sfu.is_none();
         let limit =
-            |own: Option<u32>, deployment: Option<u32>| own.or(deployment.filter(|_| shared_sfu));
+            |own: Option<i64>, deployment: Option<u32>, refusal: InvalidTenantCalls| match own
+                .map(u32::try_from)
+            {
+                None => Ok(deployment.filter(|_| shared_sfu)),
+                Some(Ok(own)) => Ok(Some(own)),
+                Some(Err(_)) => Err(refusal),
+            };
+        let max_concurrent_recordings = limit(
+            spec.max_concurrent_recordings,
+            defaults.max_concurrent_recordings,
+            InvalidTenantCalls::MaxConcurrentRecordings,
+        )?;
+        let max_concurrent_captioned_calls = limit(
+            spec.max_concurrent_captioned_calls,
+            defaults.max_concurrent_captioned_calls,
+            InvalidTenantCalls::MaxConcurrentCaptionedCalls,
+        )?;
         Ok(TenantCallSettings {
             recording_enabled: spec.recording_enabled.unwrap_or(defaults.recording_enabled),
             recording_retention_days,
@@ -318,14 +351,8 @@ impl DeploymentCallSettings {
             visitors_enabled: spec.visitors_enabled.unwrap_or(defaults.visitors_enabled),
             audit_retention_days,
             max_guest_invitation_lifetime_seconds,
-            max_concurrent_recordings: limit(
-                spec.max_concurrent_recordings,
-                defaults.max_concurrent_recordings,
-            ),
-            max_concurrent_captioned_calls: limit(
-                spec.max_concurrent_captioned_calls,
-                defaults.max_concurrent_captioned_calls,
-            ),
+            max_concurrent_recordings,
+            max_concurrent_captioned_calls,
         })
     }
 }
@@ -340,5 +367,19 @@ fn switch_var(
         Ok("true") => Ok(Some(true)),
         Ok("false") => Ok(Some(false)),
         _ => anyhow::bail!("{name} must be true or false"),
+    }
+}
+
+/// The limit the variable `name` holds: a whole number, or `none` for no
+/// limit. `None` when it is unset.
+fn limit_var(
+    var: &impl Fn(&str) -> Result<String, VarError>,
+    name: &str,
+) -> anyhow::Result<Option<Option<u32>>> {
+    match var(name).as_deref() {
+        Ok("none") => Ok(Some(None)),
+        _ => Ok(whole_number_var(var, name, 0)
+            .map_err(|_| anyhow::anyhow!("{name} must be a whole number of at least 0, or none"))?
+            .map(Some)),
     }
 }

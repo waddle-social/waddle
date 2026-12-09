@@ -84,11 +84,9 @@ struct ServerCalls {
     #[serde(default)]
     max_guest_invitation_lifetime_seconds: Option<u32>,
     #[serde(default)]
-    #[allow(dead_code)]
-    max_concurrent_recordings: Option<u32>,
+    max_concurrent_recordings: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
-    max_concurrent_captioned_calls: Option<u32>,
+    max_concurrent_captioned_calls: Option<i64>,
     #[serde(default)]
     sfu: Option<ServerSfu>,
 }
@@ -458,6 +456,17 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             .is_some_and(|tag| !server_language_tag_ok(tag))
         {
             errors.push("calls.defaultLanguage".to_owned());
+        }
+        for (field, limit) in [
+            ("maxConcurrentRecordings", calls.max_concurrent_recordings),
+            (
+                "maxConcurrentCaptionedCalls",
+                calls.max_concurrent_captioned_calls,
+            ),
+        ] {
+            if limit.is_some_and(|limit| u32::try_from(limit).is_err()) {
+                errors.push(format!("calls.{field}"));
+            }
         }
         if let Some(sfu) = &calls.sfu {
             let url_ok = url::Url::parse(&sfu.ws_url)
@@ -1226,7 +1235,7 @@ fn extension_catalog_parses_under_the_server_config_shape() {
 }
 
 #[test]
-fn a_calls_limit_below_zero_is_not_a_calls_block() {
+fn a_calls_limit_below_zero_is_refused_by_the_operator_and_the_server() {
     for field in ["maxConcurrentRecordings", "maxConcurrentCaptionedCalls"] {
         let mut calls = valid_calls();
         calls[field] = (-1).into();
@@ -1234,10 +1243,13 @@ fn a_calls_limit_below_zero_is_not_a_calls_block() {
             serde_json::from_value::<waddle_operator_crd::TenantCallsSpec>(calls.clone()).is_err(),
             "{field}: the operator must not read it"
         );
-        let manifest = serde_json::json!({"tenantId": "t.example", "admins": [], "calls": calls});
-        assert!(
-            serde_json::from_value::<ServerManifest>(manifest).is_err(),
-            "{field}: the server must not read it"
+        let manifest =
+            serde_json::json!({"tenantId": "t.example", "admins": ["a@t.example"], "calls": calls})
+                .to_string();
+        assert_eq!(
+            server_manifest_errors(&manifest),
+            [format!("calls.{field}")],
+            "{field}: the server turns the tenant's calls off"
         );
     }
 }

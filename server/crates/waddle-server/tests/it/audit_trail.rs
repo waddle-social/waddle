@@ -1646,21 +1646,25 @@ mod call_settings {
     }
 
     #[cfg(feature = "test-support")]
-    #[tokio::test]
-    async fn settings_recorded_in_an_unreadable_shape_are_replaced_without_a_record() {
-        let db = Database::in_memory("audit-call-settings-shape")
-            .await
-            .expect("db");
-        waddle_server::test_support::commit_in(&db, |tx| {
+    async fn store_recording(name: &str, settings_json: &'static str) -> AuditTrailStore {
+        let db = Database::in_memory(name).await.expect("db");
+        waddle_server::test_support::commit_in(&db, move |tx| {
             tx.execute(
                 "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
-                 VALUES (1, '{\"recording_enabled\":true}', 1)",
-                (),
+                 VALUES (1, ?, 1)",
+                waddle_server::db_params![settings_json],
             )
-            .expect("old shape");
+            .expect("recorded");
         })
         .await;
-        let store = AuditTrailStore::new(db);
+        AuditTrailStore::new(db)
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn settings_an_earlier_version_recorded_are_compared_and_a_new_setting_is_no_change() {
+        // An earlier version knew one setting only.
+        let store = store_recording("audit-settings-older", r#"{"recording_enabled":false}"#).await;
         let settings = TenantCallSettings {
             captions_enabled: false,
             ..defaults()
@@ -1670,9 +1674,13 @@ mod call_settings {
             store
                 .record_call_settings(&settings, 10)
                 .await
-                .expect("replace"),
-            []
+                .expect("upgrade"),
+            [CallSettingChange::RecordingEnabled {
+                old: false,
+                new: true
+            }]
         );
+        // The setting that had no recorded value is recorded from now on.
         let changed = TenantCallSettings {
             captions_enabled: true,
             ..settings
@@ -1683,6 +1691,34 @@ mod call_settings {
                 .await
                 .expect("change"),
             [CallSettingChange::CaptionsEnabled {
+                old: false,
+                new: true
+            }]
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn a_record_that_cannot_be_read_is_replaced_without_a_change() {
+        let store = store_recording("audit-settings-unreadable", "not settings").await;
+        let settings = TenantCallSettings {
+            guests_enabled: false,
+            ..defaults()
+        };
+
+        assert_eq!(
+            store
+                .record_call_settings(&settings, 10)
+                .await
+                .expect("replace"),
+            []
+        );
+        assert_eq!(
+            store
+                .record_call_settings(&defaults(), 20)
+                .await
+                .expect("change"),
+            [CallSettingChange::GuestsEnabled {
                 old: false,
                 new: true
             }]

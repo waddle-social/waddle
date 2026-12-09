@@ -78,6 +78,10 @@ pub enum InvalidTenantCalls {
     RecordingRetentionAboveMaximum { maximum: u32 },
     #[error("calls.defaultLanguage must be a language tag such as en or nb-NO")]
     DefaultLanguage,
+    #[error("calls.maxConcurrentRecordings must be a whole number of at least 0")]
+    MaxConcurrentRecordings,
+    #[error("calls.maxConcurrentCaptionedCalls must be a whole number of at least 0")]
+    MaxConcurrentCaptionedCalls,
     #[error(
         "calls.maxGuestInvitationLifetimeSeconds must be at least {} seconds",
         crate::server::tenant_call_settings::MIN_GUEST_INVITATION_LIFETIME_SECONDS
