@@ -22,39 +22,135 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::{deliver_audit_webhook, manifest, provider, SECRET};
 
+fn room_teardown(call: CallId, binding_id: CallBindingId) -> waddle_sfu::CallTeardownIntentLite {
+    waddle_sfu::CallTeardownIntentLite {
+        call_id: call,
+        binding_id: Some(binding_id),
+        target: waddle_sfu::TeardownTargetLite::Room,
+        generation: None,
+        occupant_session: None,
+        unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
+        room_sid: None,
+        session: None,
+    }
+}
+
+async fn teardown_rows(db: &Database) -> Vec<(String, String)> {
+    let connection = db.guard().await.expect("database");
+    let mut rows = connection
+        .query("SELECT call_id, binding_id FROM call_teardown_outbox", ())
+        .await
+        .expect("outbox query");
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().await.expect("query result") {
+        result.push((
+            row.get(0).expect("call ID"),
+            row.get(1).expect("binding ID"),
+        ));
+    }
+    result
+}
+
+async fn fail_teardown_insert(db: &Database) {
+    db.guard()
+        .await
+        .expect("database")
+        .execute_batch("CREATE TRIGGER fail_teardown_write BEFORE INSERT ON call_teardown_outbox BEGIN SELECT RAISE(ABORT, 'fixture temporary write failure'); END;")
+        .await
+        .expect("inject owning outbox write failure");
+}
+
+async fn restore_teardown_insert(db: &Database) {
+    db.guard()
+        .await
+        .expect("database")
+        .execute("DROP TRIGGER fail_teardown_write", ())
+        .await
+        .expect("restore owning outbox writes");
+}
+
 #[tokio::test]
 async fn second_tenant_teardown_is_stored_only_in_its_database() {
-    use waddle_server::call_teardown_outbox::{CallTeardownIntent, TeardownTarget};
     use waddle_server::test_support::enqueue_call_teardown;
-    use waddle_sfu::UnboundOccupantPolicy;
 
     let (state, default_db, owner_db, manager) = two_tenants().await;
     let call = CallId::try_new("meeting@muc.other.example").expect("call");
     let binding = manager.admit(&call, true).await.expect("admit");
-    enqueue_call_teardown(
-        &state,
-        CallTeardownIntent {
-            call_id: call,
-            binding_id: Some(binding.id),
-            target: TeardownTarget::Room,
-            generation: None,
-            occupant: None,
-            unbound_occupant: UnboundOccupantPolicy::Keep,
-            room_sid: None,
-            session: None,
-        },
-    )
-    .await
-    .expect("producer persisted");
-    for (db, expected) in [(&owner_db, 1), (&default_db, 0)] {
-        let connection = db.guard().await.expect("database");
-        let mut rows = connection
-            .query("SELECT COUNT(*) FROM call_teardown_outbox", ())
+    enqueue_call_teardown(&state, room_teardown(call.clone(), binding.id).into())
+        .await
+        .expect("producer persisted");
+    assert!(teardown_rows(&default_db).await.is_empty());
+    assert_eq!(
+        teardown_rows(&owner_db).await,
+        vec![(call.to_string(), binding.id.as_uuid().to_string())]
+    );
+}
+
+#[tokio::test]
+async fn second_tenant_teardown_retries_in_its_original_database_after_write_failure() {
+    use waddle_server::test_support::enqueue_call_teardown;
+
+    let (state, default_db, owner_db, manager) = two_tenants().await;
+    let call = CallId::try_new("retry@muc.other.example").expect("call");
+    let binding = manager.admit(&call, true).await.expect("admit");
+    fail_teardown_insert(&owner_db).await;
+
+    assert!(
+        enqueue_call_teardown(&state, room_teardown(call.clone(), binding.id).into())
             .await
-            .expect("outbox count");
-        let row = rows.next().await.expect("query result").expect("count row");
-        assert_eq!(row.get::<i64>(0).expect("count"), expected);
-    }
+            .is_err()
+    );
+    assert!(teardown_rows(&owner_db).await.is_empty());
+    assert!(teardown_rows(&default_db).await.is_empty());
+    restore_teardown_insert(&owner_db).await;
+
+    let expected = vec![(call.to_string(), binding.id.as_uuid().to_string())];
+    tokio::time::timeout(Duration::from_secs(15), async {
+        // No second submission: the captured owning-tenant supervisor must
+        // persist the work that the original producer handed off.
+        while teardown_rows(&owner_db).await != expected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("owning-tenant retry commits");
+    assert!(teardown_rows(&default_db).await.is_empty());
+}
+
+#[tokio::test]
+async fn shared_sfu_failure_sink_waits_for_second_tenant_commit() {
+    use waddle_server::test_support::call_teardown_failure_sink;
+    use waddle_sfu::TeardownPersistenceOutcome;
+
+    let (state, default_db, owner_db, manager) = two_tenants().await;
+    let call = CallId::try_new("provider-retry@muc.other.example").expect("call");
+    let binding = manager.admit(&call, true).await.expect("admit");
+    let sink = call_teardown_failure_sink(&state);
+    fail_teardown_insert(&owner_db).await;
+
+    let mut receipt = sink(room_teardown(call.clone(), binding.id));
+    // The production failure sink must not acknowledge an in-memory handoff
+    // or fall back to the deployment outbox while the real owner is blocked.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut receipt)
+            .await
+            .is_err()
+    );
+    assert!(teardown_rows(&owner_db).await.is_empty());
+    assert!(teardown_rows(&default_db).await.is_empty());
+    restore_teardown_insert(&owner_db).await;
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(15), receipt)
+            .await
+            .expect("owning-tenant sink commits"),
+        TeardownPersistenceOutcome::Persisted
+    );
+    assert_eq!(
+        teardown_rows(&owner_db).await,
+        vec![(call.to_string(), binding.id.as_uuid().to_string())]
+    );
+    assert!(teardown_rows(&default_db).await.is_empty());
 }
 
 /// Both tenants use the same provider, but the authorized room names and
