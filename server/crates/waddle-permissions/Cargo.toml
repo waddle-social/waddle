@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Authorization (SpiceDB/OpenFGA/local), authz codec, and host-grant authority for Waddle"
+description = "Authorization (SpiceDB/OpenFGA/local), authz codec, and host-grant admission policy for Waddle"
 
 [dependencies]
 waddle-broker = { path = "../waddle-broker" }
@@ -13,11 +13,9 @@ waddle-broker-core = { path = "../waddle-broker-core" }
 waddle-db = { path = "../waddle-db" }
 waddle-s2s = { path = "../waddle-s2s" }
 waddle-xmpp = { path = "../waddle-xmpp" }
-waddle-xmpp-core = { path = "../waddle-xmpp-core" }
 
 async-trait = "0.1"
 base64 = { workspace = true }
-chrono = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
 # Pinned exactly, here rather than in the workspace table so that crates
@@ -35,7 +33,6 @@ minidom = { workspace = true }
 prescience = { version = "0.1.0", features = ["tls-rustls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -44,13 +41,15 @@ xmpp-parsers = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+chrono = { workspace = true }
+sha2 = { workspace = true }
 waddle-permissions = { path = ".", features = ["test-support"] }
 waddle-db = { path = "../waddle-db", features = ["test-support"] }
 tempfile = "3.27"
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-# Exposes SpiceDB wire inspection and host-grant test activation helpers.
+# Exposes SpiceDB wire inspection helpers.
 test-support = ["waddle-s2s/test-support"]
 
 [lints]

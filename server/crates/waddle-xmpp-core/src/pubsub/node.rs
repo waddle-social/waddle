@@ -614,7 +614,7 @@ impl NodeConfig {
     /// holds many persistent items, so it shares that node's bounded
     /// cap (`PEP_BOOKMARK_MAX_ITEMS`). The cap is deliberate anti-DoS
     /// parity with the bookmarks node: an unbounded `max_items` would
-    /// disable eviction entirely (see `enforce_max_items_tx`), letting
+    /// disable eviction entirely (see `enforce_max_items_in_write`), letting
     /// an authenticated client grow its own DM node without limit. The
     /// cap is far larger than any realistic per-contact override count
     /// while still finite. The authoritative consumer is the
@@ -712,7 +712,7 @@ impl NodeConfig {
     /// One pubsub item per sticker pack (item id = the pack id derived
     /// from the pack hash), so the node needs many persistent items —
     /// but a FINITE cap, not `u32::MAX`: an unbounded `max_items`
-    /// disables eviction entirely (see `enforce_max_items_tx`), letting
+    /// disables eviction entirely (see `enforce_max_items_in_write`), letting
     /// an authenticated client grow its own sticker node without limit.
     /// It shares the XEP-0402 bookmarks node's `PEP_BOOKMARK_MAX_ITEMS`
     /// anti-DoS cap, which is far larger than any realistic pack
@@ -1291,7 +1291,7 @@ mod tests {
         // The DM notification-settings carrier (#720) holds one item per
         // direct-chat contact, so it needs many persistent items — but a
         // FINITE cap, not `u32::MAX`. A `u32::MAX` cap would disable
-        // `enforce_max_items_tx` entirely, letting an authenticated client
+        // `enforce_max_items_in_write` entirely, letting an authenticated client
         // grow its own DM node unbounded. It shares the XEP-0402 bookmarks
         // node's `PEP_BOOKMARK_MAX_ITEMS` anti-DoS cap. Like DND it must
         // stay off the roster fan-out (whitelist + send-last=never).

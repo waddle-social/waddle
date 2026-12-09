@@ -7577,7 +7577,6 @@ dependencies = [
  "waddle-permissions",
  "waddle-s2s",
  "waddle-xmpp",
- "waddle-xmpp-core",
  "xmpp-parsers",
  "zeroize",
 ]
