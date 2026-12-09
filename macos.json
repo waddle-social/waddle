@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29945782,
+    "build": 29946243,
     "version": "0.1.0",
-    "length": 55786628,
-    "edSignature": "wkE/fNCBIpx5FDDYTbQDKdOOCEqm43FEc5Z3qkW0wRvm3V7GOo+GR5m7t2LvG0YiZramI4076IjEGms9c/KWCA==",
+    "length": 57128530,
+    "edSignature": "1cxOtprEl74vkUMm5DR/KEs/xnyiltApdQW7LpxOQmf9bEang2AxTRFgx2t86DCIWEzwnNyIzClaxlE16R7WDw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29945782-63c715e/waddle-macos.dmg",
-    "notes": "feat(apple/ui): show which thread holds an unread mention (#3554)",
-    "publishedAt": "2026-12-08T16:30:39.963Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946243-a6ad1b9/waddle-macos.dmg",
+    "notes": "feat(calls): upgrade LiveKit clients across platforms (#3576)",
+    "publishedAt": "2026-12-09T00:14:16.150Z"
   }
 }
