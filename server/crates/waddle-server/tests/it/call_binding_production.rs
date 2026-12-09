@@ -1,6 +1,8 @@
 //! Production WebSocket Jingle gate, continuation and durable binding manager.
 #![cfg(feature = "test-support")]
 
+mod shared_sfu_tenant_contracts;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -588,137 +590,6 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
         provider.service.has_call_participant(&call, &bob_identity),
         "redelivery of a completed leave must not clear a later media session"
     );
-}
-
-#[tokio::test]
-async fn second_tenant_teardown_is_stored_only_in_its_database() {
-    use waddle_server::call_teardown_outbox::{CallTeardownIntent, TeardownTarget};
-    use waddle_server::test_support::enqueue_call_teardown;
-    use waddle_sfu::UnboundOccupantPolicy;
-
-    let default_db = Database::in_memory("teardown-default")
-        .await
-        .expect("default DB");
-    let owner_db = Database::in_memory("teardown-owner")
-        .await
-        .expect("owner DB");
-    let owner_manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
-        "tenantId": "owner.example",
-        "admins": [],
-        "hostnames": ["owner.example"],
-        "calls": {"enabled": true}
-    }))
-    .expect("owner manifest");
-    let (descriptor, provider, _) = provider();
-    let (state, default_db, manager) = websocket_state_with_durable_calls_across_tenants(
-        descriptor,
-        provider,
-        &manifest(true),
-        None,
-        default_db,
-        Duration::from_secs(60),
-        &[(owner_manifest, owner_db.clone())],
-    )
-    .await;
-    let call = CallId::try_new("meeting@muc.owner.example").expect("call");
-    let binding = manager.admit(&call, true).await.expect("admit");
-    enqueue_call_teardown(
-        &state,
-        CallTeardownIntent {
-            call_id: call,
-            binding_id: Some(binding.id),
-            target: TeardownTarget::Room,
-            generation: None,
-            occupant: None,
-            unbound_occupant: UnboundOccupantPolicy::Keep,
-            room_sid: None,
-            session: None,
-        },
-    )
-    .await
-    .expect("producer persisted");
-    for (db, expected) in [(&owner_db, 1), (&default_db, 0)] {
-        let connection = db.guard().await.expect("database");
-        let mut rows = connection
-            .query("SELECT COUNT(*) FROM call_teardown_outbox", ())
-            .await
-            .expect("outbox count");
-        let row = rows.next().await.expect("query result").expect("count row");
-        assert_eq!(row.get::<i64>(0).expect("count"), expected);
-    }
-}
-
-/// Both tenants use the same provider, but the authorized room names and
-/// durable bindings remain distinct for direct and group calls.
-#[tokio::test]
-async fn shared_provider_mints_independent_room_scoped_tokens_for_each_tenant() {
-    use waddle_sfu::{SfuService, VideoGrant};
-    #[derive(serde::Deserialize)]
-    struct Claims {
-        video: VideoGrant,
-        attributes: ParticipantAttributes,
-    }
-    let default_db = Database::in_memory("token-default")
-        .await
-        .expect("default DB");
-    let other_db = Database::in_memory("token-other").await.expect("other DB");
-    let other: TenantManifestSpec = serde_json::from_value(serde_json::json!({
-        "tenantId": "other.example",
-        "admins": [],
-        "hostnames": ["other.example"],
-        "calls": {"enabled": true}
-    }))
-    .expect("other manifest");
-    let (descriptor, provider, _) = provider();
-    let (_state, _, manager) = websocket_state_with_durable_calls_across_tenants(
-        descriptor,
-        provider,
-        &manifest(true),
-        None,
-        default_db,
-        Duration::from_secs(60),
-        &[(other, other_db)],
-    )
-    .await;
-    for (room, user) in [
-        ("meeting@muc.example.com", "alice@example.com/web"),
-        ("meeting@muc.other.example", "bob@other.example/web"),
-        ("alice@example.com::direct", "alice@example.com/web"),
-        ("bob@other.example::direct", "bob@other.example/web"),
-    ] {
-        let call = CallId::try_new(room).expect("call");
-        let identity = Identity::from_jid(user.parse().expect("identity"));
-        let binding = manager.admit(&call, true).await.expect("admit");
-        let first = manager
-            .router()
-            .issue_join_token(&call, &identity, MediaCapabilities::direct_call_peer())
-            .expect("room-scoped token");
-        let refreshed = manager
-            .router()
-            .issue_join_token_with_ttl(
-                &call,
-                &identity,
-                MediaCapabilities::direct_call_peer(),
-                Some(chrono::Duration::seconds(30)),
-            )
-            .expect("refreshed room-scoped token");
-        assert_ne!(first.jti, refreshed.jti);
-        for token in [first, refreshed] {
-            assert_eq!(token.room, call);
-            assert_eq!(token.identity, identity);
-            let claims = jsonwebtoken::decode::<Claims>(
-                token.jwt.as_str(),
-                &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
-                &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
-            )
-            .expect("verify signed token")
-            .claims;
-            assert!(claims.video.room_join);
-            assert_eq!(claims.video.room, call.as_str());
-            assert_eq!(claims.attributes.binding_id, Some(binding.id));
-        }
-        assert_eq!(manager.router().call_binding_id(&call), Some(binding.id));
-    }
 }
 
 /// Visitor signaling between distinct account domains is currently gated by
