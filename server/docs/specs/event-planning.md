@@ -20,6 +20,17 @@ service; an event is one xCal item, published and retracted there (#2932).
   organiser check is made by the store in the transaction that writes the item.
   An owner's edit leaves the event with its organiser.
 - **Cancel.** A retract, for the organiser and community owners.
+- **One item, one event.** Every `<uid/>` in a member's item must be the
+  item id (a `<vevent/>` without one is read as the item id); otherwise the
+  publish gets `<forbidden/>`. Clients store a new event under its own uid and
+  keep a series' changed and cancelled dates in the same item, so whoever owns
+  the item id owns the event. Without this, a member could publish another
+  item carrying someone else's uid, or a changed date of their series, and it
+  would be shown as theirs. Community owners are not held to it.
+- **An owner's write is conditional.** It goes through only if the item is
+  new or still the organiser's it was read with, so an owner's change made
+  while the event was cancelled and created again by someone else is refused,
+  not written over the new event.
 - An event stored before organisers were recorded has no publisher, and only a
   community owner changes it.
 - A community owner is an account that may create Spaces on the server or
@@ -29,8 +40,11 @@ service; an event is one xCal item, published and retracted there (#2932).
   with such an id, so an event cannot be stored where a reply would be read.
 
 Clients decide only what to offer: New event to every member, Edit and Cancel
-to the organiser (`<organizer/>` against their own bare JID) and to community
-owners (the admin-command probe they already use for the admin console).
+to the organiser (`<organizer/>` against their own bare JID, without case) and
+to community owners (the admin-command probe they already use for the admin
+console). That probe also counts an account holding the Owner affiliation on
+any Spaces node, which this rule does not, so such an account can be offered
+Edit and Cancel and then refused.
 
 ## Transport and access
 
