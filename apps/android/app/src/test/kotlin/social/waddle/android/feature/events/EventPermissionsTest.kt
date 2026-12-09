@@ -13,6 +13,11 @@ class EventPermissionsTest {
         assertTrue(mayChangeEvent(bobs, "bob@example.com", isCommunityOwner = false))
     }
 
+    @Test fun `the organiser may whatever the case of their session JID`() {
+        assertTrue(mayChangeEvent(bobs, "Bob@Example.com/Phone", isCommunityOwner = false))
+        assertTrue(isEventOrganizer("xmpp:Bob@example.com", "bob@example.com"))
+    }
+
     @Test fun `another member may not`() {
         assertFalse(mayChangeEvent(bobs, "carol@example.com/phone", isCommunityOwner = false))
     }

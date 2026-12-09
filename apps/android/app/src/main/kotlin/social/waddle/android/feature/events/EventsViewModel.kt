@@ -141,15 +141,23 @@ class EventsViewModel(
     }
 }
 
-/** Keep calendar dates as dates and timed entries as explicit instants. */
+/**
+ * Whether `selfJid` organises the event. `organizer` is the `xmpp:` URI the server writes
+ * from the account that created the event; bare JIDs are compared without case, as the
+ * server compares accounts.
+ */
+internal fun isEventOrganizer(organizer: String?, selfJid: String): Boolean =
+    organizer != null &&
+        organizer.removePrefix("xmpp:").substringBefore('/').equals(selfJid.substringBefore('/'), ignoreCase = true)
+
 /**
  * Whether to offer Edit and Delete on an event: to its organiser and to community
- * owners (#2932). The server decides; `organizer` is the `xmpp:` URI it writes from
- * the account that created the event.
+ * owners (#2932). The server decides.
  */
 internal fun mayChangeEvent(organizer: String?, selfJid: String, isCommunityOwner: Boolean): Boolean =
-    isCommunityOwner || (organizer != null && organizer.removePrefix("xmpp:") == selfJid.substringBefore('/'))
+    isCommunityOwner || isEventOrganizer(organizer, selfJid)
 
+/** Keep calendar dates as dates and timed entries as explicit instants. */
 internal fun parseEventDate(value: String): WaddleCalendarDate? {
     val text = value.trim()
     if (text.isEmpty()) return null

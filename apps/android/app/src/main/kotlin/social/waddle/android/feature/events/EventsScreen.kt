@@ -121,7 +121,7 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
                             Text(stringResource(label))
                         }
                     }
-                    val isOrganizer = selected.organizer?.removePrefix("xmpp:") == selfJid.substringBefore('/')
+                    val isOrganizer = isEventOrganizer(selected.organizer, selfJid)
                     if (selected.workspaceRoom != null || isOrganizer) {
                         Button(onClick = { model.openPlanning(selected, onOpenWorkspace) }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_workspaces))
