@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use jid::FullJid;
 use waddle_server::audit_trail::{AuditTrailStore, CallAuditEvent};
 use waddle_server::call_binding::CallBindingStore;
 use waddle_server::call_binding_runtime::CallBindingManager;
@@ -12,17 +13,14 @@ use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
     livekit_application_router, publish_authorized_call_participant,
-    websocket_state_with_durable_calls_across_tenants, WebSocketState,
+    websocket_state_with_durable_calls_across_tenants, DurableCallTestConnection, WebSocketState,
 };
 use waddle_sfu::{
     CallBindingId, CallId, Identity, ListedRoom, ListedRoomName, LiveParticipant,
     MediaCapabilities, MintGrant, ParticipantAttributes, SessionBinding, SessionPublication,
-    SfuReconciler, SfuService,
+    SfuReconciler, SfuService, TenantCallsPolicy,
 };
 use waddle_xmpp_core::OccupancySessionGeneration;
-
-use jid::FullJid;
-use waddle_server::test_support::DurableCallTestConnection;
 use xmpp_parsers::jingle::Action;
 
 use super::{
@@ -177,18 +175,14 @@ async fn shared_provider_mints_independent_room_scoped_tokens_for_each_tenant() 
         let first = manager
             .router()
             .issue_join_token(
-                &waddle_sfu::MintGrant::unchecked(&call, &identity),
+                &MintGrant::unchecked(&call, &identity),
                 MediaCapabilities::direct_call_peer(),
             )
             .expect("room-scoped token");
         let refreshed = manager
             .router()
             .issue_join_token(
-                &waddle_sfu::MintGrant::unchecked_with_ttl(
-                    &call,
-                    &identity,
-                    chrono::Duration::seconds(30),
-                ),
+                &MintGrant::unchecked_with_ttl(&call, &identity, chrono::Duration::seconds(30)),
                 MediaCapabilities::direct_call_peer(),
             )
             .expect("refreshed room-scoped token");
@@ -329,9 +323,9 @@ async fn authorized_reconnect_keeps_the_original_owner_and_independent_sessions(
         let token = manager
             .router()
             .issue_join_token_with_session(
-                &waddle_sfu::MintGrant::unchecked(&calls[i], &identities[i]),
+                &MintGrant::unchecked(&calls[i], &identities[i]),
                 MediaCapabilities::direct_call_peer(),
-                waddle_sfu::SessionPublication {
+                SessionPublication {
                     session: &sessions[i],
                     occupant: generations[i],
                     expected,
@@ -351,9 +345,9 @@ async fn authorized_reconnect_keeps_the_original_owner_and_independent_sessions(
     let token = manager
         .router()
         .issue_join_token_with_session(
-            &waddle_sfu::MintGrant::unchecked(&calls[0], &identities[0]),
+            &MintGrant::unchecked(&calls[0], &identities[0]),
             MediaCapabilities::direct_call_peer(),
-            waddle_sfu::SessionPublication {
+            SessionPublication {
                 session: &reconnect,
                 occupant: generations[0],
                 expected,
@@ -490,7 +484,8 @@ const MEMBER_SID: &str = "member-session";
 #[derive(Debug, PartialEq)]
 struct Reach {
     registered: Vec<(Vec<String>, Option<SessionBinding>)>,
-    bindings: [Vec<(CallId, CallBindingId)>; 2],
+    /// Call, binding and the room incarnation the provider reported for it.
+    bindings: [Vec<(CallId, CallBindingId, Option<String>)>; 2],
     audit_records: [usize; 2],
     teardowns: [Vec<(String, String)>; 2],
 }
@@ -580,7 +575,10 @@ impl LiveCalls {
                 .await
                 .expect("bindings")
                 .into_iter()
-                .map(|binding| (binding.call_id, binding.id))
+                .map(|binding| {
+                    let room_sid = binding.observed_room_sid.map(|sid| sid.to_string());
+                    (binding.call_id, binding.id, room_sid)
+                })
                 .collect();
             audit_records[i] = AuditTrailStore::new(db.clone())
                 .read_call_lifecycle(100)
@@ -620,6 +618,49 @@ impl LiveCalls {
         );
         assert_rejected(&frames);
         assert_eq!(self.reach().await, before, "{attempt} must change nothing");
+    }
+}
+
+/// The tenant check itself, without the gates a stanza meets first: the
+/// owner the server derives from a room name is granted a token for it, and
+/// the other tenant is granted nothing, so there is nothing to mint for.
+#[tokio::test]
+async fn a_tenant_is_granted_tokens_only_for_the_calls_it_owns() {
+    let (_state, _, _, manager) = two_tenants().await;
+    let tenants = ["example.com", "other.example"];
+    for (room, user, owner) in [
+        (ROOM, "alice@example.com/web", 0),
+        (DIRECT, "alice@example.com/web", 0),
+        (OTHER_ROOM, "bob@other.example/web", 1),
+        ("bob@other.example::direct", "bob@other.example/web", 1),
+    ] {
+        let call = CallId::try_new(room).expect("call");
+        let identity = Identity::from_jid(user.parse().expect("identity"));
+        manager.admit(&call, true).await.expect("admit");
+        let (owner_domain, owner_policy) = manager.current_owner_policy(&call).expect("owner");
+        assert_eq!(owner_domain.as_str(), tenants[owner], "{room}");
+
+        let grant = owner_policy
+            .authorize(&**manager.router(), owner_domain.as_str(), &call, &identity)
+            .expect("the owner is granted its own call");
+        let token = manager
+            .router()
+            .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
+            .expect("mint");
+        assert_eq!(token.room, call);
+
+        // Even with no limits and the room's own member, the other tenant's
+        // check yields no grant.
+        assert_eq!(
+            TenantCallsPolicy::UNRESTRICTED.authorize(
+                &**manager.router(),
+                tenants[1 - owner],
+                &call,
+                &identity
+            ),
+            Err(waddle_sfu::CallsDenial::ForeignRoom),
+            "{room}"
+        );
     }
 }
 
@@ -690,17 +731,16 @@ async fn another_tenant_cannot_enter_a_direct_call() {
         (OTHER_ROOM, "bob@other.example/web"),
     ])
     .await;
-    for action in [Action::SessionInitiate, Action::SessionAccept] {
-        for peer in ["alice@example.com/web", "bob@example.com/web"] {
-            live.assert_refused(
-                "mallory@other.example/web",
-                peer,
-                "direct",
-                action.clone(),
-                None,
-            )
-            .await;
-        }
+    // Accepting is the only way into a 1:1 call someone else started.
+    for peer in ["alice@example.com/web", "bob@example.com/web"] {
+        live.assert_refused(
+            "mallory@other.example/web",
+            peer,
+            "direct",
+            Action::SessionAccept,
+            None,
+        )
+        .await;
     }
     // An account of the other tenant with the initiator's localpart accepts
     // the same sid from a peer on its own tenant.
@@ -783,6 +823,27 @@ async fn a_report_naming_one_tenants_call_cannot_touch_another_tenants() {
             );
         }
     }
+    // Control: the same report under the room's own binding is applied, so
+    // the crossings above were refused for what they claimed.
+    let status = deliver_audit_webhook(
+        &app,
+        serde_json::json!({
+            "event": "participant_joined",
+            "id": "EV_own",
+            "createdAt": chrono::Utc::now().timestamp().to_string(),
+            "room": {"name": ROOM, "sid": "RM_own"},
+            "participant": {
+                "identity": member.as_jid().to_string(),
+                "sid": "PA_own",
+                "attributes": {"waddle.call_binding_id": binding.to_string()}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let before = live.reach().await;
+    assert_eq!(before.bindings[0][0].2.as_deref(), Some("RM_own"));
+
     // A room no bound call owns is refused before it is read.
     for room in ["meeting@muc.unserved.example", "ghost@muc.other.example"] {
         let status = deliver_audit_webhook(

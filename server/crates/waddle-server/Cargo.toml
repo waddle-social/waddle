@@ -161,7 +161,7 @@ waddle-xmpp = { path = "../waddle-xmpp", features = ["test-utils"] }
 waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
 
 [features]
-test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support", "waddle-permissions/test-support", "waddle-sfu/test-support"]
+test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support", "waddle-permissions/test-support"]
 # Selects mimalloc for examples/alloc_contention.rs (the server binary always uses it).
 bench-mimalloc = []
 
