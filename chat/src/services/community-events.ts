@@ -28,20 +28,30 @@ import {
 import { barePeerJid } from "@/lib/xmpp/jid";
 
 /**
+ * Whether `selfJid` is the organiser of `event`. `organizer` is an `xmpp:`
+ * URI the server writes from the account that created the event; a bare
+ * JID is compared without case, as the server compares accounts.
+ */
+export function isEventOrganiser(
+  event: Pick<CommunityEvent, "organizer">,
+  selfJid: string | null,
+): boolean {
+  if (!selfJid || !event.organizer) return false;
+  const organizer = event.organizer.startsWith("xmpp:") ? event.organizer.slice(5) : event.organizer;
+  return barePeerJid(organizer).toLowerCase() === barePeerJid(selfJid).toLowerCase();
+}
+
+/**
  * Whether to offer Edit and Cancel on `event`: to its organiser and to
  * community owners (#2932). The server decides; this only hides what it
- * would refuse. `organizer` is an `xmpp:` URI the server writes from the
- * account that created the event.
+ * would refuse.
  */
 export function mayChangeEvent(
   event: Pick<CommunityEvent, "organizer">,
-  selfBareJid: string | null,
+  selfJid: string | null,
   isCommunityOwner: boolean,
 ): boolean {
-  if (isCommunityOwner) return true;
-  if (!selfBareJid || !event.organizer) return false;
-  const organizer = event.organizer.startsWith("xmpp:") ? event.organizer.slice(5) : event.organizer;
-  return barePeerJid(organizer) === barePeerJid(selfBareJid);
+  return isCommunityOwner || isEventOrganiser(event, selfJid);
 }
 
 export function useCommunityEvents(

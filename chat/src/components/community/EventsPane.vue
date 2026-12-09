@@ -44,7 +44,7 @@ import {
   sortEventsForDay,
 } from "@/lib/xmpp-client";
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
-import { mayChangeEvent } from "@/services/community-events";
+import { isEventOrganiser, mayChangeEvent } from "@/services/community-events";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import spot from "@waddle/design/assets/spot-stickers.svg?url";
 import { css, cx } from "styled-system/css";
@@ -83,21 +83,8 @@ const emit = defineEmits<{
   openEventConversation: [roomJid: string];
 }>();
 
-/**
- * Strip `xmpp:` URI prefix and trim any resource so attendee /
- * organiser URIs compare cleanly against a session's bare JID.
- */
-function bareFromUri(uri: string | undefined | null): string | null {
-  if (!uri) return null;
-  const stripped = uri.startsWith("xmpp:") ? uri.slice(5) : uri;
-  return barePeerJid(stripped);
-}
-
 function isOrganiser(event: CommunityEvent): boolean {
-  const self = selfBareJid.value;
-  if (!self) return false;
-  const eventOrganiser = bareFromUri(event.organizer);
-  return !!eventOrganiser && eventOrganiser === self;
+  return isEventOrganiser(event, selfBareJid.value);
 }
 
 function mayChange(event: CommunityEvent): boolean {

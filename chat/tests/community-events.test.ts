@@ -370,6 +370,11 @@ describe("who may change an event (#2932)", () => {
     expect(mayChangeEvent(bobs, "bob@example.com/phone", false)).toBe(true);
   });
 
+  test("the organiser may whatever the case of their session JID", () => {
+    expect(mayChangeEvent(bobs, "Bob@Example.com/Phone", false)).toBe(true);
+    expect(mayChangeEvent({ organizer: "xmpp:Bob@example.com" }, "bob@example.com", false)).toBe(true);
+  });
+
   test("another member may not", () => {
     expect(mayChangeEvent(bobs, "carol@example.com", false)).toBe(false);
     expect(mayChangeEvent(bobs, null, false)).toBe(false);
