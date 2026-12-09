@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29946672,
+    "build": 29946750,
     "version": "0.1.0",
-    "length": 56771668,
-    "edSignature": "6YhRpeqBi0iXBa+7WSq8Upz/Bzx5GEjma6mtaIx0PByaUGGWDZrSN0crWqtT7ms9Jw8rcui0pZPSW6ef4G6sCQ==",
+    "length": 56771559,
+    "edSignature": "Hhro303M2O0kgt1O5aC89GN43toXsrub4HNOfi/fHtXDpzfstMxti/zlvuFncETEkoYkjyoM9rq6njRUUJmCBA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946672-d217ace/waddle-macos.dmg",
-    "notes": "refactor(server): remove the unreachable PostgreSQL host-grant store (#3594)",
-    "publishedAt": "2026-12-09T07:20:27.462Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946750-0b0d16c/waddle-macos.dmg",
+    "notes": "refactor(chat): streamline ux flows across the web ui (#3588)",
+    "publishedAt": "2026-12-09T08:41:16.592Z"
   }
 }
