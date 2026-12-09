@@ -2,11 +2,25 @@
 //!
 //! Use separately provisioned tenants and authorized fixture participants.
 //! Verify signed grants, independent registry entries and durable ownership.
-use super::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+use waddle_server::audit_trail::{AuditTrailStore, CallAuditEvent};
+use waddle_server::call_binding::CallBindingStore;
 use waddle_server::call_binding_runtime::CallBindingManager;
-use waddle_server::test_support::publish_authorized_call_participant;
-use waddle_sfu::{SessionBinding, SfuReconciler, SfuService};
+use waddle_server::db::Database;
+use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
+use waddle_server::test_support::{
+    livekit_application_router, publish_authorized_call_participant,
+    websocket_state_with_durable_calls_across_tenants, WebSocketState,
+};
+use waddle_sfu::{
+    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes, SessionBinding,
+    SfuReconciler, SfuService,
+};
 use waddle_xmpp_core::OccupancySessionGeneration;
+
+use super::{deliver_audit_webhook, manifest, provider, SECRET};
 
 #[tokio::test]
 async fn second_tenant_teardown_is_stored_only_in_its_database() {
