@@ -225,6 +225,7 @@ impl Worker {
         worker.pragma("journal_mode", "WAL")?;
         worker.pragma("foreign_keys", if opts.foreign_keys { "ON" } else { "OFF" })?;
         worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
+        worker.keep_temp_storage_in_memory()?;
         worker.ensure_autocommit()?;
         if let Some(expected) = opts.expected_schema_version {
             worker.migrate_schema(expected, opts.migrations)?;
@@ -242,6 +243,7 @@ impl Worker {
         let mut worker = Self::from_db(db, path, opts, shared, true)?;
         worker.pragma("query_only", 1)?;
         worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
+        worker.keep_temp_storage_in_memory()?;
         worker.ensure_autocommit()?;
         Ok(worker)
     }
@@ -493,6 +495,15 @@ impl Worker {
         }
         let _ = reply.send(result);
         ended.then_some(TxEnd::Failed)
+    }
+
+    /// Ephemeral tables and indexes (IN lists, DISTINCT, sorts, two-pass
+    /// updates) otherwise each create and delete a directory and a file under
+    /// `TMPDIR`: several per message on the write path, contended across every
+    /// tenant's threads in one directory. They are small and short-lived, so
+    /// they stay in memory.
+    fn keep_temp_storage_in_memory(&self) -> Result<(), TenantDbError> {
+        self.pragma("temp_store", "MEMORY")
     }
 
     fn pragma(&self, name: &str, value: impl std::fmt::Display) -> Result<(), TenantDbError> {
