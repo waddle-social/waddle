@@ -49,3 +49,28 @@ export function serverDomainsOf(origins: readonly (string | null)[], own: string
 export function resolveRailTile(stored: string | null, domains: readonly string[]): string {
   return stored && domains.includes(stored) ? stored : HOME;
 }
+
+/** A room on another server as the rail reads it: joined, or how its last join ended. */
+export interface RailRoomState {
+  roomJid: string;
+  joined: boolean;
+  /** The kind of the last failed join, when the last join failed. */
+  failure: string | null;
+}
+
+/**
+ * The servers that cannot be reached right now: a room there failed to
+ * join with an outage, and none of its rooms is joined. A denial or a
+ * missing room says the server answered, so it is not one.
+ */
+export function unreachableServers(rooms: readonly RailRoomState[], domainOf: (roomJid: string) => string | null): Set<string> {
+  const failed = new Set<string>();
+  const reached = new Set<string>();
+  for (const room of rooms) {
+    const domain = domainOf(room.roomJid);
+    if (!domain) continue;
+    if (room.joined) reached.add(domain);
+    else if (room.failure === "outage") failed.add(domain);
+  }
+  return new Set([...failed].filter((domain) => !reached.has(domain)));
+}

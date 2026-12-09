@@ -4,10 +4,10 @@ import { generatedTile } from "@/lib/generated-tile";
 import { useStore } from "@nanostores/vue";
 import { $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
-import { HOME, resolveRailTile, serverDomainsOf } from "@/lib/server-rail";
+import { HOME, resolveRailTile, serverDomainsOf, unreachableServers } from "@/lib/server-rail";
 import { useRailTile } from "@/preferences/server-rail";
 import { sessionAccountKey } from "@/accounts/session-scope";
-import { serverDomainForHost } from "@/lib/xmpp/remote-address";
+import { roomHostDomain, serverDomainForHost } from "@/lib/xmpp/remote-address";
 import ServerRail, { type RailServer } from "@/components/community/ServerRail.vue";
 import {
   CalendarDays,
@@ -19,6 +19,7 @@ import {
   Search,
   Shield,
   SquarePen,
+  TriangleAlert,
   Users,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -196,6 +197,27 @@ const atHome = computed(() => openTile.value === HOME);
 const views = computed(() => (atHome.value ? allViews.value : allViews.value.filter((view) => view.id === "inbox")));
 const shownGroup = computed(() => serverGroups.value.find((group) => group.domain === openTile.value) ?? null);
 
+const remoteRoomStates = computed(() =>
+  remoteCommunities.rooms.value.map((entry) => ({
+    roomJid: entry.roomJid,
+    joined: entry.joined,
+    failure: entry.status.state === "failed" ? entry.status.failure.kind : null,
+  })));
+const unreachable = computed(() =>
+  unreachableServers(remoteRoomStates.value, (jid) => {
+    const host = roomHostDomain(jid);
+    return host ? serverDomainForHost(host) : null;
+  }));
+/** Try every room on `domain` that failed with an outage again. */
+function retryServer(domain: string) {
+  for (const entry of remoteCommunities.rooms.value) {
+    const host = roomHostDomain(entry.roomJid);
+    if (host && serverDomainForHost(host) === domain && entry.status.state === "failed" && entry.status.failure.kind === "outage") {
+      remoteCommunities.retryRoom(entry.roomJid);
+    }
+  }
+}
+
 const railServers = computed<RailServer[]>(() =>
   domains.value.map((domain) => {
     const group = serverGroups.value.find((candidate) => candidate.domain === domain);
@@ -211,6 +233,7 @@ const railServers = computed<RailServer[]>(() =>
       unread: rooms.reduce((sum, row) => sum + row.unread, 0),
       mentions: rooms.reduce((sum, row) => sum + row.mentions, 0),
       live: rooms.some((row) => row.live),
+      unreachable: unreachable.value.has(domain),
     };
   }),
 );
@@ -481,6 +504,21 @@ const sectionClass = css({
   "& h3": { margin: 0, flex: 1, font: "700 13px/1.3 {fonts.body}", color: "fg.muted" },
   "& .wd-iconbtn": { width: "32px", height: "32px", "& svg": { width: "18px", height: "18px" } },
 });
+const downNoteClass = css({
+  display: "grid",
+  gridTemplateColumns: "auto 1fr",
+  gap: "{spacing.1} {spacing.2}",
+  margin: "{spacing.0.5} {spacing.2} {spacing.2}",
+  padding: "{spacing.2} {spacing.2.5}",
+  borderRadius: "control",
+  bg: "warning.subtle",
+  color: "fg",
+  fontSize: "sm",
+  lineHeight: "1.45",
+  "& svg": { width: "16px", height: "16px", marginTop: "2px", color: "warning.text" },
+  "& p": { margin: 0 },
+  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 13px/1.4 {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
+});
 const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "1.45", color: "fg.muted" });
 const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", padding: "{spacing.2.5} {spacing.2.5} {spacing.3} {spacing.4}", marginTop: "1.5", borderTop: "1px solid {colors.border.soft}", flex: "none" });
 const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
@@ -541,6 +579,11 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
 
       <template v-if="!atHome">
       <div :class="sectionClass"><h3>Spaces and rooms</h3></div>
+      <div v-if="unreachable.has(openTile)" :class="downNoteClass" role="note">
+        <TriangleAlert aria-hidden="true" />
+        <p>{{ openTile }} can't be reached right now. Its rooms will be back when it answers.</p>
+        <button type="button" @click="retryServer(openTile)">Try again</button>
+      </div>
       <p v-if="!shownGroup" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "Nothing joined on this server yet." }}</p>
       <template v-for="entry in shownGroup?.entries ?? []" :key="entry.id">
         <div v-if="entry.kind === 'space'" :class="spaceRowClass">

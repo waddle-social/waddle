@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HOME, readStoredRailTile, resolveRailTile, serverDomainsOf, writeStoredRailTile } from "../src/lib/server-rail";
+import { HOME, readStoredRailTile, resolveRailTile, serverDomainsOf, unreachableServers, writeStoredRailTile } from "../src/lib/server-rail";
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -33,5 +33,27 @@ describe("serverDomainsOf", () => {
   });
   test("always lists the own server", () => {
     expect(serverDomainsOf(["a.example"], "waddle.social")).toEqual(["waddle.social", "a.example"]);
+  });
+});
+
+describe("unreachableServers", () => {
+  const domainOf = (jid: string) => jid.split("@")[1]?.replace(/^rooms\./, "") ?? null;
+  test("a server with an outage and no joined room cannot be reached", () => {
+    expect([...unreachableServers([
+      { roomJid: "sauna@rooms.nord.chat", joined: false, failure: "outage" },
+      { roomJid: "kotlin@rooms.nord.chat", joined: false, failure: null },
+    ], domainOf)]).toEqual(["nord.chat"]);
+  });
+  test("one joined room shows the server answers", () => {
+    expect(unreachableServers([
+      { roomJid: "sauna@rooms.nord.chat", joined: false, failure: "outage" },
+      { roomJid: "kotlin@rooms.nord.chat", joined: true, failure: null },
+    ], domainOf).size).toBe(0);
+  });
+  test("a denial or a missing room is no outage", () => {
+    expect(unreachableServers([
+      { roomJid: "a@rooms.kelp.dev", joined: false, failure: "denial" },
+      { roomJid: "b@rooms.kelp.dev", joined: false, failure: "deletion" },
+    ], domainOf).size).toBe(0);
   });
 });

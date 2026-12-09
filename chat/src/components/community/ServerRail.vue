@@ -16,6 +16,8 @@ export interface RailServer {
   unread: number;
   mentions: number;
   live: boolean;
+  /** Its rooms failed to join with an outage and none is joined. */
+  unreachable: boolean;
 }
 
 /**
@@ -41,6 +43,7 @@ function plural(count: number, word: string): string {
 // hear a second, different description of the same tile.
 function describe(server: RailServer): string {
   const parts = [server.label, server.caption];
+  if (server.unreachable) parts.push("can't be reached");
   if (server.mentions > 0) parts.push(plural(server.mentions, "mention"));
   else if (server.unread > 0) parts.push("unread");
   if (server.live) parts.push("a huddle is live");
@@ -128,6 +131,21 @@ const liveClass = css({
   boxShadow: "0 0 0 3px {colors.bg.rail}",
   "& svg": { width: "12px", height: "12px" },
 });
+// A server that cannot be reached: dimmed, with a warning mark.
+const downClass = css({
+  position: "absolute",
+  insetInlineEnd: "-6px",
+  insetBlockEnd: "-6px",
+  width: "18px",
+  height: "18px",
+  display: "grid",
+  placeItems: "center",
+  borderRadius: "pill",
+  bg: "warning",
+  color: "bg",
+  font: "800 12px/1 {fonts.body}",
+  boxShadow: "0 0 0 3px {colors.bg.rail}",
+});
 const ruleClass = css({ flex: "none", width: "28px", height: "1px", bg: "border.soft" });
 const browseClass = css(tileStyles, {
   border: "1px dashed {colors.border.strong}",
@@ -167,9 +185,10 @@ const browseClass = css(tileStyles, {
             :aria-label="describe(server)"
             @click="emit('select', server.domain)"
           >
-            <span aria-hidden="true">{{ server.initial }}</span>
+            <span aria-hidden="true" :style="server.unreachable ? { opacity: 0.5 } : undefined">{{ server.initial }}</span>
             <span v-if="server.mentions > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.mentions) }}</span>
-            <span v-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
+            <span v-if="server.unreachable" :class="downClass" aria-hidden="true">!</span>
+            <span v-else-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
           </button>
         </AppTooltip>
       </div>

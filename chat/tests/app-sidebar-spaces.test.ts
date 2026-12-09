@@ -4,7 +4,7 @@ import type { ChannelSummary, SpaceSummary } from "../src/lib/chat-types";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
 
 /** The parts of the controller AppSidebar reads, for an account that owns one space but not another. */
-function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean } = {}) {
+function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean } = {}) {
   const spaces: SpaceSummary[] = [
     { id: "mine", name: "Mine", role: "owner" },
     { id: "theirs", name: "Theirs", role: "member" },
@@ -43,7 +43,10 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
     dmConversations: { conversations: ref([]), activePeerJid: ref(null) },
     notifications: {},
     version: {},
-    remoteCommunities: { sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {}, loadServerSpaces: async () => {} },
+    remoteCommunities: {
+      rooms: ref(options.down ? [{ roomJid: "jdev@conference.example.org", joined: false, status: { state: "failed", failure: { kind: "outage", retry: "automatic" }, retryAt: null } }] : []),
+      retryRoom: noop,
+      sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {}, loadServerSpaces: async () => {} },
     selfDomain: ref("home.test"),
     canAdmin: ref(false),
     ...Object.fromEntries(
@@ -52,7 +55,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
   };
 }
 
-const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean }) =>
+const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean }) =>
   renderVueComponent(
     "../src/components/community/AppSidebar.vue",
     { controller: controller(collapsed, serverNames, options) },
@@ -82,6 +85,16 @@ describe("AppSidebar spaces and rooms", () => {
     const html = await render();
     expect(html.indexOf('aria-label="home.test, your server')).toBeLessThan(html.indexOf('aria-label="example.org, another server"'));
     expect(html).toContain('aria-label="home.test, your server, 2 mentions"');
+  });
+
+  test("a server whose rooms failed with an outage is marked and explained", async () => {
+    const html = await render([], {}, { down: true });
+    expect(html).toContain('aria-label="example.org, another server, can&#39;t be reached"');
+    const open = controller([], {}, { down: true });
+    open.waddles.activeChannelId.value = "jdev";
+    const list = await renderVueComponent("../src/components/community/AppSidebar.vue", { controller: open }, import.meta.url);
+    expect(list).toContain("example.org can&#39;t be reached right now");
+    expect(list).toContain("Try again");
   });
 
   test("a server that cannot host rooms and lists none has no tile", async () => {
