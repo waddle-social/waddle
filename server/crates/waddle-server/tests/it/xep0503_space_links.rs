@@ -27,7 +27,7 @@ use waddle_ws_test_support::stanza::{
     is_error, is_result, pubsub_publish, pubsub_retract, result_payload, set,
 };
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::pubsub::{NodeConfig, StoredItem};
+use waddle_xmpp::pubsub::{Affiliation, NodeConfig, StoredItem};
 use waddle_xmpp::xep::xep0402::NS_BOOKMARKS2;
 use ws_loopback_support::Loopback;
 use xmpp_parsers::iq::Iq;
@@ -350,8 +350,24 @@ async fn the_admin_space_list_counts_links_apart_from_channels() {
     const NS_DATA: &str = "jabber:x:data";
     const SPACES_LIST: &str = "urn:waddle:admin:spaces:list:0";
     let fixture = Fixture::start().await;
-    waddle_server::test_support::make_server_owner(&fixture.server.state, "olive@example.com")
-        .await;
+    // A community owner: the owner of a node of the Spaces service.
+    let spaces: BareJid = SPACES.parse().expect("Spaces service");
+    let olive_jid: BareJid = "olive@example.com".parse().expect("olive");
+    fixture
+        .server
+        .state
+        .deps
+        .protocol
+        .pubsub_storage
+        .set_affiliation(&spaces, SPACE, &olive_jid, Affiliation::Owner)
+        .await
+        .expect("Space owner affiliation");
+    // As startup does: the admin commands serve on the state's registry.
+    waddle_server::admin::spaces::register(
+        &fixture.server.state.deps.protocol.command_registry,
+        std::sync::Arc::clone(&fixture.server.state.deps.app_state),
+    )
+    .await;
     let mut olive = fixture.olive().await;
     assert!(is_result(
         &round_trip(&mut olive, link("link", SPACE, LAB)).await
