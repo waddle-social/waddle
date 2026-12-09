@@ -652,7 +652,12 @@ async fn second_tenant_teardown_is_stored_only_in_its_database() {
 /// durable bindings remain distinct for direct and group calls.
 #[tokio::test]
 async fn shared_provider_mints_independent_room_scoped_tokens_for_each_tenant() {
-    use waddle_sfu::SfuService;
+    use waddle_sfu::{SfuService, VideoGrant};
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        video: VideoGrant,
+        attributes: ParticipantAttributes,
+    }
     let default_db = Database::in_memory("token-default")
         .await
         .expect("default DB");
@@ -684,12 +689,34 @@ async fn shared_provider_mints_independent_room_scoped_tokens_for_each_tenant() 
         let call = CallId::try_new(room).expect("call");
         let identity = Identity::from_jid(user.parse().expect("identity"));
         let binding = manager.admit(&call, true).await.expect("admit");
-        let token = manager
+        let first = manager
             .router()
             .issue_join_token(&call, &identity, MediaCapabilities::direct_call_peer())
             .expect("room-scoped token");
-        assert_eq!(token.room, call);
-        assert_eq!(token.identity, identity);
+        let refreshed = manager
+            .router()
+            .issue_join_token_with_ttl(
+                &call,
+                &identity,
+                MediaCapabilities::direct_call_peer(),
+                Some(chrono::Duration::seconds(30)),
+            )
+            .expect("refreshed room-scoped token");
+        assert_ne!(first.jti, refreshed.jti);
+        for token in [first, refreshed] {
+            assert_eq!(token.room, call);
+            assert_eq!(token.identity, identity);
+            let claims = jsonwebtoken::decode::<Claims>(
+                token.jwt.as_str(),
+                &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
+                &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
+            )
+            .expect("verify signed token")
+            .claims;
+            assert!(claims.video.room_join);
+            assert_eq!(claims.video.room, call.as_str());
+            assert_eq!(claims.attributes.binding_id, Some(binding.id));
+        }
         assert_eq!(manager.router().call_binding_id(&call), Some(binding.id));
     }
 }
