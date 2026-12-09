@@ -117,7 +117,7 @@ async fn assert_committed_projection_push(database_url: &str, conversation: Conv
                 entry.unread, 0,
                 "uncommitted input has no authoritative unread count"
             );
-            let updated = crate::inbox::upsert_in_transaction(
+            let updated = crate::inbox::upsert_in_prepared_transaction(
                 &mut transaction,
                 owner,
                 entry.as_ref().clone(),

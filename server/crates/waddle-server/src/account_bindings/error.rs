@@ -2,17 +2,6 @@ use thiserror::Error;
 use waddle_xmpp::ownership::account_resource_transition::AccountResourceRestoreError;
 
 use crate::db::DatabaseError;
-use crate::ingress_substrate::{GuardedStoreWriterError, IngressSubstrateError};
-
-impl From<GuardedStoreWriterError> for AccountBindingStoreError {
-    fn from(error: GuardedStoreWriterError) -> Self {
-        match error {
-            GuardedStoreWriterError::Database(error) => Self::Database(error),
-            GuardedStoreWriterError::BoundsUnproven => Self::BoundsUnproven,
-            GuardedStoreWriterError::EpochUnproven(error) => Self::EpochUnproven(error),
-        }
-    }
-}
 
 /// A failure of the account binding store that is not a decision about the
 /// resource. Returned before a commit is attempted, it means nothing
@@ -26,13 +15,6 @@ pub enum AccountBindingStoreError {
     CorruptRow { field: &'static str },
     #[error("account resource row does not describe a slot")]
     Restore(#[from] AccountResourceRestoreError),
-    #[error("the transaction's lock and statement bounds could not be installed")]
-    BoundsUnproven,
-    /// The resource relations are epoch-guarded and the write could not
-    /// prove the live protocol epoch: it is one this binary does not
-    /// implement, or the connection is not the attested one.
-    #[error("the account binding write could not prove the live protocol epoch")]
-    EpochUnproven(#[source] IngressSubstrateError),
     /// A clustered write named a standalone process identity, so no claim
     /// row can prove this node may write the account.
     #[error("a clustered account binding write requires a clustered claim identity")]

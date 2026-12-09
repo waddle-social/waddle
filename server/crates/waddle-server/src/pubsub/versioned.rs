@@ -14,6 +14,47 @@ fn storage(error: DatabaseError) -> PublicationError {
     PublicationError::Storage(XmppError::internal(error.to_string()))
 }
 
+/// A versioned publication's writer-command failure.
+struct PublishWriteError(PublicationError);
+
+impl From<DatabaseError> for PublishWriteError {
+    fn from(error: DatabaseError) -> Self {
+        Self(storage(error))
+    }
+}
+
+impl From<PublicationError> for PublishWriteError {
+    fn from(error: PublicationError) -> Self {
+        Self(error)
+    }
+}
+
+/// How a versioned push publication ended inside its transaction.
+enum Stamped {
+    /// The stamp was superseded or already applied; nothing else was written.
+    Settled(VersionedPublishResult),
+    /// The stamp and the item were written, evicting these item ids.
+    Applied(Vec<String>),
+}
+
+const STAMP_PUBLICATION_SQL: &str = "INSERT INTO pubsub_push_publications \
+     (service_jid, node_name, revision, job_token, payload_hash) \
+     VALUES (?, ?, ?, ?, ?) \
+     ON CONFLICT(service_jid, node_name) DO UPDATE SET \
+       revision = excluded.revision, job_token = excluded.job_token, \
+       payload_hash = excluded.payload_hash \
+     WHERE pubsub_push_publications.revision < excluded.revision";
+
+const PUBLICATION_STAMP_SQL: &str = "SELECT revision, job_token, payload_hash \
+     FROM pubsub_push_publications WHERE service_jid = ? AND node_name = ?";
+
+const PUBLISH_PUSH_ITEM_SQL: &str = "INSERT INTO pubsub_items \
+     (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
+     VALUES (?, ?, ?, ?, ?, ?) \
+     ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET \
+       seq = ?, payload_xml = excluded.payload_xml, \
+       publisher_jid = excluded.publisher_jid, published_at_ms = excluded.published_at_ms";
+
 impl DatabasePubSubStorage {
     pub(super) async fn publish_push_item_versioned_impl(
         &self,
@@ -51,83 +92,70 @@ impl DatabasePubSubStorage {
         let token = version.job_token().to_string();
         let service_key = service.to_string();
         let publisher = publisher.to_string();
-        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
-        // This conditional upsert is the first write and takes PostgreSQL's
-        // conflicting row lock (SQLite already owns its writer lock). A newer
-        // publication cannot commit its payload between this stamp and ours.
-        let applied = tx
-            .execute(
-                "INSERT INTO pubsub_push_publications \
-             (service_jid, node_name, revision, job_token, payload_hash) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT(service_jid, node_name) DO UPDATE SET \
-               revision = excluded.revision, job_token = excluded.job_token, \
-               payload_hash = excluded.payload_hash \
-             WHERE pubsub_push_publications.revision < excluded.revision",
-                crate::db_params![
-                    service_key.clone(),
-                    node.as_str(),
-                    revision,
-                    token.clone(),
-                    payload_hash.clone()
-                ],
-            )
+        let (service, node_key, max_items) =
+            (service.clone(), node.as_str().to_owned(), config.max_items);
+        let command_item_id = item_id.clone();
+        let evicted_item_ids = self
+            .db
+            .write(move |tx| {
+                // This conditional upsert is the first write and takes PostgreSQL's
+                // conflicting row lock (SQLite already owns its writer lock). A newer
+                // publication cannot commit its payload between this stamp and ours.
+                let applied = tx.execute(
+                    STAMP_PUBLICATION_SQL,
+                    crate::db_params![
+                        service_key.clone(),
+                        node_key.as_str(),
+                        revision,
+                        token.clone(),
+                        payload_hash.clone()
+                    ],
+                )?;
+                if applied == 0 {
+                    let row = tx
+                        .query_one(
+                            PUBLICATION_STAMP_SQL,
+                            crate::db_params![service_key.clone(), node_key.as_str()],
+                        )?
+                        .ok_or(PublicationError::IntegrityConflict)?;
+                    let previous: i64 = row.get(0)?;
+                    if previous > revision {
+                        return Ok(Stamped::Settled(VersionedPublishResult::Superseded));
+                    }
+                    let previous_token: String = row.get(1)?;
+                    let previous_hash: String = row.get(2)?;
+                    if previous != revision
+                        || previous_token != token
+                        || previous_hash != payload_hash
+                    {
+                        return Err(PublicationError::IntegrityConflict.into());
+                    }
+                    return Ok(Stamped::Settled(VersionedPublishResult::AlreadyApplied));
+                }
+                let next_seq = waddle_db::pubsub_items::next_item_seq_in_write(tx)?;
+                tx.execute(
+                    PUBLISH_PUSH_ITEM_SQL,
+                    crate::db_params![
+                        service_key.clone(),
+                        node_key.as_str(),
+                        command_item_id,
+                        payload_xml,
+                        publisher,
+                        crate::time::now_ms(),
+                        next_seq
+                    ],
+                )?;
+                let evicted = waddle_db::pubsub_items::enforce_max_items_in_write(
+                    tx, &service, &node_key, max_items,
+                )?;
+                Ok(Stamped::Applied(evicted))
+            })
             .await
-            .map_err(storage)?;
-        if applied == 0 {
-            let mut rows = tx
-                .query(
-                    "SELECT revision, job_token, payload_hash \
-                 FROM pubsub_push_publications WHERE service_jid = ? AND node_name = ?",
-                    crate::db_params![service_key.clone(), node.as_str()],
-                )
-                .await
-                .map_err(storage)?;
-            let row = rows
-                .next()
-                .await
-                .map_err(storage)?
-                .ok_or(PublicationError::IntegrityConflict)?;
-            let previous: i64 = row.get(0).map_err(storage)?;
-            if previous > revision {
-                tx.commit().await.map_err(storage)?;
-                return Ok(VersionedPublishResult::Superseded);
-            }
-            let previous_token: String = row.get(1).map_err(storage)?;
-            let previous_hash: String = row.get(2).map_err(storage)?;
-            if previous != revision || previous_token != token || previous_hash != payload_hash {
-                return Err(PublicationError::IntegrityConflict);
-            }
-            tx.commit().await.map_err(storage)?;
-            return Ok(VersionedPublishResult::AlreadyApplied);
-        }
-        let next_seq = DatabasePubSubStorage::next_item_seq_tx(&mut tx)
-            .await
-            .map_err(storage)?;
-        tx.execute(
-            "INSERT INTO pubsub_items \
-             (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
-             VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET \
-               seq = ?, payload_xml = excluded.payload_xml, \
-               publisher_jid = excluded.publisher_jid, published_at_ms = excluded.published_at_ms",
-            crate::db_params![
-                service_key.clone(),
-                node.as_str(),
-                item_id.clone(),
-                payload_xml,
-                publisher,
-                crate::time::now_ms(),
-                next_seq
-            ],
-        )
-        .await
-        .map_err(storage)?;
-        let evicted_item_ids =
-            Self::enforce_max_items_tx(&mut tx, service, node.as_str(), config.max_items)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-        tx.commit().await.map_err(storage)?;
+            .map_err(|PublishWriteError(error)| error)?;
+        let evicted_item_ids = match evicted_item_ids {
+            Stamped::Settled(result) => return Ok(result),
+            Stamped::Applied(evicted_item_ids) => evicted_item_ids,
+        };
         Ok(VersionedPublishResult::Applied(PublishResult {
             item_id: item_id.clone(),
             node_created: false,

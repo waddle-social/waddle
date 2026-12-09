@@ -6,11 +6,14 @@
 //! tenant, so tenants that still share the deployment's database never see
 //! each other's deliveries.
 
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use thiserror::Error;
 use waddle_broker_core::identity::TenantId;
 
-use crate::db::{Database, DatabaseError};
+use crate::db::{Database, DatabaseError, WriteTransaction};
 
 const DONE_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const PROCESSING_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
@@ -76,7 +79,7 @@ pub(crate) trait WebhookDeliveryStore: Send + Sync {
 pub(crate) struct DatabaseWebhookDeliveryStore {
     db: Database,
     tenant_id: TenantId,
-    last_pruned_at_ms: std::sync::atomic::AtomicI64,
+    last_pruned_at_ms: Arc<AtomicI64>,
 }
 
 impl DatabaseWebhookDeliveryStore {
@@ -86,7 +89,7 @@ impl DatabaseWebhookDeliveryStore {
         Self {
             db,
             tenant_id,
-            last_pruned_at_ms: std::sync::atomic::AtomicI64::new(0),
+            last_pruned_at_ms: Arc::new(AtomicI64::new(0)),
         }
     }
 
@@ -96,108 +99,23 @@ impl DatabaseWebhookDeliveryStore {
         format!("{}/{}", self.tenant_id.as_str(), event_id.as_str())
     }
 
-    /// At most one observe per [`PRUNE_INTERVAL_MS`] wins the CAS and
-    /// carries the retention DELETEs; everyone else skips them. The
-    /// first observe of a store's lifetime (sentinel `0`) always
-    /// prunes, independent of the caller's clock domain.
-    fn claim_prune_slot(&self, now_ms: i64) -> bool {
-        let last = self
-            .last_pruned_at_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        (last == 0 || now_ms.saturating_sub(last) >= PRUNE_INTERVAL_MS)
-            && self
-                .last_pruned_at_ms
-                .compare_exchange(
-                    last,
-                    now_ms.max(1),
-                    std::sync::atomic::Ordering::Relaxed,
-                    std::sync::atomic::Ordering::Relaxed,
-                )
-                .is_ok()
-    }
-
     async fn observe_at(
         &self,
         event_id: &WebhookEventId,
         now_ms: i64,
     ) -> Result<WebhookDeliveryObservation, WebhookDeliveryError> {
         let key = self.row_key(event_id);
-        let mut transaction = self.db.begin_immediate().await?;
-        if self.claim_prune_slot(now_ms) {
-            let prune_before_ms = now_ms.saturating_sub(DONE_RETENTION_MS);
-            let processing_prune_before_ms = now_ms.saturating_sub(PROCESSING_RETENTION_MS);
-            transaction
-                .execute(
-                    "DELETE FROM webhook_deliveries \
-                     WHERE event_id IN (\
-                         SELECT event_id FROM webhook_deliveries \
-                         WHERE status = 'done' AND completed_at_ms < ? \
-                         ORDER BY completed_at_ms ASC LIMIT ?\
-                     )",
-                    crate::db_params![prune_before_ms, PRUNE_BATCH_SIZE],
-                )
-                .await?;
-            // LiveKit abandons webhook retries within minutes. Reaping a
-            // day-old `processing` row therefore only re-opens idempotent
-            // reprocessing for a delivery we will not hear about again.
-            transaction
-                .execute(
-                    "DELETE FROM webhook_deliveries \
-                     WHERE event_id IN (\
-                         SELECT event_id FROM webhook_deliveries \
-                         WHERE status = 'processing' AND first_seen_ms < ? \
-                         ORDER BY first_seen_ms ASC LIMIT ?\
-                     )",
-                    crate::db_params![processing_prune_before_ms, PRUNE_BATCH_SIZE],
-                )
-                .await?;
-        }
-
-        let inserted = transaction
-            .execute(
-                "INSERT INTO webhook_deliveries (\
-                    event_id, status, attempt_count, first_seen_ms, completed_at_ms\
-                 ) VALUES (?, 'processing', 1, ?, NULL) \
-                 ON CONFLICT(event_id) DO NOTHING",
-                crate::db_params![key.as_str(), now_ms],
-            )
-            .await?;
-        if inserted == 1 {
-            transaction.commit().await?;
-            return Ok(WebhookDeliveryObservation::Processing);
-        }
-
-        let retried = transaction
-            .execute(
-                "UPDATE webhook_deliveries \
-                 SET attempt_count = attempt_count + 1 \
-                 WHERE event_id = ? AND status = 'processing'",
-                crate::db_params![key.as_str()],
-            )
-            .await?;
-        if retried == 1 {
-            transaction.commit().await?;
-            return Ok(WebhookDeliveryObservation::Processing);
-        }
-
-        let mut rows = transaction
-            .query(
-                "SELECT status FROM webhook_deliveries WHERE event_id = ?",
-                crate::db_params![key.as_str()],
-            )
-            .await?;
-        let status = rows
-            .next()
-            .await?
-            .ok_or_else(|| WebhookDeliveryError::UnknownDelivery(event_id.as_str().to_owned()))?
-            .get::<String>(0)?;
-        let observation = match status.as_str() {
-            "done" => WebhookDeliveryObservation::Done,
-            "processing" => WebhookDeliveryObservation::Processing,
-            _ => return Err(WebhookDeliveryError::InvalidStatus(status)),
-        };
-        transaction.commit().await?;
-        Ok(observation)
+        let event_id = event_id.as_str().to_owned();
+        let last_pruned_at_ms = Arc::clone(&self.last_pruned_at_ms);
+        self.db
+            .write(move |tx| {
+                // The prune slot is claimed once the transaction has begun.
+                if claim_prune_slot(&last_pruned_at_ms, now_ms) {
+                    prune(tx, now_ms)?;
+                }
+                observe(tx, &key, &event_id, now_ms)
+            })
+            .await
     }
 
     async fn complete_at(
@@ -278,6 +196,86 @@ impl DatabaseWebhookDeliveryStore {
         event_id: &WebhookEventId,
     ) -> Result<Option<i64>, WebhookDeliveryError> {
         Ok(self.row(event_id).await?.map(|(_, attempts)| attempts))
+    }
+}
+
+/// At most one observe per [`PRUNE_INTERVAL_MS`] wins the CAS and
+/// carries the retention DELETEs; everyone else skips them. The
+/// first observe of a store's lifetime (sentinel `0`) always
+/// prunes, independent of the caller's clock domain.
+fn claim_prune_slot(last_pruned_at_ms: &AtomicI64, now_ms: i64) -> bool {
+    let last = last_pruned_at_ms.load(Ordering::Relaxed);
+    (last == 0 || now_ms.saturating_sub(last) >= PRUNE_INTERVAL_MS)
+        && last_pruned_at_ms
+            .compare_exchange(last, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
+fn prune(tx: &mut WriteTransaction<'_, '_>, now_ms: i64) -> Result<(), DatabaseError> {
+    let prune_before_ms = now_ms.saturating_sub(DONE_RETENTION_MS);
+    let processing_prune_before_ms = now_ms.saturating_sub(PROCESSING_RETENTION_MS);
+    tx.execute(
+        "DELETE FROM webhook_deliveries \
+         WHERE event_id IN (\
+             SELECT event_id FROM webhook_deliveries \
+             WHERE status = 'done' AND completed_at_ms < ? \
+             ORDER BY completed_at_ms ASC LIMIT ?\
+         )",
+        crate::db_params![prune_before_ms, PRUNE_BATCH_SIZE],
+    )?;
+    // LiveKit abandons webhook retries within minutes. Reaping a
+    // day-old `processing` row therefore only re-opens idempotent
+    // reprocessing for a delivery we will not hear about again.
+    tx.execute(
+        "DELETE FROM webhook_deliveries \
+         WHERE event_id IN (\
+             SELECT event_id FROM webhook_deliveries \
+             WHERE status = 'processing' AND first_seen_ms < ? \
+             ORDER BY first_seen_ms ASC LIMIT ?\
+         )",
+        crate::db_params![processing_prune_before_ms, PRUNE_BATCH_SIZE],
+    )?;
+    Ok(())
+}
+
+fn observe(
+    tx: &mut WriteTransaction<'_, '_>,
+    key: &str,
+    event_id: &str,
+    now_ms: i64,
+) -> Result<WebhookDeliveryObservation, WebhookDeliveryError> {
+    let inserted = tx.execute(
+        "INSERT INTO webhook_deliveries (\
+            event_id, status, attempt_count, first_seen_ms, completed_at_ms\
+         ) VALUES (?, 'processing', 1, ?, NULL) \
+         ON CONFLICT(event_id) DO NOTHING",
+        crate::db_params![key, now_ms],
+    )?;
+    if inserted == 1 {
+        return Ok(WebhookDeliveryObservation::Processing);
+    }
+
+    let retried = tx.execute(
+        "UPDATE webhook_deliveries \
+         SET attempt_count = attempt_count + 1 \
+         WHERE event_id = ? AND status = 'processing'",
+        crate::db_params![key],
+    )?;
+    if retried == 1 {
+        return Ok(WebhookDeliveryObservation::Processing);
+    }
+
+    let status = tx
+        .query_one(
+            "SELECT status FROM webhook_deliveries WHERE event_id = ?",
+            crate::db_params![key],
+        )?
+        .ok_or_else(|| WebhookDeliveryError::UnknownDelivery(event_id.to_owned()))?
+        .get::<String>(0)?;
+    match status.as_str() {
+        "done" => Ok(WebhookDeliveryObservation::Done),
+        "processing" => Ok(WebhookDeliveryObservation::Processing),
+        _ => Err(WebhookDeliveryError::InvalidStatus(status)),
     }
 }
 

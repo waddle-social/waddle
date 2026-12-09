@@ -11,3 +11,6 @@ pub use waddle_db::{
     Transaction, Value, ValueExt, WriteTransaction,
 };
 pub(crate) use waddle_db::{last_activity, private_xml};
+
+mod settled;
+pub(crate) use settled::{write_settled, Settle};

@@ -154,8 +154,7 @@ pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
 pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer;
 pub use waddle_db::typed_entry::EnteredTransaction;
 pub(crate) use waddle_db::typed_entry::{
-    begin_guarded_store_writer_at, begin_ingress_entry_at, begin_unattested_raw_writer_at,
-    begin_unattested_receipt_writer, enter_ingress_write_transaction, open_unattested_gc_writer,
-    record_entry_outcome, GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError,
-    IngressEntryRequest, IngressEntryTransaction,
+    begin_ingress_entry_at, begin_unattested_raw_writer_at, begin_unattested_receipt_writer,
+    enter_ingress_write_transaction, open_unattested_gc_writer, record_entry_outcome,
+    IngressEntryAcquisition, IngressEntryError, IngressEntryRequest, IngressEntryTransaction,
 };
