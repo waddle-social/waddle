@@ -290,6 +290,53 @@ async fn space_subscribers_hear_nothing_when_a_submission_changes_nothing() {
     let _ = admin.close().await;
 }
 
+/// XEP-0503 `pubsub#notify_config`: a Space's name and description
+/// (`pubsub#title`, `pubsub#description`) are part of its configuration, so
+/// its subscribers are told when either changes, and are told nothing when a
+/// submission repeats the stored values.
+#[tokio::test]
+async fn space_subscribers_are_told_when_the_space_is_renamed() {
+    let _serial = TEST_SERIAL.lock().await;
+    let alice_password = format!("alice-pass-{}", uuid::Uuid::new_v4());
+    let server = TestServer::start_with_extra_accounts(&[("alice", &alice_password)]);
+    let password = server.fixed_account_password().to_string();
+    let mut admin = connect(&server, "admin", &password, "owner").await;
+    let mut alice = connect(&server, "alice", &alice_password, "phone").await;
+    let subscribed = iq(
+        &mut alice,
+        "set",
+        "alice-sub",
+        &format!(
+            r#"<pubsub xmlns="{NS_PUBSUB}"><subscribe node="general" jid="alice@{DOMAIN}"/></pubsub>"#
+        ),
+    )
+    .await;
+    assert!(is_result(&subscribed), "alice subscribes: {subscribed}");
+
+    let rename = configure_form(
+        "general",
+        r#"<field var="pubsub#title"><value>Town square</value></field><field var="pubsub#description"><value>Everyone</value></field>"#,
+    );
+    let renamed = iq(&mut admin, "set", "cfg-rename", &rename).await;
+    assert!(is_result(&renamed), "owner renames: {renamed}");
+    let notice = event(&mut alice, "configuration")
+        .await
+        .expect("subscriber is notified of the rename");
+    assert_eq!(
+        payload(&notice, "configuration").attr("node"),
+        Some("general")
+    );
+
+    let again = iq(&mut admin, "set", "cfg-rename-again", &rename).await;
+    assert!(is_result(&again), "owner resubmits: {again}");
+    assert!(
+        event(&mut alice, "configuration").await.is_none(),
+        "a name and description already stored are not a configuration change"
+    );
+    let _ = alice.close().await;
+    let _ = admin.close().await;
+}
+
 fn owner_subscriptions(node: &str, jid: &str, state: &str) -> String {
     format!(
         r#"<pubsub xmlns="{NS_PUBSUB_OWNER}"><subscriptions node="{node}"><subscription jid="{jid}" subscription="{state}"/></subscriptions></pubsub>"#

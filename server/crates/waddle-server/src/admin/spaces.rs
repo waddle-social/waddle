@@ -621,7 +621,7 @@ pub fn parse_set_role_args(form: Option<&DataForm>) -> Result<SpacesSetRoleArgs,
     })
 }
 
-fn validate_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_name(name: &str) -> Result<(), String> {
     let len = name.chars().count();
     if len == 0 {
         return Err("name must be at least 1 character".to_string());
@@ -1249,52 +1249,76 @@ async fn run_update(
                 format!("no space '{}'", args.space_jid),
             ))))
         })?;
-    let existing = runtime
-        .spaces_metadata_store
-        .get_by_node(&scope.spaces_jid, &node_name)
-        .await
-        .map_err(map_metadata_err)?;
-
-    let fallback_name = default_space_name(&node_name);
-    let updated_name = args
-        .name
-        .clone()
-        .or_else(|| existing.as_ref().map(|row| row.name.clone()))
-        .unwrap_or(fallback_name);
-    let updated_description = args
-        .description
-        .clone()
-        .or_else(|| existing.as_ref().and_then(|row| row.description.clone()));
-    let updated_icon_url = args
-        .icon_url
-        .clone()
-        .or_else(|| existing.as_ref().and_then(|row| row.icon_url.clone()));
-
-    let metadata = SpaceMetadata {
-        space_jid: space_jid.clone(),
-        space_node: node_name.clone(),
-        name: updated_name.clone(),
-        description: updated_description.clone(),
-        icon_url: updated_icon_url.clone(),
-        created_at: existing
-            .as_ref()
-            .map(|row| row.created_at)
-            .unwrap_or_else(|| space_node.created_at.timestamp()),
-        updated_at: now_unix_seconds(),
-    };
-    runtime
-        .spaces_metadata_store
-        .upsert(&metadata)
-        .await
-        .map_err(map_metadata_err)?;
+    let (metadata, _) = write_space_labels(
+        runtime.spaces_metadata_store.as_ref(),
+        &space_jid,
+        &node_name,
+        space_node.created_at.timestamp(),
+        SpaceLabelWrite {
+            name: args.name.clone(),
+            description: args.description.clone().map(Some),
+            icon_url: args.icon_url.clone(),
+        },
+    )
+    .await
+    .map_err(map_metadata_err)?;
 
     Ok(SpaceRef {
         space_jid,
         space_node: node_name,
-        name: updated_name,
-        description: updated_description,
-        icon_url: updated_icon_url,
+        name: metadata.name,
+        description: metadata.description,
+        icon_url: metadata.icon_url,
     })
+}
+
+/// What a write of a Space's metadata changes. A `None` keeps what is
+/// stored; a description of `Some(None)` clears it.
+#[derive(Debug, Default)]
+pub(crate) struct SpaceLabelWrite {
+    pub(crate) name: Option<String>,
+    pub(crate) description: Option<Option<String>>,
+    pub(crate) icon_url: Option<String>,
+}
+
+/// Write the name, description and icon URL of the Space `node` at
+/// `space_jid` to its metadata row, which every reader of a Space's name
+/// reads. Returns the row written and whether it differs from the one
+/// stored before. A Space without a row yet gets one, created when its node
+/// was (`node_created_at`, Unix seconds).
+pub(crate) async fn write_space_labels(
+    store: &dyn crate::spaces_metadata::SpacesMetadataStore,
+    space_jid: &BareJid,
+    node: &SpaceNode,
+    node_created_at: i64,
+    write: SpaceLabelWrite,
+) -> Result<(SpaceMetadata, bool), SpacesMetadataError> {
+    let service = crate::spaces_metadata::space_service_jid(space_jid);
+    let existing = store.get_by_node(&service, node).await?;
+    let stored = existing.as_ref();
+    let metadata = SpaceMetadata {
+        space_jid: space_jid.clone(),
+        space_node: node.clone(),
+        name: write
+            .name
+            .or_else(|| stored.map(|row| row.name.clone()))
+            .unwrap_or_else(|| default_space_name(node)),
+        description: write
+            .description
+            .unwrap_or_else(|| stored.and_then(|row| row.description.clone())),
+        icon_url: write
+            .icon_url
+            .or_else(|| stored.and_then(|row| row.icon_url.clone())),
+        created_at: stored.map_or(node_created_at, |row| row.created_at),
+        updated_at: now_unix_seconds(),
+    };
+    let changed = stored.is_none_or(|row| {
+        row.name != metadata.name
+            || row.description != metadata.description
+            || row.icon_url != metadata.icon_url
+    });
+    store.upsert(&metadata).await?;
+    Ok((metadata, changed))
 }
 
 /// `spaces:delete`: the Space is deleted and the rooms it holds are

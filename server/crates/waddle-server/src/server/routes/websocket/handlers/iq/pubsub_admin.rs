@@ -1,6 +1,7 @@
 use super::permissions::{
     seed_spaces_node_owners, server_permission_allowed, write_space_owner_tuple,
 };
+use super::space_labels::SpaceLabelChange;
 use super::{
     build_pubsub_affiliations_result, build_pubsub_configure_form_result, build_pubsub_error,
     build_pubsub_owner_subscriptions_result, build_pubsub_subscribe_result, build_pubsub_success,
@@ -538,6 +539,18 @@ pub(super) async fn handle_pubsub_admin_request(
                 spaces_service_bare_jid(spaces_domain),
                 Ok(spaces_jid) if target_jid == &spaces_jid
             );
+            // A Space's name and description are its `pubsub#title` and
+            // `pubsub#description` (XEP-0060 §16.4.4); a value that cannot
+            // be stored refuses the whole submission (§8.2.5).
+            let labels = match iq {
+                xmpp_parsers::iq::Iq::Set { payload, .. } if is_spaces_service => {
+                    match SpaceLabelChange::from_configure(payload) {
+                        Some(labels) => labels,
+                        None => return vec![build_pubsub_error(iq, PubSubError::NotAcceptable)],
+                    }
+                }
+                _ => SpaceLabelChange::default(),
+            };
             // A legacy Presence avatar node is repaired BEFORE the read, so
             // a configure that omits `pubsub#access_model` never carries
             // the legacy default forward and marks it as the owner's choice.
@@ -575,6 +588,7 @@ pub(super) async fn handle_pubsub_admin_request(
                     }
                 };
             let previous_config = existing_node.config.clone();
+            let node_created_at = existing_node.created_at.timestamp();
             let config = config_patch.apply_to(existing_node.config);
             // The `authorize` approval flow is not implemented, so no node
             // can be configured with it (XEP-0060 §8.1.3: not-acceptable with
@@ -616,9 +630,42 @@ pub(super) async fn handle_pubsub_admin_request(
             .await
             {
                 Ok(_) => {
+                    let relabelled = if labels.is_empty() {
+                        false
+                    } else {
+                        let space_node = SpaceNode::from(node.as_str());
+                        let Some(space_jid) = space_jid_for_node(target_jid, &space_node) else {
+                            return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                        };
+                        match crate::admin::spaces::write_space_labels(
+                            crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                                state, target_jid,
+                            )
+                            .as_ref(),
+                            &space_jid,
+                            &space_node,
+                            node_created_at,
+                            crate::admin::spaces::SpaceLabelWrite {
+                                name: labels.title,
+                                description: labels.description,
+                                icon_url: None,
+                            },
+                        )
+                        .await
+                        {
+                            Ok((_, changed)) => changed,
+                            Err(error) => {
+                                warn!(node = %node, error = %error, "Failed to store a Space's name and description");
+                                return vec![build_pubsub_error(
+                                    iq,
+                                    PubSubError::InternalServerError,
+                                )];
+                            }
+                        }
+                    };
                     // XEP-0503 `pubsub#notify_config`: a Space's subscribers
                     // are told of a change of the stored configuration.
-                    if is_spaces_service && config != previous_config {
+                    if is_spaces_service && (config != previous_config || relabelled) {
                         pubsub_fanout::fan_out_configuration(state, target_jid, &node).await;
                     }
                     vec![build_pubsub_success(iq)]
