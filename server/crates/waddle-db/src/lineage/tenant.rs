@@ -19,10 +19,7 @@ use async_trait::async_trait;
 use crate::lineage::LineageConfig;
 use crate::{Database, DatabaseError, Transaction};
 
-use super::engine::{
-    ensure_single_row_in_write, ensure_table_in_write, read_record_in_write,
-    required_deployment_uuid, rotate_lineage_in_write, verify_in_transaction,
-};
+use super::engine::{adopt_in_write, required_deployment_uuid, verify_in_transaction};
 use super::{
     AdoptOutcome, AttestedLineage, DurableStore, LineageAction, LineageAttestor, LineageError,
     LineageRegistry, LineageRegistryBuilder, LineageUuid,
@@ -153,20 +150,14 @@ pub async fn adopt_tenant_if_matched(
     let deployment_uuid = required_deployment_uuid(config)?;
     let expected = expected.to_vec();
     db.write(move |tx| {
-        ensure_table_in_write(tx)?;
-        ensure_single_row_in_write(tx)?;
-        let matched = read_record_in_write(tx)?
-            .map(|row| row.lineage_uuid)
-            .filter(|current| expected.contains(current));
-        let Some(matched) = matched else {
-            return Ok(AdoptOutcome::NotMatched);
-        };
-        let attested = rotate_lineage_in_write(tx, deployment_uuid)?;
-        tx.execute(
-            "UPDATE ingress_protocol_epoch SET lineage_uuid = ? WHERE id = 1 AND epoch > 0",
-            crate::db_params![attested.lineage_uuid.to_string()],
-        )?;
-        Ok(AdoptOutcome::Adopted { matched, attested })
+        let outcome = adopt_in_write(tx, &expected, deployment_uuid)?;
+        if let AdoptOutcome::Adopted { attested, .. } = &outcome {
+            tx.execute(
+                "UPDATE ingress_protocol_epoch SET lineage_uuid = ? WHERE id = 1 AND epoch > 0",
+                crate::db_params![attested.lineage_uuid.to_string()],
+            )?;
+        }
+        Ok(outcome)
     })
     .await
 }

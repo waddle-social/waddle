@@ -89,23 +89,31 @@ pub async fn adopt_if_matched(
 ) -> Result<AdoptOutcome, DatabaseError> {
     let deployment_uuid = required_deployment_uuid(config)?;
     let expected = expected.to_vec();
-    db.write(move |tx| {
-        ensure_table_in_write(tx)?;
-        ensure_single_row_in_write(tx)?;
-        let matched = read_record_in_write(tx)?
-            .map(|row| row.lineage_uuid)
-            .filter(|current| expected.contains(current));
-        let Some(matched) = matched else {
-            return Ok(AdoptOutcome::NotMatched);
-        };
-        let attested = rotate_lineage_in_write(tx, deployment_uuid)?;
-        Ok(AdoptOutcome::Adopted { matched, attested })
-    })
-    .await
+    db.write(move |tx| adopt_in_write(tx, &expected, deployment_uuid))
+        .await
+}
+
+/// Rotate the lineage of a boundary whose current lineage is one of
+/// `expected`, in the caller's write transaction.
+pub(super) fn adopt_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    expected: &[LineageUuid],
+    deployment_uuid: DeploymentUuid,
+) -> Result<AdoptOutcome, DatabaseError> {
+    ensure_table_in_write(tx)?;
+    ensure_single_row_in_write(tx)?;
+    let matched = read_record_in_write(tx)?
+        .map(|row| row.lineage_uuid)
+        .filter(|current| expected.contains(current));
+    let Some(matched) = matched else {
+        return Ok(AdoptOutcome::NotMatched);
+    };
+    let attested = rotate_lineage_in_write(tx, deployment_uuid)?;
+    Ok(AdoptOutcome::Adopted { matched, attested })
 }
 
 /// Replace the lineage UUID of the enrolled row, keeping its deployment.
-pub(super) fn rotate_lineage_in_write(
+fn rotate_lineage_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     deployment_uuid: DeploymentUuid,
 ) -> Result<AttestedLineage, DatabaseError> {

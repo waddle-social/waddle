@@ -229,23 +229,32 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let i64_type = i64_type.to_owned();
+        self.rebuild_notification_candidates(i64_type, "notification_candidates_old_reason_check")
+            .await
+    }
+
+    /// Rebuild `notification_candidates` with the current constraints:
+    /// rename the old table aside, create the new one and copy every row.
+    /// The copy carries the full current column set, so a rebuild that runs
+    /// after the column additions in `initialize` loses nothing.
+    async fn rebuild_notification_candidates(
+        &self,
+        i64_type: &str,
+        old_table: &'static str,
+    ) -> Result<(), NotificationOutboxError> {
+        let table_sql = notification_candidates_table_sql(i64_type, false);
         self.db
             .write(move |tx| {
-                let i64_type = i64_type.as_str();
-        for index in NOTIFICATION_CANDIDATES_INDEXES {
-            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
-        }
-        tx.execute(
-            "ALTER TABLE notification_candidates RENAME TO notification_candidates_old_reason_check",
-            (),
-        )?;
-        tx.execute(&notification_candidates_table_sql(i64_type, false), ())?;
-        tx.execute(
-            &copy_notification_candidates_sql("notification_candidates_old_reason_check"),
-            (),
-        )?;
-        tx.execute("DROP TABLE notification_candidates_old_reason_check", ())?;
+                for index in NOTIFICATION_CANDIDATES_INDEXES {
+                    tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
+                }
+                tx.execute(
+                    &format!("ALTER TABLE notification_candidates RENAME TO {old_table}"),
+                    (),
+                )?;
+                tx.execute(&table_sql, ())?;
+                tx.execute(&copy_notification_candidates_sql(old_table), ())?;
+                tx.execute(&format!("DROP TABLE {old_table}"), ())?;
                 Ok(())
             })
             .await
@@ -290,25 +299,7 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let i64_type = i64_type.to_owned();
-        self.db
-            .write(move |tx| {
-                let i64_type = i64_type.as_str();
-                for index in NOTIFICATION_CANDIDATES_INDEXES {
-                    tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
-                }
-                tx.execute(
-            "ALTER TABLE notification_candidates RENAME TO notification_candidates_old_class_check",
-            (),
-        )?;
-                tx.execute(&notification_candidates_table_sql(i64_type, false), ())?;
-                tx.execute(
-                    &copy_notification_candidates_sql("notification_candidates_old_class_check"),
-                    (),
-                )?;
-                tx.execute("DROP TABLE notification_candidates_old_class_check", ())?;
-                Ok(())
-            })
+        self.rebuild_notification_candidates(i64_type, "notification_candidates_old_class_check")
             .await
     }
 
@@ -356,38 +347,11 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let i64_type = i64_type.to_owned();
-        self.db
-            .write(move |tx| {
-                let i64_type = i64_type.as_str();
-        for index in NOTIFICATION_CANDIDATES_INDEXES {
-            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
-        }
-        tx.execute(
-            "ALTER TABLE notification_candidates RENAME TO notification_candidates_old_suppressed_reason_check",
-            (),
-        )?;
-        tx.execute(&notification_candidates_table_sql(i64_type, false), ())?;
-        // This rebuild runs AFTER every add_column_if_missing in
-        // `initialize` (unlike the legacy reason/class rebuilds), so
-        // the copy list must carry the FULL current column set — a
-        // pre-existing DB forced through this rebuild by a new
-        // suppressed_reason value must not lose in-flight candidates'
-        // `last_message_body` / `reaction` bits (Codex review on the
-        // #780 PR).
-        tx.execute(
-            &copy_notification_candidates_sql(
-                "notification_candidates_old_suppressed_reason_check",
-            ),
-            (),
-        )?;
-        tx.execute(
-            "DROP TABLE notification_candidates_old_suppressed_reason_check",
-            (),
-        )?;
-                Ok(())
-            })
-            .await
+        self.rebuild_notification_candidates(
+            i64_type,
+            "notification_candidates_old_suppressed_reason_check",
+        )
+        .await
     }
 
     async fn sqlite_notification_candidates_suppressed_reason_constraint_is_stale(
