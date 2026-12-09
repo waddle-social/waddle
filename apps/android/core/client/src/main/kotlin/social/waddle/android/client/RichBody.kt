@@ -41,6 +41,12 @@ data class RichInlineRun(
     val linkUri: String? = null,
     /** XEP-0372 mention URI covering this run, or `everyone` / `here` for a XEP-0513 broadcast. */
     val mentionUri: String? = null,
+    /**
+     * Display code-point start of the mention range covering this run:
+     * runs of one reference share it, so two adjacent references to one
+     * person stay two mentions.
+     */
+    val mentionStart: Long? = null,
 )
 
 /** A rendered block of a rich message body. */
@@ -93,9 +99,10 @@ fun richBlocksOf(
  * Received XEP-0372 member mentions labelled by WHO they reference, not
  * by what the sender typed (#2917): the runs of one reference range read
  * `@` + [nameOf] its URI, carrying the first run's marks. A mention whose
- * target has no known name keeps the sender's text, and broadcast ranges
- * (`everyone` / `here`) are never relabelled. Adjacent runs of one range
- * are the pieces markup split it into; they collapse to one run.
+ * target has no known name reads as the target's localpart, never the
+ * sender's text; broadcast ranges (`everyone` / `here`) are never
+ * relabelled. Adjacent runs of one range (same URI and start) are the
+ * pieces markup split it into; they collapse to one run.
  */
 fun List<RichBlock>.withMentionLabels(nameOf: (mentionUri: String) -> String?): List<RichBlock> = map { block ->
     when (block) {
@@ -112,18 +119,35 @@ private fun RichBlock.Paragraph.withMentionLabels(nameOf: (String) -> String?): 
     while (index < runs.size) {
         val run = runs[index]
         val uri = run.mentionUri
-        val name = uri?.takeIf { bareJidOfMentionUri(it) != null }?.let(nameOf)?.trim()?.takeIf { it.isNotEmpty() }
+        val name = uri?.let { mention -> mentionLabelOf(mention, nameOf) }
         if (name == null) {
             out += run
             index++
             continue
         }
         var next = index + 1
-        while (next < runs.size && runs[next].mentionUri == uri) next++
+        while (next < runs.size && runs[next].mentionUri == uri && runs[next].mentionStart == run.mentionStart) next++
         out += run.copy(text = "@$name")
         index = next
     }
     return RichBlock.Paragraph(out)
+}
+
+/** The blocks as plain text (notifications): runs joined, one block per line. */
+fun List<RichBlock>.plainText(): String = joinToString("\n\n") { block ->
+    when (block) {
+        is RichBlock.Paragraph -> block.runs.joinToString("") { it.text }
+        is RichBlock.CodeBlock -> block.text
+        is RichBlock.Blockquote -> block.paragraphs.joinToString("\n") { paragraph ->
+            paragraph.runs.joinToString("") { it.text }
+        }
+    }
+}
+
+/** [nameOf] the mention's target, else its localpart; `null` for a broadcast. */
+private fun mentionLabelOf(uri: String, nameOf: (String) -> String?): String? {
+    val target = bareJidOfMentionUri(uri) ?: return null
+    return nameOf(uri)?.trim()?.takeIf { it.isNotEmpty() } ?: target.substringBefore('@')
 }
 
 // ── Parse context ────────────────────────────────────────────────────
@@ -307,13 +331,15 @@ private class RichParseContext(
     /** Web `marksAtOffset`: first covering span + first covering link. */
     private fun marksAt(offset: Long): RichMarks {
         val span = inlineSpans.firstOrNull { it.start <= offset && offset < it.end }
+        val mention = mentionRanges.firstOrNull { it.start <= offset && offset < it.end }
         return RichMarks(
             bold = span?.type == WaddleMarkupSpanType.BOLD,
             italic = span?.type == WaddleMarkupSpanType.ITALIC,
             strikethrough = span?.type == WaddleMarkupSpanType.STRIKETHROUGH,
             code = span?.type == WaddleMarkupSpanType.CODE,
             linkUri = linkRanges.firstOrNull { it.start <= offset && offset < it.end }?.uri,
-            mentionUri = mentionRanges.firstOrNull { it.start <= offset && offset < it.end }?.uri,
+            mentionUri = mention?.uri,
+            mentionStart = mention?.start,
         )
     }
 
@@ -364,6 +390,7 @@ private data class RichMarks(
     val code: Boolean,
     val linkUri: String?,
     val mentionUri: String?,
+    val mentionStart: Long?,
 ) {
     fun runOf(text: String) = RichInlineRun(
         text = text,
@@ -373,6 +400,7 @@ private data class RichMarks(
         code = code,
         linkUri = linkUri,
         mentionUri = mentionUri,
+        mentionStart = mentionStart,
     )
 
     companion object {
@@ -383,6 +411,7 @@ private data class RichMarks(
             code = false,
             linkUri = null,
             mentionUri = null,
+            mentionStart = null,
         )
     }
 }
