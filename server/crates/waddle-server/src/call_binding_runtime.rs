@@ -989,13 +989,13 @@ impl CallBindingManager {
     /// tenant database transaction, not only a process-local router lock.
     /// An end/rebind on another replica cannot overtake these events before
     /// they are committed and returned to signaling.
-    pub(crate) async fn publish_for_participants<T: Send>(
+    pub(crate) async fn publish_for_participants<T: Send + 'static>(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
         identities: &[Identity],
         subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send,
+        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingManagerError> {
         let state = self.state()?;
         let (tenant_id, entry) = self.entry_for_existing(&state, call_id)?;
@@ -1012,10 +1012,13 @@ impl CallBindingManager {
                 crate::time::now_ms(),
                 identities,
                 subjects,
-                || {
-                    self.router
-                        .with_binding_service(call_id, binding_id, apply)
-                        .flatten()
+                {
+                    let (router, call_id) = (Arc::clone(&self.router), call_id.clone());
+                    move || {
+                        router
+                            .with_binding_service(&call_id, binding_id, apply)
+                            .flatten()
+                    }
                 },
             )
             .await?)
@@ -1426,13 +1429,17 @@ impl CallBindingManager {
             let [first, second] = participants.as_slice() else {
                 continue;
             };
-            let publish = || {
-                for (from, to) in [(*first, *second), (*second, *first)] {
+            // The notice runs on the tenant's writer thread: it owns its
+            // inputs and only enqueues with `try_send`.
+            let (first, second) = ((*first).clone(), (*second).clone());
+            let (registry, sid) = (Arc::clone(registry), sid.to_owned());
+            let publish = move || {
+                for (from, to) in [(&first, &second), (&second, &first)] {
                     let mut reason = xep0166::reason_element(Reason::Expired);
                     reason
                         .texts
                         .insert("en".into(), BindingEndReason::SfuDrained.as_str().into());
-                    let jingle = Jingle::new(Action::SessionTerminate, SessionId(sid.to_owned()))
+                    let jingle = Jingle::new(Action::SessionTerminate, SessionId(sid.clone()))
                         .set_reason(reason);
                     let iq = Iq::Set {
                         from: Some(from.clone().into()),

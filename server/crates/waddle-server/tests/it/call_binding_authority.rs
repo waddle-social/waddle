@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -2772,9 +2773,12 @@ async fn direct_end_notice_cannot_publish_after_successor_admission() {
         .await
         .expect("lookup")
         .expect("record");
-    let mut published = 0;
+    let published = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&published);
     assert!(authority
-        .with_terminal_direct_notice(&terminal, || published += 1)
+        .with_terminal_direct_notice(&terminal, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        })
         .await
         .expect("notice"));
     let next = authority
@@ -2782,11 +2786,14 @@ async fn direct_end_notice_cannot_publish_after_successor_admission() {
         .await
         .expect("successor");
     assert_ne!(next.id, binding.id);
+    let counted = Arc::clone(&published);
     assert!(!authority
-        .with_terminal_direct_notice(&terminal, || published += 1)
+        .with_terminal_direct_notice(&terminal, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        })
         .await
         .expect("fenced"));
-    assert_eq!(published, 1);
+    assert_eq!(published.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

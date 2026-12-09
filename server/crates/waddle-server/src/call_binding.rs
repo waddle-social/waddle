@@ -442,51 +442,6 @@ impl CallBindingStore {
         Ok(Some(admitted))
     }
 
-    /// [`Self::admit_existing_for_participants`] inside an interactive
-    /// transaction, for the one publication whose registry callback must run
-    /// while the admission is still revocable.
-    pub(crate) async fn admit_existing_for_participants_interactive(
-        tx: &mut Transaction<'_>,
-        call_id: &CallId,
-        now_ms: i64,
-        identities: &[Identity],
-    ) -> Result<Option<CallBinding>, CallBindingError> {
-        if now_ms < 0 {
-            return Err(CallBindingError::InvalidTime);
-        }
-        let Some(existing) = first_binding(
-            tx.query(&active_binding_sql(), crate::db_params![call_id.as_str()])
-                .await?,
-        )?
-        else {
-            return Ok(None);
-        };
-        let blocked = operation_blocks_admission(
-            tx.query(
-                OPERATION_IDENTITY_SQL,
-                crate::db_params![existing.id.to_string()],
-            )
-            .await?,
-            identities,
-        )?;
-        let provider = first_provider(
-            tx.query(
-                &provider_by_id_sql(),
-                crate::db_params![existing.provider_id.to_string()],
-            )
-            .await?,
-        )?;
-        let (admitted, previous) = admission_decision(existing, blocked, provider, now_ms)?;
-        if tx
-            .execute(ADMISSION_UPDATE_SQL, admission_params(&admitted, previous))
-            .await?
-            != 1
-        {
-            return Err(CallBindingError::InvalidRecord);
-        }
-        Ok(Some(admitted))
-    }
-
     /// Claim the deadline transition exactly once, checking the provider's
     /// durable state in this transaction. A reactivation that won before
     /// this CAS cancels an unclaimed deadline; reactivation after the CAS
@@ -755,17 +710,6 @@ impl CallBindingStore {
         Ok(rows.next_row().is_some())
     }
 
-    /// [`Self::has_active_binding_in`] inside an interactive transaction.
-    pub(crate) async fn has_active_binding_interactive(
-        tx: &mut Transaction<'_>,
-        call_id: &CallId,
-    ) -> Result<bool, CallBindingError> {
-        let mut rows = tx
-            .query(HAS_ACTIVE_BINDING_SQL, crate::db_params![call_id.as_str()])
-            .await?;
-        Ok(rows.next_row().is_some())
-    }
-
     pub async fn active_binding(
         &self,
         call_id: &CallId,
@@ -792,7 +736,7 @@ impl CallBindingStore {
         first_binding(tx.query(&binding_by_id_sql(), crate::db_params![id.to_string()])?)
     }
 
-    /// [`Self::binding_in`] inside an interactive transaction.
+    /// [`Self::binding_in`] inside a read transaction.
     pub(crate) async fn binding_in_interactive(
         tx: &mut Transaction<'_>,
         id: BindingId,
