@@ -23,9 +23,11 @@ use waddle_server::test_support::{
     WebSocketState,
 };
 use waddle_ws_test_support::iq::round_trip;
-use waddle_ws_test_support::stanza::{is_error, is_result, pubsub_publish, pubsub_retract, set};
+use waddle_ws_test_support::stanza::{
+    is_error, is_result, pubsub_publish, pubsub_retract, result_payload, set,
+};
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::pubsub::{NodeConfig, StoredItem};
+use waddle_xmpp::pubsub::{Affiliation, NodeConfig, StoredItem};
 use waddle_xmpp::xep::xep0402::NS_BOOKMARKS2;
 use ws_loopback_support::Loopback;
 use xmpp_parsers::iq::Iq;
@@ -340,4 +342,76 @@ async fn a_room_of_this_servers_own_service_is_placed_not_linked() {
         "a channel here must not be listed as a link: {reply:?}"
     );
     assert!(items(&fixture, SPACE).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_admin_space_list_counts_links_apart_from_channels() {
+    const NS_COMMANDS: &str = "http://jabber.org/protocol/commands";
+    const NS_DATA: &str = "jabber:x:data";
+    const SPACES_LIST: &str = "urn:waddle:admin:spaces:list:0";
+    let fixture = Fixture::start().await;
+    // A community owner: the owner of a node of the Spaces service.
+    let spaces: BareJid = SPACES.parse().expect("Spaces service");
+    let olive_jid: BareJid = "olive@example.com".parse().expect("olive");
+    fixture
+        .server
+        .state
+        .deps
+        .protocol
+        .pubsub_storage
+        .set_affiliation(&spaces, SPACE, &olive_jid, Affiliation::Owner)
+        .await
+        .expect("Space owner affiliation");
+    // As startup does: the admin commands serve on the state's registry.
+    waddle_server::admin::spaces::register(
+        &fixture.server.state.deps.protocol.command_registry,
+        std::sync::Arc::clone(&fixture.server.state.deps.app_state),
+    )
+    .await;
+    let mut olive = fixture.olive().await;
+    assert!(is_result(
+        &round_trip(&mut olive, link("link", SPACE, LAB)).await
+    ));
+
+    let form = Element::builder("x", NS_DATA)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "submit")
+        .append(
+            Element::builder("field", NS_DATA)
+                .attr(minidom::rxml::xml_ncname!("var").to_owned(), "FORM_TYPE")
+                .attr(minidom::rxml::xml_ncname!("type").to_owned(), "hidden")
+                .append(
+                    Element::builder("value", NS_DATA)
+                        .append(SPACES_LIST)
+                        .build(),
+                )
+                .build(),
+        )
+        .build();
+    let command = Element::builder("command", NS_COMMANDS)
+        .attr(minidom::rxml::xml_ncname!("node").to_owned(), SPACES_LIST)
+        .attr(minidom::rxml::xml_ncname!("action").to_owned(), "execute")
+        .append(form)
+        .build();
+    let reply = round_trip(
+        &mut olive,
+        set("list", ws_loopback_support::DOMAIN, command),
+    )
+    .await;
+    let payload = result_payload(&reply).unwrap_or_else(|| panic!("spaces:list: {reply:?}"));
+    let field = |item: &Element, var: &str| {
+        item.children()
+            .find(|field| field.is("field", NS_DATA) && field.attr("var") == Some(var))
+            .and_then(|field| field.get_child("value", NS_DATA))
+            .map(Element::text)
+    };
+    let row = payload
+        .get_child("x", NS_DATA)
+        .expect("a result form")
+        .children()
+        .find(|item| {
+            item.is("item", NS_DATA) && field(item, "space_node").as_deref() == Some(SPACE)
+        })
+        .unwrap_or_else(|| panic!("no row for {SPACE}: {payload:?}"));
+    assert_eq!(field(row, "link_count").as_deref(), Some("1"));
+    assert_eq!(field(row, "channel_count").as_deref(), Some("0"));
 }

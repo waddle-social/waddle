@@ -67,6 +67,8 @@ pub struct AdminSpaceListEntry {
     pub icon_url: Option<String>,
     /// Number of channels included in the aggregate.
     pub channel_count: u32,
+    /// Number of links to rooms on other servers, which are no channels.
+    pub link_count: u32,
     /// Number of users with member affiliation.
     pub member_count: u32,
 }
